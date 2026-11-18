@@ -219,11 +219,10 @@ fn config_non_default_values_roundtrip() {
     config.loop_settings.compaction_threshold = 0.75;
     config.loop_settings.compaction_reserve_tokens = 8_192;
     config.loop_settings.max_provider_retries = 9;
-    config.permissions.confine_paths = false;
     config.permissions.tools.insert(
         "shell".to_owned(),
         kage_core::permissions::ToolPermissionRules {
-            default: kage_core::permissions::PermissionAction::Ask,
+            default: Some(kage_core::permissions::PermissionAction::Ask),
             allow: vec!["git *".to_owned()],
             deny: vec!["git push *".to_owned()],
         },

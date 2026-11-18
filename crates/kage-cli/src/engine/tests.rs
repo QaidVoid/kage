@@ -811,7 +811,7 @@ fn ask_for_gate() -> PermissionGate {
     rules.tools.insert(
         "gate".into(),
         kage_core::permissions::ToolPermissionRules {
-            default: PermissionAction::Ask,
+            default: Some(PermissionAction::Ask),
             allow: Vec::new(),
             deny: Vec::new(),
         },
@@ -8419,7 +8419,7 @@ fn a_plugin_renamed_tool_is_judged_under_its_real_name() {
     rules.tools.insert(
         "gate".to_owned(),
         ToolPermissionRules {
-            default: PermissionAction::Deny,
+            default: Some(PermissionAction::Deny),
             allow: Vec::new(),
             deny: Vec::new(),
         },

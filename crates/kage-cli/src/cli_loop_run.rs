@@ -29,14 +29,13 @@ fn checked_config(workdir: &std::path::Path) -> Result<kage_core::config::Config
 /// session only, while JSON mode prints the envelopes of its agents too.
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
     reason = "print-mode run state is built inline; each argument is separate"
 )]
 pub(crate) fn execute_print_run(
     registry: Arc<ProviderRegistry>,
     model: &str,
     tools: kage_tools::ToolRegistry,
-    mut cx: AgentContext,
+    cx: AgentContext,
     initial_usage: Option<kage_core::protocol::Usage>,
     prompt: String,
     writer: Option<SessionWriter>,
@@ -58,14 +57,6 @@ pub(crate) fn execute_print_run(
         }
     };
     let tools = tools.with_media_tools(&layered);
-    if layered.permissions.confine_paths {
-        cx = cx.with_confine_paths();
-    } else {
-        cx = cx.without_confine_paths();
-        eprintln!(
-            "kage: path confinement is OFF for this session (permissions.confine_paths = false)"
-        );
-    }
     if let Err(err) = crate::sigint::install() {
         eprintln!("kage: {err}; Ctrl-C will kill the process");
     }

@@ -102,6 +102,18 @@ pub enum SessionError {
         /// Source or destination whose identity is external.
         path: PathBuf,
     },
+    /// A fork failed and its partial destination could not be removed,
+    /// so a session that looks complete may remain on disk.
+    #[error("session {path}: {original}; removing the partial copy failed: {cleanup}")]
+    ForkCleanup {
+        /// Destination the fork tried to create.
+        path: PathBuf,
+        /// Why the fork failed.
+        #[source]
+        original: Box<SessionError>,
+        /// Why the partial destination could not be removed.
+        cleanup: Box<SessionError>,
+    },
     /// A fork or rewind named an entry id the source session does not
     /// have.
     #[error("session {path} has no entry {at}")]

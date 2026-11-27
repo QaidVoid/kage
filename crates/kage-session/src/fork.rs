@@ -45,8 +45,10 @@ use crate::writer::SessionWriter;
 /// # Errors
 ///
 /// Errors if `src` cannot be opened, if its first entry is not a header,
-/// if `dst` already exists, if an external backend is involved, or if no
-/// entry in `src` has id `at`.
+/// if `dst` already exists, if an external backend is involved, if no
+/// entry in `src` has id `at`, if a blob the copy names is missing or
+/// corrupt, if an agent it copies is not UTF-8, or if a failed copy
+/// cannot be removed.
 pub fn fork(
     src: &Path,
     dst: &Path,
@@ -110,10 +112,11 @@ pub fn fork(
 /// # Errors
 ///
 /// Errors if `src` cannot be read, if its first entry is not a header,
-/// if `dst` already exists, if an external backend is involved, or if no
-/// entry in `src` has id `at`. An unsupported destination header version
-/// is rejected before creating the destination, as is a header ID that
-/// collides with a copied entry.
+/// if `dst` already exists, if an external backend is involved, if no
+/// entry in `src` has id `at`, if a blob the copy names is missing or
+/// corrupt, or if a failed copy cannot be removed. An unsupported
+/// destination header version is rejected before creating the
+/// destination, as is a header ID that collides with a copied entry.
 pub fn fork_as(
     src: &Path,
     dst: &Path,
@@ -127,7 +130,7 @@ pub fn fork_as(
 fn fork_tree(
     src: &Path,
     dst: &Path,
-    new_header: Header,
+    mut new_header: Header,
     at: EntryId,
     with_agents: bool,
 ) -> Result<bool, SessionError> {
@@ -164,6 +167,13 @@ fn fork_tree(
     let destination_root = new_header.id;
     let source_session = tree.header().session;
     let new_session = new_header.session;
+    if new_header.parent_session != Some(source_session)
+        || new_header
+            .parent_entry
+            .is_some_and(|entry| !tree.contains(entry))
+    {
+        new_header.parent_entry = None;
+    }
     let encode = |source| SessionError::Encode {
         path: dst.to_path_buf(),
         source,
@@ -191,30 +201,111 @@ fn fork_tree(
         }
         _ => (Vec::new(), Utc::now()),
     };
+    let source_blobs = BlobStore::beside(src);
+    let destination_blobs = BlobStore::beside(dst);
+    transfer_blobs(&entries, &source_blobs, &destination_blobs, dst)?;
     let mut renames: HashMap<String, String> = agents
         .iter()
         .map(|(id, _)| (id.clone(), SessionId::new().to_string()))
         .collect();
-    let mut writer = SessionWriter::create(dst.to_path_buf(), new_header)?;
-    for entry in &entries {
+    let mut writer = create_destination(dst, new_header)?;
+    let written = append_entries(&mut writer, &entries, &renames, dst);
+    drop(writer);
+    if let Err(err) = written {
+        return Err(remove_partial(dst, err));
+    }
+    if !agents.is_empty() {
+        // An agent's parent is the session it was copied with.
+        renames.insert(source_session.to_string(), new_session.to_string());
+        if let Err(err) = copy_agents(
+            &agents,
+            &crate::layout::agents_dir(dst),
+            &renames,
+            until,
+            &destination_blobs,
+        ) {
+            return Err(remove_partial(dst, err));
+        }
+    }
+    Ok(truncated)
+}
+
+/// Creates the destination session, removing the file again when the
+/// header cannot be written after it exists. An existing destination is
+/// left alone.
+fn create_destination(dst: &Path, header: Header) -> Result<SessionWriter, SessionError> {
+    let existed = dst.exists();
+    match SessionWriter::create(dst.to_path_buf(), header) {
+        Ok(writer) => Ok(writer),
+        Err(err) => {
+            let already_exists = matches!(
+                &err,
+                SessionError::Io { source, .. }
+                    if source.kind() == std::io::ErrorKind::AlreadyExists
+            );
+            if !existed && !already_exists && dst.exists() {
+                return Err(remove_partial(dst, err));
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Removes the partial destination `dst` after `err`, attaching a
+/// cleanup failure when the removal does not finish.
+fn remove_partial(dst: &Path, err: SessionError) -> SessionError {
+    match crate::writer::delete_with_agents(dst) {
+        Ok(()) => err,
+        Err(cleanup) => SessionError::ForkCleanup {
+            path: dst.to_path_buf(),
+            original: Box::new(err),
+            cleanup: Box::new(cleanup),
+        },
+    }
+}
+
+/// Copies the blobs `entries` name from `source` into `target`.
+fn transfer_blobs(
+    entries: &[SessionEntry],
+    source: &BlobStore,
+    target: &BlobStore,
+    path: &Path,
+) -> Result<(), SessionError> {
+    for entry in entries {
+        for sha256 in blob_refs(entry) {
+            source
+                .transfer(target, &sha256)
+                .map_err(|source| SessionError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+        }
+    }
+    Ok(())
+}
+
+/// Appends `entries` to `writer`, replacing the session ids `renames`
+/// names. An error leaves the writer with whatever it had written.
+fn append_entries(
+    writer: &mut SessionWriter,
+    entries: &[SessionEntry],
+    renames: &HashMap<String, String>,
+    path: &Path,
+) -> Result<(), SessionError> {
+    let encode = |source| SessionError::Encode {
+        path: path.to_path_buf(),
+        source,
+    };
+    for entry in entries {
         if renames.is_empty() {
             writer.append(entry)?;
             continue;
         }
         let json = serde_json::to_string(entry).map_err(encode)?;
-        let copy = serde_json::from_str(&rename_ids(&json, &renames)).map_err(encode)?;
+        let copy = serde_json::from_str(&rename_ids(&json, renames)).map_err(encode)?;
         writer.append(&copy)?;
     }
-    drop(writer);
-    if !agents.is_empty() {
-        // An agent's parent is the session it was copied with.
-        renames.insert(source_session.to_string(), new_session.to_string());
-        if let Err(err) = copy_agents(&agents, &crate::layout::agents_dir(dst), &renames, until) {
-            let _ = crate::writer::delete_with_agents(dst);
-            return Err(err);
-        }
-    }
-    Ok(truncated)
+    Ok(())
 }
 
 /// The agents the session `root` at `src` started that its copied history
@@ -316,6 +407,7 @@ fn copy_agents(
     dir: &Path,
     renames: &HashMap<String, String>,
     until: chrono::DateTime<Utc>,
+    blobs: &BlobStore,
 ) -> Result<(), SessionError> {
     for (id, path) in agents {
         let io = |source: std::io::Error| SessionError::Io {
@@ -323,13 +415,20 @@ fn copy_agents(
             source,
         };
         let data = std::fs::read(path).map_err(io)?;
-        let text = String::from_utf8_lossy(&data);
-        let mut lines = text
-            .split_inclusive('\n')
-            .filter(|line| line.ends_with('\n'));
+        let not_utf8 = || SessionError::Io {
+            path: path.clone(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "agent session is not UTF-8",
+            ),
+        };
+        let mut lines = data
+            .split_inclusive(|byte| *byte == b'\n')
+            .filter(|line| line.ends_with(b"\n"));
         let Some(first) = lines.next() else {
             continue;
         };
+        let first = std::str::from_utf8(first).map_err(|_| not_utf8())?;
         let SessionEntry::Header(header) = serde_json::from_str(&rename_ids(first, renames))
             .map_err(|source| SessionError::Encode {
                 path: path.clone(),
@@ -338,13 +437,25 @@ fn copy_agents(
         else {
             return Err(SessionError::MissingHeader { path: path.clone() });
         };
-        let rest: String = lines
-            .filter(|line| !line.trim_ascii().is_empty())
-            .map(|line| rename_ids(line, renames))
-            .take_while(|line| {
-                serde_json::from_str::<SessionEntry>(line).is_ok_and(|entry| entry.ts() <= until)
-            })
-            .collect();
+        let source_blobs = BlobStore::beside(path);
+        let mut rest = String::new();
+        for line in lines {
+            let line = std::str::from_utf8(line).map_err(|_| not_utf8())?;
+            if line.trim_ascii().is_empty() {
+                continue;
+            }
+            let line = rename_ids(line, renames);
+            let Ok(entry) = serde_json::from_str::<SessionEntry>(&line) else {
+                break;
+            };
+            if entry.ts() > until {
+                break;
+            }
+            for sha256 in blob_refs(&entry) {
+                source_blobs.transfer(blobs, &sha256).map_err(io)?;
+            }
+            rest.push_str(&line);
+        }
         let dst = dir.join(format!("{}.jsonl", renames[id]));
         let mut writer = SessionWriter::create(dst, header)?;
         if !rest.is_empty() {
@@ -432,6 +543,8 @@ pub struct Snapshot {
     /// The blobs named by entries copied through the last kept entry.
     pub blob_refs: Vec<String>,
     source_header: EntryId,
+    source_session: SessionId,
+    source_ids: HashSet<EntryId>,
 }
 
 impl Snapshot {
@@ -451,16 +564,25 @@ impl Snapshot {
     ///
     /// # Errors
     ///
-    /// Errors if `dst` already exists or cannot be written, or if the
-    /// destination header names an external backend, has an unsupported version,
-    /// or has an ID that collides with a copied entry.
-    pub fn write(&self, dst: &Path, header: Header) -> Result<SessionWriter, SessionError> {
+    /// Errors if `dst` already exists or cannot be written, if the
+    /// destination header names an external backend, has an unsupported
+    /// version, or has an ID that collides with a copied entry, if a
+    /// blob the copy names is missing or corrupt, or if a failed copy
+    /// cannot be removed.
+    pub fn write(&self, dst: &Path, mut header: Header) -> Result<SessionWriter, SessionError> {
         if header.backend.is_some() {
             return Err(SessionError::ExternalFork {
                 path: dst.to_path_buf(),
             });
         }
         ensure_supported_version(dst, header.version)?;
+        if header.parent_session != Some(self.source_session)
+            || header
+                .parent_entry
+                .is_some_and(|entry| !self.source_ids.contains(&entry))
+        {
+            header.parent_entry = None;
+        }
         let mut rewritten = Vec::new();
         for line in self.lines.split_inclusive(|byte| *byte == b'\n') {
             let entry = serde_json::from_slice::<SessionEntry>(line).ok();
@@ -491,19 +613,20 @@ impl Snapshot {
             }
         }
         let target = BlobStore::beside(dst);
-        if target != self.blobs {
-            for sha256 in &self.blob_refs {
-                if let Some(bytes) = self.blobs.get(sha256) {
-                    target.put(&bytes).map_err(|err| SessionError::Io {
-                        path: dst.to_path_buf(),
-                        source: err,
-                    })?;
-                }
-            }
+        for sha256 in &self.blob_refs {
+            self.blobs
+                .transfer(&target, sha256)
+                .map_err(|source| SessionError::Io {
+                    path: dst.to_path_buf(),
+                    source,
+                })?;
         }
-        let mut writer = SessionWriter::create(PathBuf::from(dst), header)?;
-        if !self.is_empty() {
-            writer.append_lines(&rewritten)?;
+        let mut writer = create_destination(dst, header)?;
+        if !self.is_empty()
+            && let Err(err) = writer.append_lines(&rewritten)
+        {
+            drop(writer);
+            return Err(remove_partial(dst, err));
         }
         Ok(writer)
     }
@@ -532,7 +655,7 @@ pub fn snapshot(
     let mut lines = data.split_inclusive(|byte| *byte == b'\n');
     let mut offset = 0;
     let mut line_no = 0;
-    let header_id = loop {
+    let (header_id, source_session) = loop {
         let Some(line) = lines.next() else {
             return Err(SessionError::Empty {
                 path: src.to_path_buf(),
@@ -551,7 +674,7 @@ pub fn snapshot(
                         path: src.to_path_buf(),
                     });
                 }
-                break header.id;
+                break (header.id, header.session);
             }
             _ => {
                 return Err(SessionError::MissingHeader {
@@ -563,6 +686,7 @@ pub fn snapshot(
     let start = offset;
     let mut kept = (header_id, start);
     let mut refs: Vec<(usize, String)> = Vec::new();
+    let mut source_ids = HashSet::from([header_id]);
     let mut truncated = false;
     for line in lines {
         line_no += 1;
@@ -574,6 +698,7 @@ pub fn snapshot(
                 });
             }
             crate::reader::Line::Entry(entry) => {
+                source_ids.insert(entry.id());
                 if keep(&entry) {
                     kept = (entry.id(), offset);
                 }
@@ -610,6 +735,8 @@ pub fn snapshot(
         truncated,
         blobs: BlobStore::beside(src),
         source_header: header_id,
+        source_session,
+        source_ids,
         blob_refs: refs
             .into_iter()
             .filter(|(at, _)| *at <= end)
@@ -746,6 +873,15 @@ mod tests {
                 }],
                 None,
             )),
+            usage: None,
+        })
+    }
+
+    fn media_entry(content: Vec<Content>) -> SessionEntry {
+        SessionEntry::Message(MessageEntry {
+            id: EntryId::new(),
+            ts: Utc::now(),
+            message: Arc::new(Message::new(Role::User, content, None)),
             usage: None,
         })
     }
@@ -1427,6 +1563,7 @@ mod tests {
         std::fs::write(&dst, b"existing").unwrap();
         let err = fork(&src, &dst, SessionId::new(), hi.id()).unwrap_err();
         assert!(matches!(err, SessionError::Io { .. }));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"existing");
     }
 
     #[test]
@@ -2008,5 +2145,254 @@ mod tests {
             dir.path().join(format!("{grandkid_id}.jsonl")).exists(),
             "the source keeps its agents"
         );
+    }
+
+    #[test]
+    fn a_fork_into_another_root_carries_its_agent_media() {
+        use base64::Engine as _;
+        use kage_core::MediaSource;
+
+        let from = tempdir().unwrap();
+        let to = tempdir().unwrap();
+        let src = from.path().join("src.jsonl");
+        let source = fresh_header("m");
+        let source_id = source.session;
+        let source_blobs = BlobStore::beside(&src);
+
+        let mut kid = fresh_header("m");
+        kid.parent_session = Some(source_id);
+        let kid_id = kid.session;
+        let picture = vec![4u8; 64];
+        let picture_sha = source_blobs.put(&picture).unwrap();
+        let agent_media = media_entry(vec![Content::Image {
+            source: MediaSource::Blob {
+                sha256: picture_sha.clone(),
+                size: picture.len() as u64,
+            },
+            mime: "image/png".into(),
+        }]);
+        let agents = crate::layout::agents_dir(&src);
+        std::fs::create_dir_all(&agents).unwrap();
+        write(&agents.join(format!("{kid_id}.jsonl")), kid, &[agent_media]);
+
+        let reply = message_entry(
+            Role::Assistant,
+            &format!("<agent session=\"{kid_id}\">done</agent>"),
+        );
+        let at = reply.id();
+        write(&src, source, std::slice::from_ref(&reply));
+
+        let dst = to.path().join("dst.jsonl");
+        fork(&src, &dst, SessionId::new(), at).unwrap();
+        std::fs::remove_dir_all(from.path()).unwrap();
+
+        let target = BlobStore::beside(&dst);
+        assert_eq!(
+            target.get(&picture_sha).as_deref(),
+            Some(picture.as_slice())
+        );
+        let copied = jsonl_in(&crate::layout::agents_dir(&dst));
+        assert_eq!(copied.len(), 1);
+        let entries: Vec<SessionEntry> = SessionReader::iter(&copied[0])
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let SessionEntry::Message(message) = &entries[1] else {
+            panic!("{:?}", entries[1]);
+        };
+        let Content::Image {
+            source: MediaSource::Base64 { data },
+            ..
+        } = &message.message.content[0]
+        else {
+            panic!("{:?}", message.message.content[0]);
+        };
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap(),
+            picture
+        );
+    }
+
+    #[test]
+    fn a_fork_into_another_root_fails_when_a_blob_is_missing() {
+        use kage_core::MediaSource;
+
+        let from = tempdir().unwrap();
+        let to = tempdir().unwrap();
+        let src = from.path().join("src.jsonl");
+        let blobs = BlobStore::beside(&src);
+        let bytes = b"the media";
+        let sha256 = blobs.put(bytes).unwrap();
+        let picture = media_entry(vec![Content::Image {
+            source: MediaSource::Blob {
+                sha256: sha256.clone(),
+                size: bytes.len() as u64,
+            },
+            mime: "image/png".into(),
+        }]);
+        write(&src, fresh_header("m"), std::slice::from_ref(&picture));
+        std::fs::remove_file(blobs.path(&sha256).unwrap()).unwrap();
+
+        let dst = to.path().join("dst.jsonl");
+        let err = fork(&src, &dst, SessionId::new(), picture.id()).unwrap_err();
+        assert!(err.to_string().contains(&sha256), "{err}");
+        assert!(!dst.exists(), "no fork that has lost its media");
+    }
+
+    #[test]
+    fn a_fork_beside_its_source_fails_when_a_blob_is_missing() {
+        use kage_core::MediaSource;
+
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src.jsonl");
+        let blobs = BlobStore::beside(&src);
+        let bytes = b"the media";
+        let sha256 = blobs.put(bytes).unwrap();
+        let picture = media_entry(vec![Content::Image {
+            source: MediaSource::Blob {
+                sha256: sha256.clone(),
+                size: bytes.len() as u64,
+            },
+            mime: "image/png".into(),
+        }]);
+        write(&src, fresh_header("m"), std::slice::from_ref(&picture));
+        std::fs::remove_file(blobs.path(&sha256).unwrap()).unwrap();
+
+        let dst = dir.path().join("dst.jsonl");
+        let err = fork(&src, &dst, SessionId::new(), picture.id()).unwrap_err();
+        assert!(err.to_string().contains(&sha256), "{err}");
+        assert!(!dst.exists(), "no fork that has lost its media");
+    }
+
+    #[test]
+    fn a_fork_removes_itself_when_an_entry_cannot_be_written() {
+        use base64::Engine as _;
+        use kage_core::MediaSource;
+
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let src = root.join("src.jsonl");
+        let big = vec![7u8; crate::blobs::INLINE_MAX + 10];
+        let picture = media_entry(vec![Content::Image {
+            source: MediaSource::Base64 {
+                data: base64::engine::general_purpose::STANDARD.encode(&big),
+            },
+            mime: "image/png".into(),
+        }]);
+        let header = serde_json::to_string(&SessionEntry::Header(fresh_header("m"))).unwrap();
+        let line = serde_json::to_string(&picture).unwrap();
+        std::fs::write(&src, format!("{header}\n{line}\n")).unwrap();
+        std::fs::create_dir_all(root.join("blobs")).unwrap();
+        std::fs::write(root.join("blobs/sha256"), b"not a directory").unwrap();
+
+        let dst = root.join("dst.jsonl");
+        let err = fork(&src, &dst, SessionId::new(), picture.id()).unwrap_err();
+        assert!(matches!(err, SessionError::Io { .. }), "{err:?}");
+        assert!(!dst.exists(), "a partial fork is removed");
+    }
+
+    #[test]
+    fn a_non_utf8_agent_fails_the_fork_and_removes_it() {
+        let dir = tempdir().unwrap();
+        let (src, at, _, kid) = source_with_an_agent(dir.path());
+        let mut data = std::fs::read(&kid).unwrap();
+        data.extend_from_slice(b"\xff\n");
+        std::fs::write(&kid, data).unwrap();
+
+        let fork_id = SessionId::new();
+        let dst = dir.path().join(format!("{fork_id}.jsonl"));
+        let err = fork(&src, &dst, fork_id, at).unwrap_err();
+        assert!(matches!(err, SessionError::Io { .. }), "{err:?}");
+        assert!(err.to_string().contains("UTF-8"), "{err}");
+        assert!(!dst.exists(), "no fork missing an agent");
+    }
+
+    #[test]
+    fn a_torn_agent_tail_ends_the_copy_even_mid_character() {
+        let dir = tempdir().unwrap();
+        let (src, _, _, kid) = source_with_an_agent(dir.path());
+        SessionWriter::open(&kid)
+            .unwrap()
+            .append(&message_entry(Role::User, "kept"))
+            .unwrap();
+        let later = message_entry(Role::User, "later");
+        let at = later.id();
+        SessionWriter::open(&src).unwrap().append(&later).unwrap();
+        let mut data = std::fs::read(&kid).unwrap();
+        data.extend_from_slice(b"{\"type\":\"mess\xc3");
+        std::fs::write(&kid, data).unwrap();
+
+        let fork_id = SessionId::new();
+        let dst = dir.path().join(format!("{fork_id}.jsonl"));
+        fork(&src, &dst, fork_id, at).unwrap();
+        let copied = jsonl_in(&crate::layout::agents_dir(&dst));
+        assert_eq!(copied.len(), 1);
+        assert!(
+            std::fs::read_to_string(&copied[0])
+                .unwrap()
+                .contains("kept"),
+            "the entry before the torn tail is copied"
+        );
+        assert!(
+            crate::replay(&copied[0]).is_ok(),
+            "the copy reads back whole"
+        );
+    }
+
+    #[test]
+    fn a_fork_with_a_different_parent_session_drops_its_parent_entry() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src.jsonl");
+        let one = message_entry(Role::User, "one");
+        write(&src, fresh_header("m"), std::slice::from_ref(&one));
+
+        let dst = dir.path().join("dst.jsonl");
+        let mut header = fresh_header("m");
+        header.parent_session = Some(SessionId::new());
+        header.parent_entry = Some(one.id());
+        fork_as(&src, &dst, header, one.id()).unwrap();
+        assert_eq!(header_of(&dst).parent_entry, None);
+
+        let dst = dir.path().join("invalid.jsonl");
+        let source_session = header_of(&src).session;
+        let mut header = fresh_header("m");
+        header.parent_session = Some(source_session);
+        header.parent_entry = Some(EntryId::new());
+        fork_as(&src, &dst, header, one.id()).unwrap();
+        assert_eq!(header_of(&dst).parent_entry, None);
+    }
+
+    #[test]
+    fn every_fork_parent_entry_resolves_in_its_named_parent() {
+        let dir = tempdir().unwrap();
+        let first = dir.path().join("first.jsonl");
+        let one = message_entry(Role::User, "one");
+        let two = message_entry(Role::Assistant, "two");
+        let three = message_entry(Role::User, "three");
+        write(&first, fresh_header("m"), &[one, two.clone(), three]);
+
+        let second = dir.path().join("second.jsonl");
+        fork(&first, &second, SessionId::new(), two.id()).unwrap();
+        let third = dir.path().join("third.jsonl");
+        fork(&second, &third, SessionId::new(), two.id()).unwrap();
+
+        let parents = HashMap::from([
+            (header_of(&first).session, first.clone()),
+            (header_of(&second).session, second.clone()),
+        ]);
+        for path in [&second, &third] {
+            let header = header_of(path);
+            let parent = header.parent_session.expect("a fork names its parent");
+            let parent_path = &parents[&parent];
+            assert_eq!(header_of(parent_path).session, parent);
+            let ids: Vec<EntryId> = SessionReader::iter(parent_path)
+                .unwrap()
+                .map(|entry| entry.unwrap().id())
+                .collect();
+            let at = header.parent_entry.expect("a fork names its fork point");
+            assert!(ids.contains(&at), "{at} is not an entry of {parent}");
+        }
     }
 }

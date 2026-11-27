@@ -743,7 +743,8 @@ fn place(path: &Path, dst: &Path) -> std::io::Result<()> {
 /// [`delete_locked`], then the session's own directory, which holds its
 /// agents (`<id>/agents/`). An agent's file has no such directory; its
 /// `agents` directory, and the session directory above it, go when the
-/// agent was the last one there.
+/// agent was the last one there. Every agent is attempted, and the first
+/// one that cannot be removed is returned.
 pub fn delete_with_agents(path: &Path) -> Result<(), SessionError> {
     if path
         .parent()
@@ -781,14 +782,23 @@ pub fn delete_with_agents(path: &Path) -> Result<(), SessionError> {
         .map(|file| open_locked(file, false, Use::Remove))
         .collect::<Result<Vec<_>, _>>()?;
     delete_locked(path)?;
+    let mut failure = None;
     for file in &agent_files {
-        let _ = std::fs::remove_file(file);
+        if let Err(source) = std::fs::remove_file(file) {
+            failure.get_or_insert_with(|| SessionError::Io {
+                path: file.clone(),
+                source,
+            });
+        }
     }
     drop(claims);
     if std::fs::remove_dir(&agents_dir).is_ok() {
         let _ = std::fs::remove_dir(&home);
     }
-    Ok(())
+    match failure {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 /// Delete a session while holding its writer's lock and its legacy
@@ -1166,6 +1176,35 @@ mod tests {
         delete_with_agents(&path).unwrap();
         assert!(!path.exists());
         assert!(dir.path().join("root/agents/kid.jsonl.lock").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_session_reports_an_agent_it_cannot_remove() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempdir().unwrap();
+        let project = dir.path().join("kage-test-0123456789");
+        let path = project.join("root.jsonl");
+        drop(SessionWriter::create(&path, fresh_header()).unwrap());
+        let agent = crate::layout::agents_dir(&path).join("kid.jsonl");
+        drop(SessionWriter::create(&agent, fresh_header()).unwrap());
+        let agents = agent.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = delete_with_agents(&path);
+        std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        if result.is_ok() {
+            assert!(!path.exists());
+            assert!(!agent.exists());
+            return;
+        }
+        let Err(SessionError::Io { path: reported, .. }) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(reported, agent);
+        assert!(!path.exists(), "the session is still deleted");
+        assert!(agent.exists(), "the agent it could not remove stays");
     }
 
     /// An older build deletes or renames by path, with no lock of ours:

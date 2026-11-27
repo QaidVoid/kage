@@ -70,8 +70,9 @@ impl BlobStore {
         hex::encode(Sha256::digest(bytes))
     }
 
-    /// Stores `bytes` and returns their sha256. Bytes already stored are
-    /// not written again.
+    /// Stores `bytes` and returns their sha256. Stored bytes that are
+    /// already intact are not written again; an unreadable or altered
+    /// copy is replaced.
     ///
     /// # Errors
     ///
@@ -79,13 +80,38 @@ impl BlobStore {
     pub fn put(&self, bytes: &[u8]) -> std::io::Result<String> {
         let sha256 = Self::digest(bytes);
         let path = self.path(&sha256).expect("a digest is a valid name");
-        if !path.is_file() {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            kage_core::fsutil::atomic_write_private(&path, bytes)?;
+        if std::fs::read(&path).is_ok_and(|stored| stored == bytes) {
+            return Ok(sha256);
         }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        #[cfg(not(unix))]
+        if path.is_file() {
+            std::fs::remove_file(&path)?;
+        }
+        kage_core::fsutil::atomic_write_private(&path, bytes)?;
         Ok(sha256)
+    }
+
+    /// Copies blob `sha256` from `self` into `target`, replacing a copy
+    /// there that is missing or altered.
+    ///
+    /// # Errors
+    ///
+    /// The blob is not stored intact in `self`, or `target` cannot be
+    /// written.
+    pub fn transfer(&self, target: &Self, sha256: &str) -> std::io::Result<()> {
+        let bytes = self.get(sha256).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("blob {sha256} is missing or corrupt"),
+            )
+        })?;
+        if self != target {
+            target.put(&bytes)?;
+        }
+        Ok(())
     }
 
     /// The bytes of blob `sha256`, when it is stored and intact.
@@ -336,6 +362,84 @@ mod tests {
         assert_eq!(messages(&dst)[0].content[0], audio(&big));
     }
 
+    #[test]
+    fn a_snapshot_written_elsewhere_refuses_a_missing_blob() {
+        let from = tempdir().unwrap();
+        let to = tempdir().unwrap();
+        let src = from.path().join("s.jsonl");
+        let big = vec![3u8; INLINE_MAX + 10];
+        let mut writer = SessionWriter::create(&src, header()).unwrap();
+        writer.append(&entry(vec![image(&big)])).unwrap();
+        drop(writer);
+
+        let snapshot = crate::snapshot(&src, |_| true).unwrap();
+        let sha256 = snapshot.blob_refs[0].clone();
+        std::fs::remove_file(snapshot.blobs.path(&sha256).unwrap()).unwrap();
+        let dst = to.path().join("copy.jsonl");
+        let err = snapshot.write(&dst, header()).unwrap_err();
+        assert!(err.to_string().contains(&sha256), "{err}");
+        assert!(!dst.exists(), "no copy that has lost its media");
+    }
+
+    #[test]
+    fn a_snapshot_written_beside_its_source_refuses_a_missing_blob() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("s.jsonl");
+        let big = vec![3u8; INLINE_MAX + 10];
+        let mut writer = SessionWriter::create(&src, header()).unwrap();
+        writer.append(&entry(vec![image(&big)])).unwrap();
+        drop(writer);
+
+        let snapshot = crate::snapshot(&src, |_| true).unwrap();
+        let sha256 = snapshot.blob_refs[0].clone();
+        std::fs::remove_file(snapshot.blobs.path(&sha256).unwrap()).unwrap();
+        let dst = dir.path().join("copy.jsonl");
+        let err = snapshot.write(&dst, header()).unwrap_err();
+        assert!(err.to_string().contains(&sha256), "{err}");
+        assert!(!dst.exists(), "no copy that has lost its media");
+    }
+
+    #[test]
+    fn a_snapshot_written_elsewhere_refuses_a_corrupt_blob() {
+        let from = tempdir().unwrap();
+        let to = tempdir().unwrap();
+        let src = from.path().join("s.jsonl");
+        let big = vec![3u8; INLINE_MAX + 10];
+        let mut writer = SessionWriter::create(&src, header()).unwrap();
+        writer.append(&entry(vec![image(&big)])).unwrap();
+        drop(writer);
+
+        let snapshot = crate::snapshot(&src, |_| true).unwrap();
+        let sha256 = snapshot.blob_refs[0].clone();
+        std::fs::write(snapshot.blobs.path(&sha256).unwrap(), b"altered").unwrap();
+        let dst = to.path().join("copy.jsonl");
+        let err = snapshot.write(&dst, header()).unwrap_err();
+        assert!(err.to_string().contains(&sha256), "{err}");
+        assert!(!dst.exists(), "no copy that has lost its media");
+    }
+
+    #[test]
+    fn a_snapshot_written_elsewhere_repairs_an_altered_blob() {
+        let from = tempdir().unwrap();
+        let to = tempdir().unwrap();
+        let src = from.path().join("s.jsonl");
+        let big = vec![3u8; INLINE_MAX + 10];
+        let mut writer = SessionWriter::create(&src, header()).unwrap();
+        writer.append(&entry(vec![image(&big)])).unwrap();
+        drop(writer);
+
+        let snapshot = crate::snapshot(&src, |_| true).unwrap();
+        let sha256 = snapshot.blob_refs[0].clone();
+        let dst = to.path().join("copy.jsonl");
+        let target = BlobStore::beside(&dst);
+        let path = target.path(&sha256).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"altered").unwrap();
+
+        drop(snapshot.write(&dst, header()).unwrap());
+        assert_eq!(target.get(&sha256).as_deref(), Some(big.as_slice()));
+    }
+
     #[cfg(unix)]
     #[test]
     fn blobs_are_private() {
@@ -379,6 +483,34 @@ mod tests {
                 .unwrap()
                 .contains("no longer stored")
         );
+    }
+
+    #[test]
+    fn putting_bytes_repairs_an_altered_blob() {
+        let dir = tempdir().unwrap();
+        let store = BlobStore::beside(&dir.path().join("s.jsonl"));
+        let bytes = b"the original bytes";
+        let sha256 = store.put(bytes).unwrap();
+        let path = store.path(&sha256).unwrap();
+        std::fs::write(&path, b"altered").unwrap();
+
+        assert_eq!(store.put(bytes).unwrap(), sha256);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(store.get(&sha256).as_deref(), Some(bytes.as_slice()));
+    }
+
+    #[test]
+    fn transferring_a_missing_blob_fails_without_writing() {
+        let from = tempdir().unwrap();
+        let to = tempdir().unwrap();
+        let source = BlobStore::beside(&from.path().join("s.jsonl"));
+        let target = BlobStore::beside(&to.path().join("s.jsonl"));
+        let sha256 = BlobStore::digest(b"missing");
+
+        let err = source.transfer(&target, &sha256).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(err.to_string().contains(&sha256), "{err}");
+        assert!(target.get(&sha256).is_none());
     }
 
     #[test]

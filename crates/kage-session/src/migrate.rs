@@ -23,7 +23,9 @@ const LOCK_FILE: &str = ".layout.lock";
 
 /// The files a migration could not move for good, one path per line,
 /// which later runs leave alone: a distinct destination already taken,
-/// or a file with no session header that no writer holds. An interrupted
+/// or a file with no session header that no writer holds. A path that is
+/// not UTF-8, or that cannot be written as one plain line, is stored as a
+/// NUL followed by the hex of its platform encoding. An interrupted
 /// hard-link move is still recovered when both names refer to one file.
 /// Remove a line to have the next run retry any other file.
 pub const SKIP_FILE: &str = ".layout-skipped";
@@ -125,12 +127,78 @@ pub fn migrate(root: &Path, grouping: Grouping) -> std::io::Result<Migration> {
 
 /// The files earlier runs could not move for good.
 fn skipped(root: &Path) -> HashSet<PathBuf> {
-    std::fs::read_to_string(root.join(SKIP_FILE))
+    std::fs::read(root.join(SKIP_FILE))
         .unwrap_or_default()
-        .lines()
+        .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
+        .filter_map(decode_path)
         .collect()
+}
+
+/// One skip-file line for `path`: plain when it is non-empty UTF-8
+/// without a line break, otherwise a NUL and the hex of its platform
+/// encoding.
+fn encode_path(path: &Path) -> String {
+    match path.to_str() {
+        Some(text)
+            if !text.is_empty() && !text.starts_with('\0') && !text.contains(['\n', '\r']) =>
+        {
+            text.to_owned()
+        }
+        _ => format!("\0{}", hex::encode(path_bytes(path))),
+    }
+}
+
+/// The path a skip-file line names, or `None` for a line this platform
+/// cannot read as one.
+fn decode_path(line: &[u8]) -> Option<PathBuf> {
+    if let Some(hex) = line.strip_prefix(b"\0") {
+        return hex::decode(hex).ok().map(|bytes| path_from_bytes(&bytes));
+    }
+    let text = std::str::from_utf8(line).ok()?;
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+#[cfg(unix)]
+fn path_bytes(path: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt as _;
+    path.as_os_str().as_bytes().to_vec()
+}
+
+#[cfg(unix)]
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt as _;
+    PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()))
+}
+
+#[cfg(windows)]
+fn path_bytes(path: &Path) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt as _;
+    path.as_os_str()
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+#[cfg(windows)]
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt as _;
+    let wide: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    PathBuf::from(std::ffi::OsString::from_wide(&wide))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn path_bytes(path: &Path) -> Vec<u8> {
+    path.to_string_lossy().into_owned().into_bytes()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// Records refused paths and clears recovered moves from the skip list.
@@ -149,7 +217,7 @@ fn remember_refused(root: &Path, mut skipped: HashSet<PathBuf>, report: &Migrati
         let _ = std::fs::remove_file(root.join(SKIP_FILE));
         return;
     }
-    let mut paths: Vec<_> = skipped.iter().filter_map(|path| path.to_str()).collect();
+    let mut paths: Vec<String> = skipped.iter().map(|path| encode_path(path)).collect();
     paths.sort_unstable();
     let lines = format!("{}\n", paths.join("\n"));
     let _ = std::fs::write(root.join(SKIP_FILE), lines);
@@ -539,6 +607,28 @@ mod tests {
             "a file refused for good is left alone"
         );
         assert!(stray.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_refused_non_utf8_path_survives_the_skip_list() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let stray = root.join(OsStr::from_bytes(b"stray\xff.jsonl"));
+        std::fs::write(&stray, b"not a header\n").unwrap();
+
+        let report = migrate(root, Grouping::Cwd).unwrap();
+        assert_eq!(report.refused.len(), 1);
+        assert_eq!(report.refused[0].0, stray);
+        assert!(skipped(root).contains(&stray), "the path round-trips");
+        assert!(stray.exists());
+
+        let again = migrate(root, Grouping::Cwd).unwrap();
+        assert!(again.refused.is_empty(), "a refused path is not retried");
+        assert!(skipped(root).contains(&stray));
     }
 
     #[test]

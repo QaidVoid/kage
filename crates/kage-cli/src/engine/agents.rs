@@ -567,7 +567,7 @@ impl super::Dispatcher {
         })?;
         if def.isolation == Isolation::Worktree {
             return Err(format!(
-                "session {id} worked in a worktree that was removed. Start a new agent."
+                "session {id} worked in a worktree, so it cannot resume. Start a new agent."
             ));
         }
         let (spec, missing, note) =

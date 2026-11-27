@@ -179,7 +179,7 @@ gets a jj workspace or git worktree under the state directory at
 spawn, held on its link. The run thread checkpoints it when the run
 ends and appends where the work is to the report. Dropping the agent
 drops the checkout, which forgets the workspace or removes the
-worktree.
+worktree, unless a checkpoint could not record the work.
 
 **Forked children.** A `swarm` call with `fork: true` gives each new
 child the parent's conversation instead of zero context. The

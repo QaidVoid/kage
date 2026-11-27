@@ -248,8 +248,8 @@ session file with its history, definition and model, and it runs as a
 background agent: its new result arrives in its parent's inbox as an
 `<agent>` message, and stopping the parent's run leaves it running. A
 parent that has closed cannot take the result, so the message is
-refused. An agent that worked in a worktree cannot resume, since its
-checkout is gone.
+refused. An agent that worked in a worktree cannot resume, even when
+its checkout was kept.
 
 A running target reads the message at its next turn boundary, wrapped
 so it knows who sent it:
@@ -386,7 +386,9 @@ Nothing is ever merged for you. Once the agent is done, kage removes
 the checkout: jj forgets the workspace, and git removes the worktree
 and deletes the branch when it holds no commits. The change or the
 branch with the agent's work stays in the repository until you take
-or drop it.
+or drop it. If a checkpoint cannot record the work, kage keeps the
+checkout in place so the work is not lost, and the agent's reply says
+where it is.
 
 ## project agents and trust
 

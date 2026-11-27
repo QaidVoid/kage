@@ -20,8 +20,10 @@ use kage_core::sync::lock;
 use kage_core::{CancelFlag, SessionId};
 
 /// One agent's checkout. Dropping it removes the checkout in the
-/// background, without blocking the caller; work the agent left stays
-/// in the repository as a jj change or a git branch.
+/// background, without blocking the caller. The checkout is left in
+/// place when the last checkpoint could not preserve the work. A
+/// successful checkpoint leaves the work in the repository as a jj
+/// change or a git branch.
 #[derive(Debug)]
 pub(super) struct Worktree {
     /// Where the checkout is.
@@ -37,8 +39,8 @@ pub(super) struct Worktree {
     /// The environment of the session the agent belongs to, which every
     /// VCS command starts with.
     env: Environment,
-    /// Set when the last checkpoint's command was stopped: the work may
-    /// be uncommitted, so the drop leaves the checkout in place.
+    /// Set when the last checkpoint could not preserve the work: the
+    /// drop leaves the checkout in place.
     keep: AtomicBool,
 }
 
@@ -155,20 +157,24 @@ impl Worktree {
         let at = self.path.display();
         match &self.vcs {
             Vcs::Jj { workspace } => {
+                let tracked = track_jj_files(&self.env, &self.path);
                 let template = ["log", "-r", "@", "--no-graph", "-T", "change_id.short()"];
-                let read = run(&self.env, &self.path, "jj", &template, COMMAND_TIMEOUT).and_then(
-                    |change| {
-                        run(
-                            &self.env,
-                            &self.path,
-                            "jj",
-                            &["diff", "--stat", "-r", "@"],
-                            COMMAND_TIMEOUT,
-                        )
-                        .map(|stat| (change, stat))
-                    },
-                );
-                let kept = self.keep_if_stopped(&read);
+                let read = tracked.and_then(|()| {
+                    run(&self.env, &self.path, "jj", &template, COMMAND_TIMEOUT).and_then(
+                        |change| {
+                            run(
+                                &self.env,
+                                &self.path,
+                                "jj",
+                                &["diff", "--stat", "-r", "@"],
+                                COMMAND_TIMEOUT,
+                            )
+                            .map(|stat| (change, stat))
+                        },
+                    )
+                });
+                let kept = keep_note(read.is_err());
+                self.keep.store(read.is_err(), Ordering::SeqCst);
                 match read {
                     Ok((change, stat)) => match summary(&stat) {
                         Some(stat) => format!(
@@ -178,7 +184,7 @@ impl Worktree {
                         None => format!("Worktree: workspace {workspace} has no changes."),
                     },
                     Err(err) => {
-                        format!("Worktree: the checkout at {at} could not be read: {err}{kept}")
+                        format!("Worktree: the checkout at {at} could not be recorded: {err}{kept}")
                     }
                 }
             }
@@ -219,7 +225,8 @@ impl Worktree {
                         COMMAND_TIMEOUT,
                     )
                 });
-                let kept = self.keep_if_stopped(&committed);
+                self.keep.store(committed.is_err(), Ordering::SeqCst);
+                let kept = keep_note(committed.is_err());
                 match committed {
                     Ok(stat) => match summary(&stat) {
                         Some(stat) => format!(
@@ -239,18 +246,30 @@ impl Worktree {
             }
         }
     }
+}
 
-    /// Keep the checkout on drop when `result` is a stopped command:
-    /// its work may be uncommitted. Returns the note the report adds.
-    fn keep_if_stopped<T>(&self, result: &Result<T, RunError>) -> &'static str {
-        let stopped = matches!(result, Err(RunError::Stopped(_)));
-        self.keep.store(stopped, Ordering::SeqCst);
-        if stopped {
-            "; the checkout is kept so the work is not lost"
-        } else {
-            ""
-        }
+/// The report's note when a checkpoint could not preserve the work.
+fn keep_note(kept: bool) -> &'static str {
+    if kept {
+        "; the checkout is kept so the work is not lost"
+    } else {
+        ""
     }
+}
+
+/// Track the new files jj will accept in the working copy at `path`.
+/// Fails when jj still reports an untracked path, such as a file over
+/// its size limit, so the checkpoint keeps a checkout jj refused to
+/// record.
+fn track_jj_files(env: &Environment, path: &Path) -> Result<(), RunError> {
+    run(env, path, "jj", &["file", "track", "."], COMMAND_TIMEOUT)?;
+    let status = run(env, path, "jj", &["status"], COMMAND_TIMEOUT)?;
+    if status.lines().any(|line| line == "Untracked paths:") {
+        return Err(RunError::Failed(
+            "jj status: some files were not tracked".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// How long one VCS command of [`Worktree::create`] may run before it
@@ -293,7 +312,8 @@ impl Drop for Worktree {
     /// blocks the caller, with every command killed at
     /// [`DROP_COMMAND_TIMEOUT`]. Best-effort: when the process exits
     /// before the thread finishes, the checkout is left behind. A
-    /// checkout whose last checkpoint was stopped is left on purpose.
+    /// checkout whose last checkpoint could not preserve the work is
+    /// left on purpose.
     fn drop(&mut self) {
         if self.keep.load(Ordering::SeqCst) {
             return;
@@ -325,7 +345,8 @@ impl Drop for Worktree {
 
 /// Remove a dropped worktree's checkout: `jj workspace forget` plus
 /// the directory, or `git worktree remove` plus the branch when it
-/// holds no commits.
+/// holds no commits. A git checkout that still has uncommitted changes
+/// refuses the plain remove and is left in place.
 fn cleanup(env: &Environment, path: &Path, repo: &Path, vcs: &Vcs) {
     let target = path.to_string_lossy().into_owned();
     match vcs {
@@ -343,9 +364,6 @@ fn cleanup(env: &Environment, path: &Path, repo: &Path, vcs: &Vcs) {
             }
         }
         Vcs::Git { branch, base } => {
-            // A dirty or staged checkout refuses the plain remove,
-            // which the checkpoint could not clean up by committing;
-            // the stale directory is not worth keeping either.
             if run(
                 env,
                 repo,
@@ -353,19 +371,10 @@ fn cleanup(env: &Environment, path: &Path, repo: &Path, vcs: &Vcs) {
                 &["worktree", "remove", &target],
                 DROP_COMMAND_TIMEOUT,
             )
-            .is_err()
-                && run(
-                    env,
-                    repo,
-                    "git",
-                    &["worktree", "remove", "--force", &target],
-                    DROP_COMMAND_TIMEOUT,
-                )
-                .is_err()
+            .is_ok()
             {
-                return;
+                drop_empty_branch(env, repo, branch, base);
             }
-            drop_empty_branch(env, repo, branch, base);
         }
         #[cfg(test)]
         Vcs::Command { program, args } => {
@@ -639,8 +648,21 @@ mod tests {
     }
 
     fn sh(dir: &Path, program: &str, args: &[&str]) -> String {
-        run(&Environment::inherit(), dir, program, args, COMMAND_TIMEOUT)
-            .unwrap_or_else(|err| panic!("{err}"))
+        sh_with(&Environment::inherit(), dir, program, args)
+    }
+
+    fn sh_with(env: &Environment, dir: &Path, program: &str, args: &[&str]) -> String {
+        run(env, dir, program, args, COMMAND_TIMEOUT).unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// The path of `program` found on `PATH`.
+    #[cfg(unix)]
+    fn program_path(program: &str) -> PathBuf {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(program))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| panic!("{program} is not on PATH"))
     }
 
     /// Install a `name` hook in `repo` that marks the returned file,
@@ -724,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dirty_checkout_is_force_removed_with_its_unchanged_branch() {
+    fn a_checkout_with_a_missing_identity_keeps_its_edited_and_new_files() {
         if !has("git") {
             return;
         }
@@ -740,20 +762,57 @@ mod tests {
             &Environment::inherit(),
         )
         .unwrap();
-        // An empty identity makes the checkpoint's commit fail even on
-        // a machine with a global one, so the checkout stays staged
-        // and the plain remove refuses it.
         sh(tree.workdir(), "git", &["config", "user.name", ""]);
         sh(tree.workdir(), "git", &["config", "user.email", ""]);
+        std::fs::write(tree.workdir().join("sub/a.txt"), "edited\n").unwrap();
         std::fs::write(tree.workdir().join("b.txt"), "b\n").unwrap();
         let report = tree.checkpoint();
         assert!(report.contains("could not be committed"), "{report}");
+        assert!(report.contains("is kept"), "{report}");
         let branch = format!("kage/agent-{}", short(id));
         let path = tree.path.clone();
         drop(tree);
         assert!(wait_for_drops(Duration::from_secs(30)));
-        assert!(!path.exists(), "the dirty checkout is removed anyway");
-        assert_eq!(sh(repo.path(), "git", &["branch", "--list", &branch]), "");
+        assert_eq!(
+            std::fs::read_to_string(path.join("sub/a.txt")).unwrap(),
+            "edited\n"
+        );
+        assert_eq!(std::fs::read_to_string(path.join("b.txt")).unwrap(), "b\n");
+        assert!(
+            sh(repo.path(), "git", &["branch", "--list", &branch]).contains(&branch),
+            "the branch was deleted"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_with_a_rejecting_hook_keeps_its_work() {
+        use std::os::unix::fs::PermissionsExt;
+        if !has("git") {
+            return;
+        }
+        let repo = git_repo();
+        let hook = repo.path().join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Worktree::create(
+            repo.path(),
+            dir.path(),
+            SessionId::new(),
+            "general: add b".into(),
+            &CancelFlag::new(),
+            &Environment::inherit(),
+        )
+        .unwrap();
+        std::fs::write(tree.workdir().join("b.txt"), "b\n").unwrap();
+        let report = tree.checkpoint();
+        assert!(report.contains("could not be committed"), "{report}");
+        assert!(report.contains("is kept"), "{report}");
+        let path = tree.path.clone();
+        drop(tree);
+        assert!(wait_for_drops(Duration::from_secs(30)));
+        assert_eq!(std::fs::read_to_string(path.join("b.txt")).unwrap(), "b\n");
     }
 
     #[test]
@@ -790,6 +849,160 @@ mod tests {
         assert!(!path.exists());
         let files = sh(repo.path(), "jj", &["file", "list", "-r", &change]);
         assert!(files.lines().any(|f| f == "b.txt"), "{files}");
+    }
+
+    /// With automatic tracking off, a new file must be recorded in the
+    /// change the report names, alongside an edit to a tracked file.
+    #[cfg(unix)]
+    #[test]
+    fn a_jj_checkpoint_tracks_new_files_when_automatic_tracking_is_off() {
+        if !has("jj") {
+            return;
+        }
+        let repo = tempfile::tempdir().unwrap();
+        let config = repo.path().join("jjconfig.toml");
+        std::fs::write(&config, "[snapshot]\nauto-track = \"none()\"\n").unwrap();
+        let env = Environment::captured(vec![
+            ("HOME".into(), repo.path().as_os_str().to_os_string()),
+            ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+            ("JJ_CONFIG".into(), config.as_os_str().to_os_string()),
+        ]);
+        sh_with(&env, repo.path(), "jj", &["git", "init", "--quiet"]);
+        std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+        sh_with(&env, repo.path(), "jj", &["file", "track", "."]);
+        sh_with(&env, repo.path(), "jj", &["new", "-m", "init"]);
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Worktree::create(
+            repo.path(),
+            dir.path(),
+            SessionId::new(),
+            "general".into(),
+            &CancelFlag::new(),
+            &env,
+        )
+        .unwrap();
+        std::fs::write(tree.workdir().join("a.txt"), "edited\n").unwrap();
+        std::fs::write(tree.workdir().join("b.txt"), "b\n").unwrap();
+        let report = tree.checkpoint();
+        assert!(report.contains("jj change"), "{report}");
+        let change = report
+            .split("jj change ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .unwrap()
+            .to_owned();
+        let path = tree.path.clone();
+        drop(tree);
+        assert!(wait_for_drops(Duration::from_secs(30)));
+        assert!(!path.exists(), "the checkout was not removed");
+        let files = sh_with(&env, repo.path(), "jj", &["file", "list", "-r", &change]);
+        assert!(files.lines().any(|f| f == "b.txt"), "{files}");
+        let text = sh_with(
+            &env,
+            repo.path(),
+            "jj",
+            &["file", "show", "-r", &change, "a.txt"],
+        );
+        assert_eq!(text, "edited");
+        let text = sh_with(
+            &env,
+            repo.path(),
+            "jj",
+            &["file", "show", "-r", &change, "b.txt"],
+        );
+        assert_eq!(text, "b");
+    }
+
+    /// A failed jj checkpoint keeps the checkout so an untracked new
+    /// file is not deleted with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_jj_checkpoint_that_cannot_track_keeps_the_checkout() {
+        use std::os::unix::fs::PermissionsExt;
+        if !has("jj") {
+            return;
+        }
+        let repo = tempfile::tempdir().unwrap();
+        sh(repo.path(), "jj", &["git", "init", "--quiet"]);
+        std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+        let real = program_path("jj");
+        let bin = tempfile::tempdir().unwrap();
+        let fake = bin.path().join("jj");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\ncase \"$1\" in\n  file) exit 1;;\nesac\nexec \"$REAL_JJ\" \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path_var = format!(
+            "{}:{}",
+            bin.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let env = Environment::captured(vec![
+            ("HOME".into(), repo.path().as_os_str().to_os_string()),
+            ("PATH".into(), path_var.into()),
+            ("REAL_JJ".into(), real.into_os_string()),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Worktree::create(
+            repo.path(),
+            dir.path(),
+            SessionId::new(),
+            "general".into(),
+            &CancelFlag::new(),
+            &env,
+        )
+        .unwrap();
+        std::fs::write(tree.workdir().join("b.txt"), "b\n").unwrap();
+        let report = tree.checkpoint();
+        assert!(report.contains("could not be recorded"), "{report}");
+        assert!(report.contains("is kept"), "{report}");
+        let path = tree.path.clone();
+        drop(tree);
+        assert!(wait_for_drops(Duration::from_secs(30)));
+        assert_eq!(std::fs::read_to_string(path.join("b.txt")).unwrap(), "b\n");
+    }
+
+    /// A new file jj refuses to track keeps the checkout, so the file is
+    /// not deleted with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_jj_checkpoint_keeps_a_file_it_cannot_track() {
+        if !has("jj") {
+            return;
+        }
+        let repo = tempfile::tempdir().unwrap();
+        let config = repo.path().join("jjconfig.toml");
+        std::fs::write(
+            &config,
+            "[snapshot]\nauto-track = \"none()\"\nmax-new-file-size = 1\n",
+        )
+        .unwrap();
+        let env = Environment::captured(vec![
+            ("HOME".into(), repo.path().as_os_str().to_os_string()),
+            ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+            ("JJ_CONFIG".into(), config.as_os_str().to_os_string()),
+        ]);
+        sh_with(&env, repo.path(), "jj", &["git", "init", "--quiet"]);
+        sh_with(&env, repo.path(), "jj", &["new", "-m", "init"]);
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Worktree::create(
+            repo.path(),
+            dir.path(),
+            SessionId::new(),
+            "general".into(),
+            &CancelFlag::new(),
+            &env,
+        )
+        .unwrap();
+        std::fs::write(tree.workdir().join("b.txt"), "b\n").unwrap();
+        let report = tree.checkpoint();
+        assert!(report.contains("is kept"), "{report}");
+        let path = tree.path.clone();
+        drop(tree);
+        assert!(wait_for_drops(Duration::from_secs(30)));
+        assert_eq!(std::fs::read_to_string(path.join("b.txt")).unwrap(), "b\n");
     }
 
     #[test]

@@ -2463,3 +2463,74 @@ fn usage_updates_preserve_cost_quality_in_focused_and_aggregate_views() {
     assert!(focused.total_cost.abs() < f64::EPSILON);
     assert_eq!(focused.cost_status, CostStatus::Incomplete);
 }
+
+#[test]
+fn a_finished_agent_refuses_a_slash_skill() {
+    use kage_core::skills::Skill;
+
+    let (mut app, rx, events, child) = focused_app();
+    app.set_skills(vec![Skill {
+        name: "review".into(),
+        description: "review things".into(),
+        body: "Review carefully.".into(),
+        disable_model_invocation: false,
+        path: std::path::PathBuf::from("/skills/review"),
+    }]);
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+
+    app.handle_submit("/review the input box".into(), false);
+
+    assert!(rx_idle(&rx), "a finished agent must not be prompted");
+    assert_eq!(app.input.text(), "/review the input box");
+}
+
+#[test]
+fn an_mcp_prompt_with_a_finished_agent_focused_goes_to_the_main_session() {
+    use kage_core::protocol::{McpPrompt, McpServerInfo, McpServerStatus};
+    let (mut app, rx, events, child) = focused_app();
+    let prompt = McpPrompt {
+        name: "simple_prompt".into(),
+        description: None,
+        arguments: Vec::new(),
+    };
+    feed(
+        &mut app,
+        &events,
+        vec![
+            kage_core::protocol::HostEvent::McpServers {
+                servers: vec![McpServerInfo {
+                    name: "everything".into(),
+                    status: McpServerStatus::Connected,
+                    tools: 0,
+                    resources: Vec::new(),
+                    templates: Vec::new(),
+                    prompts: vec![prompt],
+                }],
+            }
+            .into(),
+        ],
+    );
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+
+    app.handle_submit("/everything:simple_prompt".into(), false);
+
+    assert_eq!(
+        rx.try_recv(),
+        Ok(RunRequest::Submit {
+            text: "/everything:simple_prompt".into(),
+            images: Vec::new(),
+            queue: true,
+            session: None,
+        })
+    );
+}

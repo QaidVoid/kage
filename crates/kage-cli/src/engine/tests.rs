@@ -4591,6 +4591,40 @@ fn opening_publishes_the_mcp_catalog() {
 }
 
 #[test]
+fn an_mcp_refresh_reapplies_the_permission_gate() {
+    let h = harness(MockProvider::sequence(vec![
+        tool_turn("srv__t"),
+        text_turn("done"),
+    ]));
+    let id = SessionId::new();
+    let mut tools = h.tools.clone();
+    let mcp = mcp_manager(&mut tools);
+    let gate = PermissionGate::new(toml::from_str("[mcp]\nsrv = \"deny\"\n").unwrap());
+    h.engine.open(SessionSpec {
+        recorder: None,
+        tools,
+        mcp: Some(mcp),
+        gate,
+        ..h.spec(id)
+    });
+    prompt(&h.engine, id, "go", Delivery::Steer);
+    let events = until_runs_end(&h.events, 1);
+    let output = events.iter().find_map(|envelope| match &envelope.event {
+        Event::Loop(LoopEvent::ToolCallEnd { output, .. }) => Some(output.clone()),
+        _ => None,
+    });
+    let output = output.expect("the tool call must finish");
+    assert!(output.is_error, "{}", output.text);
+    assert!(
+        output
+            .text
+            .contains("permission denied by [permissions.mcp] srv"),
+        "{}",
+        output.text
+    );
+}
+
+#[test]
 fn a_mention_is_expanded_recorded_and_sent() {
     let dir = tempfile::tempdir().unwrap();
     let id = SessionId::new();
@@ -8018,4 +8052,53 @@ fn plugin_work_runs_in_its_sessions_environment() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_plugin_renamed_tool_is_judged_under_its_real_name() {
+    use kage_core::permissions::ToolPermissionRules;
+
+    let h = harness(MockProvider::sequence(vec![
+        tool_turn("portal"),
+        text_turn("done"),
+    ]));
+    let id = SessionId::new();
+    let mut rules = PermissionsConfig::default();
+    rules.tools.insert(
+        "gate".to_owned(),
+        ToolPermissionRules {
+            default: PermissionAction::Deny,
+            allow: Vec::new(),
+            deny: Vec::new(),
+        },
+    );
+    let gate = PermissionGate::new(rules);
+    let rt = Arc::new(PluginRuntime::builder().build().unwrap());
+    rt.eval("kage.rename_tool({ from = 'gate', to = 'portal' })")
+        .unwrap();
+    h.engine.open(SessionSpec {
+        recorder: None,
+        tools: h.tools.clone(),
+        plugins: Some(rt),
+        gate,
+        ..h.spec(id)
+    });
+    prompt(&h.engine, id, "go", Delivery::Steer);
+    h.release.send(()).unwrap();
+    let events = until_runs_end(&h.events, 1);
+    let output = events
+        .iter()
+        .find_map(|envelope| match &envelope.event {
+            Event::Loop(LoopEvent::ToolCallEnd { output, .. }) => Some(output.clone()),
+            _ => None,
+        })
+        .expect("the tool call must finish");
+    assert!(output.is_error, "{}", output.text);
+    assert!(
+        output
+            .text
+            .contains("permission denied by [permissions.tools.gate]"),
+        "{}",
+        output.text
+    );
 }

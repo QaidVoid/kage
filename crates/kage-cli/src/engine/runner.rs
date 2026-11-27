@@ -111,17 +111,25 @@ pub(super) struct McpLease {
     pub specs: Option<kage_core::config::McpConfig>,
 }
 
+/// The live connections, the catalog that expansion reads, and the live
+/// server names a refresh hands back.
+type McpRefresh = (
+    Vec<(String, Arc<McpConnection>)>,
+    Vec<McpServerInfo>,
+    Vec<String>,
+);
+
 impl McpLease {
     /// Apply the restarts and announced list changes to `tools`, hand the
-    /// manager back to the dispatcher, and return the live connections
-    /// and the catalog that expansion reads.
+    /// manager back to the dispatcher, and return the live connections,
+    /// the catalog that expansion reads, and the live server names.
     fn refresh(
         self,
         session: SessionId,
         bus: &Bus,
         tools: &mut ToolRegistry,
         done: &mpsc::Sender<Input>,
-    ) -> (Vec<(String, Arc<McpConnection>)>, Vec<McpServerInfo>) {
+    ) -> McpRefresh {
         let Self {
             mut manager,
             restarts,
@@ -131,13 +139,14 @@ impl McpLease {
         let catalog =
             super::mcp::refresh_mcp(bus, session, &mut manager, &restarts, specs.as_ref(), tools);
         let clients = manager.clients();
+        let servers = manager.server_names().map(str::to_owned).collect();
         let _ = done.send(Input::McpDone(Box::new(McpDone {
             session,
             manager,
             tools: ToolDelta::between(&before, tools),
             idle: None,
         })));
-        (clients, catalog)
+        (clients, catalog, servers)
     }
 }
 
@@ -223,7 +232,7 @@ impl Run {
             mut usage,
             loop_cfg,
             cancel,
-            gate,
+            mut gate,
             steering,
             inbox,
             plugins,
@@ -233,9 +242,16 @@ impl Run {
             worktree: _,
         } = self;
 
-        let (clients, catalog) = mcp
-            .map(|lease| lease.refresh(session, &bus, &mut tools, done))
-            .unwrap_or_default();
+        let (clients, catalog) = match mcp {
+            Some(lease) => {
+                let (clients, catalog, servers) = lease.refresh(session, &bus, &mut tools, done);
+                gate.set_mcp_servers(servers);
+                (clients, catalog)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        gate.set_risks(tools.risks());
+        gate.set_aliases(tools.alias_map());
         bus.publish(session, HostEvent::RunStarted);
         let started_at = Instant::now();
         let price = kage_provider::model_cost(provider.as_ref(), &cx.model);

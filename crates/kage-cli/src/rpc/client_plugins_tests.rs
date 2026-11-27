@@ -205,6 +205,14 @@ fn a_predicate_hook_reads_the_boolean_reply() {
         .dispatch_predicate("tool_call", &Value::Null)
         .unwrap_err();
     assert!(err.to_string().contains("predicate"), "{err}");
+
+    let (plugins, _owner) = owner_answering(Value::Null);
+    assert!(
+        !plugins
+            .dispatch_predicate("tool_call", &json!({ "a": 1 }))
+            .unwrap(),
+        "a null reply is no opinion, not a host error"
+    );
 }
 
 #[test]

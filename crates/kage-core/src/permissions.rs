@@ -158,16 +158,26 @@ impl PermissionsConfig {
     }
 
     /// The string glob patterns match against for one tool input:
-    /// the `command` field when the input carries one (shell-style
-    /// tools), otherwise the compact JSON encoding of the whole
-    /// input, with object keys sorted so the same input yields the
-    /// same subject however it was ordered.
+    /// the `command` field for the `shell` tool, otherwise the
+    /// compact JSON encoding of the whole input, with object keys
+    /// sorted so the same input yields the same subject however it
+    /// was ordered. Other tools ignore a `command` field they do not
+    /// use, so it cannot hide the input they act on.
     #[must_use]
-    pub fn subject_for(input: &serde_json::Value) -> String {
-        match input.get("command").and_then(serde_json::Value::as_str) {
-            Some(command) => command.to_owned(),
-            None => canonical(input).to_string(),
+    pub fn subject_for_tool(tool: &str, input: &serde_json::Value) -> String {
+        if tool == "shell"
+            && let Some(command) = input.get("command").and_then(serde_json::Value::as_str)
+        {
+            return command.to_owned();
         }
+        canonical(input).to_string()
+    }
+
+    /// The subject for a `read` call on `path`, matching the canonical
+    /// input JSON the read tool is judged on.
+    #[must_use]
+    pub fn read_subject(path: &str) -> String {
+        Self::subject_for_tool("read", &serde_json::json!({ "path": path }))
     }
 }
 
@@ -309,25 +319,40 @@ mod tests {
     }
 
     #[test]
-    fn subject_for_canonicalizes_key_order() {
+    fn subject_for_tool_canonicalizes_key_order() {
         // The subject is canonicalized with sorted object keys, so a
         // deny pattern written to mirror the model's emission order
         // still matches the canonical subject.
         let input = serde_json::json!({"path": "/tmp/a", "content": "data"});
         assert_eq!(
-            PermissionsConfig::subject_for(&input),
+            PermissionsConfig::subject_for_tool("write", &input),
             r#"{"content":"data","path":"/tmp/a"}"#
         );
     }
 
     #[test]
-    fn subject_prefers_command_field() {
+    fn subject_prefers_command_only_for_shell() {
         let input = serde_json::json!({"command": "cargo test", "timeout": 30});
-        assert_eq!(PermissionsConfig::subject_for(&input), "cargo test");
+        assert_eq!(
+            PermissionsConfig::subject_for_tool("shell", &input),
+            "cargo test"
+        );
+        assert_eq!(
+            PermissionsConfig::subject_for_tool("write", &input),
+            r#"{"command":"cargo test","timeout":30}"#
+        );
         let input = serde_json::json!({"path": "src/main.rs"});
         assert_eq!(
-            PermissionsConfig::subject_for(&input),
+            PermissionsConfig::subject_for_tool("read", &input),
             r#"{"path":"src/main.rs"}"#
+        );
+    }
+
+    #[test]
+    fn read_subject_is_the_canonical_read_input() {
+        assert_eq!(
+            PermissionsConfig::read_subject("secret.txt"),
+            r#"{"path":"secret.txt"}"#
         );
     }
 

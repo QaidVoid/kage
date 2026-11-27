@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use kage_core::ToolSpec;
+use kage_core::{Risk, ToolSpec};
 
 use crate::Tool;
 
@@ -364,6 +364,15 @@ impl ToolRegistry {
     /// Iterate registered tool names.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.tools.keys().map(String::as_str)
+    }
+
+    /// The risk of each registered tool, keyed by its real name.
+    #[must_use]
+    pub fn risks(&self) -> BTreeMap<String, Risk> {
+        self.tools
+            .iter()
+            .map(|(name, tool)| (name.clone(), tool.risk()))
+            .collect()
     }
 
     /// Snapshot of all registered tools as [`ToolSpec`]s for the

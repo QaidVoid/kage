@@ -15,7 +15,7 @@ use kage_core::{Risk, ToolOutput, ToolUpdate, reaper, sync::lock};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::{ExecMode, Tool, ToolContext, ToolError, resolve, schema_for};
+use crate::{ExecMode, Tool, ToolContext, ToolError, schema_for};
 
 /// The shell the tool runs commands with when none is configured.
 #[cfg(unix)]
@@ -102,6 +102,10 @@ fn describe_shell(shell: &str, timeout_ms: u64, max_output_bytes: usize) -> Stri
          exit code. Default timeout is {}; output is truncated at {}.",
         super::human_ms(timeout_ms),
         super::human_bytes(max_output_bytes as u64)
+    );
+    out.push_str(
+        " The command body runs unsandboxed: path confinement applies only to the working \
+         directory, not to what the command does.",
     );
     match shell.trim_end_matches(".exe") {
         "fish" => out.push_str(
@@ -212,7 +216,7 @@ impl Tool for ShellTool {
         let input: ShellInput = serde_json::from_value(input)?;
         let timeout = Duration::from_millis(input.timeout_ms.unwrap_or(self.timeout_ms));
         let cwd = match &input.cwd {
-            Some(c) => resolve(cx.workdir(), Path::new(c))?,
+            Some(c) => cx.resolve_path(Path::new(c))?,
             None => cx.workdir().to_path_buf(),
         };
         run_command(
@@ -862,6 +866,34 @@ mod tests {
         .unwrap();
         assert!(!out.is_error);
         assert!(out.text.contains('x'));
+    }
+
+    fn run_confined(workdir: &Path, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        let cancel = CancelFlag::new();
+        let cx = ToolContext::new(workdir, &cancel).with_confine();
+        ShellTool::default().execute(input, &cx)
+    }
+
+    #[test]
+    fn a_confined_cwd_cannot_escape_the_workdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let err =
+            run_confined(dir.path(), serde_json::json!({"command":"pwd","cwd":".."})).unwrap_err();
+        assert!(matches!(err, ToolError::Path { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_confined_cwd_inside_the_workdir_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("sub/marker.txt"), "inside").unwrap();
+        let out = run_confined(
+            dir.path(),
+            serde_json::json!({"command":"cat marker.txt","cwd":"sub"}),
+        )
+        .unwrap();
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("inside"), "{}", out.text);
     }
 
     #[cfg(unix)]

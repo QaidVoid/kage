@@ -202,8 +202,14 @@ impl PermissionGate {
     /// means no aliases are known.
     #[must_use]
     pub(crate) fn with_aliases(mut self, aliases: BTreeMap<String, String>) -> Self {
-        self.aliases = Arc::new(aliases);
+        self.set_aliases(aliases);
         self
+    }
+
+    /// [`Self::with_aliases`] in place, after a run learns the
+    /// registry's aliases.
+    pub(crate) fn set_aliases(&mut self, aliases: BTreeMap<String, String>) {
+        self.aliases = Arc::new(aliases);
     }
 
     /// The name a call should be judged under: the tool's real name if
@@ -433,7 +439,7 @@ impl Hooks for PermissionGate {
         let mode = self
             .mode()
             .filter(|mode| !(*mode == PermissionAction::Deny && reads));
-        let subject = PermissionsConfig::subject_for(input);
+        let subject = PermissionsConfig::subject_for_tool(name, input);
         let configured = self.configured_action(name, &subject);
         let denied = mode == Some(PermissionAction::Deny) || configured.0 == PermissionAction::Deny;
         // A question is the user's own say; there is nothing to approve
@@ -1272,6 +1278,38 @@ mod tests {
             aliased.text,
             "`shell`: permission denied by [permissions.tools.shell]"
         );
+    }
+
+    #[test]
+    fn a_non_command_tool_is_judged_on_its_whole_input() {
+        let mut rules = PermissionsConfig::default();
+        rules.tools.insert(
+            "write".to_owned(),
+            ToolPermissionRules {
+                default: PermissionAction::Allow,
+                allow: Vec::new(),
+                deny: vec!["*secret.txt*".to_owned()],
+            },
+        );
+        let mut gate = PermissionGate::new(rules);
+        for input in [
+            serde_json::json!({"path": "secret.txt", "content": "x"}),
+            serde_json::json!({
+                "path": "secret.txt",
+                "content": "x",
+                "command": "benign",
+            }),
+        ] {
+            let out = gate
+                .before_tool_call(&kage_core::ToolCallId::new("call"), "write", &input)
+                .expect("the path deny must still match");
+            assert!(out.is_error);
+            assert!(
+                out.text.contains("[permissions.tools.write]"),
+                "{}",
+                out.text
+            );
+        }
     }
 
     /// A rule that allows must not turn into an ask for the alias

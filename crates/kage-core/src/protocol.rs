@@ -116,9 +116,15 @@ pub fn with_canonical_tool_names(
     canonical: &BTreeMap<String, String>,
 ) -> Envelope {
     let resolve = |name: &mut String| {
-        if let Some(real) = canonical.get(name.as_str()) {
-            *name = real.clone();
+        let mut current = name.clone();
+        let mut visited = std::collections::BTreeSet::new();
+        while visited.insert(current.clone()) {
+            let Some(real) = canonical.get(&current) else {
+                break;
+            };
+            current.clone_from(real);
         }
+        *name = current;
     };
     match &mut envelope.event {
         Event::Loop(
@@ -1472,6 +1478,46 @@ mod tests {
         );
         match env.event {
             Event::Loop(LoopEvent::ToolCallStart { name, .. }) => assert_eq!(name, "grep"),
+            other => panic!("expected a tool call start, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn canonical_names_follow_alias_chains() {
+        let canonical = BTreeMap::from([
+            ("a".to_owned(), "b".to_owned()),
+            ("b".to_owned(), "c".to_owned()),
+        ]);
+        let env = with_canonical_tool_names(
+            envelope(LoopEvent::ToolCallStart {
+                id: ToolCallId::new("call-1"),
+                name: "a".into(),
+                input_partial: serde_json::json!({}),
+            }),
+            &canonical,
+        );
+        match env.event {
+            Event::Loop(LoopEvent::ToolCallStart { name, .. }) => assert_eq!(name, "c"),
+            other => panic!("expected a tool call start, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn canonical_names_stop_on_a_cycle() {
+        let canonical = BTreeMap::from([
+            ("a".to_owned(), "b".to_owned()),
+            ("b".to_owned(), "a".to_owned()),
+        ]);
+        let env = with_canonical_tool_names(
+            envelope(LoopEvent::ToolCallStart {
+                id: ToolCallId::new("call-1"),
+                name: "a".into(),
+                input_partial: serde_json::json!({}),
+            }),
+            &canonical,
+        );
+        match env.event {
+            Event::Loop(LoopEvent::ToolCallStart { name, .. }) => assert_eq!(name, "a"),
             other => panic!("expected a tool call start, got {other:?}"),
         }
     }

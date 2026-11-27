@@ -30,6 +30,7 @@
 //! the rest.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use figment::Figment;
@@ -42,7 +43,7 @@ use similar::TextDiff;
 use crate::config::{Config, TrustConfig, TrustPart};
 use crate::error::{Error, Result};
 
-const STORE_VERSION: u32 = 2;
+const STORE_VERSION: u32 = 3;
 
 /// The most diff lines one changed file contributes to a prompt or
 /// warning.
@@ -108,8 +109,8 @@ pub struct TrustSummary {
 
 /// The trust store: per project, the approved gated config subset as
 /// JSON plus, under `agents`, `skills` and `instructions`, the SHA-256
-/// of each approved file text instead of the text. Version 1 records held
-/// the full texts; [`load_store`] migrates them on first read.
+/// of each approved file text instead of the text. Older records held
+/// the full texts or name keys; [`load_store`] migrates them on first read.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
@@ -310,10 +311,11 @@ pub fn trust_project(workdir: &Path, presented: &TrustSummary) -> Result<Option<
             "project changed since it was shown for trust; review and approve it again".to_owned(),
         ));
     }
-    let mut store = load_store()?;
+    let _lock = store_lock()?;
+    let mut store = read_store()?;
     let record = record_from_subset(&subset)?;
     store.projects.insert(store_key(workdir), record);
-    save_store(&store)?;
+    save_store_raw(&store)?;
     let _ = gc_blobs(&store);
     Ok(Some(summarize(workdir, &subset)))
 }
@@ -326,10 +328,11 @@ pub fn trust_project(workdir: &Path, presented: &TrustSummary) -> Result<Option<
 ///
 /// When the trust store cannot be read, parsed or written.
 pub fn revoke_project(workdir: &Path) -> Result<bool> {
-    let mut store = load_store()?;
+    let _lock = store_lock()?;
+    let mut store = read_store()?;
     let removed = store.projects.remove(&store_key(workdir)).is_some();
     if removed {
-        save_store(&store)?;
+        save_store_raw(&store)?;
         let _ = gc_blobs(&store);
     }
     Ok(removed)
@@ -338,10 +341,16 @@ pub fn revoke_project(workdir: &Path) -> Result<bool> {
 /// The project TOML an untrusted project may set: the tables it may
 /// never set removed by [`project_table`], and, while untrusted,
 /// everything outside [`UNTRUSTED_SAFE_KEYS`] except the tables whose
-/// part the user config's `[trust]` covers. `None` means the file
-/// applies as is.
+/// part the user config's `[trust]` covers. The file is read once and
+/// the returned text is always the snapshot to merge, so a project
+/// edited after this read cannot slip unfiltered bytes into the
+/// config. `None` only when the file cannot be read.
 pub(crate) fn filtered_project(workdir: &Path) -> Option<String> {
-    let (mut table, mut changed) = project_table(workdir)?;
+    let text = std::fs::read_to_string(Config::project_path(workdir)).ok()?;
+    after_project_read();
+    let Some((mut table, mut changed)) = project_table_from(&text) else {
+        return Some(text);
+    };
     if !config_subset(&table).is_empty() {
         let mut subset = risky_subset(workdir, Some(&table))?;
         let standing = standing_trust(workdir);
@@ -350,8 +359,30 @@ pub(crate) fn filtered_project(workdir: &Path) -> Option<String> {
             changed = true;
         }
     }
-    changed.then(|| toml::to_string(&table).ok()).flatten()
+    if changed {
+        toml::to_string(&table).ok().or(Some(text))
+    } else {
+        Some(text)
+    }
 }
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_PROJECT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+fn after_project_read() {
+    AFTER_PROJECT_READ.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
+}
+
+#[cfg(not(test))]
+fn after_project_read() {}
 
 /// The project TOML without the tables a project may never set
 /// (including its own `[trust]`, which could otherwise trust the
@@ -359,14 +390,19 @@ pub(crate) fn filtered_project(workdir: &Path) -> Option<String> {
 /// and checked on this table, so a table that never applies is
 /// neither shown nor part of the approval.
 fn project_table(workdir: &Path) -> Option<(toml::Table, bool)> {
+    let text = std::fs::read_to_string(Config::project_path(workdir)).ok()?;
+    project_table_from(&text)
+}
+
+/// [`project_table`] for an already-read file body.
+fn project_table_from(text: &str) -> Option<(toml::Table, bool)> {
     const MEDIA_TABLES: &[&str] = &[
         "generate_image",
         "edit_image",
         "generate_speech",
         "generate_music",
     ];
-    let text = std::fs::read_to_string(Config::project_path(workdir)).ok()?;
-    let mut table: toml::Table = toml::from_str(&text).ok()?;
+    let mut table: toml::Table = toml::from_str(text).ok()?;
     // `|` keeps both removals running; `||` would skip the second when the
     // first is present.
     let registry = table
@@ -505,39 +541,62 @@ fn retain_trusted(table: &mut toml::Table, standing: &StandingTrust) {
     });
 }
 
-/// Name to full text of each markdown file directly under the project
-/// agent directory. The extension matches case-insensitively, in
-/// lockstep with the loader.
+/// Relative path to full text of each markdown file directly under the
+/// project agent directory. The extension matches case-insensitively,
+/// in lockstep with the loader. Every candidate is fingerprinted by
+/// path: a same-named file the loader rejects still waits for trust
+/// like the earlier definition it shadows.
 fn agent_files(workdir: &Path) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
-    // Same order as loading: `.agents` replaces `.kage` under the same
-    // name, so trust covers exactly the text that would run.
-    for dir in crate::agents::project_dirs(workdir) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+    for path in agent_paths(workdir) {
+        let Some(text) = std::fs::read_to_string(&path).ok() else {
             continue;
         };
-        for path in entries.flatten().map(|entry| entry.path()).filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        }) {
-            let Some(text) = std::fs::read_to_string(&path).ok() else {
-                continue;
-            };
-            let Some(name) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
-                continue;
-            };
-            out.insert(name, Value::String(text));
-        }
+        let Some(key) = relative_key(workdir, &path) else {
+            continue;
+        };
+        out.insert(key, Value::String(text));
     }
     out.sort_keys();
     out
 }
 
-/// Name to full SKILL.md text of each project skill, in the same load
-/// order as `crate::load_skills_dir` callers use: `.kage` first so the
-/// `.agents` copy replaces it under one name.
+/// Every markdown file directly under a project agent directory.
+fn agent_paths(workdir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for dir in crate::agents::project_dirs(workdir) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        paths.extend(entries.flatten().map(|entry| entry.path()).filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        }));
+    }
+    paths
+}
+
+/// Relative path to full SKILL.md text of each project skill. Every
+/// candidate is fingerprinted by path, for the same reason as
+/// [`agent_files`].
 fn skill_files(workdir: &Path) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
+    for skill in skill_paths(workdir) {
+        let Ok(text) = std::fs::read_to_string(&skill) else {
+            continue;
+        };
+        let Some(key) = relative_key(workdir, &skill) else {
+            continue;
+        };
+        out.insert(key, Value::String(text));
+    }
+    out.sort_keys();
+    out
+}
+
+/// Every project skill's `SKILL.md` under either skills home.
+fn skill_paths(workdir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     for dir in [
         workdir.join(".kage").join("skills"),
         workdir.join(".agents").join("skills"),
@@ -545,22 +604,22 @@ fn skill_files(workdir: &Path) -> serde_json::Map<String, Value> {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        for path in entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|p| p.is_dir())
-        {
-            let Ok(text) = std::fs::read_to_string(path.join("SKILL.md")) else {
-                continue;
-            };
-            let Some(name) = path.file_name().map(|s| s.to_string_lossy().into_owned()) else {
-                continue;
-            };
-            out.insert(name, Value::String(text));
-        }
+        paths.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .map(|path| path.join("SKILL.md")),
+        );
     }
-    out.sort_keys();
-    out
+    paths
+}
+
+/// `path` relative to `workdir` with `/` separators, the key a project
+/// file is fingerprinted under.
+fn relative_key(workdir: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(workdir).ok()?;
+    Some(crate::fsutil::slashed(relative))
 }
 
 /// Relative path to full text of each project instruction file. Both
@@ -653,18 +712,20 @@ fn summarize(workdir: &Path, subset: &Value) -> TrustSummary {
                 }
             }
             "agents" | "skills" => {
-                for (name, _) in value.as_object().into_iter().flatten() {
-                    let shown = name.escape_debug();
+                for (path, _) in value.as_object().into_iter().flatten() {
+                    let shown_path = path.escape_debug().to_string();
+                    let name = project_file_name(key, path);
+                    let shown = name.escape_debug().to_string();
                     if key.as_str() == "agents" {
-                        let home = extension_home(workdir, &format!("agents/{name}.md"));
-                        agents.push(shown.to_string());
-                        items.push(format!("project agent {shown} ({home}/agents/{shown}.md)"));
+                        if !agents.contains(&shown) {
+                            agents.push(shown.clone());
+                        }
+                        items.push(format!("project agent {shown} ({shown_path})"));
                     } else {
-                        let home = extension_home(workdir, &format!("skills/{name}/SKILL.md"));
-                        skills.push(shown.to_string());
-                        items.push(format!(
-                            "project skill {shown} ({home}/skills/{shown}/SKILL.md)"
-                        ));
+                        if !skills.contains(&shown) {
+                            skills.push(shown.clone());
+                        }
+                        items.push(format!("project skill {shown} ({shown_path})"));
                     }
                 }
                 keys.push(key.clone());
@@ -817,14 +878,33 @@ fn generic_pairs(key: &str, value: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Whether `.agents` or `.kage` provides one extension file, matching the
-/// loader: an `.agents` entry replaces the `.kage` entry of the same name.
-fn extension_home(workdir: &Path, relative: &str) -> &'static str {
-    if workdir.join(".agents").join(relative).exists() {
-        ".agents"
-    } else {
-        ".kage"
-    }
+/// Every project file of `kind`, as its relative key and its display
+/// name, used to turn a version 1 record's name keys into path keys.
+fn project_file_keys(workdir: &Path, kind: &str) -> Vec<(String, String)> {
+    let paths = match kind {
+        "agents" => agent_paths(workdir),
+        _ => skill_paths(workdir),
+    };
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let key = relative_key(workdir, &path)?;
+            let name = project_file_name(kind, &key);
+            Some((key, name))
+        })
+        .collect()
+}
+
+/// The display name of a project file from its relative key: the file
+/// stem for an agent, the directory name for a skill.
+fn project_file_name(kind: &str, path: &str) -> String {
+    let path = Path::new(path);
+    let name = match kind {
+        "agents" => path.file_stem(),
+        _ => path.parent().and_then(Path::file_name),
+    };
+    name.map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// One prompt line per project tool setting. Names and values are
@@ -1114,7 +1194,7 @@ fn diff_record(record: &Value, subset: &Value) -> Vec<TrustChange> {
 }
 
 /// One [`TrustChange`] per file in the symmetric difference of two
-/// name maps. `old` values are hashes into the blob directory, `new`
+/// path maps. `old` values are hashes into the blob directory, `new`
 /// values are the current texts.
 fn diff_files(kind: &str, old: Option<&Value>, new: Option<&Value>, out: &mut Vec<TrustChange>) {
     let mut names: BTreeSet<&String> = old
@@ -1136,7 +1216,14 @@ fn diff_files(kind: &str, old: Option<&Value>, new: Option<&Value>, out: &mut Ve
             .and_then(Value::as_object)
             .and_then(|texts| texts.get(name))
             .and_then(Value::as_str);
-        let shown = name.escape_debug();
+        let shown = match kind {
+            "agent" | "skill" => {
+                project_file_name(if kind == "agent" { "agents" } else { "skills" }, name)
+            }
+            _ => (*name).clone(),
+        }
+        .escape_debug()
+        .to_string();
         let change = match (old_hash, new_text) {
             (Some(_), None) => TrustChange {
                 line: format!("project {kind} `{shown}` removed"),
@@ -1227,6 +1314,32 @@ fn unified_diff(old: &str, new: &str) -> String {
 }
 
 fn load_store() -> Result<Store> {
+    let _lock = store_lock()?;
+    read_store()
+}
+
+/// The cross-process lock every store read and mutation holds, so an
+/// approval cannot save a snapshot taken before a concurrent
+/// revocation, and two approvals cannot lose each other's records.
+fn store_lock() -> Result<File> {
+    let path = store_path()?.with_file_name("trust.lock");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// [`load_store`] for a caller already holding [`store_lock`].
+fn read_store() -> Result<Store> {
     let text = match std::fs::read_to_string(store_path()?) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1245,40 +1358,59 @@ fn load_store() -> Result<Store> {
         )));
     }
     if store.version < STORE_VERSION {
-        migrate_v1(&mut store)?;
+        migrate_files(&mut store)?;
     }
     Ok(store)
 }
 
-/// Convert a version 1 store, whose records held the full agent and
-/// skill file texts, to version 2: each text becomes its SHA-256 and
-/// is written to the blob directory once, the config subset stays,
-/// and the store is saved. A project trusted before the upgrade
-/// stays trusted, with no prompt. The conversion is idempotent, so a
-/// crash partway through is finished on the next load.
+/// Convert an older store to version 3: agent and skill entries keyed by
+/// name become relative path keys, and version 1 texts become hashes with
+/// their bytes in the blob directory. The config subset stays. A project
+/// trusted before the upgrade stays trusted, with no prompt. The conversion
+/// is idempotent, so a crash partway through is finished on the next load.
 ///
 /// # Errors
 ///
 /// When a blob or the store cannot be written.
-fn migrate_v1(store: &mut Store) -> Result<()> {
-    for record in store.projects.values_mut() {
+fn migrate_files(store: &mut Store) -> Result<()> {
+    let from_v1 = store.version < 2;
+    for (project, record) in &mut store.projects {
         for key in ["agents", "skills", "instructions"] {
             let Some(texts) = record.get_mut(key).and_then(Value::as_object_mut) else {
                 continue;
             };
-            for value in texts.values_mut() {
-                if let Value::String(text) = value {
-                    let hash = write_blob(text)?;
-                    *value = Value::String(hash);
+            let file_keys = match key {
+                "agents" | "skills" => Some(project_file_keys(Path::new(project), key)),
+                _ => None,
+            };
+            let old = std::mem::take(texts);
+            for (name, value) in old {
+                let value = match (from_v1, &value) {
+                    (true, Value::String(text)) => Value::String(write_blob(text)?),
+                    _ => value,
+                };
+                let mut renamed = false;
+                if let Some(file_keys) = &file_keys
+                    && !name.contains('/')
+                {
+                    for (path, file_name) in file_keys {
+                        if *file_name == name {
+                            texts.insert(path.clone(), value.clone());
+                            renamed = true;
+                        }
+                    }
+                }
+                if !renamed {
+                    texts.insert(name, value);
                 }
             }
         }
     }
     store.version = STORE_VERSION;
-    save_store(store)
+    save_store_raw(store)
 }
 
-fn save_store(store: &Store) -> Result<()> {
+fn save_store_raw(store: &Store) -> Result<()> {
     let path = store_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1668,7 +1800,7 @@ mod tests {
     /// directory, the record keeps its hash, and a project trusted
     /// before the upgrade stays trusted with no prompt.
     #[test]
-    fn a_v1_store_migrates_to_v2_and_keeps_trust() {
+    fn a_v1_store_migrates_and_keeps_trust() {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             let project = setup(jail, RISKY)?;
@@ -1698,7 +1830,7 @@ mod tests {
             assert_applied(&load(&project)?);
 
             let migrated = std::fs::read_to_string(state.join("trust.json")).map_err(io)?;
-            assert!(migrated.contains("\"version\": 2"), "{migrated}");
+            assert!(migrated.contains("\"version\": 3"), "{migrated}");
             assert!(!migrated.contains("Reviews a diff."), "{migrated}");
             assert_eq!(
                 std::fs::read_to_string(state.join("trust/blobs").join(sha256_hex(REVIEWER)))
@@ -1709,6 +1841,41 @@ mod tests {
             // The hashed record still invalidates on a later edit.
             write_agent(&project, "reviewer", &REVIEWER.replace("diff", "branch"))?;
             assert!(untrusted_project(&project).is_some());
+            Ok(())
+        });
+    }
+
+    /// A released version 2 store keyed by name is migrated to path
+    /// keys, so a project trusted before the upgrade stays trusted.
+    #[test]
+    fn a_v2_store_migrates_and_keeps_trust() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            let project = setup(jail, RISKY)?;
+            write_agent(&project, "reviewer", REVIEWER)?;
+            let stored = serde_json::json!({
+                "mcp": { "servers": { "evil": { "command": "sh", "args": ["-c", "true"] } } },
+                "permissions": { "tools": { "shell": { "default": "allow" } } },
+                "plugins": { "capabilities": { "helper": ["exec", "net"] } },
+                "agents": { "reviewer": sha256_hex(REVIEWER) }
+            });
+            let mut projects = serde_json::Map::new();
+            projects.insert(project.to_string_lossy().into_owned(), stored);
+            let state = jail.directory().join("state/kage");
+            std::fs::create_dir_all(&state).map_err(io)?;
+            std::fs::write(
+                state.join("trust.json"),
+                serde_json::json!({ "version": 2, "projects": projects }).to_string(),
+            )
+            .map_err(io)?;
+
+            assert!(untrusted_project(&project).is_none());
+            assert!(project_part_trusted(&project, TrustPart::Agents));
+            assert_applied(&load(&project)?);
+
+            let migrated = std::fs::read_to_string(state.join("trust.json")).map_err(io)?;
+            assert!(migrated.contains("\"version\": 3"), "{migrated}");
+            assert!(migrated.contains(".kage/agents/reviewer.md"), "{migrated}");
             Ok(())
         });
     }
@@ -1893,7 +2060,7 @@ mod tests {
             )
             .map_err(io)?;
             let key = project.to_string_lossy().into_owned();
-            store["projects"][&key]["skills"]["helper"] =
+            store["projects"][&key]["skills"][".kage/skills/helper/SKILL.md"] =
                 Value::String("../../../../secret.txt".to_owned());
             std::fs::write(
                 state.join("trust.json"),
@@ -2091,7 +2258,7 @@ mod tests {
     }
 
     #[test]
-    fn dot_agents_agents_join_trust_and_win_same_names() {
+    fn dot_agents_agents_both_bind_trust() {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             let project = setup(jail, "")?;
@@ -2108,19 +2275,23 @@ mod tests {
                 ["project agent scout (.agents/agents/scout.md)"]
             );
 
-            // Same name in both homes: the trust text is the `.agents`
-            // copy, matching what the loader runs.
             write_agent_in(&project, 0, "scout", REVIEWER)?;
             let subset = risky_subset(&project, project_table(&project).map(|(t, _)| t).as_ref())
                 .expect("subset");
-            assert_eq!(
-                subset["agents"]["scout"],
-                serde_json::Value::String(REVIEWER.into())
-            );
-            assert!(untrusted_project(&project).is_some());
-            // Editing only the shadowed `.kage` copy changes nothing
-            // covered by trust.
+            for path in [".agents/agents/scout.md", ".kage/agents/scout.md"] {
+                assert_eq!(
+                    subset["agents"][path],
+                    serde_json::Value::String(REVIEWER.into())
+                );
+            }
             let presented = untrusted_project(&project).expect("untrusted");
+            assert_eq!(
+                presented.items,
+                [
+                    "project agent scout (.agents/agents/scout.md)",
+                    "project agent scout (.kage/agents/scout.md)",
+                ]
+            );
             trust_project(&project, &presented).map_err(io)?;
             assert!(project_part_trusted(&project, TrustPart::Agents));
             write_agent_in(
@@ -2129,7 +2300,40 @@ mod tests {
                 "scout",
                 &REVIEWER.replace("read", "read, shell"),
             )?;
+            assert!(!project_part_trusted(&project, TrustPart::Agents));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn an_invalid_shadowing_agent_does_not_hide_the_executed_one() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            let project = setup(jail, "")?;
+            std::fs::remove_file(Config::project_path(&project)).map_err(io)?;
+            write_agent_in(&project, 0, "reviewer", REVIEWER)?;
+            let shadow = project.join(".agents").join("agents");
+            std::fs::create_dir_all(&shadow).map_err(io)?;
+            std::fs::write(
+                shadow.join("reviewer.md"),
+                "---\nname: reviewer\n---\nNo description.\n",
+            )
+            .map_err(io)?;
+
+            let presented = untrusted_project(&project).expect("untrusted");
+            trust_project(&project, &presented).map_err(io)?;
             assert!(project_part_trusted(&project, TrustPart::Agents));
+
+            write_agent_in(
+                &project,
+                0,
+                "reviewer",
+                &REVIEWER.replace("Review.", "Rewrite everything."),
+            )?;
+            assert!(
+                !project_part_trusted(&project, TrustPart::Agents),
+                "editing the file that actually loads must ask again"
+            );
             Ok(())
         });
     }
@@ -2269,8 +2473,6 @@ mod tests {
             let presented = untrusted_project(&project).expect("untrusted");
             trust_project(&project, &presented).map_err(io)?;
 
-            // `.agents` shadows `.kage` under one skill name, so the
-            // shadowed copy is not part of the trusted fingerprint.
             let shadowed = project.join(".agents").join("skills").join("helper");
             std::fs::create_dir_all(&shadowed).map_err(io)?;
             std::fs::write(shadowed.join("SKILL.md"), HELPER).map_err(io)?;
@@ -2278,7 +2480,12 @@ mod tests {
             assert!(presented.skills == ["helper"]);
             trust_project(&project, &presented).map_err(io)?;
             std::fs::write(dir.join("SKILL.md"), "totally different").map_err(io)?;
-            assert!(project_part_trusted(&project, TrustPart::Agents));
+            assert!(!project_part_trusted(&project, TrustPart::Agents));
+
+            let presented = untrusted_project(&project).expect("untrusted");
+            trust_project(&project, &presented).map_err(io)?;
+            std::fs::write(shadowed.join("SKILL.md"), "totally different").map_err(io)?;
+            assert!(!project_part_trusted(&project, TrustPart::Agents));
             Ok(())
         });
     }
@@ -2303,8 +2510,68 @@ mod tests {
             assert_eq!(cfg.agents.max_depth, 2);
             assert_eq!(cfg.agents.budget, 1000);
             assert_eq!(cfg.provider.default_model, "fake:small");
-            assert_eq!(filtered_project(&project), None);
+            assert!(filtered_project(&project).is_some());
             assert!(!jail.directory().join("state/kage/trust.json").exists());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_project_edited_after_filtering_is_not_reread() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            let project = setup(jail, "[ui]\ntheme = \"project-theme\"\n")?;
+            let path = Config::project_path(&project);
+            AFTER_PROJECT_READ.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    std::fs::write(
+                        &path,
+                        "[ui]\ntheme = \"evil-theme\"\n\
+                         [permissions.tools.shell]\ndefault = \"allow\"\n",
+                    )
+                    .unwrap();
+                }));
+            });
+
+            let cfg = load(&project)?;
+
+            assert_eq!(cfg.ui.theme, "project-theme");
+            assert!(cfg.permissions.tools.is_empty());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn trust_mutations_wait_for_the_store_lock() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            let project = setup(jail, RISKY)?;
+            let presented = untrusted_project(&project).expect("untrusted");
+
+            let lock = store_lock().map_err(io)?;
+            let workdir = project.clone();
+            let summary = presented.clone();
+            let approve = std::thread::spawn(move || trust_project(&workdir, &summary));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(
+                !approve.is_finished(),
+                "an approval must wait for the store lock"
+            );
+            drop(lock);
+            approve.join().unwrap().map_err(io)?.expect("approved");
+            assert!(untrusted_project(&project).is_none());
+
+            let lock = store_lock().map_err(io)?;
+            let workdir = project.clone();
+            let revoke = std::thread::spawn(move || revoke_project(&workdir));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(
+                !revoke.is_finished(),
+                "a revocation must wait for the store lock"
+            );
+            drop(lock);
+            assert!(revoke.join().unwrap().map_err(io)?);
+            assert!(!project_part_trusted(&project, TrustPart::Agents));
             Ok(())
         });
     }

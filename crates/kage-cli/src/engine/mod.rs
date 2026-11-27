@@ -2166,12 +2166,7 @@ fn run_tools(
             session.gate.clone(),
         )));
     }
-    session.gate.set_risks(
-        tools
-            .names()
-            .filter_map(|name| Some((name.to_owned(), tools.get(name)?.risk())))
-            .collect(),
-    );
+    session.gate.set_risks(tools.risks());
     tools
 }
 

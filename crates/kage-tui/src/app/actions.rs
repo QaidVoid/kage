@@ -98,6 +98,9 @@ impl App {
         // A skill expands to its body as the prompt, with the rest of
         // the line appended so the skill knows what to act on.
         if let Some(skill) = self.skills.iter().find(|skill| skill.name == head) {
+            if let Some(refusal) = self.read_only_refusal() {
+                return refusal;
+            }
             let mut prompt = skill.body.clone();
             if !rest.is_empty() {
                 prompt.push_str("\n\n");
@@ -112,6 +115,19 @@ impl App {
             msg = format!("{msg} (did you mean {prefix}{suggestion}?)");
         }
         CommandResult::ValidationError(msg)
+    }
+
+    /// The refusal for a slash command that would send a prompt while
+    /// the agent on screen has finished, or `None` when a prompt is
+    /// allowed.
+    fn read_only_refusal(&self) -> Option<CommandResult> {
+        if !self.focused_read_only() {
+            return None;
+        }
+        let agent = self.focused_agent().unwrap_or("the agent");
+        Some(CommandResult::ValidationError(format!(
+            "{agent} has finished; only a running agent can be steered"
+        )))
     }
 
     /// Walk the subcommand tree for commands like `theme set <name>`.

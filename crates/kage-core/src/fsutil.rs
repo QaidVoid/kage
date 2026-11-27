@@ -65,21 +65,37 @@ fn write_via_temp(target: &Path, content: &[u8], private: bool) -> io::Result<()
         ));
     }
 
-    let temp = temp_sibling(target);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    if private {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temp)?;
+    let (mut file, temp) = create_temp(target, private)?;
     let result = fill_and_replace(&mut file, &temp, target, content, private);
     drop(file);
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// Create the temp sibling for `target` with its final permissions
+/// before any content is written: `0600` for a private write, otherwise
+/// the existing target's mode. On Windows a non-private write still
+/// inherits the parent's default ACL.
+fn create_temp(target: &Path, private: bool) -> io::Result<(fs::File, PathBuf)> {
+    #[cfg(not(unix))]
+    let _ = private;
+    let temp = temp_sibling(target);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if private {
+            options.mode(0o600);
+        } else if let Ok(meta) = fs::metadata(target) {
+            use std::os::unix::fs::PermissionsExt as _;
+            options.mode(meta.permissions().mode() & 0o777);
+        }
+    }
+    let file = options.open(&temp)?;
+    Ok((file, temp))
 }
 
 fn fill_and_replace(
@@ -228,6 +244,27 @@ mod tests {
         assert!(atomic_write_private(&target, b"new").is_err());
         assert_eq!(entries(dir.path()), ["occupied"]);
         assert_eq!(fs::read(target.join("keep")).unwrap(), b"old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_temp_is_private_before_content() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("secret.json");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let (file, temp) = create_temp(&target, false).unwrap();
+        let mode = file.metadata().unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "temp exposed before content was written"
+        );
+        drop(file);
+        fs::remove_file(temp).unwrap();
     }
 
     #[cfg(unix)]

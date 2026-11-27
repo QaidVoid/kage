@@ -44,8 +44,43 @@ pub(crate) fn handle(
         .map_err(|e| RpcError::new(-32602, e.to_string()))?;
     match req.op {
         FsOp::List => Ok(FsResult::List(list(&workdir, &target, permissions))),
-        FsOp::Read => read(permissions, &target).map(FsResult::Read),
+        FsOp::Read => read(permissions, &workdir, &req.path, &target).map(FsResult::Read),
     }
+}
+
+/// Every subject a `read` deny may match for `path`: the canonical
+/// input JSON for the requested spelling and the workdir-relative
+/// spelling, plus the bare requested, relative and absolute paths for
+/// rules written that way. Directories also match as `path/`.
+fn read_subjects(workdir: &Path, requested: &str, path: &Path, is_dir: bool) -> Vec<String> {
+    let mut subjects = vec![
+        PermissionsConfig::read_subject(requested),
+        requested.to_owned(),
+    ];
+    if let Ok(relative) = path.strip_prefix(workdir) {
+        let relative = kage_core::fsutil::slashed(relative);
+        subjects.push(PermissionsConfig::read_subject(&relative));
+        subjects.push(relative);
+    }
+    let absolute = kage_core::fsutil::slashed(path);
+    subjects.push(PermissionsConfig::read_subject(&absolute));
+    subjects.push(absolute);
+    if is_dir {
+        let dirs: Vec<String> = subjects
+            .iter()
+            .filter(|subject| !subject.ends_with('/'))
+            .map(|subject| format!("{subject}/"))
+            .collect();
+        subjects.extend(dirs);
+    }
+    subjects
+}
+
+/// Whether any subject of a path matches a configured `read` deny.
+fn read_denied(permissions: &PermissionsConfig, subjects: &[String]) -> bool {
+    subjects
+        .iter()
+        .any(|subject| permissions.check("read", subject) == PermissionAction::Deny)
 }
 
 /// Lists `root` as a subtree of `workdir`, parents directly before
@@ -57,11 +92,27 @@ pub(crate) fn handle(
 fn list(workdir: &Path, root: &Path, permissions: &PermissionsConfig) -> FsListResult {
     let mut result = FsListResult::default();
     let permissions = permissions.clone();
+    let workdir = workdir.to_path_buf();
+    let filter_workdir = workdir.clone();
     let walker = WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)
         .add_custom_ignore_filename(".kageignore")
-        .filter_entry(move |entry| entry.file_name() != ".git" && !read_denied(entry, &permissions))
+        .filter_entry(move |entry| {
+            if entry.file_name() == ".git" {
+                return false;
+            }
+            let path = entry.path();
+            let requested = path.strip_prefix(&filter_workdir).map_or_else(
+                |_| kage_core::fsutil::slashed(path),
+                kage_core::fsutil::slashed,
+            );
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            !read_denied(
+                &permissions,
+                &read_subjects(&filter_workdir, &requested, path, is_dir),
+            )
+        })
         .sort_by_file_name(std::ffi::OsStr::cmp)
         .max_depth(Some(MAX_DEPTH + 1))
         .build();
@@ -81,7 +132,7 @@ fn list(workdir: &Path, root: &Path, permissions: &PermissionsConfig) -> FsListR
             result.truncated = true;
             continue;
         }
-        let Ok(path) = entry.path().strip_prefix(workdir) else {
+        let Ok(path) = entry.path().strip_prefix(&workdir) else {
             result.truncated = true;
             break;
         };
@@ -107,28 +158,20 @@ fn list(workdir: &Path, root: &Path, permissions: &PermissionsConfig) -> FsListR
     result
 }
 
-/// Whether the configured `read` denies hide `entry`, so a list
-/// prunes it with its subtree. Directories also match as `path/` so a
-/// `**/name/**` deny hides the directory itself.
-fn read_denied(entry: &ignore::DirEntry, permissions: &PermissionsConfig) -> bool {
-    let subject = entry.path().display().to_string();
-    if permissions.check("read", &subject) == PermissionAction::Deny {
-        return true;
-    }
-    entry.file_type().is_some_and(|t| t.is_dir())
-        && permissions.check("read", &format!("{subject}/")) == PermissionAction::Deny
-}
-
 /// Reads `file` as UTF-8 text capped at [`READ_CAP`] bytes. A file
 /// that is not valid UTF-8 comes back as a `binary` marker with no
 /// content; a cut inside a trailing multi-byte character is trimmed
 /// instead of calling the file binary.
-fn read(permissions: &PermissionsConfig, file: &Path) -> Result<FsReadResult, RpcError> {
-    let subject = file.display().to_string();
-    if permissions.check("read", &subject) == PermissionAction::Deny {
+fn read(
+    permissions: &PermissionsConfig,
+    workdir: &Path,
+    requested: &str,
+    file: &Path,
+) -> Result<FsReadResult, RpcError> {
+    if read_denied(permissions, &read_subjects(workdir, requested, file, false)) {
         return Err(RpcError::new(
             -32602,
-            format!("denied by permissions: {subject}"),
+            format!("denied by permissions: {}", file.display()),
         ));
     }
     let failed = |e: std::io::Error| RpcError::new(-32602, format!("{}: {e}", file.display()));
@@ -217,7 +260,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("pipe");
         nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
-        let err = read(&PermissionsConfig::default(), &fifo).unwrap_err();
+        let err = read(&PermissionsConfig::default(), dir.path(), "pipe", &fifo).unwrap_err();
         assert!(
             err.message.contains("not a regular file"),
             "{}",
@@ -499,5 +542,60 @@ mod tests {
             panic!("expected a list result");
         };
         assert_eq!(list.entries[0].path, "only.txt");
+    }
+
+    #[test]
+    fn a_json_read_deny_applies_to_reads_and_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("secret.txt"), "s").unwrap();
+        fs::write(dir.path().join("open.txt"), "o").unwrap();
+        let permissions = deny_read(&[r#"*"path":"secret.txt"*"#]);
+        let absolute = dir.path().join("secret.txt").display().to_string();
+
+        for path in ["secret.txt", absolute.as_str()] {
+            let err = handle(dir.path(), &permissions, &request(FsOp::Read, path)).unwrap_err();
+            assert!(
+                err.message.contains("denied by permissions"),
+                "{}",
+                err.message
+            );
+        }
+
+        let out = handle(dir.path(), &permissions, &request(FsOp::List, "")).unwrap();
+        let FsResult::List(list) = out else {
+            panic!("expected a list result");
+        };
+        let paths: Vec<&str> = list
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(paths, ["open.txt"]);
+    }
+
+    #[test]
+    fn a_relative_read_deny_applies_to_reads_and_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("secret.txt"), "s").unwrap();
+        fs::write(dir.path().join("open.txt"), "o").unwrap();
+        let permissions = deny_read(&["secret.txt"]);
+
+        let err = handle(dir.path(), &permissions, &request(FsOp::Read, "secret.txt")).unwrap_err();
+        assert!(
+            err.message.contains("denied by permissions"),
+            "{}",
+            err.message
+        );
+
+        let out = handle(dir.path(), &permissions, &request(FsOp::List, "")).unwrap();
+        let FsResult::List(list) = out else {
+            panic!("expected a list result");
+        };
+        let paths: Vec<&str> = list
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(paths, ["open.txt"]);
     }
 }

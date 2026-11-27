@@ -380,10 +380,9 @@ impl Config {
         if let Some(user) = Self::default_path() {
             figment = figment.merge(Toml::file(user));
         }
-        figment = match crate::trust::filtered_project(workdir) {
-            Some(filtered) => figment.merge(Toml::string(&filtered)),
-            None => figment.merge(Toml::file(Self::project_path(workdir))),
-        };
+        if let Some(filtered) = crate::trust::filtered_project(workdir) {
+            figment = figment.merge(Toml::string(&filtered));
+        }
         if env {
             figment = figment.merge(Env::prefixed("KAGE_").split("__"));
         }

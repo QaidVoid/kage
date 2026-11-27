@@ -320,6 +320,7 @@ impl SessionPlugins for ClientPlugins {
         };
         let params = serde_json::to_value(&request).unwrap_or_default();
         match self.ask(PLUGIN_HOOK, params) {
+            Ok(reply) if reply.is_null() => Ok(false),
             Ok(reply) => serde_json::from_value::<bool>(reply)
                 .map_err(|e| PluginError::Host(format!("{} predicate: {e}", request.event))),
             Err(e) if e.is_connection_closed() || is_timeout(&e, PLUGIN_HOOK) => Ok(false),

@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::fs::{File, metadata};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -451,9 +451,29 @@ fn summarize_from(path: &Path, before: Option<(u64, Option<String>)>) -> Option<
     ))
 }
 
+/// The byte after the last newline at or before `offset`, so a scan
+/// starting there begins at a line boundary even when `offset` fell in
+/// the middle of a line.
+fn line_start(file: &mut BufReader<File>, offset: u64) -> Option<u64> {
+    let mut end = offset;
+    let mut chunk = [0u8; 8192];
+    while end > 0 {
+        let start = end.saturating_sub(8192);
+        let len = usize::try_from(end - start).ok()?;
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut chunk[..len]).ok()?;
+        if let Some(at) = chunk[..len].iter().rposition(|byte| *byte == b'\n') {
+            return Some(start + u64::try_from(at).ok()? + 1);
+        }
+        end = start;
+    }
+    Some(0)
+}
+
 /// The last title entry from byte `start` to the end of the file,
 /// decoding only the lines tagged `title`.
 fn latest_title(file: &mut BufReader<File>, buf: &mut Vec<u8>, start: u64) -> Option<String> {
+    let start = line_start(file, start)?;
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut title = None;
     loop {
@@ -498,10 +518,10 @@ fn scan_tail(
     let Ok(len) = file.seek(SeekFrom::End(0)) else {
         return (None, None, None);
     };
-    if file
-        .seek(SeekFrom::Start(len.saturating_sub(TAIL_LIMIT)))
-        .is_err()
-    {
+    let Some(start) = line_start(file, len.saturating_sub(TAIL_LIMIT)) else {
+        return (None, None, None);
+    };
+    if file.seek(SeekFrom::Start(start)).is_err() {
         return (None, None, None);
     }
     let mut tail: Vec<SessionEntry> = Vec::new();
@@ -1464,5 +1484,95 @@ mod tests {
         let summary = summarize_one(&path).unwrap();
         assert_eq!(summary, full_decode(&path));
         assert_eq!(summary.title.as_deref(), Some("untagged"));
+    }
+
+    #[test]
+    fn a_title_split_across_two_listings_is_found_once_completed() {
+        let dir = tempdir().unwrap();
+        let path = write_session(dir.path(), "split.jsonl", "first ask");
+        let mut cache = SessionCache::default();
+        assert_eq!(cache.list(dir.path()).unwrap()[0].title, None);
+
+        let before = message(Role::Assistant, text(&"p".repeat(200 * 1024)));
+        append_raw(
+            &path,
+            &format!("{}\n", serde_json::to_string(&before).unwrap()),
+        );
+        let line = format!(
+            "{}\n",
+            serde_json::to_string(&title_entry("recovered")).unwrap()
+        );
+        let split = line.len() / 2;
+        append_raw(&path, &line[..split]);
+        assert_eq!(cache.list(dir.path()).unwrap()[0].title, None);
+        append_raw(&path, &line[split..]);
+
+        let after = message(Role::Assistant, text(&"x".repeat(200 * 1024)));
+        for _ in 0..4 {
+            append_raw(
+                &path,
+                &format!("{}\n", serde_json::to_string(&after).unwrap()),
+            );
+        }
+
+        assert_eq!(
+            cache.list(dir.path()).unwrap()[0].title.as_deref(),
+            Some("recovered")
+        );
+    }
+
+    #[test]
+    fn a_user_message_straddling_the_tail_boundary_is_listed() {
+        let dir = tempdir().unwrap();
+        let path = write_session(dir.path(), "big.jsonl", "first");
+        let big = "y".repeat(usize::try_from(TAIL_LIMIT).unwrap() + 1024);
+        append_raw(
+            &path,
+            &format!(
+                "{}\n",
+                serde_json::to_string(&message(Role::User, text(&big))).unwrap()
+            ),
+        );
+
+        let summary = summarize_one(&path).unwrap();
+        assert_eq!(
+            summary.last_user_prompt.as_deref(),
+            Some(&big[..PROMPT_CHARS])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rebuilding_a_corrupt_catalog_keeps_a_live_connection_file() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempdir().unwrap();
+        for n in 0..200 {
+            write_session(dir.path(), &format!("s{n}.jsonl"), &"ask ".repeat(50));
+        }
+        list(dir.path()).unwrap();
+        let catalog = dir.path().join(crate::CATALOG_FILE);
+        let live = rusqlite::Connection::open(&catalog).unwrap();
+        let count: i64 = live
+            .query_row("SELECT count(*) FROM session", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 200);
+        let inode = std::fs::metadata(&catalog).unwrap().ino();
+
+        let mut bytes = std::fs::read(&catalog).unwrap();
+        assert!(bytes.len() > 16 * 4096, "the rows span many pages");
+        bytes[8 * 4096..12 * 4096].fill(0xA5);
+        std::fs::write(&catalog, bytes).unwrap();
+
+        let mut cache = SessionCache::default();
+        assert_eq!(cache.list(dir.path()).unwrap().len(), 200);
+        assert_eq!(
+            std::fs::metadata(&catalog).unwrap().ino(),
+            inode,
+            "the rebuild replaced a file another connection holds"
+        );
+        drop(live);
+        drop(cache);
+        assert_eq!(catalog_rows(dir.path()).len(), 200);
     }
 }

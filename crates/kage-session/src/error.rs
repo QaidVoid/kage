@@ -60,6 +60,13 @@ pub enum SessionError {
         /// Path of the locked file.
         path: PathBuf,
     },
+    /// A write or flush failed after bytes may have reached the file, so
+    /// the writer refuses further appends until the file is reopened.
+    #[error("session {path} cannot be appended after a failed write; reopen it first")]
+    Poisoned {
+        /// Path of the file the writer could no longer append to.
+        path: PathBuf,
+    },
     /// Session file exists but holds no entries at all.
     #[error("session {path} is empty")]
     Empty {

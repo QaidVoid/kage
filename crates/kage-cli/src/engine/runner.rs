@@ -251,10 +251,12 @@ impl Run {
                 }
                 _ => None,
             };
-            if let Some(rec) = recorder.as_mut()
-                && let Err(err) = rec.observe(&event, &model, amount)
-            {
-                notice(&bus, session, format!("session write failed: {err}"));
+            if let Some(rec) = recorder.as_mut() {
+                let recorded = rec.observe(&event, &model, amount);
+                if let Err(err) = recorded {
+                    recorder = None;
+                    notice(&bus, session, format!("session write failed: {err}"));
+                }
             }
             let attempt_usage = match &event {
                 LoopEvent::MessageEnd { usage: turn, .. } => {

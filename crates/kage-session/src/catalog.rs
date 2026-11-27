@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
@@ -62,11 +62,12 @@ impl Catalog {
     }
 
     /// Replaces the catalog of `dir`, which a connection found corrupt.
-    /// The caller closes that connection first, since closing it later
-    /// would delete the new catalog's `-wal` and `-shm` by name. Another
-    /// process may have rebuilt the catalog already, so a fresh connection
-    /// that checks clean keeps it; only one that still finds corruption
-    /// deletes and recreates it.
+    /// Another process may have rebuilt the catalog already, so a fresh
+    /// connection that checks clean keeps it; only one that still finds
+    /// corruption is replaced. A database `SQLite` can open is replaced
+    /// through its backup interface, so the `-wal` and `-shm` files
+    /// another connection holds survive. A file that is not a database
+    /// at all is removed.
     pub(crate) fn rebuild(dir: &Path) -> Option<Self> {
         let path = dir.join(CATALOG_FILE);
         match Self::open_at(&path).and_then(|catalog| catalog.check().map(|()| catalog)) {
@@ -74,11 +75,7 @@ impl Catalog {
             Err(err) if !is_corrupt(&err) => return None,
             Err(_) => {}
         }
-        for suffix in ["", "-wal", "-shm"] {
-            let mut name = path.clone().into_os_string();
-            name.push(suffix);
-            let _ = std::fs::remove_file(name);
-        }
+        replace_corrupt(&path).ok()?;
         Self::open_at(&path).ok()
     }
 
@@ -272,6 +269,54 @@ impl Catalog {
         let fresh = u64::try_from(stored_size).ok() == Some(size)
             && stored_mtime == mtime.and_then(to_nanos);
         fresh.then_some(agent.is_some())
+    }
+}
+
+fn replace_corrupt(path: &Path) -> rusqlite::Result<()> {
+    let source = Connection::open_in_memory()?;
+    source.execute_batch(SCHEMA)?;
+    source.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    let mut dest = match Connection::open(path) {
+        Ok(dest) => dest,
+        Err(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+            remove_catalog_files(path);
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+    dest.busy_timeout(Duration::from_secs(5))?;
+    let replaced = (|| {
+        let backup = rusqlite::backup::Backup::new(&source, &mut dest)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match backup.step(100)? {
+                rusqlite::backup::StepResult::Done => return Ok(()),
+                _ if Instant::now() >= deadline => {
+                    return Err(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                        None,
+                    ));
+                }
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    })();
+    drop(dest);
+    match replaced {
+        Ok(()) => Ok(()),
+        Err(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+            remove_catalog_files(path);
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn remove_catalog_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = path.to_path_buf().into_os_string();
+        name.push(suffix);
+        let _ = std::fs::remove_file(name);
     }
 }
 

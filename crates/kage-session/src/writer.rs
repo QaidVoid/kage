@@ -20,11 +20,17 @@
 //! unterminated final entry is preserved and terminated, while an invalid
 //! trailing fragment is truncated only when incomplete. Corrupt or incompatible
 //! tails and an invalid header are refused.
+//!
+//! A failed write or flush may leave part of a line on disk, so the writer
+//! refuses every later append until the file is reopened. Appending an entry
+//! that needs a newer format raises the header's version first.
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufWriter, Seek, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use kage_core::Content;
 
 use crate::blobs::BlobStore;
 use crate::entry::{FORMAT_VERSION, Header, MessageEntry, SessionEntry};
@@ -36,6 +42,12 @@ use crate::reader::{Line, classify_line};
 pub struct SessionWriter {
     path: PathBuf,
     inner: BufWriter<File>,
+    /// Version recorded in the header, raised before appending an entry
+    /// that needs a newer format.
+    version: u32,
+    /// Whether a write or flush failed after it may have left a partial
+    /// line, which makes every later append unsafe.
+    poisoned: bool,
     /// Held for the writer's lifetime; released when the writer drops.
     #[cfg(any(unix, windows))]
     #[expect(
@@ -92,6 +104,8 @@ impl SessionWriter {
         let mut writer = Self {
             path,
             inner: BufWriter::new(file),
+            version: FORMAT_VERSION,
+            poisoned: false,
             #[cfg(any(unix, windows))]
             lock,
         };
@@ -115,13 +129,15 @@ impl SessionWriter {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, SessionError> {
         let path = path.into();
         let (file, lock) = open_locked(&path, true, Use::Write)?;
+        let header = check_version(&file, &path)?;
         let mut writer = Self {
             path,
             inner: BufWriter::new(file),
+            version: header.version,
+            poisoned: false,
             #[cfg(any(unix, windows))]
             lock,
         };
-        check_version(writer.inner.get_ref(), &writer.path)?;
         repair_torn_tail(writer.inner.get_mut(), &writer.path)?;
         Ok(writer)
     }
@@ -155,6 +171,8 @@ impl SessionWriter {
             Self {
                 path,
                 inner: BufWriter::new(file),
+                version: header.version,
+                poisoned: false,
                 #[cfg(any(unix, windows))]
                 lock,
             },
@@ -179,9 +197,16 @@ impl SessionWriter {
         if entries.is_empty() {
             return Ok(());
         }
+        self.check_usable()?;
+        let needed = entries
+            .iter()
+            .map(entry_version)
+            .max()
+            .unwrap_or(self.version);
+        self.upgrade_version(needed)?;
         self.inner
-            .seek(std::io::SeekFrom::End(0))
-            .map_err(|err| self.io_err(err))?;
+            .seek(SeekFrom::End(0))
+            .map_err(|err| self.write_err(err))?;
         for entry in entries {
             let stored = match entry {
                 SessionEntry::Message(message) => BlobStore::beside(&self.path)
@@ -202,12 +227,12 @@ impl SessionWriter {
             })?;
             self.inner
                 .write_all(&line)
-                .map_err(|err| self.io_err(err))?;
+                .map_err(|err| self.write_err(err))?;
             self.inner
                 .write_all(b"\n")
-                .map_err(|err| self.io_err(err))?;
+                .map_err(|err| self.write_err(err))?;
         }
-        self.inner.flush().map_err(|err| self.io_err(err))?;
+        self.inner.flush().map_err(|err| self.write_err(err))?;
         self.inner
             .get_ref()
             .sync_all()
@@ -215,18 +240,29 @@ impl SessionWriter {
         Ok(())
     }
 
-    /// Append entry lines already encoded by another writer, each
-    /// ending in `\n`, with one flush and one fsync for all of them.
-    /// Copies a session's entries without decoding and re-encoding
-    /// them one by one.
+    /// Append entry lines already encoded by another writer, with one
+    /// flush and one fsync for all of them. A buffer that does not end
+    /// in `\n` gets one appended, so the next append cannot join it.
+    /// Copies a session's entries without re-encoding them one by one.
     pub fn append_lines(&mut self, lines: &[u8]) -> Result<(), SessionError> {
+        self.check_usable()?;
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let needed = self.lines_version(lines);
+        self.upgrade_version(needed)?;
         self.inner
-            .seek(std::io::SeekFrom::End(0))
-            .map_err(|err| self.io_err(err))?;
+            .seek(SeekFrom::End(0))
+            .map_err(|err| self.write_err(err))?;
         self.inner
             .write_all(lines)
-            .map_err(|err| self.io_err(err))?;
-        self.inner.flush().map_err(|err| self.io_err(err))?;
+            .map_err(|err| self.write_err(err))?;
+        if !lines.ends_with(b"\n") {
+            self.inner
+                .write_all(b"\n")
+                .map_err(|err| self.write_err(err))?;
+        }
+        self.inner.flush().map_err(|err| self.write_err(err))?;
         self.inner
             .get_ref()
             .sync_all()
@@ -245,6 +281,120 @@ impl SessionWriter {
             path: self.path.clone(),
             source,
         }
+    }
+
+    fn write_err(&mut self, source: std::io::Error) -> SessionError {
+        self.poisoned = true;
+        self.io_err(source)
+    }
+
+    fn check_usable(&self) -> Result<(), SessionError> {
+        if self.poisoned {
+            return Err(SessionError::Poisoned {
+                path: self.path.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn lines_version(&self, lines: &[u8]) -> u32 {
+        if self.version >= FORMAT_VERSION {
+            return self.version;
+        }
+        lines
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .filter_map(|line| serde_json::from_slice::<SessionEntry>(line).ok())
+            .map(|entry| entry_version(&entry))
+            .max()
+            .unwrap_or(self.version)
+    }
+
+    fn upgrade_version(&mut self, needed: u32) -> Result<(), SessionError> {
+        if needed <= self.version {
+            return Ok(());
+        }
+        let version = needed.min(FORMAT_VERSION);
+        let path = self.path.clone();
+        let io = |source: std::io::Error| SessionError::Io {
+            path: path.clone(),
+            source,
+        };
+        self.inner.flush().map_err(|err| self.write_err(err))?;
+        let file = self.inner.get_mut();
+        file.seek(SeekFrom::Start(0)).map_err(io)?;
+        let mut first = Vec::new();
+        {
+            let mut reader = BufReader::new(&mut *file);
+            reader.read_until(b'\n', &mut first).map_err(io)?;
+        }
+        if first.is_empty() {
+            return Err(SessionError::Empty { path });
+        }
+        let Ok(SessionEntry::Header(mut header)) = serde_json::from_slice::<SessionEntry>(&first)
+        else {
+            return Err(SessionError::MissingHeader { path });
+        };
+        header.version = version;
+        let mut line = serde_json::to_vec(&SessionEntry::Header(header)).map_err(|source| {
+            SessionError::Encode {
+                path: path.clone(),
+                source,
+            }
+        })?;
+        if line.len() < first.len() {
+            line.resize(first.len() - 1, b' ');
+            line.push(b'\n');
+            file.seek(SeekFrom::Start(0)).map_err(io)?;
+            if let Err(source) = file.write_all(&line) {
+                self.poisoned = true;
+                return Err(io(source));
+            }
+        } else {
+            let mut rest = Vec::new();
+            let offset = u64::try_from(first.len()).unwrap_or(u64::MAX);
+            file.seek(SeekFrom::Start(offset)).map_err(io)?;
+            file.read_to_end(&mut rest).map_err(io)?;
+            file.seek(SeekFrom::Start(0)).map_err(io)?;
+            if let Err(source) = file.write_all(&line) {
+                self.poisoned = true;
+                return Err(io(source));
+            }
+            if let Err(source) = file.write_all(b"\n") {
+                self.poisoned = true;
+                return Err(io(source));
+            }
+            if let Err(source) = file.write_all(&rest) {
+                self.poisoned = true;
+                return Err(io(source));
+            }
+            let len = u64::try_from(line.len() + 1 + rest.len()).unwrap_or(u64::MAX);
+            if let Err(source) = file.set_len(len) {
+                self.poisoned = true;
+                return Err(io(source));
+            }
+        }
+        file.sync_all().map_err(io)?;
+        file.seek(SeekFrom::End(0)).map_err(io)?;
+        self.version = version;
+        Ok(())
+    }
+}
+
+fn entry_version(entry: &SessionEntry) -> u32 {
+    match entry {
+        SessionEntry::Header(header) => header.version,
+        SessionEntry::Branch(_) => 2,
+        SessionEntry::Message(message)
+            if message
+                .message
+                .content
+                .iter()
+                .any(|content| matches!(content, Content::Audio { .. })) =>
+        {
+            3
+        }
+        _ => 1,
     }
 }
 
@@ -1785,5 +1935,163 @@ mod tests {
         drop(w);
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.ends_with('\n'));
+    }
+
+    fn label(text: &str) -> SessionEntry {
+        SessionEntry::Label(Label {
+            id: EntryId::new(),
+            ts: Utc::now(),
+            text: text.into(),
+            anchor: EntryId::new(),
+        })
+    }
+
+    #[test]
+    fn append_lines_terminates_a_buffer_without_a_newline() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let mut writer = SessionWriter::create(&path, fresh_header()).unwrap();
+        writer
+            .append_lines(&serde_json::to_vec(&label("first")).unwrap())
+            .unwrap();
+        let mut second = serde_json::to_vec(&label("second")).unwrap();
+        second.push(b'\n');
+        writer.append_lines(&second).unwrap();
+        drop(writer);
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.ends_with('\n'));
+        let entries: Vec<_> = crate::reader::SessionReader::iter(&path)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(matches!(&entries[1], SessionEntry::Label(l) if l.text == "first"));
+        assert!(matches!(&entries[2], SessionEntry::Label(l) if l.text == "second"));
+    }
+
+    #[test]
+    fn append_lines_leaves_an_empty_buffer_alone() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let mut writer = SessionWriter::create(&path, fresh_header()).unwrap();
+        writer.append_lines(b"").unwrap();
+        drop(writer);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_flush_poisons_the_writer_until_reopened() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let mut writer = SessionWriter::create(&path, fresh_header()).unwrap();
+        writer.inner = BufWriter::new(OpenOptions::new().write(true).open("/dev/full").unwrap());
+        let entry = label("poisoned");
+        assert!(matches!(
+            writer.append(&entry),
+            Err(SessionError::Io { .. })
+        ));
+        assert!(matches!(
+            writer.append(&entry),
+            Err(SessionError::Poisoned { .. })
+        ));
+        assert!(matches!(
+            writer.append_lines(b"{}\n"),
+            Err(SessionError::Poisoned { .. })
+        ));
+        drop(writer);
+
+        let mut reopened = SessionWriter::open(&path).unwrap();
+        reopened.append(&entry).unwrap();
+    }
+
+    fn version_one_file(path: &Path) -> Header {
+        let header = Header {
+            version: 1,
+            ..fresh_header()
+        };
+        std::fs::write(
+            path,
+            format!(
+                "{}\n",
+                serde_json::to_string(&SessionEntry::Header(header.clone())).unwrap()
+            ),
+        )
+        .unwrap();
+        header
+    }
+
+    fn written_header(path: &Path) -> Header {
+        let entries: Vec<_> = crate::reader::SessionReader::iter(path)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        match &entries[0] {
+            SessionEntry::Header(header) => header.clone(),
+            other => panic!("expected a header, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn appending_a_branch_upgrades_a_version_one_header() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("old.jsonl");
+        version_one_file(&path);
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer
+            .append(&SessionEntry::Branch(crate::entry::BranchEntry {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                at: EntryId::new(),
+            }))
+            .unwrap();
+        drop(writer);
+
+        assert_eq!(written_header(&path).version, 2);
+        let entries: Vec<_> = crate::reader::SessionReader::iter(&path)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(matches!(&entries[1], SessionEntry::Branch(_)));
+    }
+
+    #[test]
+    fn appending_audio_upgrades_a_version_one_header() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("old.jsonl");
+        version_one_file(&path);
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer
+            .append(&SessionEntry::Message(MessageEntry {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                message: Arc::new(Message::new(
+                    Role::User,
+                    vec![Content::Audio {
+                        source: kage_core::MediaSource::Url {
+                            url: "https://example.com/a.mp3".into(),
+                        },
+                        mime: "audio/mpeg".into(),
+                    }],
+                    None,
+                )),
+                usage: None,
+            }))
+            .unwrap();
+        drop(writer);
+
+        assert_eq!(written_header(&path).version, 3);
+    }
+
+    #[test]
+    fn appending_a_version_one_entry_keeps_an_older_header() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("old.jsonl");
+        version_one_file(&path);
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer.append(&label("plain")).unwrap();
+        drop(writer);
+        assert_eq!(written_header(&path).version, 1);
     }
 }

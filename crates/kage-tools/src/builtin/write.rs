@@ -11,7 +11,6 @@ use kage_core::{Risk, ToolOutput};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::atomic::atomic_write;
 use crate::path_lock::with_path_lock;
 use crate::{Tool, ToolContext, ToolError, schema_for};
 
@@ -61,12 +60,16 @@ impl Tool for WriteTool {
         // The exists check and the rename are one sequence: without the
         // lock, two concurrent non-overwriting writes could both pass
         // the check and both land, silently losing one.
-        with_path_lock(&target, || WriteTool::write_locked(&input, &target))
+        with_path_lock(&target, || WriteTool::write_locked(&input, &target, cx))
     }
 }
 
 impl WriteTool {
-    fn write_locked(input: &WriteInput, target: &Path) -> Result<ToolOutput, ToolError> {
+    fn write_locked(
+        input: &WriteInput,
+        target: &Path,
+        cx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError> {
         if target.exists() && !input.overwrite {
             return Ok(ToolOutput {
                 is_error: true,
@@ -91,8 +94,7 @@ impl WriteTool {
             });
         }
 
-        atomic_write(target, input.content.as_bytes())
-            .map_err(ToolError::io_at("write", target))?;
+        cx.write_file_atomic(target, input.content.as_bytes())?;
 
         let bytes = input.content.len();
         Ok(ToolOutput {

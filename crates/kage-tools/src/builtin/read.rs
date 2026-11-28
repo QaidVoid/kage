@@ -96,7 +96,7 @@ impl Tool for ReadTool {
             ));
         }
 
-        let file = std::fs::File::open(&path).map_err(ToolError::io_at("read", &path))?;
+        let file = cx.open_file(&path)?;
         let total_bytes = file
             .metadata()
             .map_err(ToolError::io_at("read", &path))?

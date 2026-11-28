@@ -6,7 +6,7 @@
 //! how the client tells its own packages from local ones and an
 //! untouched package from one edited in place.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use semver::Version;
@@ -156,16 +156,34 @@ pub(crate) fn shipped_files(dir: &Path) -> Vec<String> {
             out.push(top.to_owned());
         }
     }
-    let mut stack: Vec<PathBuf> = vec![dir.join(kage_plugin::package::MODULES)];
+    let mut visited = HashSet::new();
+    let mut stack: Vec<PathBuf> = Vec::new();
+    let modules = dir.join(kage_plugin::package::MODULES);
+    if let Ok(meta) = std::fs::symlink_metadata(&modules)
+        && meta.file_type().is_dir()
+    {
+        stack.push(modules);
+    }
     while let Some(next) = stack.pop() {
+        let Ok(canonical) = std::fs::canonicalize(&next) else {
+            continue;
+        };
+        if !visited.insert(canonical) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&next) else {
             continue;
         };
         for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
             let path = entry.path();
-            if path.is_dir() {
+            if file_type.is_dir() {
                 stack.push(path);
-            } else if let Ok(rel) = path.strip_prefix(dir) {
+            } else if (file_type.is_file() || (file_type.is_symlink() && path.is_file()))
+                && let Ok(rel) = path.strip_prefix(dir)
+            {
                 let rel: Vec<_> = rel
                     .components()
                     .map(|part| part.as_os_str().to_string_lossy())
@@ -176,4 +194,64 @@ pub(crate) fn shipped_files(dir: &Path) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::shipped_files;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_directory_cycle_does_not_hang_the_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        fs::create_dir_all(pkg.join("lua/sub")).unwrap();
+        fs::write(pkg.join("lua/a.lua"), "return {}").unwrap();
+        fs::write(pkg.join("lua/sub/b.lua"), "return {}").unwrap();
+        std::os::unix::fs::symlink(pkg.join("lua"), pkg.join("lua/loop")).unwrap();
+
+        assert_eq!(shipped_files(&pkg), ["lua/a.lua", "lua/sub/b.lua"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_is_counted_as_shipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        fs::create_dir_all(pkg.join("lua")).unwrap();
+        fs::write(pkg.join("lua/a.lua"), "return {}").unwrap();
+        std::os::unix::fs::symlink(pkg.join("lua/a.lua"), pkg.join("lua/link.lua")).unwrap();
+
+        assert_eq!(shipped_files(&pkg), ["lua/a.lua", "lua/link.lua"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_modules_directory_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        let modules = dir.path().join("modules");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("a.lua"), "return {}").unwrap();
+        std::os::unix::fs::symlink(&modules, pkg.join("lua")).unwrap();
+
+        assert!(shipped_files(&pkg).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_directory_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("pkg");
+        fs::create_dir_all(pkg.join("lua")).unwrap();
+        fs::create_dir_all(pkg.join("shared")).unwrap();
+        fs::write(pkg.join("lua/a.lua"), "return {}").unwrap();
+        fs::write(pkg.join("shared/b.lua"), "return {}").unwrap();
+        std::os::unix::fs::symlink(pkg.join("shared"), pkg.join("lua/linked")).unwrap();
+
+        assert_eq!(shipped_files(&pkg), ["lua/a.lua"]);
+    }
 }

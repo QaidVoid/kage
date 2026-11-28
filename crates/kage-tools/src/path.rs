@@ -96,6 +96,154 @@ pub fn resolve_under(workdir: &Path, candidate: &Path) -> Result<PathBuf, ToolEr
     Ok(resolved)
 }
 
+/// Open `path`, which must already be resolved under `workdir`, with the
+/// kernel refusing any component that escapes the root.
+///
+/// On Linux the open goes through `openat2` with `RESOLVE_BENEATH` and
+/// `RESOLVE_NO_MAGICLINKS`, so replacing an ancestor with a symlink to
+/// an outside directory after resolution makes the open fail instead of
+/// reading the outside file. Other platforms fall back to an ordinary
+/// open of the resolved path.
+pub(crate) fn open_confined(workdir: &Path, path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(target_os = "linux")]
+    {
+        anchored::open_read(workdir, path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = workdir;
+        std::fs::File::open(path)
+    }
+}
+
+/// Atomically replace `path`, which must already be resolved under
+/// `workdir`, with `content`.
+///
+/// On Linux the parent directory is opened with `openat2` beneath the
+/// root, and the temporary file is created and renamed through that
+/// handle. A swapped ancestor therefore cannot redirect the write
+/// outside the root. Other platforms fall back to [`atomic_write`].
+///
+/// [`atomic_write`]: kage_core::fsutil::atomic_write
+pub(crate) fn atomic_write_confined(
+    workdir: &Path,
+    path: &Path,
+    content: &[u8],
+) -> std::io::Result<()> {
+    let path = kage_core::fsutil::resolve_symlinks(path)?;
+    #[cfg(target_os = "linux")]
+    {
+        anchored::atomic_write(workdir, &path, content)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = workdir;
+        kage_core::fsutil::atomic_write(&path, content)
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod anchored {
+    use std::fs::File;
+    use std::io::{self, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::path::{Path, PathBuf};
+
+    use nix::fcntl::{AtFlags, OFlag, OpenHow, ResolveFlag, open, openat, openat2, renameat};
+    use nix::sys::stat::{Mode, SFlag, fchmod, fstatat};
+    use nix::unistd::{UnlinkatFlags, fsync, unlinkat};
+
+    fn invalid(message: String) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidInput, message)
+    }
+
+    fn beneath() -> ResolveFlag {
+        ResolveFlag::RESOLVE_BENEATH | ResolveFlag::RESOLVE_NO_MAGICLINKS
+    }
+
+    fn root_and_relative(workdir: &Path, path: &Path) -> io::Result<(OwnedFd, PathBuf)> {
+        let root = workdir.canonicalize()?;
+        let relative = path
+            .strip_prefix(&root)
+            .map_err(|_| invalid(format!("{} is outside {}", path.display(), root.display())))?;
+        if relative.as_os_str().is_empty() {
+            return Err(invalid("path is the workdir itself".into()));
+        }
+        let fd = open(
+            &root,
+            OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )?;
+        Ok((fd, relative.to_owned()))
+    }
+
+    pub(super) fn open_read(workdir: &Path, path: &Path) -> io::Result<File> {
+        let (root, relative) = root_and_relative(workdir, path)?;
+        let how = OpenHow::new()
+            .flags(OFlag::O_RDONLY | OFlag::O_CLOEXEC)
+            .resolve(beneath());
+        let fd = openat2(&root, &relative, how)?;
+        Ok(File::from(fd))
+    }
+
+    fn sync_dir(dir: &OwnedFd) {
+        let Ok(readable) = openat(
+            dir,
+            ".",
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return;
+        };
+        let _ = fsync(&readable);
+    }
+
+    pub(super) fn atomic_write(workdir: &Path, path: &Path, content: &[u8]) -> io::Result<()> {
+        let (root, relative) = root_and_relative(workdir, path)?;
+        let target = relative
+            .file_name()
+            .ok_or_else(|| invalid(format!("{} has no file name", path.display())))?;
+        let parent_path = match relative.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        let how = OpenHow::new()
+            .flags(OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC)
+            .resolve(beneath());
+        let parent = openat2(&root, parent_path, how)?;
+
+        let existing_mode = fstatat(&parent, target, AtFlags::AT_SYMLINK_NOFOLLOW)
+            .ok()
+            .filter(|stat| SFlag::from_bits_truncate(stat.st_mode).contains(SFlag::S_IFREG))
+            .map(|stat| Mode::from_bits_truncate(stat.st_mode & 0o777));
+
+        let suffix = ulid::Ulid::generate().to_string();
+        let temp = PathBuf::from(format!(".{}.{suffix}.tmp", target.to_string_lossy()));
+        let create_mode = existing_mode.unwrap_or_else(|| Mode::from_bits_truncate(0o666));
+        let fd = openat(
+            &parent,
+            &temp,
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_CLOEXEC,
+            create_mode,
+        )?;
+        let mut file = File::from(fd);
+        let result = (|| {
+            file.write_all(content)?;
+            file.sync_all()?;
+            if let Some(mode) = existing_mode {
+                fchmod(&file, mode)?;
+            }
+            renameat(&parent, &temp, &parent, target)?;
+            sync_dir(&parent);
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = unlinkat(&parent, &temp, UnlinkatFlags::NoRemoveDir);
+        }
+        result
+    }
+}
+
 /// Collapse `.` and `..` components lexically, matching how the kernel
 /// resolves them for directory lookup: `..` pops the previous normal
 /// component, and traversal past the root clamps at the root (`/..`
@@ -368,6 +516,104 @@ mod tests {
         fs::create_dir(dir.path().join("sub")).unwrap();
         let resolved = resolve(dir.path(), Path::new("./sub/../new.txt")).unwrap();
         assert_eq!(resolved, dir.path().canonicalize().unwrap().join("new.txt"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn confined_read_opens_a_file_inside_the_workdir() {
+        use std::io::Read as _;
+
+        let dir = workdir();
+        fs::write(dir.path().join("inside.txt"), b"inside").unwrap();
+        let resolved = resolve_under(dir.path(), Path::new("inside.txt")).unwrap();
+
+        let mut file = open_confined(dir.path(), &resolved).unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "inside");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn confined_read_refuses_an_ancestor_swapped_to_an_outside_symlink() {
+        let dir = workdir();
+        let outside = workdir();
+        fs::write(outside.path().join("secret.txt"), b"outside").unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("secret.txt"), b"inside").unwrap();
+        let resolved = resolve_under(dir.path(), Path::new("sub/secret.txt")).unwrap();
+
+        fs::rename(&sub, dir.path().join("moved")).unwrap();
+        symlink(outside.path(), &sub).unwrap();
+
+        let err = open_confined(dir.path(), &resolved).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::CrossesDevices);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn confined_write_replaces_inside_the_workdir_and_keeps_the_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = workdir();
+        let target = dir.path().join("file.txt");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+        let resolved = resolve_under(dir.path(), Path::new("file.txt")).unwrap();
+
+        atomic_write_confined(dir.path(), &resolved, b"new").unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn confined_write_through_a_dangling_symlink_creates_its_target() {
+        let dir = workdir();
+        let link = dir.path().join("link.txt");
+        symlink("created.txt", &link).unwrap();
+        let resolved = resolve_under(dir.path(), Path::new("link.txt")).unwrap();
+
+        atomic_write_confined(dir.path(), &resolved, b"new").unwrap();
+
+        assert_eq!(fs::read(dir.path().join("created.txt")).unwrap(), b"new");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn confined_write_refuses_an_ancestor_swapped_to_an_outside_symlink() {
+        let dir = workdir();
+        let outside = workdir();
+        fs::write(outside.path().join("victim.txt"), b"outside").unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("victim.txt"), b"inside").unwrap();
+        let resolved = resolve_under(dir.path(), Path::new("sub/victim.txt")).unwrap();
+
+        fs::rename(&sub, dir.path().join("moved")).unwrap();
+        symlink(outside.path(), &sub).unwrap();
+
+        let err = atomic_write_confined(dir.path(), &resolved, b"changed").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::CrossesDevices);
+        assert_eq!(
+            fs::read(outside.path().join("victim.txt")).unwrap(),
+            b"outside"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("moved/victim.txt")).unwrap(),
+            b"inside"
+        );
     }
 
     #[cfg(unix)]

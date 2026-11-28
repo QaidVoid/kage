@@ -6,6 +6,10 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+/// The most symbolic links [`resolve_symlinks`] follows before it
+/// reports a cycle.
+const MAX_SYMLINK_HOPS: usize = 40;
+
 /// `path` with `/` between its components on every platform: the form
 /// tool output and `@` mentions use. On Unix a `\` is a valid file name
 /// character, so only Windows paths change.
@@ -22,10 +26,11 @@ pub fn slashed(path: &Path) -> String {
 /// Atomically replace the contents of `target` with `content`.
 ///
 /// Writes to a sibling temp file in the same directory, syncs it, then
-/// renames it onto the target. The target's parent must exist. Partial
-/// writes never become visible: either the rename succeeds and the file
-/// is fully updated, or the temp file is removed and the original is
-/// untouched.
+/// renames it onto the target. A symbolic link is resolved first, so the
+/// write reaches the link's target and the link itself is left in place.
+/// The target's parent must exist. Partial writes never become visible:
+/// either the rename succeeds and the file is fully updated, or the temp
+/// file is removed and the original is untouched.
 ///
 /// When `target` already exists, its permissions are copied onto the temp
 /// file before the rename, so replacing an executable or private file does
@@ -36,6 +41,7 @@ pub fn slashed(path: &Path) -> String {
 /// - The target has no parent directory.
 /// - I/O failure opening, writing, syncing, or renaming the temp file.
 /// - An existing target's permissions could not be preserved.
+/// - A symbolic link chain is longer than [`MAX_SYMLINK_HOPS`].
 pub fn atomic_write(target: &Path, content: &[u8]) -> io::Result<()> {
     write_via_temp(target, content, false)
 }
@@ -58,6 +64,7 @@ pub fn atomic_write_private(target: &Path, content: &[u8]) -> io::Result<()> {
 }
 
 fn write_via_temp(target: &Path, content: &[u8], private: bool) -> io::Result<()> {
+    let target = resolve_symlinks(target)?;
     if target.parent().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -65,13 +72,49 @@ fn write_via_temp(target: &Path, content: &[u8], private: bool) -> io::Result<()
         ));
     }
 
-    let (mut file, temp) = create_temp(target, private)?;
-    let result = fill_and_replace(&mut file, &temp, target, content, private);
+    let (mut file, temp) = create_temp(&target, private)?;
+    let result = fill_and_replace(&mut file, &temp, &target, content, private);
     drop(file);
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// The final target of `path` after following its symbolic links.
+///
+/// A relative link resolves against the link's own parent, so the result
+/// is the path an ordinary open would reach. A path that does not exist
+/// is returned as given, and a chain longer than [`MAX_SYMLINK_HOPS`] is
+/// reported as an invalid input error instead of looping.
+pub fn resolve_symlinks(path: &Path) -> io::Result<PathBuf> {
+    let mut current = path.to_owned();
+    let mut hops = 0;
+    loop {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if hops == MAX_SYMLINK_HOPS {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("too many levels of symbolic links: {}", path.display()),
+                    ));
+                }
+                hops += 1;
+                let link = fs::read_link(&current)?;
+                current = if link.is_absolute() {
+                    link
+                } else {
+                    current
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(link)
+                };
+            }
+            Ok(_) => return Ok(current),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(current),
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 /// Create the temp sibling for `target` with its final permissions
@@ -110,10 +153,45 @@ fn fill_and_replace(
     if !private && let Ok(meta) = fs::metadata(target) {
         fs::set_permissions(temp, meta.permissions())?;
     }
-    fs::rename(temp, target)?;
+    replace_file(temp, target)?;
     #[cfg(unix)]
     sync_parent_entry(target);
     Ok(())
+}
+
+/// Replace `target` with `temp`, including when the platform's rename
+/// refuses an existing file.
+///
+/// Unix and current Windows rename calls replace an existing file. On
+/// Windows, if the platform still reports the target as in the way, move
+/// it aside, rename the temp file into place, and restore the old file
+/// when that rename fails. A directory target is never moved aside, so a
+/// write over one keeps failing.
+fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
+    let err = match fs::rename(temp, target) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    #[cfg(windows)]
+    if matches!(
+        err.kind(),
+        io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+    ) && fs::symlink_metadata(target).is_ok_and(|meta| meta.is_file())
+    {
+        let aside = temp_sibling(target);
+        fs::rename(target, &aside)?;
+        return match fs::rename(temp, target) {
+            Ok(()) => {
+                let _ = fs::remove_file(&aside);
+                Ok(())
+            }
+            Err(rename_err) => {
+                let _ = fs::rename(&aside, target);
+                Err(rename_err)
+            }
+        };
+    }
+    Err(err)
 }
 
 /// Best-effort durability for a file's directory entry: `fsync`s the
@@ -212,6 +290,97 @@ mod tests {
         assert_eq!(fs::read_to_string(&p).unwrap(), "hello");
         atomic_write(&p, b"replaced").unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "replaced");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_symlink_writes_through_to_its_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.txt");
+        fs::write(&real, b"old").unwrap();
+        let first = dir.path().join("first.txt");
+        let second = dir.path().join("second.txt");
+        symlink("real.txt", &first).unwrap();
+        symlink("first.txt", &second).unwrap();
+
+        atomic_write(&second, b"new").unwrap();
+
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        assert_eq!(fs::read(&first).unwrap(), b"new");
+        assert!(
+            fs::symlink_metadata(&second)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            fs::symlink_metadata(&first)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_dangling_symlink_creates_its_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link.txt");
+        symlink("created.txt", &link).unwrap();
+
+        atomic_write(&link, b"new").unwrap();
+
+        assert_eq!(fs::read(dir.path().join("created.txt")).unwrap(), b"new");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_cycle_is_refused_without_writing() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.txt");
+        let second = dir.path().join("second.txt");
+        symlink("second.txt", &first).unwrap();
+        symlink("first.txt", &second).unwrap();
+
+        let err = atomic_write(&first, b"new").unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(entries(dir.path()), ["first.txt", "second.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_at_the_hop_limit_resolves_and_one_more_is_refused() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        fs::write(&target, b"x").unwrap();
+        let mut previous = target.clone();
+        for hop in 0..MAX_SYMLINK_HOPS {
+            let link = dir.path().join(format!("link{hop}.txt"));
+            symlink(previous.file_name().unwrap(), &link).unwrap();
+            previous = link;
+        }
+
+        assert_eq!(resolve_symlinks(&previous).unwrap(), target);
+
+        let extra = dir.path().join("extra.txt");
+        symlink(previous.file_name().unwrap(), &extra).unwrap();
+        let err = resolve_symlinks(&extra).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[cfg(unix)]

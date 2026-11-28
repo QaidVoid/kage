@@ -248,6 +248,42 @@ impl<'a> ToolContext<'a> {
         }
     }
 
+    /// Open a path that [`Self::resolve_path`] returned.
+    ///
+    /// Confined contexts anchor the open beneath the workdir, so a
+    /// workspace ancestor replaced after resolution cannot redirect the
+    /// read outside it. Unconfined contexts open the path normally.
+    ///
+    /// # Errors
+    ///
+    /// The filesystem error from opening the path.
+    pub fn open_file(&self, path: &Path) -> Result<std::fs::File, ToolError> {
+        let opened = if self.confine {
+            crate::path::open_confined(self.workdir, path)
+        } else {
+            std::fs::File::open(path)
+        };
+        opened.map_err(ToolError::io_at("read", path))
+    }
+
+    /// Atomically replace a path that [`Self::resolve_path`] returned.
+    ///
+    /// Confined contexts create the temporary file and rename it through
+    /// an anchored parent directory, so a workspace ancestor replaced
+    /// after resolution cannot redirect the write outside it.
+    ///
+    /// # Errors
+    ///
+    /// The filesystem error from writing or renaming the file.
+    pub fn write_file_atomic(&self, path: &Path, content: &[u8]) -> Result<(), ToolError> {
+        let written = if self.confine {
+            crate::path::atomic_write_confined(self.workdir, path, content)
+        } else {
+            crate::atomic::atomic_write(path, content)
+        };
+        written.map_err(ToolError::io_at("write", path))
+    }
+
     /// Whether the caller has requested cancellation.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {

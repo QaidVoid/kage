@@ -12,6 +12,7 @@
 //! cannot reach a non-routable address either.
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::time::{Duration, Instant};
 
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
@@ -140,6 +141,9 @@ pub fn check_allowing(url: &url::Url, allow: impl Fn(&IpAddr) -> bool) -> Result
 /// the literal form (see [`vet_proxied`]), and the proxy's egress policy
 /// is the boundary. A host the operator exempted through `NO_PROXY`
 /// rides past the vet.
+///
+/// A proxied agent does not follow redirects. A redirect target would
+/// not have been vetted, so the 3xx response is returned to the caller.
 pub fn agent_for(
     config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
     url: &url::Url,
@@ -149,6 +153,35 @@ pub fn agent_for(
         check(url)?;
         return Ok(guarded_agent(config.build()));
     };
+    vet_proxy_target(url, &proxy)?;
+    let config = config.proxy(Some(proxy)).max_redirects(0).build();
+    Ok(ureq::Agent::with_parts(
+        config,
+        DefaultConnector::new(),
+        DefaultResolver::default(),
+    ))
+}
+
+/// [`agent_for`], also returning the proxy in use so callers can follow
+/// proxy-backed redirects with [`get`] and vet each new target.
+pub fn agent_and_proxy(
+    config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    url: &url::Url,
+    proxy: Option<ureq::Proxy>,
+) -> Result<(ureq::Agent, Option<ureq::Proxy>), ToolError> {
+    let Some(proxy) = proxy else {
+        check(url)?;
+        return Ok((guarded_agent(config.build()), None));
+    };
+    vet_proxy_target(url, &proxy)?;
+    let config = config.proxy(Some(proxy.clone())).max_redirects(0).build();
+    Ok((
+        ureq::Agent::with_parts(config, DefaultConnector::new(), DefaultResolver::default()),
+        Some(proxy),
+    ))
+}
+
+fn vet_proxy_target(url: &url::Url, proxy: &ureq::Proxy) -> Result<(), ToolError> {
     let uri: ureq::http::Uri = url
         .as_str()
         .parse()
@@ -156,12 +189,7 @@ pub fn agent_for(
     if !proxy.is_no_proxy(&uri) {
         vet_proxied(url)?;
     }
-    let config = config.proxy(Some(proxy)).build();
-    Ok(ureq::Agent::with_parts(
-        config,
-        DefaultConnector::new(),
-        DefaultResolver::default(),
-    ))
+    Ok(())
 }
 
 /// [`agent_for`] with the proxy read from the environment.
@@ -170,6 +198,111 @@ pub fn agent_for_url(
     url: &url::Url,
 ) -> Result<ureq::Agent, ToolError> {
     agent_for(config, url, ureq::Proxy::try_from_env())
+}
+
+/// [`agent_and_proxy`] with the proxy read from the environment.
+pub fn agent_and_proxy_for_url(
+    config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    url: &url::Url,
+) -> Result<(ureq::Agent, Option<ureq::Proxy>), ToolError> {
+    agent_and_proxy(config, url, ureq::Proxy::try_from_env())
+}
+
+/// Send a GET for `url` and follow every redirect.
+///
+/// Every hop is requested here, one at a time, and vetted before it is
+/// sent: with a proxy each target goes through [`vet_proxied`] unless
+/// the operator exempted it through `NO_PROXY`, and without one the
+/// guarded resolver vets the address at connect time. `timeout` bounds
+/// the whole chain, not each hop, and `max_redirects` caps the chain.
+///
+/// `authorization` and `cookie` are dropped on every redirect. A
+/// cross-origin redirect also drops every other caller header except
+/// `user-agent` and `accept`, so a provider key cannot follow a
+/// redirect to another host.
+///
+/// # Errors
+///
+/// The transport error ureq reports, including
+/// [`ureq::Error::TooManyRedirects`] and a
+/// [`std::io::ErrorKind::PermissionDenied`] I/O error for a refused
+/// redirect target.
+pub fn get(
+    agent: &ureq::Agent,
+    proxy: Option<&ureq::Proxy>,
+    url: &url::Url,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+    max_redirects: u32,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return Err(ureq::Error::Timeout(ureq::Timeout::Global));
+    };
+    let mut current = url.clone();
+    let mut headers = headers.to_vec();
+    let mut redirects = 0u32;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(ureq::Error::Timeout(ureq::Timeout::Global));
+        }
+        let mut request = agent.get(current.as_str());
+        for (name, value) in &headers {
+            request = request.header(*name, *value);
+        }
+        let request = request
+            .config()
+            .timeout_global(Some(remaining))
+            .max_redirects(0)
+            .build();
+        let response = request.call()?;
+
+        if max_redirects == 0
+            || !response.status().is_redirection()
+            || response.status().as_u16() == 304
+        {
+            return Ok(response);
+        }
+        if redirects >= max_redirects {
+            return Err(ureq::Error::TooManyRedirects);
+        }
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .ok_or(ureq::Error::RedirectFailed)?;
+        let next = current
+            .join(location)
+            .map_err(|_| ureq::Error::RedirectFailed)?;
+        if !matches!(next.scheme(), "http" | "https") {
+            return Err(ureq::Error::RedirectFailed);
+        }
+        if let Some(proxy) = proxy {
+            let uri: ureq::http::Uri = next
+                .as_str()
+                .parse()
+                .map_err(|_| ureq::Error::RedirectFailed)?;
+            if !proxy.is_no_proxy(&uri) {
+                vet_proxied(&next).map_err(|e| {
+                    ureq::Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        e.to_string(),
+                    ))
+                })?;
+            }
+        }
+        let same_origin = current.origin() == next.origin();
+        headers.retain(|(name, _)| {
+            if name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("cookie") {
+                return false;
+            }
+            same_origin
+                || name.eq_ignore_ascii_case("user-agent")
+                || name.eq_ignore_ascii_case("accept")
+        });
+        redirects += 1;
+        current = next;
+    }
 }
 
 /// The DNS-free vet of a proxied target: the proxy resolves the name on
@@ -284,9 +417,307 @@ fn embedded_v4(segs: [u16; 8]) -> std::net::Ipv4Addr {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::io::{BufRead, BufReader, Read as _, Write as _};
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    fn read_head(reader: &mut BufReader<std::net::TcpStream>) -> Option<String> {
+        let mut head = String::new();
+        if reader.read_line(&mut head).is_err() {
+            return None;
+        }
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) if n <= 2 => return Some(head),
+                Ok(_) => head.push_str(&line),
+            }
+        }
+    }
+
+    fn serve_proxy(
+        responses: Vec<String>,
+    ) -> (
+        SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let handle = std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let Some(connect) = read_head(&mut reader) else {
+                    return;
+                };
+                log.lock().unwrap().push(connect);
+                if stream
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .is_err()
+                {
+                    return;
+                }
+                let Some(request) = read_head(&mut reader) else {
+                    return;
+                };
+                log.lock().unwrap().push(request);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (addr, seen, handle)
+    }
+
+    fn redirect_response(location: &str) -> String {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        )
+    }
+
+    fn ok_response(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn proxy_agent(url: &url::Url, addr: SocketAddr) -> (ureq::Agent, ureq::Proxy) {
+        let proxy = ureq::Proxy::new(&format!("http://{addr}")).unwrap();
+        let (agent, _) = agent_and_proxy(
+            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))),
+            url,
+            Some(proxy.clone()),
+        )
+        .unwrap();
+        (agent, proxy)
+    }
+
+    fn serve_one(response: String) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let _ = read_head(&mut reader);
+            let _ = stream.write_all(response.as_bytes());
+        });
+        (addr, handle)
+    }
+
+    fn serve_capturing(
+        response: String,
+    ) -> (
+        SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let handle = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            if let Some(head) = read_head(&mut reader) {
+                log.lock().unwrap().push(head);
+            }
+            let _ = stream.write_all(response.as_bytes());
+        });
+        (addr, seen, handle)
+    }
+
+    #[test]
+    fn a_proxied_redirect_to_a_forbidden_literal_is_refused() {
+        let (addr, seen, handle) =
+            serve_proxy(vec![redirect_response("http://127.0.0.1:9/private")]);
+        let url = url::Url::parse("http://example.com/start").unwrap();
+        let (agent, proxy) = proxy_agent(&url, addr);
+
+        let err = get(&agent, Some(&proxy), &url, &[], Duration::from_secs(5), 5).unwrap_err();
+
+        let ureq::Error::Io(io) = &err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(io.kind(), std::io::ErrorKind::PermissionDenied);
+        handle.join().unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(seen[0].contains("example.com"), "{seen:?}");
+        assert!(
+            !seen.iter().any(|line| line.contains("127.0.0.1")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_proxied_forbidden_literal_is_refused_before_the_proxy() {
+        let (addr, seen, handle) = serve_proxy(Vec::new());
+        let url = url::Url::parse("http://127.0.0.1:9/private").unwrap();
+        let proxy = ureq::Proxy::new(&format!("http://{addr}")).unwrap();
+
+        let err = agent_and_proxy(
+            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))),
+            &url,
+            Some(proxy),
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("non-routable"), "{err}");
+        handle.join().unwrap();
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_proxied_redirect_to_an_allowed_target_is_followed() {
+        let (addr, seen, handle) = serve_proxy(vec![
+            redirect_response("http://example.com/final"),
+            ok_response("done"),
+        ]);
+        let url = url::Url::parse("http://example.com/start").unwrap();
+        let (agent, proxy) = proxy_agent(&url, addr);
+
+        let response = get(&agent, Some(&proxy), &url, &[], Duration::from_secs(5), 5).unwrap();
+
+        assert_eq!(response.status().as_u16(), 200);
+        let mut body = String::new();
+        response
+            .into_body()
+            .into_reader()
+            .read_to_string(&mut body)
+            .unwrap();
+        assert_eq!(body, "done");
+        handle.join().unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen.iter().any(|line| line.contains("/final")), "{seen:?}");
+    }
+
+    #[test]
+    fn a_proxied_redirect_drops_authorization_and_cookie() {
+        let (addr, seen, handle) = serve_proxy(vec![
+            redirect_response("http://example.com/final"),
+            ok_response("done"),
+        ]);
+        let url = url::Url::parse("http://example.com/start").unwrap();
+        let (agent, proxy) = proxy_agent(&url, addr);
+        let headers = [
+            ("authorization", "Bearer secret"),
+            ("cookie", "session=1"),
+            ("x-keep", "yes"),
+        ];
+
+        get(
+            &agent,
+            Some(&proxy),
+            &url,
+            &headers,
+            Duration::from_secs(5),
+            5,
+        )
+        .unwrap();
+
+        handle.join().unwrap();
+        let seen = seen.lock().unwrap();
+        let first = seen[1].to_ascii_lowercase();
+        assert!(first.contains("authorization: bearer secret"), "{seen:?}");
+        assert!(first.contains("cookie: session=1"), "{seen:?}");
+        let redirected = seen[3].to_ascii_lowercase();
+        assert!(!redirected.contains("authorization"), "{seen:?}");
+        assert!(!redirected.contains("cookie"), "{seen:?}");
+        assert!(redirected.contains("x-keep: yes"), "{seen:?}");
+    }
+
+    #[test]
+    fn a_proxied_cross_origin_redirect_drops_custom_secret_headers() {
+        let (addr, seen, handle) = serve_proxy(vec![
+            redirect_response("http://other.example/final"),
+            ok_response("done"),
+        ]);
+        let url = url::Url::parse("http://example.com/start").unwrap();
+        let (agent, proxy) = proxy_agent(&url, addr);
+        let headers = [
+            ("x-subscription-token", "secret"),
+            ("accept", "application/json"),
+            ("user-agent", "test"),
+        ];
+
+        get(
+            &agent,
+            Some(&proxy),
+            &url,
+            &headers,
+            Duration::from_secs(5),
+            5,
+        )
+        .unwrap();
+
+        handle.join().unwrap();
+        let seen = seen.lock().unwrap();
+        let redirected = seen[3].to_ascii_lowercase();
+        assert!(!redirected.contains("x-subscription-token"), "{seen:?}");
+        assert!(redirected.contains("accept: application/json"), "{seen:?}");
+        assert!(redirected.contains("user-agent: test"), "{seen:?}");
+    }
+
+    #[test]
+    fn a_direct_cross_origin_redirect_drops_custom_secret_headers() {
+        let (final_addr, seen, final_handle) = serve_capturing(ok_response("done"));
+        let (start_addr, start_handle) =
+            serve_one(redirect_response(&format!("http://{final_addr}/final")));
+        let url = url::Url::parse(&format!("http://{start_addr}/start")).unwrap();
+        let agent = guarded_agent_allowing_loopback(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build(),
+        );
+        let headers = [
+            ("authorization", "Bearer secret"),
+            ("cookie", "session=1"),
+            ("x-subscription-token", "secret"),
+            ("accept", "application/json"),
+        ];
+
+        let response = get(&agent, None, &url, &headers, Duration::from_secs(5), 5).unwrap();
+
+        assert_eq!(response.status().as_u16(), 200);
+        start_handle.join().unwrap();
+        final_handle.join().unwrap();
+        let seen = seen.lock().unwrap();
+        let head = seen[0].to_ascii_lowercase();
+        assert!(!head.contains("authorization"), "{seen:?}");
+        assert!(!head.contains("cookie"), "{seen:?}");
+        assert!(!head.contains("x-subscription-token"), "{seen:?}");
+        assert!(head.contains("accept: application/json"), "{seen:?}");
+    }
+
+    #[test]
+    fn a_proxied_redirect_chain_stops_at_the_cap() {
+        let (addr, seen, handle) = serve_proxy(vec![
+            redirect_response("http://example.com/two"),
+            redirect_response("http://example.com/three"),
+        ]);
+        let url = url::Url::parse("http://example.com/one").unwrap();
+        let (agent, proxy) = proxy_agent(&url, addr);
+
+        let err = get(&agent, Some(&proxy), &url, &[], Duration::from_secs(5), 1).unwrap_err();
+
+        assert!(matches!(err, ureq::Error::TooManyRedirects), "{err:?}");
+        handle.join().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 4);
+    }
 
     #[test]
     fn loopback_v4_is_unsafe() {

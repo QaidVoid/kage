@@ -19,7 +19,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use similar::TextDiff;
 
-use crate::atomic::atomic_write;
 use crate::path_lock::with_path_lock;
 use crate::{Tool, ToolContext, ToolError, schema_for};
 
@@ -135,14 +134,19 @@ impl Tool for EditTool {
         // Read, splice and rename are one sequence: without the lock, a
         // concurrent edit could rewrite the file between the read and
         // the write and lose its change set.
-        with_path_lock(&path, || self.edit_locked(&input, &path))
+        with_path_lock(&path, || self.edit_locked(&input, &path, cx))
     }
 }
 
 impl EditTool {
-    fn edit_locked(&self, input: &EditInput, path: &Path) -> Result<ToolOutput, ToolError> {
+    fn edit_locked(
+        &self,
+        input: &EditInput,
+        path: &Path,
+        cx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError> {
         let max_bytes = self.max_bytes;
-        let file = std::fs::File::open(path).map_err(ToolError::io_at("read", path))?;
+        let file = cx.open_file(path)?;
         let total_bytes = file
             .metadata()
             .map_err(ToolError::io_at("read", path))?
@@ -203,7 +207,7 @@ impl EditTool {
         }
 
         let new_content = eol.restore(&apply_splices(&normalized, &splices));
-        atomic_write(path, new_content.as_bytes()).map_err(ToolError::io_at("write", path))?;
+        cx.write_file_atomic(path, new_content.as_bytes())?;
 
         let diff = unified_diff(&original, &new_content, &input.path);
         let count = splices.len();

@@ -12,6 +12,7 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::time::Duration;
 
+use kage_core::tools_config::MAX_TOOL_BYTES;
 use kage_core::{Risk, ToolOutput};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -56,9 +57,11 @@ impl WebFetchTool {
     /// A `web_fetch` tool with the limits `[tools.web_fetch]` sets.
     #[must_use]
     pub fn new(cfg: &kage_core::config::WebFetchToolConfig) -> Self {
+        let max_bytes_limit = cfg.max_bytes_limit.min(MAX_TOOL_BYTES);
+        let max_bytes = cfg.max_bytes.min(max_bytes_limit);
         Self {
-            max_bytes: cfg.max_bytes,
-            max_bytes_limit: cfg.max_bytes_limit,
+            max_bytes,
+            max_bytes_limit,
             timeout: Duration::from_millis(cfg.timeout_ms),
             max_redirects: cfg.max_redirects,
             description: format!(
@@ -66,8 +69,8 @@ impl WebFetchTool {
                  stripped to plain text. Refuses to fetch private, loopback, or \
                  link-local addresses. Body is capped at {} by default, {} at \
                  most.",
-                super::human_bytes(cfg.max_bytes),
-                super::human_bytes(cfg.max_bytes_limit)
+                super::human_bytes(max_bytes),
+                super::human_bytes(max_bytes_limit)
             ),
         }
     }
@@ -140,14 +143,22 @@ impl Tool for WebFetchTool {
             }
         }
         let max_bytes = effective_max_bytes(input.max_bytes, self.max_bytes, self.max_bytes_limit);
-        let agent = ssrf::agent_for_url(agent_config(self.timeout, self.max_redirects), &parsed)?;
-        fetch(&agent, &parsed, max_bytes, self.max_redirects)
+        let (agent, proxy) =
+            ssrf::agent_and_proxy_for_url(agent_config(self.timeout, self.max_redirects), &parsed)?;
+        fetch(
+            &agent,
+            proxy.as_ref(),
+            &parsed,
+            max_bytes,
+            self.timeout,
+            self.max_redirects,
+        )
     }
 }
 
 /// The agent configuration web fetches share: one whole-request budget
 /// and the redirect cap. The proxy decision and SSRF vet ride in
-/// [`ssrf::agent_for_url`].
+/// [`ssrf::agent_and_proxy_for_url`].
 fn agent_config(
     timeout: Duration,
     max_redirects: u32,
@@ -158,35 +169,41 @@ fn agent_config(
 }
 
 /// The body budget in effect: the model's request, else `default`,
-/// never above `limit`.
+/// never above `limit` or the host ceiling.
 fn effective_max_bytes(requested: Option<u64>, default: u64, limit: u64) -> u64 {
-    requested.unwrap_or(default).min(limit)
+    requested.unwrap_or(default).min(limit).min(MAX_TOOL_BYTES)
 }
 
 fn fetch(
     agent: &ureq::Agent,
+    proxy: Option<&ureq::Proxy>,
     parsed: &url::Url,
     max_bytes: u64,
+    timeout: Duration,
     max_redirects: u32,
 ) -> Result<ToolOutput, ToolError> {
-    let response = agent
-        .get(parsed.as_str())
-        .header("user-agent", "kage/0.1 (+https://github.com/QaidVoid/kage)")
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(code) => {
-                ToolError::Other(format!("{} returned http {code}", parsed.as_str()))
-            }
-            ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
-                ToolError::InvalidInput(io.to_string())
-            }
-            ureq::Error::Timeout(_) => ToolError::Other(format!("{} timed out", parsed.as_str())),
-            ureq::Error::TooManyRedirects => ToolError::Other(format!(
-                "{} redirected more than {max_redirects} times",
-                parsed.as_str()
-            )),
-            other => ToolError::Other(format!("transport error: {other}")),
-        })?;
+    let response = ssrf::get(
+        agent,
+        proxy,
+        parsed,
+        &[("user-agent", "kage/0.1 (+https://github.com/QaidVoid/kage)")],
+        timeout,
+        max_redirects,
+    )
+    .map_err(|e| match e {
+        ureq::Error::StatusCode(code) => {
+            ToolError::Other(format!("{} returned http {code}", parsed.as_str()))
+        }
+        ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
+            ToolError::InvalidInput(io.to_string())
+        }
+        ureq::Error::Timeout(_) => ToolError::Other(format!("{} timed out", parsed.as_str())),
+        ureq::Error::TooManyRedirects => ToolError::Other(format!(
+            "{} redirected more than {max_redirects} times",
+            parsed.as_str()
+        )),
+        other => ToolError::Other(format!("transport error: {other}")),
+    })?;
 
     let status = response.status().as_u16();
     let content_type = response
@@ -356,7 +373,7 @@ mod tests {
         let agent =
             ssrf::guarded_agent_allowing(agent_config(timeout, MAX_REDIRECTS).build(), addr);
         let url = url::Url::parse(&format!("http://{addr}{path}")).unwrap();
-        fetch(&agent, &url, max_bytes, MAX_REDIRECTS)
+        fetch(&agent, None, &url, max_bytes, timeout, MAX_REDIRECTS)
     }
 
     #[test]
@@ -431,6 +448,26 @@ mod tests {
         assert_eq!(
             effective_max_bytes(Some(u64::MAX), DEFAULT_MAX_BYTES, ABSOLUTE_MAX_BYTES),
             ABSOLUTE_MAX_BYTES
+        );
+    }
+
+    #[test]
+    fn a_directly_constructed_limit_is_clamped_to_the_host_ceiling() {
+        let cfg = kage_core::config::WebFetchToolConfig {
+            max_bytes: u64::MAX,
+            max_bytes_limit: u64::MAX,
+            ..Default::default()
+        };
+        let tool = WebFetchTool::new(&cfg);
+        assert_eq!(tool.max_bytes, MAX_TOOL_BYTES);
+        assert_eq!(tool.max_bytes_limit, MAX_TOOL_BYTES);
+        assert_eq!(
+            effective_max_bytes(Some(u64::MAX), tool.max_bytes, tool.max_bytes_limit),
+            MAX_TOOL_BYTES
+        );
+        assert_eq!(
+            effective_max_bytes(None, u64::MAX, u64::MAX),
+            MAX_TOOL_BYTES
         );
     }
 

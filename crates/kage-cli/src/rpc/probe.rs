@@ -479,15 +479,16 @@ fn list_models(id: &str, target: &Target) -> ConfigTestResult {
     // them somewhere else, so with them it is not followed.
     let same_origin = same_origin(&url, target);
     let credentialed = same_origin && (!target.key.is_empty() || !target.headers.is_empty());
+    let max_redirects = if credentialed { 0 } else { 10 };
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(TIMEOUT))
-        .max_redirects(if credentialed { 0 } else { 10 });
-    let agent = if is_loopback_host(&parsed) {
-        ssrf::guarded_agent_allowing_loopback(config.build())
+        .max_redirects(max_redirects);
+    let (agent, proxy) = if is_loopback_host(&parsed) {
+        (ssrf::guarded_agent_allowing_loopback(config.build()), None)
     } else {
-        match ssrf::agent_for_url(config, &parsed) {
-            Ok(agent) => agent,
+        match ssrf::agent_and_proxy_for_url(config, &parsed) {
+            Ok(pair) => pair,
             Err(error) => {
                 return ConfigTestResult {
                     message: format!("GET {url} refused: {error}"),
@@ -496,23 +497,20 @@ fn list_models(id: &str, target: &Target) -> ConfigTestResult {
             }
         }
     };
-    let mut request = agent.get(url.as_str());
-    if same_origin && !target.key.is_empty() {
-        request = match target.kind {
-            Kind::OpenAi => request.header("authorization", format!("Bearer {}", target.key)),
-            Kind::Anthropic => request
-                .header("x-api-key", target.key.as_str())
-                .header("anthropic-version", "2023-06-01"),
-            Kind::Gemini => request.header("x-goog-api-key", target.key.as_str()),
-        };
-    }
-    for (name, value) in &target.headers {
-        if same_origin {
-            request = request.header(name.as_str(), value.as_str());
-        }
-    }
+    let headers = request_headers(target, same_origin);
+    let headers: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect();
     let started = Instant::now();
-    let response = request.call();
+    let response = ssrf::get(
+        &agent,
+        proxy.as_ref(),
+        &parsed,
+        &headers,
+        TIMEOUT,
+        max_redirects,
+    );
     let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut response = match response {
         Ok(response) => response,
@@ -561,6 +559,28 @@ fn list_models(id: &str, target: &Target) -> ConfigTestResult {
         models,
         ..ConfigTestResult::default()
     }
+}
+
+/// The headers a model list request carries. The key and the configured
+/// headers go only to a URL on the endpoint's own origin.
+fn request_headers(target: &Target, same_origin: bool) -> Vec<(&str, String)> {
+    let mut headers: Vec<(&str, String)> = Vec::new();
+    if same_origin && !target.key.is_empty() {
+        match target.kind {
+            Kind::OpenAi => headers.push(("authorization", format!("Bearer {}", target.key))),
+            Kind::Anthropic => {
+                headers.push(("x-api-key", target.key.clone()));
+                headers.push(("anthropic-version", "2023-06-01".to_owned()));
+            }
+            Kind::Gemini => headers.push(("x-goog-api-key", target.key.clone())),
+        }
+    }
+    if same_origin {
+        for (name, value) in &target.headers {
+            headers.push((name.as_str(), value.clone()));
+        }
+    }
+    headers
 }
 
 /// The models a model list answer names, sorted by id. `None` when the

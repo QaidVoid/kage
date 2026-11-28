@@ -29,7 +29,7 @@ use crate::error::Result;
 /// The largest `max_bytes` a tool table may set. Any context window is
 /// far below it, and it keeps a tool's `budget + 1` from overflowing a
 /// `usize` on a 32-bit build.
-const MAX_TOOL_BYTES: u64 = 1 << 30;
+pub const MAX_TOOL_BYTES: u64 = 1 << 30;
 
 pub(crate) fn default_true() -> bool {
     true

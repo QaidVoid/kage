@@ -28,6 +28,9 @@ const BRAVE_MAX_COUNT: usize = 20;
 /// The largest answer page read.
 const MAX_BYTES: u64 = 2_000_000;
 
+/// The redirects a search request follows, matching ureq's default cap.
+const MAX_REDIRECTS: u32 = 10;
+
 /// Input shape for the `web_search` tool.
 #[derive(Debug, Deserialize, JsonSchema)]
 struct WebSearchInput {
@@ -171,21 +174,23 @@ fn output(query: &str, results: &[SearchResult]) -> ToolOutput {
 }
 
 fn get(url: &url::Url, headers: &[(&str, &str)], timeout: Duration) -> Result<String, ToolError> {
-    let agent = ssrf::agent_for_url(
+    let (agent, proxy) = ssrf::agent_and_proxy_for_url(
         ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .http_status_as_error(false),
         url,
     )?;
-    let mut request = agent
-        .get(url.as_str())
-        .header("user-agent", "kage/0.1 (+https://github.com/QaidVoid/kage)");
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    let response = request
-        .call()
-        .map_err(|e| ToolError::Other(format!("search failed: {e}")))?;
+    let mut all_headers = vec![("user-agent", "kage/0.1 (+https://github.com/QaidVoid/kage)")];
+    all_headers.extend_from_slice(headers);
+    let response = ssrf::get(
+        &agent,
+        proxy.as_ref(),
+        url,
+        &all_headers,
+        timeout,
+        MAX_REDIRECTS,
+    )
+    .map_err(|e| ToolError::Other(format!("search failed: {e}")))?;
     let status = response.status().as_u16();
     let mut body = String::new();
     response

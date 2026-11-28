@@ -956,6 +956,42 @@ mod tests {
     }
 
     #[test]
+    fn a_proxied_redirect_is_returned_without_following() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut byte = [0_u8; 1];
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                std::io::Read::read_exact(&mut sock, &mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            assert!(head.starts_with(b"CONNECT example.com:80"), "{head:?}");
+            std::io::Write::write_all(&mut sock, b"HTTP/1.1 200 ok\r\n\r\n").unwrap();
+            let mut inner = Vec::new();
+            while !inner.ends_with(b"\r\n\r\n") {
+                std::io::Read::read_exact(&mut sock, &mut byte).unwrap();
+                inner.push(byte[0]);
+            }
+            std::io::Write::write_all(
+                &mut sock,
+                b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/private\r\n\
+                  Content-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+        });
+        let proxy = ureq::Proxy::new(&format!("http://127.0.0.1:{port}")).unwrap();
+        let (parsed, agent) =
+            super::prepare_with("http://example.com/start", None, Some(proxy)).unwrap();
+
+        let response = super::dispatch("GET", &agent, parsed.as_str(), None).unwrap();
+
+        assert_eq!(response.status().as_u16(), 302);
+        handle.join().unwrap();
+    }
+
+    #[test]
     fn a_no_proxy_host_is_exempt_from_the_proxied_vet() {
         let proxy = ureq::Proxy::builder(ureq::ProxyProtocol::Http)
             .host("127.0.0.1")

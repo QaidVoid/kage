@@ -44,7 +44,10 @@ pub fn catalog_origin() -> Option<String> {
     if !matches!(scheme, "http" | "https") {
         return None;
     }
-    let host = rest.split('/').next().unwrap_or_default();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     (!host.is_empty()).then(|| format!("{scheme}://{host}"))
 }
 
@@ -108,6 +111,40 @@ mod tests {
             assert_eq!(catalog_origin(), Some("https://example.com".to_owned()));
             jail.set_env(CATALOG_URL_ENV, "http://127.0.0.1:8787/catalog.json");
             assert_eq!(catalog_origin(), Some("http://127.0.0.1:8787".to_owned()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn userinfo_is_stripped_from_the_origin() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            jail.set_env(CATALOG_URL_ENV, "https://user:pass@example.com:8443/feed/");
+            assert_eq!(
+                catalog_origin(),
+                Some("https://example.com:8443".to_owned())
+            );
+            jail.set_env(CATALOG_URL_ENV, "http://user@example.com/catalog.json");
+            assert_eq!(catalog_origin(), Some("http://example.com".to_owned()));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_query_or_fragment_is_not_part_of_the_origin() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            for (url, expected) in [
+                ("https://example.com#@evil", "https://example.com"),
+                ("https://example.com?next=@evil", "https://example.com"),
+                (
+                    "https://user:pass@example.com:8443/feed/?next=@evil#@evil",
+                    "https://example.com:8443",
+                ),
+            ] {
+                jail.set_env(CATALOG_URL_ENV, url);
+                assert_eq!(catalog_origin().as_deref(), Some(expected), "{url:?}");
+            }
             Ok(())
         });
     }

@@ -1581,16 +1581,16 @@ impl Agent for CliAcpAgent {
         if req.provider.is_empty() {
             return Err(RpcError::new(-32602, "name the provider the key is for"));
         }
-        let mut store = crate::auth::AuthStore::load().map_err(RpcError::internal)?;
-        match req.key.filter(|key| !key.trim().is_empty()) {
+        let key = req.key.filter(|key| !key.trim().is_empty());
+        crate::auth::AuthStore::update(|store| match &key {
             Some(key) => {
                 store.set_api_key(&req.provider, key.trim());
             }
             None => {
                 store.remove(&req.provider);
             }
-        }
-        store.save().map_err(RpcError::internal)?;
+        })
+        .map_err(RpcError::internal)?;
         self.host.reload_providers().map_err(RpcError::internal)?;
         self.host.fetch_missing_lists();
         Ok(serde_json::json!({}))

@@ -13,6 +13,7 @@ use kage_core::config::{Config, CustomProviderKind};
 use kage_core::thinking::Reasoning;
 use kage_provider::catalog;
 use kage_provider::compat::COMPAT_PROVIDERS;
+use kage_tools::ssrf;
 use serde_json::Value;
 
 use super::REDACTED;
@@ -387,13 +388,40 @@ pub(super) fn probe_acp(agent: &kage_core::config::AcpAgent) -> ConfigTestResult
 }
 
 /// Lists the models of provider `id` at `target`, warning when the key
-/// rides a cleartext request.
+/// rides a cleartext request. A cleartext URL off loopback is refused
+/// before any request goes out.
 fn list(id: &str, target: &Target) -> ConfigTestResult {
+    let url = models_url(target);
+    if !is_secure(&url) {
+        return ConfigTestResult {
+            message: format!("GET {url} refused: only https and loopback http URLs are allowed"),
+            ..ConfigTestResult::default()
+        };
+    }
     let mut result = list_models(id, target);
     if let Some(warning) = cleartext_warning(target) {
         result.message = format!("{warning}\n{}", result.message);
     }
     result
+}
+
+/// Whether `url` may be fetched: https, or http on a loopback host,
+/// which is the local exception the probe keeps.
+fn is_secure(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback_host(&parsed))
+}
+
+/// Whether `url` names a loopback host.
+fn is_loopback_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
 }
 
 /// The warning when a non-empty key would be sent over `http://`, which
@@ -437,17 +465,37 @@ fn same_origin(url: &str, target: &Target) -> bool {
 /// The model list request of `list`, without the cleartext warning.
 fn list_models(id: &str, target: &Target) -> ConfigTestResult {
     let url = models_url(target);
+    let parsed = match url::Url::parse(&url) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return ConfigTestResult {
+                message: format!("{url} is not a URL: {error}"),
+                ..ConfigTestResult::default()
+            };
+        }
+    };
     // The key and the provider's headers belong to the endpoint; a
     // models URL elsewhere reads them anonymously. A redirect could take
     // them somewhere else, so with them it is not followed.
     let same_origin = same_origin(&url, target);
     let credentialed = same_origin && (!target.key.is_empty() || !target.headers.is_empty());
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(TIMEOUT))
-        .max_redirects(if credentialed { 0 } else { 10 })
-        .build()
-        .new_agent();
+        .max_redirects(if credentialed { 0 } else { 10 });
+    let agent = if is_loopback_host(&parsed) {
+        ssrf::guarded_agent_allowing_loopback(config.build())
+    } else {
+        match ssrf::agent_for_url(config, &parsed) {
+            Ok(agent) => agent,
+            Err(error) => {
+                return ConfigTestResult {
+                    message: format!("GET {url} refused: {error}"),
+                    ..ConfigTestResult::default()
+                };
+            }
+        }
+    };
     let mut request = agent.get(url.as_str());
     if same_origin && !target.key.is_empty() {
         request = match target.kind {
@@ -769,6 +817,34 @@ mod tests {
         (base, thread)
     }
 
+    /// Answers one request with a redirect to `location`, handing back
+    /// the request head it read.
+    fn serve_redirect(location: String) -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let thread = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            let mut stream = stream;
+            write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            )
+            .unwrap();
+            head
+        });
+        (base, thread)
+    }
+
     fn draft(id: &str, base: &str) -> ProviderProbe {
         ProviderProbe {
             id: id.to_owned(),
@@ -925,6 +1001,62 @@ mod tests {
         assert_eq!(result.models.len(), 1);
         let head = server.join().unwrap();
         assert!(!head.to_lowercase().contains("authorization"), "{head}");
+    }
+
+    #[test]
+    fn a_credentialed_redirect_to_another_origin_is_not_followed() {
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let location = format!("http://{}/models", elsewhere.local_addr().unwrap());
+        let (base, server) = serve_redirect(location);
+        let result = probe(
+            &draft("lab", &format!("{base}/v1")),
+            &Config::default(),
+            &AuthStore::empty(),
+        );
+        let head = server.join().unwrap();
+        assert!(
+            head.to_lowercase()
+                .contains("authorization: bearer sk-typed"),
+            "{head}"
+        );
+        assert!(!result.ok);
+        assert_eq!(result.status, Some(302));
+        assert!(
+            matches!(elsewhere.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+            "the key must not reach the redirect target"
+        );
+    }
+
+    #[test]
+    fn a_private_endpoint_is_refused_by_the_ssrf_vet() {
+        let result = probe(
+            &draft("lab", "https://10.0.0.1/v1"),
+            &Config::default(),
+            &AuthStore::empty(),
+        );
+        assert!(!result.ok);
+        assert!(
+            result.message.contains("non-routable"),
+            "{}",
+            result.message
+        );
+    }
+
+    #[test]
+    fn a_remote_cleartext_endpoint_is_refused_before_a_request() {
+        let result = probe(
+            &draft("lab", "http://lab.example.com/v1"),
+            &Config::default(),
+            &AuthStore::empty(),
+        );
+        assert!(!result.ok);
+        assert!(
+            result.message.contains("loopback") && result.message.contains("refused"),
+            "{}",
+            result.message
+        );
+        assert_eq!(result.status, None);
     }
 
     #[test]

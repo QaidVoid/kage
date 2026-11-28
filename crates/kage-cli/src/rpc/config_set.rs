@@ -54,7 +54,7 @@ pub(crate) fn set(path: &Path, keys: &[String], value: Option<&Value>) -> Result
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| RpcError::internal(e.to_string()))?;
     }
-    kage_core::fsutil::atomic_write(path, text.as_bytes())
+    kage_core::fsutil::atomic_write_private(path, text.as_bytes())
         .map_err(|e| RpcError::internal(e.to_string()))
 }
 
@@ -210,6 +210,31 @@ mod tests {
         assert!(set(&path, &keys("ui.theme"), Some(&json!("x"))).is_err());
         assert!(set(&path, &keys("mcp.servers.hub.args"), Some(&json!(3))).is_err());
         assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_config_with_a_token_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let hub = json!({ "url": "https://hub", "headers": { "Authorization": "Bearer secret" } });
+        set(&path, &keys("mcp.servers.hub"), Some(&hub)).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_tightens_a_permissive_config() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"kage-dawn\"\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        set(&path, &keys("ui.theme_dark"), Some(&json!("kimi-dark"))).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

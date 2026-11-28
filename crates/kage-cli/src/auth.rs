@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -248,10 +248,30 @@ impl AuthStore {
             .map_err(|err| format!("auth: write {}: {err}", path.display()))
     }
 
-    /// Convenience wrapper around [`Self::save_to`] using
+    /// Apply `change` to the store at `path` under the store's
+    /// cross-process lock, then save it when `change` altered it. The
+    /// file is read after the lock is taken, so an entry another process
+    /// wrote since the caller last read the store is merged rather than
+    /// overwritten.
+    ///
+    /// # Errors
+    ///
+    /// When the lock, the reload, or the save fails.
+    pub fn update_at<T>(path: &Path, change: impl FnOnce(&mut Self) -> T) -> Result<T, String> {
+        let _lock = store_lock(path)?;
+        let mut store = Self::load_from(path)?;
+        let before = store.clone();
+        let changed = change(&mut store);
+        if store != before {
+            store.save_to(path)?;
+        }
+        Ok(changed)
+    }
+
+    /// Convenience wrapper around [`Self::update_at`] using
     /// [`Self::default_path`].
-    pub fn save(&self) -> Result<(), String> {
-        self.save_to(&Self::default_path()?)
+    pub fn update<T>(change: impl FnOnce(&mut Self) -> T) -> Result<T, String> {
+        Self::update_at(&Self::default_path()?, change)
     }
 
     /// Look up a provider's full [`Credential`]. `zhipuai-coding-plan`
@@ -328,6 +348,27 @@ impl AuthStore {
     pub fn remove(&mut self, provider: &str) -> bool {
         self.providers.remove(provider).is_some()
     }
+}
+
+/// Take the exclusive lock that serializes writes to the store at
+/// `path` across kage processes: `<path>.lock`, held until the returned
+/// file drops.
+pub(crate) fn store_lock(path: &Path) -> Result<File, String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("auth: mkdir {}: {e}", parent.display()))?;
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let lock_path = PathBuf::from(name);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("open {}: {e}", lock_path.display()))?;
+    file.lock()
+        .map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
+    Ok(file)
 }
 
 /// How far ahead the OAuth expiry warnings look. Shared by the TUI
@@ -459,20 +500,12 @@ fn run_openai_login() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let mut store = match AuthStore::load() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("kage: {e}");
-            return ExitCode::from(1);
-        }
-    };
     if let Err(e) = crate::chatgpt::models_cache_path()
         .and_then(|cache| crate::chatgpt::refresh_models(&credential, &cache))
     {
         eprintln!("kage: {e}; `kage models refresh` retries");
     }
-    store.set_oauth("openai", credential);
-    if let Err(e) = store.save() {
+    if let Err(e) = AuthStore::update(|store| store.set_oauth("openai", credential)) {
         eprintln!("kage: {e}");
         return ExitCode::from(1);
     }
@@ -483,13 +516,6 @@ fn run_openai_login() -> ExitCode {
 /// The API-key path of [`run_login`], factored out so the `OpenAI`
 /// fallback reuses it.
 fn run_login_api_key(provider: &str) -> ExitCode {
-    let mut store = match AuthStore::load() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("kage: {e}");
-            return ExitCode::from(1);
-        }
-    };
     let key = match read_secret(&format!("{provider} API key: ")) {
         Ok(k) if k.is_empty() => {
             eprintln!("kage: empty key, nothing saved");
@@ -501,8 +527,7 @@ fn run_login_api_key(provider: &str) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    store.set_api_key(provider, key);
-    if let Err(e) = store.save() {
+    if let Err(e) = AuthStore::update(|store| store.set_api_key(provider, key)) {
         eprintln!("kage: {e}");
         return ExitCode::from(1);
     }
@@ -512,20 +537,16 @@ fn run_login_api_key(provider: &str) -> ExitCode {
 
 /// `kage auth logout <provider>`: remove the saved key for `provider`.
 pub fn run_logout(provider: &str) -> ExitCode {
-    let mut store = match AuthStore::load() {
-        Ok(s) => s,
+    let removed = match AuthStore::update(|store| store.remove(provider)) {
+        Ok(removed) => removed,
         Err(e) => {
             eprintln!("kage: {e}");
             return ExitCode::from(1);
         }
     };
-    if !store.remove(provider) {
+    if !removed {
         eprintln!("kage: no saved key for {provider}");
         return ExitCode::SUCCESS;
-    }
-    if let Err(e) = store.save() {
-        eprintln!("kage: {e}");
-        return ExitCode::from(1);
     }
     eprintln!("kage: removed {provider} credentials");
     ExitCode::SUCCESS
@@ -901,6 +922,103 @@ mod tests {
         assert_eq!(names, ["auth.json"]);
         let loaded = AuthStore::load_from(&path).unwrap();
         assert!(loaded.credential("openai").is_some());
+    }
+
+    #[test]
+    fn an_update_merges_a_credential_written_after_the_reader_loaded() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let mut initial = AuthStore::empty();
+        initial.set_api_key("anthropic", "old");
+        initial.save_to(&path).unwrap();
+
+        let mut rotated = AuthStore::load_from(&path).unwrap();
+        rotated.set_api_key("zai", "unrelated");
+        rotated.set_oauth(
+            "openai",
+            OAuthCredential {
+                refresh_token: Some("rotated".into()),
+                ..OAuthCredential::default()
+            },
+        );
+        rotated.save_to(&path).unwrap();
+
+        AuthStore::update_at(&path, |store| store.set_api_key("anthropic", "typed")).unwrap();
+
+        let merged = AuthStore::load_from(&path).unwrap();
+        assert_eq!(merged.access_token("anthropic"), Some("typed"));
+        assert_eq!(merged.access_token("zai"), Some("unrelated"));
+        let Credential::Oauth(openai) = merged.credential("openai").unwrap() else {
+            panic!("expected the rotated oauth credential");
+        };
+        assert_eq!(openai.refresh_token.as_deref(), Some("rotated"));
+    }
+
+    #[test]
+    fn a_logout_keeps_a_refresh_written_while_it_waited() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let mut initial = AuthStore::empty();
+        initial.set_api_key("anthropic", "remove-me");
+        initial.set_oauth(
+            "openai",
+            OAuthCredential {
+                refresh_token: Some("stale".into()),
+                ..OAuthCredential::default()
+            },
+        );
+        initial.save_to(&path).unwrap();
+
+        let mut refreshed = AuthStore::load_from(&path).unwrap();
+        refreshed.set_oauth(
+            "openai",
+            OAuthCredential {
+                refresh_token: Some("fresh".into()),
+                ..OAuthCredential::default()
+            },
+        );
+        refreshed.save_to(&path).unwrap();
+
+        let removed = AuthStore::update_at(&path, |store| store.remove("anthropic")).unwrap();
+
+        assert!(removed);
+        let after = AuthStore::load_from(&path).unwrap();
+        assert!(after.credential("anthropic").is_none());
+        let Credential::Oauth(openai) = after.credential("openai").unwrap() else {
+            panic!("expected the refreshed oauth credential");
+        };
+        assert_eq!(openai.refresh_token.as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn a_no_op_update_creates_no_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let removed = AuthStore::update_at(&path, |store| store.remove("zai")).unwrap();
+        assert!(!removed);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_update_creates_the_store_directory() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("kage").join("auth.json");
+        AuthStore::update_at(&path, |store| store.set_api_key("zai", "k")).unwrap();
+        assert_eq!(
+            AuthStore::load_from(&path).unwrap().access_token("zai"),
+            Some("k")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_writes_a_private_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        AuthStore::update_at(&path, |store| store.set_api_key("anthropic", "x")).unwrap();
+        let perms = fs::metadata(&path).unwrap().permissions();
+        assert_eq!(perms.mode() & 0o777, 0o600);
     }
 
     #[test]

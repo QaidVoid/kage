@@ -287,9 +287,7 @@ fn handle_auth<W: Write>(out: &mut W) -> Result<(), String> {
         let _ = writeln!(out, "  empty key, skipping");
         return Ok(());
     }
-    let mut store = AuthStore::load()?;
-    store.set_api_key(&provider, key);
-    store.save()?;
+    AuthStore::update(|store| store.set_api_key(&provider, key))?;
     let _ = writeln!(out, "  saved {provider} key to auth.json");
     Ok(())
 }

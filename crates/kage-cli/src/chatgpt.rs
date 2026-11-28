@@ -23,7 +23,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver};
@@ -281,20 +280,19 @@ fn read_body(response: &mut ureq::http::Response<ureq::Body>) -> String {
 
 /// Build the stored credential from a token answer. Expiry prefers the
 /// `expires_in` the server stated, falling back to the access token's
-/// own `exp` claim. The account id comes from the `id_token`, else the
-/// access token, else the previous credential.
+/// own `exp` claim. A refresh keeps the previous credential's account
+/// id; only a fresh login takes it from the `id_token`, else the access
+/// token.
 fn credential_from(answer: &TokenAnswer, previous: Option<&OAuthCredential>) -> OAuthCredential {
     let expires_at = answer
         .expires_in
         .and_then(|secs| chrono::Duration::try_seconds(i64::try_from(secs).ok()?))
         .and_then(|d| Utc::now().checked_add_signed(d))
         .or_else(|| expiry_from_jwt(&answer.access_token));
-    let account_id = answer
-        .id_token
-        .as_deref()
-        .and_then(account_id_from_jwt)
-        .or_else(|| account_id_from_jwt(&answer.access_token))
-        .or_else(|| previous.and_then(|p| p.account_id.clone()));
+    let account_id = previous
+        .and_then(|p| p.account_id.clone())
+        .or_else(|| answer.id_token.as_deref().and_then(account_id_from_jwt))
+        .or_else(|| account_id_from_jwt(&answer.access_token));
     OAuthCredential {
         access_token: answer.access_token.clone(),
         refresh_token: answer
@@ -376,24 +374,6 @@ pub fn refresh_credential(credential: &OAuthCredential) -> Result<OAuthCredentia
     Ok(credential_from(&answer, Some(credential)))
 }
 
-/// Take the exclusive lock that serializes renewals of the store at
-/// `path` across kage processes: `<path>.lock`, held until the returned
-/// file drops.
-fn renewal_lock(path: &Path) -> Result<File, String> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
-    let lock_path = PathBuf::from(name);
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| format!("open {}: {e}", lock_path.display()))?;
-    file.lock()
-        .map_err(|e| format!("lock {}: {e}", lock_path.display()))?;
-    Ok(file)
-}
-
 /// The `ChatGPT` login in `store`, if one is stored.
 fn stored_login(store: &AuthStore) -> Option<&OAuthCredential> {
     match store.credential(PROVIDER_ID) {
@@ -416,7 +396,7 @@ pub fn ensure_fresh(store: &mut AuthStore, path: &Path, now: DateTime<Utc>) -> R
     if !stored_login(store).is_some_and(|oauth| oauth.expires_within(REFRESH_SLACK, now)) {
         return Ok(());
     }
-    let _lock = renewal_lock(path)?;
+    let _lock = crate::auth::store_lock(path)?;
     let mut current = AuthStore::load_from(path)?;
     if let Some(oauth) = stored_login(&current)
         && oauth.expires_within(REFRESH_SLACK, now)
@@ -676,7 +656,7 @@ impl kage_provider::BearerSource for ChatGptBearer {
             .token
             .lock()
             .map_err(|_| renewal_failed("the token lock is poisoned"))?;
-        let _lock = renewal_lock(&self.path).map_err(|e| renewal_failed(&e))?;
+        let _lock = crate::auth::store_lock(&self.path).map_err(|e| renewal_failed(&e))?;
         let mut store = AuthStore::load_from(&self.path).map_err(|e| renewal_failed(&e))?;
         let Some(oauth) = stored_login(&store) else {
             return Err(kage_provider::ProviderError::Auth(
@@ -837,6 +817,39 @@ mod tests {
         assert_eq!(renewed.access_token, "new");
         assert_eq!(renewed.refresh_token.as_deref(), Some("keep-me"));
         assert_eq!(renewed.account_id.as_deref(), Some("acc-1"));
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_stored_account_id_when_the_claim_changes() {
+        let previous = OAuthCredential {
+            account_id: Some("acc-old".to_owned()),
+            ..OAuthCredential::default()
+        };
+        let answer = TokenAnswer {
+            access_token: jwt(&serde_json::json!({
+                "https://api.openai.com/auth": { "chatgpt_account_id": "acc-new" },
+            })),
+            id_token: Some(jwt(&serde_json::json!({
+                "https://api.openai.com/auth": { "chatgpt_account_id": "acc-new" },
+            }))),
+            ..TokenAnswer::default()
+        };
+        let renewed = credential_from(&answer, Some(&previous));
+        assert_eq!(renewed.account_id.as_deref(), Some("acc-old"));
+    }
+
+    #[test]
+    fn a_refresh_without_a_stored_account_id_adopts_the_new_claim() {
+        let previous = OAuthCredential::default();
+        let answer = TokenAnswer {
+            access_token: "new".to_owned(),
+            id_token: Some(jwt(&serde_json::json!({
+                "https://api.openai.com/auth": { "chatgpt_account_id": "acc-new" },
+            }))),
+            ..TokenAnswer::default()
+        };
+        let renewed = credential_from(&answer, Some(&previous));
+        assert_eq!(renewed.account_id.as_deref(), Some("acc-new"));
     }
 
     #[test]

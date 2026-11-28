@@ -29,6 +29,18 @@ pub fn guarded_agent(config: ureq::config::Config) -> ureq::Agent {
     ureq::Agent::with_parts(config, DefaultConnector::new(), SsrfResolver::default())
 }
 
+/// Like [`guarded_agent`], but lets loopback through, so a local server
+/// stays reachable while every other non-routable address is still
+/// refused at every DNS resolution and redirect hop.
+#[must_use]
+pub fn guarded_agent_allowing_loopback(config: ureq::config::Config) -> ureq::Agent {
+    let resolver = SsrfResolver {
+        allow_loopback: true,
+        ..SsrfResolver::default()
+    };
+    ureq::Agent::with_parts(config, DefaultConnector::new(), resolver)
+}
+
 /// Like [`guarded_agent`], but also lets `allowed` through so tests can
 /// serve from a loopback listener while every other address stays vetted.
 #[cfg(test)]
@@ -39,6 +51,7 @@ pub(crate) fn guarded_agent_allowing(
     let resolver = SsrfResolver {
         inner: DefaultResolver::default(),
         allowed: Some(allowed),
+        ..SsrfResolver::default()
     };
     ureq::Agent::with_parts(config, DefaultConnector::new(), resolver)
 }
@@ -49,6 +62,7 @@ pub(crate) fn guarded_agent_allowing(
 struct SsrfResolver {
     inner: DefaultResolver,
     allowed: Option<SocketAddr>,
+    allow_loopback: bool,
 }
 
 impl Resolver for SsrfResolver {
@@ -59,9 +73,11 @@ impl Resolver for SsrfResolver {
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let addrs = self.inner.resolve(uri, config, timeout)?;
-        let refused = addrs
-            .iter()
-            .any(|addr| Some(*addr) != self.allowed && is_unsafe(&addr.ip()));
+        let refused = addrs.iter().any(|addr| {
+            let permitted =
+                Some(*addr) == self.allowed || (self.allow_loopback && addr.ip().is_loopback());
+            is_unsafe(&addr.ip()) && !permitted
+        });
         if refused {
             return Err(ureq::Error::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,

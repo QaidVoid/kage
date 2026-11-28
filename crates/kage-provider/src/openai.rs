@@ -649,8 +649,10 @@ impl OpenAiStream {
         let value: Value = match serde_json::from_str(data) {
             Ok(v) => v,
             Err(e) => {
+                self.close_open_tool_calls();
                 self.pending
                     .push_back(Err(ProviderError::Decode(e.to_string())));
+                self.done = true;
                 return;
             }
         };
@@ -666,6 +668,7 @@ impl OpenAiStream {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("provider stream failed");
+            self.close_open_tool_calls();
             self.pending
                 .push_back(Err(ProviderError::from_stream_error(kind, msg)));
             self.done = true;
@@ -845,10 +848,13 @@ impl OpenAiStream {
     }
 
     /// End the message: what is still buffered, the linked pictures,
-    /// then `MessageEnd`.
+    /// then `MessageEnd`. An unassemblable buffered tool call ends the
+    /// stream without a `MessageEnd`.
     fn finish(&mut self) {
         self.flush_reasoning();
-        self.flush_pending_tool_calls();
+        if !self.flush_pending_tool_calls() {
+            return;
+        }
         if let Some((origin, text)) = self.linked.take() {
             let prefix = format!("{origin}/");
             let mut count = 0usize;
@@ -874,14 +880,17 @@ impl OpenAiStream {
         }));
     }
 
-    fn flush_pending_tool_calls(&mut self) {
+    fn flush_pending_tool_calls(&mut self) -> bool {
+        let mut complete = true;
+        let mut errors = Vec::new();
         let calls = std::mem::take(&mut self.tool_calls);
         for (index, builder) in calls {
             if !builder.started {
                 let Some(name) = builder.name else {
-                    self.pending.push_back(Err(ProviderError::Decode(format!(
+                    errors.push(ProviderError::Decode(format!(
                         "tool call at index {index} never received a name"
-                    ))));
+                    )));
+                    complete = false;
                     continue;
                 };
                 // An id-less server: the start was deferred for want of
@@ -897,10 +906,15 @@ impl OpenAiStream {
                 match serde_json::from_str::<Value>(&builder.args) {
                     Ok(v) => v,
                     Err(e) => {
-                        self.pending.push_back(Err(ProviderError::Decode(format!(
+                        self.pending.push_back(Ok(ProviderEvent::ToolCallEnd {
+                            id: builder.id.clone(),
+                            input: Value::Object(serde_json::Map::new()),
+                        }));
+                        errors.push(ProviderError::Decode(format!(
                             "tool call {} arguments did not parse as JSON: {} (raw: {})",
                             builder.id.0, e, builder.args
-                        ))));
+                        )));
+                        complete = false;
                         continue;
                     }
                 }
@@ -909,6 +923,24 @@ impl OpenAiStream {
                 id: builder.id,
                 input,
             }));
+        }
+        for error in errors {
+            self.pending.push_back(Err(error));
+        }
+        complete
+    }
+
+    /// Close every started call with empty input, for a stream that ends
+    /// or fails before it can assemble them.
+    fn close_open_tool_calls(&mut self) {
+        let calls = std::mem::take(&mut self.tool_calls);
+        for (_, builder) in calls {
+            if builder.started {
+                self.pending.push_back(Ok(ProviderEvent::ToolCallEnd {
+                    id: builder.id,
+                    input: Value::Object(serde_json::Map::new()),
+                }));
+            }
         }
     }
 
@@ -952,7 +984,12 @@ impl crate::sse::SseStreamCore for OpenAiStream {
     fn on_eof(&mut self) {
         if self.started && self.finish_reason.is_some() {
             self.finish();
+        } else {
+            self.close_open_tool_calls();
         }
+    }
+    fn on_read_error(&mut self) {
+        self.close_open_tool_calls();
     }
 }
 
@@ -1673,25 +1710,38 @@ mod tests {
             ),
         ];
         let mut completed = Vec::new();
+        let mut unpaired = Vec::new();
         for (name, chunk) in cases {
             let bytes = format!("data: {chunk}\n\n");
             let mut stream =
                 OpenAiStream::new(Box::new(std::io::Cursor::new(bytes)), CancelFlag::new());
             let events: Vec<_> = stream.by_ref().collect();
-            if events.iter().any(|event| {
-                matches!(
-                    event,
-                    Ok(ProviderEvent::MessageEnd { .. } | ProviderEvent::ToolCallEnd { .. })
-                        | Err(_)
-                )
-            }) {
+            if events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }) | Err(_)))
+            {
                 completed.push(name);
+            }
+            let starts = events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { .. })))
+                .count();
+            let ends = events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { .. })))
+                .count();
+            if starts != ends {
+                unpaired.push(name);
             }
             assert!(stream.next().is_none());
         }
         assert!(
             completed.is_empty(),
             "incomplete streams completed: {completed:?}"
+        );
+        assert!(
+            unpaired.is_empty(),
+            "incomplete streams left tool calls unpaired: {unpaired:?}"
         );
     }
 
@@ -1925,11 +1975,125 @@ mod tests {
                 "error should include the raw args"
             );
         }
+        assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { .. })))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+                .count(),
+            1,
+            "the started call must be closed even when its args fail to parse: {events:?}"
+        );
         assert!(
             !events
                 .iter()
-                .any(|r| matches!(r, Ok(ProviderEvent::ToolCallEnd { .. }))),
-            "no ToolCallEnd should fire when args fail to parse"
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "a failed call must not end the turn: {events:?}"
+        );
+    }
+
+    #[test]
+    fn malformed_arguments_close_every_open_call_before_the_error() {
+        let bytes: &[u8] = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_2\",\"function\":{\"name\":\"write\",\"arguments\":\"{}\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n";
+        let events: Vec<_> = stream_from_bytes(bytes).collect();
+        let first_error = events
+            .iter()
+            .position(Result::is_err)
+            .expect("a decode error");
+        let last_end = events
+            .iter()
+            .rposition(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { .. })))
+            .expect("both calls closed");
+        assert!(
+            last_end < first_error,
+            "a start was left unpaired before the error: {events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { .. })))
+                .count(),
+            2,
+            "{events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { .. })))
+                .count(),
+            2,
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn stream_error_closes_an_open_tool_call() {
+        let bytes: &[u8] = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\"}}]}}]}\n\ndata: {\"error\":{\"code\":\"server_error\",\"message\":\"boom\"}}\n\n";
+        let events: Vec<_> = stream_from_bytes(bytes).collect();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { .. })))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn malformed_chunk_closes_an_open_tool_call() {
+        let bytes: &[u8] = b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\"}}]}}]}\n\ndata: {not json\n\n";
+        let events: Vec<_> = stream_from_bytes(bytes).collect();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { .. })))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "{events:?}"
         );
     }
 

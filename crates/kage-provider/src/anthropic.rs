@@ -593,8 +593,10 @@ impl AnthropicStream {
         let value: Value = match serde_json::from_str(data) {
             Ok(v) => v,
             Err(e) => {
+                self.close_tool_blocks();
                 self.pending
                     .push_back(Err(ProviderError::Decode(e.to_string())));
+                self.done = true;
                 return;
             }
         };
@@ -622,10 +624,16 @@ impl AnthropicStream {
                 }
             }
             "message_stop" => {
-                self.pending.push_back(Ok(ProviderEvent::MessageEnd {
-                    stop_reason: self.state.stop_reason.unwrap_or_default(),
-                    usage: self.state.usage,
-                }));
+                if self.close_tool_blocks() {
+                    self.pending.push_back(Err(ProviderError::Decode(
+                        "message_stop with an unfinished tool call".to_owned(),
+                    )));
+                } else {
+                    self.pending.push_back(Ok(ProviderEvent::MessageEnd {
+                        stop_reason: self.state.stop_reason.unwrap_or_default(),
+                        usage: self.state.usage,
+                    }));
+                }
                 self.done = true;
             }
             "error" => {
@@ -637,6 +645,7 @@ impl AnthropicStream {
                     .pointer("/error/message")
                     .and_then(Value::as_str)
                     .unwrap_or("provider error");
+                self.close_tool_blocks();
                 self.pending
                     .push_back(Err(ProviderError::from_stream_error(kind, msg)));
                 self.done = true;
@@ -776,10 +785,16 @@ impl AnthropicStream {
                 match serde_json::from_str::<Value>(&partial_input) {
                     Ok(v) => v,
                     Err(e) => {
+                        self.pending.push_back(Ok(ProviderEvent::ToolCallEnd {
+                            id: id.clone(),
+                            input: Value::Object(serde_json::Map::new()),
+                        }));
+                        self.close_tool_blocks();
                         self.pending.push_back(Err(ProviderError::Decode(format!(
                             "tool call {} input did not parse as JSON: {} (raw: {})",
                             id.0, e, partial_input
                         ))));
+                        self.done = true;
                         return;
                     }
                 }
@@ -787,6 +802,22 @@ impl AnthropicStream {
             self.pending
                 .push_back(Ok(ProviderEvent::ToolCallEnd { id, input }));
         }
+    }
+
+    /// Close every open tool block with empty input. Returns whether any
+    /// block was closed.
+    fn close_tool_blocks(&mut self) -> bool {
+        let mut closed = false;
+        for (_, block) in std::mem::take(&mut self.state.blocks) {
+            if let BlockBuilder::ToolUse { id, .. } = block {
+                closed = true;
+                self.pending.push_back(Ok(ProviderEvent::ToolCallEnd {
+                    id,
+                    input: Value::Object(serde_json::Map::new()),
+                }));
+            }
+        }
+        closed
     }
 }
 
@@ -810,14 +841,24 @@ impl crate::sse::SseStreamCore for AnthropicStream {
         self.process_event(name, data);
     }
     fn on_eof(&mut self) {
+        let closed = self.close_tool_blocks();
         if self.state.started
             && let Some(stop_reason) = self.state.stop_reason
         {
-            self.pending.push_back(Ok(ProviderEvent::MessageEnd {
-                stop_reason,
-                usage: self.state.usage,
-            }));
+            if closed {
+                self.pending.push_back(Err(ProviderError::Decode(
+                    "stream completed with an unfinished tool call".to_owned(),
+                )));
+            } else {
+                self.pending.push_back(Ok(ProviderEvent::MessageEnd {
+                    stop_reason,
+                    usage: self.state.usage,
+                }));
+            }
         }
+    }
+    fn on_read_error(&mut self) {
+        self.close_tool_blocks();
     }
 }
 

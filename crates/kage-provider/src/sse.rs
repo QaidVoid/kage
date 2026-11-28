@@ -90,6 +90,10 @@ pub(crate) trait SseStreamCore {
     /// provider that ends without an explicit terminal frame can
     /// synthesize a final `MessageEnd`. Default: nothing to do.
     fn on_eof(&mut self) {}
+    /// Called when the reader fails before the stream completes, so a
+    /// provider can close any tool call it already started before the
+    /// error is yielded. Default: nothing to do.
+    fn on_read_error(&mut self) {}
 }
 
 /// The shared `Iterator::next` body: drain pending, honor cancel,
@@ -120,7 +124,8 @@ pub(crate) fn sse_next<S: SseStreamCore>(
             }
             Err(e) => {
                 s.set_done();
-                return Some(Err(e));
+                s.on_read_error();
+                s.pending().push_back(Err(e));
             }
         }
     }
@@ -189,6 +194,23 @@ mod tests {
                 Self::Gemini => "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}",
             }
         }
+
+        fn tool_call(self) -> &'static str {
+            match self {
+                Self::Anthropic => {
+                    "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\"}}\n\n"
+                }
+                Self::OpenAi => {
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\"}}]}}]}\n\n"
+                }
+                Self::Responses => {
+                    "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\"}}\n\n"
+                }
+                Self::Gemini => {
+                    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{}}}]}}]}\n\n"
+                }
+            }
+        }
     }
 
     #[test]
@@ -216,6 +238,40 @@ mod tests {
                     assert!(stream.next().is_none());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_read_error_after_a_tool_start_closes_it() {
+        for provider in PROVIDERS {
+            let events: Vec<_> = provider
+                .stream(format!(
+                    "{}{}data: {{\"trunc",
+                    provider.start(),
+                    provider.tool_call()
+                ))
+                .collect();
+            let starts = events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { .. })))
+                .count();
+            let ends = events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { .. })))
+                .count();
+            assert_eq!(starts, 1, "{provider:?}: {events:?}");
+            assert_eq!(ends, starts, "{provider:?}: {events:?}");
+            assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
+            assert!(
+                matches!(events.last(), Some(Err(ProviderError::Transport(_)))),
+                "{provider:?}: {events:?}"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+                "{provider:?}: {events:?}"
+            );
         }
     }
 

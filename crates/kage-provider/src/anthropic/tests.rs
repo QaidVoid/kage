@@ -579,10 +579,6 @@ fn eof_with_an_open_block_still_completes_the_turn() {
             format!("{start}{}{reason}", block("thinking", true)),
         ),
         (
-            "unfinished tool",
-            format!("{start}{}{reason}", block("tool_use", true)),
-        ),
-        (
             "redacted block",
             format!("{start}{}{reason}", block("redacted_thinking", true)),
         ),
@@ -615,6 +611,89 @@ fn eof_with_an_open_block_still_completes_the_turn() {
         assert_eq!(usage.output, 2, "{name}");
         assert!(stream.next().is_none());
     }
+}
+
+#[test]
+fn eof_with_an_unfinished_tool_call_closes_it_and_fails_the_turn() {
+    let start = "event: message_start\ndata: {\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n";
+    let tool = "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\"}}\n\n";
+    let reason = "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":2}}\n\n";
+    let bytes = format!("{start}{tool}{reason}");
+    let events: Vec<_> =
+        AnthropicStream::new(Box::new(std::io::Cursor::new(bytes)), CancelFlag::new()).collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { id, .. }) if id.0 == "call_1"))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Err(ProviderError::Decode(_))))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+        "an unfinished call must not end the turn: {events:?}"
+    );
+}
+
+#[test]
+fn message_stop_with_an_unfinished_tool_call_closes_it_and_fails_the_turn() {
+    let bytes: &[u8] = b"event: message_start\ndata: {}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\"}}\n\nevent: message_stop\ndata: {}\n\n";
+    let events: Vec<_> = stream_from_bytes(bytes).collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Err(ProviderError::Decode(_))))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn error_event_with_an_unfinished_tool_call_closes_it() {
+    let bytes: &[u8] = b"event: message_start\ndata: {}\n\nevent: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\"}}\n\nevent: error\ndata: {\"error\":{\"type\":\"overloaded_error\",\"message\":\"boom\"}}\n\n";
+    let events: Vec<_> = stream_from_bytes(bytes).collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
 }
 
 #[test]
@@ -916,11 +995,28 @@ fn stream_emits_decode_error_when_tool_input_partial_json_is_malformed() {
             "error should include the raw partial input"
         );
     }
+    assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { id, .. }) if id.0 == "call_1"))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+            .count(),
+        1,
+        "the started call must be closed even when its input fails to parse: {events:?}"
+    );
     assert!(
         !events
             .iter()
-            .any(|r| matches!(r, Ok(ProviderEvent::ToolCallEnd { .. }))),
-        "no ToolCallEnd should fire when input fails to parse"
+            .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+        "a failed call must not end the turn: {events:?}"
     );
 }
 

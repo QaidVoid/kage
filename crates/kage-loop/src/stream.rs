@@ -356,6 +356,13 @@ impl Assembler {
         stop_reason: kage_core::StopReason,
         emit: &mut F,
     ) -> Result<TurnResult, TurnFailure> {
+        if !self.pending_tools.is_empty() {
+            let mut ids: Vec<String> = self.pending_tools.keys().map(ToString::to_string).collect();
+            ids.sort();
+            return Err(TurnFailure::Fatal(LoopError::Provider {
+                message: format!("tool_call_start without tool_call_end: {}", ids.join(", ")),
+            }));
+        }
         let visible = self.blocks.iter().any(|block| match block {
             Content::Text { text } => !text.trim().is_empty(),
             Content::Image { .. } | Content::Audio { .. } => true,
@@ -838,6 +845,26 @@ mod tests {
             Ok(ProviderEvent::ToolCallEnd {
                 id: ToolCallId::new("orphan"),
                 input: serde_json::json!({}),
+            }),
+            Ok(end_event()),
+        ]);
+        let cancel = CancelFlag::new();
+        let stream = mock
+            .stream(StreamRequest::new("m", vec![]), &cancel)
+            .unwrap();
+        let res = collect_turn(None, "m", stream, &cancel, &mut |_| {});
+        assert!(matches!(
+            res,
+            Err(TurnFailure::Fatal(LoopError::Provider { .. }))
+        ));
+    }
+
+    #[test]
+    fn tool_call_start_without_end_errors() {
+        let mock = MockProvider::replaying(vec![
+            Ok(ProviderEvent::ToolCallStart {
+                id: ToolCallId::new("open"),
+                name: "read".into(),
             }),
             Ok(end_event()),
         ]);

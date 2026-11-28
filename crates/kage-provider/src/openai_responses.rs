@@ -595,8 +595,11 @@ impl ResponsesStream {
         let value: Value = match serde_json::from_str(data) {
             Ok(v) => v,
             Err(e) => {
+                self.close_open_tool_calls();
+                self.pre_add.clear();
                 self.pending
                     .push_back(Err(ProviderError::Decode(e.to_string())));
+                self.done = true;
                 return;
             }
         };
@@ -647,6 +650,7 @@ impl ResponsesStream {
                     .or_else(|| value.get("message"))
                     .and_then(Value::as_str)
                     .unwrap_or("openai responses stream failed");
+                self.close_open_tool_calls();
                 self.pending
                     .push_back(Err(ProviderError::from_stream_error(&kind, msg)));
                 self.done = true;
@@ -822,11 +826,16 @@ impl ResponsesStream {
             match serde_json::from_str::<Value>(&raw) {
                 Ok(v) => v,
                 Err(e) => {
+                    self.pending.push_back(Ok(ProviderEvent::ToolCallEnd {
+                        id: builder.id.clone(),
+                        input: Value::Object(serde_json::Map::new()),
+                    }));
+                    self.close_open_tool_calls();
                     self.pending.push_back(Err(ProviderError::Decode(format!(
                         "tool call {} arguments did not parse as JSON: {} (raw: {})",
                         builder.id.0, e, raw
                     ))));
-                    self.finish_reason = StopReason::ToolUse;
+                    self.done = true;
                     return;
                 }
             }
@@ -876,12 +885,18 @@ impl ResponsesStream {
     }
 
     fn reject_missing_usage(&mut self) {
+        if self.reject_unfinished_tool_calls() {
+            return;
+        }
         self.pending.push_back(Err(ProviderError::Decode(
             "responses stream completed without usage".to_owned(),
         )));
     }
 
     fn emit_message_end(&mut self) {
+        if self.reject_unfinished_tool_calls() {
+            return;
+        }
         if !self.started {
             self.pending.push_back(Ok(ProviderEvent::MessageStart));
             self.started = true;
@@ -891,6 +906,32 @@ impl ResponsesStream {
             usage: crate::event::without_cached_input(self.usage.unwrap_or_default()),
         }));
         self.done = true;
+    }
+
+    fn reject_unfinished_tool_calls(&mut self) -> bool {
+        let closed = self.close_open_tool_calls();
+        let buffered = !self.pre_add.is_empty();
+        self.pre_add.clear();
+        if !closed && !buffered {
+            return false;
+        }
+        self.pending.push_back(Err(ProviderError::Decode(
+            "responses stream completed with an unfinished tool call".to_owned(),
+        )));
+        self.done = true;
+        true
+    }
+
+    fn close_open_tool_calls(&mut self) -> bool {
+        let builders = std::mem::take(&mut self.tool_calls);
+        let open = !builders.is_empty();
+        for builder in builders.into_values() {
+            self.pending.push_back(Ok(ProviderEvent::ToolCallEnd {
+                id: builder.id,
+                input: Value::Object(serde_json::Map::new()),
+            }));
+        }
+        open
     }
 }
 
@@ -919,7 +960,13 @@ impl crate::sse::SseStreamCore for ResponsesStream {
     fn on_eof(&mut self) {
         if self.awaiting_usage {
             self.reject_missing_usage();
+        } else {
+            self.close_open_tool_calls();
+            self.pre_add.clear();
         }
+    }
+    fn on_read_error(&mut self) {
+        self.close_open_tool_calls();
     }
 }
 
@@ -1480,6 +1527,132 @@ mod tests {
             assert!(msg.contains("call_1"));
             assert!(msg.contains("{not json"));
         }
+        assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { .. })))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+                .count(),
+            1
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "a failed call must not end the turn: {events:?}"
+        );
+    }
+
+    #[test]
+    fn stream_rejects_an_unfinished_tool_call_at_finalization() {
+        let bytes: &[u8] = b"data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"write\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+        let events: Vec<_> = stream_from_bytes(bytes).collect();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Err(ProviderError::Decode(message)) if message.contains("unfinished tool call")
+            )),
+            "{events:?}"
+        );
+        assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "an open call must not end the turn: {events:?}"
+        );
+    }
+
+    #[test]
+    fn stream_rejects_arguments_without_their_item_at_finalization() {
+        let bytes: &[u8] = b"data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\\\"/tmp\\\"}\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n";
+        let events: Vec<_> = stream_from_bytes(bytes).collect();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Err(ProviderError::Decode(message)) if message.contains("unfinished tool call")
+            )),
+            "{events:?}"
+        );
+        assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "buffered arguments must not end the turn: {events:?}"
+        );
+    }
+
+    #[test]
+    fn malformed_chunk_closes_an_open_tool_call() {
+        let bytes: &[u8] = b"data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\"}}\n\ndata: {not json\n\n";
+        let events: Vec<_> = stream_from_bytes(bytes).collect();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { .. })))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(events.iter().filter(|event| event.is_err()).count(), 1);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn eof_closes_an_open_tool_call_without_completing() {
+        let bytes: &[u8] = b"data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\"}}\n\n";
+        let events: Vec<_> = stream_from_bytes(bytes).collect();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallStart { .. })))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Ok(ProviderEvent::ToolCallEnd { id, .. }) if id.0 == "call_1"))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "{events:?}"
+        );
     }
 
     #[test]

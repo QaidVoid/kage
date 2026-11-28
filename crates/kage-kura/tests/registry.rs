@@ -221,6 +221,58 @@ fn an_install_verifies_writes_and_locks_the_package() {
 }
 
 #[test]
+fn an_install_refuses_a_manifest_that_asks_for_more_than_the_index_lists() {
+    let fake = Fake::default();
+    let toml = manifest("web", "0.1.0", 3, &["net", "exec"]);
+    let release = release(
+        &fake,
+        "web",
+        "0.1.0",
+        'a',
+        &[("plugin.toml", toml.as_str()), ("init.lua", "return {}")],
+        &["net"],
+    );
+    let index = index(vec![("web", vec![release.clone()])]);
+    let plugins = tempfile::tempdir().unwrap();
+
+    let err = registry(&fake, None)
+        .install(plugins.path(), &index, "web", &release, false)
+        .unwrap_err();
+    assert!(matches!(err, Error::Integrity(_)), "{err}");
+    assert!(err.to_string().contains("capabilities"), "{err}");
+    assert!(
+        !plugins.path().join("web").exists(),
+        "a rejected manifest must install nothing"
+    );
+}
+
+#[test]
+fn an_install_refuses_a_manifest_that_asks_for_less_than_the_index_lists() {
+    let fake = Fake::default();
+    let toml = manifest("web", "0.1.0", 3, &["net"]);
+    let release = release(
+        &fake,
+        "web",
+        "0.1.0",
+        'a',
+        &[("plugin.toml", toml.as_str()), ("init.lua", "return {}")],
+        &["net", "exec"],
+    );
+    let index = index(vec![("web", vec![release.clone()])]);
+    let plugins = tempfile::tempdir().unwrap();
+
+    let err = registry(&fake, None)
+        .install(plugins.path(), &index, "web", &release, false)
+        .unwrap_err();
+    assert!(matches!(err, Error::Integrity(_)), "{err}");
+    assert!(err.to_string().contains("capabilities"), "{err}");
+    assert!(
+        !plugins.path().join("web").exists(),
+        "a rejected manifest must install nothing"
+    );
+}
+
+#[test]
 fn a_tampered_file_installs_nothing() {
     let fake = Fake::default();
     let release = web(&fake, "0.1.0", 'a', Some("return {}"));

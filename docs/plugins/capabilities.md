@@ -96,7 +96,9 @@ spawn a process: `kage.mcp.add_server(spec)` and
 and `kage.acp.add_agent(spec)` (see
 [acp](/editors/acp-client#configure-from-a-plugin)). Declaring a
 server or agent is naming a command for kage to run, so it needs the
-same grant as running one.
+same grant as running one. The grant also covers
+`kage.on_acp_permission(fn)`, because that policy approves the tools
+an upstream agent runs.
 
 ### `fs_write`
 
@@ -113,7 +115,7 @@ directories are created and then re-verified against the workdir.
 ### `context`
 
 Subscribe to the events a plugin could reassemble the conversation
-from, and read the system prompt.
+from, feed the prompt, and read the system prompt.
 
 | surface | effect |
 | --- | --- |
@@ -124,13 +126,17 @@ from, and read the system prompt.
 | `message_start` / `message_update` / `message_end` / `after_provider_response` | observe the message stream |
 | `tool_call` / `tool_update` / `tool_result` | observe tool calls, their mid-execution progress and their full outputs |
 | `user` | receive custom `user` events |
+| `resources_discover` | contribute skill, template and theme directories that feed the prompt |
+| `kage.register_block_renderer` | draw a block of the conversation yourself, including the built-in kinds |
 | `kage.config().system_prompt` | the full system prompt; without the grant the key is absent |
 
 A `kage.on` (or `kage.api.autocmd_create`) registration for one of
-these from an ungranted plugin is dropped with a warning naming the
-capability to grant. The rest of the event table (`agent_start`,
-`turn_start`, option and theme changes, ...) stays open to every
-plugin, because those payloads carry no conversation text.
+these events from an ungranted plugin is dropped with a warning naming
+the capability to grant. A block renderer registration raises instead,
+and a renderer whose grant is revoked stops drawing. The rest of the
+event table (`agent_start`, `turn_start`, option and theme changes, ...)
+stays open to every plugin, because those payloads carry no
+conversation text.
 
 ### `provider`
 

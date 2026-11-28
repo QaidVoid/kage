@@ -672,6 +672,57 @@ fn dispatch_time_revocation_stops_a_registered_callback() {
 }
 
 #[test]
+fn a_filtered_once_callback_survives_until_it_is_allowed_to_run() {
+    use std::collections::{HashMap, HashSet};
+
+    use crate::capabilities::Capability;
+
+    let mut caps = std::collections::BTreeMap::new();
+    caps.insert("a".to_owned(), vec!["context".to_owned()]);
+    let rt = PluginRuntime::builder().capabilities(caps).build().unwrap();
+    rt.eval_plugin(
+        "a",
+        "kage.api.autocmd_create('transform_context', {
+           once = true,
+           callback = function() hits = (hits or 0) + 1 end,
+         })",
+    )
+    .unwrap();
+    assert_eq!(rt.handler_count("transform_context"), 1);
+
+    rt.with_lua(|lua| {
+        let shared = lua.app_data_ref::<SharedAutocmds>().unwrap();
+        lock(&shared).set_grants(std::sync::Arc::default());
+    })
+    .unwrap();
+    rt.dispatch_event("transform_context", &json!({ "n": 1 }))
+        .unwrap();
+    assert_eq!(
+        rt.handler_count("transform_context"),
+        1,
+        "a once callback skipped for lack of a grant must stay registered"
+    );
+
+    rt.with_lua(|lua| {
+        let shared = lua.app_data_ref::<SharedAutocmds>().unwrap();
+        let mut grants: HashMap<String, HashSet<Capability>> = HashMap::new();
+        grants.insert("a".to_owned(), HashSet::from([Capability::Context]));
+        lock(&shared).set_grants(std::sync::Arc::new(std::sync::Mutex::new(grants)));
+    })
+    .unwrap();
+    rt.dispatch_event("transform_context", &json!({ "n": 1 }))
+        .unwrap();
+    rt.dispatch_event("transform_context", &json!({ "n": 1 }))
+        .unwrap();
+    assert_eq!(
+        rt.eval_plugin("a", "return hits").unwrap().as_integer(),
+        Some(1),
+        "the callback must run once after the grant returns"
+    );
+    assert_eq!(rt.handler_count("transform_context"), 0);
+}
+
+#[test]
 fn a_command_result_metamethod_cannot_register_once_the_handler_returns() {
     let (_rec, rt) = gate_runtime();
     rt.eval_plugin(

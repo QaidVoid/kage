@@ -191,6 +191,10 @@ pub(crate) struct EvalState {
     current_plugin: CurrentPlugin,
     /// What each package's manifest lets it hold. Rebuilt on every load.
     ceilings: Ceilings,
+    /// The grants in force, read live by dispatch-time checks.
+    grants: capabilities::Grants,
+    /// The raw `[plugins.capabilities]` map a reload parses grants from.
+    capability_config: Arc<Mutex<BTreeMap<String, Vec<String>>>>,
     /// Deprecated load allowlist by plugin name. When non-empty, the
     /// loader evaluates only the listed plugins and skips the rest.
     pub(crate) enabled: Vec<String>,
@@ -298,6 +302,35 @@ impl EvalState {
     pub(crate) fn eval_defaults(&self, lua: &Lua) -> Result<(), PluginError> {
         self.eval_plugin(lua, stdlib::DEFAULTS_ENV, self.defaults)
             .map(drop)
+    }
+
+    /// Replace the raw grants and the map dispatch checks read.
+    ///
+    /// # Errors
+    ///
+    /// A grant names a capability that does not exist. The grants in
+    /// force are left unchanged in that case.
+    pub(crate) fn set_capabilities(
+        &self,
+        raw: BTreeMap<String, Vec<String>>,
+    ) -> Result<(), PluginError> {
+        let parsed = capabilities::parse_grants(&raw)?;
+        *lock(&self.capability_config) = raw;
+        *lock(&self.grants) = parsed;
+        Ok(())
+    }
+
+    /// Parse the stored grants into the map dispatch checks read, so a
+    /// reload applies the configuration now in force.
+    ///
+    /// # Errors
+    ///
+    /// A grant names a capability that does not exist.
+    pub(crate) fn reparse_grants(&self) -> Result<(), PluginError> {
+        let raw = lock(&self.capability_config).clone();
+        let parsed = capabilities::parse_grants(&raw)?;
+        *lock(&self.grants) = parsed;
+        Ok(())
     }
 
     /// Drop every per-plugin environment so a reload is a clean slate:

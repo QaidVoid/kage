@@ -230,6 +230,61 @@ fn reload_dir_clears_acp_and_mcp_registrations() {
 }
 
 #[test]
+fn reload_applies_revoked_and_added_grants() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("p.lua"),
+        "kage.notify(tostring(kage.request_capabilities({'net'}).net))",
+    )
+    .unwrap();
+    let (recording, sink) = crate::testing::recording_sink();
+    let rt = PluginRuntime::builder()
+        .sink(sink)
+        .capabilities(BTreeMap::from([("p".to_owned(), vec!["net".to_owned()])]))
+        .build()
+        .unwrap();
+    rt.reload_dir(dir.path()).unwrap();
+    assert_eq!(recording.snapshot().notifications, ["true"]);
+
+    rt.set_capabilities(BTreeMap::new()).unwrap();
+    rt.reload_dir(dir.path()).unwrap();
+    assert_eq!(recording.snapshot().notifications, ["true", "false"]);
+
+    rt.set_capabilities(BTreeMap::from([("p".to_owned(), vec!["net".to_owned()])]))
+        .unwrap();
+    rt.reload_dir(dir.path()).unwrap();
+    assert_eq!(
+        recording.snapshot().notifications,
+        ["true", "false", "true"]
+    );
+}
+
+#[test]
+fn reload_clears_tool_renames() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("p.lua"),
+        "kage.rename_tool({ from = 'shell', to = 'run' })",
+    )
+    .unwrap();
+    let rt = PluginRuntime::new().unwrap();
+    rt.reload_dir(dir.path()).unwrap();
+    assert_eq!(
+        rt.registered_renames(),
+        [("shell".to_owned(), "run".to_owned())]
+    );
+
+    fs::remove_file(dir.path().join("p.lua")).unwrap();
+    rt.reload_dir(dir.path()).unwrap();
+    assert!(
+        rt.registered_renames().is_empty(),
+        "a removed plugin's alias survived reload"
+    );
+}
+
+#[test]
 fn eval_plugin_isolates_globals_between_plugins() {
     let rt = PluginRuntime::new().unwrap();
     rt.eval_plugin("a", "shared = 'from-a'").unwrap();

@@ -45,7 +45,7 @@ pub(crate) fn install(
     let previous = lock.plugins.get(name);
     check_target(plugins_dir, name, previous, force)?;
     let files = download(transport, index, name, release)?;
-    check_manifest(name, release, &files)?;
+    let capabilities = check_manifest(name, release, &files)?;
 
     let io = |what: &str, path: &Path, err: std::io::Error| {
         Error::Io(format!("{what} {}: {err}", path.display()))
@@ -100,7 +100,7 @@ pub(crate) fn install(
         name: name.to_owned(),
         version: release.version.clone(),
         previous,
-        capabilities: release.capabilities.clone(),
+        capabilities,
     })
 }
 
@@ -198,12 +198,14 @@ fn download(
 }
 
 /// The downloaded manifest must be the release the index describes,
-/// and loadable by this kage.
+/// declare exactly the capabilities the index lists, and be loadable
+/// by this kage. Returns the installed manifest's capability list, the
+/// one the user approves.
 fn check_manifest(
     name: &str,
     release: &Release,
     files: &BTreeMap<String, Vec<u8>>,
-) -> Result<(), Error> {
+) -> Result<Vec<String>, Error> {
     if !files.contains_key(package::ENTRY) {
         return Err(Error::Integrity(format!(
             "{name} {} has no {}",
@@ -234,7 +236,19 @@ fn check_manifest(
             api: manifest.api,
         });
     }
-    Ok(())
+    let mut declared = manifest.capabilities.clone();
+    let mut listed = release.capabilities.clone();
+    declared.sort();
+    listed.sort();
+    if declared != listed {
+        return Err(Error::Integrity(format!(
+            "{name} {}: its plugin.toml declares capabilities [{}], but the index lists [{}]",
+            release.version,
+            manifest.capabilities.join(", "),
+            release.capabilities.join(", ")
+        )));
+    }
+    Ok(manifest.capabilities)
 }
 
 /// A path the index may name: `plugin.toml`, `init.lua`, or a `.lua`

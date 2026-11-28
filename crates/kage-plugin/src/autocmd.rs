@@ -141,9 +141,7 @@ impl Autocmds {
         let Some(cap) = crate::events::required_capability(event) else {
             return true;
         };
-        crate::capabilities::is_trusted(owner)
-            || owner
-                .is_some_and(|owner| self.grants.get(owner).is_some_and(|set| set.contains(&cap)))
+        crate::capabilities::granted(&self.grants, owner, cap)
     }
 
     /// Snapshot the autocmds for `event` that accept `matched`, and
@@ -165,10 +163,11 @@ impl Autocmds {
                 })
                 .collect()
         };
-        if let Some(list) = self.by_event.get_mut(event)
-            && picked.iter().any(|p| p.once)
+        let dispatched_once: Vec<i64> = picked.iter().filter(|p| p.once).map(|p| p.id).collect();
+        if !dispatched_once.is_empty()
+            && let Some(list) = self.by_event.get_mut(event)
         {
-            list.retain(|a| !(a.once && a.matches(matched)));
+            list.retain(|a| !dispatched_once.contains(&a.id));
         }
         picked
     }
@@ -533,11 +532,10 @@ fn create_fn(
         }
         let owner = lock(&current).clone();
         if let Some(cap) = crate::events::required_capability(&event) {
-            let granted = crate::capabilities::is_trusted(owner.as_deref())
-                || owner.as_deref().is_some_and(|plugin| {
-                    grants.get(plugin).is_some_and(|set| set.contains(&cap))
-                        && crate::capabilities::declared(&ceilings, plugin, cap)
-                });
+            let granted = crate::capabilities::granted(&grants, owner.as_deref(), cap)
+                && owner
+                    .as_deref()
+                    .is_none_or(|plugin| crate::capabilities::declared(&ceilings, plugin, cap));
             if !granted {
                 let subject = owner.as_deref().unwrap_or("?");
                 lock(&sink).log(

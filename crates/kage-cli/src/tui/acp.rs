@@ -4723,6 +4723,7 @@ impl Pump {
                 self.command_notices_tx.clone(),
                 Reload {
                     dir: self.plugins_dir.clone(),
+                    workdir: PathBuf::from(&self.cwd),
                     refresh: self.plugin_refresh.clone(),
                 },
             );
@@ -4764,9 +4765,11 @@ enum CommandNote {
 }
 
 /// What a plugin reload on the command thread needs: where the plugins
-/// live and where the App takes the new surfaces.
+/// live, the workdir whose layered config holds the grants, and where
+/// the App takes the new surfaces.
 struct Reload {
     dir: Option<PathBuf>,
+    workdir: PathBuf,
     refresh: mpsc::Sender<PluginRefresh>,
 }
 
@@ -4780,6 +4783,23 @@ fn reload_plugins(
     wake: Option<&crossbeam_channel::Sender<()>>,
     notes: &crossbeam_channel::Sender<CommandNote>,
 ) {
+    let grants = match kage_core::config::Config::load_layered(&reload.workdir) {
+        Ok(config) => config.plugins.capabilities,
+        Err(err) => {
+            let _ = notes.send(CommandNote::Notification(
+                NoticeLevel::Error,
+                format!("plugin reload: {err}"),
+            ));
+            return;
+        }
+    };
+    if let Err(err) = runtime.set_capabilities(grants) {
+        let _ = notes.send(CommandNote::Notification(
+            NoticeLevel::Error,
+            format!("plugin reload: {err}"),
+        ));
+        return;
+    }
     let report = runtime.reload_all(reload.dir.as_deref());
     register_block_renderers(runtime);
     let _ = reload.refresh.send(PluginRefresh {

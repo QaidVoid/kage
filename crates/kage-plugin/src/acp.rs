@@ -11,9 +11,10 @@
 //! non-boolean / erroring handler, denies - kage never auto-approves
 //! an upstream agent's tools.
 //!
-//! Declaring an agent names a command the host will spawn, so
-//! `add_agent` requires the `exec` capability (see [`register`]);
-//! `on_acp_permission` stays on the base surface.
+//! Declaring an agent names a command the host will spawn, and the
+//! permission callback approves the tools an upstream agent runs, so
+//! both require the `exec` capability. The trusted user environment
+//! holds it without asking.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -23,7 +24,7 @@ use kage_core::sync::lock;
 use mlua::{Lua, Table, Value};
 
 use crate::api::json_to_lua;
-use crate::capabilities::{Capability, CapabilityRegistry, CurrentPlugin};
+use crate::capabilities::{self, Capability, CapabilityRegistry, Ceilings, CurrentPlugin};
 use crate::error::PluginError;
 
 /// Shared map of plugin-declared ACP agents. The host merges these
@@ -43,18 +44,39 @@ const PERMISSION_KEY: &str = "kage.acp.permission_handler";
 const PERMISSION_OWNER_KEY: &str = "kage.acp.permission_owner";
 
 /// Install the base `kage.acp` surface: `on_acp_permission`.
-pub fn install_acp(lua: &Lua, current: CurrentPlugin) -> Result<(), PluginError> {
+///
+/// The binding is reachable from every plugin, but it refuses to store
+/// a callback for an owner that does not hold `exec` under the grants
+/// in force. Checking at call time means a grant revoked by a reload
+/// also stops an already-registered plugin from installing a new one.
+pub(crate) fn install_acp(
+    lua: &Lua,
+    current: CurrentPlugin,
+    grants: capabilities::Grants,
+    ceilings: Ceilings,
+) -> Result<(), PluginError> {
     let kage: Table = lua.globals().get("kage")?;
     let acp = lua.create_table()?;
     kage.set("acp", acp)?;
     kage.set(
         "on_acp_permission",
         lua.create_function(move |lua, handler: mlua::Function| {
+            let owner = capabilities::current_owner(&current);
+            if !capabilities::granted(&grants, owner.as_deref(), Capability::Exec) {
+                return Err(mlua::Error::external(
+                    "kage.on_acp_permission requires the exec capability",
+                ));
+            }
+            if let Some(plugin) = owner.as_deref()
+                && !capabilities::declared(&ceilings, plugin, Capability::Exec)
+            {
+                return Err(mlua::Error::external(format!(
+                    "kage.on_acp_permission: {plugin} does not declare the exec capability \
+                     in its plugin.toml"
+                )));
+            }
             lua.set_named_registry_value(PERMISSION_KEY, handler)?;
-            lua.set_named_registry_value(
-                PERMISSION_OWNER_KEY,
-                crate::capabilities::current_owner(&current),
-            )?;
+            lua.set_named_registry_value(PERMISSION_OWNER_KEY, owner)?;
             Ok(())
         })?,
     )?;
@@ -112,12 +134,21 @@ pub(crate) fn permission_owner(lua: &Lua) -> Option<String> {
 /// Consult the registered permission handler.
 ///
 /// `Some(true)` = allow, `Some(false)` = explicit deny, `None` = no
-/// handler registered (the host applies its own default, which is
-/// deny). A handler that errors or returns a non-boolean denies.
+/// handler registered or its owner no longer holds `exec` (the host
+/// applies its own default, which is deny). A handler that errors or
+/// returns a non-boolean denies.
 #[must_use]
-pub fn decide(lua: &Lua, current: &CurrentPlugin, payload: &serde_json::Value) -> Option<bool> {
+pub(crate) fn decide(
+    lua: &Lua,
+    current: &CurrentPlugin,
+    grants: &capabilities::Grants,
+    payload: &serde_json::Value,
+) -> Option<bool> {
     let handler: mlua::Function = lua.named_registry_value(PERMISSION_KEY).ok()?;
     let owner = permission_owner(lua);
+    if !capabilities::granted(grants, owner.as_deref(), Capability::Exec) {
+        return None;
+    }
     let arg = json_to_lua(lua, payload).ok()?;
     crate::capabilities::scoped(current, owner.as_deref(), || {
         match handler.call::<Value>(arg) {
@@ -155,11 +186,21 @@ mod tests {
         Arc::default()
     }
 
+    fn exec_grants() -> crate::capabilities::Grants {
+        let mut map = std::collections::HashMap::new();
+        map.insert("p".to_owned(), [Capability::Exec].into_iter().collect());
+        Arc::new(Mutex::new(map))
+    }
+
+    fn granted_slot() -> CurrentPlugin {
+        Arc::new(Mutex::new(Some("p".to_owned())))
+    }
+
     /// Install the base surface and run the `exec` installer against
     /// the global `kage` table, which stands in for a granted
     /// plugin's proxy.
     fn install_for_test(lua: &Lua, agents: &SharedAcpAgents) {
-        install_acp(lua, test_slot()).unwrap();
+        install_acp(lua, granted_slot(), exec_grants(), Ceilings::default()).unwrap();
         let registry = crate::capabilities::capability_registry();
         register(&registry, Arc::clone(agents));
         let kage: Table = lua.globals().get("kage").unwrap();
@@ -212,27 +253,88 @@ mod tests {
     #[test]
     fn add_agent_stays_off_base_surface() {
         let lua = lua_with_kage();
-        let slot = test_slot();
-        install_acp(&lua, slot).unwrap();
+        install_acp(&lua, test_slot(), exec_grants(), Ceilings::default()).unwrap();
         let absent: bool = lua.load("return kage.acp.add_agent == nil").eval().unwrap();
         assert!(absent, "add_agent must not resolve without the grant");
     }
 
     #[test]
-    fn permission_handler_allow_deny_and_absent() {
+    fn an_ungranted_owner_cannot_install_a_permission_handler() {
         let lua = lua_with_kage();
         let slot = test_slot();
-        install_acp(&lua, Arc::clone(&slot)).unwrap();
+        install_acp(&lua, Arc::clone(&slot), exec_grants(), Ceilings::default()).unwrap();
+        let err = lua
+            .load("kage.on_acp_permission(function() return true end)")
+            .exec()
+            .unwrap_err();
+        assert!(err.to_string().contains("exec capability"), "{err}");
+        assert_eq!(
+            decide(&lua, &slot, &exec_grants(), &serde_json::json!({})),
+            None
+        );
+    }
+
+    #[test]
+    fn a_package_cannot_install_a_permission_handler_it_did_not_declare() {
+        let lua = lua_with_kage();
+        let slot = granted_slot();
+        let ceilings: Ceilings = Arc::new(Mutex::new(std::collections::HashMap::from([(
+            "p".to_owned(),
+            std::collections::HashSet::new(),
+        )])));
+        install_acp(&lua, slot, exec_grants(), ceilings).unwrap();
+        let err = lua
+            .load("kage.on_acp_permission(function() return true end)")
+            .exec()
+            .unwrap_err();
+        assert!(err.to_string().contains("does not declare"), "{err}");
+    }
+
+    #[test]
+    fn an_ungranted_owner_cannot_replace_a_granted_policy() {
+        let lua = lua_with_kage();
+        let slot = granted_slot();
+        install_acp(&lua, Arc::clone(&slot), exec_grants(), Ceilings::default()).unwrap();
+        lua.load("kage.on_acp_permission(function() return true end)")
+            .exec()
+            .unwrap();
+        *slot.lock().unwrap() = Some("other".to_owned());
+        assert!(
+            lua.load("kage.on_acp_permission(function() return false end)")
+                .exec()
+                .is_err()
+        );
+        assert_eq!(
+            decide(&lua, &slot, &exec_grants(), &serde_json::json!({})),
+            Some(true),
+            "the authorized policy survives the rejected overwrite"
+        );
+    }
+
+    #[test]
+    fn permission_handler_allow_deny_and_absent() {
+        let lua = lua_with_kage();
+        let slot = granted_slot();
+        install_acp(&lua, Arc::clone(&slot), exec_grants(), Ceilings::default()).unwrap();
         let payload = serde_json::json!({"tool": "shell"});
 
-        assert_eq!(decide(&lua, &slot, &payload), None, "no handler => None");
+        assert_eq!(
+            decide(&lua, &slot, &exec_grants(), &payload),
+            None,
+            "no handler => None"
+        );
 
         lua.load("kage.on_acp_permission(function(req) return req.tool == 'shell' end)")
             .exec()
             .unwrap();
-        assert_eq!(decide(&lua, &slot, &payload), Some(true));
+        assert_eq!(decide(&lua, &slot, &exec_grants(), &payload), Some(true));
         assert_eq!(
-            decide(&lua, &slot, &serde_json::json!({"tool": "rm"})),
+            decide(
+                &lua,
+                &slot,
+                &exec_grants(),
+                &serde_json::json!({"tool": "rm"})
+            ),
             Some(false)
         );
 
@@ -240,7 +342,7 @@ mod tests {
             .exec()
             .unwrap();
         assert_eq!(
-            decide(&lua, &slot, &payload),
+            decide(&lua, &slot, &exec_grants(), &payload),
             Some(false),
             "non-bool => deny"
         );
@@ -248,19 +350,49 @@ mod tests {
         lua.load("kage.on_acp_permission(function() error('boom') end)")
             .exec()
             .unwrap();
-        assert_eq!(decide(&lua, &slot, &payload), Some(false), "error => deny");
+        assert_eq!(
+            decide(&lua, &slot, &exec_grants(), &payload),
+            Some(false),
+            "error => deny"
+        );
+    }
+
+    #[test]
+    fn a_revoked_grant_stops_an_existing_handler() {
+        let lua = lua_with_kage();
+        let slot = granted_slot();
+        install_acp(&lua, Arc::clone(&slot), exec_grants(), Ceilings::default()).unwrap();
+        lua.load("kage.on_acp_permission(function() return true end)")
+            .exec()
+            .unwrap();
+        assert_eq!(
+            decide(&lua, &slot, &exec_grants(), &serde_json::json!({})),
+            Some(true)
+        );
+        let revoked = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        assert_eq!(
+            decide(&lua, &slot, &revoked, &serde_json::json!({})),
+            None,
+            "an ungranted owner cannot approve"
+        );
     }
 
     #[test]
     fn clear_permission_handler_removes_decision() {
         let lua = lua_with_kage();
-        let slot = test_slot();
-        install_acp(&lua, Arc::clone(&slot)).unwrap();
+        let slot = granted_slot();
+        install_acp(&lua, Arc::clone(&slot), exec_grants(), Ceilings::default()).unwrap();
         lua.load("kage.on_acp_permission(function() return true end)")
             .exec()
             .unwrap();
-        assert_eq!(decide(&lua, &slot, &serde_json::json!({})), Some(true));
+        assert_eq!(
+            decide(&lua, &slot, &exec_grants(), &serde_json::json!({})),
+            Some(true)
+        );
         clear_permission_handler(&lua).unwrap();
-        assert_eq!(decide(&lua, &slot, &serde_json::json!({})), None);
+        assert_eq!(
+            decide(&lua, &slot, &exec_grants(), &serde_json::json!({})),
+            None
+        );
     }
 }

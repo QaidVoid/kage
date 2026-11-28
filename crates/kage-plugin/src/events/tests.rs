@@ -18,7 +18,7 @@ fn lua_with_kage(sink: SharedHostLog) -> Lua {
         &lua,
         sink,
         Arc::new(Mutex::new(Some(crate::capabilities::HOST_OWNER.to_owned()))),
-        Arc::new(std::collections::HashMap::new()),
+        Arc::new(Mutex::new(std::collections::HashMap::new())),
         crate::capabilities::Ceilings::default(),
     )
     .unwrap();

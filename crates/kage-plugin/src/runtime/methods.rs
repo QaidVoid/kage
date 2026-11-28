@@ -467,10 +467,11 @@ impl PluginRuntime {
         let payload = payload.clone();
         let budget = self.eval.script_budget;
         let current = Arc::clone(&self.eval.current_plugin);
+        let grants = Arc::clone(&self.eval.grants);
         self.host
             .call(move |lua| {
                 watchdog::run(lua, budget, || {
-                    Ok::<_, PluginError>(acp::decide(lua, &current, &payload))
+                    Ok::<_, PluginError>(acp::decide(lua, &current, &grants, &payload))
                 })
             })
             .and_then(|decision| decision)
@@ -888,6 +889,20 @@ impl PluginRuntime {
         !lock(&self.bridge).is_empty()
     }
 
+    /// Replace the capability grants the next reload parses and the
+    /// dispatch checks read.
+    ///
+    /// # Errors
+    ///
+    /// A grant names an unknown capability. The grants in force are
+    /// left unchanged in that case.
+    pub fn set_capabilities(
+        &self,
+        capabilities: BTreeMap<String, Vec<String>>,
+    ) -> Result<(), PluginError> {
+        self.eval.set_capabilities(capabilities)
+    }
+
     /// Reload with `dir` as the plugins directory. Same as
     /// [`Self::reload_all`] with `Some(dir)`.
     pub fn reload_dir(
@@ -919,7 +934,9 @@ impl PluginRuntime {
         &self,
         plugins_dir: Option<&std::path::Path>,
     ) -> Result<crate::loader::LoadReport, PluginError> {
+        self.eval.reparse_grants()?;
         lock(&self.tools).clear();
+        lock(&self.renames).clear();
         lock(&self.tool_overrides).clear();
         lock(&self.widgets).clear();
         lock(&self.status).clear();

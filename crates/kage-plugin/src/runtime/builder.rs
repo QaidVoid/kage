@@ -202,7 +202,9 @@ impl PluginRuntimeBuilder {
         let plugin_envs: Arc<Mutex<HashMap<String, RegistryKey>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let current_plugin: CurrentPlugin = Arc::new(Mutex::new(None));
-        let grants = Arc::new(capabilities::parse_grants(&self.capabilities)?);
+        let capability_config = Arc::new(Mutex::new(self.capabilities.clone()));
+        let grants: capabilities::Grants =
+            Arc::new(Mutex::new(capabilities::parse_grants(&self.capabilities)?));
         let ceilings: capabilities::Ceilings = Arc::default();
         let autocmds = autocmd::install(
             &lua,
@@ -317,7 +319,12 @@ impl PluginRuntimeBuilder {
             &widget_registry,
         )?;
         status::install_status(&lua, Arc::clone(&status_map))?;
-        acp::install_acp(&lua, Arc::clone(&current_plugin))?;
+        acp::install_acp(
+            &lua,
+            Arc::clone(&current_plugin),
+            Arc::clone(&grants),
+            Arc::clone(&ceilings),
+        )?;
         mcp::install_mcp(&lua, Arc::clone(&mcp_servers))?;
         lifecycle::install_lifecycle(&lua, Arc::clone(&usage_snapshot), Arc::clone(&compact_slot))?;
         sessions::install_sessions(
@@ -333,6 +340,8 @@ impl PluginRuntimeBuilder {
             weak_host.clone(),
             self.sink.clone(),
             Arc::clone(&current_plugin),
+            Arc::clone(&grants),
+            Arc::clone(&ceilings),
             &block_renderer_map,
         )?;
         autocomplete::install_add_autocomplete_provider(
@@ -360,6 +369,8 @@ impl PluginRuntimeBuilder {
             plugin_envs,
             current_plugin,
             ceilings,
+            grants,
+            capability_config,
             enabled: self.enabled,
             disabled: self.disabled,
             plugin_config: self.plugin_config,

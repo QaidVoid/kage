@@ -754,7 +754,8 @@ directories it resolved. Skills and
 templates are also discovered
 under the project-local `<workdir>/.kage/skills/` and
 `<workdir>/.kage/templates/`, plus any directory a plugin
-contributes via the `resources_discover` event.
+contributes via the `resources_discover` event. A plugin must hold the
+`context` capability to contribute directories.
 
 ### session directories
 

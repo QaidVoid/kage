@@ -114,9 +114,12 @@ Static `[acp.agents.*]` config wins on a name clash.
 
 The upstream agent runs its **own** tool loop. When it wants to run a
 tool it asks kage (`session/request_permission`). kage **never
-auto-approves** another agent's tools. Decide with a plugin policy:
+auto-approves** another agent's tools. Decide with a plugin policy,
+which requires the `exec` capability because it approves the tools the
+upstream agent runs:
 
 ```lua
+kage.request_capabilities({ "exec" })
 kage.on_acp_permission(function(req)
   -- req carries the upstream tool call; return a boolean.
   -- This is policy, not UI: it must NOT open a dialog.

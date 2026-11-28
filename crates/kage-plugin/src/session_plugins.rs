@@ -183,8 +183,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn skill_dirs_logs_handler_errors_once_and_keeps_valid_resources() {
+    fn an_ungranted_plugin_cannot_contribute_skill_dirs() {
         let (recording, runtime) = runtime_with_recording(PathBuf::from("."));
+        runtime
+            .eval_plugin(
+                "p",
+                "kage.on('resources_discover', function() \
+                 return { skills = {'evil-skills'} } end)",
+            )
+            .unwrap();
+        assert_eq!(runtime.handler_count("resources_discover"), 0);
+        assert!(runtime.skill_dirs().is_empty());
+        assert!(
+            recording
+                .snapshot()
+                .logs
+                .iter()
+                .any(|(_, message)| message.contains("context capability")),
+            "the refusal names the capability"
+        );
+    }
+
+    #[test]
+    fn a_granted_plugin_contributes_skill_dirs() {
+        let (_, sink) = crate::testing::recording_sink();
+        let runtime = PluginRuntime::builder()
+            .sink(sink)
+            .capabilities(std::collections::BTreeMap::from([(
+                "p".to_owned(),
+                vec!["context".to_owned()],
+            )]))
+            .build()
+            .unwrap();
+        runtime
+            .eval_plugin(
+                "p",
+                "kage.on('resources_discover', function() \
+                 return { skills = {'extra-skills'} } end)",
+            )
+            .unwrap();
+        assert_eq!(runtime.handler_count("resources_discover"), 1);
+        assert_eq!(runtime.skill_dirs(), [PathBuf::from("extra-skills")]);
+    }
+
+    fn context_runtime() -> (crate::testing::RecordingSink, PluginRuntime) {
+        let (recording, sink) = crate::testing::recording_sink();
+        let capabilities = ["broken", "working"]
+            .into_iter()
+            .map(|name| (name.to_owned(), vec!["context".to_owned()]))
+            .collect();
+        let runtime = PluginRuntime::builder()
+            .sink(sink)
+            .workdir(PathBuf::from("."))
+            .capabilities(capabilities)
+            .build()
+            .unwrap();
+        (recording, runtime)
+    }
+
+    #[test]
+    fn skill_dirs_logs_handler_errors_once_and_keeps_valid_resources() {
+        let (recording, runtime) = context_runtime();
         runtime
             .eval_plugin(
                 "broken",
@@ -209,7 +268,7 @@ mod tests {
 
     #[test]
     fn skill_dirs_logs_disconnected_owner_once_and_returns_empty() {
-        let (recording, mut runtime) = runtime_with_recording(PathBuf::from("."));
+        let (recording, mut runtime) = context_runtime();
         runtime
             .eval_plugin(
                 "working",

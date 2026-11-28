@@ -31,8 +31,10 @@
 //! * `tool_result` - a tool invocation produced an output
 //! * `resources_discover` - fires once at startup; handlers return a
 //!   table `{ skills?, templates?, themes? }` of directory paths the
-//!   host should add to its filesystem-discovered set. See
-//!   [`dispatch_resources_discover`] and [`DiscoveryEntries`].
+//!   host should add to its filesystem-discovered set. Contributed
+//!   skills feed the system prompt, so subscribing requires the
+//!   `context` capability. See [`dispatch_resources_discover`] and
+//!   [`DiscoveryEntries`].
 //! * `model_select` - the active model changed. Payload:
 //!   `{ prev, next, source }` where `source` is one of `"set"`,
 //!   `"cycle"`, or `"restore"`. Today only the `set` source fires
@@ -200,10 +202,12 @@ pub const KNOWN_EVENTS: &[(&str, &str, &str)] = &[
 ];
 
 /// The capability an event requires when its payload carries
-/// conversation or prompt text: the transforms, the system-prompt
-/// notification, every stream event a plugin could reassemble a
-/// transcript from, and the tool events, whose payloads carry raw tool
-/// arguments and full tool outputs. Everything else is base surface.
+/// conversation or prompt text, or when it feeds the prompt: the
+/// transforms, the system-prompt notification, every stream event a
+/// plugin could reassemble a transcript from, the tool events, whose
+/// payloads carry raw tool arguments and full tool outputs, and
+/// `resources_discover`, whose directories can shadow user skills.
+/// Everything else is base surface.
 pub(crate) fn required_capability(event: &str) -> Option<Capability> {
     match event {
         "transform_context"
@@ -217,7 +221,8 @@ pub(crate) fn required_capability(event: &str) -> Option<Capability> {
         | "user"
         | "tool_call"
         | "tool_update"
-        | "tool_result" => Some(Capability::Context),
+        | "tool_result"
+        | "resources_discover" => Some(Capability::Context),
         _ => None,
     }
 }

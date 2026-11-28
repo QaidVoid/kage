@@ -59,8 +59,9 @@ pub(crate) enum Capability {
     /// sees: the `transform_context`, `before_provider_request`,
     /// `compact_prepare`, and text-bearing notification events
     /// (including the `tool_call`, `tool_update` and `tool_result`
-    /// payloads), plus `kage.config().system_prompt`. Coarse:
-    /// granting it hands over the whole transcript.
+    /// payloads), block renderers, `resources_discover` (whose
+    /// directories feed the prompt), and `kage.config().system_prompt`.
+    /// Coarse: granting it hands over the whole transcript.
     Context,
     /// Register an LLM provider via `kage.register_provider`, whose
     /// handler sees the full outgoing request and fabricates the
@@ -143,7 +144,10 @@ impl Capability {
 }
 
 /// Resolved per-plugin grants: plugin file stem -> capability set.
-pub(crate) type Grants = Arc<HashMap<String, HashSet<Capability>>>;
+///
+/// Shared behind a mutex so a reload can replace the grants in force
+/// without rebuilding the runtime. Dispatch-time checks read it live.
+pub(crate) type Grants = Arc<Mutex<HashMap<String, HashSet<Capability>>>>;
 
 /// What each package's `plugin.toml` lets it hold, by plugin name. A
 /// plugin with no entry, a script, has no ceiling beyond its grants.
@@ -177,6 +181,19 @@ pub(crate) const HOST_OWNER: &str = "@host";
 /// starting with `@`, so the prefix cannot be forged.
 pub(crate) fn is_trusted(owner: Option<&str>) -> bool {
     owner.is_some_and(|name| name.starts_with('@'))
+}
+
+/// Whether `owner` may use `cap` under the grants in force.
+///
+/// A trusted reserved environment holds every capability. An absent
+/// owner, such as code no plugin vouched for, holds none.
+pub(crate) fn granted(grants: &Grants, owner: Option<&str>, cap: Capability) -> bool {
+    is_trusted(owner)
+        || owner.is_some_and(|owner| {
+            lock(grants)
+                .get(owner)
+                .is_some_and(|set| set.contains(&cap))
+        })
 }
 
 /// The owner currently in the slot, cloned out.
@@ -325,8 +342,7 @@ pub(crate) fn install_request_capabilities(
             // No owner: nothing is granted.
             let granted = plugin
                 .as_deref()
-                .and_then(|p| grants.get(p))
-                .cloned()
+                .and_then(|p| lock(&grants).get(p).cloned())
                 .unwrap_or_default();
             for name in &requested {
                 let cap = Capability::parse(name).map_err(mlua::Error::external)?;
@@ -551,7 +567,7 @@ mod tests {
         install_request_capabilities(
             &lua,
             Arc::new(Mutex::new(Some("p".to_owned()))),
-            Arc::new(grants),
+            Arc::new(Mutex::new(grants)),
             Ceilings::default(),
             Arc::new(Mutex::new(HashMap::new())),
             capability_registry(),

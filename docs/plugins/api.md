@@ -287,6 +287,11 @@ Own how a custom conversation block draws. Any custom block whose
 by your `render` instead of the built-in header and body card. Pass
 `nil` to remove the renderer.
 
+Every renderer receives block text, including the built-in overrides,
+so registering one requires the `context` capability. A registration
+without the grant raises, and a renderer whose grant is revoked stops
+drawing.
+
 `render(block)` receives `{ kind, text, folded, width }` and returns
 the **same shape** as `set_header`: a string, a span table, or an
 array of either (one line each). The host still adds the
@@ -779,6 +784,8 @@ veto, or `{ patch = "new-target" }` to redirect.
 Fires once at startup with no argument. Return
 `{ skills? = {paths}, templates? = {paths}, themes? = {paths} }`.
 The loader adds those directories to the filesystem-discovered set.
+Because a contributed skill can shadow a user skill and reaches the
+system prompt, subscribing requires the `context` capability.
 
 ### autocmds
 
@@ -1036,8 +1043,10 @@ conversion, all over byte strings. Since API 2. See
 `kage.acp.add_agent(spec)` declares an upstream ACP agent and
 `kage.on_acp_permission(fn)` decides its tool requests. See
 [acp client](/editors/acp-client#configure-from-a-plugin).
-Declaring an agent names a command the host will spawn, so
-`kage.acp.add_agent` requires the `exec` capability.
+Declaring an agent names a command the host will spawn, and the
+permission callback approves the tools an upstream agent runs, so both
+`kage.acp.add_agent` and `kage.on_acp_permission` require the `exec`
+capability.
 
 `kage.mcp.add_server(spec)`, `kage.mcp.list_servers()` and
 `kage.mcp.restart(name)` declare, list and restart MCP servers. See

@@ -199,7 +199,9 @@ impl Found {
 
 /// The plugins in `dir`, in file-name order. A missing directory holds
 /// none. A script and a package of the same name are both
-/// [`Found::Invalid`], so neither silently shadows the other.
+/// [`Found::Invalid`], so neither silently shadows the other. A
+/// script's canonical path must stay under `dir`; a symlink that
+/// resolves outside is [`Found::Invalid`].
 ///
 /// # Errors
 ///
@@ -210,9 +212,12 @@ pub fn discover(dir: &Path) -> std::io::Result<Vec<Found>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err),
     };
+    let root = std::fs::canonicalize(dir).unwrap_or_else(|_| {
+        std::env::current_dir().map_or_else(|_| dir.to_path_buf(), |cwd| cwd.join(dir))
+    });
     let mut found = Vec::new();
     for entry in read_dir {
-        if let Some(entry) = classify(entry?.path()) {
+        if let Some(entry) = classify(entry?.path(), &root) {
             found.push(entry);
         }
     }
@@ -221,7 +226,7 @@ pub fn discover(dir: &Path) -> std::io::Result<Vec<Found>> {
     Ok(found)
 }
 
-fn classify(path: PathBuf) -> Option<Found> {
+fn classify(path: PathBuf, root: &Path) -> Option<Found> {
     let file_name = path.file_name()?;
     if file_name.as_encoded_bytes().starts_with(b".") {
         return None;
@@ -250,6 +255,12 @@ fn classify(path: PathBuf) -> Option<Found> {
     }
     if path.extension()? != "lua" {
         return None;
+    }
+    let Ok(target) = std::fs::canonicalize(&path) else {
+        return invalid(path, "plugin path cannot be resolved");
+    };
+    if !target.starts_with(root) {
+        return invalid(path, "plugin path resolves outside the plugins directory");
     }
     let Some(name) = path.file_stem().and_then(OsStr::to_str).map(str::to_owned) else {
         return invalid(path, "plugin file name is not valid UTF-8");
@@ -460,6 +471,39 @@ mod tests {
         );
         let (rec, _, _) = load(&root, &[]);
         assert_eq!(rec.snapshot().notifications, ["true"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_script_outside_the_plugins_dir_is_rejected() {
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let evil = outside.path().join("evil.lua");
+        fs::write(&evil, "kage.notify('escaped')").unwrap();
+        std::os::unix::fs::symlink(&evil, root.path().join("alias.lua")).unwrap();
+
+        let found = discover(root.path()).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            matches!(&found[0], Found::Invalid { error, .. } if error.contains("outside")),
+            "{found:?}"
+        );
+        let (rec, _, report) = load(&root, &[]);
+        assert!(report.loaded.is_empty(), "{report:?}");
+        assert!(rec.snapshot().notifications.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_script_inside_the_plugins_dir_is_accepted() {
+        let root = tempdir().unwrap();
+        write(root.path(), "real.lua", "kage.notify('inside')");
+        std::os::unix::fs::symlink(root.path().join("real.lua"), root.path().join("alias.lua"))
+            .unwrap();
+
+        let (rec, _, report) = load(&root, &[]);
+        assert_eq!(report.loaded.len(), 2, "{report:?}");
+        assert_eq!(rec.snapshot().notifications, ["inside", "inside"]);
     }
 
     #[cfg(unix)]

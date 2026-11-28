@@ -148,8 +148,9 @@ pub(super) const ALIASES: &[Alias] = &[
             "(`transform_context`, `before_provider_request`,",
             "`compact_prepare`), `before_agent_start`, the stream",
             "events (`message_start`, `message_update`, `message_end`,",
-            "`after_provider_response`), `user`, and the tool events",
-            "(`tool_call`, `tool_update`, `tool_result`).",
+            "`after_provider_response`), `user`, the tool events",
+            "(`tool_call`, `tool_update`, `tool_result`), and",
+            "`resources_discover`, whose directories feed the prompt.",
         ],
         variants: &[
             "before_agent_start",

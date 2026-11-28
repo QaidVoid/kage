@@ -140,7 +140,7 @@ fn card_entry_payload_matches_the_field_the_renderer_reads() {
     let mut capabilities = BTreeMap::new();
     capabilities.insert(
         "block_renderer_demo".to_owned(),
-        vec!["session_write".to_owned()],
+        vec!["session_write".to_owned(), "context".to_owned()],
     );
     let rt = PluginRuntime::builder()
         .sink(sink)

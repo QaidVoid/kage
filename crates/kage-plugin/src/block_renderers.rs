@@ -32,7 +32,7 @@ use kage_core::sync::lock;
 use mlua::{Function, Lua, RegistryKey, Table, Value};
 
 use crate::api::{LogLevel, SharedHostLog, json_to_lua};
-use crate::capabilities::{CurrentPlugin, OwnerScope};
+use crate::capabilities::{self, Capability, Ceilings, CurrentPlugin, Grants, OwnerScope};
 use crate::chrome::{ChromeLine, parse_lines};
 use crate::error::PluginError;
 use crate::host::{self, LuaHost, WeakHost};
@@ -62,6 +62,9 @@ pub struct LuaBlockRenderer {
     handler_key: Arc<RegistryKey>,
     /// The plugin that registered the renderer.
     scope: OwnerScope,
+    /// The grants in force, so a reload that revokes `context` stops
+    /// the renderer at the next invocation.
+    grants: Grants,
     cache: Arc<Mutex<BlockCache>>,
 }
 
@@ -80,6 +83,17 @@ impl LuaBlockRenderer {
         &self.kind
     }
 
+    /// Whether the owner still holds the capability a renderer needs to
+    /// receive conversation content.
+    #[must_use]
+    pub fn permitted(&self) -> bool {
+        capabilities::granted(
+            &self.grants,
+            self.scope.owner.as_deref(),
+            Capability::Context,
+        )
+    }
+
     /// Styled lines for a host-built `block` payload (a JSON object the
     /// host shapes per block variant: always `kind` + `width`, plus
     /// `text` / `name` / `output` / `folded` / ... as relevant).
@@ -91,6 +105,9 @@ impl LuaBlockRenderer {
     /// failure visible.
     #[must_use]
     pub fn render(&self, payload: &serde_json::Value) -> Option<Vec<ChromeLine>> {
+        if !self.permitted() {
+            return None;
+        }
         let key = payload.to_string();
         let mut cache = lock(&self.cache);
         if let Some(lines) = cache.get(&key) {
@@ -194,6 +211,11 @@ impl BlockCache {
 /// running Lua state. A function registers (or replaces) the
 /// renderer for `kind`; `nil` removes it.
 ///
+/// Every renderer receives conversation content, including builtin
+/// overrides, so registering one requires the `context` capability.
+/// The check runs at call time, so a revoked grant refuses the next
+/// registration.
+///
 /// # Errors
 ///
 /// Returns [`PluginError`] if the `kage` global is missing.
@@ -202,6 +224,8 @@ pub(crate) fn install_block_renderers(
     host: WeakHost,
     sink: SharedHostLog,
     current: CurrentPlugin,
+    grants: Grants,
+    ceilings: Ceilings,
     registered: &SharedBlockRenderers,
 ) -> Result<(), PluginError> {
     let registered = Arc::downgrade(registered);
@@ -213,6 +237,20 @@ pub(crate) fn install_block_renderers(
                 return Err(mlua::Error::external(
                     "kage.register_block_renderer: `kind` is required",
                 ));
+            }
+            let owner = capabilities::current_owner(&current);
+            if !capabilities::granted(&grants, owner.as_deref(), Capability::Context) {
+                return Err(mlua::Error::external(
+                    "kage.register_block_renderer requires the context capability",
+                ));
+            }
+            if let Some(plugin) = owner.as_deref()
+                && !capabilities::declared(&ceilings, plugin, Capability::Context)
+            {
+                return Err(mlua::Error::external(format!(
+                    "kage.register_block_renderer: {plugin} does not declare the context \
+                     capability in its plugin.toml"
+                )));
             }
             let registered = host::upgrade(&registered)?;
             let mut map = registered
@@ -233,6 +271,7 @@ pub(crate) fn install_block_renderers(
                             sink: sink.clone(),
                             handler_key: Arc::new(key),
                             scope: OwnerScope::grab(&current),
+                            grants: Arc::clone(&grants),
                             cache: Arc::default(),
                         }),
                     );
@@ -249,7 +288,73 @@ pub(crate) fn install_block_renderers(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use crate::PluginRuntime;
+
+    fn context_grants() -> BTreeMap<String, Vec<String>> {
+        BTreeMap::from([("p".to_owned(), vec!["context".to_owned()])])
+    }
+
+    #[test]
+    fn an_ungranted_plugin_cannot_register_a_renderer() {
+        let rt = PluginRuntime::new().unwrap();
+        let err = rt
+            .eval_plugin(
+                "p",
+                r#"kage.register_block_renderer("k", function(b) return b.text end)"#,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("context capability"), "{err}");
+        assert!(rt.registered_block_renderers().is_empty());
+    }
+
+    #[test]
+    fn a_package_cannot_register_a_renderer_it_did_not_declare() {
+        let rt = PluginRuntime::builder()
+            .capabilities(context_grants())
+            .build()
+            .unwrap();
+        rt.eval.set_ceiling("p", std::collections::HashSet::new());
+        let err = rt
+            .eval_plugin(
+                "p",
+                r#"kage.register_block_renderer("k", function(b) return b.text end)"#,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("does not declare"), "{err}");
+        assert!(rt.registered_block_renderers().is_empty());
+    }
+
+    #[test]
+    fn a_granted_plugin_registers_and_a_revocation_stops_rendering() {
+        let rt = PluginRuntime::builder()
+            .capabilities(context_grants())
+            .build()
+            .unwrap();
+        rt.eval_plugin(
+            "p",
+            r#"kage.register_block_renderer("k", function(b) return b.text end)"#,
+        )
+        .unwrap();
+        let map = rt.registered_block_renderers();
+        assert_eq!(map.len(), 1);
+        let renderer = &map[0];
+        let payload = serde_json::json!({ "kind": "k", "text": "secret" });
+        assert!(renderer.permitted());
+        assert_eq!(
+            renderer.render(&payload).unwrap()[0].spans[0].text,
+            "secret"
+        );
+
+        rt.set_capabilities(BTreeMap::new()).unwrap();
+        assert!(!renderer.permitted());
+        assert_eq!(
+            renderer.render(&payload),
+            None,
+            "a revoked renderer must not reach Lua or its cache"
+        );
+    }
 
     #[test]
     fn register_block_renderer_records_and_renders() {

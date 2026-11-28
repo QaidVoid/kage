@@ -91,8 +91,9 @@
 --- (`transform_context`, `before_provider_request`,
 --- `compact_prepare`), `before_agent_start`, the stream
 --- events (`message_start`, `message_update`, `message_end`,
---- `after_provider_response`), `user`, and the tool events
---- (`tool_call`, `tool_update`, `tool_result`).
+--- `after_provider_response`), `user`, the tool events
+--- (`tool_call`, `tool_update`, `tool_result`), and
+--- `resources_discover`, whose directories feed the prompt.
 ---@alias kage.Event
 ---| "before_agent_start"
 ---| "agent_start"
@@ -827,7 +828,8 @@ function kage.override_command(spec) end
 --- as `kage.ui.set_header`. A custom kind re-skins that block
 --- type; the reserved names `user`/`assistant`/`thinking`/
 --- `tool_call`/`tool_result`/`custom` override a built-in.
---- Pass `nil` to remove a renderer.
+--- Pass `nil` to remove a renderer. Requires the `context`
+--- capability, because a renderer receives block text.
 --- Since API 1.
 ---@param kind string Custom block kind to take over.
 ---@param render fun(block: kage.Block): any|nil Gets the payload described by `kage.Block`; nil unregisters.
@@ -966,8 +968,8 @@ function kage.fs.read(path) end
 --- Register the single policy callback consulted when an
 --- upstream ACP agent asks to run a tool. It must return a
 --- boolean and must not open a dialog (no coroutine suspend):
---- it is policy, not UI. No handler, or a non-boolean or
---- erroring handler, denies.
+--- it is policy, not UI. Requires the `exec` capability. No
+--- handler, or a non-boolean or erroring handler, denies.
 --- Since API 1.
 ---@param handler fun(req: table): boolean
 function kage.on_acp_permission(handler) end

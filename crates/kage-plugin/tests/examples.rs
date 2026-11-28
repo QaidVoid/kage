@@ -778,7 +778,7 @@ fn load_block_demo(sink: SharedHostLog) -> PluginRuntime {
     let mut caps = std::collections::BTreeMap::new();
     caps.insert(
         "block_renderer_demo".to_owned(),
-        vec!["session_write".to_owned()],
+        vec!["session_write".to_owned(), "context".to_owned()],
     );
     let rt = PluginRuntime::builder()
         .sink(sink)

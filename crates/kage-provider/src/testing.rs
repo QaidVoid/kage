@@ -168,6 +168,64 @@ pub(crate) fn read_request_bytes(conn: &mut std::net::TcpStream) -> Vec<u8> {
     raw
 }
 
+/// Run `stream` against a server that answers non-success headers and
+/// then stalls mid-body, cancel the request, and require both prompt
+/// cancellation and a server-side disconnect.
+///
+/// `stream` receives the server origin and the cancel flag, and is
+/// expected to issue the request synchronously. Without a cancel watch
+/// on the error-body read it would block until the idle deadline.
+#[cfg(test)]
+pub(crate) fn assert_cancelled_stalled_error_body<F>(stream: F)
+where
+    F: FnOnce(&str, &CancelFlag) -> Result<(), ProviderError> + Send + 'static,
+{
+    use std::io::{Read as _, Write as _};
+    use std::time::{Duration, Instant};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    let server = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().expect("accept");
+        read_request(&mut conn);
+        conn.write_all(
+            b"HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\n\
+              content-length: 4096\r\n\r\n{\"error\":",
+        )
+        .expect("write partial body");
+        conn.flush().expect("flush");
+        let mut buf = [0u8; 16];
+        match conn.read(&mut buf) {
+            Ok(0) | Err(_) => true,
+            Ok(_) => false,
+        }
+    });
+
+    let cancel = CancelFlag::new();
+    let trigger = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        trigger.cancel();
+    });
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let result = stream(&origin, &cancel);
+        let _ = tx.send((result, started.elapsed()));
+    });
+    let (result, elapsed) = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a stalled error body must not hold a cancel");
+    assert!(
+        matches!(result, Err(ProviderError::Cancelled)),
+        "expected Cancelled, got {result:?}"
+    );
+    assert!(elapsed < Duration::from_secs(5), "cancel took {elapsed:?}");
+    let saw_disconnect = server.join().expect("server thread");
+    assert!(saw_disconnect, "server must see the disconnect");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

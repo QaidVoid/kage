@@ -534,25 +534,17 @@ mod tests {
         }
     }
 
-    /// The M-N1 guarantee end to end: a turn cancelled mid-stream must
-    /// close the connection promptly. The server answers with headers
-    /// plus a partial body, then goes quiet; the cancelled stream
-    /// returns `Cancelled` at once and the server observes the
-    /// disconnect within seconds. Without teardown the worker would
-    /// hold the connection until the 600s idle deadline.
-    #[test]
-    fn cancel_tears_down_a_streaming_connection() {
+    /// Answer one request with headers plus a partial body, then report
+    /// whether the client closed the connection. The request is consumed
+    /// first so the later read observes the disconnect rather than
+    /// leftover request bytes.
+    fn stalled_body_server() -> (std::net::SocketAddr, std::thread::JoinHandle<bool>) {
         use std::io::Write as _;
-        use std::sync::mpsc;
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("addr");
-        let cancel = CancelFlag::new();
-
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().expect("accept");
-            // Consume the request so the later read observes the
-            // disconnect, not leftover request bytes.
             let mut seen = Vec::new();
             let mut chunk = [0u8; 256];
             loop {
@@ -571,6 +563,20 @@ mod tests {
                 Ok(_) => false,
             }
         });
+        (addr, server)
+    }
+
+    /// Cancelling a stream mid-read closes the connection promptly. The
+    /// server answers with headers plus a partial body, then goes quiet;
+    /// the cancelled stream returns `Cancelled` at once and the server
+    /// observes the disconnect within seconds. Without teardown the
+    /// worker would hold the connection until the 600s idle deadline.
+    #[test]
+    fn cancel_tears_down_a_streaming_connection() {
+        use std::sync::mpsc;
+
+        let (addr, server) = stalled_body_server();
+        let cancel = CancelFlag::new();
 
         let url = format!("http://{addr}/v1/chat");
         let (response, kill) = crate::http::send(&cancel, url, |agent, url| agent.get(url).call())
@@ -584,7 +590,6 @@ mod tests {
         });
         let mut stream = make_cancelable(inner, cancel.clone(), kill);
 
-        // Let the worker drain the partial body and block for more.
         std::thread::sleep(Duration::from_millis(100));
         let started = Instant::now();
         cancel.cancel();
@@ -597,6 +602,47 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "cancel must be observed immediately"
         );
+        drop(stream);
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || tx.send(server.join()).expect("send"));
+        let saw_disconnect = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("server must not wait out the idle deadline");
+        assert!(
+            saw_disconnect.expect("server thread"),
+            "server must see the disconnect"
+        );
+    }
+
+    /// Dropping a live stream must abort the request without a cancel:
+    /// the server answers headers plus a partial body, the worker blocks
+    /// reading, and dropping the stream closes the connection. Without
+    /// drop cleanup the worker would hold it until the idle deadline.
+    #[test]
+    fn dropping_a_live_stream_tears_down_the_connection() {
+        use std::sync::mpsc;
+
+        let (addr, server) = stalled_body_server();
+        let cancel = CancelFlag::new();
+
+        let url = format!("http://{addr}/v1/chat");
+        let (response, kill) = crate::http::send(&cancel, url, |agent, url| agent.get(url).call())
+            .expect("request should reach the response phase");
+        assert_eq!(response.status().as_u16(), 200);
+
+        let reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
+        let inner: EventStream = Box::new(BodyEvents {
+            reader,
+            started: false,
+        });
+        let mut stream = make_cancelable(inner, cancel, kill);
+        assert!(matches!(
+            stream.next(),
+            Some(Ok(ProviderEvent::MessageStart))
+        ));
+
+        std::thread::sleep(Duration::from_millis(100));
         drop(stream);
 
         let (tx, rx) = mpsc::channel();

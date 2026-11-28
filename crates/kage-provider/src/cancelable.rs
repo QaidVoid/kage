@@ -20,7 +20,9 @@
 //! consumer shuts the request's sockets down through
 //! [`KillRegistry`](crate::interrupt::KillRegistry), so a worker
 //! blocked in a read wakes with a connection error and exits instead of
-//! draining toward the idle deadline.
+//! draining toward the idle deadline. Dropping the returned iterator
+//! before it is exhausted shuts those same sockets down, so abandoning a
+//! live stream aborts the request without setting the cancel flag.
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -108,7 +110,9 @@ where
 /// returns `Err(ProviderError::Cancelled)` and the iterator is fused;
 /// the request's sockets are shut down through `kill`, so the worker
 /// thread's blocked read fails and it exits rather than holding the
-/// connection open.
+/// connection open. Dropping the returned iterator before it is
+/// exhausted shuts the same sockets down, so an abandoned stream closes
+/// its connection even when the cancel flag was never set.
 #[must_use]
 pub fn make_cancelable(
     inner: EventStream,
@@ -178,6 +182,12 @@ impl Iterator for CancelableStream {
                 item
             }
         }
+    }
+}
+
+impl Drop for CancelableStream {
+    fn drop(&mut self) {
+        self.kill.shutdown_all();
     }
 }
 

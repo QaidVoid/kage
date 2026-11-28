@@ -484,7 +484,9 @@ impl Provider for AnthropicProvider {
 
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(crate::http::read_error_body(status, response));
+            return Err(crate::http::read_error_body(
+                status, response, cancel, &kill,
+            ));
         }
 
         let reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());

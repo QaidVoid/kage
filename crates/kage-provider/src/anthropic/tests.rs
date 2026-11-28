@@ -1276,3 +1276,12 @@ fn audio_becomes_note_text_and_never_carries_its_bytes() {
     );
     assert_eq!(content[1]["text"], Content::audio_note("audio/mpeg"));
 }
+
+#[test]
+fn cancelling_a_stalled_error_body_closes_the_connection() {
+    crate::testing::assert_cancelled_stalled_error_body(|origin, cancel| {
+        let provider = AnthropicProvider::with_base_url("k", origin);
+        let req = StreamRequest::new("claude-sonnet-4-6", vec![Arc::new(user_msg("hi"))]);
+        provider.stream(req, cancel).map(|_| ())
+    });
+}

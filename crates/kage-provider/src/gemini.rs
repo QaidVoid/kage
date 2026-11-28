@@ -137,7 +137,9 @@ impl Provider for GeminiProvider {
 
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(crate::http::read_error_body(status, response));
+            return Err(crate::http::read_error_body(
+                status, response, cancel, &kill,
+            ));
         }
 
         let reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
@@ -2028,6 +2030,15 @@ mod tests {
         let provider = GeminiProvider::new("k").with_models(models.clone());
         assert_eq!(provider.models(), models);
         assert!(GeminiProvider::new("k").models().is_empty());
+    }
+
+    #[test]
+    fn cancelling_a_stalled_error_body_closes_the_connection() {
+        crate::testing::assert_cancelled_stalled_error_body(|origin, cancel| {
+            let provider = GeminiProvider::with_base_url("k", origin);
+            let req = StreamRequest::new("gemini-2.0-flash", vec![Arc::new(user_msg("hi"))]);
+            provider.stream(req, cancel).map(|_| ())
+        });
     }
 }
 

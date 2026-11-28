@@ -147,7 +147,26 @@ where
 /// again. Every other status stays [`ProviderError::Http`] with the
 /// body capped at 8 KiB so a misbehaving upstream cannot blow up our
 /// error strings.
+///
+/// The body is read on a worker watched by `cancel`, with the request's
+/// sockets shut down through `kill` on cancel, so a server that stalls
+/// or trickles an error body cannot hold a cancel. Cancellation
+/// surfaces as [`ProviderError::Cancelled`].
 pub(crate) fn read_error_body(
+    status: u16,
+    response: ureq::http::Response<ureq::Body>,
+    cancel: &CancelFlag,
+    kill: &KillRegistry,
+) -> ProviderError {
+    crate::cancelable::cancellable_call(cancel, kill, move || {
+        Ok(read_error_body_blocking(status, response))
+    })
+    .unwrap_or_else(|error| error)
+}
+
+/// Read an error body with no cancel watch; [`read_error_body`] runs it
+/// on a worker so a stalled body cannot hold a cancel.
+fn read_error_body_blocking(
     status: u16,
     response: ureq::http::Response<ureq::Body>,
 ) -> ProviderError {
@@ -386,7 +405,7 @@ mod tests {
             .header("retry-after", "7")
             .body(ureq::Body::builder().data("slow down"))
             .expect("static response");
-        let err = read_error_body(429, response);
+        let err = read_error_body(429, response, &CancelFlag::new(), &KillRegistry::new());
         assert!(
             matches!(
                 &err,
@@ -405,7 +424,7 @@ mod tests {
             .status(503)
             .body(ureq::Body::builder().data("unavailable"))
             .expect("static response");
-        let err = read_error_body(503, response);
+        let err = read_error_body(503, response, &CancelFlag::new(), &KillRegistry::new());
         assert!(
             matches!(
                 &err,

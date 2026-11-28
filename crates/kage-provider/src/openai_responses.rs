@@ -307,7 +307,9 @@ impl OpenAiResponsesProvider {
 
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
-            return Err(crate::http::read_error_body(status, response));
+            return Err(crate::http::read_error_body(
+                status, response, cancel, &kill,
+            ));
         }
 
         let reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
@@ -2103,6 +2105,15 @@ mod tests {
             matches!(err, ProviderError::Auth(ref detail) if detail == "login expired"),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn cancelling_a_stalled_error_body_closes_the_connection() {
+        crate::testing::assert_cancelled_stalled_error_body(|origin, cancel| {
+            let provider = OpenAiResponsesProvider::with_base_url("k", origin);
+            let req = StreamRequest::new("gpt-5", vec![Arc::new(user_msg("hi"))]);
+            provider.stream(req, cancel).map(|_| ())
+        });
     }
 }
 

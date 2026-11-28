@@ -291,7 +291,7 @@ impl Run {
                 _ => None,
             };
             if let Some(rec) = self.recorder.as_mut() {
-                let recorded = rec.observe(&event, &model, amount);
+                let recorded = rec.observe(&event, &model, amount.map(|cost| cost.amount));
                 if let Err(err) = recorded {
                     self.recorder = None;
                     notice(&self.bus, session, format!("session write failed: {err}"));
@@ -487,7 +487,13 @@ fn notice(bus: &Bus, session: SessionId, text: String) {
     );
 }
 
-fn attempt_cost(usage: &TokenUsage, price: Option<ModelCost>) -> Option<f64> {
+#[derive(Clone, Copy)]
+struct AttemptCost {
+    amount: f64,
+    estimated: bool,
+}
+
+fn attempt_cost(usage: &TokenUsage, price: Option<ModelCost>) -> Option<AttemptCost> {
     let price = price?;
     let amount = TokenCost::from_usage(
         usage,
@@ -497,20 +503,28 @@ fn attempt_cost(usage: &TokenUsage, price: Option<ModelCost>) -> Option<f64> {
         price.cache_write,
     )
     .total;
-    (amount.is_finite() && amount >= 0.0).then_some(amount)
+    (amount.is_finite() && amount >= 0.0).then_some(AttemptCost {
+        amount,
+        estimated: price.uses_cache_rate_fallback(usage),
+    })
 }
 
 /// Fold an attempt's usage and captured cost into the session totals
 /// without changing the context estimate.
-fn add_usage(usage: &mut Usage, turn: &TokenUsage, amount: Option<f64>) {
+fn add_usage(usage: &mut Usage, turn: &TokenUsage, amount: Option<AttemptCost>) {
     let total = &mut usage.total;
     total.input += turn.input;
     total.output += turn.output;
     total.cache_read += turn.cache_read;
     total.cache_write += turn.cache_write;
-    if let Some(amount) = amount {
-        usage.cost += amount;
-        usage.cost_status = usage.cost_status.merge(CostStatus::Recorded);
+    if let Some(cost) = amount {
+        usage.cost += cost.amount;
+        let status = if cost.estimated {
+            CostStatus::Estimated
+        } else {
+            CostStatus::Recorded
+        };
+        usage.cost_status = usage.cost_status.merge(status);
     } else {
         usage.cost_status = usage.cost_status.merge(CostStatus::Incomplete);
     }

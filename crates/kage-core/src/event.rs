@@ -118,12 +118,25 @@ pub struct ModelCost {
     pub cache_write: Option<f64>,
 }
 
+impl ModelCost {
+    /// Whether pricing `usage` uses a fallback rate for a cache
+    /// category this model does not price, so the resulting cost is an
+    /// estimate rather than a recorded figure.
+    #[must_use]
+    pub fn uses_cache_rate_fallback(&self, usage: &TokenUsage) -> bool {
+        (usage.cache_read > 0 && self.cache_read.is_none())
+            || (usage.cache_write > 0 && self.cache_write.is_none())
+    }
+}
+
 /// Dollar cost of one turn's [`TokenUsage`] given a per-million pricing
 /// table. All values in USD.
 ///
 /// Cache-read tokens fall back to the input rate when the model's
 /// cache-read price is missing; cache-write falls back to the output
 /// rate (a conservative estimate that won't undercount).
+/// [`ModelCost::uses_cache_rate_fallback`] reports when a fallback was
+/// used, so a caller can mark the result estimated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TokenCost {
     /// Dollars spent on prompt tokens this turn.
@@ -493,6 +506,31 @@ mod tests {
         assert_eq!(u.output, 0);
         assert_eq!(u.cache_read, 0);
         assert_eq!(u.cache_write, 0);
+    }
+
+    #[test]
+    fn missing_cache_rates_only_flag_usage_that_needs_them() {
+        let priced = ModelCost {
+            input: 1.0,
+            output: 2.0,
+            cache_read: None,
+            cache_write: None,
+        };
+        let usage = |cache_read, cache_write| TokenUsage {
+            input: 0,
+            output: 0,
+            cache_read,
+            cache_write,
+        };
+        assert!(!priced.uses_cache_rate_fallback(&usage(0, 0)));
+        assert!(priced.uses_cache_rate_fallback(&usage(1, 0)));
+        assert!(priced.uses_cache_rate_fallback(&usage(0, 1)));
+        let full = ModelCost {
+            cache_read: Some(0.1),
+            cache_write: Some(0.2),
+            ..priced
+        };
+        assert!(!full.uses_cache_rate_fallback(&usage(5, 5)));
     }
 
     #[test]

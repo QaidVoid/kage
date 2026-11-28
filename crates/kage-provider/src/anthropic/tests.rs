@@ -521,49 +521,77 @@ fn stream_from_bytes(bytes: &'static [u8]) -> AnthropicStream {
 }
 
 #[test]
-fn eof_completion_requires_stop_reason_and_closed_blocks() {
+fn eof_without_a_stop_reason_never_completes_the_turn() {
     let start = "event: message_start\ndata: {}\n\n";
-    let reason = "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n";
+    let block = |kind: &str| {
+        format!(
+            "event: content_block_start\ndata: {{\"index\":0,\"content_block\":{{\"type\":\"{kind}\",\"id\":\"call_1\",\"name\":\"read\"}}}}\n\n"
+        )
+    };
+    let stop = "event: content_block_stop\ndata: {\"index\":0}\n\n";
+    let cases = [
+        ("start only", start.to_owned()),
+        ("open text", format!("{start}{}", block("text"))),
+        ("closed text", format!("{start}{}{stop}", block("text"))),
+        (
+            "finished tool",
+            format!("{start}{}{stop}", block("tool_use")),
+        ),
+        (
+            "empty reason",
+            format!(
+                "{start}event: message_delta\ndata: {{\"delta\":{{\"stop_reason\":\"\"}}}}\n\n"
+            ),
+        ),
+    ];
+    for (name, bytes) in cases {
+        let mut stream =
+            AnthropicStream::new(Box::new(std::io::Cursor::new(bytes)), CancelFlag::new());
+        let events = collect_ok(&mut stream);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ProviderEvent::MessageEnd { .. })),
+            "{name}: {events:?}"
+        );
+        assert!(stream.next().is_none());
+    }
+}
+
+#[test]
+fn eof_with_an_open_block_still_completes_the_turn() {
+    let start = "event: message_start\ndata: {\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n";
+    let reason = "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n";
     let block = |kind: &str, indexed: bool| {
         let index = if indexed { "\"index\":0," } else { "" };
         format!(
             "event: content_block_start\ndata: {{{index}\"content_block\":{{\"type\":\"{kind}\",\"id\":\"call_1\",\"name\":\"read\"}}}}\n\n"
         )
     };
-    let stop = "event: content_block_stop\ndata: {\"index\":0}\n\n";
+    let delta = "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n";
     let cases = [
-        ("start only", start.to_owned()),
-        ("open text", format!("{start}{}", block("text", true))),
         (
-            "open text with reason",
-            format!("{start}{}{reason}", block("text", true)),
+            "open text",
+            format!("{start}{}{delta}{reason}", block("text", true)),
         ),
         (
-            "open thinking with reason",
+            "open thinking",
             format!("{start}{}{reason}", block("thinking", true)),
         ),
         (
-            "closed text without reason",
-            format!("{start}{}{stop}", block("text", true)),
-        ),
-        (
-            "unfinished tool with reason",
+            "unfinished tool",
             format!("{start}{}{reason}", block("tool_use", true)),
         ),
         (
-            "finished tool without reason",
-            format!("{start}{}{stop}", block("tool_use", true)),
-        ),
-        (
-            "redacted block with reason",
+            "redacted block",
             format!("{start}{}{reason}", block("redacted_thinking", true)),
         ),
         (
-            "ignored block with reason",
+            "ignored block",
             format!("{start}{}{reason}", block("future_block", true)),
         ),
         (
-            "synthetic ignored block with reason",
+            "synthetic ignored block",
             format!("{start}{}{reason}", block("future_block", false)),
         ),
         (
@@ -574,30 +602,19 @@ fn eof_completion_requires_stop_reason_and_closed_blocks() {
                 block("text", false)
             ),
         ),
-        (
-            "empty reason",
-            format!(
-                "{start}event: message_delta\ndata: {{\"delta\":{{\"stop_reason\":\"\"}}}}\n\n"
-            ),
-        ),
     ];
-    let mut completed = Vec::new();
     for (name, bytes) in cases {
         let mut stream =
             AnthropicStream::new(Box::new(std::io::Cursor::new(bytes)), CancelFlag::new());
         let events = collect_ok(&mut stream);
-        if events
-            .iter()
-            .any(|event| matches!(event, ProviderEvent::MessageEnd { .. }))
-        {
-            completed.push(name);
-        }
+        let Some(ProviderEvent::MessageEnd { stop_reason, usage }) = events.last() else {
+            panic!("{name}: expected MessageEnd, got {events:?}");
+        };
+        assert_eq!(*stop_reason, StopReason::EndTurn, "{name}");
+        assert_eq!(usage.input, 5, "{name}");
+        assert_eq!(usage.output, 2, "{name}");
         assert!(stream.next().is_none());
     }
-    assert!(
-        completed.is_empty(),
-        "incomplete streams completed: {completed:?}"
-    );
 }
 
 #[test]

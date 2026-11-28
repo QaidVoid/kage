@@ -5297,6 +5297,70 @@ fn run_cost_and_snapshot_use_the_actual_scoped_model_price() {
 }
 
 #[test]
+fn a_cache_rate_fallback_is_marked_estimated_only_when_it_is_used() {
+    let cases: [(Option<f64>, u32, kage_core::CostStatus); 3] = [
+        (None, 5, kage_core::CostStatus::Estimated),
+        (Some(10.0), 5, kage_core::CostStatus::Recorded),
+        (None, 0, kage_core::CostStatus::Recorded),
+    ];
+    for (cache_read_rate, cache_read_tokens, expected) in cases {
+        let declared = Declared {
+            mock: MockProvider::replaying(vec![
+                Ok(ProviderEvent::MessageStart),
+                Ok(ProviderEvent::TextDelta { delta: "ok".into() }),
+                Ok(ProviderEvent::MessageEnd {
+                    stop_reason: StopReason::EndTurn,
+                    usage: TokenUsage {
+                        input: 10,
+                        output: 2,
+                        cache_read: u64::from(cache_read_tokens),
+                        cache_write: 0,
+                    },
+                }),
+            ]),
+            model: kage_provider::ProviderModel {
+                id: "scoped/model".into(),
+                cost: Some(kage_core::ModelCost {
+                    input: 100.0,
+                    output: 1000.0,
+                    cache_read: cache_read_rate,
+                    cache_write: Some(200.0),
+                }),
+                ..kage_provider::ProviderModel::default()
+            },
+        };
+        let h = harness_on(ProviderRegistry::new().with(Arc::new(declared)));
+        let id = SessionId::new();
+        let mut spec = h.spec(id);
+        spec.model = "mock/scoped/model".into();
+        spec.cx.model = "scoped/model".into();
+        h.engine.open(spec);
+        prompt(&h.engine, id, "hi", Delivery::Steer);
+        let events = until_runs_end(&h.events, 1);
+        h.engine.shutdown();
+        let usage = events
+            .iter()
+            .rev()
+            .find_map(|e| match &e.event {
+                Event::Host(HostEvent::UsageUpdated { usage }) => Some(*usage),
+                _ => None,
+            })
+            .unwrap();
+        let cache_rate = cache_read_rate.unwrap_or(100.0);
+        let expected_cost =
+            (10.0 * 100.0 + 2.0 * 1000.0 + f64::from(cache_read_tokens) * cache_rate) / 1_000_000.0;
+        assert!(
+            (usage.cost - expected_cost).abs() < 1e-12,
+            "{cache_read_rate:?}/{cache_read_tokens}: {usage:?}"
+        );
+        assert_eq!(
+            usage.cost_status, expected,
+            "{cache_read_rate:?}/{cache_read_tokens}"
+        );
+    }
+}
+
+#[test]
 fn loading_cloning_rewinding_and_forking_restore_selected_costs() {
     let h = harness_on(priced_mock(MockProvider::replaying(text_turn("answer"))));
     let dir = tempfile::tempdir().unwrap();

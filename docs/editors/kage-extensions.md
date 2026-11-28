@@ -162,8 +162,9 @@ every depth, from the results the engine recorded.
 Standard `usage_update` messages carry cumulative token totals under
 `_meta.kage`. Its optional `costStatus` is `recorded`, `estimated`, or
 `incomplete`; omission means `recorded`. Estimated totals use current prices
-for legacy usage, while incomplete totals omit some unpriced usage. A known
-free amount can be present as zero. Do not display missing pricing as free.
+for legacy usage or a cache rate the model does not price, while incomplete
+totals omit some unpriced usage. A known free amount can be present as zero.
+Do not display missing pricing as free.
 
 A `subagent_update` may also carry `model`, the child's
 `provider/model`, and `usage`: `{ input, output, cacheRead,

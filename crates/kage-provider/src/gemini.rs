@@ -814,6 +814,9 @@ impl GeminiStream {
         if let Some(v) = usage.get("promptTokenCount").and_then(Value::as_u64) {
             self.usage.input = v;
         }
+        if let Some(v) = usage.get("cachedContentTokenCount").and_then(Value::as_u64) {
+            self.usage.cache_read = v;
+        }
         // Chunks are cumulative but may omit either count, so each is
         // kept as an overwrite-only value; the output fold happens at
         // emit.
@@ -830,10 +833,10 @@ impl GeminiStream {
     }
 
     fn emit_message_end(&mut self, stop_reason: StopReason) {
-        let usage = kage_core::TokenUsage {
+        let usage = crate::event::without_cached_input(kage_core::TokenUsage {
             output: self.output_candidates.saturating_add(self.output_thoughts),
             ..self.usage
-        };
+        });
         self.pending
             .push_back(Ok(ProviderEvent::MessageEnd { stop_reason, usage }));
         self.done = true;
@@ -1910,6 +1913,22 @@ mod tests {
         } else {
             panic!("expected MessageEnd");
         }
+    }
+
+    #[test]
+    fn cached_prompt_tokens_leave_input_and_survive_a_chunk_without_them() {
+        let bytes: &[u8] = b"data: {\"candidates\":[],\"usageMetadata\":{\"promptTokenCount\":1000,\"cachedContentTokenCount\":800,\"candidatesTokenCount\":10}}\n\ndata: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1000,\"candidatesTokenCount\":12}}\n\n";
+        let events = collect_ok(stream_from_bytes(bytes));
+        let Some(ProviderEvent::MessageEnd { usage, .. }) = events.last() else {
+            panic!("expected MessageEnd");
+        };
+        assert_eq!(usage.input, 200);
+        assert_eq!(usage.cache_read, 800);
+        assert_eq!(usage.output, 12);
+        let cost = kage_core::TokenCost::from_usage(usage, 1.0, 2.0, Some(0.25), None);
+        assert!((cost.input - 0.0002).abs() < 1e-12, "{cost:?}");
+        assert!((cost.cache_read - 0.0002).abs() < 1e-12, "{cost:?}");
+        assert!((cost.output - 0.000_024).abs() < 1e-12, "{cost:?}");
     }
 
     #[test]

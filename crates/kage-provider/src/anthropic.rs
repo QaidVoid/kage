@@ -811,7 +811,6 @@ impl crate::sse::SseStreamCore for AnthropicStream {
     }
     fn on_eof(&mut self) {
         if self.state.started
-            && self.state.blocks.is_empty()
             && let Some(stop_reason) = self.state.stop_reason
         {
             self.pending.push_back(Ok(ProviderEvent::MessageEnd {

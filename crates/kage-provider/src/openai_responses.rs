@@ -551,7 +551,8 @@ pub struct ResponsesStream {
     /// the item finally starts.
     pre_add: BTreeMap<usize, String>,
     finish_reason: StopReason,
-    usage: kage_core::TokenUsage,
+    usage: Option<kage_core::TokenUsage>,
+    awaiting_usage: bool,
 }
 
 struct ToolCallBuilder {
@@ -572,7 +573,8 @@ impl ResponsesStream {
             tool_calls: BTreeMap::new(),
             pre_add: BTreeMap::new(),
             finish_reason: StopReason::Other,
-            usage: kage_core::TokenUsage::default(),
+            usage: None,
+            awaiting_usage: false,
         }
     }
 
@@ -581,7 +583,11 @@ impl ResponsesStream {
             // A DONE-only stream invents no turn, matching the Chat
             // Completions provider.
             if self.started {
-                self.emit_message_end();
+                if self.usage.is_some() {
+                    self.emit_message_end();
+                } else {
+                    self.reject_missing_usage();
+                }
             }
             self.done = true;
             return;
@@ -613,12 +619,12 @@ impl ResponsesStream {
             "response.output_item.done" => self.on_output_item_done(&value),
             "response.completed" => {
                 self.absorb_completed(&value);
-                self.emit_message_end();
+                self.finish_or_await_usage();
             }
             "response.incomplete" => {
                 self.absorb_completed(&value);
                 self.finish_reason = StopReason::MaxTokens;
-                self.emit_message_end();
+                self.finish_or_await_usage();
             }
             "response.failed" | "error" => {
                 let kind = value
@@ -834,17 +840,24 @@ impl ResponsesStream {
 
     fn absorb_completed(&mut self, value: &Value) {
         if let Some(usage) = value.pointer("/response/usage") {
-            if let Some(v) = usage.get("input_tokens").and_then(Value::as_u64) {
-                self.usage.input = v;
-            }
-            if let Some(v) = usage.get("output_tokens").and_then(Value::as_u64) {
-                self.usage.output = v;
-            }
-            if let Some(v) = usage
+            let input = usage.get("input_tokens").and_then(Value::as_u64);
+            let output = usage.get("output_tokens").and_then(Value::as_u64);
+            let cached = usage
                 .pointer("/input_tokens_details/cached_tokens")
-                .and_then(Value::as_u64)
-            {
-                self.usage.cache_read = v;
+                .and_then(Value::as_u64);
+            if input.is_some() || output.is_some() || cached.is_some() {
+                let totals = self
+                    .usage
+                    .get_or_insert_with(kage_core::TokenUsage::default);
+                if let Some(v) = input {
+                    totals.input = v;
+                }
+                if let Some(v) = output {
+                    totals.output = v;
+                }
+                if let Some(v) = cached {
+                    totals.cache_read = v;
+                }
             }
         }
         // Promote `tool_calls` finish from any in-flight call; otherwise
@@ -854,6 +867,20 @@ impl ResponsesStream {
         }
     }
 
+    fn finish_or_await_usage(&mut self) {
+        if self.usage.is_some() {
+            self.emit_message_end();
+        } else {
+            self.awaiting_usage = true;
+        }
+    }
+
+    fn reject_missing_usage(&mut self) {
+        self.pending.push_back(Err(ProviderError::Decode(
+            "responses stream completed without usage".to_owned(),
+        )));
+    }
+
     fn emit_message_end(&mut self) {
         if !self.started {
             self.pending.push_back(Ok(ProviderEvent::MessageStart));
@@ -861,7 +888,7 @@ impl ResponsesStream {
         }
         self.pending.push_back(Ok(ProviderEvent::MessageEnd {
             stop_reason: self.finish_reason,
-            usage: crate::event::without_cached_input(self.usage),
+            usage: crate::event::without_cached_input(self.usage.unwrap_or_default()),
         }));
         self.done = true;
     }
@@ -888,6 +915,11 @@ impl crate::sse::SseStreamCore for ResponsesStream {
         // but the JSON body carries its own `type` field, so the SSE
         // event name is intentionally ignored here.
         self.process_chunk(data);
+    }
+    fn on_eof(&mut self) {
+        if self.awaiting_usage {
+            self.reject_missing_usage();
+        }
     }
 }
 
@@ -1305,6 +1337,76 @@ mod tests {
         } else {
             panic!("expected MessageEnd");
         }
+    }
+
+    #[test]
+    fn completed_without_usage_waits_for_a_later_usage_frame() {
+        let bytes: &[u8] = b"data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":7,\"output_tokens\":3}}}\n\n";
+        let events = collect_ok(stream_from_bytes(bytes));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, ProviderEvent::MessageEnd { .. }))
+                .count(),
+            1
+        );
+        let Some(ProviderEvent::MessageEnd { usage, .. }) = events.last() else {
+            panic!("expected MessageEnd");
+        };
+        assert_eq!(usage.input, 7);
+        assert_eq!(usage.output, 3);
+    }
+
+    #[test]
+    fn completed_without_usage_never_emits_zero_usage() {
+        let completed = [
+            r#"{"type":"response.completed","response":{}}"#,
+            r#"{"type":"response.completed","response":{"usage":{}}}"#,
+        ];
+        for completed in completed {
+            for tail in ["", "data: [DONE]\n\n"] {
+                let bytes = format!(
+                    "data: {{\"type\":\"response.created\"}}\n\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}}\n\ndata: {completed}\n\n{tail}"
+                );
+                let events: Vec<_> = ResponsesStream::new(
+                    Box::new(std::io::Cursor::new(bytes.into_bytes())),
+                    CancelFlag::new(),
+                )
+                .collect();
+                assert!(
+                    !events
+                        .iter()
+                        .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+                    "{completed}: {tail}: {events:?}"
+                );
+                assert!(
+                    events.iter().any(|event| matches!(
+                        event,
+                        Err(ProviderError::Decode(message)) if message.contains("without usage")
+                    )),
+                    "{completed}: {tail}: {events:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn done_without_usage_never_emits_zero_usage() {
+        let bytes: &[u8] = b"data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\ndata: [DONE]\n\n";
+        let events: Vec<_> = stream_from_bytes(bytes).collect();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Err(ProviderError::Decode(message)) if message.contains("without usage")
+            )),
+            "{events:?}"
+        );
     }
 
     #[test]

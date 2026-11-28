@@ -183,7 +183,9 @@ mod tests {
             match self {
                 Self::Anthropic => "event: message_stop\ndata: {}",
                 Self::OpenAi => "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
-                Self::Responses => "data: {\"type\":\"response.completed\",\"response\":{}}",
+                Self::Responses => {
+                    "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}"
+                }
                 Self::Gemini => "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}",
             }
         }
@@ -278,11 +280,27 @@ mod tests {
             let events: Vec<_> = provider
                 .stream(format!("{}data: [DONE]", provider.start()))
                 .collect();
-            assert!(events.iter().all(Result::is_ok), "{provider:?}: {events:?}");
-            assert!(matches!(
-                events.last(),
-                Some(Ok(ProviderEvent::MessageEnd { .. }))
-            ));
+            if matches!(provider, Provider::Responses) {
+                assert!(
+                    events.iter().any(|event| matches!(
+                        event,
+                        Err(ProviderError::Decode(message)) if message.contains("without usage")
+                    )),
+                    "{provider:?}: {events:?}"
+                );
+                assert!(
+                    !events
+                        .iter()
+                        .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+                    "{provider:?}: {events:?}"
+                );
+            } else {
+                assert!(events.iter().all(Result::is_ok), "{provider:?}: {events:?}");
+                assert!(matches!(
+                    events.last(),
+                    Some(Ok(ProviderEvent::MessageEnd { .. }))
+                ));
+            }
         }
     }
 

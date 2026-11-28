@@ -247,7 +247,7 @@ pub(super) struct Live {
     /// of their output so far, for a client that attaches mid-command.
     shells: HashMap<SessionId, Vec<(String, String)>>,
     /// Connections holding each session open.
-    attached: HashMap<SessionId, usize>,
+    attached: HashMap<SessionId, HashSet<u64>>,
     /// Sessions a close was sent for and not refused.
     closing: HashSet<SessionId>,
     /// Sessions no client holds, with the moment their current
@@ -596,7 +596,11 @@ impl Live {
     /// the close. The engine keeps a session it cannot close yet and
     /// says so.
     fn maybe_close(&mut self, session: SessionId) {
-        if self.attached.get(&session).is_some_and(|count| *count > 0) {
+        if self
+            .attached
+            .get(&session)
+            .is_some_and(|owners| !owners.is_empty())
+        {
             return;
         }
         // No client is left. Whatever keeps the session open now keeps
@@ -799,9 +803,11 @@ impl Live {
         }
     }
 
-    /// Records that a connection opened `id`. A fresh open follows a
-    /// close of the same session file, so stale state goes first.
-    pub(super) fn attach(&mut self, id: SessionId, fresh: bool) {
+    /// Records that `connection` holds `id`. A connection that already
+    /// holds it stays one attachment, so a repeated attach cannot
+    /// overcount. A fresh open follows a close of the same session
+    /// file, so stale state goes first.
+    pub(super) fn attach(&mut self, id: SessionId, fresh: bool, connection: u64) {
         if fresh {
             self.flight.remove(&id);
             self.titles.remove(&id);
@@ -819,19 +825,22 @@ impl Live {
             }
             self.spawns.remove(&id);
         }
-        *self.attached.entry(id).or_default() += 1;
+        self.attached.entry(id).or_default().insert(connection);
         self.closing.remove(&id);
         self.orphaned.remove(&id);
     }
 
-    /// Records that a connection released `id`, closing the session
-    /// when it was the last attachment and the session is idle.
-    pub(super) fn release(&mut self, id: SessionId) {
-        let Some(count) = self.attached.get_mut(&id) else {
+    /// Records that `connection` released `id`, closing the session
+    /// when no connection holds it and the session is idle. A release
+    /// by a connection that does not hold it changes nothing, so a
+    /// repeated release cannot close a session another connection
+    /// still owns.
+    pub(super) fn release(&mut self, id: SessionId, connection: u64) {
+        let Some(owners) = self.attached.get_mut(&id) else {
             return;
         };
-        *count = count.saturating_sub(1);
-        if *count == 0 {
+        owners.remove(&connection);
+        if owners.is_empty() {
             self.attached.remove(&id);
             self.maybe_close(id);
         }
@@ -904,7 +913,9 @@ impl Live {
     /// the session itself, or the root of the agent tree it is part of.
     pub(super) fn held(&self, session: SessionId) -> bool {
         let root = self.tree.root_of(session);
-        self.attached.get(&root).is_some_and(|count| *count > 0)
+        self.attached
+            .get(&root)
+            .is_some_and(|owners| !owners.is_empty())
     }
 
     /// Whether a close was sent for `id` and not refused, so a load
@@ -1009,7 +1020,11 @@ impl CliAcpAgent {
         }
         lock(&self.shown).insert(id, Shown::fresh(settings.clone()));
         lock(&self.held).insert(id, HeldUpdates::default());
-        lock(&self.ids).insert(client.to_owned(), id);
+        {
+            let mut live = lock(&self.host.live);
+            lock(&self.ids).insert(client.to_owned(), id);
+            live.attach(id, false, self.connection);
+        }
         if let Some(ctx) = ctx {
             let file_title = replay_file.then(|| replay.title.clone()).flatten();
             if let Some(title) = snap.title.clone().or(file_title) {
@@ -1050,7 +1065,6 @@ impl CliAcpAgent {
             running,
             paused,
         });
-        self.host.attach(id, false);
         Ok(())
     }
 

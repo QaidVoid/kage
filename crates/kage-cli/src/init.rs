@@ -161,7 +161,7 @@ fn handle_config<W: Write>(out: &mut W, force: bool) -> Result<(), String> {
 fn write_config(path: &Path) -> Result<(), String> {
     // Atomic, like every other config writer: an interrupted or
     // full-disk `--force` must not truncate an existing config.
-    kage_core::fsutil::atomic_write(path, STARTER_CONFIG.as_bytes())
+    kage_core::config_edit::update(path, |_| Ok((STARTER_CONFIG.to_owned(), ())))
         .map_err(|e| format!("write {}: {e}", path.display()))
 }
 

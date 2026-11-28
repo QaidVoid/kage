@@ -7946,7 +7946,7 @@ fn a_stale_close_report_spares_a_relaunched_session() {
         )
         .unwrap();
         let settings = super::options::Settings::of(&spec, &host.registry());
-        host.launch(spec, settings, runtime);
+        host.launch(spec, settings, runtime, 1);
     };
     launch(&host);
     let first = lock(&host.instances).get(&id).copied().unwrap();
@@ -8015,7 +8015,7 @@ fn a_launch_installs_only_after_a_report_is_consumed() {
         )
         .unwrap();
         let settings = super::options::Settings::of(&spec, &host.registry());
-        host.launch(spec, settings, runtime);
+        host.launch(spec, settings, runtime, 1);
     };
     launch(&host);
     let first = lock(&host.instances).get(&id).copied().unwrap();

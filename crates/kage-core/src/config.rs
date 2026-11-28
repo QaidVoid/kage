@@ -440,9 +440,11 @@ impl Config {
     /// created, and a missing file (and its parent directory) is
     /// created holding just these keys.
     ///
-    /// The write is atomic: the TOML is rendered to a sibling temp
-    /// file and renamed over `path`, so an interrupted save never
-    /// truncates an existing config. An empty key path is an error.
+    /// The write is atomic and runs under the lock shared with every
+    /// other writer of the same config: the TOML is rendered to a
+    /// sibling temp file and renamed over `path`, so an interrupted
+    /// save never truncates an existing config, and a concurrent edit
+    /// of another key is not lost. An empty key path is an error.
     ///
     /// # Errors
     ///
@@ -450,23 +452,15 @@ impl Config {
     /// parsed or written, or a table on a key path is already set to
     /// a value that is not a table.
     pub fn save_keys(path: &Path, edits: &[(Vec<&str>, OptionValue)]) -> Result<()> {
-        use toml_edit::DocumentMut;
-
-        let mut doc = match std::fs::read_to_string(path) {
-            Ok(existing) => existing
-                .parse::<DocumentMut>()
-                .map_err(|e| crate::error::Error::ConfigWrite(e.to_string()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => DocumentMut::new(),
-            Err(e) => return Err(e.into()),
-        };
-        for (keys, value) in edits {
-            set_key(doc.as_table_mut(), keys, value)?;
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        crate::fsutil::atomic_write(path, doc.to_string().as_bytes())?;
-        Ok(())
+        crate::config_edit::update(path, |text| {
+            let mut doc = text
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|e| crate::error::Error::ConfigWrite(e.to_string()))?;
+            for (keys, value) in edits {
+                set_key(doc.as_table_mut(), keys, value)?;
+            }
+            Ok((doc.to_string(), ()))
+        })
     }
 }
 

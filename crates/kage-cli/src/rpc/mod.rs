@@ -419,11 +419,12 @@ impl Ids {
         self.by_client.insert(client, engine);
     }
 
-    /// Forgets a client session, after the connection released it.
-    fn remove_client(&mut self, client: &str) {
-        if let Some(engine) = self.by_client.remove(client) {
-            self.by_engine.remove(&engine);
-        }
+    /// Forgets a client session after the connection released it,
+    /// returning the engine session it mapped.
+    fn remove_client(&mut self, client: &str) -> Option<SessionId> {
+        let engine = self.by_client.remove(client)?;
+        self.by_engine.remove(&engine);
+        Some(engine)
     }
 }
 
@@ -869,7 +870,7 @@ impl CliAcpAgent {
         lock(&self.shown).insert(spec.id, shown);
         lock(&self.held).insert(spec.id, HeldUpdates::default());
         lock(&self.ids).insert(client_id, spec.id);
-        self.host.launch(spec, settings, runtime);
+        self.host.launch(spec, settings, runtime, self.connection);
         options
     }
 
@@ -1077,18 +1078,29 @@ impl CliAcpAgent {
         for ask in asks {
             ask.stop();
         }
-        self.host.engine.hold_events(|| {
-            lock(&self.ids).remove_client(&req.session_id);
-            lock(&self.shown).remove(&id);
-            lock(&self.held).remove(&id);
-            self.host.release(id);
-            lock(&self.closed).push(id);
+        let released = self.host.engine.hold_events(|| {
+            let mut live = lock(&self.host.live);
+            let mut ids = lock(&self.ids);
+            let released = ids.remove_client(&req.session_id);
+            if let Some(released) = released {
+                live.release(released, self.connection);
+            }
+            drop(ids);
+            drop(live);
+            if let Some(released) = released {
+                lock(&self.shown).remove(&released);
+                lock(&self.held).remove(&released);
+                lock(&self.closed).push(released);
+            }
+            released
         });
-        if !self.host.held(id) {
+        if let Some(released) = released
+            && !self.host.held(released)
+        {
             // No connection is left to answer the asks parked under the
             // session, so they are declined and the session closes once
             // idle.
-            self.host.decline_asks_under(id);
+            self.host.decline_asks_under(released);
         }
         Ok(CloseSessionResponse {})
     }
@@ -1113,7 +1125,7 @@ impl CliAcpAgent {
             .collect();
         let sessions: Vec<SessionId> = lock(&self.ids).by_engine.keys().copied().collect();
         for id in sessions {
-            self.host.release(id);
+            self.host.release(id, self.connection);
         }
         for (session, request_id, question) in withdrawn {
             if self.host.held(session) {

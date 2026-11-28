@@ -875,39 +875,41 @@ fn save_fetched_models(
 ) -> Result<(usize, usize), String> {
     use serde_json::Value;
     let keys = ["providers", "custom", provider];
-    let mut entry = kage_core::config_edit::current(path, &keys)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| {
-            format!(
+    kage_core::config_edit::update(path, |text| {
+        let mut entry = kage_core::config_edit::current_text(text, &keys)?.ok_or_else(|| {
+            kage_core::Error::ConfigWrite(format!(
                 "--save edits [providers.custom.{provider}], and the config lists no such \
                  custom provider; registered providers keep their models in the catalog"
-            )
+            ))
         })?;
-    let listed = entry
-        .get("models")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let held: Vec<String> = listed
-        .iter()
-        .filter_map(|model| model.get("id").and_then(Value::as_str).map(str::to_owned))
-        .collect();
-    let fresh: Vec<Value> = fetched
-        .iter()
-        .filter(|model| !held.iter().any(|id| id == &model.id))
-        .map(custom_models::row)
-        .collect();
-    let added = fresh.len();
-    if added == 0 {
-        return Ok((0, listed.len()));
-    }
-    let mut merged = listed;
-    merged.extend(fresh);
-    entry["models"] = Value::Array(merged);
-    let text =
-        kage_core::config_edit::edited(path, &keys, Some(&entry)).map_err(|e| e.to_string())?;
-    kage_core::fsutil::atomic_write(path, text.as_bytes()).map_err(|e| e.to_string())?;
-    Ok((added, held.len()))
+        let listed = entry
+            .get("models")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let held: Vec<String> = listed
+            .iter()
+            .filter_map(|model| model.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        let fresh: Vec<Value> = fetched
+            .iter()
+            .filter(|model| !held.iter().any(|id| id == &model.id))
+            .map(custom_models::row)
+            .collect();
+        let added = fresh.len();
+        if added == 0 {
+            return Ok((text.to_owned(), (0, listed.len())));
+        }
+        let mut merged = listed;
+        merged.extend(fresh);
+        entry["models"] = Value::Array(merged);
+        let edited = kage_core::config_edit::edited_text(text, &keys, Some(&entry))?;
+        Ok((edited, (added, held.len())))
+    })
+    .map_err(|e| match e {
+        kage_core::Error::ConfigWrite(message) => message,
+        e => e.to_string(),
+    })
 }
 
 /// Print a shell completion script for `kage` to stdout. The script

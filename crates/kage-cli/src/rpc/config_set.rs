@@ -40,22 +40,26 @@ pub(crate) fn set(path: &Path, keys: &[String], value: Option<&Value>) -> Result
         return Err(invalid("a key on the path is empty".to_owned()));
     }
     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-    let value = match value {
-        Some(value) => {
-            let old = config_edit::current(path, &keys).map_err(|e| invalid(e.to_string()))?;
-            Some(unredacted(value, old.as_ref(), &keys.join("."))?)
-        }
-        None => None,
-    };
-    let text =
-        config_edit::edited(path, &keys, value.as_ref()).map_err(|e| invalid(e.to_string()))?;
-    let config = config_edit::parse(&text).map_err(|e| invalid(e.to_string()))?;
-    validate(&config).map_err(invalid)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| RpcError::internal(e.to_string()))?;
-    }
-    kage_core::fsutil::atomic_write_private(path, text.as_bytes())
-        .map_err(|e| RpcError::internal(e.to_string()))
+    let result = config_edit::update_private(path, |text| {
+        let value = match value {
+            Some(value) => {
+                let old = config_edit::current_text(text, &keys)?;
+                Some(
+                    unredacted(value, old.as_ref(), &keys.join("."))
+                        .map_err(|e| kage_core::Error::ConfigWrite(e.message))?,
+                )
+            }
+            None => None,
+        };
+        let edited = config_edit::edited_text(text, &keys, value.as_ref())?;
+        let config = config_edit::parse(&edited)?;
+        validate(&config).map_err(kage_core::Error::ConfigWrite)?;
+        Ok((edited, ()))
+    });
+    result.map_err(|e| match e {
+        kage_core::Error::Io(_) => RpcError::internal(e.to_string()),
+        _ => invalid(e.to_string()),
+    })
 }
 
 /// `value` with every redacted string replaced by the value `old` holds
@@ -128,12 +132,41 @@ fn validate(config: &Config) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+
     use serde_json::json;
 
     use super::set;
 
     fn keys(path: &str) -> Vec<String> {
         path.split('.').map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn concurrent_settings_writes_of_different_keys_both_survive() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, "[ui]\ntheme = \"kage-dawn\"\n").unwrap();
+            let barrier = Barrier::new(2);
+            std::thread::scope(|scope| {
+                for (key, value) in [
+                    ("ui.theme_dark", "kimi-dark"),
+                    ("ui.theme_light", "kimi-light"),
+                ] {
+                    let path = path.clone();
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        set(&path, &keys(key), Some(&json!(value))).unwrap();
+                    });
+                }
+            });
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("theme_dark = \"kimi-dark\""), "{text}");
+            assert!(text.contains("theme_light = \"kimi-light\""), "{text}");
+            assert!(text.contains("theme = \"kage-dawn\""), "{text}");
+        }
     }
 
     #[test]

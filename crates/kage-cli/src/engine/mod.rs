@@ -1017,7 +1017,7 @@ impl Dispatcher {
                 request_id,
                 decision,
             } => {
-                self.resolve_permission(command.session, request_id, decision);
+                self.resolve_permission(request_id, decision);
                 return;
             }
             CommandKind::AnswerQuestion {
@@ -1352,20 +1352,15 @@ impl Dispatcher {
         self.bus.publish(id, HostEvent::TitleChanged { title });
     }
 
-    fn resolve_permission(
-        &self,
-        session: Option<SessionId>,
-        request_id: RequestId,
-        decision: PermissionDecision,
-    ) {
-        let asker = lock(&self.asks).remove(&request_id).map(|(asker, reply)| {
+    fn resolve_permission(&self, request_id: RequestId, decision: PermissionDecision) {
+        let Some(asker) = lock(&self.asks).remove(&request_id).map(|(asker, reply)| {
             let _ = reply.send(decision);
             asker
-        });
-        if let Some(id) = asker.or(session).or(self.active) {
-            self.bus
-                .publish(id, HostEvent::PermissionResolved { request_id });
-        }
+        }) else {
+            return;
+        };
+        self.bus
+            .publish(asker, HostEvent::PermissionResolved { request_id });
     }
 
     /// The `ask_user_question` tool of session `id`, when it may ask:
@@ -1905,7 +1900,7 @@ impl Dispatcher {
             .filter_map(|(id, (asker, _))| (*asker == session).then_some(*id))
             .collect();
         for request_id in stale {
-            self.resolve_permission(Some(session), request_id, PermissionDecision::Deny);
+            self.resolve_permission(request_id, PermissionDecision::Deny);
         }
     }
 
@@ -1945,6 +1940,9 @@ impl Dispatcher {
         self.swarm_requeues.remove(&id);
         let instance = session.instance;
         self.sessions.remove(&id);
+        if self.active == Some(id) {
+            self.active = None;
+        }
         self.bus.forget(id);
         self.report_closed(id, instance);
     }

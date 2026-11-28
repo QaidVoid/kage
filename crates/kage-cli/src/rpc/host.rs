@@ -646,11 +646,12 @@ impl Host {
         spec: SessionSpec,
         settings: Settings,
         runtime: Option<Arc<PluginRuntime>>,
+        connection: u64,
     ) {
         let instance = self.next_instance.fetch_add(1, Ordering::Relaxed) + 1;
         let mut instances = lock(&self.instances);
         instances.insert(spec.id, instance);
-        lock(&self.live).attach(spec.id, true);
+        lock(&self.live).attach(spec.id, true, connection);
         lock(&self.open).insert(spec.id, Open { settings });
         lock(&self.workdirs).insert(spec.id, spec.cx.workdir.clone());
         let renames = spec
@@ -770,14 +771,15 @@ impl Host {
 
     /// Counts a connection's attachment to `id`. A fresh open follows
     /// a close of the same session file, so Live drops stale state.
-    pub(super) fn attach(&self, id: SessionId, fresh: bool) {
-        lock(&self.live).attach(id, fresh);
+    #[cfg(test)]
+    pub(super) fn attach(&self, id: SessionId, fresh: bool, connection: u64) {
+        lock(&self.live).attach(id, fresh, connection);
     }
 
     /// Records that a connection released `id`, closing the session
     /// when it was the last attachment and the session is idle.
-    pub(super) fn release(&self, id: SessionId) {
-        lock(&self.live).release(id);
+    pub(super) fn release(&self, id: SessionId, connection: u64) {
+        lock(&self.live).release(id, connection);
     }
 
     /// Whether some connection still holds `session` or the session its
@@ -1341,6 +1343,63 @@ mod tests {
     }
 
     #[test]
+    fn one_connection_attaching_twice_holds_one_attachment() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_in(&dir);
+        let id = SessionId::new();
+        host.attach(id, false, 7);
+        host.attach(id, false, 7);
+        host.release(id, 7);
+        assert!(
+            lock(&host.live).is_closing(id),
+            "a duplicate attach by one connection is one attachment"
+        );
+        host.shutdown();
+    }
+
+    #[test]
+    fn a_release_by_a_connection_that_does_not_hold_the_session_keeps_it_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_in(&dir);
+        let id = SessionId::new();
+        host.attach(id, false, 7);
+        host.attach(id, false, 8);
+        host.release(id, 7);
+        host.release(id, 7);
+        assert!(
+            !lock(&host.live).is_closing(id),
+            "the connection that still holds the session keeps it open"
+        );
+        host.release(id, 8);
+        assert!(lock(&host.live).is_closing(id), "the last owner closes it");
+        host.shutdown();
+    }
+
+    #[test]
+    fn two_connections_hold_a_session_until_both_release_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = host_in(&dir);
+        let id = SessionId::new();
+        thread::scope(|scope| {
+            for owner in [7u64, 8] {
+                let host = Arc::clone(&host);
+                scope.spawn(move || host.attach(id, false, owner));
+            }
+        });
+        host.release(id, 7);
+        assert!(
+            !lock(&host.live).is_closing(id),
+            "the other connection still holds it"
+        );
+        host.release(id, 8);
+        assert!(
+            lock(&host.live).is_closing(id),
+            "the last release closes it"
+        );
+        host.shutdown();
+    }
+
+    #[test]
     fn a_released_session_prunes_the_host_bookkeeping() {
         let dir = tempfile::tempdir().unwrap();
         let host = host_in(&dir);
@@ -1357,19 +1416,19 @@ mod tests {
         )
         .unwrap();
         let settings = Settings::of(&spec, &host.registry());
-        host.launch(spec, settings, runtime);
+        host.launch(spec, settings, runtime, 1);
 
         assert!(host.open_settings(id).is_some());
         assert!(host.workdir(id).is_some());
 
-        host.attach(id, false);
-        host.release(id);
+        host.attach(id, false, 2);
+        host.release(id, 2);
         assert!(
             host.open_settings(id).is_some() && host.workdir(id).is_some(),
             "one attachment is left"
         );
 
-        host.release(id);
+        host.release(id, 1);
         let deadline = std::time::Instant::now() + WAIT;
         while std::time::Instant::now() < deadline && host.workdir(id).is_some() {
             std::thread::sleep(Duration::from_millis(10));
@@ -1397,7 +1456,7 @@ mod tests {
         )
         .unwrap();
         let settings = Settings::of(&spec, &host.registry());
-        host.launch(spec, settings, runtime);
+        host.launch(spec, settings, runtime, 1);
         lock(&host.live).observe(&Envelope {
             session: id,
             seq: 1,
@@ -1439,7 +1498,7 @@ mod tests {
         // instead of closing, and the stamp counts from release.
         // Launching counts as the first attachment, so this release is
         // the last client leaving.
-        host.release(id);
+        host.release(id, 1);
         assert!(host.open_settings(id).is_some(), "the ask holds it open");
         let live = lock(&host.live);
         assert!(live.expired_ask_roots(Duration::ZERO).contains(&id));
@@ -1452,7 +1511,7 @@ mod tests {
         drop(live);
 
         // A client coming back clears the moment.
-        host.attach(id, false);
+        host.attach(id, false, 2);
         assert!(
             lock(&host.live)
                 .expired_ask_roots(Duration::ZERO)
@@ -1461,7 +1520,7 @@ mod tests {
 
         // Past the cap the reaper declines the ask and forgets the
         // session.
-        host.release(id);
+        host.release(id, 2);
         assert!(
             lock(&host.live)
                 .expired_ask_roots(Duration::ZERO)
@@ -1482,7 +1541,7 @@ mod tests {
         let host = host_in(&dir);
         let id = SessionId::new();
         launched_with(&host, id, &dir, question_event(2));
-        host.release(id);
+        host.release(id, 1);
         assert!(
             lock(&host.live)
                 .expired_ask_roots(Duration::ZERO)
@@ -1516,7 +1575,7 @@ mod tests {
         // follows reaches a clientless session with no stamp of its
         // own: only the track_ask stamping can hold it.
         launched_with(&host, id, &dir, HostEvent::RunStarted);
-        host.release(id);
+        host.release(id, 1);
         lock(&host.live).observe(&Envelope {
             session: id,
             seq: 2,
@@ -1542,7 +1601,7 @@ mod tests {
         let host = host_in(&dir);
         let id = SessionId::new();
         launched_with(&host, id, &dir, question_event(5));
-        host.release(id);
+        host.release(id, 1);
         let released = lock(&host.live).orphan_stamp(id).unwrap();
         std::thread::sleep(Duration::from_millis(5));
         lock(&host.live).observe(&Envelope {
@@ -1561,9 +1620,9 @@ mod tests {
         let host = host_in(&dir);
         let id = SessionId::new();
         launched_with(&host, id, &dir, question_event(7));
-        host.release(id);
+        host.release(id, 1);
 
-        host.attach(id, false);
+        host.attach(id, false, 2);
         assert!(
             lock(&host.live)
                 .take_expired_asks(Duration::ZERO)
@@ -1571,7 +1630,7 @@ mod tests {
             "an attached session keeps its asks"
         );
 
-        host.release(id);
+        host.release(id, 2);
         let first = lock(&host.live).take_expired_asks(Duration::ZERO);
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].session, id);

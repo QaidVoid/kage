@@ -4,7 +4,9 @@
 //! around it.
 //!
 //! [`edited`] only renders the new text: the caller validates it with
-//! [`parse`] before it writes anything.
+//! [`parse`] before it writes anything. [`update`] runs a whole
+//! read, edit, validate, and write transaction under one lock, so
+//! writers sharing a file cannot lose each other's changes.
 
 use std::path::Path;
 
@@ -14,6 +16,20 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Tab
 
 use crate::config::Config;
 use crate::error::{Error, Result};
+
+/// The text of the TOML file at `path`, or an empty string when it
+/// does not exist.
+///
+/// # Errors
+///
+/// The file exists but cannot be read.
+pub fn text(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.into()),
+    }
+}
 
 /// The text of the TOML file at `path` with the entry at `keys`
 /// replaced by `value`, or removed when `value` is `None`. Missing
@@ -26,7 +42,18 @@ use crate::error::{Error, Result};
 /// way is not a table, or `value` holds something TOML cannot (a
 /// `null` inside an array).
 pub fn edited(path: &Path, keys: &[&str], value: Option<&serde_json::Value>) -> Result<String> {
-    let mut doc = read(path)?;
+    edited_text(&text(path)?, keys, value)
+}
+
+/// [`edited`] over text already read, so a transaction edits the same
+/// snapshot it validates and writes.
+///
+/// # Errors
+///
+/// The text does not parse, `keys` is empty, a key on the way is not
+/// a table, or `value` holds something TOML cannot.
+pub fn edited_text(text: &str, keys: &[&str], value: Option<&serde_json::Value>) -> Result<String> {
+    let mut doc = document(text)?;
     let Some((last, parents)) = keys.split_last() else {
         return Err(Error::ConfigWrite("no key to edit".to_owned()));
     };
@@ -176,12 +203,17 @@ fn value_like(value: &serde_json::Value, old: Option<&Value>) -> Result<Value> {
 ///
 /// The file cannot be read or parsed.
 pub fn current(path: &Path, keys: &[&str]) -> Result<Option<serde_json::Value>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    let root: toml::Table = toml::from_str(&text).map_err(|e| Error::ConfigWrite(e.to_string()))?;
+    current_text(&text(path)?, keys)
+}
+
+/// [`current`] over text already read, so a transaction reads the same
+/// snapshot it edits.
+///
+/// # Errors
+///
+/// The text does not parse.
+pub fn current_text(text: &str, keys: &[&str]) -> Result<Option<serde_json::Value>> {
+    let root: toml::Table = toml::from_str(text).map_err(|e| Error::ConfigWrite(e.to_string()))?;
     let mut at = &toml::Value::Table(root);
     for key in keys {
         match at.get(key) {
@@ -207,14 +239,84 @@ pub fn parse(text: &str) -> Result<Config> {
         .extract()?)
 }
 
-fn read(path: &Path) -> Result<DocumentMut> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => text
-            .parse::<DocumentMut>()
-            .map_err(|e| Error::ConfigWrite(e.to_string())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DocumentMut::new()),
-        Err(e) => Err(e.into()),
+/// The suffix of the sibling lock file that serializes edits of one
+/// config.
+const LOCK_SUFFIX: &str = ".lock";
+
+/// Runs `edit` on the text of the TOML file at `path` under a lock
+/// every writer of the same file shares, then replaces the file
+/// atomically with what `edit` returns.
+///
+/// `edit` receives the text as it is on disk, or an empty string when
+/// the file does not exist. The lock is held across the read, the
+/// edit, and the write, across threads and processes, so two edits of
+/// different keys both survive. The replacement is skipped when the
+/// text did not change.
+///
+/// # Errors
+///
+/// The lock cannot be taken, the file cannot be read or written, or
+/// `edit` fails. An edit also fails when the file changed on disk
+/// while it ran, which a writer that does not take the lock could do.
+pub fn update<T>(path: &Path, edit: impl FnOnce(&str) -> Result<(String, T)>) -> Result<T> {
+    update_with(path, false, edit)
+}
+
+/// [`update`] for a config that holds secrets: the replaced file ends
+/// up readable by its owner alone.
+///
+/// # Errors
+///
+/// Same as [`update`].
+pub fn update_private<T>(path: &Path, edit: impl FnOnce(&str) -> Result<(String, T)>) -> Result<T> {
+    update_with(path, true, edit)
+}
+
+fn update_with<T>(
+    path: &Path,
+    private: bool,
+    edit: impl FnOnce(&str) -> Result<(String, T)>,
+) -> Result<T> {
+    let _lock = lock(path)?;
+    let original = text(path)?;
+    let (edited, output) = edit(&original)?;
+    if text(path)? != original {
+        return Err(Error::ConfigWrite(
+            "the file changed while it was being edited".to_owned(),
+        ));
     }
+    if edited != original {
+        if private {
+            crate::fsutil::atomic_write_private(path, edited.as_bytes())?;
+        } else {
+            crate::fsutil::atomic_write(path, edited.as_bytes())?;
+        }
+    }
+    Ok(output)
+}
+
+/// Takes the exclusive sibling lock of the file at `path`, held until
+/// the returned file is dropped. A symbolic link locks the target's
+/// directory, so every path to one config shares the lock.
+fn lock(path: &Path) -> Result<std::fs::File> {
+    let target = crate::fsutil::resolve_symlinks(path)?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut lock_path = target.into_os_string();
+    lock_path.push(LOCK_SUFFIX);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn document(text: &str) -> Result<DocumentMut> {
+    text.parse::<DocumentMut>()
+        .map_err(|e| Error::ConfigWrite(e.to_string()))
 }
 
 /// `value` as a TOML item: an object becomes a `[table]`, an array of
@@ -286,15 +388,60 @@ fn to_value(value: &serde_json::Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
     use serde_json::json;
 
-    use super::{current, edited, parse};
+    use super::{current, edited, edited_text, parse, update};
 
     fn file(text: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, text).unwrap();
         (dir, path)
+    }
+
+    #[test]
+    fn two_edits_of_different_keys_both_survive() {
+        let (_dir, path) = file("# mine\n[ui]\ntheme = \"kage-dawn\"\n");
+        let (read_tx, read_rx) = channel();
+        let (seen_tx, seen_rx) = channel();
+        let first = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                update(&path, |text| {
+                    read_tx.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(200));
+                    let edited =
+                        edited_text(text, &["ui", "theme_dark"], Some(&json!("kimi-dark")))?;
+                    Ok((edited, ()))
+                })
+            })
+        };
+        read_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                update(&path, |text| {
+                    seen_tx.send(text.contains("kimi-dark")).unwrap();
+                    let edited =
+                        edited_text(text, &["ui", "theme_light"], Some(&json!("kimi-light")))?;
+                    Ok((edited, ()))
+                })
+            })
+        };
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        assert!(
+            seen_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "the second edit did not wait for the first"
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("theme_dark = \"kimi-dark\""), "{text}");
+        assert!(text.contains("theme_light = \"kimi-light\""), "{text}");
+        assert!(text.contains("theme = \"kage-dawn\""), "{text}");
+        assert!(text.contains("# mine"), "{text}");
     }
 
     #[test]

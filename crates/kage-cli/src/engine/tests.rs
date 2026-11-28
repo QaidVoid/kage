@@ -2625,6 +2625,71 @@ fn child_asks_and_resolutions_use_the_child_session() {
 }
 
 #[test]
+fn a_permission_resolution_without_an_ask_is_ignored() {
+    let h = harness(MockProvider::sequence(Vec::new()));
+    h.open_parent(
+        None,
+        PermissionGate::new(PermissionsConfig::default()),
+        None,
+    );
+    h.engine
+        .send(Command::active(CommandKind::ResolvePermission {
+            request_id: RequestId(999),
+            decision: PermissionDecision::Deny,
+        }));
+    while let Ok(envelope) = h.events.recv_timeout(Duration::from_millis(200)) {
+        assert!(
+            !matches!(
+                envelope.event,
+                Event::Host(HostEvent::PermissionResolved { .. })
+            ),
+            "a resolution with no ask must publish nothing"
+        );
+    }
+    h.engine.shutdown();
+}
+
+#[test]
+fn a_repeated_permission_resolution_publishes_once() {
+    let h = harness(MockProvider::sequence(vec![
+        agent_turn(&[("call_a", task("ask"))]),
+        tool_turn("gate"),
+        text_turn("child done"),
+        text_turn("parent done"),
+    ]));
+    let parent = h.open_parent(None, ask_for_gate(), Some(agent_setup(1, 1)));
+    prompt(&h.engine, parent, "go", Delivery::Steer);
+    let asked = wait_for(&h.events, |e| {
+        matches!(e.event, Event::Host(HostEvent::PermissionRequested { .. }))
+    });
+    let Event::Host(HostEvent::PermissionRequested { request_id, .. }) =
+        asked.last().unwrap().event
+    else {
+        unreachable!()
+    };
+    for decision in [PermissionDecision::AllowOnce, PermissionDecision::Deny] {
+        h.engine
+            .send(Command::active(CommandKind::ResolvePermission {
+                request_id,
+                decision,
+            }));
+    }
+    h.release.send(()).unwrap();
+    let mut seen = asked;
+    seen.extend(until_runs_end(&h.events, 2));
+    let resolutions = seen
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.event,
+                Event::Host(HostEvent::PermissionResolved { request_id: id }) if id == request_id
+            )
+        })
+        .count();
+    assert_eq!(resolutions, 1, "a resolution pairs with its one ask");
+}
+
+#[test]
 fn steering_a_running_child_reaches_it() {
     let h = harness(MockProvider::sequence(vec![
         agent_turn(&[("call_a", task("work"))]),

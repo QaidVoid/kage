@@ -778,8 +778,21 @@ impl GeminiStream {
         }
         if let Some(text) = part.get("text").and_then(Value::as_str) {
             if !text.is_empty() {
-                self.pending.push_back(Ok(ProviderEvent::TextDelta {
-                    delta: text.to_owned(),
+                let thought = part.get("thought").and_then(Value::as_bool) == Some(true);
+                let event = if thought {
+                    ProviderEvent::ThinkingDelta {
+                        delta: text.to_owned(),
+                    }
+                } else {
+                    ProviderEvent::TextDelta {
+                        delta: text.to_owned(),
+                    }
+                };
+                self.pending.push_back(Ok(event));
+            }
+            if let Some(signature) = part.get("thoughtSignature").and_then(Value::as_str) {
+                self.pending.push_back(Ok(ProviderEvent::ThinkingSignature {
+                    data: signature.to_owned(),
                 }));
             }
             return;
@@ -1538,6 +1551,38 @@ mod tests {
         } else {
             panic!("expected MessageEnd");
         }
+    }
+
+    #[test]
+    fn thought_parts_stream_as_thinking_and_answer_parts_as_text() {
+        let bytes: &[u8] = b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"reasoning\",\"thought\":true},{\"text\":\"answer\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\n\n";
+        let events = collect_ok(stream_from_bytes(bytes));
+        assert!(matches!(
+            &events[1],
+            ProviderEvent::ThinkingDelta { delta } if delta == "reasoning"
+        ));
+        assert!(matches!(
+            &events[2],
+            ProviderEvent::TextDelta { delta } if delta == "answer"
+        ));
+        assert!(!events.iter().any(
+            |event| matches!(event, ProviderEvent::TextDelta { delta } if delta == "reasoning")
+        ));
+    }
+
+    #[test]
+    fn a_thought_signature_follows_its_thought_text() {
+        let bytes: &[u8] = b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"reasoning\",\"thought\":true,\"thoughtSignature\":\"tsig\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}]}\n\n";
+        let events = collect_ok(stream_from_bytes(bytes));
+        let thinking = events
+            .iter()
+            .position(|event| matches!(event, ProviderEvent::ThinkingDelta { .. }))
+            .expect("thinking delta");
+        let signature = events
+            .iter()
+            .position(|event| matches!(event, ProviderEvent::ThinkingSignature { data } if data == "tsig"))
+            .expect("thought signature");
+        assert!(thinking < signature, "{events:?}");
     }
 
     #[test]

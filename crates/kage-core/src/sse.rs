@@ -4,8 +4,8 @@
 //! events with event names, and the MCP HTTP transport forwards
 //! JSON-RPC payloads under a per-frame byte cap so a server cannot
 //! exhaust memory with one endless stream of lines. A frame is the
-//! `data:` payload (successive `data:` lines joined with `\n`) plus
-//! the optional `event:` name; blank lines terminate a frame and `:`
+//! data payload (successive `data` fields joined with `\n`) plus the
+//! optional `event:` name; blank lines terminate a frame and `:`
 //! lines are comments.
 
 use std::io::{self, BufRead, Read};
@@ -16,7 +16,7 @@ use std::io::{self, BufRead, Read};
 pub struct SseFrame {
     /// The `event:` field, `None` when the frame has none.
     pub name: Option<String>,
-    /// The `data:` lines joined with `\n`.
+    /// The data field values joined with `\n`.
     pub data: String,
 }
 
@@ -32,13 +32,14 @@ pub enum FrameEnd {
 /// Read one SSE frame from `reader`, or `None` at end of stream.
 ///
 /// Blank lines terminate a frame, `:` lines are comments, `event:`
-/// sets the name, and successive `data:` lines join with `\n`. A
-/// frame still buffered at EOF is flushed before the terminating
-/// `None`. An unnamed frame with empty data (a bare `data:` keepalive
-/// line) is skipped rather than returned. When `max_bytes` is set, a
-/// frame reading more than that many bytes fails with an
-/// [`io::ErrorKind::InvalidData`] error, and each line is read only up
-/// to what remains of the cap.
+/// sets the name, and successive data fields join with `\n`. A data
+/// field is `data: value` with at most one leading space removed, or
+/// a bare `data` line with an empty value. A frame still buffered at
+/// EOF is flushed before the terminating `None`. An unnamed frame
+/// with empty data (a bare `data` keepalive line) is skipped rather
+/// than returned. When `max_bytes` is set, a frame reading more than
+/// that many bytes fails with an [`io::ErrorKind::InvalidData`] error,
+/// and each line is read only up to what remains of the cap.
 ///
 /// # Errors
 ///
@@ -67,6 +68,7 @@ pub fn read_frame_with_end<R: BufRead>(
     let mut name = String::new();
     let mut data = String::new();
     let mut have_content = false;
+    let mut have_data = false;
     let mut frame_bytes = 0u64;
     let mut line = String::new();
     loop {
@@ -105,14 +107,22 @@ pub fn read_frame_with_end<R: BufRead>(
             name.clear();
             data.clear();
             have_content = false;
+            have_data = false;
         } else if let Some(rest) = trimmed.strip_prefix("event:") {
             rest.trim_start().clone_into(&mut name);
             have_content = true;
         } else if let Some(rest) = trimmed.strip_prefix("data:") {
-            if !data.is_empty() {
+            if have_data {
                 data.push('\n');
             }
-            data.push_str(rest.trim_start());
+            data.push_str(rest.strip_prefix(' ').unwrap_or(rest));
+            have_data = true;
+            have_content = true;
+        } else if trimmed == "data" {
+            if have_data {
+                data.push('\n');
+            }
+            have_data = true;
             have_content = true;
         }
         // Comment lines (`:` prefix) match no field and are ignored.
@@ -197,6 +207,25 @@ mod tests {
         let f = read_frame(&mut reader, None).unwrap().unwrap();
         assert_eq!(f.name, None);
         assert_eq!(f.data, "real");
+    }
+
+    #[test]
+    fn a_data_value_keeps_all_but_one_separator_space() {
+        assert_eq!(frame(b"data:  x\n\n").unwrap().data, " x");
+        assert_eq!(frame(b"data:\tx\n\n").unwrap().data, "\tx");
+        assert_eq!(frame(b"data:   x\n\n").unwrap().data, "  x");
+    }
+
+    #[test]
+    fn leading_empty_data_fields_are_preserved() {
+        assert_eq!(frame(b"data:\ndata: x\n\n").unwrap().data, "\nx");
+        assert_eq!(frame(b"data:\ndata:\ndata: x\n\n").unwrap().data, "\n\nx");
+    }
+
+    #[test]
+    fn a_bare_data_field_is_an_empty_data_line() {
+        assert_eq!(frame(b"data\ndata: x\n\n").unwrap().data, "\nx");
+        assert_eq!(frame(b"data: x\ndata\n\n").unwrap().data, "x\n");
     }
 
     #[test]

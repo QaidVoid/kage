@@ -151,6 +151,35 @@ impl Worktree {
         &self.workdir
     }
 
+    /// Keep the checkout in place, so a checkpoint that could not run
+    /// does not let the drop discard the agent's work.
+    pub(super) fn preserve(&self) {
+        self.keep.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the checkout will be left in place when dropped.
+    #[cfg(test)]
+    pub(super) fn is_kept(&self) -> bool {
+        self.keep.load(Ordering::SeqCst)
+    }
+
+    /// A checkout whose checkpoint unwinds, for tests of that path.
+    #[cfg(test)]
+    pub(super) fn panicking_checkpoint(path: PathBuf) -> Self {
+        Self {
+            workdir: path.clone(),
+            path,
+            repo: PathBuf::new(),
+            label: String::new(),
+            vcs: Vcs::Command {
+                program: String::new(),
+                args: Vec::new(),
+            },
+            env: Environment::inherit(),
+            keep: AtomicBool::new(false),
+        }
+    }
+
     /// Record the agent's work so far and describe it for the report:
     /// where it is and the command that takes it.
     pub(super) fn checkpoint(&self) -> String {

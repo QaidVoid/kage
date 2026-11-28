@@ -192,7 +192,7 @@ pub(super) struct Finished {
 }
 
 impl Run {
-    pub(super) fn spawn(self, done: mpsc::Sender<Input>) {
+    pub(super) fn spawn(mut self, done: mpsc::Sender<Input>) {
         let (ended, timed_out) = match self.limits.timeout {
             Some(limit) => {
                 let (ended, timed_out) = watch_time(limit, self.cancel.clone());
@@ -203,11 +203,22 @@ impl Run {
         let worktree = self.worktree.clone();
         let session = self.session;
         thread::spawn(move || {
-            // Plugin hooks and events the run fires are for this session.
-            let mut finished =
-                kage_plugin::Invocation::session(session).scope(|| self.execute(&done));
+            let started_at = Instant::now();
+            let mut finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                kage_plugin::Invocation::session(session).scope(|| self.execute(&done))
+            }))
+            .unwrap_or_else(|payload| self.panicked(session, started_at, payload.as_ref()));
             drop(ended);
-            finished.note = worktree.map(|w| w.checkpoint());
+            finished.note = worktree.map(|w| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.checkpoint()))
+                    .unwrap_or_else(|_| {
+                        w.preserve();
+                        format!(
+                            "Worktree: the checkout holding {} was kept after its checkpoint panicked",
+                            w.workdir().display()
+                        )
+                    })
+            });
             if finished.outcome == RunOutcome::Cancelled
                 && timed_out.is_some_and(|flag| flag.load(Ordering::Relaxed))
             {
@@ -217,48 +228,60 @@ impl Run {
         });
     }
 
+    /// The terminal state of a run that unwound, carrying whatever
+    /// context the run had reached so the session is idle again.
+    fn panicked(
+        &mut self,
+        session: SessionId,
+        started_at: Instant,
+        payload: &(dyn std::any::Any + Send),
+    ) -> Finished {
+        let error = LoopError::Other {
+            message: format!("run panicked: {}", panic_text(payload)),
+        };
+        self.bus.publish(
+            session,
+            LoopEvent::Error {
+                kind: error.clone(),
+            },
+        );
+        Finished {
+            session,
+            cx: std::mem::take(&mut self.cx),
+            recorder: self.recorder.take(),
+            usage: self.usage,
+            outcome: RunOutcome::Failed { error },
+            run_time: started_at.elapsed(),
+            limit: None,
+            note: None,
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one run reads top to bottom: setup, prompt, loop, finish"
     )]
-    fn execute(self, done: &mpsc::Sender<Input>) -> Finished {
-        let Self {
-            session,
-            work,
-            provider,
-            mut tools,
-            mut cx,
-            mut recorder,
-            mut usage,
-            loop_cfg,
-            cancel,
-            mut gate,
-            steering,
-            inbox,
-            plugins,
-            mcp,
-            bus,
-            limits,
-            worktree: _,
-        } = self;
-
-        let (clients, catalog) = match mcp {
+    fn execute(&mut self, done: &mpsc::Sender<Input>) -> Finished {
+        let session = self.session;
+        let work = std::mem::replace(&mut self.work, Work::Compact);
+        let (clients, catalog) = match self.mcp.take() {
             Some(lease) => {
-                let (clients, catalog, servers) = lease.refresh(session, &bus, &mut tools, done);
-                gate.set_mcp_servers(servers);
+                let (clients, catalog, servers) =
+                    lease.refresh(session, &self.bus, &mut self.tools, done);
+                self.gate.set_mcp_servers(servers);
                 (clients, catalog)
             }
             None => (Vec::new(), Vec::new()),
         };
-        gate.set_risks(tools.risks());
-        gate.set_aliases(tools.alias_map());
-        bus.publish(session, HostEvent::RunStarted);
+        self.gate.set_risks(self.tools.risks());
+        self.gate.set_aliases(self.tools.alias_map());
+        self.bus.publish(session, HostEvent::RunStarted);
         let started_at = Instant::now();
-        let price = kage_provider::model_cost(provider.as_ref(), &cx.model);
-        let model = format!("{}/{}", provider.metadata().id, cx.model);
+        let price = kage_provider::model_cost(self.provider.as_ref(), &self.cx.model);
+        let model = format!("{}/{}", self.provider.metadata().id, self.cx.model);
         let mut tool_names = HashMap::new();
         let mut emit = |event: LoopEvent| {
-            if let Some(rt) = plugins.as_deref() {
+            if let Some(rt) = self.plugins.as_deref() {
                 crate::plugins::forward_event(rt, &event, &mut tool_names);
             }
             let amount = match &event {
@@ -267,18 +290,18 @@ impl Run {
                 }
                 _ => None,
             };
-            if let Some(rec) = recorder.as_mut() {
+            if let Some(rec) = self.recorder.as_mut() {
                 let recorded = rec.observe(&event, &model, amount);
                 if let Err(err) = recorded {
-                    recorder = None;
-                    notice(&bus, session, format!("session write failed: {err}"));
+                    self.recorder = None;
+                    notice(&self.bus, session, format!("session write failed: {err}"));
                 }
             }
             let attempt_usage = match &event {
                 LoopEvent::MessageEnd { usage: turn, .. } => {
-                    usage.context_used =
+                    self.usage.context_used =
                         turn.input + turn.output + turn.cache_read + turn.cache_write;
-                    usage.context_estimated = false;
+                    self.usage.context_estimated = false;
                     Some(*turn)
                 }
                 LoopEvent::RejectedUsage { usage } => Some(*usage),
@@ -288,16 +311,18 @@ impl Run {
                 LoopEvent::Compaction { estimate, .. } if *estimate > 0 => Some(*estimate),
                 _ => None,
             };
-            bus.publish(session, event);
+            self.bus.publish(session, event);
             if let Some(estimate) = compacted {
-                usage.context_used = estimate;
-                usage.context_estimated = true;
-                bus.publish(session, HostEvent::UsageUpdated { usage });
+                self.usage.context_used = estimate;
+                self.usage.context_estimated = true;
+                self.bus
+                    .publish(session, HostEvent::UsageUpdated { usage: self.usage });
             }
             if let Some(turn) = attempt_usage {
-                add_usage(&mut usage, &turn, amount);
-                bus.publish(session, HostEvent::UsageUpdated { usage });
-                if let Some(budget) = &limits.budget
+                add_usage(&mut self.usage, &turn, amount);
+                self.bus
+                    .publish(session, HostEvent::UsageUpdated { usage: self.usage });
+                if let Some(budget) = &self.limits.budget
                     && budget.add(turn.input + turn.output)
                 {
                     let _ = done.send(Input::BudgetSpent { root: budget.root });
@@ -307,62 +332,61 @@ impl Run {
 
         let turn_limited = Arc::new(AtomicBool::new(false));
         let base = RunHooks {
-            gate,
-            steering,
-            inbox,
-            turns: limits.max_turns.map(|max| TurnLimit {
+            gate: self.gate.clone(),
+            steering: Arc::clone(&self.steering),
+            inbox: Arc::clone(&self.inbox),
+            turns: self.limits.max_turns.map(|max| TurnLimit {
                 max,
                 warning: None,
                 warned: false,
                 hit: Arc::clone(&turn_limited),
             }),
         };
-        let mut hooks: Box<dyn Hooks> = match &plugins {
+        let mut hooks: Box<dyn Hooks> = match &self.plugins {
             Some(rt) => Box::new(PluginEventHooks::new(base, Arc::clone(rt))),
             None => Box::new(base),
         };
         let result = match work {
-            Work::Prompt(prompt) => {
-                expand(&bus, session, prompt, &clients, &catalog).and_then(|prompt| {
+            Work::Prompt(prompt) => expand(&self.bus, session, prompt, &clients, &catalog)
+                .and_then(|prompt| {
                     let first_text = crate::cli_loop_run::first_user_text(&prompt);
                     let message = Arc::new(prompt);
-                    cx.history.push(Arc::clone(&message));
+                    self.cx.history.push(Arc::clone(&message));
                     emit(LoopEvent::MessageAppended { message });
-                    if let Some(rt) = plugins.as_deref() {
-                        crate::plugins::dispatch_run_start(rt, &cx.system_prompt, &first_text);
+                    if let Some(rt) = self.plugins.as_deref() {
+                        crate::plugins::dispatch_run_start(rt, &self.cx.system_prompt, &first_text);
                     }
                     let result = kage_loop::run(
-                        provider.as_ref(),
-                        &tools,
-                        &mut cx,
-                        loop_cfg,
+                        self.provider.as_ref(),
+                        &self.tools,
+                        &mut self.cx,
+                        self.loop_cfg,
                         hooks.as_mut(),
-                        &cancel,
+                        &self.cancel,
                         &mut emit,
                     );
-                    if let Some(rt) = plugins.as_deref() {
+                    if let Some(rt) = self.plugins.as_deref() {
                         crate::plugins::dispatch_run_end(rt, result.is_ok());
                     }
                     result
-                })
-            }
+                }),
             Work::Compact => {
                 match kage_loop::force_compact(
-                    &mut cx,
-                    provider.as_ref(),
-                    &cancel,
+                    &mut self.cx,
+                    self.provider.as_ref(),
+                    &self.cancel,
                     hooks.as_mut(),
                     &mut emit,
                 ) {
                     Ok(false) => {
-                        notice(&bus, session, "compact: not enough history yet".to_owned());
+                        notice(
+                            &self.bus,
+                            session,
+                            "compact: not enough history yet".to_owned(),
+                        );
                         Ok(())
                     }
                     Ok(true) => Ok(()),
-                    // The user asked for this compaction, so unlike the
-                    // automatic path the failure must be visible: the
-                    // error event renders in every transcript, and the
-                    // run outcome carries it for reports.
                     Err(LoopError::Cancelled) => Err(LoopError::Cancelled),
                     Err(kind) => {
                         emit(LoopEvent::Error { kind: kind.clone() });
@@ -379,9 +403,9 @@ impl Run {
         };
         Finished {
             session,
-            cx,
-            recorder,
-            usage,
+            cx: std::mem::take(&mut self.cx),
+            recorder: self.recorder.take(),
+            usage: self.usage,
             outcome,
             run_time: started_at.elapsed(),
             limit: turn_limited
@@ -389,6 +413,18 @@ impl Run {
                 .then_some(AgentLimit::Turns),
             note: None,
         }
+    }
+}
+
+/// Text of a panic payload, for the failure a run reports after it
+/// unwinds.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_owned()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "non-string panic".to_owned()
     }
 }
 
@@ -600,7 +636,7 @@ mod tests {
                     delta: "thinking".into(),
                 }
             };
-            let run = Run {
+            let mut run = Run {
                 session: SessionId::new(),
                 work: Work::Prompt(kage_provider::testing::user_msg("hi")),
                 provider: Arc::new(MockProvider::replaying(vec![
@@ -664,5 +700,52 @@ mod tests {
         assert_eq!(usage.total.output, 12);
         assert_eq!(usage.total.cache_read, 44);
         assert_eq!(usage.total.cache_write, 52);
+    }
+
+    #[test]
+    fn a_panicking_checkpoint_still_reports_the_run_and_keeps_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = Arc::new(Worktree::panicking_checkpoint(dir.path().join("checkout")));
+        let (done, inputs) = mpsc::channel();
+        let run = Run {
+            session: SessionId::new(),
+            work: Work::Prompt(kage_provider::testing::user_msg("hi")),
+            provider: Arc::new(MockProvider::replaying(vec![
+                Ok(ProviderEvent::MessageStart),
+                Ok(ProviderEvent::TextDelta { delta: "ok".into() }),
+                Ok(ProviderEvent::MessageEnd {
+                    stop_reason: StopReason::EndTurn,
+                    usage: TokenUsage::default(),
+                }),
+            ])),
+            tools: ToolRegistry::new(),
+            cx: AgentContext::new("m", ""),
+            recorder: None,
+            usage: Usage::default(),
+            loop_cfg: LoopConfig::default(),
+            cancel: CancelFlag::new(),
+            gate: PermissionGate::new(PermissionsConfig::default()),
+            steering: Arc::new(Mutex::new(VecDeque::new())),
+            inbox: Arc::new(Mutex::new(VecDeque::new())),
+            plugins: None,
+            mcp: None,
+            bus: Arc::new(Bus::new()),
+            limits: Limits::default(),
+            worktree: Some(Arc::clone(&worktree)),
+        };
+        run.spawn(done);
+        let Input::Finished(finished) = inputs
+            .recv_timeout(Duration::from_secs(5))
+            .expect("no run result")
+        else {
+            panic!("expected a finished run");
+        };
+        assert_eq!(finished.outcome, RunOutcome::Completed);
+        let note = finished.note.expect("a checkpoint note");
+        assert!(note.contains("kept"), "{note}");
+        assert!(
+            worktree.is_kept(),
+            "the checkout was not marked to survive the drop"
+        );
     }
 }

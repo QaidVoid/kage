@@ -9,7 +9,9 @@ use kage_core::protocol::{EXIT_PLAN_TOOL, Envelope, Event, RunOutcome};
 use kage_core::{LoopError, LoopEvent, StopReason, TokenUsage, ToolCallId, ToolOutput};
 use kage_plugin::PluginRuntime;
 use kage_provider::testing::MockProvider;
-use kage_provider::{ProviderError, ProviderEvent};
+use kage_provider::{
+    EventStream, Provider, ProviderError, ProviderEvent, ProviderMetadata, StreamRequest,
+};
 use kage_session::{EntryId, FORMAT_VERSION, Header, SessionWriter};
 use kage_tools::{Tool, ToolContext, ToolError};
 
@@ -35,6 +37,46 @@ fn text_turn(text: &str) -> Vec<Result<ProviderEvent, ProviderError>> {
             },
         }),
     ]
+}
+
+/// A provider whose first stream panics, then answers with text.
+#[derive(Debug)]
+struct PanicOnceProvider {
+    calls: std::sync::atomic::AtomicUsize,
+    metadata: ProviderMetadata,
+}
+
+impl PanicOnceProvider {
+    fn new() -> Self {
+        Self {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            metadata: ProviderMetadata {
+                id: "mock".into(),
+                display_name: "Panic".into(),
+                supports_caching: false,
+                supports_thinking: false,
+                supports_tool_use: false,
+            },
+        }
+    }
+}
+
+impl Provider for PanicOnceProvider {
+    fn metadata(&self) -> &ProviderMetadata {
+        &self.metadata
+    }
+
+    fn stream(
+        &self,
+        _req: StreamRequest,
+        _cancel: &CancelFlag,
+    ) -> Result<EventStream, ProviderError> {
+        assert!(
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 0,
+            "provider stream panicked"
+        );
+        Ok(Box::new(text_turn("recovered").into_iter()))
+    }
 }
 
 fn tool_turn(tool: &str) -> Vec<Result<ProviderEvent, ProviderError>> {
@@ -628,6 +670,45 @@ fn shutdown_stops_a_running_session() {
     h.open(id, None);
     prompt(&h.engine, id, "go", Delivery::Steer);
     wait_for(&h.events, is_tool_start);
+
+    let (done_tx, done_rx) = channel();
+    std::thread::spawn(move || {
+        h.engine.shutdown();
+        let _ = done_tx.send(());
+    });
+    done_rx.recv_timeout(WAIT).expect("shutdown hung");
+}
+
+#[test]
+fn a_provider_panic_fails_the_run_and_leaves_the_session_usable() {
+    let h = harness_on(ProviderRegistry::new().with(Arc::new(PanicOnceProvider::new())));
+    let id = SessionId::new();
+    h.open(id, None);
+    prompt(&h.engine, id, "hi", Delivery::Steer);
+    let events = until_runs_end(&h.events, 1);
+    match &outcomes(&events)[0] {
+        RunOutcome::Failed { error } => {
+            assert!(error.to_string().contains("panicked"), "{error}");
+        }
+        other => panic!("expected a failed run, got {other:?}"),
+    }
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.event,
+            Event::Loop(LoopEvent::Error {
+                kind: LoopError::Other { message },
+            }) if message.contains("panicked")
+        )),
+        "the failure is not visible in the transcript"
+    );
+    assert!(
+        matches!(h.engine.hosted_sessions().as_slice(), [(hosted, Some(_))] if *hosted == id),
+        "the session did not become idle again"
+    );
+
+    prompt(&h.engine, id, "again", Delivery::Steer);
+    let events = until_runs_end(&h.events, 1);
+    assert_eq!(outcomes(&events), [RunOutcome::Completed]);
 
     let (done_tx, done_rx) = channel();
     std::thread::spawn(move || {

@@ -14,8 +14,9 @@
 //!
 //! Tool failures and refusals are reported the MCP way, as a normal
 //! result with `isError: true`, so the calling agent sees the message
-//! instead of a transport-level fault. Only genuinely unknown JSON-RPC
-//! methods get a JSON-RPC error.
+//! instead of a transport-level fault. A tool call whose worker panics
+//! is reported as a JSON-RPC internal error; otherwise only a genuinely
+//! unknown JSON-RPC method gets one.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -147,11 +148,7 @@ where
                         continue;
                     };
                     call.cancel.cancel();
-                    // Wait for the tool to observe the cancellation,
-                    // then answer the cancelled request.
-                    if let Ok(response) = call.worker.join()
-                        && peer.respond(&request_id, Ok(response)).is_err()
-                    {
+                    if respond_worker(&peer, &request_id, call.worker).is_err() {
                         break;
                     }
                 }
@@ -184,13 +181,27 @@ fn reap(in_flight: &mut HashMap<serde_json::Value, InFlight<'_>>, peer: &Peer) -
         let Some(call) = in_flight.remove(&request_id) else {
             continue;
         };
-        if let Ok(response) = call.worker.join()
-            && peer.respond(&request_id, Ok(response)).is_err()
-        {
+        if respond_worker(peer, &request_id, call.worker).is_err() {
             return true;
         }
     }
     false
+}
+
+/// Join a worker and answer its request. A worker that panicked is
+/// reported as a JSON-RPC internal error, so the client does not wait
+/// for a response that will never come.
+fn respond_worker(
+    peer: &Peer,
+    request_id: &serde_json::Value,
+    worker: thread::ScopedJoinHandle<'_, serde_json::Value>,
+) -> Result<(), RpcError> {
+    if let Ok(response) = worker.join() {
+        peer.respond(request_id, Ok(response))
+    } else {
+        eprintln!("kage mcp serve: the tool call for request {request_id} panicked");
+        peer.respond(request_id, Err(RpcError::internal("tool call panicked")))
+    }
 }
 
 /// Prepare one `tools/call`: judge it through the gate and either answer
@@ -559,6 +570,53 @@ mod tests {
             .request("resources/list", serde_json::json!({}))
             .unwrap_err();
         assert_eq!(err.code, -32601);
+    }
+
+    /// A tool whose handler unwinds.
+    #[derive(Debug)]
+    struct PanicTool;
+
+    impl Tool for PanicTool {
+        fn name(&self) -> &'static str {
+            "panic"
+        }
+        fn description(&self) -> &'static str {
+            "panics"
+        }
+        fn schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object" })
+        }
+        fn risk(&self) -> Risk {
+            Risk::Read
+        }
+        fn execute(
+            &self,
+            _input: serde_json::Value,
+            _cx: &ToolContext<'_>,
+        ) -> Result<ToolOutput, ToolError> {
+            panic!("tool handler panicked");
+        }
+    }
+
+    #[test]
+    fn a_panicking_tool_returns_an_internal_error_and_the_loop_survives() {
+        let peer = serve_with(vec![Arc::new(PanicTool), Arc::new(Echo)]);
+        let err = peer
+            .request(
+                "tools/call",
+                serde_json::json!({ "name": "panic", "arguments": {} }),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, -32603);
+        assert!(err.message.contains("panicked"), "{err:?}");
+
+        let res = peer.request("tools/list", serde_json::json!({})).unwrap();
+        assert!(
+            res["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "panic")),
+            "{res}"
+        );
     }
 
     /// A registry with `tools` behind a pass-all gate, served on one end

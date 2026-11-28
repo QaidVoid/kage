@@ -533,7 +533,7 @@ pub(super) const CLASSES: &[Class] = &[
             Field {
                 name: "max_bytes?",
                 ty: "integer",
-                doc: "Response body cap. Defaults: 2 MB simple, 32 MB streamed.",
+                doc: "Response body cap. Defaults: 2 MB simple, 32 MB streamed. Values above 32 MB are clamped.",
             },
             Field {
                 name: "timeout_secs?",

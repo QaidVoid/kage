@@ -40,6 +40,19 @@ pub enum SessionError {
         #[source]
         source: serde_json::Error,
     },
+    /// A line exceeded the most bytes one session line may hold. The
+    /// offset is the byte where the line begins.
+    #[error("session {path}: the line at offset {offset} is {size} bytes; the limit is {limit}")]
+    EntryTooLarge {
+        /// Path of the file being read.
+        path: PathBuf,
+        /// Byte offset of the start of the oversized line.
+        offset: u64,
+        /// Bytes read from the line before giving up.
+        size: u64,
+        /// The most bytes one line may hold.
+        limit: u64,
+    },
     /// Session file was written with a schema version this build cannot
     /// interpret. Refusing up front beats opaque decode errors partway
     /// through replaying a newer format.

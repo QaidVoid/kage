@@ -506,13 +506,13 @@ fn session_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, SessionError> {
 /// session-identity scan the summary and `is_agent_session` share.
 /// `None` when it is not a user session for `cwd`.
 fn user_session_header(path: &Path, cwd: &Path) -> Option<DateTime<Utc>> {
-    use std::io::BufRead as _;
     let file = std::fs::File::open(path).ok()?;
-    let header = std::io::BufReader::new(file)
-        .lines()
-        .next()
-        .and_then(Result::ok)
-        .and_then(|line| serde_json::from_str::<SessionEntry>(&line).ok());
+    let mut line = Vec::new();
+    let n = crate::list::read_line_capped(&mut std::io::BufReader::new(file), &mut line).ok()?;
+    if n == 0 {
+        return None;
+    }
+    let header = serde_json::from_slice::<SessionEntry>(&line).ok();
     let ts = match header {
         Some(SessionEntry::Header(header)) if header.cwd == cwd && header.backend.is_none() => {
             header.ts
@@ -1653,6 +1653,21 @@ mod tests {
 
         let last = find_last(dir.path(), Path::new("/work")).unwrap().unwrap();
         assert_eq!(last, path_b);
+    }
+
+    #[test]
+    fn a_header_past_the_cap_is_not_a_candidate() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("huge.jsonl");
+        let mut header = fresh_header();
+        header.system_prompt = "x".repeat(usize::try_from(crate::MAX_ENTRY_BYTES).unwrap());
+        let raw = format!(
+            "{}\n",
+            serde_json::to_string(&SessionEntry::Header(header)).unwrap()
+        );
+        std::fs::write(&path, raw).unwrap();
+
+        assert_eq!(user_session_header(&path, Path::new("/work")), None);
     }
 
     #[test]

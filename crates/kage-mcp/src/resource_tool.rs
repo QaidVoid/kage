@@ -24,7 +24,10 @@ use kage_tools::error::ToolError;
 use kage_tools::tool::{Tool, ToolContext};
 
 use crate::catalog::ResourceContents;
-use crate::expand::{ExpandError, MAX_PROMPT_TEXT, cap, decoded_len, find_placeholder, read_error};
+use crate::expand::{
+    ExpandError, MAX_PROMPT_TEXT, MAX_RESOURCE_MEDIA_BYTES, MAX_RESOURCE_PARTS, cap, decoded_len,
+    find_placeholder, read_error, take_media,
+};
 use crate::server::McpConnection;
 
 /// Name the model invokes.
@@ -203,11 +206,15 @@ fn listing(server: &ResourceServer) -> String {
 }
 
 /// The parts of a read resource: text in resource blocks, capped like a
-/// mention, and blobs as one line each.
+/// mention, and blobs as one line each. At most [`MAX_RESOURCE_PARTS`]
+/// parts are read, and blob media share [`MAX_RESOURCE_MEDIA_BYTES`].
 fn contents(server: &str, parts: Vec<ResourceContents>) -> String {
     let mut budget = MAX_PROMPT_TEXT;
-    parts
+    let mut media = MAX_RESOURCE_MEDIA_BYTES;
+    let total = parts.len();
+    let mut lines: Vec<String> = parts
         .into_iter()
+        .take(MAX_RESOURCE_PARTS)
         .map(|part| match part {
             ResourceContents::Text {
                 uri,
@@ -223,14 +230,28 @@ fn contents(server: &str, parts: Vec<ResourceContents>) -> String {
                 uri,
                 mime_type,
                 data,
-            } => format!(
-                "[binary resource {server}:{uri}: {}, {} bytes]",
-                mime_type.as_deref().unwrap_or("application/octet-stream"),
-                decoded_len(&data)
-            ),
+            } => {
+                let mime = mime_type.as_deref().unwrap_or("application/octet-stream");
+                if take_media(&data, &mut media) {
+                    format!(
+                        "[binary resource {server}:{uri}: {mime}, {} bytes]",
+                        decoded_len(&data)
+                    )
+                } else {
+                    format!(
+                        "[binary resource {server}:{uri}: {mime}, omitted: media budget reached]"
+                    )
+                }
+            }
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    if total > MAX_RESOURCE_PARTS {
+        lines.push(format!(
+            "[{} resource parts omitted: part limit]",
+            total - MAX_RESOURCE_PARTS
+        ));
+    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -380,6 +401,46 @@ mod tests {
         assert_eq!(
             run(&tool, json!({ "uri": "test://a" })).text,
             "MCP servers with resources: only"
+        );
+    }
+
+    #[test]
+    fn a_resource_past_the_part_limit_is_truncated() {
+        let parts = (0..100)
+            .map(|n| ResourceContents::Text {
+                uri: format!("test://p{n}"),
+                mime_type: Some("text/plain".into()),
+                text: "x".into(),
+            })
+            .collect();
+        let text = contents("srv", parts);
+        assert_eq!(text.matches("<resource").count(), MAX_RESOURCE_PARTS);
+        assert!(text.ends_with(&format!(
+            "[{} resource parts omitted: part limit]",
+            100 - MAX_RESOURCE_PARTS
+        )));
+    }
+
+    #[test]
+    fn blobs_share_the_media_budget() {
+        let blob = |uri: &str| ResourceContents::Blob {
+            uri: uri.into(),
+            mime_type: Some("image/png".into()),
+            data: "a".repeat(MAX_RESOURCE_MEDIA_BYTES),
+        };
+        let text = contents("srv", vec![blob("test://one"), blob("test://two")]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(
+            lines[0],
+            format!(
+                "[binary resource srv:test://one: image/png, {} bytes]",
+                MAX_RESOURCE_MEDIA_BYTES / 4 * 3
+            )
+        );
+        assert_eq!(
+            lines[1],
+            "[binary resource srv:test://two: image/png, omitted: media budget reached]"
         );
     }
 

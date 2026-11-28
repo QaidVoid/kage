@@ -58,6 +58,11 @@ impl ToolScope {
 /// waves; result placement is index-keyed, so waves never reorder
 /// messages.
 const MAX_TOOL_WORKERS: usize = 8;
+
+const MAX_TOOL_MEDIA_COUNT: usize = 8;
+const MAX_TOOL_MEDIA_BYTES: usize = 32 * 1024 * 1024;
+const MAX_UNKNOWN_NAME_BYTES: usize = 128;
+const MAX_LISTED_TOOLS: usize = 20;
 /// Capacity of the progress channel from tool threads to the loop
 /// thread. A chattier tool blocks on its own emit (backpressure)
 /// instead of growing the queue without bound while a slow host sink
@@ -397,17 +402,55 @@ fn synthesized_output(error: &LoopError) -> ToolOutput {
 /// [`kage_core::cap_tool_result`]; a structured payload whose serialized
 /// form exceeds [`kage_core::MAX_TOOL_RESULT_BYTES`] is dropped, so a
 /// multi-megabyte value can neither bloat memory nor travel in the
-/// `ToolCallEnd` event. History itself only ever carries the capped text.
-fn cap_output(output: ToolOutput) -> ToolOutput {
+/// `ToolCallEnd` event. Media are limited to
+/// [`MAX_TOOL_MEDIA_COUNT`] items and [`MAX_TOOL_MEDIA_BYTES`] encoded
+/// bytes in total. History itself only ever carries the capped text and
+/// kept media.
+fn cap_output(mut output: ToolOutput) -> ToolOutput {
     let structured = output.structured.filter(|value| {
         serde_json::to_string(value)
             .is_ok_and(|json| json.len() <= kage_core::MAX_TOOL_RESULT_BYTES)
     });
+    let mut media = Vec::new();
+    let mut media_bytes = 0usize;
+    let mut dropped = 0usize;
+    for part in std::mem::take(&mut output.media) {
+        let bytes = part.data.len();
+        if media.len() < MAX_TOOL_MEDIA_COUNT
+            && media_bytes.saturating_add(bytes) <= MAX_TOOL_MEDIA_BYTES
+        {
+            media_bytes = media_bytes.saturating_add(bytes);
+            media.push(part);
+        } else {
+            dropped += 1;
+        }
+    }
+    let mut text = output.text;
+    if dropped > 0 {
+        let _ = std::fmt::Write::write_fmt(
+            &mut text,
+            format_args!("\n[{dropped} media omitted: tool output limit]"),
+        );
+    }
     ToolOutput {
-        text: kage_core::cap_tool_result(output.text),
+        text: kage_core::cap_tool_result(text),
         structured,
+        media,
         ..output
     }
+}
+
+/// Truncate `text` to at most `limit` bytes on a character boundary,
+/// marking the cut.
+fn clip(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
 }
 
 /// Output for a call whose tool must own its message, refused because
@@ -744,12 +787,25 @@ fn execute(
         // Name the alternatives: models reach for tools from their
         // training data (`bash`, `todowrite`, `websearch`), and a bare
         // refusal leaves them retrying the same unknown name.
-        let known = tools.names().collect::<Vec<_>>().join(", ");
+        let total = tools.len();
+        let listed = tools
+            .names()
+            .take(MAX_LISTED_TOOLS)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if total > MAX_LISTED_TOOLS {
+            format!(
+                " and {} more (use the tool picker)",
+                total - MAX_LISTED_TOOLS
+            )
+        } else {
+            String::new()
+        };
         return Ok(ToolOutput {
             is_error: true,
             text: format!(
-                "tool '{}' is not registered. Available tools: {known}",
-                call.name
+                "tool '{}' is not registered. Available tools: {listed}{more}",
+                clip(&call.name, MAX_UNKNOWN_NAME_BYTES)
             ),
             structured: None,
             terminate: false,

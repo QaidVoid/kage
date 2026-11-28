@@ -73,8 +73,12 @@ pub(crate) fn agent_session_name(path: &Path) -> Option<String> {
 #[must_use]
 pub fn agent_marker(path: &Path) -> Option<serde_json::Value> {
     let file = File::open(path).ok()?;
-    let mut lines = BufReader::new(file).split(b'\n').map_while(Result::ok);
-    let parent = match serde_json::from_slice(&lines.next()?) {
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    if read_line_capped(&mut reader, &mut line).ok()? == 0 {
+        return None;
+    }
+    let parent = match serde_json::from_slice(&line) {
         Ok(SessionEntry::Header(header)) => header.parent_session?.to_string(),
         _ => return None,
     };
@@ -82,9 +86,14 @@ pub fn agent_marker(path: &Path) -> Option<serde_json::Value> {
     // so the scan prefilters on the quoted kind alone and decodes only
     // the lines that carry it.
     let needle = format!("\"{AGENT_ENTRY_KIND}\"").into_bytes();
-    lines
-        .filter(|line| line.windows(needle.len()).any(|at| at == needle.as_slice()))
-        .find_map(|line| match serde_json::from_slice::<SessionEntry>(&line) {
+    loop {
+        if read_line_capped(&mut reader, &mut line).ok()? == 0 {
+            return None;
+        }
+        if !line.windows(needle.len()).any(|at| at == needle.as_slice()) {
+            continue;
+        }
+        match serde_json::from_slice::<SessionEntry>(&line) {
             Ok(SessionEntry::Custom(custom))
                 if is_agent_marker(&custom)
                     && custom
@@ -93,10 +102,29 @@ pub fn agent_marker(path: &Path) -> Option<serde_json::Value> {
                         .and_then(serde_json::Value::as_str)
                         == Some(parent.as_str()) =>
             {
-                Some(custom.data)
+                return Some(custom.data);
             }
-            _ => None,
-        })
+            _ => {}
+        }
+    }
+}
+
+/// Read one line, stopping at [`crate::MAX_ENTRY_BYTES`] instead of
+/// buffering a corrupt or hostile line. Returns 0 at end of file or when
+/// the line exceeds the cap, so a caller ends its scan.
+pub(crate) fn read_line_capped<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<usize> {
+    buf.clear();
+    let n = reader
+        .by_ref()
+        .take(crate::MAX_ENTRY_BYTES.saturating_add(1))
+        .read_until(b'\n', buf)?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > crate::MAX_ENTRY_BYTES {
+        return Ok(0);
+    }
+    Ok(n)
 }
 
 /// Whether one custom entry marks the session an `agent` or `swarm`
@@ -396,8 +424,7 @@ fn summarize_from(path: &Path, before: Option<(u64, Option<String>)>) -> Option<
     let mut header = None;
     let mut head_title = None;
     while consumed < HEAD_PROBE {
-        buf.clear();
-        let Ok(n) = file.read_until(b'\n', &mut buf) else {
+        let Ok(n) = read_line_capped(&mut file, &mut buf) else {
             break;
         };
         if n == 0 {
@@ -477,8 +504,7 @@ fn latest_title(file: &mut BufReader<File>, buf: &mut Vec<u8>, start: u64) -> Op
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut title = None;
     loop {
-        buf.clear();
-        match file.read_until(b'\n', buf) {
+        match read_line_capped(file, buf) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
@@ -525,11 +551,7 @@ fn scan_tail(
         return (None, None, None);
     }
     let mut tail: Vec<SessionEntry> = Vec::new();
-    loop {
-        buf.clear();
-        let Ok(n) = file.read_until(b'\n', buf) else {
-            break;
-        };
+    while let Ok(n) = read_line_capped(file, buf) {
         if n == 0 {
             break;
         }
@@ -1149,6 +1171,84 @@ mod tests {
         );
         assert!(!is_agent_session(&dir.path().join("plain.jsonl")));
         assert!(!is_agent_session(&dir.path().join("missing.jsonl")));
+    }
+
+    #[test]
+    fn an_oversized_line_ends_the_marker_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("agent.jsonl");
+        let parent = SessionId::new();
+        let header = Header {
+            version: FORMAT_VERSION,
+            session: SessionId::new(),
+            id: EntryId::new(),
+            ts: Utc::now(),
+            cwd: PathBuf::from("/work"),
+            model: "anthropic:claude".into(),
+            system_prompt: "explore".into(),
+            parent_session: Some(parent),
+            backend: None,
+            parent_entry: None,
+        };
+        let marker = SessionEntry::Custom(Custom {
+            id: EntryId::new(),
+            ts: Utc::now(),
+            kind: AGENT_ENTRY_KIND.into(),
+            data: serde_json::json!({
+                "parent": parent.to_string(),
+                "agent": "explore",
+            }),
+        });
+        let mut raw = format!(
+            "{}\n",
+            serde_json::to_string(&SessionEntry::Header(header)).unwrap()
+        )
+        .into_bytes();
+        raw.extend(std::iter::repeat_n(
+            b'x',
+            usize::try_from(crate::MAX_ENTRY_BYTES).unwrap() + 1,
+        ));
+        raw.push(b'\n');
+        raw.extend_from_slice(format!("{}\n", serde_json::to_string(&marker).unwrap()).as_bytes());
+        std::fs::write(&path, raw).unwrap();
+
+        assert_eq!(agent_marker(&path), None);
+    }
+
+    #[test]
+    fn an_oversized_header_ends_the_marker_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("agent.jsonl");
+        let parent = SessionId::new();
+        let header = Header {
+            version: FORMAT_VERSION,
+            session: SessionId::new(),
+            id: EntryId::new(),
+            ts: Utc::now(),
+            cwd: PathBuf::from("/work"),
+            model: "anthropic:claude".into(),
+            system_prompt: "explore".into(),
+            parent_session: Some(parent),
+            backend: None,
+            parent_entry: None,
+        };
+        let marker = SessionEntry::Custom(Custom {
+            id: EntryId::new(),
+            ts: Utc::now(),
+            kind: AGENT_ENTRY_KIND.into(),
+            data: serde_json::json!({
+                "parent": parent.to_string(),
+                "agent": "explore",
+            }),
+        });
+        let mut raw = serde_json::to_string(&SessionEntry::Header(header)).unwrap();
+        raw.push_str(&" ".repeat(usize::try_from(crate::MAX_ENTRY_BYTES).unwrap()));
+        raw.push('\n');
+        raw.push_str(&serde_json::to_string(&marker).unwrap());
+        raw.push('\n');
+        std::fs::write(&path, raw).unwrap();
+
+        assert_eq!(agent_marker(&path), None);
     }
 
     #[test]

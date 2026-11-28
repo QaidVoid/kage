@@ -32,6 +32,12 @@ pub const MAX_RESOURCE_TEXT: usize = 64 * 1024;
 /// Bytes of resource text kept across one prompt.
 pub const MAX_PROMPT_TEXT: usize = 256 * 1024;
 
+/// The most parts one resource may contribute to a prompt or a read.
+pub const MAX_RESOURCE_PARTS: usize = 64;
+
+/// Decoded bytes of image and audio media kept across one expansion.
+pub const MAX_RESOURCE_MEDIA_BYTES: usize = 16 * 1024 * 1024;
+
 /// Why a prompt could not be expanded. Nothing reaches the model.
 #[derive(Debug, thiserror::Error)]
 pub enum ExpandError {
@@ -174,6 +180,7 @@ pub fn expand(
             .map(|(_, conn)| conn)
     };
     let mut budget = MAX_PROMPT_TEXT;
+    let mut media_budget = MAX_RESOURCE_MEDIA_BYTES;
     let mut out = Vec::with_capacity(content.len());
     let mut mentions: Vec<(String, String, Arc<McpConnection>)> = Vec::new();
     let mut first_text = true;
@@ -203,7 +210,7 @@ pub fn expand(
             out.extend(
                 messages
                     .iter()
-                    .map(|message| prompt_content(message, server, &mut budget)),
+                    .map(|message| prompt_content(message, server, &mut budget, &mut media_budget)),
             );
             if !rest.is_empty() {
                 // A prompt with no arguments bound none of the typed
@@ -239,9 +246,22 @@ pub fn expand(
         let parts = conn
             .read_resource(&uri)
             .map_err(|err| read_error(&server, &uri, &err))?;
-        for part in parts {
+        let total = parts.len();
+        let mut kept = 0;
+        for part in parts.into_iter().take(MAX_RESOURCE_PARTS) {
             out.extend(image_label(&server, &part));
-            out.push(resource_content(&server, part, &mut budget));
+            out.push(resource_content(
+                &server,
+                part,
+                &mut budget,
+                &mut media_budget,
+            ));
+            kept += 1;
+        }
+        if total > kept {
+            out.push(Content::Text {
+                text: format!("[{} resource parts omitted: part limit]", total - kept),
+            });
         }
     }
     Ok(out)
@@ -289,8 +309,13 @@ fn not_live(status: &McpServerStatus) -> String {
 
 /// One prompt message as content. Assistant text is labelled and kept in
 /// the user message, because providers disagree on role sequences.
-fn prompt_content(message: &PromptMessage, server: &str, budget: &mut usize) -> Content {
-    let content = mcp_content(&message.content, server, budget);
+fn prompt_content(
+    message: &PromptMessage,
+    server: &str,
+    budget: &mut usize,
+    media: &mut usize,
+) -> Content {
+    let content = mcp_content(&message.content, server, budget, media);
     match (message.role, content) {
         (Role::Assistant, Content::Text { text }) => Content::Text {
             text: format!("Assistant: {text}"),
@@ -301,26 +326,21 @@ fn prompt_content(message: &PromptMessage, server: &str, budget: &mut usize) -> 
 
 /// An MCP content block (`text`, `image`, `audio`, `resource` or
 /// `resource_link`) as kage content.
-fn mcp_content(value: &Value, server: &str, budget: &mut usize) -> Content {
+fn mcp_content(value: &Value, server: &str, budget: &mut usize, media: &mut usize) -> Content {
     let field = |key: &str| value.get(key).and_then(Value::as_str);
     let text = |text: String| Content::Text { text };
     match field("type") {
         Some("text") => text(field("text").unwrap_or_default().to_owned()),
         Some("image") => match field("data") {
-            Some(data) => image(data, field("mimeType").unwrap_or("image/png")),
+            Some(data) => image(data, field("mimeType").unwrap_or("image/png"), media),
             None => text("[image omitted]".to_owned()),
         },
         Some("audio") => match field("data") {
-            Some(data) => Content::Audio {
-                source: MediaSource::Base64 {
-                    data: data.to_owned(),
-                },
-                mime: field("mimeType").unwrap_or("audio/wav").to_owned(),
-            },
+            Some(data) => audio(data, field("mimeType").unwrap_or("audio/wav"), media),
             None => text("[audio omitted]".to_owned()),
         },
         Some("resource") => match embedded_resource(value.get("resource")) {
-            Some(part) => resource_content(server, part, budget),
+            Some(part) => resource_content(server, part, budget, media),
             None => text("[resource omitted]".to_owned()),
         },
         Some("resource_link") => {
@@ -371,7 +391,12 @@ fn image_label(server: &str, part: &ResourceContents) -> Option<Content> {
 
 /// One part of a resource as content: text in a resource block, an image
 /// blob as an image, and any other blob as an empty binary block.
-fn resource_content(server: &str, part: ResourceContents, budget: &mut usize) -> Content {
+fn resource_content(
+    server: &str,
+    part: ResourceContents,
+    budget: &mut usize,
+    media: &mut usize,
+) -> Content {
     match part {
         ResourceContents::Text {
             uri,
@@ -389,7 +414,7 @@ fn resource_content(server: &str, part: ResourceContents, budget: &mut usize) ->
             mime_type: Some(mime),
             data,
             ..
-        } if mime.starts_with("image/") => image(&data, &mime),
+        } if mime.starts_with("image/") => image(&data, &mime, media),
         ResourceContents::Blob {
             uri,
             mime_type,
@@ -405,13 +430,43 @@ fn resource_content(server: &str, part: ResourceContents, budget: &mut usize) ->
     }
 }
 
-fn image(data: &str, mime: &str) -> Content {
+fn image(data: &str, mime: &str, budget: &mut usize) -> Content {
+    if !take_media(data, budget) {
+        return Content::Text {
+            text: "[image omitted: media budget reached]".to_owned(),
+        };
+    }
     Content::Image {
         source: MediaSource::Base64 {
             data: data.to_owned(),
         },
         mime: mime.to_owned(),
     }
+}
+
+fn audio(data: &str, mime: &str, budget: &mut usize) -> Content {
+    if !take_media(data, budget) {
+        return Content::Text {
+            text: "[audio omitted: media budget reached]".to_owned(),
+        };
+    }
+    Content::Audio {
+        source: MediaSource::Base64 {
+            data: data.to_owned(),
+        },
+        mime: mime.to_owned(),
+    }
+}
+
+/// Reserve `data`'s decoded size from `budget`, or report that it no
+/// longer fits.
+pub(crate) fn take_media(data: &str, budget: &mut usize) -> bool {
+    let bytes = decoded_len(data);
+    if bytes > *budget {
+        return false;
+    }
+    *budget -= bytes;
+    true
 }
 
 /// `text` cut to [`MAX_RESOURCE_TEXT`] and to what is left of `budget`,
@@ -507,6 +562,18 @@ mod tests {
                 ("resources/read", "test://bin") => json!({ "contents": [
                     { "uri": uri, "mimeType": "application/zip", "blob": "aGk=" },
                 ] }),
+                ("resources/read", "test://many") => {
+                    let contents: Vec<Value> = (0..100)
+                        .map(|n| {
+                            json!({
+                                "uri": format!("{uri}#{n}"),
+                                "mimeType": "text/plain",
+                                "text": "part",
+                            })
+                        })
+                        .collect();
+                    json!({ "contents": contents })
+                }
                 ("resources/read", _) => json!({ "contents": [
                     { "uri": uri, "mimeType": "text/plain", "text": uri },
                 ] }),
@@ -768,8 +835,62 @@ mod tests {
     }
 
     #[test]
+    fn a_resource_past_the_part_limit_is_truncated() {
+        let (clients, catalog, _seen) = server();
+        let out = expand(vec![text("@srv:test://many")], &clients, &catalog).unwrap();
+        let blocks = out[1..]
+            .iter()
+            .filter(|block| matches!(block, Content::Text { text } if text.contains("<resource")))
+            .count();
+        assert_eq!(blocks, MAX_RESOURCE_PARTS);
+        assert_eq!(
+            out.last(),
+            Some(&text(&format!(
+                "[{} resource parts omitted: part limit]",
+                100 - MAX_RESOURCE_PARTS
+            )))
+        );
+    }
+
+    #[test]
+    fn media_past_the_budget_is_replaced_with_a_marker() {
+        let mut budget = MAX_PROMPT_TEXT;
+        let mut media = 3;
+        let blob = ResourceContents::Blob {
+            uri: "test://i".into(),
+            mime_type: Some("image/png".into()),
+            data: "aGk=".into(),
+        };
+        assert!(matches!(
+            resource_content("srv", blob.clone(), &mut budget, &mut media),
+            Content::Image { .. }
+        ));
+        assert_eq!(
+            resource_content("srv", blob, &mut budget, &mut media),
+            text("[image omitted: media budget reached]")
+        );
+
+        let mut media = 2;
+        let audio = json!({ "type": "audio", "data": "aGk=", "mimeType": "audio/mpeg" });
+        assert!(matches!(
+            mcp_content(&audio, "srv", &mut budget, &mut media),
+            Content::Audio { .. }
+        ));
+        assert_eq!(
+            mcp_content(&audio, "srv", &mut budget, &mut media),
+            text("[audio omitted: media budget reached]")
+        );
+
+        let mut media = 2;
+        assert!(take_media("aGk=", &mut media));
+        assert_eq!(media, 0);
+        assert!(!take_media("aGk=", &mut media));
+    }
+
+    #[test]
     fn prompt_results_map_every_content_kind() {
         let mut budget = MAX_PROMPT_TEXT;
+        let mut media = MAX_RESOURCE_MEDIA_BYTES;
         let message = |role: Role, content: Value| PromptMessage { role, content };
         let contents: Vec<Content> = [
             message(Role::Assistant, json!({ "type": "text", "text": "sure" })),
@@ -792,7 +913,7 @@ mod tests {
             message(Role::User, json!({ "type": "audio" })),
         ]
         .iter()
-        .map(|m| prompt_content(m, "srv", &mut budget))
+        .map(|m| prompt_content(m, "srv", &mut budget, &mut media))
         .collect();
         assert_eq!(
             contents,

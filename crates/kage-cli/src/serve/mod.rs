@@ -79,6 +79,10 @@ const ACCEPT_POLL: Duration = Duration::from_millis(25);
 /// How long a rejected connection may take to collect its reply before
 /// the socket is dropped.
 const REJECT_DRAIN: Duration = Duration::from_millis(200);
+
+/// How many inbound bytes a rejected connection's drain consumes before
+/// the socket is dropped.
+const REJECT_DRAIN_BYTES: u64 = 64 * 1024;
 /// Refusals drained at once; past this a refused peer's socket just
 /// closes.
 const MAX_REJECTS: usize = 64;
@@ -544,12 +548,25 @@ fn reject(mut stream: TcpStream, status: u16, reason: &str, body: &str) {
         return;
     }
     let _ = stream.shutdown(Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(REJECT_DRAIN));
+    drain_inbound(&mut stream);
+}
+
+/// Consumes what the peer already sent, up to [`REJECT_DRAIN_BYTES`] and
+/// [`REJECT_DRAIN`] in total, so a peer that keeps sending cannot hold
+/// the connection slot open. Each read waits only for what is left of
+/// the deadline.
+pub(crate) fn drain_inbound(stream: &mut TcpStream) {
+    let deadline = Instant::now() + REJECT_DRAIN;
+    let mut budget = REJECT_DRAIN_BYTES;
     let mut sink = [0u8; 4096];
-    loop {
+    while budget > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
         match stream.read(&mut sink) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
+            Ok(0) | Err(_) => return,
+            Ok(n) => budget = budget.saturating_sub(u64::try_from(n).unwrap_or(u64::MAX)),
         }
     }
 }

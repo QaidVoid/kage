@@ -977,7 +977,11 @@ fn wire_mcp_servers(
 fn recorded_external_agent(path: &Path) -> Option<String> {
     let file = std::fs::File::open(path).ok()?;
     let mut line = String::new();
-    BufReader::new(file).read_line(&mut line).ok()?;
+    let mut limited = BufReader::new(file).take(kage_session::MAX_ENTRY_BYTES.saturating_add(1));
+    limited.read_line(&mut line).ok()?;
+    if u64::try_from(line.len()).unwrap_or(u64::MAX) > kage_session::MAX_ENTRY_BYTES {
+        return None;
+    }
     match serde_json::from_str::<kage_session::SessionEntry>(line.trim()).ok()? {
         kage_session::SessionEntry::Header(header) => match header.backend {
             Some(kage_session::SessionBackend::ExternalAcp(external)) => Some(external.agent_name),
@@ -10841,6 +10845,39 @@ kage.on('resources_discover', function() return { skills = { '/fixture/skills' }
         assert_eq!(pump.model, "acp:reviewer");
         assert_eq!(pump.state_snapshot().model, "acp:reviewer");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_oversized_session_header_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oversized.jsonl");
+        let header = kage_session::entry::Header {
+            version: kage_session::FORMAT_VERSION,
+            session: kage_core::SessionId::new(),
+            id: kage_session::EntryId::new(),
+            ts: chrono::Utc::now(),
+            cwd: dir.path().to_path_buf(),
+            model: "external".to_owned(),
+            system_prompt: String::new(),
+            backend: Some(kage_session::SessionBackend::ExternalAcp(
+                kage_session::entry::ExternalAcpSession {
+                    agent_name: "reviewer".to_owned(),
+                    protocol_version: 1,
+                    upstream_session_id: "up-1".to_owned(),
+                },
+            )),
+            parent_session: None,
+            parent_entry: None,
+        };
+        let mut line = serde_json::to_string(&kage_session::SessionEntry::Header(header)).unwrap();
+        line.push_str(&" ".repeat(usize::try_from(kage_session::MAX_ENTRY_BYTES).unwrap()));
+        line.push('\n');
+        std::fs::write(&path, line).unwrap();
+        assert_eq!(
+            recorded_external_agent(&path),
+            None,
+            "a header past the entry cap is not read"
+        );
     }
 
     #[cfg(unix)]

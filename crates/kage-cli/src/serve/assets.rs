@@ -14,10 +14,9 @@
 //! atomics build can use `SharedArrayBuffer` without a serving change
 //! (measured in `gui/SPIKE.md`).
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The Content-Security-Policy of every asset response, minus the
 /// catalog origin. The page, the glue and the module are all
@@ -61,10 +60,6 @@ pub(crate) fn content_security_policy() -> String {
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
 }
-
-/// How long a rejected asset connection may take to collect its reply
-/// before the socket is dropped.
-const REJECT_DRAIN: Duration = Duration::from_millis(200);
 
 const BODY_404: &str = "not found; the web UI serves its bundle here and /acp elsewhere\n";
 const BODY_405: &str = "the web UI is read-only; use GET\n";
@@ -208,14 +203,7 @@ fn write_reply(
         return;
     }
     let _ = stream.shutdown(Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(REJECT_DRAIN));
-    let mut sink = [0u8; 4096];
-    loop {
-        match stream.read(&mut sink) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-    }
+    super::drain_inbound(stream);
 }
 
 /// Whether the response needs the cross-origin isolation headers: the
@@ -332,6 +320,8 @@ fn is_safe_segment(segment: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
+
     use super::*;
 
     /// The catalog origin the CSP allows, so the relaxation cannot

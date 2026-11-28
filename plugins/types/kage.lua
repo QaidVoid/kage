@@ -297,7 +297,7 @@
 ---@field headers? table<string, string> Request headers.
 ---@field body? string Raw request body. Mutually exclusive with `json`.
 ---@field json? table Body encoded as JSON; sets Content-Type to application/json.
----@field max_bytes? integer Response body cap. Defaults: 2 MB simple, 32 MB streamed.
+---@field max_bytes? integer Response body cap. Defaults: 2 MB simple, 32 MB streamed. Values above 32 MB are clamped.
 ---@field timeout_secs? integer Whole-request budget in seconds. Default 30, at least 1. `post_stream` ignores it.
 
 --- Options for `kage.api.autocmd_create`.

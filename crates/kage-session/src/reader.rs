@@ -6,7 +6,7 @@
 //! unterminated final fragment is forgiven only if it is incomplete.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
@@ -22,6 +22,7 @@ pub struct SessionReader {
     inner: BufReader<File>,
     done: bool,
     line_no: usize,
+    offset: u64,
     torn_trailing: bool,
 }
 
@@ -48,6 +49,7 @@ impl SessionReader {
             inner,
             done: false,
             line_no: 0,
+            offset: 0,
             torn_trailing: false,
         })
     }
@@ -85,8 +87,13 @@ impl Iterator for SessionReader {
 
     fn next(&mut self) -> Option<Self::Item> {
         while !self.done {
+            let start = self.offset;
             let mut bytes = Vec::new();
-            match self.inner.read_until(b'\n', &mut bytes) {
+            let read = {
+                let mut limited = (&mut self.inner).take(crate::MAX_ENTRY_BYTES.saturating_add(1));
+                limited.read_until(b'\n', &mut bytes)
+            };
+            match read {
                 Ok(0) => {
                     self.done = true;
                     return None;
@@ -101,6 +108,18 @@ impl Iterator for SessionReader {
                 }
             }
             self.line_no += 1;
+            self.offset = self
+                .offset
+                .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+            if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > crate::MAX_ENTRY_BYTES {
+                self.done = true;
+                return Some(Err(SessionError::EntryTooLarge {
+                    path: self.path.clone(),
+                    offset: start,
+                    size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                    limit: crate::MAX_ENTRY_BYTES,
+                }));
+            }
             let terminated = bytes.last() == Some(&b'\n');
             match classify_line(&bytes, terminated) {
                 Line::Blank => {}
@@ -182,6 +201,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::MAX_ENTRY_BYTES;
     use crate::entry::{
         EntryId, FORMAT_VERSION, Header, Label, MessageEntry, SessionEntry, SessionId,
     };
@@ -338,6 +358,61 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(matches!(entries[0], SessionEntry::Header(_)));
         assert!(matches!(entries[1], SessionEntry::Label(_)));
+    }
+
+    #[test]
+    fn entry_past_the_cap_is_an_error_and_ends_the_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let header = serde_json::to_string(&SessionEntry::Header(fresh_header())).unwrap();
+        let mut raw = format!("{header}\n").into_bytes();
+        let header_len = u64::try_from(raw.len()).unwrap();
+        raw.extend(std::iter::repeat_n(
+            b'x',
+            usize::try_from(MAX_ENTRY_BYTES).unwrap() + 1,
+        ));
+        raw.push(b'\n');
+        raw.extend_from_slice(b"{}\n");
+        std::fs::write(&path, raw).unwrap();
+
+        let mut reader = SessionReader::iter(&path).unwrap();
+        assert!(matches!(reader.next(), Some(Ok(SessionEntry::Header(_)))));
+        let err = reader.next().unwrap().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SessionError::EntryTooLarge {
+                    offset,
+                    size,
+                    limit,
+                    ..
+                } if offset == header_len
+                    && size == MAX_ENTRY_BYTES + 1
+                    && limit == MAX_ENTRY_BYTES
+            ),
+            "{err:?}"
+        );
+        assert!(reader.next().is_none());
+        assert!(!reader.torn_trailing());
+    }
+
+    #[test]
+    fn entry_at_the_cap_is_accepted() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let header = serde_json::to_string(&SessionEntry::Header(fresh_header())).unwrap();
+        let mut raw = format!("{header}\n").into_bytes();
+        let label = serde_json::to_string(&label("ok")).unwrap();
+        raw.extend_from_slice(label.as_bytes());
+        let filler = usize::try_from(MAX_ENTRY_BYTES).unwrap() - raw.len() - 1;
+        raw.extend(std::iter::repeat_n(b' ', filler));
+        raw.push(b'\n');
+        std::fs::write(&path, raw).unwrap();
+
+        let mut reader = SessionReader::iter(&path).unwrap();
+        assert!(matches!(reader.next(), Some(Ok(SessionEntry::Header(_)))));
+        assert!(matches!(reader.next(), Some(Ok(SessionEntry::Label(_)))));
+        assert!(reader.next().is_none());
     }
 
     #[test]

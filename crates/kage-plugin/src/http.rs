@@ -3,9 +3,11 @@
 //! All requests share the SSRF guards used by the built-in `web_fetch`
 //! tool: the URL must be `http(s)`, the host must resolve to a routable
 //! address, and the response body is capped to keep one malicious link
-//! from filling memory. When the operator's environment names an egress
-//! proxy (`HTTPS_PROXY`), requests ride it instead of dialing directly:
-//! the proxy resolves the target's name on its own side, so local
+//! from filling memory. A request may lower its cap but not raise it
+//! above the host ceiling of 32 MB. When the operator's environment
+//! names an egress proxy (`HTTPS_PROXY`), requests ride it instead of
+//! dialing directly: the proxy resolves the target's name on its own
+//! side, so local
 //! address vetting is replaced by the proxy's egress policy, with only
 //! a literal-form check kept on the target.
 //!
@@ -51,6 +53,10 @@ const DEFAULT_MAX_BYTES: u64 = 2_000_000;
 /// non-streaming cap since a streaming chat response can legitimately
 /// run into the tens of megabytes over many tokens.
 const DEFAULT_STREAM_MAX_BYTES: u64 = 32_000_000;
+
+/// The largest response body a plugin may request, for buffered and
+/// streamed responses alike.
+const MAX_BYTES_CEILING: u64 = DEFAULT_STREAM_MAX_BYTES;
 
 /// Default whole-request budget for non-streaming requests without an
 /// explicit `timeout_secs`.
@@ -188,7 +194,7 @@ fn build_request(opts: Option<&Table>) -> Result<RequestSpec, String> {
         spec.content_type = Some("application/json".to_owned());
     }
 
-    spec.max_bytes = opt_u64(opts, "max_bytes")?;
+    spec.max_bytes = opt_u64(opts, "max_bytes")?.map(|n| n.min(MAX_BYTES_CEILING));
 
     match opt_u64(opts, "timeout_secs")? {
         None => {}
@@ -277,8 +283,9 @@ impl<R: Read> Read for Stoppable<'_, R> {
 
 /// Reads `reader` up to `max_bytes` plus one lookahead byte, reporting
 /// whether the body was cut at `max_bytes`. The lookahead is what makes
-/// `truncated` exact; it saturates so a maximal `max_bytes` means "no
-/// cap" instead of wrapping.
+/// `truncated` exact; the cap is already clamped to
+/// [`MAX_BYTES_CEILING`] by [`build_request`]. The arithmetic
+/// saturates rather than wraps.
 fn read_capped(reader: impl Read, max_bytes: u64) -> (Vec<u8>, bool) {
     let mut buf = Vec::new();
     let mut taken = reader.take(max_bytes.saturating_add(1));
@@ -838,6 +845,23 @@ mod tests {
         let opts: Table = lua.load("{ max_bytes = 10 }").eval().unwrap();
         let spec = super::build_request(Some(&opts)).unwrap();
         assert_eq!(spec.max_bytes, Some(10));
+    }
+
+    #[test]
+    fn build_request_clamps_max_bytes_to_the_host_ceiling() {
+        let lua = Lua::new();
+        let ceiling = super::MAX_BYTES_CEILING;
+        let over = ceiling + 1;
+        for (script, expected) in [
+            ("{ max_bytes = math.maxinteger }".to_owned(), ceiling),
+            (format!("{{ max_bytes = {over} }}"), ceiling),
+            (format!("{{ max_bytes = {ceiling} }}"), ceiling),
+            (format!("{{ max_bytes = {} }}", ceiling - 1), ceiling - 1),
+        ] {
+            let opts: Table = lua.load(script.as_str()).eval().unwrap();
+            let spec = super::build_request(Some(&opts)).unwrap();
+            assert_eq!(spec.max_bytes, Some(expected), "{script}");
+        }
     }
 
     #[test]

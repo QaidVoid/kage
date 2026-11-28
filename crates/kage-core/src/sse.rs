@@ -37,7 +37,8 @@ pub enum FrameEnd {
 /// `None`. An unnamed frame with empty data (a bare `data:` keepalive
 /// line) is skipped rather than returned. When `max_bytes` is set, a
 /// frame reading more than that many bytes fails with an
-/// [`io::ErrorKind::InvalidData`] error.
+/// [`io::ErrorKind::InvalidData`] error, and each line is read only up
+/// to what remains of the cap.
 ///
 /// # Errors
 ///
@@ -71,7 +72,10 @@ pub fn read_frame_with_end<R: BufRead>(
     loop {
         line.clear();
         let n = match max_bytes {
-            Some(limit) => reader.by_ref().take(limit).read_line(&mut line)?,
+            Some(limit) => {
+                let remaining = limit.saturating_sub(frame_bytes).saturating_add(1);
+                reader.by_ref().take(remaining).read_line(&mut line)?
+            }
             None => reader.read_line(&mut line)?,
         };
         if let Some(limit) = max_bytes {

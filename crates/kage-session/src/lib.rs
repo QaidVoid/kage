@@ -28,6 +28,15 @@ pub mod search;
 pub mod tree;
 pub mod writer;
 
+/// The most bytes one session line may hold, its terminating newline
+/// included.
+///
+/// A line holds one JSON entry. Media of [`blobs::INLINE_MAX`] bytes or
+/// more is stored beside the session, so a real entry stays far below
+/// this. A longer line is corrupt or hostile, and a reader returns
+/// [`SessionError::EntryTooLarge`] rather than buffering it.
+pub const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+
 pub use blobs::BlobStore;
 pub use catalog::CATALOG_FILE;
 pub use cost::UsageCost;

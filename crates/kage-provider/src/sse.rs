@@ -20,6 +20,8 @@ use kage_core::CancelFlag;
 
 use crate::{ProviderError, ProviderEvent};
 
+const MAX_SSE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// One decoded SSE frame: the `event:` name (empty when the provider
 /// sends only `data:` lines) and the joined `data:` payload.
 #[derive(Debug)]
@@ -31,10 +33,12 @@ pub(crate) struct SseEvent {
 /// Read the next SSE frame, or `Ok(None)` at end of stream.
 ///
 /// Framing is shared with the MCP transport
-/// ([`kage_core::sse::read_frame_with_end`]), uncapped: blank lines terminate
-/// a frame, `:` lines are comments, `event:` sets the name, and
-/// successive `data:` lines join with `\n`. A frame with content
-/// still buffered at EOF is flushed before the terminating `Ok(None)`.
+/// ([`kage_core::sse::read_frame_with_end`]): blank lines terminate a
+/// frame, `:` lines are comments, `event:` sets the name, and
+/// successive `data:` lines join with `\n`. A frame is capped at
+/// [`MAX_SSE_BYTES`], so a stream cannot exhaust memory with one huge
+/// line. A frame with content still buffered at EOF is flushed before
+/// the terminating `Ok(None)`.
 /// A frame whose name and data are both empty (a bare `data:`
 /// keepalive line) is skipped rather than surfaced. An EOF-flushed frame
 /// with incomplete outer JSON is a transport failure. Other JSON errors
@@ -42,7 +46,7 @@ pub(crate) struct SseEvent {
 pub(crate) fn read_sse_event<R: BufRead>(
     reader: &mut R,
 ) -> Result<Option<SseEvent>, ProviderError> {
-    match kage_core::sse::read_frame_with_end(reader, None) {
+    match kage_core::sse::read_frame_with_end(reader, Some(MAX_SSE_BYTES)) {
         Ok(Some((frame, end))) => {
             if end == kage_core::sse::FrameEnd::Eof
                 && frame.data.trim() != "[DONE]"
@@ -279,6 +283,31 @@ mod tests {
                 events.last(),
                 Some(Ok(ProviderEvent::MessageEnd { .. }))
             ));
+        }
+    }
+
+    #[test]
+    fn an_oversized_sse_line_is_one_transport_error() {
+        let huge = "x".repeat(usize::try_from(MAX_SSE_BYTES).unwrap() + 1024);
+        for provider in PROVIDERS {
+            let events: Vec<_> = provider
+                .stream(format!("{}data: {huge}\n\n", provider.start()))
+                .collect();
+            assert_eq!(
+                events.iter().filter(|event| event.is_err()).count(),
+                1,
+                "{provider:?}"
+            );
+            assert!(
+                matches!(events.last(), Some(Err(ProviderError::Transport(_)))),
+                "{provider:?}"
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
+                "{provider:?}"
+            );
         }
     }
 

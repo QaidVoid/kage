@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use kage_core::{Risk, ToolCallId};
+use kage_core::{Risk, ToolCallId, ToolMedia};
 use kage_tools::Tool;
 
 use super::*;
@@ -413,6 +413,224 @@ fn tool_updates_are_emitted_before_tool_call_end() {
         update_idx < end_idx,
         "ToolUpdate must fire before ToolCallEnd"
     );
+}
+
+/// Emits a fixed list of media alongside a short text.
+#[derive(Debug)]
+struct MediaTool {
+    media: Vec<ToolMedia>,
+}
+
+impl Tool for MediaTool {
+    fn name(&self) -> &'static str {
+        "media"
+    }
+    fn description(&self) -> &'static str {
+        "emit media"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn risk(&self) -> Risk {
+        Risk::Read
+    }
+    fn execute(
+        &self,
+        _input: serde_json::Value,
+        _cx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput {
+            is_error: false,
+            text: "here".into(),
+            structured: None,
+            terminate: false,
+            media: self.media.clone(),
+        })
+    }
+}
+
+/// Registers under a name supplied at construction, for large registries.
+#[derive(Debug)]
+struct NamedTool(&'static str);
+
+impl Tool for NamedTool {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn description(&self) -> &'static str {
+        "named test tool"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn risk(&self) -> Risk {
+        Risk::Read
+    }
+    fn execute(
+        &self,
+        _input: serde_json::Value,
+        _cx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::default())
+    }
+}
+
+fn media_of(mime: &str, data: String) -> ToolMedia {
+    ToolMedia {
+        mime: mime.into(),
+        data,
+    }
+}
+
+fn run_media(media: Vec<ToolMedia>) -> Message {
+    let tools = ToolRegistry::new().with(Arc::new(MediaTool { media }));
+    let cancel = CancelFlag::new();
+    let mut hooks = NoopHooks;
+    let outcome = dispatch_tool_calls(
+        vec![pending("media", serde_json::json!({}))],
+        &tools,
+        std::path::Path::new("/tmp"),
+        &cancel,
+        &ToolScope::default(),
+        &[],
+        MessageId::new(),
+        &mut hooks,
+        &mut |_| {},
+    );
+    assert_eq!(outcome.error, None);
+    outcome.results.into_iter().next().unwrap()
+}
+
+#[test]
+fn media_beyond_the_count_limit_are_dropped_with_a_marker() {
+    let media = (0..20)
+        .map(|n| media_of("image/png", format!("image{n}")))
+        .collect();
+    let message = run_media(media);
+    let media_count = message
+        .content
+        .iter()
+        .filter(|part| matches!(part, Content::Image { .. }))
+        .count();
+    assert_eq!(media_count, MAX_TOOL_MEDIA_COUNT);
+    let Content::ToolResultBlock { output, .. } = &message.content[0] else {
+        panic!("expected tool result: {:?}", message.content);
+    };
+    assert!(
+        output.contains("[12 media omitted: tool output limit]"),
+        "{output}"
+    );
+}
+
+#[test]
+fn media_at_the_byte_cap_is_kept() {
+    let message = run_media(vec![media_of(
+        "image/png",
+        "a".repeat(MAX_TOOL_MEDIA_BYTES),
+    )]);
+    let media_count = message
+        .content
+        .iter()
+        .filter(|part| matches!(part, Content::Image { .. }))
+        .count();
+    assert_eq!(media_count, 1);
+    let Content::ToolResultBlock { output, .. } = &message.content[0] else {
+        panic!("expected tool result: {:?}", message.content);
+    };
+    assert!(!output.contains("media omitted"), "{output}");
+}
+
+#[test]
+fn media_past_the_byte_cap_is_dropped_with_a_marker() {
+    let message = run_media(vec![media_of(
+        "image/png",
+        "a".repeat(MAX_TOOL_MEDIA_BYTES + 1),
+    )]);
+    let media_count = message
+        .content
+        .iter()
+        .filter(|part| matches!(part, Content::Image { .. }))
+        .count();
+    assert_eq!(media_count, 0);
+    let Content::ToolResultBlock { output, .. } = &message.content[0] else {
+        panic!("expected tool result: {:?}", message.content);
+    };
+    assert!(
+        output.contains("[1 media omitted: tool output limit]"),
+        "{output}"
+    );
+}
+
+#[test]
+fn media_marker_does_not_push_text_past_the_cap() {
+    let output = cap_output(ToolOutput {
+        is_error: false,
+        text: "a".repeat(kage_core::MAX_TOOL_RESULT_BYTES),
+        structured: None,
+        terminate: false,
+        media: vec![media_of("image/png", "a".repeat(MAX_TOOL_MEDIA_BYTES + 1))],
+    });
+    assert!(
+        output.text.len() <= kage_core::MAX_TOOL_RESULT_BYTES,
+        "{}",
+        output.text.len()
+    );
+    assert!(output.text.contains("media omitted"), "{}", output.text);
+}
+
+#[test]
+fn unknown_tool_name_is_clipped() {
+    let tools = registry_with_echo();
+    let cancel = CancelFlag::new();
+    let mut hooks = NoopHooks;
+    let name = "x".repeat(4096);
+    let outcome = dispatch_tool_calls(
+        vec![pending(&name, serde_json::json!({}))],
+        &tools,
+        std::path::Path::new("/tmp"),
+        &cancel,
+        &ToolScope::default(),
+        &[],
+        MessageId::new(),
+        &mut hooks,
+        &mut |_| {},
+    );
+    let output = outputs_of(&outcome).remove(0);
+    assert!(output.len() < 400, "{output}");
+    assert!(output.contains("..."), "{output}");
+}
+
+#[test]
+fn unknown_tool_error_lists_only_the_first_tools() {
+    const REGISTERED: usize = 10_000;
+    let mut tools = ToolRegistry::new();
+    for n in 0..REGISTERED {
+        let name: &'static str = Box::leak(format!("tool{n}").into_boxed_str());
+        tools = tools.with(Arc::new(NamedTool(name)));
+    }
+    let cancel = CancelFlag::new();
+    let mut hooks = NoopHooks;
+    let outcome = dispatch_tool_calls(
+        vec![pending("missing", serde_json::json!({}))],
+        &tools,
+        std::path::Path::new("/tmp"),
+        &cancel,
+        &ToolScope::default(),
+        &[],
+        MessageId::new(),
+        &mut hooks,
+        &mut |_| {},
+    );
+    let output = outputs_of(&outcome).remove(0);
+    assert!(
+        output.contains(&format!(
+            " and {} more (use the tool picker)",
+            REGISTERED - MAX_LISTED_TOOLS
+        )),
+        "{output}"
+    );
+    assert_eq!(output.split(", ").count(), MAX_LISTED_TOOLS, "{output}");
+    assert!(output.len() < 1024, "{output}");
 }
 
 #[test]

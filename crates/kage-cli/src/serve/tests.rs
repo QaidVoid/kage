@@ -983,6 +983,46 @@ fn a_missing_web_dir_logs_unavailable_and_keeps_acp_working() {
     server.stop();
 }
 
+/// A peer that keeps sending after its response cannot hold the
+/// connection slot: the drain stops at its byte or time budget and the
+/// guard drops, so the next peer is admitted.
+#[test]
+fn a_continuous_peer_cannot_hold_a_connection_slot() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client = TcpStream::connect(addr).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+
+    let budget = Budget::new(1);
+    let guard = budget.try_admit().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer_stop = Arc::clone(&stop);
+    let writer = thread::spawn(move || {
+        let mut client = client;
+        let chunk = [b'x'; 4096];
+        while !writer_stop.load(Ordering::SeqCst) {
+            if client.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+    });
+
+    let started = Instant::now();
+    let drain = thread::spawn(move || {
+        let _guard = guard;
+        drain_inbound(&mut server);
+    });
+    while budget.live() > 0 && started.elapsed() < WAIT {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(budget.live(), 0, "the drain held its slot");
+    assert!(started.elapsed() < WAIT);
+    drain.join().unwrap();
+    stop.store(true, Ordering::SeqCst);
+    writer.join().unwrap();
+    assert!(budget.try_admit().is_some());
+}
+
 /// Admitting checks and counts in one step, never past the budget, and
 /// a closed budget admits nobody until it reopens while the peers it
 /// holds still count.

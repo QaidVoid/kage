@@ -21,6 +21,9 @@ use crate::{
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4_096;
 
+const MAX_LINKED_IMAGES: usize = 4;
+const MAX_LINKED_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+
 /// `OpenAI` Chat Completions provider.
 #[derive(Debug)]
 pub struct OpenAiProvider {
@@ -847,11 +850,21 @@ impl OpenAiStream {
         self.flush_reasoning();
         self.flush_pending_tool_calls();
         if let Some((origin, text)) = self.linked.take() {
+            let prefix = format!("{origin}/");
+            let mut count = 0usize;
+            let mut bytes = 0u64;
             for url in image_links(&text) {
-                if url.starts_with(&format!("{origin}/"))
-                    && let Some(event) = fetch_image(&self.cancel, url)
-                {
-                    self.pending.push_back(Ok(event));
+                if count >= MAX_LINKED_IMAGES {
+                    break;
+                }
+                if url.starts_with(&prefix) {
+                    count += 1;
+                    if let Some((event, size)) = fetch_image(&self.cancel, url) {
+                        if !take_linked_image(size, &mut bytes) {
+                            break;
+                        }
+                        self.pending.push_back(Ok(event));
+                    }
                 }
             }
         }
@@ -1000,12 +1013,13 @@ fn image_links(text: &str) -> Vec<&str> {
     links
 }
 
-/// The picture at `url` as image output, or `None` when it cannot be
-/// fetched or is not an image. The link stays in the reply either way.
+/// The picture at `url` as image output and its decoded byte length, or
+/// `None` when it cannot be fetched or is not an image. The link stays
+/// in the reply either way.
 ///
 /// A redirect is not followed and a body over the answer cap is
 /// dropped, as [`crate::media::fetch_link`] reads one.
-fn fetch_image(cancel: &CancelFlag, url: &str) -> Option<ProviderEvent> {
+fn fetch_image(cancel: &CancelFlag, url: &str) -> Option<(ProviderEvent, u64)> {
     use base64::Engine as _;
 
     let timeout = std::time::Duration::from_secs(60);
@@ -1013,11 +1027,25 @@ fn fetch_image(cancel: &CancelFlag, url: &str) -> Option<ProviderEvent> {
     let bytes =
         crate::media::fetch_link(url, "the image answer", deadline, timeout, cancel).ok()?;
     let mime = kage_core::image::sniff_mime(&bytes)?;
-    Some(ProviderEvent::Media {
-        kind: kage_core::Modality::Image,
-        mime: mime.to_owned(),
-        data: base64::engine::general_purpose::STANDARD.encode(&bytes),
-    })
+    let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    Some((
+        ProviderEvent::Media {
+            kind: kage_core::Modality::Image,
+            mime: mime.to_owned(),
+            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        },
+        size,
+    ))
+}
+
+/// Reserve `size` decoded bytes from the linked-image budget, or report
+/// that the budget is spent.
+fn take_linked_image(size: u64, total: &mut u64) -> bool {
+    if total.saturating_add(size) > MAX_LINKED_IMAGE_BYTES {
+        return false;
+    }
+    *total = total.saturating_add(size);
+    true
 }
 
 fn parse_finish_reason(value: &str) -> StopReason {
@@ -1405,6 +1433,137 @@ mod tests {
         let mut body = vec![0; usize::try_from(crate::media::MAX_RESPONSE_BYTES + 1).unwrap()];
         body[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
         let events = linked_picture_events("200 OK", "content-type: image/png\r\n", body);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ProviderEvent::Media { .. }))
+        );
+    }
+
+    #[test]
+    fn the_linked_image_budget_is_spent_once() {
+        let mut total = 0;
+        assert!(take_linked_image(MAX_LINKED_IMAGE_BYTES, &mut total));
+        assert_eq!(total, MAX_LINKED_IMAGE_BYTES);
+        assert!(!take_linked_image(1, &mut total));
+        assert_eq!(total, MAX_LINKED_IMAGE_BYTES);
+        let mut total = MAX_LINKED_IMAGE_BYTES - 1;
+        assert!(take_linked_image(1, &mut total));
+        assert_eq!(total, MAX_LINKED_IMAGE_BYTES);
+    }
+
+    #[test]
+    fn only_the_first_linked_pictures_are_fetched() {
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&done);
+        let server = std::thread::spawn(move || {
+            let mut hits = 0usize;
+            loop {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        hits += 1;
+                        crate::testing::read_request(&mut conn);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\n\
+                             connection: close\r\n\r\n",
+                            PNG.len()
+                        );
+                        let _ = conn.write_all(head.as_bytes());
+                        let _ = conn.write_all(PNG);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if stop.load(Ordering::SeqCst) {
+                            return hits;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("accept: {error}"),
+                }
+            }
+        });
+        let links: Vec<String> = (0..MAX_LINKED_IMAGES + 2)
+            .map(|n| format!("![image]({origin}/p/{n}.png)"))
+            .collect();
+        let text = links.join(" ");
+        let chunk = serde_json::json!({ "choices": [{ "delta": { "content": text } }] });
+        let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+        let stream = OpenAiStream::new(
+            Box::new(std::io::Cursor::new(sse.into_bytes())),
+            CancelFlag::new(),
+        );
+        let events = collect_ok(stream.fetching_linked_images(origin));
+        done.store(true, Ordering::SeqCst);
+        assert_eq!(server.join().unwrap(), MAX_LINKED_IMAGES);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, ProviderEvent::Media { .. }))
+                .count(),
+            MAX_LINKED_IMAGES
+        );
+        assert!(matches!(
+            events.last(),
+            Some(ProviderEvent::MessageEnd { .. })
+        ));
+    }
+
+    #[test]
+    fn failing_linked_pictures_still_count_against_the_budget() {
+        use std::io::Write as _;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&done);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&hits);
+        let server = std::thread::spawn(move || {
+            loop {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        crate::testing::read_request(&mut conn);
+                        let _ = conn.write_all(
+                            b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        );
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    Err(error) => panic!("accept: {error}"),
+                }
+            }
+        });
+        let links: Vec<String> = (0..MAX_LINKED_IMAGES + 3)
+            .map(|n| format!("![image]({origin}/p/{n}.png)"))
+            .collect();
+        let text = links.join(" ");
+        let chunk = serde_json::json!({ "choices": [{ "delta": { "content": text } }] });
+        let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+        let stream = OpenAiStream::new(
+            Box::new(std::io::Cursor::new(sse.into_bytes())),
+            CancelFlag::new(),
+        );
+        let events = collect_ok(stream.fetching_linked_images(origin));
+        done.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        let fetched = hits.load(Ordering::SeqCst);
+        assert!(
+            fetched <= MAX_LINKED_IMAGES,
+            "fetched {fetched} links, budget is {MAX_LINKED_IMAGES}"
+        );
         assert!(
             !events
                 .iter()

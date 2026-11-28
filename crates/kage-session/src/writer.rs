@@ -326,7 +326,16 @@ impl SessionWriter {
         let mut first = Vec::new();
         {
             let mut reader = BufReader::new(&mut *file);
-            reader.read_until(b'\n', &mut first).map_err(io)?;
+            let mut limited = (&mut reader).take(crate::MAX_ENTRY_BYTES.saturating_add(1));
+            limited.read_until(b'\n', &mut first).map_err(io)?;
+        }
+        if u64::try_from(first.len()).unwrap_or(u64::MAX) > crate::MAX_ENTRY_BYTES {
+            return Err(SessionError::EntryTooLarge {
+                path,
+                offset: 0,
+                size: u64::try_from(first.len()).unwrap_or(u64::MAX),
+                limit: crate::MAX_ENTRY_BYTES,
+            });
         }
         if first.is_empty() {
             return Err(SessionError::Empty { path });
@@ -566,12 +575,23 @@ fn open_locked(path: &Path, _writable: bool, use_: Use) -> Result<(File, ()), Se
 fn check_version(file: &File, path: &Path) -> Result<Header, SessionError> {
     let mut reader = std::io::BufReader::new(file);
     let mut line = String::new();
-    let read = reader
-        .read_line(&mut line)
-        .map_err(|err| SessionError::Io {
+    let read = {
+        let mut limited = (&mut reader).take(crate::MAX_ENTRY_BYTES.saturating_add(1));
+        limited
+            .read_line(&mut line)
+            .map_err(|err| SessionError::Io {
+                path: path.to_path_buf(),
+                source: err,
+            })?
+    };
+    if u64::try_from(line.len()).unwrap_or(u64::MAX) > crate::MAX_ENTRY_BYTES {
+        return Err(SessionError::EntryTooLarge {
             path: path.to_path_buf(),
-            source: err,
-        })?;
+            offset: 0,
+            size: u64::try_from(line.len()).unwrap_or(u64::MAX),
+            limit: crate::MAX_ENTRY_BYTES,
+        });
+    }
     if read == 0 {
         return Err(SessionError::Empty {
             path: path.to_path_buf(),
@@ -612,9 +632,21 @@ fn repair_torn_tail(file: &mut File, path: &Path) -> Result<(), SessionError> {
     let mut chunk = Vec::new();
     loop {
         chunk.clear();
-        let n = reader.read_until(b'\n', &mut chunk).map_err(io)?;
+        let start = offset;
+        let n = {
+            let mut limited = (&mut reader).take(crate::MAX_ENTRY_BYTES.saturating_add(1));
+            limited.read_until(b'\n', &mut chunk).map_err(io)?
+        };
         if n == 0 {
             break;
+        }
+        if u64::try_from(chunk.len()).unwrap_or(u64::MAX) > crate::MAX_ENTRY_BYTES {
+            return Err(SessionError::EntryTooLarge {
+                path: path.to_path_buf(),
+                offset: start,
+                size: u64::try_from(chunk.len()).unwrap_or(u64::MAX),
+                limit: crate::MAX_ENTRY_BYTES,
+            });
         }
         offset += u64::try_from(n).unwrap_or(u64::MAX);
         line += 1;
@@ -1537,6 +1569,49 @@ mod tests {
                 assert_eq!(supported, FORMAT_VERSION);
             }
             other => panic!("expected UnsupportedVersion, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_rejects_a_first_line_past_the_cap() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let mut raw = vec![b'x'; usize::try_from(crate::MAX_ENTRY_BYTES).unwrap() + 1];
+        raw.push(b'\n');
+        std::fs::write(&path, raw).unwrap();
+        match SessionWriter::open(&path) {
+            Err(SessionError::EntryTooLarge {
+                offset,
+                size,
+                limit,
+                ..
+            }) => {
+                assert_eq!(offset, 0);
+                assert_eq!(size, crate::MAX_ENTRY_BYTES + 1);
+                assert_eq!(limit, crate::MAX_ENTRY_BYTES);
+            }
+            other => panic!("expected EntryTooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_rejects_a_tail_line_past_the_cap() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let header = serde_json::to_string(&SessionEntry::Header(fresh_header())).unwrap();
+        let mut raw = format!("{header}\n").into_bytes();
+        let header_len = u64::try_from(raw.len()).unwrap();
+        raw.extend(std::iter::repeat_n(
+            b'x',
+            usize::try_from(crate::MAX_ENTRY_BYTES).unwrap() + 1,
+        ));
+        raw.push(b'\n');
+        std::fs::write(&path, raw).unwrap();
+        match SessionWriter::open(&path) {
+            Err(SessionError::EntryTooLarge { offset, .. }) => {
+                assert_eq!(offset, header_len);
+            }
+            other => panic!("expected EntryTooLarge, got {other:?}"),
         }
     }
 

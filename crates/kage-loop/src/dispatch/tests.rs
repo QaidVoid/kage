@@ -2332,11 +2332,11 @@ impl Tool for StructuredTool {
     }
 }
 
-/// Structured output over the tool-result cap is dropped from the
-/// `ToolCallEnd` event; the persisted result message carries only the
-/// capped text either way.
+/// Structured output over the tool-result cap becomes a marker with the
+/// dropped byte count, and the text names the same count. The result
+/// stays paired with its call either way.
 #[test]
-fn oversized_structured_output_is_dropped_from_the_end_event() {
+fn oversized_structured_output_is_summarized_with_a_marker() {
     let tools = ToolRegistry::new().with(Arc::new(StructuredTool));
     let big = serde_json::json!({"bytes": kage_core::MAX_TOOL_RESULT_BYTES * 2});
     let small = serde_json::json!({"bytes": 8});
@@ -2366,13 +2366,41 @@ fn oversized_structured_output_is_dropped_from_the_end_event() {
         &mut |ev| small_events.push(ev),
     );
 
-    let big_end = big_events.iter().find_map(|e| match e {
-        LoopEvent::ToolCallEnd { output, .. } => Some(output.clone()),
-        _ => None,
-    });
-    let big_structured = big_end.as_ref().and_then(|o| o.structured.clone());
-    assert_eq!(big_structured, None, "over-cap structured must be dropped");
-    assert_eq!(big_end.expect("a ToolCallEnd").text, "text");
+    let big_end = big_events
+        .iter()
+        .find_map(|e| match e {
+            LoopEvent::ToolCallEnd { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .expect("a ToolCallEnd");
+    let marker = big_end
+        .structured
+        .as_ref()
+        .expect("an over-cap structured result must leave a marker");
+    assert_eq!(marker["truncated"], true);
+    let omitted = marker["bytes_omitted"]
+        .as_u64()
+        .expect("the marker records the dropped bytes");
+    let expected = serde_json::to_string(&serde_json::json!({
+        "blob": "x".repeat(kage_core::MAX_TOOL_RESULT_BYTES * 2)
+    }))
+    .unwrap()
+    .len();
+    assert_eq!(
+        omitted,
+        u64::try_from(expected).unwrap(),
+        "the marker records every dropped byte"
+    );
+    assert!(
+        big_end.text.contains("structured output truncated"),
+        "{}",
+        big_end.text
+    );
+    assert!(
+        big_end.text.contains(&omitted.to_string()),
+        "the text must name the dropped byte count: {}",
+        big_end.text
+    );
 
     let small_end = small_events.iter().find_map(|e| match e {
         LoopEvent::ToolCallEnd { output, .. } => Some(output.clone()),
@@ -2383,15 +2411,17 @@ fn oversized_structured_output_is_dropped_from_the_end_event() {
         "under-cap structured survives"
     );
 
-    // History carries only the text, for both sizes and both paths.
     for outcome in [big_outcome, small_outcome] {
         assert_eq!(outcome.results.len(), 1);
         match &outcome.results[0].content[0] {
             Content::ToolResultBlock {
-                output, is_error, ..
+                call_id,
+                output,
+                is_error,
             } => {
-                assert_eq!(output, "text");
+                assert_eq!(call_id.to_string(), "call_structured");
                 assert!(!*is_error);
+                assert!(output.starts_with("text"));
             }
             other => panic!("unexpected content: {other:?}"),
         }

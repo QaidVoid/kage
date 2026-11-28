@@ -400,17 +400,38 @@ fn synthesized_output(error: &LoopError) -> ToolOutput {
 
 /// Cap a finished output for events and history. Text goes through
 /// [`kage_core::cap_tool_result`]; a structured payload whose serialized
-/// form exceeds [`kage_core::MAX_TOOL_RESULT_BYTES`] is dropped, so a
-/// multi-megabyte value can neither bloat memory nor travel in the
-/// `ToolCallEnd` event. Media are limited to
-/// [`MAX_TOOL_MEDIA_COUNT`] items and [`MAX_TOOL_MEDIA_BYTES`] encoded
-/// bytes in total. History itself only ever carries the capped text and
-/// kept media.
+/// form exceeds [`kage_core::MAX_TOOL_RESULT_BYTES`] is replaced by a
+/// marker carrying the dropped byte count, so a multi-megabyte value can
+/// neither bloat memory nor travel in the `ToolCallEnd` event without a
+/// record. Media are limited to [`MAX_TOOL_MEDIA_COUNT`] items and
+/// [`MAX_TOOL_MEDIA_BYTES`] encoded bytes in total. History itself only
+/// ever carries the capped text and kept media.
 fn cap_output(mut output: ToolOutput) -> ToolOutput {
-    let structured = output.structured.filter(|value| {
-        serde_json::to_string(value)
-            .is_ok_and(|json| json.len() <= kage_core::MAX_TOOL_RESULT_BYTES)
-    });
+    let mut text = output.text;
+    let structured = match output.structured {
+        Some(value) => match serde_json::to_string(&value) {
+            Ok(json) if json.len() <= kage_core::MAX_TOOL_RESULT_BYTES => Some(value),
+            Ok(json) => {
+                let omitted = json.len();
+                let _ = std::fmt::Write::write_fmt(
+                    &mut text,
+                    format_args!(
+                        "\n[structured output truncated: {omitted} bytes omitted; the {}-byte limit was exceeded]",
+                        kage_core::MAX_TOOL_RESULT_BYTES
+                    ),
+                );
+                Some(serde_json::json!({
+                    "truncated": true,
+                    "bytes_omitted": omitted,
+                }))
+            }
+            Err(_) => {
+                text.push_str("\n[structured output could not be recorded]");
+                None
+            }
+        },
+        None => None,
+    };
     let mut media = Vec::new();
     let mut media_bytes = 0usize;
     let mut dropped = 0usize;
@@ -425,7 +446,6 @@ fn cap_output(mut output: ToolOutput) -> ToolOutput {
             dropped += 1;
         }
     }
-    let mut text = output.text;
     if dropped > 0 {
         let _ = std::fmt::Write::write_fmt(
             &mut text,

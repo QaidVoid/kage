@@ -1716,6 +1716,75 @@ fn context_overflow_compacts_harder_and_the_turn_succeeds() {
     }
 }
 
+#[test]
+fn overflow_recovery_reports_the_discarded_history_range() {
+    let mock = MockProvider::sequence(vec![overflow_turn(400), summary_call(), good_turn()]);
+    let mut cx = AgentContext::new("mock:m", "");
+    for i in 0..12 {
+        cx.history.push(Arc::new(user_msg(&format!("turn {i}"))));
+        cx.history
+            .push(Arc::new(plain_assistant(&format!("reply {i}"))));
+    }
+    let before = cx.history.len();
+    let cfg = LoopConfig {
+        max_provider_retries: 0,
+        ..LoopConfig::default()
+    };
+    let log = EventLog::default();
+    let cancel = CancelFlag::new();
+    let registry = ToolRegistry::new();
+
+    let res = run(
+        &mock,
+        &registry,
+        &mut cx,
+        cfg,
+        &mut NoopHooks,
+        &cancel,
+        |e| log.record(e),
+    );
+    assert!(res.is_ok(), "run should recover via compaction: {res:?}");
+
+    let events = log.events.borrow();
+    let (summarized, kept) = events
+        .iter()
+        .find_map(|event| match event {
+            LoopEvent::Compaction {
+                summarized, kept, ..
+            } => Some((*summarized, *kept)),
+            _ => None,
+        })
+        .expect("a compaction event");
+    let notices = events
+        .iter()
+        .filter_map(|event| match event {
+            LoopEvent::ProviderRetry {
+                attempt,
+                max_attempts,
+                error,
+                ..
+            } => Some((*attempt, *max_attempts, error.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        notices.len(),
+        1,
+        "one notice per recovery round: {events:?}"
+    );
+    let (attempt, max_attempts, error) = &notices[0];
+    assert_eq!(*attempt, 1);
+    assert_eq!(*max_attempts, crate::compact::MAX_OVERFLOW_COMPACTIONS);
+    assert_eq!(
+        error,
+        &format!(
+            "context overflow; discarded {} of {before} history messages, kept {kept}",
+            before - kept
+        )
+    );
+    assert_eq!(before - kept, summarized);
+}
+
 /// With compaction off (`compaction_threshold: 0`), an overflowing
 /// turn ends the run with `ContextOverflow` instead of compacting
 /// against the user's setting.
@@ -1850,13 +1919,7 @@ fn exhausted_overflow_compactions_end_with_context_overflow() {
             cfg,
             &mut NoopHooks,
             &cancel,
-            |e| {
-                assert!(
-                    !matches!(e, LoopEvent::ProviderRetry { .. }),
-                    "overflow must not trigger an ordinary retry: {e:?}"
-                );
-                log.record(e);
-            },
+            |e| log.record(e),
         );
         assert_eq!(res, Err(LoopError::ContextOverflow));
         assert_eq!(
@@ -1868,6 +1931,22 @@ fn exhausted_overflow_compactions_end_with_context_overflow() {
             cx.history.len(),
             1,
             "the last round summarizes the whole history"
+        );
+        let events = log.events.borrow();
+        let notices = events
+            .iter()
+            .filter(|event| matches!(event, LoopEvent::ProviderRetry { .. }))
+            .count();
+        assert_eq!(notices, 3, "one notice per recovery round: {events:?}");
+        assert!(
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    LoopEvent::ProviderRetry { error, .. } => Some(error.as_str()),
+                    _ => None,
+                })
+                .all(|error| error.contains("discarded") && error.contains("kept")),
+            "each notice must report the discarded range: {events:?}"
         );
     }
 }

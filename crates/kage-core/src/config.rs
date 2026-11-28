@@ -260,12 +260,12 @@ impl Config {
         Some(base.join("kage").join("config.toml"))
     }
 
-    /// Check the security-sensitive tables a load must refuse:
-    /// permission rules and shell policy. [`Self::load`],
-    /// [`Self::load_default`] and [`Self::load_layered`] run this
-    /// already, so broken rules stop the process at startup instead
-    /// of failing open at call time. Repair-capable callers load with
-    /// the `*_raw` loaders.
+    /// Check the tables a load must refuse: permission rules, shell
+    /// policy, tool settings, trust, host, model costs, and the loop
+    /// compaction threshold. [`Self::load`], [`Self::load_default`] and
+    /// [`Self::load_layered`] run this already, so broken rules stop the
+    /// process at startup instead of failing open at call time.
+    /// Repair-capable callers load with the `*_raw` loaders.
     ///
     /// # Errors
     ///
@@ -276,6 +276,12 @@ impl Config {
         self.tools.validate()?;
         self.trust.validate()?;
         self.host.validate()?;
+        if !(0.0..=1.0).contains(&self.loop_settings.compaction_threshold) {
+            return Err(config_error(format!(
+                "[loop] compaction_threshold must be from 0.0 to 1.0, got {}",
+                self.loop_settings.compaction_threshold
+            )));
+        }
         self.models.validate()
     }
 
@@ -2262,6 +2268,21 @@ mod tests {
         assert!(err.to_string().contains("does not compile"), "{err}");
         let cfg = Config::load_raw(&path).unwrap();
         assert_eq!(cfg.shell.scrub_env, ["[".to_owned()]);
+    }
+
+    #[test]
+    fn load_rejects_an_invalid_compaction_threshold() {
+        let _globals = process_globals();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for value in ["nan", "-1.0", "2.0"] {
+            std::fs::write(&path, format!("[loop]\ncompaction_threshold = {value}\n")).unwrap();
+            let err = Config::load(&path).expect_err("invalid threshold must fail the load");
+            assert!(
+                err.to_string().contains("compaction_threshold"),
+                "{value}: {err}"
+            );
+        }
     }
 
     #[test]

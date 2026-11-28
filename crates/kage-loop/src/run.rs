@@ -195,10 +195,12 @@ where
                             // off): with it off, the overflow error
                             // surfaces instead of rewriting history.
                             if overflow
+                                && config.compaction_threshold.is_finite()
                                 && config.compaction_threshold > 0.0
                                 && overflow_round < MAX_OVERFLOW_COMPACTIONS
                             {
                                 overflow_round += 1;
+                                let before = cx.history.len();
                                 match compact_with_keep(
                                     cx,
                                     provider,
@@ -207,7 +209,22 @@ where
                                     &mut emit,
                                     KEEP_RECENT >> overflow_round,
                                 ) {
-                                    Ok(true) => continue,
+                                    Ok(true) => {
+                                        let kept = cx.history.len().saturating_sub(1);
+                                        let discarded = before.saturating_sub(kept);
+                                        emit(LoopEvent::ProviderRetry {
+                                            attempt: overflow_round,
+                                            max_attempts: MAX_OVERFLOW_COMPACTIONS,
+                                            wait_secs: 0,
+                                            wait_ms: 0,
+                                            requested_secs: None,
+                                            error: format!(
+                                                "context overflow; discarded {discarded} of \
+                                                 {before} history messages, kept {kept}"
+                                            ),
+                                        });
+                                        continue;
+                                    }
                                     Ok(false) => {}
                                     Err(kind) => {
                                         emit(LoopEvent::Error { kind: kind.clone() });

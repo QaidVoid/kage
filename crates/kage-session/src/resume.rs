@@ -286,7 +286,28 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
     // message fills it in.
     let mut pending_after: Option<usize> = None;
     for entry in entries {
-        let cost = pending_cost.take().filter(|cost| cost.entry == entry.id());
+        let cost = match &entry {
+            SessionEntry::Custom(custom) => {
+                let cost = if pending_cost
+                    .as_ref()
+                    .is_some_and(|cost| cost.entry == custom.id)
+                {
+                    pending_cost.take()
+                } else {
+                    None
+                };
+                if let Some(annotation) =
+                    crate::UsageCost::from_custom(custom).map_err(|source| SessionError::Io {
+                        path: path.to_path_buf(),
+                        source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
+                    })?
+                {
+                    pending_cost = Some(annotation);
+                }
+                cost
+            }
+            _ => pending_cost.take().filter(|cost| cost.entry == entry.id()),
+        };
         match entry {
             SessionEntry::Header(_) | SessionEntry::Branch(_) | SessionEntry::Label(_) => {}
             SessionEntry::Message(m) => {
@@ -350,11 +371,6 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
                     accounting_model = kage_core::canonical_model(&header.model);
                     own_marker_seen = true;
                 }
-                pending_cost =
-                    crate::UsageCost::from_custom(&c).map_err(|source| SessionError::Io {
-                        path: path.to_path_buf(),
-                        source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
-                    })?;
                 let rejected =
                     crate::RejectedUsage::from_custom(&c).map_err(|source| SessionError::Io {
                         path: path.to_path_buf(),

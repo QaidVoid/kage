@@ -512,6 +512,9 @@ impl Bridge {
     /// Fold one engine loop event into what the client sees: turn-end
     /// usage pairing, compaction phase updates, message echo, tool-name
     /// learning, the translated update stream, and the todo plan card.
+    /// A compaction error closes an open started phase, so the client's
+    /// compacting state does not stick whether the run continues or
+    /// ends.
     fn handle_loop_event(&mut self, session: SessionId, client_id: &str, event: &LoopEvent) {
         if let Some(update) = self.attempt_update(session, event) {
             self.send(session, client_id, update);
@@ -552,13 +555,9 @@ impl Bridge {
         if let LoopEvent::Error {
             kind: LoopError::Compaction { .. },
         } = event
+            && self.compacting_started.remove(&session)
         {
-            // The summarizer failed: close the phase now so the
-            // client's compacting state does not stick for the rest of
-            // the run, which continues.
-            if self.compacting_started.remove(&session) {
-                self.send(session, client_id, compaction_aborted());
-            }
+            self.send(session, client_id, compaction_aborted());
         }
         if let LoopEvent::MessageAppended { message } = event {
             self.echo(session, client_id, message);

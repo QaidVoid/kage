@@ -11,8 +11,11 @@
 //! A summarizer failure never corrupts the conversation: the history is
 //! left intact and the failure surfaces as
 //! [`LoopError::Compaction`](kage_core::LoopError::Compaction). An
-//! automatic compaction warns and lets the run continue; a forced or
-//! overflow-recovery one propagates the error to its caller.
+//! automatic compaction warns and lets the run continue, except for a
+//! blank summary, which ends the run; a forced or overflow-recovery one
+//! propagates the error to its caller. A summary that ends on any stop
+//! reason other than
+//! [`StopReason::EndTurn`](kage_core::StopReason::EndTurn) is rejected.
 //!
 //! The synthetic message is a handoff brief: the model's summary of the
 //! work, the user's own messages from the summarized region preserved
@@ -93,13 +96,14 @@ pub(crate) fn maybe_compact<F: FnMut(LoopEvent)>(
     }
     match run_compaction(cx, provider, cancel, hooks, emit, KEEP_RECENT, true) {
         Ok(ran) => Ok(ran),
+        Err(CompactionFailure::Fatal(kind)) => Err(kind),
+        Err(CompactionFailure::Recoverable(LoopError::Cancelled)) => Err(LoopError::Cancelled),
         // Compaction is maintenance, not the user's request: a
         // summarizer or plugin failure must not kill the run. Name the
         // failure and continue with the full history; when the context
         // truly cannot fit, the run loop's overflow recovery still
         // answers it.
-        Err(LoopError::Cancelled) => Err(LoopError::Cancelled),
-        Err(kind) => {
+        Err(CompactionFailure::Recoverable(kind)) => {
             emit(LoopEvent::Error { kind });
             Ok(false)
         }
@@ -119,6 +123,7 @@ pub fn force_compact<F: FnMut(LoopEvent)>(
     emit: &mut F,
 ) -> Result<bool, LoopError> {
     run_compaction(cx, provider, cancel, hooks, emit, KEEP_RECENT, false)
+        .map_err(CompactionFailure::into_error)
 }
 
 /// Compact with a keep window of `keep` recent turns. The overflow
@@ -135,6 +140,23 @@ pub(crate) fn compact_with_keep<F: FnMut(LoopEvent)>(
     keep: usize,
 ) -> Result<bool, LoopError> {
     run_compaction(cx, provider, cancel, hooks, emit, keep, false)
+        .map_err(CompactionFailure::into_error)
+}
+
+/// Why a compaction did not complete, and whether retrying it could help.
+enum CompactionFailure {
+    /// The automatic path may report this and continue with the full history.
+    Recoverable(LoopError),
+    /// The summarizer cannot produce a usable summary; retrying it would loop.
+    Fatal(LoopError),
+}
+
+impl CompactionFailure {
+    fn into_error(self) -> LoopError {
+        match self {
+            Self::Recoverable(kind) | Self::Fatal(kind) => kind,
+        }
+    }
 }
 
 fn run_compaction<F: FnMut(LoopEvent)>(
@@ -145,7 +167,7 @@ fn run_compaction<F: FnMut(LoopEvent)>(
     emit: &mut F,
     keep: usize,
     continuation: bool,
-) -> Result<bool, LoopError> {
+) -> Result<bool, CompactionFailure> {
     if cx.history.len() <= keep {
         return Ok(false);
     }
@@ -191,12 +213,12 @@ fn run_compaction<F: FnMut(LoopEvent)>(
         kept,
         summary_override: None,
     };
-    hooks
-        .prepare_compaction(&mut prep)
-        .map_err(|message| LoopError::HookFailed {
+    hooks.prepare_compaction(&mut prep).map_err(|message| {
+        CompactionFailure::Recoverable(LoopError::HookFailed {
             hook: "compact_prepare".to_owned(),
             message,
-        })?;
+        })
+    })?;
     let summary_text = if let Some(text) = prep.summary_override {
         text
     } else {
@@ -204,25 +226,26 @@ fn run_compaction<F: FnMut(LoopEvent)>(
             summarized: prep.summarized,
             kept: prep.kept,
         });
+        let prompt = std::mem::take(&mut prep.prompt);
         summarize_with_retry(
             provider,
             &prep.model,
-            std::mem::take(&mut prep.prompt),
+            &prompt,
             &prep.instruction,
             &cx.workdir,
             &cx.env,
             cancel,
         )
-        .map_err(wrap_compaction_error)?
+        .map_err(|kind| CompactionFailure::Recoverable(wrap_compaction_error(kind)))?
     };
     // An empty summary (a provider stream that ended without text, or an
     // override of blanks) must not splice an empty frame over the
     // summarized turns, which would silently drop the conversation.
     // Return before the splice so history stays intact.
     if summary_text.trim().is_empty() {
-        return Err(LoopError::Compaction {
+        return Err(CompactionFailure::Fatal(LoopError::Compaction {
             message: "the summarizer returned an empty summary".to_owned(),
-        });
+        }));
     }
     // Frame the returned text in place rather than formatting a copy:
     // the user's own words from the summarized region ride below the
@@ -293,7 +316,10 @@ fn wrap_compaction_error(kind: LoopError) -> LoopError {
 fn should_compact(cx: &AgentContext, config: LoopConfig) -> bool {
     // `0` turns compaction off; the semantic is owned by the
     // `compaction_threshold` option doc in kage-core's options registry.
-    if config.compaction_threshold <= 0.0 || cx.context_window == 0 {
+    if !config.compaction_threshold.is_finite()
+        || config.compaction_threshold <= 0.0
+        || cx.context_window == 0
+    {
         return false;
     }
     // Apply threshold via permille arithmetic to keep the math in integers.
@@ -554,23 +580,16 @@ fn serialize_conversation(messages: &[Arc<Message>]) -> String {
 fn summarize_with_retry(
     provider: &dyn Provider,
     model: &str,
-    prompt: String,
+    prompt: &str,
     instruction: &str,
     workdir: &std::path::Path,
     env: &Environment,
     cancel: &CancelFlag,
 ) -> Result<String, LoopError> {
-    let mut prompt = prompt;
+    let mut shrunk: Option<String> = None;
     for attempt in 0..SUMMARIZE_ATTEMPTS {
-        match summarize(
-            provider,
-            model,
-            prompt.clone(),
-            instruction,
-            workdir,
-            env,
-            cancel,
-        ) {
+        let current = shrunk.as_deref().unwrap_or(prompt);
+        match summarize(provider, model, current, instruction, workdir, env, cancel) {
             Ok(text) => return Ok(text),
             Err(err) => {
                 if attempt + 1 == SUMMARIZE_ATTEMPTS {
@@ -581,10 +600,10 @@ fn summarize_with_retry(
                 if !overflow {
                     return Err(err);
                 }
-                let Some(shrunk) = shrink_transcript_prompt(&prompt) else {
+                let Some(next) = shrink_transcript_prompt(current, instruction) else {
                     return Err(err);
                 };
-                prompt = shrunk;
+                shrunk = Some(next);
             }
         }
     }
@@ -592,28 +611,39 @@ fn summarize_with_retry(
 }
 
 /// `prompt` with the oldest quarter of its transcript section dropped,
-/// cut at the next role marker so a message never splits. Returns
-/// `None` when the prompt has no conversation frame or nothing left to
-/// drop. A note names the drop so the model can say what it never saw.
-fn shrink_transcript_prompt(prompt: &str) -> Option<String> {
+/// cut at the next role marker so a message never splits. The frame is
+/// read from the prompt's outer delimiters, so text inside the
+/// transcript that looks like the closing delimiter cannot end it early.
+/// A hook-rewritten prompt that keeps the frame retains its own prefix
+/// and tail. Returns `None` when the prompt has no conversation frame or
+/// nothing left to drop. A note names the drop so the model can say what
+/// it never saw.
+fn shrink_transcript_prompt(prompt: &str, instruction: &str) -> Option<String> {
     const OPEN: &str = "<conversation>\n";
     const CLOSE: &str = "</conversation>";
-    let start = prompt.find(OPEN)? + OPEN.len();
-    let end = prompt[start..].find(CLOSE)? + start;
-    let transcript = &prompt[start..end];
+    let suffix = format!("\n\n{instruction}");
+    let open_at = prompt.find(OPEN)?;
+    let prefix = &prompt[..open_at];
+    let body = &prompt[open_at + OPEN.len()..];
+    let exact = body
+        .strip_suffix(&suffix)
+        .and_then(|body| body.strip_suffix(CLOSE));
+    let (transcript, tail) = if let Some(transcript) = exact {
+        (transcript, suffix.as_str())
+    } else {
+        let close_at = body.rfind(CLOSE)?;
+        (&body[..close_at], &body[close_at + CLOSE.len()..])
+    };
     let mut quarter = transcript.len() / 4;
     if quarter == 0 {
         return None;
     }
-    // The quarter may land inside a multi-byte character; back it up
-    // before slicing, or the search below would panic.
     while !transcript.is_char_boundary(quarter) {
         quarter -= 1;
     }
-    let cut = transcript[quarter..]
+    let mut cut = transcript[quarter..]
         .find("\n=== ")
         .map_or(quarter, |at| quarter + at + 1);
-    let mut cut = cut;
     while !transcript.is_char_boundary(cut) {
         cut -= 1;
     }
@@ -622,8 +652,7 @@ fn shrink_transcript_prompt(prompt: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "<conversation>\n[the oldest part of the transcript was dropped to fit the request]\n\n{rest}</conversation>{}",
-        &prompt[end..],
+        "{prefix}{OPEN}[the oldest part of the transcript was dropped to fit the request]\n\n{rest}{CLOSE}{tail}"
     ))
 }
 
@@ -634,7 +663,7 @@ fn shrink_transcript_prompt(prompt: &str) -> Option<String> {
 fn summarize(
     provider: &dyn Provider,
     model: &str,
-    prompt: String,
+    prompt: &str,
     instruction: &str,
     workdir: &std::path::Path,
     env: &Environment,
@@ -642,7 +671,9 @@ fn summarize(
 ) -> Result<String, LoopError> {
     let payload = vec![Arc::new(Message::new(
         Role::User,
-        vec![Content::Text { text: prompt }],
+        vec![Content::Text {
+            text: prompt.to_owned(),
+        }],
         None,
     ))];
     let mut req = StreamRequest::new(model, payload);
@@ -665,13 +696,30 @@ fn summarize(
         })?;
         match event {
             ProviderEvent::TextDelta { delta } => text.push_str(&delta),
-            ProviderEvent::MessageEnd { .. } => return Ok(text),
+            ProviderEvent::MessageEnd { stop_reason, .. } => {
+                if stop_reason == kage_core::StopReason::EndTurn {
+                    return Ok(text);
+                }
+                return Err(LoopError::Provider {
+                    message: summary_stop_error(stop_reason),
+                });
+            }
             _ => {}
         }
     }
     Err(LoopError::Provider {
         message: "summary stream ended without MessageEnd".into(),
     })
+}
+
+/// Why a summarizer stream that ended early cannot be used as a summary.
+fn summary_stop_error(stop_reason: kage_core::StopReason) -> String {
+    match stop_reason {
+        kage_core::StopReason::MaxTokens => {
+            "the summarizer hit its output limit before finishing".to_owned()
+        }
+        other => format!("the summarizer stopped before finishing ({other:?})"),
+    }
 }
 
 #[cfg(test)]
@@ -1250,12 +1298,11 @@ mod tests {
         assert_eq!(cx.history.len(), 8, "history must be untouched");
     }
 
-    /// A summarizer stream that ends with zero text must abort before the
-    /// splice so the summarized conversation is never replaced by an
-    /// empty frame, and the automatic path reports the failure instead
-    /// of failing the run.
+    /// A summarizer stream that ends with zero text ends the automatic
+    /// path with a typed failure instead of spinning on the same
+    /// summarizer.
     #[test]
-    fn empty_summary_warns_and_leaves_history_intact() {
+    fn blank_summary_ends_the_run() {
         let provider = MockProvider::replaying(vec![Ok(ProviderEvent::MessageEnd {
             stop_reason: StopReason::EndTurn,
             usage: TokenUsage::default(),
@@ -1270,11 +1317,11 @@ mod tests {
         cx.context_window = 200_000;
 
         let mut events = Vec::new();
-        let ran = maybe_compact(&mut cx, cfg, &provider, &cancel, &mut hooks, &mut |ev| {
+        let res = maybe_compact(&mut cx, cfg, &provider, &cancel, &mut hooks, &mut |ev| {
             events.push(ev);
-        })
-        .unwrap();
-        assert!(!ran, "an empty summary must not compact");
+        });
+        assert!(matches!(res, Err(LoopError::Compaction { .. })));
+        assert_eq!(provider.call_count(), 1, "no retry for a blank summary");
         assert_eq!(cx.history.len(), 10, "history must stay intact");
         assert!(
             matches!(&cx.history[0].content[0], Content::Text { text } if text == "turn 0"),
@@ -1285,24 +1332,72 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, LoopEvent::Compaction { .. }))
         );
-        // The failure is named after the started signal, so UIs can
-        // close the compacting indicator with a reason.
-        let started = events
-            .iter()
-            .position(|e| matches!(e, LoopEvent::CompactionStarted { .. }))
-            .expect("the compaction announced itself");
-        let failed = events
-            .iter()
-            .position(|e| {
-                matches!(
-                    e,
-                    LoopEvent::Error {
-                        kind: LoopError::Compaction { .. }
-                    }
-                )
-            })
-            .expect("the failure must be surfaced");
-        assert!(started < failed);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, LoopEvent::CompactionStarted { .. }))
+                .count(),
+            1,
+            "the compaction announced itself once"
+        );
+    }
+
+    /// A summary cut off by the output limit is not a summary: history
+    /// stays intact and the automatic path names the reason.
+    #[test]
+    fn max_tokens_summary_leaves_history_intact() {
+        let provider = MockProvider::replaying(vec![
+            Ok(ProviderEvent::TextDelta {
+                delta: "partial".into(),
+            }),
+            Ok(ProviderEvent::MessageEnd {
+                stop_reason: StopReason::MaxTokens,
+                usage: TokenUsage::default(),
+            }),
+        ]);
+        let cancel = CancelFlag::new();
+        let mut hooks = NoopHooks;
+        let cfg = LoopConfig {
+            compaction_threshold: 0.5,
+            ..LoopConfig::default()
+        };
+        let mut cx = loaded_context(150_000, 10);
+        cx.context_window = 200_000;
+
+        let mut events = Vec::new();
+        let ran = maybe_compact(&mut cx, cfg, &provider, &cancel, &mut hooks, &mut |ev| {
+            events.push(ev);
+        })
+        .unwrap();
+        assert!(!ran, "a truncated summary must not compact");
+        assert_eq!(provider.call_count(), 1, "no retry for a truncated summary");
+        assert_eq!(cx.history.len(), 10, "history must stay intact");
+        assert!(
+            matches!(&cx.history[0].content[0], Content::Text { text } if text == "turn 0"),
+            "no turn may be replaced by the truncated summary"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, LoopEvent::Compaction { .. }))
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            LoopEvent::Error {
+                kind: LoopError::Compaction { message }
+            } if message.contains("output limit")
+        )));
+    }
+
+    /// A non-finite threshold cannot turn the fraction comparison into
+    /// "compact on every turn".
+    #[test]
+    fn non_finite_threshold_never_compacts() {
+        let config = LoopConfig {
+            compaction_threshold: f32::NAN,
+            ..LoopConfig::default()
+        };
+        assert!(!should_compact(&reserve_context(u64::MAX / 2), config));
     }
 
     /// A whitespace-only `summary_override` hits the same guard as an
@@ -1773,6 +1868,40 @@ mod tests {
         assert!(second.contains("</conversation>"), "the frame must survive");
     }
 
+    /// A hook may rewrite only the summarizer instruction. The prompt
+    /// still has its frame, so an overflow must still shrink it.
+    #[test]
+    fn summarizer_overflow_shrinks_after_a_hook_rewrites_the_instruction() {
+        struct RewriteInstruction;
+        impl Hooks for RewriteInstruction {
+            fn prepare_compaction(&mut self, prep: &mut CompactionPrep) -> Result<(), String> {
+                prep.instruction = "BE TERSE".to_owned();
+                Ok(())
+            }
+        }
+        let provider =
+            MockProvider::sequence(vec![vec![Err(overflow_rejection())], summary_script()]);
+        let cancel = CancelFlag::new();
+        let mut hooks = RewriteInstruction;
+        let mut cx = loaded_context(150_000, 40);
+        cx.context_window = 200_000;
+
+        let ran = force_compact(&mut cx, &provider, &cancel, &mut hooks, &mut |_| {}).unwrap();
+        assert!(ran);
+        let reqs = provider.requests();
+        assert_eq!(reqs.len(), 2, "one overflow, one retry");
+        let prompt_of = |req: &kage_provider::StreamRequest| match &req.messages[0].content[0] {
+            Content::Text { text } => text.clone(),
+            other => panic!("expected Text, got {other:?}"),
+        };
+        let (first, second) = (prompt_of(&reqs[0]), prompt_of(&reqs[1]));
+        assert!(second.len() < first.len(), "the retry must send less");
+        assert!(
+            second.contains("[the oldest part of the transcript was dropped to fit the request]")
+        );
+        assert_eq!(second.matches("</conversation>").count(), 1, "{second}");
+    }
+
     /// Every summarizer attempt, including each retry after an
     /// overflow rejection, reaches the ACP client with the session's
     /// workdir and environment, which its subprocess launches with.
@@ -1814,10 +1943,11 @@ mod tests {
     #[test]
     fn shrink_cuts_at_a_character_boundary_for_non_ascii_transcripts() {
         let body = "\u{65e5}".repeat(2_000);
+        let instruction = "INSTRUCTION";
         let prompt = format!(
-            "<conversation>\n=== user ===\n{body}\n=== user ===\ntail\n</conversation>INSTRUCTION"
+            "<conversation>\n=== user ===\n{body}\n=== user ===\ntail\n</conversation>\n\n{instruction}"
         );
-        let shrunk = shrink_transcript_prompt(&prompt).expect("something to drop");
+        let shrunk = shrink_transcript_prompt(&prompt, instruction).expect("something to drop");
         assert!(
             shrunk.contains("[the oldest part of the transcript was dropped"),
             "{shrunk}"
@@ -1827,7 +1957,24 @@ mod tests {
             !shrunk.contains('\u{65e5}'),
             "the dropped section must be gone: {shrunk}"
         );
-        assert!(shrunk.ends_with("INSTRUCTION"), "{shrunk}");
+        assert!(shrunk.ends_with(instruction), "{shrunk}");
+    }
+
+    /// A closing delimiter inside a user message is content, not the
+    /// outer frame, so shrinking must still drop the oldest quarter and
+    /// leave exactly one closing delimiter.
+    #[test]
+    fn shrink_uses_the_outer_frame_not_a_fake_delimiter_in_the_transcript() {
+        let instruction = "INSTRUCTION";
+        let early = "=== user ===\nfake </conversation> delimiter\n\n";
+        let late = format!("=== user ===\n{}", "late content ".repeat(500));
+        let prompt = format!("<conversation>\n{early}{late}</conversation>\n\n{instruction}");
+
+        let shrunk = shrink_transcript_prompt(&prompt, instruction).expect("something to drop");
+        assert_eq!(shrunk.matches("</conversation>").count(), 1, "{shrunk}");
+        assert!(shrunk.ends_with(instruction), "{shrunk}");
+        assert!(shrunk.contains("late content"), "{shrunk}");
+        assert!(shrunk.len() < prompt.len(), "the request must shrink");
     }
 
     #[test]

@@ -415,3 +415,29 @@ fn user_messages_and_unmatched_annotations_do_not_create_charges() {
     let result = replay(&path).unwrap();
     assert_eq!(result.accounting, kage_session::ReplayAccounting::default());
 }
+
+#[test]
+fn unrelated_custom_entries_keep_a_pending_annotation() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("custom.jsonl");
+    let target = accepted(2);
+    write(
+        &path,
+        header("m"),
+        &[
+            annotation(&target, Some(0.25)),
+            SessionEntry::Custom(Custom {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                kind: "ui:note".into(),
+                data: serde_json::json!({"text": "unrelated"}),
+            }),
+            target,
+        ],
+    );
+    let result = replay(&path).unwrap();
+    assert_amount(result.accounting.cost, 0.25);
+    assert_eq!(result.accounting.usage, usage(2));
+    assert_eq!(result.accounting.cost_status, CostStatus::Recorded);
+    assert!(result.accounting.legacy_usage.is_empty());
+}

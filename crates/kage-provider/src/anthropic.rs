@@ -100,7 +100,7 @@ impl AnthropicProvider {
     /// Headers every request carries: content type, the pinned API
     /// version, the `x-api-key` credential (skipped when no key is
     /// configured, e.g. local endpoints), then the configured extras in
-    /// key order.
+    /// key order. An extra replaces a header of the same name.
     fn request_headers(&self) -> Vec<(String, String)> {
         let credential = (!self.api_key.is_empty()).then(|| ("x-api-key", self.api_key.clone()));
         crate::headers::request_headers(

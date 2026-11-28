@@ -85,8 +85,9 @@ impl GeminiProvider {
 
     /// Headers every request carries: content type, the key header
     /// (skipped when no key is configured), then the configured extras
-    /// in key order. The key travels in a header, never the query
-    /// string, so it cannot leak through URL logging or proxy records.
+    /// in key order. An extra replaces a header of the same name. The
+    /// key travels in a header, never the query string, so it cannot
+    /// leak through URL logging or proxy records.
     fn request_headers(&self) -> Vec<(String, String)> {
         let credential =
             (!self.api_key.is_empty()).then(|| ("x-goog-api-key", self.api_key.clone()));

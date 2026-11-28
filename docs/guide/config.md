@@ -668,10 +668,11 @@ The song comes back in the answer's first `data` entry, as base64 in
 `b64_json`, as a `data:` URI in `url`, or as a link in `url`. kage
 fetches a link only when it is on the endpoint's own host, without the
 key and without following a redirect. A song that cannot be read, such
-as one linked on another host, still counts as made: the result says
-why and gives the link, which anyone holding it can fetch until the
-server drops it, so the link stays in the session. The seed the server
-used, and any note it sends, come with the result.
+as one linked on another host or one with invalid base64, still counts
+as made: the result says why, and any link the server sent stays in the
+session, where anyone holding it can fetch it until the server drops
+it. The seed the server used, and any note it sends, come with the
+result.
 
 Like a speech clip, the song stays in the session, and `/media` or the
 desktop plays and saves it. A call writes a file only when it names a

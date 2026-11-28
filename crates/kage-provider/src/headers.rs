@@ -5,17 +5,22 @@ use std::collections::BTreeMap;
 /// Headers every provider request carries: the protocol's `fixed`
 /// headers, the credential header when a key is configured (`None`
 /// for local endpoints with an empty key), then the configured
-/// extras in key order.
+/// extras in key order. An extra replaces a protocol or credential
+/// header of the same name, so only one value is ever sent.
 pub(crate) fn request_headers(
     fixed: &[(&'static str, String)],
     credential: Option<(&'static str, String)>,
     extras: &BTreeMap<String, String>,
 ) -> Vec<(String, String)> {
+    let configured = |name: &str| extras.keys().any(|key| key.eq_ignore_ascii_case(name));
     let mut headers: Vec<_> = fixed
         .iter()
+        .filter(|(name, _)| !configured(name))
         .map(|(name, value)| ((*name).to_owned(), value.clone()))
         .collect();
-    if let Some((name, value)) = credential {
+    if let Some((name, value)) = credential
+        && !configured(name)
+    {
         headers.push((name.to_owned(), value));
     }
     headers.extend(
@@ -131,6 +136,32 @@ mod tests {
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
         );
+    }
+
+    #[test]
+    fn a_configured_header_replaces_the_protocol_and_credential_header() {
+        let extras = BTreeMap::from([
+            ("Authorization".to_owned(), "Bearer mine".to_owned()),
+            ("Content-Type".to_owned(), "text/plain".to_owned()),
+        ]);
+        let headers = request_headers(
+            &[("content-type", "application/json".to_owned())],
+            Some(("authorization", "Bearer theirs".to_owned())),
+            &extras,
+        );
+        assert_eq!(
+            headers,
+            [
+                ("Authorization", "Bearer mine"),
+                ("Content-Type", "text/plain"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        );
+        let names: Vec<_> = headers
+            .iter()
+            .map(|(name, _)| name.to_lowercase())
+            .collect();
+        assert_eq!(names, ["authorization", "content-type"]);
     }
 
     #[test]

@@ -242,10 +242,45 @@ fn an_answer_without_a_song_is_an_error() {
     for body in [
         &br#"{"data":[]}"#[..],
         br#"{"data":[{"seed":1}]}"#,
-        br#"{"data":[{"b64_json":"!!!"}]}"#,
         b"not json",
     ] {
         let err = parse_answer(body, no_fetch).unwrap_err();
         assert!(matches!(err, ProviderError::Decode(_)), "{err:?}");
     }
+}
+
+#[test]
+fn an_invalid_base64_song_is_kept_as_unread_with_its_seed_and_notes() {
+    let answer = serde_json::json!({
+        "data": [{
+            "b64_json": "!!!",
+            "seed": 9,
+            "notice": "music-max was busy",
+        }],
+    });
+    let (result, _) = run(&request(), |_| {
+        vec![("200 OK", String::new(), json(&answer))]
+    });
+    let song = result.unwrap();
+    assert!(
+        matches!(&song.audio, Err(why) if why.contains("not valid base64")),
+        "{:?}",
+        song.audio
+    );
+    assert_eq!(song.seed, Some(9));
+    assert_eq!(song.note.as_deref(), Some("music-max was busy"));
+}
+
+#[test]
+fn an_invalid_data_uri_song_is_kept_as_unread() {
+    let answer = serde_json::json!({"data": [{"url": "data:audio/mpeg,notbase64"}]});
+    let (result, _) = run(&request(), |_| {
+        vec![("200 OK", String::new(), json(&answer))]
+    });
+    let song = result.unwrap();
+    assert!(
+        matches!(&song.audio, Err(why) if why.contains("not base64")),
+        "{:?}",
+        song.audio
+    );
 }

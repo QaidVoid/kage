@@ -26,7 +26,8 @@ pub struct MediaEndpoint {
     /// Sent as a bearer token. Empty sends no credential, for a server
     /// that needs none.
     pub api_key: String,
-    /// Extra headers sent on the request, after the protocol's own.
+    /// Extra headers sent on the request, replacing a protocol or
+    /// credential header of the same name.
     pub headers: BTreeMap<String, String>,
 }
 

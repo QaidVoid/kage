@@ -1304,6 +1304,16 @@ mod tests {
     fn a_client_that_stops_reading_is_cut_off_without_blocking_the_writer() {
         let (host_end, client_end) = UnixStream::pair().unwrap();
         let mut outgoing = Outgoing::start(host_end).unwrap();
+        outgoing.write_all(b"earlier output").unwrap();
+        outgoing.flush().unwrap();
+        let mut fds = [PollFd::new(client_end.as_fd(), PollFlags::POLLIN)];
+        poll(&mut fds, 5000u16).unwrap();
+        assert!(
+            fds[0]
+                .revents()
+                .unwrap_or(PollFlags::empty())
+                .contains(PollFlags::POLLIN)
+        );
         let started = Instant::now();
         let line = vec![b'x'; 64 * 1024];
         let mut refused = false;

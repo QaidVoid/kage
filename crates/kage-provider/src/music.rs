@@ -7,7 +7,7 @@
 //! a link in `url`. A link on the endpoint's own origin is fetched without
 //! the key and without following a redirect; a link anywhere else is not.
 //! A song the client cannot read was still made and paid for, so that is
-//! not an error: the answer says why and keeps the link.
+//! not an error: the answer says why and keeps any link.
 //!
 //! `n`, `response_format` and `duration` are never sent.
 
@@ -119,9 +119,19 @@ fn fetch_on_origin(
     media::fetch_link(url, "the song", deadline, timeout, cancel)
 }
 
+/// Why a song's bytes could not be read, without the `malformed
+/// response` prefix a decode error carries.
+fn unread_reason(error: ProviderError) -> String {
+    match error {
+        ProviderError::Decode(why) => why,
+        other => other.to_string(),
+    }
+}
+
 /// The song in an answer's first `data` entry. A `url` that is not a
-/// `data:` URI is handed to `fetch_link`; a cancel while it runs is an
-/// error, and any other failure to read the song is kept in the answer.
+/// `data:` URI is handed to `fetch_link`. A cancel is an error, as is
+/// an answer that names no song; any other failure to read the song's
+/// bytes is kept in the answer with the reason.
 fn parse_answer(
     body: &[u8],
     fetch_link: impl FnOnce(&str) -> Result<Vec<u8>, ProviderError>,
@@ -134,16 +144,15 @@ fn parse_answer(
     let field = |key: &str| first.get(key).and_then(serde_json::Value::as_str);
     let mut link = None;
     let bytes = if let Some(encoded) = field("b64_json") {
-        Ok(media::decode_base64(encoded, "the song")?)
+        media::decode_base64(encoded, "the song").map_err(unread_reason)
     } else if let Some(url) = field("url") {
         if let Some(uri) = url.strip_prefix("data:") {
-            Ok(media::decode_data_uri(uri, "the song")?)
+            media::decode_data_uri(uri, "the song").map_err(unread_reason)
         } else {
             link = Some(url.to_owned());
             match fetch_link(url) {
                 Err(ProviderError::Cancelled) => return Err(ProviderError::Cancelled),
-                Err(ProviderError::Decode(why)) => Err(why),
-                fetched => fetched.map_err(|error| error.to_string()),
+                fetched => fetched.map_err(unread_reason),
             }
         }
     } else {

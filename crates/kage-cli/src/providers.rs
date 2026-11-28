@@ -359,9 +359,10 @@ fn env_key(name: &str) -> Option<String> {
 /// `openai` on the `ChatGPT` backend with a renewable
 /// [`chatgpt::ChatGptBearer`] over the auth store at `path`, in the
 /// backend's request shape, offering the plan's cached models. Override
-/// headers merge after the backend's own, so a proxy can add to them.
-/// Bodies are zstd-compressed only on the backend itself, as the Codex
-/// CLI does, since a proxy in between may not decode them.
+/// headers merge after the backend's own, replacing one of the same
+/// name, so a proxy can add headers or replace the backend's own. Bodies
+/// are zstd-compressed only on the backend itself, as the Codex CLI
+/// does, since a proxy in between may not decode them.
 fn register_chatgpt(
     config: &kage_core::config::Config,
     oauth: &auth::OAuthCredential,
@@ -372,6 +373,13 @@ fn register_chatgpt(
     let mut headers = chatgpt::backend_headers(oauth.account_id.as_deref());
     if let Some(o) = ov {
         for (name, value) in &o.headers {
+            if let Some(existing) = headers
+                .keys()
+                .find(|key| key.eq_ignore_ascii_case(name))
+                .cloned()
+            {
+                headers.remove(&existing);
+            }
             headers.insert(name.clone(), value.clone());
         }
     }
@@ -913,6 +921,27 @@ mod tests {
         }
         assert!(!request.contains("content-encoding"), "{request}");
         assert!(request.ends_with('}'), "the whole body was read: {request}");
+    }
+
+    #[test]
+    fn configured_backend_header_replaces_the_chatgpt_one_case_insensitively() {
+        let (addr, server) = capture_one();
+        let config: kage_core::config::Config = toml::from_str(&format!(
+            r#"
+            [providers.openai]
+            base_url = "http://{addr}/backend-api/codex"
+            headers = {{ "OpenAI-Beta" = "custom" }}
+            [[providers.openai.models]]
+            id = "gpt-5.2"
+            "#
+        ))
+        .unwrap();
+        let mut registry = ProviderRegistry::new();
+        register_openai(&config, &chatgpt_store(), &|_| None, &mut registry);
+        stream_once(&registry, "openai/gpt-5.2");
+        let request = server.join().unwrap();
+        assert_eq!(request.matches("\r\nopenai-beta:").count(), 1, "{request}");
+        assert!(request.contains("\r\nopenai-beta: custom\r\n"), "{request}");
     }
 
     /// Key lookups (the image tool's among them) never hand a `ChatGPT`

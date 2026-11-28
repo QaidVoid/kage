@@ -10,7 +10,8 @@
 //!
 //! A song the server made but kage could not read, such as one linked on
 //! another host, is not a failure: the result says why and gives the
-//! link, which anyone holding it can fetch until the server drops it.
+//! link when the server sent one, which anyone holding it can fetch
+//! until the server drops it.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -72,7 +73,8 @@ impl GenerateMusicTool {
 
     /// The result text for `song`: what was made, where it was saved or
     /// why not, and what the server said. A song that could not be read
-    /// says so and gives its link, so it does not read as a file in hand.
+    /// says so and gives its link when there is one, so it does not read
+    /// as a file in hand.
     fn text(
         cx: &ToolContext<'_>,
         song: &GeneratedSong,
@@ -395,6 +397,28 @@ mod tests {
             output.text
         );
         assert!(!workdir.path().join("audio").exists());
+        assert_eq!(seen.count(), 1);
+    }
+
+    #[test]
+    fn a_song_with_invalid_base64_is_reported_as_unread_not_as_a_failed_call() {
+        let body = serde_json::json!({"data": [{"b64_json": "!!!", "seed": 5}]});
+        let (url, seen) = test_server::serve("application/json", body.to_string().into_bytes());
+        let workdir = tempfile::tempdir().unwrap();
+        let cancel = CancelFlag::new();
+        let cx = ToolContext::new(workdir.path(), &cancel);
+        let output = tool(&url)
+            .execute(serde_json::json!({ "prompt": "a lullaby" }), &cx)
+            .unwrap();
+        assert!(!output.is_error, "{}", output.text);
+        assert!(output.media.is_empty());
+        assert!(
+            output.text.contains("did not come back")
+                && output.text.contains("not valid base64")
+                && output.text.contains("Seed 5"),
+            "{}",
+            output.text
+        );
         assert_eq!(seen.count(), 1);
     }
 

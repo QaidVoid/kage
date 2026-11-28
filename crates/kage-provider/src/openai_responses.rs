@@ -190,7 +190,7 @@ impl OpenAiResponsesProvider {
     /// Headers every request carries: content type, the bearer
     /// credential (`token` from a [`crate::bearer::BearerSource`], else
     /// the API key, skipped when neither is set), then the configured
-    /// extras in key order.
+    /// extras in key order. An extra replaces a header of the same name.
     fn request_headers(&self, token: Option<&str>) -> Vec<(String, String)> {
         let credential = token
             .map(str::to_owned)
@@ -273,6 +273,11 @@ impl OpenAiResponsesProvider {
         cancel: &CancelFlag,
     ) -> Result<EventStream, ProviderError> {
         let mut headers = self.request_headers(token);
+        let configured = |name: &str| {
+            self.extra_headers
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(name))
+        };
         headers.extend(crate::headers::opencode_headers(
             &self.base_url,
             session,
@@ -280,10 +285,7 @@ impl OpenAiResponsesProvider {
         ));
         if self.chatgpt
             && let Some(session) = session
-            && !self
-                .extra_headers
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case("session-id"))
+            && !configured("session-id")
         {
             headers.push(("session-id".to_owned(), session.to_owned()));
         }
@@ -291,7 +293,9 @@ impl OpenAiResponsesProvider {
         let payload = if self.zstd {
             let compressed = zstd::stream::encode_all(json.as_slice(), ZSTD_LEVEL)
                 .map_err(|e| ProviderError::Transport(format!("compress the request: {e}")))?;
-            headers.push(("content-encoding".to_owned(), "zstd".to_owned()));
+            if !configured("content-encoding") {
+                headers.push(("content-encoding".to_owned(), "zstd".to_owned()));
+            }
             compressed
         } else {
             json
@@ -1931,62 +1935,78 @@ mod tests {
         assert_eq!(chatgpt["store"], false);
     }
 
-    /// A zstd provider compresses the body and says so; the `ChatGPT`
-    /// mode adds the session header.
+    /// A zstd provider compresses the body and says so once; the
+    /// `ChatGPT` mode adds the session header, and a configured content
+    /// encoding replaces the one kage would add. The body stays
+    /// compressed either way.
     #[test]
-    fn a_zstd_provider_sends_a_compressed_body_with_the_session_header() {
+    fn a_zstd_provider_sends_one_content_encoding_and_the_session_header() {
         use std::io::Write as _;
 
         const SSE: &str =
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: [DONE]\n\n";
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 8192];
-            let head_end = loop {
-                let n = conn.read(&mut buf).unwrap();
-                raw.extend_from_slice(&buf[..n]);
-                if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break at + 4;
+        for configured in [None, Some("identity")] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let head_end = loop {
+                    let n = conn.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).to_lowercase();
+                let length: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                while raw.len() < head_end + length {
+                    let n = conn.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
                 }
-            };
-            let head = String::from_utf8_lossy(&raw[..head_end]).to_lowercase();
-            let length: usize = head
-                .lines()
-                .find_map(|l| l.strip_prefix("content-length: "))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap();
-            while raw.len() < head_end + length {
-                let n = conn.read(&mut buf).unwrap();
-                raw.extend_from_slice(&buf[..n]);
+                let _ = conn.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{SSE}",
+                        SSE.len()
+                    )
+                    .as_bytes(),
+                );
+                (head, raw[head_end..head_end + length].to_vec())
+            });
+            let mut provider = OpenAiResponsesProvider::with_base_url("k", origin)
+                .for_chatgpt_backend()
+                .with_zstd_bodies();
+            if let Some(value) = configured {
+                provider = provider.with_extra_headers(BTreeMap::from([(
+                    "Content-Encoding".to_owned(),
+                    value.to_owned(),
+                )]));
             }
-            let _ = conn.write_all(
-                format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
-                     content-length: {}\r\nconnection: close\r\n\r\n{SSE}",
-                    SSE.len()
-                )
-                .as_bytes(),
+            let mut req = StreamRequest::new("gpt-5", vec![Arc::new(user_msg("hi"))]);
+            req.session = Some("ses-9".to_owned());
+            collect_ok(provider.stream(req, &CancelFlag::new()).unwrap());
+            let (head, body) = server.join().unwrap();
+            assert_eq!(head.matches("\r\ncontent-encoding:").count(), 1, "{head}");
+            let expected = configured.unwrap_or("zstd");
+            assert!(
+                head.contains(&format!("\r\ncontent-encoding: {expected}\r\n")),
+                "{head}"
             );
-            (head, raw[head_end..head_end + length].to_vec())
-        });
-        let provider = OpenAiResponsesProvider::with_base_url("k", origin)
-            .for_chatgpt_backend()
-            .with_zstd_bodies();
-        let mut req = StreamRequest::new("gpt-5", vec![Arc::new(user_msg("hi"))]);
-        req.session = Some("ses-9".to_owned());
-        collect_ok(provider.stream(req, &CancelFlag::new()).unwrap());
-        let (head, body) = server.join().unwrap();
-        assert!(head.contains("\r\ncontent-encoding: zstd\r\n"), "{head}");
-        assert!(head.contains("\r\nsession-id: ses-9\r\n"), "{head}");
-        let json: Value =
-            serde_json::from_slice(&zstd::stream::decode_all(body.as_slice()).unwrap()).unwrap();
-        assert_eq!(json["model"], "gpt-5");
-        assert_eq!(json["prompt_cache_key"], "ses-9");
+            assert!(head.contains("\r\nsession-id: ses-9\r\n"), "{head}");
+            let json: Value =
+                serde_json::from_slice(&zstd::stream::decode_all(body.as_slice()).unwrap())
+                    .unwrap();
+            assert_eq!(json["model"], "gpt-5");
+            assert_eq!(json["prompt_cache_key"], "ses-9");
+        }
     }
 
     #[test]

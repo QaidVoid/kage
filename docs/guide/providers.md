@@ -270,7 +270,9 @@ they belong only in the user config, not project config.
 `headers` adds HTTP headers to every request a provider sends. It
 works on built-in and catalog providers under `[providers.<id>]` and
 on custom providers under `[providers.custom.<id>]`, and the headers
-go out after kage's own:
+go out after kage's own. A header of the same name replaces kage's own.
+The exception is `anthropic-beta`, where kage joins the beta it needs
+with yours, so both are sent:
 
 ```toml
 [providers.zhipuai-coding-plan.headers]

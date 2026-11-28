@@ -141,7 +141,8 @@ impl OpenAiProvider {
 
     /// Headers every request carries: content type, the bearer
     /// credential (skipped when no key is configured, e.g. local
-    /// endpoints), then the configured extras in key order.
+    /// endpoints), then the configured extras in key order. An extra
+    /// replaces a header of the same name.
     fn request_headers(&self) -> Vec<(String, String)> {
         let credential = (!self.api_key.is_empty())
             .then(|| ("authorization", format!("Bearer {}", self.api_key)));

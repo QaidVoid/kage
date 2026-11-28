@@ -18,6 +18,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crossbeam_channel::Sender;
 use kage_core::environment::Environment;
@@ -140,8 +141,9 @@ struct Job {
 ///
 /// The wait selects on both the progress channel and `cancel`'s watch, so
 /// a tool that ignores cancellation cannot park the loop: on cancel the
-/// batch returns at once, every unfinished index gets a synthesized
-/// [`LoopError::Cancelled`] through `done`, and the workers are left to
+/// batch stops waiting, gives in-flight tools a short grace to report,
+/// answers every still-unfinished index with a synthesized
+/// [`LoopError::Cancelled`] through `done`, and leaves the workers to
 /// finish in the background (their late results land in a dropped
 /// receiver and are ignored).
 #[expect(
@@ -155,14 +157,16 @@ fn execute_live<F, D>(
     cancel: &CancelFlag,
     scope: &ToolScope,
     history: &[Arc<Message>],
+    grace_deadline: &mut Option<Instant>,
     emit: &mut F,
     mut done: D,
-) where
+) -> bool
+where
     F: FnMut(LoopEvent),
     D: FnMut(&mut F, usize, Result<ToolOutput, LoopError>),
 {
     if calls.is_empty() {
-        return;
+        return false;
     }
     for call in calls {
         emit(LoopEvent::ToolExecutionStart {
@@ -233,9 +237,26 @@ fn execute_live<F, D>(
     }
     drop(tx);
 
+    wait_for_calls(&rx, calls.len(), cancel, grace_deadline, emit, &mut done)
+}
+
+/// Wait for the batch's results or cancellation, then answer whatever is
+/// left. Returns whether cancellation ended the wait.
+fn wait_for_calls<F, D>(
+    rx: &crossbeam_channel::Receiver<Progress>,
+    total: usize,
+    cancel: &CancelFlag,
+    grace_deadline: &mut Option<Instant>,
+    emit: &mut F,
+    done: &mut D,
+) -> bool
+where
+    F: FnMut(LoopEvent),
+    D: FnMut(&mut F, usize, Result<ToolOutput, LoopError>),
+{
     let cancel_watch = cancel.watch();
-    let mut finished = vec![false; calls.len()];
-    let mut remaining = calls.len();
+    let mut finished = vec![false; total];
+    let mut remaining = total;
     let cancelled = loop {
         if cancel.is_cancelled() {
             break true;
@@ -249,6 +270,10 @@ fn execute_live<F, D>(
                 Ok(Progress::Done(index, result)) => {
                     finished[index] = true;
                     remaining -= 1;
+                    if cancel.is_cancelled() {
+                        done(emit, index, post_cancel_result(result));
+                        break true;
+                    }
                     done(emit, index, result);
                     if remaining == 0 {
                         break false;
@@ -259,16 +284,23 @@ fn execute_live<F, D>(
         }
     };
     if cancelled {
-        drain_cancel_grace(&rx, &mut finished, &mut remaining, emit, &mut done);
+        let deadline = *grace_deadline.get_or_insert_with(|| Instant::now() + CANCEL_GRACE);
+        drain_cancel_grace(rx, deadline, &mut finished, &mut remaining, emit, done);
     }
+    cancelled
 }
 
-/// Answer a cancelled batch: give in-flight tools a short grace window to
-/// land their real results, then answer every unreported call with
+/// Answer a cancelled batch: give in-flight tools until `deadline` to land
+/// their real results, then answer every unreported call with
 /// [`LoopError::Cancelled`]. The return happens without joining:
 /// stragglers finish in the background.
+///
+/// A result that lands after cancellation keeps the tool's own output but
+/// is marked as an error, so a cancelled call is never recorded as a
+/// success.
 fn drain_cancel_grace<F, D>(
     rx: &crossbeam_channel::Receiver<Progress>,
+    deadline: Instant,
     finished: &mut [bool],
     remaining: &mut usize,
     emit: &mut F,
@@ -277,9 +309,8 @@ fn drain_cancel_grace<F, D>(
     F: FnMut(LoopEvent),
     D: FnMut(&mut F, usize, Result<ToolOutput, LoopError>),
 {
-    let deadline = std::time::Instant::now() + CANCEL_GRACE;
     while *remaining > 0 {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             break;
         }
@@ -291,16 +322,33 @@ fn drain_cancel_grace<F, D>(
                 if !finished[index] {
                     finished[index] = true;
                     *remaining -= 1;
-                    done(emit, index, result);
+                    done(emit, index, post_cancel_result(result));
                 }
             }
-            Err(_) => break,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         }
     }
     for (index, reported) in finished.iter().enumerate() {
         if !reported {
             done(emit, index, Err(LoopError::Cancelled));
         }
+    }
+}
+
+/// Mark a result that arrived after cancellation as an error without
+/// discarding what the tool produced. An empty output gets the standard
+/// cancellation text so the result still says why it is an error.
+fn post_cancel_result(result: Result<ToolOutput, LoopError>) -> Result<ToolOutput, LoopError> {
+    match result {
+        Ok(mut output) => {
+            output.is_error = true;
+            if output.text.is_empty() {
+                output.text.push_str(TOOL_CANCELLED_TEXT);
+            }
+            Ok(output)
+        }
+        Err(kind) => Err(kind),
     }
 }
 
@@ -328,6 +376,9 @@ pub(crate) struct DispatchOutcome {
 /// Tool output standing in for a call that never produced one because the
 /// batch aborted (cancel or unrecoverable error). `is_error` so the model
 /// sees the call did not run; the text says why.
+///
+/// A cancellation carries `terminate` so it does not clear the batch's
+/// aggregate flag when a sibling failure ends the run.
 fn synthesized_output(error: &LoopError) -> ToolOutput {
     let text = match error {
         LoopError::Cancelled => TOOL_CANCELLED_TEXT.to_owned(),
@@ -337,7 +388,7 @@ fn synthesized_output(error: &LoopError) -> ToolOutput {
         is_error: true,
         text,
         structured: None,
-        terminate: false,
+        terminate: matches!(error, LoopError::Cancelled),
         media: Vec::new(),
     }
 }
@@ -490,6 +541,7 @@ pub(crate) fn dispatch_tool_calls<F: FnMut(LoopEvent)>(
     let mut results = Vec::with_capacity(pending.len());
     let mut all_terminate = !pending.is_empty();
     let mut error: Option<LoopError> = None;
+    let mut grace_deadline = None;
     for call in pending {
         let raw = if error.is_none() && !cancel.is_cancelled() {
             let pre = hooks.before_tool_call(&call.id, &call.name, &call.input);
@@ -499,16 +551,20 @@ pub(crate) fn dispatch_tool_calls<F: FnMut(LoopEvent)>(
                 Some(alone_output(&call.name))
             } else {
                 let mut result = None;
-                execute_live(
+                let cancelled = execute_live(
                     &[&call],
                     tools,
                     workdir,
                     cancel,
                     scope,
                     history,
+                    &mut grace_deadline,
                     emit,
                     |_, _, done| result = Some(done),
                 );
+                if cancelled {
+                    record_batch_error(&mut error, &LoopError::Cancelled);
+                }
                 match result.expect("one call yields one result") {
                     Ok(out) => Some(out),
                     Err(kind) => {
@@ -643,16 +699,21 @@ pub(crate) fn dispatch_tool_calls_parallel<F: FnMut(LoopEvent)>(
             }
         }
         let calls: Vec<&PendingToolCall> = to_run.iter().map(|&index| &pending[index]).collect();
-        execute_live(
+        let mut grace_deadline = None;
+        let cancelled = execute_live(
             &calls,
             tools,
             workdir,
             cancel,
             scope,
             history,
+            &mut grace_deadline,
             emit,
             |emit, index, raw| finish(emit, to_run[index], raw),
         );
+        if cancelled {
+            record_batch_error(&mut error, &LoopError::Cancelled);
+        }
     }
 
     DispatchOutcome {

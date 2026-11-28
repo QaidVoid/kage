@@ -11,10 +11,11 @@ use std::io::Read as _;
 use std::time::Duration;
 
 use kage_core::config::{SearchEngine, WebSearchConfig};
-use kage_core::{Risk, ToolOutput};
+use kage_core::{CancelFlag, Risk, ToolOutput};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::tool::run_cancellable;
 use crate::{Tool, ToolContext, ToolError, schema_for, ssrf};
 
 /// The variable the Brave Search key is read from by default.
@@ -125,29 +126,35 @@ impl Tool for WebSearchTool {
             .unwrap_or(self.config.count)
             .clamp(1, self.max_count().max(1));
         let timeout = Duration::from_millis(self.config.timeout_ms);
-        let mut results = match self.config.engine {
-            SearchEngine::Duckduckgo => duckduckgo(query, timeout)?,
+        let engine = self.config.engine;
+        let base = self.config.url.clone();
+        let api_key_env = self.config.api_key_env.clone();
+        let query = query.to_owned();
+        let output_query = query.clone();
+        let cancel = cx.cancel_flag().clone();
+        let mut results = run_cancellable(cx, move || match engine {
+            SearchEngine::Duckduckgo => duckduckgo(&query, timeout, &cancel),
             SearchEngine::Searxng => {
-                let base = self.config.url.as_deref().ok_or_else(|| {
+                let base = base.as_deref().ok_or_else(|| {
                     ToolError::Other(
                         "[tools.web_search] engine = \"searxng\" needs a url".to_owned(),
                     )
                 })?;
-                searxng(base, query, timeout)?
+                searxng(base, &query, timeout, &cancel)
             }
             SearchEngine::Brave => {
-                let env = self.config.api_key_env.as_deref().unwrap_or(BRAVE_KEY_ENV);
+                let env = api_key_env.as_deref().unwrap_or(BRAVE_KEY_ENV);
                 let key = std::env::var(env)
                     .ok()
                     .filter(|key| !key.is_empty())
                     .ok_or_else(|| {
                         ToolError::Other(format!("Brave Search needs a key: {env} is not set"))
                     })?;
-                brave(&key, query, count, timeout)?
+                brave(&key, &query, count, timeout, &cancel)
             }
-        };
+        })?;
         results.truncate(count);
-        Ok(output(query, &results))
+        Ok(output(&output_query, &results))
     }
 }
 
@@ -173,31 +180,57 @@ fn output(query: &str, results: &[SearchResult]) -> ToolOutput {
     }
 }
 
-fn get(url: &url::Url, headers: &[(&str, &str)], timeout: Duration) -> Result<String, ToolError> {
+fn get(
+    url: &url::Url,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+    cancel: &CancelFlag,
+) -> Result<String, ToolError> {
+    if cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
     let (agent, proxy) = ssrf::agent_and_proxy_for_url(
         ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .http_status_as_error(false),
         url,
     )?;
+    get_with_agent(&agent, proxy.as_ref(), url, headers, timeout, cancel)
+}
+
+fn get_with_agent(
+    agent: &ureq::Agent,
+    proxy: Option<&ureq::Proxy>,
+    url: &url::Url,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+    cancel: &CancelFlag,
+) -> Result<String, ToolError> {
+    if cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
     let mut all_headers = vec![("user-agent", "kage/0.1 (+https://github.com/QaidVoid/kage)")];
     all_headers.extend_from_slice(headers);
-    let response = ssrf::get(
-        &agent,
-        proxy.as_ref(),
-        url,
-        &all_headers,
-        timeout,
-        MAX_REDIRECTS,
-    )
-    .map_err(|e| ToolError::Other(format!("search failed: {e}")))?;
+    let response = ssrf::get(agent, proxy, url, &all_headers, timeout, MAX_REDIRECTS)
+        .map_err(|e| ToolError::Other(format!("search failed: {e}")))?;
     let status = response.status().as_u16();
-    let mut body = String::new();
-    response
-        .into_body()
-        .into_reader()
-        .take(MAX_BYTES)
-        .read_to_string(&mut body)
+    let mut reader = response.into_body().into_reader().take(MAX_BYTES);
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                return Err(ToolError::Other(format!("read search results: {e}")));
+            }
+        }
+    }
+    let body = String::from_utf8(bytes)
         .map_err(|e| ToolError::Other(format!("read search results: {e}")))?;
     if !(200..300).contains(&status) {
         let host = url.host_str().unwrap_or("the engine");
@@ -222,10 +255,14 @@ fn error_detail(body: &str) -> Option<String> {
     .find_map(|detail| detail.as_str().map(str::to_owned))
 }
 
-fn duckduckgo(query: &str, timeout: Duration) -> Result<Vec<SearchResult>, ToolError> {
+fn duckduckgo(
+    query: &str,
+    timeout: Duration,
+    cancel: &CancelFlag,
+) -> Result<Vec<SearchResult>, ToolError> {
     let mut url = url::Url::parse("https://html.duckduckgo.com/html/").expect("static url");
     url.query_pairs_mut().append_pair("q", query);
-    let page = get(&url, &[], timeout)?;
+    let page = get(&url, &[], timeout, cancel)?;
     let results = parse_duckduckgo(&page);
     if results.is_empty() && page.contains("anomaly") {
         return Err(ToolError::Other(
@@ -350,13 +387,18 @@ fn searxng_url(base: &str, query: &str) -> Result<url::Url, String> {
     Ok(endpoint)
 }
 
-fn searxng(base: &str, query: &str, timeout: Duration) -> Result<Vec<SearchResult>, ToolError> {
+fn searxng(
+    base: &str,
+    query: &str,
+    timeout: Duration,
+    cancel: &CancelFlag,
+) -> Result<Vec<SearchResult>, ToolError> {
     let url = searxng_url(base, query).map_err(ToolError::Other)?;
     let endpoint = match url.host_str() {
         Some(host) => format!("{host}{}", url.path()),
         None => "the SearXNG instance".to_owned(),
     };
-    let body = get(&url, &[], timeout)?;
+    let body = get(&url, &[], timeout, cancel)?;
     let json: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
         ToolError::Other(format!(
             "{endpoint} did not answer with JSON; enable the json format in its settings"
@@ -384,6 +426,7 @@ fn brave(
     query: &str,
     count: usize,
     timeout: Duration,
+    cancel: &CancelFlag,
 ) -> Result<Vec<SearchResult>, ToolError> {
     let mut url =
         url::Url::parse("https://api.search.brave.com/res/v1/web/search").expect("static url");
@@ -397,6 +440,7 @@ fn brave(
             ("x-subscription-token", key),
         ],
         timeout,
+        cancel,
     )?;
     let json: serde_json::Value = serde_json::from_str(&body)
         .map_err(|e| ToolError::Other(format!("Brave Search answered something else: {e}")))?;
@@ -424,6 +468,8 @@ fn parse_brave(json: &serde_json::Value) -> Vec<SearchResult> {
 
 #[cfg(test)]
 mod tests {
+    use crate::ToolError;
+
     use super::{output, parse_brave, parse_duckduckgo, result_url, searxng_url};
 
     #[test]
@@ -494,6 +540,68 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(searxng.max_count(), 50);
+    }
+
+    #[test]
+    fn a_cancelled_search_stops_before_the_engine() {
+        use crate::{Tool as _, ToolContext};
+
+        let cancel = kage_core::CancelFlag::new();
+        cancel.cancel();
+        let err = super::WebSearchTool::default()
+            .execute(
+                serde_json::json!({"query": "x"}),
+                &ToolContext::new(std::path::Path::new("."), &cancel),
+            )
+            .unwrap_err();
+        assert!(matches!(err, ToolError::Cancelled), "{err:?}");
+    }
+
+    #[test]
+    fn a_cancelled_search_stops_waiting_for_a_stalled_server() {
+        use std::io::Write as _;
+        use std::net::TcpListener;
+        use std::path::Path;
+        use std::time::{Duration, Instant};
+
+        use crate::ToolContext;
+        use crate::tool::run_cancellable;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        let cancel = kage_core::CancelFlag::new();
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            flag.cancel();
+        });
+        let agent = crate::ssrf::guarded_agent_allowing(
+            ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(10)))
+                .http_status_as_error(false)
+                .build(),
+            addr,
+        );
+        let url = url::Url::parse(&format!("http://{addr}/")).unwrap();
+        let cx_cancel = cancel.clone();
+        let cx = ToolContext::new(Path::new("/tmp"), &cx_cancel);
+        let started = Instant::now();
+        let err = run_cancellable(&cx, move || {
+            super::get_with_agent(&agent, None, &url, &[], Duration::from_secs(10), &cancel)
+        })
+        .unwrap_err();
+        assert!(matches!(err, ToolError::Cancelled), "{err:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the search waited {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -568,6 +676,7 @@ mod tests {
         let results = super::duckduckgo(
             "rust programming language",
             std::time::Duration::from_secs(20),
+            &kage_core::CancelFlag::new(),
         )
         .unwrap();
         assert!(results.len() >= 3, "{results:?}");

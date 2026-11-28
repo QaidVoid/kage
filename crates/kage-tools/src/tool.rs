@@ -314,3 +314,34 @@ impl<'a> ToolContext<'a> {
         }
     }
 }
+
+/// Run `work` on a helper thread and return its result, or
+/// [`ToolError::Cancelled`] as soon as `cx` reports cancellation.
+///
+/// The helper thread is not joined. A cancelled operation keeps running in
+/// the background until it finishes or its own timeout expires, so the
+/// caller stops waiting at once instead of blocking on a network read that
+/// has not returned.
+pub(crate) fn run_cancellable<T, F>(cx: &ToolContext<'_>, work: F) -> Result<T, ToolError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, ToolError> + Send + 'static,
+{
+    if cx.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+    let watch = cx.cancel_flag().watch();
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("kage-tool-io".to_owned())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(ToolError::Io)?;
+    crossbeam_channel::select! {
+        recv(rx) -> result => {
+            result.map_err(|_| ToolError::Other("tool worker stopped".to_owned()))?
+        }
+        recv(watch.receiver()) -> _ => Err(ToolError::Cancelled),
+    }
+}

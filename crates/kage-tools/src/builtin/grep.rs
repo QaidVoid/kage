@@ -100,6 +100,9 @@ impl Tool for GrepTool {
         cx: &ToolContext<'_>,
     ) -> Result<ToolOutput, ToolError> {
         let input: GrepInput = serde_json::from_value(input)?;
+        if cx.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
         let root = match &input.path {
             Some(p) => cx.resolve_path(Path::new(p))?,
             None => cx.workdir().to_path_buf(),
@@ -143,9 +146,14 @@ impl Tool for GrepTool {
                 max_line_chars: self.max_line_chars,
                 path: &path,
                 root: &root,
+                cancel: cx.cancel_flag(),
                 hit_cap: false,
+                cancelled: false,
             };
             let _ = searcher.search_path(&matcher, &path, &mut sink);
+            if sink.cancelled {
+                return Err(ToolError::Cancelled);
+            }
             if sink.hit_cap {
                 hit_cap = true;
                 break 'walk;
@@ -182,13 +190,22 @@ struct MatchSink<'a> {
     max_line_chars: usize,
     path: &'a Path,
     root: &'a Path,
+    cancel: &'a kage_core::CancelFlag,
     hit_cap: bool,
+    cancelled: bool,
 }
 
 impl Sink for MatchSink<'_> {
     type Error = std::io::Error;
 
     fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        if self.cancel.is_cancelled() {
+            self.cancelled = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "cancelled",
+            ));
+        }
         if *self.total >= self.max {
             self.hit_cap = true;
             return Ok(false);
@@ -397,6 +414,73 @@ mod tests {
         let structured = out.structured.unwrap();
         assert_eq!(structured["matches"], 1);
         assert_eq!(structured["truncated"], true);
+    }
+
+    #[test]
+    fn a_cancelled_grep_reports_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        populate(dir.path());
+        let cancel = CancelFlag::new();
+        cancel.cancel();
+        let cx = ToolContext::new(dir.path(), &cancel);
+        let err = GrepTool::default()
+            .execute(serde_json::json!({"pattern":"alpha"}), &cx)
+            .unwrap_err();
+        assert!(matches!(err, ToolError::Cancelled));
+    }
+
+    /// Sets the cancel flag as the first match reaches the sink, so the
+    /// searcher must stop from inside the sink rather than between files.
+    struct CancelsOnFirstMatch<'a, 'b> {
+        inner: &'b mut MatchSink<'a>,
+        cancel: CancelFlag,
+    }
+
+    impl Sink for CancelsOnFirstMatch<'_, '_> {
+        type Error = std::io::Error;
+
+        fn matched(
+            &mut self,
+            searcher: &Searcher,
+            mat: &SinkMatch<'_>,
+        ) -> Result<bool, Self::Error> {
+            self.cancel.cancel();
+            self.inner.matched(searcher, mat)
+        }
+    }
+
+    #[test]
+    fn cancellation_inside_the_sink_stops_the_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        fs::write(&path, "needle\nneedle\n").unwrap();
+        let matcher = RegexMatcherBuilder::new().build("needle").unwrap();
+        let cancel = CancelFlag::new();
+        let mut hits = Vec::new();
+        let mut total = 0u64;
+        let mut sink = MatchSink {
+            matcher: &matcher,
+            hits: &mut hits,
+            total: &mut total,
+            max: 100,
+            max_line_chars: 100,
+            path: &path,
+            root: dir.path(),
+            cancel: &cancel,
+            hit_cap: false,
+            cancelled: false,
+        };
+        let mut wrapper = CancelsOnFirstMatch {
+            inner: &mut sink,
+            cancel: cancel.clone(),
+        };
+        let mut searcher = SearcherBuilder::new().build();
+        assert!(
+            searcher.search_path(&matcher, &path, &mut wrapper).is_err(),
+            "the searcher kept going after cancellation"
+        );
+        drop(wrapper);
+        assert!(sink.cancelled);
     }
 
     #[test]

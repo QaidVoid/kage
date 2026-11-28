@@ -3369,6 +3369,7 @@ name = "kage-tools"
 version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
+ "crossbeam-channel",
  "globset",
  "grep",
  "html2text",

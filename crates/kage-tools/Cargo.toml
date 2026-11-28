@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+crossbeam-channel.workspace = true
 globset.workspace = true
 grep.workspace = true
 html2text.workspace = true

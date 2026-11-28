@@ -1002,6 +1002,70 @@ fn mid_batch_cancel_synthesizes_remaining_results() {
     assert_eq!(ends, 3, "every call in the batch gets a ToolCallEnd");
 }
 
+/// Tool that asks the loop to stop after a clean result.
+#[derive(Debug)]
+struct TerminateTool;
+
+impl Tool for TerminateTool {
+    fn name(&self) -> &'static str {
+        "terminate"
+    }
+    fn description(&self) -> &'static str {
+        "signals a clean stop"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn risk(&self) -> Risk {
+        Risk::Read
+    }
+    fn execute(
+        &self,
+        _input: serde_json::Value,
+        _cx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput {
+            is_error: false,
+            text: "done".into(),
+            structured: None,
+            terminate: true,
+            media: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn a_synthesized_cancel_keeps_the_batch_terminate_flag() {
+    let tools = ToolRegistry::new()
+        .with(Arc::new(TerminateTool))
+        .with(Arc::new(CancelTool))
+        .with(Arc::new(EchoTool));
+    let cancel = CancelFlag::new();
+    let parent = MessageId::new();
+    let mut hooks = NoopHooks;
+
+    let outcome = dispatch_tool_calls(
+        vec![
+            pending("terminate", serde_json::json!({})),
+            pending("cancel", serde_json::json!({})),
+            pending("echo", serde_json::json!({})),
+        ],
+        &tools,
+        std::path::Path::new("/tmp"),
+        &cancel,
+        &ToolScope::default(),
+        &[],
+        parent,
+        &mut hooks,
+        &mut |_| {},
+    );
+    assert_eq!(outcome.error, Some(LoopError::Cancelled));
+    assert!(
+        outcome.all_terminate,
+        "a synthesized cancellation cleared the aggregate terminate flag"
+    );
+}
+
 /// Tool that panics, standing in for a tool bug blowing up its thread.
 #[derive(Debug)]
 struct PanicTool;
@@ -1620,6 +1684,115 @@ impl Tool for SleepsIgnoringCancel {
     }
 }
 
+/// Waits for cancellation, then sleeps `delay` before returning its real
+/// output, standing in for a tool that cleans up after a cancel.
+#[derive(Debug)]
+struct ReturnsAfterCancel {
+    started: Arc<std::sync::Barrier>,
+    delay: std::time::Duration,
+}
+
+impl Tool for ReturnsAfterCancel {
+    fn name(&self) -> &'static str {
+        "returns_after_cancel"
+    }
+    fn description(&self) -> &'static str {
+        "returns its real output after cancellation"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn risk(&self) -> Risk {
+        Risk::Read
+    }
+    fn execute(
+        &self,
+        _input: serde_json::Value,
+        cx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError> {
+        self.started.wait();
+        while !cx.is_cancelled() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        std::thread::sleep(self.delay);
+        Ok(ToolOutput {
+            is_error: false,
+            text: "finished after cancel".into(),
+            structured: None,
+            terminate: false,
+            media: Vec::new(),
+        })
+    }
+}
+
+/// A tool that returns its real output after cancellation keeps that
+/// output, but the result is an error and the batch reports cancellation.
+#[test]
+fn a_tool_returning_after_cancellation_keeps_its_output_as_an_error() {
+    let delay = std::time::Duration::from_millis(150);
+    for dispatch in [dispatch_tool_calls, dispatch_tool_calls_parallel] {
+        let started = Arc::new(std::sync::Barrier::new(2));
+        let tools = ToolRegistry::new().with(Arc::new(ReturnsAfterCancel {
+            started: Arc::clone(&started),
+            delay,
+        }));
+        let cancel = CancelFlag::new();
+        let flag = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            started.wait();
+            flag.cancel();
+        });
+        let mut hooks = NoopHooks;
+        let start = std::time::Instant::now();
+        let outcome = dispatch(
+            vec![pending("returns_after_cancel", serde_json::json!({}))],
+            &tools,
+            std::path::Path::new("/tmp"),
+            &cancel,
+            &ToolScope::default(),
+            &[],
+            MessageId::new(),
+            &mut hooks,
+            &mut |_| {},
+        );
+        canceller.join().unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(outcome.error, Some(LoopError::Cancelled), "{elapsed:?}");
+        assert_eq!(outcome.results.len(), 1);
+        match &outcome.results[0].content[0] {
+            Content::ToolResultBlock {
+                output, is_error, ..
+            } => {
+                assert!(*is_error);
+                assert_eq!(output, "finished after cancel");
+            }
+            other => panic!("unexpected content: {other:?}"),
+        }
+        assert!(elapsed >= delay, "the grace ended too early: {elapsed:?}");
+        assert!(elapsed < CANCEL_GRACE, "the grace did not end: {elapsed:?}");
+    }
+}
+
+#[test]
+fn a_late_empty_result_gets_the_cancellation_text() {
+    let output = post_cancel_result(Ok(ToolOutput {
+        is_error: false,
+        text: String::new(),
+        structured: None,
+        terminate: true,
+        media: Vec::new(),
+    }))
+    .unwrap();
+    assert!(output.is_error);
+    assert_eq!(output.text, TOOL_CANCELLED_TEXT);
+    assert!(output.terminate, "the tool's terminate flag is kept");
+
+    assert!(matches!(
+        post_cancel_result(Err(LoopError::Cancelled)),
+        Err(LoopError::Cancelled)
+    ));
+}
+
 /// A non-cooperative tool must not park the dispatch: cancel trips out of
 /// the wait and every unfinished call gets a synthesized Cancelled result.
 #[test]
@@ -1649,8 +1822,8 @@ fn cancelable_wait_aborts_a_parallel_batch_that_ignores_cancel() {
     );
     let elapsed = start.elapsed();
     assert!(
-        elapsed < std::time::Duration::from_secs(1),
-        "dispatch parked on a tool that ignores cancel: {elapsed:?}"
+        elapsed >= CANCEL_GRACE && elapsed < CANCEL_GRACE + std::time::Duration::from_secs(1),
+        "dispatch did not wait one grace period: {elapsed:?}"
     );
     assert_eq!(outcome.error, Some(LoopError::Cancelled));
     assert_eq!(outcome.results.len(), 2);
@@ -1696,11 +1869,51 @@ fn cancelable_wait_aborts_a_sequential_batch_that_ignores_cancel() {
     );
     let elapsed = start.elapsed();
     assert!(
-        elapsed < std::time::Duration::from_secs(1),
-        "dispatch parked on a tool that ignores cancel: {elapsed:?}"
+        elapsed >= CANCEL_GRACE && elapsed < CANCEL_GRACE + std::time::Duration::from_secs(1),
+        "dispatch did not wait one grace period: {elapsed:?}"
     );
     assert_eq!(outcome.error, Some(LoopError::Cancelled));
     assert_eq!(outcome.results.len(), 2);
+    assert!(outcome.results.iter().all(|m| matches!(
+        &m.content[0],
+        Content::ToolResultBlock { is_error: true, .. }
+    )));
+}
+
+/// Queued sequential calls share one grace deadline, so cancellation
+/// latency does not grow with the size of the batch.
+#[test]
+fn a_cancelled_sequential_batch_waits_one_grace_for_all_queued_calls() {
+    let tools = ToolRegistry::new().with(Arc::new(SleepsIgnoringCancel { millis: 5_000 }));
+    let cancel = CancelFlag::new();
+    let canceller = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        canceller.cancel();
+    });
+    let calls = (0..5)
+        .map(|i| pending("ignores_cancel", serde_json::json!({"i": i})))
+        .collect();
+    let mut hooks = NoopHooks;
+    let start = std::time::Instant::now();
+    let outcome = dispatch_tool_calls(
+        calls,
+        &tools,
+        std::path::Path::new("/tmp"),
+        &cancel,
+        &ToolScope::default(),
+        &[],
+        MessageId::new(),
+        &mut hooks,
+        &mut |_| {},
+    );
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed >= CANCEL_GRACE && elapsed < CANCEL_GRACE + std::time::Duration::from_secs(1),
+        "five queued calls did not share one grace period: {elapsed:?}"
+    );
+    assert_eq!(outcome.error, Some(LoopError::Cancelled));
+    assert_eq!(outcome.results.len(), 5);
     assert!(outcome.results.iter().all(|m| matches!(
         &m.content[0],
         Content::ToolResultBlock { is_error: true, .. }

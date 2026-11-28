@@ -13,11 +13,12 @@ use std::io::Read;
 use std::time::Duration;
 
 use kage_core::tools_config::MAX_TOOL_BYTES;
-use kage_core::{Risk, ToolOutput};
+use kage_core::{CancelFlag, Risk, ToolOutput};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::ssrf;
+use crate::tool::run_cancellable;
 use crate::{Tool, ToolContext, ToolError, schema_for};
 
 /// Input shape for the `web_fetch` tool.
@@ -143,16 +144,22 @@ impl Tool for WebFetchTool {
             }
         }
         let max_bytes = effective_max_bytes(input.max_bytes, self.max_bytes, self.max_bytes_limit);
+        let timeout = self.timeout;
+        let max_redirects = self.max_redirects;
         let (agent, proxy) =
-            ssrf::agent_and_proxy_for_url(agent_config(self.timeout, self.max_redirects), &parsed)?;
-        fetch(
-            &agent,
-            proxy.as_ref(),
-            &parsed,
-            max_bytes,
-            self.timeout,
-            self.max_redirects,
-        )
+            ssrf::agent_and_proxy_for_url(agent_config(timeout, max_redirects), &parsed)?;
+        let cancel = cx.cancel_flag().clone();
+        run_cancellable(cx, move || {
+            fetch(
+                &agent,
+                proxy.as_ref(),
+                &parsed,
+                max_bytes,
+                timeout,
+                max_redirects,
+                &cancel,
+            )
+        })
     }
 }
 
@@ -181,7 +188,11 @@ fn fetch(
     max_bytes: u64,
     timeout: Duration,
     max_redirects: u32,
+    cancel: &CancelFlag,
 ) -> Result<ToolOutput, ToolError> {
+    if cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
     let response = ssrf::get(
         agent,
         proxy,
@@ -215,12 +226,23 @@ fn fetch(
     let mut reader = response.into_body().into_reader();
     let mut buf = Vec::new();
     let mut taken = (&mut reader).take(max_bytes.saturating_add(1));
-    // A read error here means the body arrived incomplete; surface
-    // it rather than hand the model a silently-truncated page as a
-    // success. (Size-capping is the `take` above, not an error.)
-    taken
-        .read_to_end(&mut buf)
-        .map_err(|e| ToolError::Other(format!("read body from {}: {e}", parsed.as_str())))?;
+    let mut chunk = [0u8; 8192];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        match taken.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                return Err(ToolError::Other(format!(
+                    "read body from {}: {e}",
+                    parsed.as_str()
+                )));
+            }
+        }
+    }
     let truncated = u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes;
     if truncated {
         buf.truncate(usize::try_from(max_bytes).unwrap_or(buf.len()));
@@ -373,7 +395,15 @@ mod tests {
         let agent =
             ssrf::guarded_agent_allowing(agent_config(timeout, MAX_REDIRECTS).build(), addr);
         let url = url::Url::parse(&format!("http://{addr}{path}")).unwrap();
-        fetch(&agent, None, &url, max_bytes, timeout, MAX_REDIRECTS)
+        fetch(
+            &agent,
+            None,
+            &url,
+            max_bytes,
+            timeout,
+            MAX_REDIRECTS,
+            &CancelFlag::new(),
+        )
     }
 
     #[test]
@@ -425,6 +455,50 @@ mod tests {
         let err = fetch_from(addr, "/", Duration::from_millis(300)).unwrap_err();
         assert!(err.to_string().contains("timed out"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_cancelled_fetch_stops_waiting_for_a_stalled_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(5));
+                drop(stream);
+            }
+        });
+        let cancel = CancelFlag::new();
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            flag.cancel();
+        });
+        let agent = ssrf::guarded_agent_allowing(
+            agent_config(Duration::from_secs(10), MAX_REDIRECTS).build(),
+            addr,
+        );
+        let url = url::Url::parse(&format!("http://{addr}/")).unwrap();
+        let cx_cancel = cancel.clone();
+        let cx = ToolContext::new(std::path::Path::new("/tmp"), &cx_cancel);
+        let started = Instant::now();
+        let err = run_cancellable(&cx, move || {
+            fetch(
+                &agent,
+                None,
+                &url,
+                DEFAULT_MAX_BYTES,
+                Duration::from_secs(10),
+                MAX_REDIRECTS,
+                &cancel,
+            )
+        })
+        .unwrap_err();
+        assert!(matches!(err, ToolError::Cancelled), "{err:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the fetch waited {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

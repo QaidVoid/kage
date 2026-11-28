@@ -333,11 +333,12 @@ impl Iterator for ChannelStream {
 /// so the channel closes as soon as the task ends even if the Lua GC
 /// has not yet released the closure.
 ///
-/// `cancel` is observed cooperatively: the `emit` callback raises when
-/// the flag is set so a streaming handler unwinds, and the table and
-/// iterator drain loops break. The foreground iterator already returns
-/// `Cancelled` promptly through [`make_cancelable`]; this bounds the
-/// task so it does not linger after the turn is abandoned.
+/// `cancel` stops the handler even when it never emits: the `emit`
+/// callback raises when the flag is set, the table and iterator drain
+/// loops break, and a watcher aborts the driven coroutine and the work
+/// it awaits. The foreground iterator returns `Cancelled` promptly
+/// through [`make_cancelable`]; this bounds the task so it does not
+/// linger after the turn is abandoned.
 fn run_handler(
     lua: &Lua,
     handler_key: &Arc<RegistryKey>,
@@ -351,26 +352,40 @@ fn run_handler(
     let lua_req = json_to_lua(lua, req)?;
     let tx = Arc::new(tx);
     let emit = emit_function(lua, Arc::downgrade(&tx), sink.clone(), cancel.clone())?;
-    let run = tasks::drive::<Value>(lua, handler, (lua_req, emit))?;
+    let abort = Arc::new(tasks::Abort::default());
+    let run = tasks::drive_until::<Value>(lua, handler, (lua_req, emit), Arc::clone(&abort))?;
     let sink = sink.clone();
     let cancel = cancel.clone();
+    let watch = cancel.watch();
     let scope = scope.clone();
+    let (finished_tx, finished_rx) = crossbeam_channel::bounded::<()>(1);
+    let watcher_abort = Arc::clone(&abort);
     tasks::spawn(
         lua,
         crate::capabilities::OwnerScoped::new(
             scope.current,
             scope.owner,
             Box::pin(async move {
-                let finished = match run.await {
-                    Ok(result) => forward_result(result, &tx, &sink, &cancel),
-                    Err(err) => Err(err),
+                let work = async move {
+                    let finished = match run.await {
+                        Ok(result) => forward_result(result, &tx, &sink, &cancel),
+                        Err(err) => Err(err),
+                    };
+                    if let Err(err) = finished {
+                        let _ = tx.send(Err(classify_raised(&err)));
+                    }
                 };
-                if let Err(err) = finished {
-                    let _ = tx.send(Err(classify_raised(&err)));
-                }
+                let _ = tasks::abortable(work, abort).await;
+                drop(finished_tx);
             }),
         ),
     );
+    std::thread::spawn(move || {
+        crossbeam_channel::select! {
+            recv(watch.receiver()) -> _ => watcher_abort.abort(),
+            recv(finished_rx) -> _ => {}
+        }
+    });
     Ok(())
 }
 
@@ -913,6 +928,59 @@ mod tests {
             "expected Cancelled, got {after:?}"
         );
         assert!(stream.next().is_none(), "stream fuses after cancel");
+    }
+
+    #[test]
+    fn cancelled_provider_stops_a_handler_that_never_emits() {
+        use kage_provider::ProviderError;
+
+        let rt = granted_runtime();
+        eval_provider(
+            &rt,
+            r"
+            ticks = 0
+            kage.register_provider({
+                id = 'quiet',
+                stream = function()
+                    while true do
+                        ticks = ticks + 1
+                        kage.sleep_ms(10)
+                    end
+                end,
+            })
+            ",
+        )
+        .unwrap();
+        let provider = rt.registered_providers().pop().unwrap();
+        let cancel = CancelFlag::new();
+        let mut stream = provider
+            .stream(kage_provider::StreamRequest::new("m", vec![]), &cancel)
+            .unwrap();
+        let ticks = || {
+            rt.eval_plugin("t", "return ticks")
+                .unwrap()
+                .as_i64()
+                .unwrap()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ticks() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the handler never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        cancel.cancel();
+        let after = stream.next().expect("an item after cancel");
+        assert!(
+            matches!(after, Err(ProviderError::Cancelled)),
+            "expected Cancelled, got {after:?}"
+        );
+        assert!(stream.next().is_none(), "stream fuses after cancel");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let stopped = ticks();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(ticks(), stopped, "the handler kept running after cancel");
     }
 
     #[test]

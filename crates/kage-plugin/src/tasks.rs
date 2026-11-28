@@ -198,7 +198,7 @@ pub(crate) fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let shared = Arc::new(Mutex::new(Shared {
         queue: VecDeque::new(),
         closed: false,
-        abandoned: false,
+        abandoned: Arc::new(AtomicBool::new(false)),
         waker: None,
     }));
     (Sender(Arc::clone(&shared)), Receiver(shared))
@@ -208,8 +208,7 @@ struct Shared<T> {
     queue: VecDeque<T>,
     /// The sender is gone, so nothing more arrives.
     closed: bool,
-    /// The receiver is gone, so nothing sent is read.
-    abandoned: bool,
+    abandoned: Arc<AtomicBool>,
     waker: Option<Waker>,
 }
 
@@ -220,12 +219,18 @@ pub(crate) struct Sender<T>(Arc<Mutex<Shared<T>>>);
 pub(crate) struct Receiver<T>(Arc<Mutex<Shared<T>>>);
 
 impl<T> Sender<T> {
+    /// The flag set once the receiver is gone, so a worker blocked in
+    /// a read can stop.
+    pub(crate) fn abandoned_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&lock(&self.0).abandoned)
+    }
+
     /// Queue `value` and wake the receiver. `false` once the receiver
     /// is gone, so a worker can stop producing.
     pub(crate) fn send(&self, value: T) -> bool {
         let waker = {
             let mut shared = lock(&self.0);
-            if shared.abandoned {
+            if shared.abandoned.load(Ordering::SeqCst) {
                 return false;
             }
             shared.queue.push_back(value);
@@ -254,7 +259,7 @@ impl<T> Drop for Sender<T> {
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
         let mut shared = lock(&self.0);
-        shared.abandoned = true;
+        shared.abandoned.store(true, Ordering::SeqCst);
         shared.queue.clear();
     }
 }
@@ -275,5 +280,20 @@ impl<T> Receiver<T> {
             Poll::Pending
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_the_receiver_sets_the_abandoned_flag() {
+        let (sender, receiver) = channel::<()>();
+        let abandoned = sender.abandoned_flag();
+        assert!(!abandoned.load(Ordering::SeqCst));
+        drop(receiver);
+        assert!(abandoned.load(Ordering::SeqCst));
+        assert!(!sender.send(()));
     }
 }

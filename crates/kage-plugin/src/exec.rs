@@ -20,9 +20,10 @@
 //! `cwd` cannot escape the host workdir. Grant it only to plugins you
 //! trust to run arbitrary programs as the kage process.
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -52,18 +53,122 @@ const EXEC_OUTPUT_MAX: u64 = 1024 * 1024;
 /// is a spec mistake, not a wait.
 const MAX_EXEC_TIMEOUT_SECS: u64 = 30 * 24 * 60 * 60;
 
+type DrainResult = io::Result<(Vec<u8>, bool)>;
+
 /// Read one pipe up to [`EXEC_OUTPUT_MAX`], reporting whether more
-/// output was dropped.
-fn drain(pipe: impl Read) -> (Vec<u8>, bool) {
+/// output was dropped and propagating a read failure.
+fn drain<R: Read>(mut pipe: R) -> DrainResult {
     let mut buf = Vec::new();
-    let mut taken = pipe.take(EXEC_OUTPUT_MAX + 1);
-    let _ = taken.read_to_end(&mut buf);
+    let mut taken = pipe.by_ref().take(EXEC_OUTPUT_MAX + 1);
+    taken.read_to_end(&mut buf)?;
     let cap = usize::try_from(EXEC_OUTPUT_MAX).unwrap_or(usize::MAX);
     let truncated = buf.len() > cap;
     if truncated {
         buf.truncate(cap);
     }
-    (buf, truncated)
+    Ok((buf, truncated))
+}
+
+const DRAIN_GRACE: Duration = Duration::from_millis(100);
+
+#[cfg(unix)]
+struct PipeReader<R> {
+    inner: R,
+    stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+    finished_at: Option<Instant>,
+}
+
+#[cfg(unix)]
+impl<R> PipeReader<R> {
+    fn new(inner: R, stop: Arc<AtomicBool>, finished: Arc<AtomicBool>) -> Self {
+        Self {
+            inner,
+            stop,
+            finished,
+            finished_at: None,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl<R: Read + std::os::unix::io::AsFd> Read for PipeReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return Ok(0);
+            }
+            if self.finished.load(Ordering::SeqCst) {
+                let since = *self.finished_at.get_or_insert_with(Instant::now);
+                if since.elapsed() >= DRAIN_GRACE {
+                    return Ok(0);
+                }
+            }
+            let mut fds = [nix::poll::PollFd::new(
+                self.inner.as_fd(),
+                nix::poll::PollFlags::POLLIN,
+            )];
+            match nix::poll::poll(&mut fds, nix::poll::PollTimeout::from(50u16)) {
+                Ok(0) => {
+                    if self.finished.load(Ordering::SeqCst) {
+                        return Ok(0);
+                    }
+                }
+                Ok(_) => match self.inner.read(buf) {
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    other => return other,
+                },
+                Err(nix::errno::Errno::EINTR) => {}
+                Err(err) => return Err(io::Error::from_raw_os_error(err as i32)),
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct PipeReader<R> {
+    inner: R,
+    stop: Arc<AtomicBool>,
+}
+
+#[cfg(not(unix))]
+impl<R> PipeReader<R> {
+    fn new(inner: R, stop: Arc<AtomicBool>, _finished: Arc<AtomicBool>) -> Self {
+        Self { inner, stop }
+    }
+}
+
+#[cfg(not(unix))]
+impl<R: Read> Read for PipeReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        self.inner.read(buf)
+    }
+}
+
+fn kill_process_group(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pgid = nix::unistd::Pid::from_raw(child.id().cast_signed());
+        if nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL).is_err() {
+            let _ = child.kill();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child.kill();
+}
+
+fn join_drain(handle: Option<thread::JoinHandle<DrainResult>>) -> Result<(Vec<u8>, bool), String> {
+    match handle {
+        Some(handle) => match handle.join() {
+            Ok(Ok(output)) => Ok(output),
+            Ok(Err(err)) => Err(format!("read output: {err}")),
+            Err(_) => Err("output reader panicked".to_owned()),
+        },
+        None => Ok((Vec::new(), false)),
+    }
 }
 
 /// Register the `exec` installer into `registry`.
@@ -115,16 +220,20 @@ pub(crate) fn register(registry: &CapabilityRegistry, workdir: PathBuf, envs: En
 
                         let mut command = Command::new(&cmd);
                         env.apply(&mut command);
-                        let child = command
+                        command
                             .args(&args)
                             .current_dir(&dir)
                             .stdin(Stdio::null())
                             .stdout(Stdio::piped())
-                            .stderr(Stdio::piped())
-                            .spawn()
-                            .map_err(|e| {
-                                mlua::Error::external(format!("kage.exec: spawn {cmd}: {e}"))
-                            })?;
+                            .stderr(Stdio::piped());
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::process::CommandExt;
+                            command.process_group(0);
+                        }
+                        let child = command.spawn().map_err(|e| {
+                            mlua::Error::external(format!("kage.exec: spawn {cmd}: {e}"))
+                        })?;
                         let finished = if tasks::is_driven(&lua) {
                             tasks::off_thread_stoppable(&lua, move |stop| {
                                 wait_for(child, timeout, stop)
@@ -165,37 +274,42 @@ struct Finished {
 fn wait_for(mut child: Child, timeout: Duration, stop: &AtomicBool) -> Result<Finished, String> {
     // Drain each pipe on its own thread so a child that outgrows the OS
     // pipe buffer never stalls on a full pipe while we wait for it.
-    let stdout_thread = child
-        .stdout
-        .take()
-        .map(|pipe| thread::spawn(move || drain(pipe)));
-    let stderr_thread = child
-        .stderr
-        .take()
-        .map(|pipe| thread::spawn(move || drain(pipe)));
+    let halt = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let stdout_thread = child.stdout.take().map(|pipe| {
+        let halt = Arc::clone(&halt);
+        let finished = Arc::clone(&finished);
+        thread::spawn(move || drain(PipeReader::new(pipe, halt, finished)))
+    });
+    let stderr_thread = child.stderr.take().map(|pipe| {
+        let halt = Arc::clone(&halt);
+        let finished = Arc::clone(&finished);
+        thread::spawn(move || drain(PipeReader::new(pipe, halt, finished)))
+    });
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
     let status = loop {
         match reaper::try_wait(&mut child).map_err(|e| e.to_string())? {
             Some(status) => break status,
             None if stop.load(Ordering::SeqCst) => {
-                let _ = child.kill();
+                kill_process_group(&mut child);
                 break reaper::wait(&mut child).map_err(|e| e.to_string())?;
             }
             None if Instant::now() >= deadline => {
-                let _ = child.kill();
+                kill_process_group(&mut child);
                 timed_out = true;
                 break reaper::wait(&mut child).map_err(|e| e.to_string())?;
             }
             None => thread::sleep(POLL_INTERVAL),
         }
     };
-    let (stdout, stdout_truncated) = stdout_thread
-        .map(|h| h.join().unwrap_or_default())
-        .unwrap_or_default();
-    let (stderr, stderr_truncated) = stderr_thread
-        .map(|h| h.join().unwrap_or_default())
-        .unwrap_or_default();
+    kill_process_group(&mut child);
+    if timed_out || stop.load(Ordering::SeqCst) {
+        halt.store(true, Ordering::SeqCst);
+    }
+    finished.store(true, Ordering::SeqCst);
+    let (stdout, stdout_truncated) = join_drain(stdout_thread)?;
+    let (stderr, stderr_truncated) = join_drain(stderr_thread)?;
     Ok(Finished {
         code: status.code().unwrap_or(-1),
         timed_out,
@@ -520,5 +634,62 @@ mod tests {
         let rt = rt_with_exec();
         let v = rt.eval_plugin("other", "return kage.exec == nil").unwrap();
         assert_eq!(v.as_boolean(), Some(true));
+    }
+
+    #[test]
+    fn drain_propagates_a_pipe_error() {
+        struct Failing;
+        impl std::io::Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "broken",
+                ))
+            }
+        }
+        let err = super::drain(Failing).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn exec_stops_draining_when_a_detached_descendant_holds_the_pipes() {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("detached.pid");
+        let script = format!(
+            "setsid sh -c 'echo $$ > {}; exec sleep 5' & sleep 0.2; echo started",
+            pidfile.display()
+        );
+        let mut caps = std::collections::BTreeMap::new();
+        caps.insert("p".to_owned(), vec!["exec".to_owned()]);
+        let rt = PluginRuntime::builder()
+            .capabilities(caps)
+            .workdir(dir.path().to_path_buf())
+            .build()
+            .unwrap();
+        let lua = format!(
+            "kage.request_capabilities({{'exec'}}); \
+             local r = kage.exec({{ cmd = 'sh', args = {{ '-c', \"{script}\" }}, \
+                 timeout_secs = 2 }}); \
+             return r.stdout:find('started') ~= nil"
+        );
+        let started = Instant::now();
+        let v = rt.eval_plugin("p", &lua).unwrap();
+        assert_eq!(v.as_boolean(), Some(true));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "the detached descendant held the pipes for {:?}",
+            started.elapsed()
+        );
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
     }
 }

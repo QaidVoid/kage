@@ -45,3 +45,6 @@ url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target."cfg(unix)".dependencies]
+nix.workspace = true

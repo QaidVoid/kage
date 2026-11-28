@@ -3300,6 +3300,7 @@ dependencies = [
  "kage-provider",
  "kage-tools",
  "mlua",
+ "nix 0.31.3",
  "notify",
  "semver",
  "serde",

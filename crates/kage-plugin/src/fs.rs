@@ -24,6 +24,7 @@
 //! tighter check because they are third-party code in a sandbox.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use kage_core::sync::lock;
 use kage_tools::resolve_under;
@@ -31,11 +32,14 @@ use mlua::{Lua, Table};
 
 use crate::capabilities::{Capability, CapabilityRegistry};
 use crate::error::PluginError;
+use crate::tasks;
 
 /// Cap on one `kage.fs.read` call, matching the http body default.
 /// `read_to_string` allocates the full file size outside the Lua memory
 /// limit, so an oversized read is refused before it allocates.
 const READ_MAX: u64 = 2_000_000;
+
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Install `kage.fs.read` on the running Lua state.
 ///
@@ -51,19 +55,20 @@ pub fn install_fs(lua: &Lua, workdir: &Path) -> Result<(), PluginError> {
     let read_root = workdir.to_path_buf();
     fs.set(
         "read",
-        lua.create_function(move |_, path: String| {
-            let resolved = resolve(&read_root, &path)?;
-            if let Ok(meta) = std::fs::metadata(&resolved)
-                && meta.len() > READ_MAX
-            {
-                return Err(mlua::Error::external(format!(
-                    "read {path}: {} bytes exceeds the kage.fs.read cap of \
-                     {READ_MAX} bytes",
-                    meta.len()
-                )));
+        lua.create_async_function(move |lua, path: String| {
+            let root = read_root.clone();
+            async move {
+                let resolved = resolve(&root, &path)?;
+                let read = move || read_with_deadline(path, resolved);
+                let result = if tasks::is_driven(&lua) {
+                    tasks::off_thread(read)
+                        .await
+                        .unwrap_or_else(|| Err("the read thread panicked".to_owned()))
+                } else {
+                    read()
+                };
+                result.map_err(mlua::Error::external)
             }
-            std::fs::read_to_string(&resolved)
-                .map_err(|err| mlua::Error::external(format!("read {path}: {err}")))
         })?,
     )?;
 
@@ -106,6 +111,42 @@ pub(crate) fn register(registry: &CapabilityRegistry, workdir: PathBuf) {
 fn resolve(root: &Path, candidate: &str) -> mlua::Result<PathBuf> {
     resolve_under(root, Path::new(candidate))
         .map_err(|err| mlua::Error::external(format!("path {candidate}: {err}")))
+}
+
+fn read_with_deadline(path: String, resolved: PathBuf) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let label = path.clone();
+    std::thread::Builder::new()
+        .name("kage-lua-fs".to_owned())
+        .spawn(move || {
+            let _ = tx.send(read_regular_file(&path, &resolved));
+        })
+        .map_err(|err| format!("read {label}: {err}"))?;
+    match rx.recv_timeout(READ_TIMEOUT) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "read {label}: timed out after {}s",
+            READ_TIMEOUT.as_secs()
+        )),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(format!("read {label}: the read thread panicked"))
+        }
+    }
+}
+
+fn read_regular_file(path: &str, resolved: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(resolved).map_err(|err| format!("read {path}: {err}"))?;
+    if !meta.is_file() {
+        return Err(format!("read {path}: not a regular file"));
+    }
+    if meta.len() > READ_MAX {
+        return Err(format!(
+            "read {path}: {} bytes exceeds the kage.fs.read cap of \
+             {READ_MAX} bytes",
+            meta.len()
+        ));
+    }
+    std::fs::read_to_string(resolved).map_err(|err| format!("read {path}: {err}"))
 }
 
 /// Write `content` to `resolved`, keeping the whole operation inside
@@ -200,6 +241,31 @@ mod tests {
             .unwrap();
         let v: String = rt.eval("return kage.fs.read('hello.txt')").unwrap_lua();
         assert_eq!(v, "world");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_refuses_a_fifo_without_blocking() {
+        use nix::sys::stat::Mode;
+        use nix::unistd::mkfifo;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempdir().unwrap();
+        mkfifo(&dir.path().join("pipe"), Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+        let rt = PluginRuntime::builder()
+            .workdir(dir.path().to_path_buf())
+            .build()
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(rt.eval("return kage.fs.read('pipe')"));
+        });
+        let err = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("reading a fifo must not block")
+            .unwrap_err();
+        assert!(err.to_string().contains("not a regular file"), "{err}");
     }
 
     #[test]

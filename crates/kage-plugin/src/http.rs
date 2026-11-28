@@ -394,10 +394,11 @@ async fn stream_driven(
     on_event: Function,
 ) -> Result<Table, String> {
     let (tx, mut rx) = tasks::channel::<Result<Streamed, String>>();
+    let abandoned = tx.abandoned_flag();
     std::thread::Builder::new()
         .name("kage-lua-io".to_owned())
         .spawn(move || {
-            if let Err(err) = read_stream(&url, &spec, max_bytes, &tx) {
+            if let Err(err) = read_stream(&url, &spec, max_bytes, &tx, &abandoned) {
                 tx.send(Err(err));
             }
         })
@@ -439,6 +440,7 @@ fn read_stream(
     spec: &RequestSpec,
     max_bytes: u64,
     tx: &tasks::Sender<Result<Streamed, String>>,
+    abandoned: &AtomicBool,
 ) -> Result<(), String> {
     let (parsed, agent) = prepare(url, None)?;
     let response = dispatch("POST", &agent, parsed.as_str(), Some(spec))?;
@@ -455,7 +457,10 @@ fn read_stream(
     })) {
         return Ok(());
     }
-    let raw_reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
+    let raw_reader: Box<dyn Read + Send + '_> = Box::new(Stoppable {
+        inner: response.into_body().into_reader(),
+        stop: abandoned,
+    });
     let mut capped = raw_reader.take(max_bytes);
     if !(200..300).contains(&status) {
         let mut buf = Vec::new();
@@ -746,6 +751,23 @@ mod tests {
              { body = 'x', json = { a = 1 } })",
         );
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn a_stopped_reader_refuses_further_reads() {
+        use std::io::Read;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let stop = AtomicBool::new(false);
+        let mut reader = super::Stoppable {
+            inner: std::io::Cursor::new(b"abc"),
+            stop: &stop,
+        };
+        let mut buf = [0u8; 3];
+        assert_eq!(reader.read(&mut buf).unwrap(), 3);
+        stop.store(true, Ordering::SeqCst);
+        let err = reader.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
     }
 
     #[test]

@@ -4,9 +4,10 @@
 //! example bubblewrap) can land later without changing the call shape.
 
 use std::fmt::Write as _;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -348,29 +349,36 @@ pub(crate) fn run_capped(
     let mut child = cmd.spawn()?;
     let group = ProcessGroup::new(&child);
 
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
 
+    let stop = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
     let tail = Arc::new(Mutex::new(Tail::default()));
     let stdout_tail = Arc::clone(&tail);
     let stderr_tail = Arc::clone(&tail);
-    let stdout_handle = thread::spawn(move || read_capped(&mut stdout, &stdout_tail, max_bytes));
-    let stderr_handle = thread::spawn(move || read_capped(&mut stderr, &stderr_tail, max_bytes));
+    let stdout_stop = Arc::clone(&stop);
+    let stderr_stop = Arc::clone(&stop);
+    let stdout_finished = Arc::clone(&finished);
+    let stderr_finished = Arc::clone(&finished);
+    let stdout_handle = thread::spawn(move || {
+        let mut reader = PipeReader::new(stdout, stdout_stop, stdout_finished);
+        read_capped(&mut reader, &stdout_tail, max_bytes)
+    });
+    let stderr_handle = thread::spawn(move || {
+        let mut reader = PipeReader::new(stderr, stderr_stop, stderr_finished);
+        read_capped(&mut reader, &stderr_tail, max_bytes)
+    });
 
     let watch = cx.cancel_flag().watch();
     let start = Instant::now();
     let mut last_progress = start;
-    let status = loop {
-        if let Some(s) = reaper::try_wait(&mut child)? {
-            break s;
+    let end = loop {
+        if let Some(status) = reaper::try_wait(&mut child)? {
+            break End::Exited(status);
         }
         if start.elapsed() > timeout {
-            group.kill(&mut child);
-            let _ = child.wait();
-            return Err(ToolError::Timeout {
-                name: "shell".into(),
-                millis: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-            });
+            break End::Timeout;
         }
         if last_progress.elapsed() >= PROGRESS_INTERVAL {
             last_progress = Instant::now();
@@ -382,27 +390,58 @@ pub(crate) fn run_capped(
             }
         }
         if watch.receiver().recv_timeout(POLL_INTERVAL).is_ok() {
-            group.kill(&mut child);
-            let _ = child.wait();
-            return Err(ToolError::Cancelled);
+            break End::Cancelled;
         }
     };
 
-    // Bash is done, but backgrounded grandchildren may still hold our
-    // pipes; they would block the joins below on EOF forever. Once the
-    // shell has exited, anything left in its process group is a
-    // straggler: release the group before reading.
     group.kill(&mut child);
     let _ = child.wait();
-    let (stdout, stdout_truncated) = stdout_handle.join().unwrap_or_default();
-    let (stderr, stderr_truncated) = stderr_handle.join().unwrap_or_default();
-    Ok(CommandOutput {
-        stdout,
-        stdout_truncated,
-        stderr,
-        stderr_truncated,
-        exit_code: status.code(),
-    })
+    finished.store(true, Ordering::SeqCst);
+    match end {
+        End::Exited(status) => {
+            let (stdout, stdout_truncated) = join_stream(stdout_handle, "stdout")?;
+            let (stderr, stderr_truncated) = join_stream(stderr_handle, "stderr")?;
+            Ok(CommandOutput {
+                stdout,
+                stdout_truncated,
+                stderr,
+                stderr_truncated,
+                exit_code: status.code(),
+            })
+        }
+        End::Timeout => {
+            stop.store(true, Ordering::SeqCst);
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            Err(ToolError::Timeout {
+                name: "shell".into(),
+                millis: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            })
+        }
+        End::Cancelled => {
+            stop.store(true, Ordering::SeqCst);
+            let _ = stdout_handle.join();
+            let _ = stderr_handle.join();
+            Err(ToolError::Cancelled)
+        }
+    }
+}
+
+enum End {
+    Exited(std::process::ExitStatus),
+    Timeout,
+    Cancelled,
+}
+
+fn join_stream(
+    handle: thread::JoinHandle<io::Result<(Vec<u8>, bool)>>,
+    stream: &str,
+) -> Result<(Vec<u8>, bool), ToolError> {
+    match handle.join() {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(err)) => Err(ToolError::Other(format!("read {stream}: {err}"))),
+        Err(_) => Err(ToolError::Other(format!("read {stream} thread panicked"))),
+    }
 }
 
 fn run_command(
@@ -553,17 +592,25 @@ fn attach_job(child: &std::process::Child) -> Result<win32job::Job, win32job::Jo
     Ok(job)
 }
 
+const DRAIN_GRACE: Duration = Duration::from_millis(100);
+
 /// Read `reader` to EOF, keeping at most `max_bytes` and feeding every
 /// chunk to `tail`. Reading continues past the cap so the command never
 /// blocks on a full pipe.
-fn read_capped<R: Read>(reader: &mut R, tail: &Mutex<Tail>, max_bytes: usize) -> (Vec<u8>, bool) {
+fn read_capped<R: Read>(
+    reader: &mut R,
+    tail: &Mutex<Tail>,
+    max_bytes: usize,
+) -> io::Result<(Vec<u8>, bool)> {
     let mut buf = Vec::with_capacity(4_096);
     let mut chunk = [0u8; 8_192];
     let mut truncated = false;
     loop {
         let n = match reader.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
         };
         lock(tail).push(&chunk[..n]);
         let room = max_bytes - buf.len();
@@ -572,7 +619,84 @@ fn read_capped<R: Read>(reader: &mut R, tail: &Mutex<Tail>, max_bytes: usize) ->
         }
         buf.extend_from_slice(&chunk[..n.min(room)]);
     }
-    (buf, truncated)
+    Ok((buf, truncated))
+}
+
+#[cfg(unix)]
+struct PipeReader<R> {
+    inner: R,
+    stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+    finished_at: Option<Instant>,
+}
+
+#[cfg(unix)]
+impl<R> PipeReader<R> {
+    fn new(inner: R, stop: Arc<AtomicBool>, finished: Arc<AtomicBool>) -> Self {
+        Self {
+            inner,
+            stop,
+            finished,
+            finished_at: None,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl<R: Read + std::os::unix::io::AsFd> Read for PipeReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.stop.load(Ordering::SeqCst) {
+                return Ok(0);
+            }
+            if self.finished.load(Ordering::SeqCst) {
+                let since = *self.finished_at.get_or_insert_with(Instant::now);
+                if since.elapsed() >= DRAIN_GRACE {
+                    return Ok(0);
+                }
+            }
+            let mut fds = [nix::poll::PollFd::new(
+                self.inner.as_fd(),
+                nix::poll::PollFlags::POLLIN,
+            )];
+            match nix::poll::poll(&mut fds, nix::poll::PollTimeout::from(50u16)) {
+                Ok(0) => {
+                    if self.finished.load(Ordering::SeqCst) {
+                        return Ok(0);
+                    }
+                }
+                Ok(_) => match self.inner.read(buf) {
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    other => return other,
+                },
+                Err(nix::errno::Errno::EINTR) => {}
+                Err(err) => return Err(io::Error::from_raw_os_error(err as i32)),
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct PipeReader<R> {
+    inner: R,
+    stop: Arc<AtomicBool>,
+}
+
+#[cfg(not(unix))]
+impl<R> PipeReader<R> {
+    fn new(inner: R, stop: Arc<AtomicBool>, _finished: Arc<AtomicBool>) -> Self {
+        Self { inner, stop }
+    }
+}
+
+#[cfg(not(unix))]
+impl<R: Read> Read for PipeReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        self.inner.read(buf)
+    }
 }
 
 #[cfg(test)]
@@ -705,6 +829,69 @@ mod tests {
             elapsed < Duration::from_secs(3),
             "kill took {elapsed:?}; process group was not killed"
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_detached_descendant_cannot_hold_the_pipes_past_the_exit() {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::Pid;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("detached.pid");
+        let command = format!(
+            "setsid sh -c 'echo $$ > {}; exec sleep 5' & sleep 0.2; echo started",
+            pidfile.display()
+        );
+        let started = Instant::now();
+        let out = run(dir.path(), serde_json::json!({"command": command})).unwrap();
+        assert!(out.text.contains("started"));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the detached descendant held the pipes for {:?}",
+            started.elapsed()
+        );
+        let pid: i32 = fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+    }
+
+    #[test]
+    fn read_capped_propagates_a_pipe_error() {
+        struct Failing;
+        impl Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))
+            }
+        }
+        let tail = Mutex::new(Tail::default());
+        let err = read_capped(&mut Failing, &tail, 16).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn read_capped_retries_an_interrupted_read() {
+        struct InterruptedOnce(u8);
+        impl Read for InterruptedOnce {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Err(io::ErrorKind::Interrupted.into()),
+                    2 => {
+                        buf[..3].copy_from_slice(b"abc");
+                        Ok(3)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+        let tail = Mutex::new(Tail::default());
+        let (data, truncated) = read_capped(&mut InterruptedOnce(0), &tail, 16).unwrap();
+        assert_eq!(data, b"abc");
+        assert!(!truncated);
     }
 
     #[test]

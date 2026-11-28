@@ -6,8 +6,9 @@
 //! dispatching into a [`ToolRegistry`]. Requests are answered in
 //! arrival order; a running `tools/call` executes on a worker thread so
 //! the loop keeps reading, and a `notifications/cancelled` for an
-//! in-flight call sets its cancel flag, waits for the tool to unwind
-//! and answers it. Notices for unknown or finished ids are ignored.
+//! in-flight call sets its cancel flag. The call is answered when its
+//! worker unwinds, or with an error once a short grace expires and the
+//! worker is abandoned. Notices for unknown or finished ids are ignored.
 //!
 //! The caller decides what is exposed: the registry holds only the tools
 //! to serve, and a [`ServeGate`] may refuse individual calls.
@@ -23,7 +24,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kage_core::CancelFlag;
 use kage_jsonrpc::{Inbound, Peer, RpcError, connect};
@@ -45,21 +46,18 @@ const CALL_POLL: Duration = Duration::from_millis(20);
 /// its arguments.
 pub type ServeGate<'a> = &'a dyn Fn(&str, &serde_json::Value) -> Option<String>;
 
-/// One dispatched `tools/call`: its cancel flag and the worker thread
-/// computing the response.
-struct InFlight<'scope> {
+const CANCEL_GRACE: Duration = Duration::from_millis(500);
+
+struct InFlight {
+    id: serde_json::Value,
     cancel: Arc<CancelFlag>,
-    worker: thread::ScopedJoinHandle<'scope, serde_json::Value>,
+    worker: thread::JoinHandle<serde_json::Value>,
+    deadline: Option<Instant>,
 }
 
-/// The result of preparing one `tools/call`: an immediate response for an
-/// unknown tool, a refusal or malformed arguments, or a running worker.
-enum Prepared<'scope> {
+enum Prepared {
     Now(serde_json::Value),
-    Running(
-        Arc<CancelFlag>,
-        thread::ScopedJoinHandle<'scope, serde_json::Value>,
-    ),
+    Running(Arc<CancelFlag>, thread::JoinHandle<serde_json::Value>),
 }
 
 /// Run the MCP server loop until the client closes the connection.
@@ -85,116 +83,141 @@ where
     W: Write + Send + 'static,
 {
     let (peer, inbound, handle) = connect(reader, writer);
-    thread::scope(|scope| {
-        let mut in_flight: HashMap<serde_json::Value, InFlight<'_>> = HashMap::new();
-        loop {
-            let msg = if in_flight.is_empty() {
-                match inbound.recv() {
-                    Ok(msg) => msg,
-                    Err(_) => break,
-                }
-            } else {
-                match inbound.recv_timeout(CALL_POLL) {
-                    Ok(msg) => msg,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        if reap(&mut in_flight, &peer) {
-                            break;
-                        }
-                        continue;
+    let mut in_flight: HashMap<serde_json::Value, InFlight> = HashMap::new();
+    loop {
+        let msg = if in_flight.is_empty() {
+            match inbound.recv() {
+                Ok(msg) => msg,
+                Err(_) => break,
+            }
+        } else {
+            match inbound.recv_timeout(CALL_POLL) {
+                Ok(msg) => msg,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if reap(&mut in_flight, &peer) {
+                        break;
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    continue;
                 }
-            };
-            match msg {
-                Inbound::Request { id, method, params } => {
-                    if method == "tools/call" {
-                        match prepare_call(scope, registry, workdir, confine, gate, &params) {
-                            Prepared::Now(response) => {
-                                if peer.respond(&id, Ok(response)).is_err() {
-                                    break;
-                                }
-                            }
-                            Prepared::Running(cancel, worker) => {
-                                in_flight.insert(id, InFlight { cancel, worker });
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        };
+        match msg {
+            Inbound::Request { id, method, params } => {
+                if method == "tools/call" {
+                    match prepare_call(registry, workdir, confine, gate, &params) {
+                        Prepared::Now(response) => {
+                            if peer.respond(&id, Ok(response)).is_err() {
+                                break;
                             }
                         }
-                    } else {
-                        let outcome = match method.as_str() {
-                            "initialize" => Ok(serde_json::json!({
-                                "protocolVersion": negotiate(&params),
-                                "capabilities": { "tools": { "listChanged": false } },
-                                "serverInfo": {
-                                    "name": "kage",
-                                    "version": kage_core::build::version(),
+                        Prepared::Running(cancel, worker) => {
+                            in_flight.insert(
+                                request_key(&id),
+                                InFlight {
+                                    id,
+                                    cancel,
+                                    worker,
+                                    deadline: None,
                                 },
-                            })),
-                            "tools/list" => Ok(serde_json::json!({ "tools": tool_list(registry) })),
-                            "ping" => Ok(serde_json::json!({})),
-                            other => Err(RpcError::method_not_found(other)),
-                        };
-                        if peer.respond(&id, outcome).is_err() {
-                            break;
+                            );
                         }
                     }
-                }
-                Inbound::Notification { method, params } => {
-                    if method != "notifications/cancelled" {
-                        continue;
-                    }
-                    let Some(request_id) = params.get("requestId").cloned() else {
-                        continue;
+                } else {
+                    let outcome = match method.as_str() {
+                        "initialize" => Ok(serde_json::json!({
+                            "protocolVersion": negotiate(&params),
+                            "capabilities": { "tools": { "listChanged": false } },
+                            "serverInfo": {
+                                "name": "kage",
+                                "version": kage_core::build::version(),
+                            },
+                        })),
+                        "tools/list" => Ok(serde_json::json!({ "tools": tool_list(registry) })),
+                        "ping" => Ok(serde_json::json!({})),
+                        other => Err(RpcError::method_not_found(other)),
                     };
-                    let Some(call) = in_flight.remove(&request_id) else {
-                        continue;
-                    };
-                    call.cancel.cancel();
-                    if respond_worker(&peer, &request_id, call.worker).is_err() {
+                    if peer.respond(&id, outcome).is_err() {
                         break;
                     }
                 }
             }
-            if !in_flight.is_empty() && reap(&mut in_flight, &peer) {
-                break;
+            Inbound::Notification { method, params } => {
+                if method != "notifications/cancelled" {
+                    continue;
+                }
+                let Some(request_id) = params.get("requestId") else {
+                    continue;
+                };
+                let key = request_key(request_id);
+                let Some(mut call) = in_flight.remove(&key) else {
+                    continue;
+                };
+                call.cancel.cancel();
+                if call.worker.is_finished() {
+                    if respond_worker(&peer, &call.id, call.worker).is_err() {
+                        break;
+                    }
+                } else {
+                    call.deadline
+                        .get_or_insert_with(|| Instant::now() + CANCEL_GRACE);
+                    in_flight.insert(key, call);
+                }
             }
         }
-        // The client is gone or the connection broke: stop any call
-        // still running so `serve` returns promptly.
-        for (_, call) in in_flight {
-            call.cancel.cancel();
-            let _ = call.worker.join();
+        if !in_flight.is_empty() && reap(&mut in_flight, &peer) {
+            break;
         }
-    });
+    }
+    for (_, call) in in_flight.drain() {
+        call.cancel.cancel();
+    }
     handle
         .join()
         .map_err(|_| std::io::Error::other("mcp serve: reader thread panicked"))
 }
 
-/// Write the responses of workers that finished since the last check.
-/// Returns whether the connection closed while answering.
-fn reap(in_flight: &mut HashMap<serde_json::Value, InFlight<'_>>, peer: &Peer) -> bool {
-    let finished: Vec<serde_json::Value> = in_flight
+fn request_key(id: &serde_json::Value) -> serde_json::Value {
+    id.as_i64()
+        .map_or_else(|| id.clone(), serde_json::Value::from)
+}
+
+fn reap(in_flight: &mut HashMap<serde_json::Value, InFlight>, peer: &Peer) -> bool {
+    let now = Instant::now();
+    let ready: Vec<serde_json::Value> = in_flight
         .iter()
-        .filter(|(_, call)| call.worker.is_finished())
-        .map(|(id, _)| id.clone())
+        .filter(|(_, call)| {
+            call.worker.is_finished() || call.deadline.is_some_and(|deadline| now >= deadline)
+        })
+        .map(|(key, _)| key.clone())
         .collect();
-    for request_id in finished {
-        let Some(call) = in_flight.remove(&request_id) else {
+    for key in ready {
+        let Some(call) = in_flight.remove(&key) else {
             continue;
         };
-        if respond_worker(peer, &request_id, call.worker).is_err() {
+        if call.worker.is_finished() {
+            if respond_worker(peer, &call.id, call.worker).is_err() {
+                return true;
+            }
+        } else if peer
+            .respond(
+                &call.id,
+                Err(RpcError::internal(
+                    "tool call did not stop after cancellation",
+                )),
+            )
+            .is_err()
+        {
             return true;
         }
     }
     false
 }
 
-/// Join a worker and answer its request. A worker that panicked is
-/// reported as a JSON-RPC internal error, so the client does not wait
-/// for a response that will never come.
 fn respond_worker(
     peer: &Peer,
     request_id: &serde_json::Value,
-    worker: thread::ScopedJoinHandle<'_, serde_json::Value>,
+    worker: thread::JoinHandle<serde_json::Value>,
 ) -> Result<(), RpcError> {
     if let Ok(response) = worker.join() {
         peer.respond(request_id, Ok(response))
@@ -204,16 +227,13 @@ fn respond_worker(
     }
 }
 
-/// Prepare one `tools/call`: judge it through the gate and either answer
-/// immediately or spawn the worker that runs the tool.
-fn prepare_call<'scope>(
-    scope: &'scope thread::Scope<'scope, '_>,
+fn prepare_call(
     registry: &ToolRegistry,
-    workdir: &'scope Path,
+    workdir: &Path,
     confine: bool,
     gate: ServeGate<'_>,
     params: &serde_json::Value,
-) -> Prepared<'scope> {
+) -> Prepared {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let arguments = params
         .get("arguments")
@@ -231,8 +251,16 @@ fn prepare_call<'scope>(
     }
     let cancel = Arc::new(CancelFlag::new());
     let worker_cancel = Arc::clone(&cancel);
-    let worker =
-        scope.spawn(move || run_tool(tool.as_ref(), workdir, confine, arguments, &worker_cancel));
+    let workdir = workdir.to_path_buf();
+    let worker = match thread::Builder::new()
+        .name("kage-mcp-tool".to_owned())
+        .spawn(move || run_tool(tool.as_ref(), &workdir, confine, arguments, &worker_cancel))
+    {
+        Ok(worker) => worker,
+        Err(err) => {
+            return Prepared::Now(error_result(format!("cannot start the tool call: {err}")));
+        }
+    };
     Prepared::Running(cancel, worker)
 }
 
@@ -720,6 +748,88 @@ mod tests {
             "the tool must stop before its own deadline"
         );
         assert_eq!(outcome["content"][0]["text"], "cancelled");
+    }
+
+    /// A tool that ignores its cancel flag for long enough to prove the
+    /// serve loop does not wait for it.
+    #[derive(Debug)]
+    struct IgnoresCancel {
+        started: Arc<AtomicBool>,
+    }
+
+    impl Tool for IgnoresCancel {
+        fn name(&self) -> &'static str {
+            "ignores_cancel"
+        }
+        fn description(&self) -> &'static str {
+            "sleeps through a cancellation"
+        }
+        fn schema(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object" })
+        }
+        fn risk(&self) -> Risk {
+            Risk::Read
+        }
+        fn execute(
+            &self,
+            _input: serde_json::Value,
+            _cx: &ToolContext<'_>,
+        ) -> Result<ToolOutput, ToolError> {
+            self.started
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            thread::sleep(std::time::Duration::from_secs(2));
+            Ok(ToolOutput {
+                is_error: false,
+                text: "finished".to_owned(),
+                structured: None,
+                terminate: false,
+                media: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_cancelled_call_does_not_block_the_serve_loop() {
+        let started = Arc::new(AtomicBool::new(false));
+        let peer = serve_with(vec![Arc::new(IgnoresCancel {
+            started: Arc::clone(&started),
+        })]);
+        peer.request("initialize", serde_json::json!({})).unwrap();
+        let call_peer = peer.clone();
+        let call = thread::spawn(move || {
+            call_peer.request(
+                "tools/call",
+                serde_json::json!({ "name": "ignores_cancel", "arguments": {} }),
+            )
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !started.load(std::sync::atomic::Ordering::SeqCst)
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(
+            started.load(std::sync::atomic::Ordering::SeqCst),
+            "tool never started"
+        );
+        peer.notify(
+            "notifications/cancelled",
+            serde_json::json!({ "requestId": 2 }),
+        )
+        .unwrap();
+        let ping = std::time::Instant::now();
+        peer.request("ping", serde_json::json!({}))
+            .expect("the serve loop must still answer");
+        assert!(
+            ping.elapsed() < std::time::Duration::from_millis(500),
+            "ping waited {:?} for an abandoned call",
+            ping.elapsed()
+        );
+        let err = call.join().unwrap().unwrap_err();
+        assert!(
+            err.message.contains("did not stop"),
+            "unexpected error: {err:?}"
+        );
     }
 
     #[test]

@@ -44,6 +44,10 @@ pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(10);
 /// it goes through [`Self::request_cancellable`] instead.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+const SERVER_REQUEST_DEADLINE: Duration = Duration::from_secs(60);
+
+const SERVER_REQUEST_QUEUE: usize = 8;
+
 /// The `notifications/cancelled` notice MCP expects when kage abandons
 /// a request. MCP forbids cancelling `initialize`, so that one gets none.
 pub(crate) fn cancel_notice() -> CancelNotice {
@@ -160,8 +164,9 @@ impl McpError {
 /// chooses to support (e.g. `sampling/createMessage`).
 ///
 /// `kage-mcp` cannot reach the host's LLM provider on its own, so the
-/// CLI injects this. It runs on the connection's drain thread, so it may
-/// block (a sampling call streams a full completion). Returning `None`
+/// CLI injects this. It runs on a worker thread so the connection's
+/// drain thread stays responsive, and one call may take up to a minute
+/// (a sampling call streams a full completion). Returning `None`
 /// declines the request (the client answers method-not-found); a
 /// `Some(Ok)` / `Some(Err)` is sent back to the server verbatim.
 pub trait ServerRequestHandler: Send + Sync {
@@ -236,9 +241,11 @@ impl McpConnection {
     /// registered its token, `roots/list`
     /// requests are answered from `roots` (advertised as a client
     /// capability), `ping` gets an empty result, and any other server
-    /// request is answered with `method not found` so a server that
-    /// asks for an unsupported feature (sampling, elicitation) is not
-    /// left hanging. The server's `capabilities` are recorded.
+    /// request goes to `handler` on a worker thread with a deadline.
+    /// A request the handler declines is answered with `method not
+    /// found` so a server that asks for an unsupported feature
+    /// (sampling, elicitation) is not left hanging. The server's
+    /// `capabilities` are recorded.
     ///
     /// `roots` are the filesystem roots exposed to the server (the host
     /// workdir); each is sent as a `file://` URI.
@@ -314,46 +321,34 @@ impl McpConnection {
 
         let changed = Arc::new(ListsChanged::default());
         let progress = ProgressRoutes::default();
+        let has_handler = handler.is_some();
+        let server_requests = handler.and_then(|handler| {
+            let (sender, jobs) = std::sync::mpsc::sync_channel(SERVER_REQUEST_QUEUE);
+            let peer = peer.clone();
+            std::thread::Builder::new()
+                .name("kage-mcp-server-request".to_owned())
+                .spawn(move || {
+                    for job in jobs {
+                        answer_server_request(&peer, &handler, job);
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        });
         let drain = {
             let changed = Arc::clone(&changed);
             let progress = Arc::clone(&progress);
             let peer = peer.clone();
             std::thread::spawn(move || {
-                for msg in inbound {
-                    match msg {
-                        Inbound::Notification { method, params } => match method.as_str() {
-                            "notifications/tools/list_changed" => {
-                                changed.tools.store(true, Ordering::SeqCst);
-                            }
-                            "notifications/resources/list_changed" => {
-                                changed.resources.store(true, Ordering::SeqCst);
-                            }
-                            "notifications/prompts/list_changed" => {
-                                changed.prompts.store(true, Ordering::SeqCst);
-                            }
-                            "notifications/progress" => route_progress(&progress, params),
-                            _ => {}
-                        },
-                        Inbound::Request { id, method, .. } if method == "roots/list" => {
-                            let _ = peer.respond(&id, Ok(roots_result.clone()));
-                        }
-                        Inbound::Request { id, method, .. } if method == "ping" => {
-                            let _ = peer.respond(&id, Ok(serde_json::json!({})));
-                        }
-                        Inbound::Request { id, method, params } => {
-                            // Offer the request to the host handler
-                            // (sampling, etc.); fall back to
-                            // method-not-found when unsupported.
-                            let outcome = handler
-                                .as_ref()
-                                .and_then(|h| h.handle(&method, &params))
-                                .unwrap_or_else(|| {
-                                    Err(RpcError::method_not_found("client capability"))
-                                });
-                            let _ = peer.respond(&id, outcome);
-                        }
-                    }
-                }
+                drain_inbound(
+                    inbound,
+                    &peer,
+                    &changed,
+                    &progress,
+                    &roots_result,
+                    has_handler,
+                    server_requests.as_ref(),
+                );
             })
         };
 
@@ -551,6 +546,96 @@ impl McpConnection {
         self.peer
             .request_cancellable(method, params, cancel)
             .map_err(|source| self.failure(source))
+    }
+}
+
+struct ServerJob {
+    id: serde_json::Value,
+    method: String,
+    params: serde_json::Value,
+}
+
+fn answer_server_request(peer: &Peer, handler: &Arc<dyn ServerRequestHandler>, job: ServerJob) {
+    let ServerJob { id, method, params } = job;
+    let handler = Arc::clone(handler);
+    let worker_method = method.clone();
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let spawned = std::thread::Builder::new()
+        .name("kage-mcp-server-handler".to_owned())
+        .spawn(move || {
+            let outcome = handler.handle(&worker_method, &params);
+            let _ = sender.send(outcome);
+        });
+    let outcome = match spawned {
+        Ok(_) => match receiver.recv_timeout(SERVER_REQUEST_DEADLINE) {
+            Ok(Some(result)) => result,
+            Ok(None) => Err(RpcError::method_not_found(&method)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(RpcError::timed_out(&method)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(RpcError::internal("server request handler panicked"))
+            }
+        },
+        Err(_) => Err(RpcError::internal(
+            "cannot start the server request handler",
+        )),
+    };
+    let _ = peer.respond(&id, outcome);
+}
+
+fn drain_inbound(
+    inbound: std::sync::mpsc::Receiver<Inbound>,
+    peer: &Peer,
+    changed: &ListsChanged,
+    progress: &ProgressRoutes,
+    roots_result: &serde_json::Value,
+    has_handler: bool,
+    server_requests: Option<&std::sync::mpsc::SyncSender<ServerJob>>,
+) {
+    for msg in inbound {
+        match msg {
+            Inbound::Notification { method, params } => match method.as_str() {
+                "notifications/tools/list_changed" => {
+                    changed.tools.store(true, Ordering::SeqCst);
+                }
+                "notifications/resources/list_changed" => {
+                    changed.resources.store(true, Ordering::SeqCst);
+                }
+                "notifications/prompts/list_changed" => {
+                    changed.prompts.store(true, Ordering::SeqCst);
+                }
+                "notifications/progress" => route_progress(progress, params),
+                _ => {}
+            },
+            Inbound::Request { id, method, .. } if method == "roots/list" => {
+                let _ = peer.respond(&id, Ok(roots_result.clone()));
+            }
+            Inbound::Request { id, method, .. } if method == "ping" => {
+                let _ = peer.respond(&id, Ok(serde_json::json!({})));
+            }
+            Inbound::Request { id, method, params } => {
+                if !has_handler {
+                    let _ = peer.respond(&id, Err(RpcError::method_not_found("client capability")));
+                    continue;
+                }
+                let outcome = match server_requests {
+                    Some(sender) => match sender.try_send(ServerJob {
+                        id: id.clone(),
+                        method,
+                        params,
+                    }) {
+                        Ok(()) => continue,
+                        Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                            Err(RpcError::internal("server request queue is full"))
+                        }
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                            Err(RpcError::internal("server request worker is gone"))
+                        }
+                    },
+                    None => Err(RpcError::internal("server request worker is unavailable")),
+                };
+                let _ = peer.respond(&id, outcome);
+            }
+        }
     }
 }
 
@@ -1021,6 +1106,55 @@ mod tests {
         });
         let conn = McpConnection::initialize("stub", cli_peer, cli_in, &[], handler).unwrap();
         (conn, srv_peer, init_params)
+    }
+
+    struct SlowHandler {
+        started: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl ServerRequestHandler for SlowHandler {
+        fn handle(
+            &self,
+            method: &str,
+            _: &serde_json::Value,
+        ) -> Option<Result<serde_json::Value, RpcError>> {
+            if method != "test/slow" {
+                return None;
+            }
+            self.started
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            thread::sleep(Duration::from_secs(2));
+            Some(Ok(serde_json::json!({ "ok": true })))
+        }
+    }
+
+    #[test]
+    fn a_slow_handler_does_not_block_ping() {
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (_conn, srv, _init) = stub_server_with_handler(Some(Arc::new(SlowHandler {
+            started: Arc::clone(&started),
+        })));
+        let slow_peer = srv.clone();
+        let slow = thread::spawn(move || slow_peer.request("test/slow", serde_json::json!({})));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !started.load(std::sync::atomic::Ordering::SeqCst)
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            started.load(std::sync::atomic::Ordering::SeqCst),
+            "handler never started"
+        );
+        let ping = std::time::Instant::now();
+        srv.request("ping", serde_json::json!({}))
+            .expect("ping must be answered while the handler runs");
+        assert!(
+            ping.elapsed() < Duration::from_millis(500),
+            "ping waited {:?} for the handler",
+            ping.elapsed()
+        );
+        assert_eq!(slow.join().unwrap().unwrap()["ok"], true);
     }
 
     #[test]

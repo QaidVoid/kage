@@ -681,7 +681,7 @@ mod imp {
     fn recorded(pid: u32) -> Option<i32> {
         let deadline = Instant::now() + GRACE;
         loop {
-            if let Some(record) = records().lock().unwrap().remove(&pid) {
+            if let Some(record) = records().lock().unwrap().get(&pid) {
                 return Some(record.raw);
             }
             if Instant::now() >= deadline {
@@ -696,9 +696,10 @@ mod imp {
     pub fn try_wait(child: &mut Child) -> io::Result<Option<ExitStatus>> {
         match child.try_wait() {
             Ok(result) => Ok(result),
-            Err(err) if err.raw_os_error() == Some(libc::ECHILD) => {
-                Ok(recorded(child.id()).map(ExitStatus::from_raw))
-            }
+            Err(err) if err.raw_os_error() == Some(libc::ECHILD) => match recorded(child.id()) {
+                Some(raw) => Ok(Some(ExitStatus::from_raw(raw))),
+                None => Err(err),
+            },
             Err(err) => Err(err),
         }
     }
@@ -772,6 +773,33 @@ mod imp {
                 .expect("try_wait after the reaper stole the status")
                 .expect("child already exited");
             assert!(status.success());
+        }
+
+        #[test]
+        fn a_recovered_status_survives_repeated_waits() {
+            let mut child = Command::new("true").spawn().unwrap();
+            let pid = child.id();
+            drain_until_reaped(pid);
+            let first = try_wait(&mut child)
+                .expect("first try_wait")
+                .expect("child already exited");
+            let second = try_wait(&mut child)
+                .expect("second try_wait")
+                .expect("child already exited");
+            let waited = wait(&mut child).expect("wait after the reaper stole the status");
+            assert!(first.success());
+            assert_eq!(second, first);
+            assert_eq!(waited, first);
+        }
+
+        #[test]
+        fn an_unrecoverable_echild_is_an_error_not_a_running_child() {
+            let mut child = Command::new("true").spawn().unwrap();
+            let pid = child.id();
+            drain_until_reaped(pid);
+            records().lock().unwrap().remove(&pid);
+            let err = try_wait(&mut child).expect_err("no status is recoverable");
+            assert_eq!(err.raw_os_error(), Some(libc::ECHILD));
         }
 
         #[test]

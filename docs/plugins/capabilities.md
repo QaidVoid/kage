@@ -85,7 +85,8 @@ the Lua thread. A process still running after
 result has `timed_out = true`. `truncated` is `true` when stdout or
 stderr passed the 1 MiB cap per stream and the rest of that stream
 was dropped. `code` is `-1` when a signal ended the
-process.
+process. A failure while reading a captured stream raises instead of
+returning the output collected so far.
 
 The grant is coarse: a granted plugin may run any program with any
 arguments.
@@ -201,7 +202,9 @@ maps each lowercase header name to its value, with the values of a
 repeated header joined by `, `. A `set-cookie` value can hold commas of
 its own, so it cannot be split back apart. The body is capped at
 `max_bytes` (2 MB by default, 32 MB for `post_stream`), and `truncated`
-is `true` when the cap was hit. `post_stream` bounds only connecting
+is `true` when the cap was hit. A failure while reading the body raises
+instead of returning a partial body. Only the size cap sets
+`truncated`. `post_stream` bounds only connecting
 and sending, so a long stream is never cut off.
 
 Every request passes the same SSRF check as the built-in `web_fetch`

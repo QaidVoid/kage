@@ -285,16 +285,31 @@ impl<R: Read> Read for Stoppable<'_, R> {
 /// whether the body was cut at `max_bytes`. The lookahead is what makes
 /// `truncated` exact; the cap is already clamped to
 /// [`MAX_BYTES_CEILING`] by [`build_request`]. The arithmetic
-/// saturates rather than wraps.
-fn read_capped(reader: impl Read, max_bytes: u64) -> (Vec<u8>, bool) {
+/// saturates rather than wraps. A read failure is returned as an error
+/// rather than folded into a short body, so a transport error cannot
+/// look like a complete response.
+fn read_capped(reader: impl Read, max_bytes: u64) -> Result<(Vec<u8>, bool), String> {
     let mut buf = Vec::new();
     let mut taken = reader.take(max_bytes.saturating_add(1));
-    let _ = taken.read_to_end(&mut buf);
+    taken
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("transport: {e}"))?;
     let truncated = u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes;
     if truncated {
         buf.truncate(usize::try_from(max_bytes).unwrap_or(buf.len()));
     }
-    (buf, truncated)
+    Ok((buf, truncated))
+}
+
+/// Reads a non-success streaming response body from a capped reader. A
+/// read failure is an error, so a partial transport cannot look like a
+/// complete error body.
+fn read_non_success_body(mut reader: impl Read) -> Result<String, String> {
+    let mut buf = Vec::new();
+    reader
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("transport: {e}"))?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// Make one buffered request. Once `stop` is set the body is no longer
@@ -321,7 +336,7 @@ fn simple_request(
         inner: response.into_body().into_reader(),
         stop,
     };
-    let (buf, truncated) = read_capped(reader, max_bytes);
+    let (buf, truncated) = read_capped(reader, max_bytes)?;
     Ok(SimpleResult {
         status,
         body: String::from_utf8_lossy(&buf).into_owned(),
@@ -351,7 +366,7 @@ fn stream_request(
         .to_owned();
 
     let raw_reader: Box<dyn Read + Send> = Box::new(response.into_body().into_reader());
-    let mut capped = raw_reader.take(max_bytes);
+    let capped = raw_reader.take(max_bytes);
 
     let table = lua.create_table().map_err(|e| format!("lua table: {e}"))?;
     table
@@ -362,10 +377,9 @@ fn stream_request(
         .map_err(|e| format!("lua set content_type: {e}"))?;
 
     if !(200..300).contains(&status) {
-        let mut buf = Vec::new();
-        let _ = capped.read_to_end(&mut buf);
+        let body = read_non_success_body(capped)?;
         table
-            .set("body", String::from_utf8_lossy(&buf).into_owned())
+            .set("body", body)
             .map_err(|e| format!("lua set body: {e}"))?;
         return Ok(table);
     }
@@ -461,13 +475,10 @@ fn read_stream(
         inner: response.into_body().into_reader(),
         stop: abandoned,
     });
-    let mut capped = raw_reader.take(max_bytes);
+    let capped = raw_reader.take(max_bytes);
     if !(200..300).contains(&status) {
-        let mut buf = Vec::new();
-        let _ = capped.read_to_end(&mut buf);
-        tx.send(Ok(Streamed::Body(
-            String::from_utf8_lossy(&buf).into_owned(),
-        )));
+        let body = read_non_success_body(capped)?;
+        tx.send(Ok(Streamed::Body(body)));
         return Ok(());
     }
     let mut reader = BufReader::new(capped);
@@ -902,16 +913,48 @@ mod tests {
 
     #[test]
     fn read_capped_serves_the_whole_body_for_a_maximal_max_bytes() {
-        let (buf, truncated) = super::read_capped("hello".as_bytes(), u64::MAX);
+        let (buf, truncated) = super::read_capped("hello".as_bytes(), u64::MAX).unwrap();
         assert_eq!(buf, b"hello");
         assert!(!truncated);
     }
 
     #[test]
     fn read_capped_cuts_the_body_at_max_bytes() {
-        let (buf, truncated) = super::read_capped("hello".as_bytes(), 3);
+        let (buf, truncated) = super::read_capped("hello".as_bytes(), 3).unwrap();
         assert_eq!(buf, b"hel");
         assert!(truncated);
+    }
+
+    struct PartialThenError {
+        sent: bool,
+    }
+
+    impl std::io::Read for PartialThenError {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.sent {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "connection reset",
+                ));
+            }
+            self.sent = true;
+            let bytes = b"partial";
+            let n = buf.len().min(bytes.len());
+            buf[..n].copy_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_capped_fails_when_a_partial_body_read_errors() {
+        let err = super::read_capped(PartialThenError { sent: false }, 1024).unwrap_err();
+        assert!(err.contains("transport"), "{err}");
+    }
+
+    #[test]
+    fn read_non_success_body_fails_when_a_partial_body_read_errors() {
+        let err = super::read_non_success_body(PartialThenError { sent: false }).unwrap_err();
+        assert!(err.contains("transport"), "{err}");
     }
 
     #[test]

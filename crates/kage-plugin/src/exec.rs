@@ -160,14 +160,30 @@ fn kill_process_group(child: &mut Child) {
     let _ = child.kill();
 }
 
+/// How long a drain thread gets to finish after the child has exited or
+/// been stopped before the call reports that its output could not be
+/// collected.
+const JOIN_GRACE: Duration = Duration::from_secs(1);
+
+/// Join one drain thread, giving it at most [`JOIN_GRACE`] to finish so
+/// a reader blocked on a pipe held open by a descendant cannot stall
+/// the call. A thread that does not finish is reported as an error
+/// instead of being joined without a bound.
 fn join_drain(handle: Option<thread::JoinHandle<DrainResult>>) -> Result<(Vec<u8>, bool), String> {
-    match handle {
-        Some(handle) => match handle.join() {
-            Ok(Ok(output)) => Ok(output),
-            Ok(Err(err)) => Err(format!("read output: {err}")),
-            Err(_) => Err("output reader panicked".to_owned()),
-        },
-        None => Ok((Vec::new(), false)),
+    let Some(handle) = handle else {
+        return Ok((Vec::new(), false));
+    };
+    let deadline = Instant::now() + JOIN_GRACE;
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            return Err("output reader did not finish".to_owned());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    match handle.join() {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(err)) => Err(format!("read output: {err}")),
+        Err(_) => Err("output reader panicked".to_owned()),
     }
 }
 
@@ -638,17 +654,50 @@ mod tests {
 
     #[test]
     fn drain_propagates_a_pipe_error() {
-        struct Failing;
-        impl std::io::Read for Failing {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "broken",
-                ))
+        struct PartialThenError {
+            sent: bool,
+        }
+        impl std::io::Read for PartialThenError {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.sent {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "broken",
+                    ));
+                }
+                self.sent = true;
+                let bytes = b"partial";
+                let n = buf.len().min(bytes.len());
+                buf[..n].copy_from_slice(&bytes[..n]);
+                Ok(n)
             }
         }
-        let err = super::drain(Failing).unwrap_err();
+        let err = super::drain(PartialThenError { sent: false }).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn join_drain_propagates_a_reader_error() {
+        let handle = std::thread::spawn(|| -> super::DrainResult {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken",
+            ))
+        });
+        let err = super::join_drain(Some(handle)).unwrap_err();
+        assert!(err.contains("read output"), "{err}");
+    }
+
+    #[test]
+    fn join_drain_bounds_a_reader_that_never_finishes() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || -> super::DrainResult {
+            let _ = rx.recv();
+            Ok((Vec::new(), false))
+        });
+        let err = super::join_drain(Some(handle)).unwrap_err();
+        drop(tx);
+        assert!(err.contains("did not finish"), "{err}");
     }
 
     #[test]

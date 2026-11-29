@@ -5,11 +5,13 @@
 //! plus the most recent user prompt, and returns the resulting summaries
 //! sorted by creation time (newest first).
 //!
-//! A summary needs only the header and the latest entry, user message
-//! and title; the agent marker is read through the same whole-file
-//! scan every reader shares. So each file is scanned for line
-//! boundaries and entry tags without decoding, and only those few lines
-//! are decoded, found by walking back from the end.
+//! A summary needs only the header, the latest entry, user message and
+//! title; the agent marker is read through the same whole-file scan
+//! every reader shares. A file without a branch marker is scanned for
+//! line boundaries and entry tags without decoding, and only those few
+//! lines are decoded, found by walking back from the end. A file with a
+//! branch marker is decoded once into its tree, because its title is the
+//! last one on the active branch.
 //!
 //! Even so, reading a head and a tail of every file costs seconds once a
 //! directory holds thousands of sessions. The summaries are therefore
@@ -167,8 +169,8 @@ pub struct SessionSummary {
     pub parent_session: Option<SessionId>,
     /// Text of the most recent user message, if any.
     pub last_user_prompt: Option<String>,
-    /// Generated session title, from a `Title` entry in the probed head
-    /// or tail of the file. `None` for pre-title sessions; callers fall
+    /// Generated session title, from the last `Title` entry on the
+    /// file's active branch. `None` for pre-title sessions; callers fall
     /// back to [`Self::last_user_prompt`] for a label.
     pub title: Option<String>,
     /// Agent definition name when an `agent` call started this session,
@@ -339,7 +341,9 @@ impl SessionCache {
 
     /// Seeds the memo from the legacy JSON index older builds wrote,
     /// reporting whether it was read. A missing, unreadable or
-    /// other-version index seeds nothing.
+    /// other-version index seeds nothing. A row may carry a title from a
+    /// branch the file no longer follows, or an agent read from a marker
+    /// a fork copies, so those rows are read again.
     fn import_legacy_index(&mut self, dir: &Path) -> bool {
         let Ok(bytes) = std::fs::read(dir.join(LEGACY_INDEX_FILE)) else {
             return false;
@@ -350,12 +354,10 @@ impl SessionCache {
         if index.version != LEGACY_INDEX_VERSION {
             return false;
         }
-        // An index row read an agent from any marker, which a fork of an
-        // agent copies, so its agent rows are read again.
         for entry in index
             .entries
             .into_iter()
-            .filter(|e| e.summary.agent.is_none())
+            .filter(|e| e.summary.agent.is_none() && e.summary.title.is_none())
         {
             self.by_path.insert(
                 entry.summary.path.clone(),
@@ -423,6 +425,7 @@ fn summarize_from(path: &Path, before: Option<(u64, Option<String>)>) -> Option<
     // only one usually sits right after the first exchange.
     let mut header = None;
     let mut head_title = None;
+    let mut head_branch = false;
     while consumed < HEAD_PROBE {
         let Ok(n) = read_line_capped(&mut file, &mut buf) else {
             break;
@@ -442,10 +445,14 @@ fn summarize_from(path: &Path, before: Option<(u64, Option<String>)>) -> Option<
             }
             continue;
         }
-        if leading_tag(line) == Some(b"title")
-            && let Ok(SessionEntry::Title(t)) = serde_json::from_slice(line)
-        {
-            head_title = Some(t.title);
+        match leading_tag(line) {
+            Some(b"title") => {
+                if let Ok(SessionEntry::Title(t)) = serde_json::from_slice(line) {
+                    head_title = Some(t.title);
+                }
+            }
+            Some(b"branch") => head_branch = true,
+            _ => {}
         }
     }
     let header = header?;
@@ -453,27 +460,31 @@ fn summarize_from(path: &Path, before: Option<(u64, Option<String>)>) -> Option<
 
     // The latest title can sit anywhere: generated after a first
     // exchange whose tool output pushed it past the head probe, or set
-    // by a rename mid-session. Agent sessions are never listed by
-    // title, so only user sessions pay for the scan.
-    let scanned = if agent.is_none() {
-        let (start, known) = match before {
-            Some((size, title)) => (size, title),
-            None => (consumed, head_title.clone()),
-        };
-        latest_title(&mut file, &mut buf, start).or(known)
-    } else {
-        None
+    // by a rename mid-session.
+    let incremental = before.is_some();
+    let (start, known) = match before {
+        Some((size, title)) => (size, title),
+        None => (consumed, head_title.clone()),
     };
+    let (scanned, tail_branch) = latest_title(&mut file, &mut buf, start);
+    let scanned = scanned.or(known);
 
     let (updated_at, last_user_prompt, tail_title) = scan_tail(&mut file, &mut buf);
     let updated_at = updated_at.unwrap_or(header.ts);
+    let title = if head_branch || tail_branch {
+        active_title(path)
+    } else if incremental {
+        tail_title.or(scanned)
+    } else {
+        tail_title.or(scanned).or(head_title)
+    };
 
     Some(summary_from_header(
         header,
         path.to_path_buf(),
         updated_at,
         last_user_prompt,
-        tail_title.or(scanned).or(head_title),
+        title,
         agent,
     ))
 }
@@ -497,24 +508,52 @@ fn line_start(file: &mut BufReader<File>, offset: u64) -> Option<u64> {
     Some(0)
 }
 
-/// The last title entry from byte `start` to the end of the file,
-/// decoding only the lines tagged `title`.
-fn latest_title(file: &mut BufReader<File>, buf: &mut Vec<u8>, start: u64) -> Option<String> {
-    let start = line_start(file, start)?;
-    file.seek(SeekFrom::Start(start)).ok()?;
+/// The last title entry from byte `start` to the end of the file, and
+/// whether the scan crossed a branch marker. Only the lines tagged
+/// `title` and `branch` are decoded.
+fn latest_title(
+    file: &mut BufReader<File>,
+    buf: &mut Vec<u8>,
+    start: u64,
+) -> (Option<String>, bool) {
+    let Some(start) = line_start(file, start) else {
+        return (None, false);
+    };
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return (None, false);
+    }
     let mut title = None;
+    let mut branch = false;
     loop {
         match read_line_capped(file, buf) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        if leading_tag(buf) == Some(b"title")
-            && let Ok(SessionEntry::Title(t)) = serde_json::from_slice(buf.trim_ascii_end())
-        {
-            title = Some(t.title);
+        match leading_tag(buf) {
+            Some(b"title") => {
+                if let Ok(SessionEntry::Title(t)) = serde_json::from_slice(buf.trim_ascii_end()) {
+                    title = Some(t.title);
+                }
+            }
+            Some(b"branch") => branch = true,
+            _ => {}
         }
     }
-    title
+    (title, branch)
+}
+
+/// The last title entry on the active branch of `path`, the ancestry of
+/// the file's head. `None` when no title is active or the file cannot be
+/// read as a tree.
+fn active_title(path: &Path) -> Option<String> {
+    let tree = crate::tree::SessionTree::read(path).ok()?;
+    tree.ancestry(tree.head())
+        .into_iter()
+        .filter_map(|entry| match entry {
+            SessionEntry::Title(title) => Some(title.title.clone()),
+            _ => None,
+        })
+        .next_back()
 }
 
 /// The `"type"` tag when it is the first key of `line`, the way the
@@ -808,7 +847,7 @@ mod tests {
         let path = write_session(dir.path(), "a.jsonl", "ask one");
         let meta = std::fs::metadata(&path).unwrap();
         let mut summary = summarize_one(&path).unwrap();
-        summary.title = Some("from the old index".to_owned());
+        summary.last_user_prompt = Some("from the old index".to_owned());
         let index = serde_json::json!({
             "version": LEGACY_INDEX_VERSION,
             "entries": [{"size": meta.len(), "modified": meta.modified().unwrap(), "summary": summary}],
@@ -826,7 +865,7 @@ mod tests {
         let listed = list(dir.path()).unwrap();
         assert_eq!(listed[0].path, moved);
         assert_eq!(
-            listed[0].title.as_deref(),
+            listed[0].last_user_prompt.as_deref(),
             Some("from the old index"),
             "the moved file keeps its summary"
         );
@@ -838,7 +877,7 @@ mod tests {
         let path = write_session(dir.path(), "a.jsonl", "ask one");
         let meta = std::fs::metadata(&path).unwrap();
         let mut summary = summarize_one(&path).unwrap();
-        summary.title = Some("from the old index".to_owned());
+        summary.last_user_prompt = Some("from the old index".to_owned());
         let index = serde_json::json!({
             "version": LEGACY_INDEX_VERSION,
             "entries": [{"size": meta.len(), "modified": meta.modified().unwrap(), "summary": summary}],
@@ -848,12 +887,46 @@ mod tests {
 
         let listed = list(dir.path()).unwrap();
         assert_eq!(
-            listed[0].title.as_deref(),
+            listed[0].last_user_prompt.as_deref(),
             Some("from the old index"),
             "an unchanged file keeps its imported summary"
         );
         assert!(!legacy.exists(), "the import removes the old index");
         assert_eq!(catalog_rows(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn a_legacy_index_row_with_a_title_is_read_again() {
+        let dir = tempdir().unwrap();
+        let path = write_session(dir.path(), "a.jsonl", "ask one");
+        let mut writer = SessionWriter::open(&path).unwrap();
+        let live = title_entry("the live title");
+        let at = live.id();
+        writer.append(&live).unwrap();
+        writer.append(&title_entry("abandoned")).unwrap();
+        writer
+            .append(&SessionEntry::Branch(crate::BranchEntry {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                at,
+            }))
+            .unwrap();
+        drop(writer);
+        let meta = std::fs::metadata(&path).unwrap();
+        let mut summary = summarize_one(&path).unwrap();
+        summary.title = Some("abandoned".to_owned());
+        let index = serde_json::json!({
+            "version": LEGACY_INDEX_VERSION,
+            "entries": [{"size": meta.len(), "modified": meta.modified().unwrap(), "summary": summary}],
+        });
+        let legacy = dir.path().join(LEGACY_INDEX_FILE);
+        std::fs::write(&legacy, serde_json::to_vec(&index).unwrap()).unwrap();
+
+        assert_eq!(
+            list(dir.path()).unwrap()[0].title.as_deref(),
+            Some("the live title")
+        );
+        assert!(!legacy.exists(), "the import removes the old index");
     }
 
     #[test]
@@ -1674,5 +1747,176 @@ mod tests {
         drop(live);
         drop(cache);
         assert_eq!(catalog_rows(dir.path()).len(), 200);
+    }
+
+    fn header_id(path: &Path) -> EntryId {
+        match crate::reader::SessionReader::iter(path)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+        {
+            SessionEntry::Header(header) => header.id,
+            other => panic!("expected header, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_title_abandoned_by_a_branch_is_not_listed() {
+        let dir = tempdir().unwrap();
+        let path = write_session(dir.path(), "a.jsonl", "first ask");
+        let at = header_id(&path);
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer.append(&title_entry("abandoned")).unwrap();
+        writer
+            .append(&SessionEntry::Branch(crate::BranchEntry {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                at,
+            }))
+            .unwrap();
+        writer
+            .append(&message(Role::User, text("after the branch")))
+            .unwrap();
+        drop(writer);
+
+        let summary = summarize_one(&path).unwrap();
+        assert_eq!(summary.title, None);
+        assert_eq!(
+            summary.last_user_prompt.as_deref(),
+            Some("after the branch")
+        );
+    }
+
+    #[test]
+    fn an_agent_title_abandoned_beyond_the_head_is_not_listed() {
+        let dir = tempdir().unwrap();
+        let path = write_agent_session(dir.path(), "agent.jsonl", true);
+        let at = header_id(&path);
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer
+            .append(&message(Role::Assistant, text(&"x".repeat(70 * 1024))))
+            .unwrap();
+        writer
+            .append(&SessionEntry::Branch(crate::BranchEntry {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                at,
+            }))
+            .unwrap();
+        writer
+            .append(&message(Role::User, text("after the branch")))
+            .unwrap();
+        drop(writer);
+
+        let summary = summarize_one(&path).unwrap();
+        assert_eq!(summary.agent.as_deref(), Some("explore"));
+        assert_eq!(summary.title, None);
+        assert_eq!(
+            summary.last_user_prompt.as_deref(),
+            Some("after the branch")
+        );
+    }
+
+    #[test]
+    fn a_warmed_cache_drops_a_title_a_new_branch_abandoned() {
+        let dir = tempdir().unwrap();
+        let path = write_session(dir.path(), "a.jsonl", "first ask");
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer.append(&title_entry("abandoned")).unwrap();
+        drop(writer);
+
+        let mut cache = SessionCache::default();
+        assert_eq!(
+            cache.list(dir.path()).unwrap()[0].title.as_deref(),
+            Some("abandoned")
+        );
+
+        let at = header_id(&path);
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer
+            .append(&SessionEntry::Branch(crate::BranchEntry {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                at,
+            }))
+            .unwrap();
+        writer
+            .append(&message(Role::User, text("after the branch")))
+            .unwrap();
+        drop(writer);
+
+        assert_eq!(cache.list(dir.path()).unwrap()[0].title, None);
+        assert_eq!(list(dir.path()).unwrap()[0].title, None);
+    }
+
+    #[test]
+    fn a_warmed_cache_does_not_resurrect_an_abandoned_title_on_a_later_append() {
+        let dir = tempdir().unwrap();
+        let path = write_session(dir.path(), "a.jsonl", "first ask");
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer.append(&title_entry("abandoned")).unwrap();
+        writer
+            .append(&message(Role::Assistant, text(&"x".repeat(70 * 1024))))
+            .unwrap();
+        drop(writer);
+
+        let mut cache = SessionCache::default();
+        assert_eq!(
+            cache.list(dir.path()).unwrap()[0].title.as_deref(),
+            Some("abandoned")
+        );
+
+        let at = header_id(&path);
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer
+            .append(&SessionEntry::Branch(crate::BranchEntry {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                at,
+            }))
+            .unwrap();
+        writer
+            .append(&message(Role::User, text("after the branch")))
+            .unwrap();
+        drop(writer);
+        assert_eq!(cache.list(dir.path()).unwrap()[0].title, None);
+
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer
+            .append(&message(Role::Assistant, text("later reply")))
+            .unwrap();
+        drop(writer);
+        assert_eq!(cache.list(dir.path()).unwrap()[0].title, None);
+        assert_eq!(list(dir.path()).unwrap()[0].title, None);
+    }
+
+    #[test]
+    fn labels_and_customs_between_a_message_and_its_title_keep_both() {
+        let dir = tempdir().unwrap();
+        let path = write_session(dir.path(), "a.jsonl", "first ask");
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer
+            .append(&SessionEntry::Label(Label {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                text: "note".into(),
+                anchor: EntryId::new(),
+            }))
+            .unwrap();
+        writer
+            .append(&SessionEntry::Custom(Custom {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                kind: "kage:test".into(),
+                data: serde_json::json!({}),
+            }))
+            .unwrap();
+        writer.append(&title_entry("the title")).unwrap();
+        drop(writer);
+
+        let summary = summarize_one(&path).unwrap();
+        assert_eq!(summary.title.as_deref(), Some("the title"));
+        assert_eq!(summary.last_user_prompt.as_deref(), Some("first ask"));
     }
 }

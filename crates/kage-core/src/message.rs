@@ -416,13 +416,13 @@ impl ShellRun {
 pub const MAX_TOOL_RESULT_BYTES: usize = 100_000;
 
 /// Whether `output` is an `agent` call's `<agent>` element or a `swarm`
-/// call's aggregate of `<swarm>` elements. Their tools bound their size
-/// themselves, and resuming a session reads every child's header line
-/// back out of them, so they are never cut. An `agent` element is
-/// matched at a line start after leading padding. A `swarm` aggregate is
-/// a `completed:` summary line followed directly by its first `<swarm>`
-/// element, so output that merely mentions a marker further down is not
-/// one.
+/// call's aggregate of `<swarm>` elements. Their tools bound their own
+/// output, but a plugin can return text shaped like one. The result cap
+/// keeps the outer opening and closing frame, so a cut result is still
+/// recognised. An `agent` element is matched at a line start after
+/// leading padding. A `swarm` aggregate is a `completed:` summary line
+/// followed directly by its first `<swarm>` element, so output that
+/// merely mentions a marker further down is not one.
 #[must_use]
 pub fn is_agent_result(output: &str) -> bool {
     let trimmed = output.trim_start();

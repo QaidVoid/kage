@@ -152,10 +152,11 @@ pub struct ReplayUsage {
     pub cache_read: u64,
     /// Sum of `usage.cache_write` across accepted and rejected assistant responses.
     pub cache_write: u64,
-    /// Sum of `input + output + cache_read + cache_write` of the
-    /// last accepted assistant turn that recorded usage. Compared to the
-    /// model's context window for the modeline percentage on
-    /// resume; `0` until a turn with usage is found.
+    /// Sum of `input + output + cache_read + cache_write` of the last
+    /// accepted assistant turn that recorded usage since the most recent
+    /// compaction. Compared to the model's context window for the
+    /// modeline percentage on resume; `0` after a compaction and before a
+    /// later turn records usage.
     pub last_context: u64,
 }
 
@@ -170,17 +171,17 @@ impl ReplayUsage {
 
 /// `message` with each tool result cut to the size a live run keeps.
 /// Sessions recorded before tool results were capped can hold results
-/// of many megabytes. Agent and swarm results stay whole, since a
-/// resume reads every child back out of them.
+/// of many megabytes. Replay applies the same cap as a live run, so an
+/// oversized result is bounded however the session was written.
 fn capped(mut message: Arc<Message>) -> Arc<Message> {
     let over = |block: &Content| {
         matches!(block, Content::ToolResultBlock { output, .. }
-            if output.len() > kage_core::MAX_TOOL_RESULT_BYTES && !kage_core::is_agent_result(output))
+            if output.len() > kage_core::MAX_TOOL_RESULT_BYTES)
     };
     if message.content.iter().any(over) {
         for block in &mut Arc::make_mut(&mut message).content {
             if let Content::ToolResultBlock { output, .. } = block
-                && !kage_core::is_agent_result(output)
+                && output.len() > kage_core::MAX_TOOL_RESULT_BYTES
             {
                 *output = kage_core::cap_tool_result(std::mem::take(output));
             }
@@ -342,6 +343,7 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
                         .into_iter()
                         .filter(|message| records_agents(message)),
                 );
+                usage_total.last_context = 0;
                 // The entry sits where the compaction ran, after every
                 // turn it could see, so the card goes there too and a
                 // resumed transcript reads like the live one did.
@@ -679,7 +681,7 @@ mod tests {
                 output: 14,
                 cache_read: 10,
                 cache_write: 6,
-                last_context: 26,
+                last_context: 0,
             }
         );
         let SessionEntry::Message(ref mut message) = accepted else {
@@ -721,6 +723,92 @@ mod tests {
                 last_context: 26,
             }
         );
+    }
+
+    #[test]
+    fn compaction_clears_the_context_watermark_until_new_usage() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("compacted.jsonl");
+        let usage = TokenUsage {
+            input: 11,
+            output: 7,
+            cache_read: 5,
+            cache_write: 3,
+        };
+        let mut accepted = message_entry(Role::Assistant, "accepted");
+        let SessionEntry::Message(ref mut message) = accepted else {
+            panic!();
+        };
+        message.usage = Some(usage);
+        write(
+            &path,
+            fresh_header(),
+            &[
+                message_entry(Role::User, "question"),
+                accepted,
+                SessionEntry::Compaction(Compaction {
+                    id: EntryId::new(),
+                    ts: Utc::now(),
+                    summarized: 1,
+                    kept: 1,
+                    summary: "summary".into(),
+                    before: Some(100),
+                }),
+            ],
+        );
+        let replayed = replay(&path).unwrap();
+        assert_eq!(replayed.usage_total.last_context, 0);
+        assert_eq!(replayed.usage_total.input, 11);
+
+        let mut later = message_entry(Role::Assistant, "later");
+        let SessionEntry::Message(ref mut message) = later else {
+            panic!();
+        };
+        message.usage = Some(TokenUsage {
+            input: 4,
+            ..TokenUsage::default()
+        });
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer.append(&later).unwrap();
+        drop(writer);
+        assert_eq!(replay(&path).unwrap().usage_total.last_context, 4);
+    }
+
+    #[test]
+    fn replay_caps_agent_shaped_output_and_keeps_its_frame() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("agent-shaped.jsonl");
+        let output = format!(
+            "<agent name=\"plugin\" session=\"s\" state=\"completed\">\n{}\n</agent>",
+            "x".repeat(kage_core::MAX_TOOL_RESULT_BYTES)
+        );
+        write(
+            &path,
+            fresh_header(),
+            &[SessionEntry::Message(MessageEntry {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                message: Arc::new(Message::new(
+                    Role::ToolResult,
+                    vec![Content::ToolResultBlock {
+                        call_id: ToolCallId::new("call"),
+                        output,
+                        is_error: false,
+                    }],
+                    None,
+                )),
+                usage: None,
+            })],
+        );
+        let replayed = replay(&path).unwrap();
+        let Content::ToolResultBlock { output, .. } = &replayed.history[0].content[0] else {
+            panic!("expected a tool result");
+        };
+        assert!(output.len() <= kage_core::MAX_TOOL_RESULT_BYTES);
+        assert!(kage_core::is_agent_result(output));
+        assert!(output.starts_with("<agent "));
+        assert!(output.ends_with("</agent>"));
+        assert!(output.contains("bytes of output omitted"));
     }
 
     #[test]

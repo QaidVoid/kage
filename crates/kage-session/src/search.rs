@@ -4,9 +4,10 @@
 //! matches without case) and reports each
 //! matching line. The query is a regular expression; matching is done with
 //! the same engine that powers `ripgrep` (`grep-regex` + `grep-searcher`).
-//! Results carry the source path, the 1-based line number, and the raw
-//! matched line so the caller can render or further parse it. The walk
-//! stops as soon as `max_hits` hits have been collected.
+//! Results carry the source path, the 1-based line number, and the
+//! matched line decoded lossily as UTF-8 so the caller can render or
+//! further parse it. The walk stops as soon as `max_hits` hits have been
+//! collected.
 
 use std::path::{Path, PathBuf};
 
@@ -23,7 +24,8 @@ pub struct SearchHit {
     pub path: PathBuf,
     /// 1-based line number within the file.
     pub line_no: u64,
-    /// Raw text of the matched line, with trailing newline stripped.
+    /// Matched line with its trailing newline stripped, decoded as UTF-8
+    /// with invalid bytes replaced by U+FFFD.
     pub line: String,
 }
 
@@ -260,6 +262,17 @@ mod tests {
         write_session(&dir.path().join("b.jsonl"), "needle two");
         let hits = search(dir.path(), "needle", 1).unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn a_matched_line_with_invalid_utf8_is_decoded_lossily() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        std::fs::write(&path, b"{\"text\":\"needle \xff\xfe\"}\n").unwrap();
+        let hits = search(dir.path(), "needle", 100).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].line.starts_with("{\"text\":\"needle "));
+        assert!(hits[0].line.contains('\u{fffd}'));
     }
 
     #[test]

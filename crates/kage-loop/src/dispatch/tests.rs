@@ -579,6 +579,25 @@ fn media_marker_does_not_push_text_past_the_cap() {
 }
 
 #[test]
+fn agent_shaped_output_is_capped_with_its_frame_intact() {
+    let output = cap_output(ToolOutput {
+        is_error: false,
+        text: format!(
+            "<agent name=\"plugin\" session=\"s\" state=\"completed\">\n{}\n</agent>",
+            "x".repeat(kage_core::MAX_TOOL_RESULT_BYTES)
+        ),
+        structured: None,
+        terminate: false,
+        media: Vec::new(),
+    });
+    assert!(output.text.len() <= kage_core::MAX_TOOL_RESULT_BYTES);
+    assert!(kage_core::is_agent_result(&output.text));
+    assert!(output.text.starts_with("<agent "));
+    assert!(output.text.ends_with("</agent>"));
+    assert!(output.text.contains("bytes of output omitted"));
+}
+
+#[test]
 fn unknown_tool_name_is_clipped() {
     let tools = registry_with_echo();
     let cancel = CancelFlag::new();

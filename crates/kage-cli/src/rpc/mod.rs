@@ -140,6 +140,8 @@ pub(crate) struct SessionSettings {
     background: Option<Background>,
     /// The session opens in allow mode: tools run without asking.
     yolo: bool,
+    /// The session is left unrecorded.
+    no_record: bool,
     /// Loop settings and the thinking level, from the client's option
     /// store.
     opt: Option<SessionOpt>,
@@ -173,6 +175,7 @@ impl SessionSettings {
                 })
                 .or(defaults.background),
             yolo: kage.is_some_and(|kage| kage.yolo),
+            no_record: kage.is_some_and(|kage| kage.no_record),
             opt,
             max_output_tokens: kage.and_then(|kage| kage.max_output_tokens),
         })
@@ -1270,7 +1273,9 @@ impl Agent for CliAcpAgent {
         )?;
         header.cwd.clone_from(&spec.cx.workdir);
         header.system_prompt.clone_from(&spec.cx.system_prompt);
-        spec.recorder = Some(Recorder::planned(path, header, spec.plugins.clone()));
+        if !settings.no_record {
+            spec.recorder = Some(Recorder::planned(path, header, spec.plugins.clone()));
+        }
         let config_options = self.open(&providers, id.to_string(), spec, runtime);
         Ok(NewSessionResponse {
             session_id: id.to_string(),

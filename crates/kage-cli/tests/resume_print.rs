@@ -1,0 +1,315 @@
+//! Print-mode resume behavior through the real CLI.
+
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use kage_core::config::SessionGrouping;
+use kage_session::{
+    Custom, EntryId, FORMAT_VERSION, Header, SessionEntry, SessionId, SessionWriter,
+    ThinkingLevelChange,
+};
+use serde_json::{Value, json};
+
+/// One scripted OpenAI-compatible response body.
+type Script = Vec<String>;
+
+/// A local provider that answers each connection with the next scripted
+/// SSE body and keeps every request body it read.
+struct Provider {
+    addr: SocketAddr,
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Provider {
+    fn start(scripts: Script) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            for body in scripts {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                let stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            if Instant::now() > deadline {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => return,
+                    }
+                };
+                let _ = read_request(&stream).map(|request| {
+                    seen.lock().unwrap().push(request);
+                });
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let mut writer = &stream;
+                let _ = writer.write_all(response.as_bytes());
+                let _ = writer.flush();
+            }
+        });
+        Self { addr, requests }
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+fn read_request(stream: &TcpStream) -> std::io::Result<Value> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let mut length = 0;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body)?;
+    Ok(serde_json::from_slice(&body).unwrap())
+}
+
+fn tool_turn(path: &str) -> String {
+    let arguments = json!({"path": path, "content": "changed"}).to_string();
+    format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1",
+            "type":"function","function":{"name":"write","arguments":arguments}}]}}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}})
+    )
+}
+
+fn text_turn(text: &str) -> String {
+    format!(
+        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"index":0,"delta":{"role":"assistant","content":text}}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}})
+    )
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+    provider: Provider,
+}
+
+impl Env {
+    fn new(scripts: Script) -> Self {
+        let provider = Provider::start(scripts);
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config/kage");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("config.toml"),
+            format!(
+                "[provider]\ndefault_model = \"fake/small\"\n\n\
+                 [providers.custom.fake]\nbase_url = \"http://{}/v1\"\n\
+                 api_key_env = \"\"\n\n\
+                 [[providers.custom.fake.models]]\nid = \"small\"\nname = \"Small\"\n\n\
+                 [models]\nauto_refresh = false\n",
+                provider.addr
+            ),
+        )
+        .unwrap();
+        Self { dir, provider }
+    }
+
+    fn with_thinking(self, level: &str) -> Self {
+        let path = self.dir.path().join("config/kage/config.toml");
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        let _ = writeln!(text, "\n[ui]\nthinking_level = \"{level}\"");
+        std::fs::write(&path, text).unwrap();
+        self
+    }
+
+    fn session(&self, entries: &[SessionEntry]) -> (SessionId, std::path::PathBuf) {
+        let root = self.dir.path().join("data/kage/sessions");
+        let project =
+            kage_session::layout::project_dir(&root, self.dir.path(), SessionGrouping::Repo);
+        std::fs::create_dir_all(&project).unwrap();
+        let session = SessionId::new();
+        let path = project.join(format!("{session}.jsonl"));
+        let header = Header {
+            version: FORMAT_VERSION,
+            session,
+            id: EntryId::new(),
+            ts: Utc::now(),
+            cwd: self.dir.path().to_path_buf(),
+            model: "fake/small".into(),
+            system_prompt: String::new(),
+            backend: None,
+            parent_session: None,
+            parent_entry: None,
+        };
+        let mut writer = SessionWriter::create(&path, header).unwrap();
+        for entry in entries {
+            writer.append(entry).unwrap();
+        }
+        drop(writer);
+        (session, path)
+    }
+
+    fn resume(&self, session: &SessionId, prompt: &str, no_session: bool) -> std::process::Output {
+        let root = self.dir.path();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kage"));
+        if no_session {
+            command.arg("--no-session");
+        }
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root)
+            .env("XDG_RUNTIME_DIR", root.join("runtime"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .current_dir(root)
+            .args(["resume", &session.to_string(), "-p", prompt])
+            .output()
+            .unwrap()
+    }
+}
+
+fn custom(kind: &str, data: Value) -> SessionEntry {
+    SessionEntry::Custom(Custom {
+        id: EntryId::new(),
+        ts: Utc::now(),
+        kind: kind.to_owned(),
+        data,
+    })
+}
+
+fn thinking(level: &str) -> SessionEntry {
+    SessionEntry::ThinkingLevelChange(ThinkingLevelChange {
+        id: EntryId::new(),
+        ts: Utc::now(),
+        level: level.to_owned(),
+    })
+}
+
+#[test]
+fn print_resume_keeps_plan_mode_and_thinking_level() {
+    let env = Env::new(vec![tool_turn("target.txt"), text_turn("done")]);
+    let (session, _) = env.session(&[
+        thinking("high"),
+        custom("kage:plan_mode", json!({"on": true})),
+    ]);
+
+    let output = env.resume(&session, "make the change", false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "resume failed: {stderr}\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        !env.dir.path().join("target.txt").exists(),
+        "plan mode did not keep the write refused"
+    );
+
+    let requests = env.provider.requests();
+    assert!(!requests.is_empty(), "the provider saw no request");
+    assert_eq!(
+        requests[0]["reasoning_effort"], "high",
+        "the recorded thinking level did not reach the request: {}",
+        requests[0]
+    );
+}
+
+#[test]
+fn print_resume_seeds_the_configured_thinking_default() {
+    let env = Env::new(vec![text_turn("done")]).with_thinking("high");
+    let (session, _) = env.session(&[]);
+
+    let output = env.resume(&session, "hello", false);
+    assert!(
+        output.status.success(),
+        "resume failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let requests = env.provider.requests();
+    assert!(!requests.is_empty(), "the provider saw no request");
+    assert_eq!(
+        requests[0]["reasoning_effort"], "high",
+        "the configured default did not reach the request: {}",
+        requests[0]
+    );
+}
+
+#[test]
+fn print_resume_keeps_an_explicit_automatic_thinking_level() {
+    let env = Env::new(vec![text_turn("done")]).with_thinking("high");
+    let (session, _) = env.session(&[thinking("default")]);
+
+    let output = env.resume(&session, "hello", false);
+    assert!(
+        output.status.success(),
+        "resume failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let requests = env.provider.requests();
+    assert!(!requests.is_empty(), "the provider saw no request");
+    assert!(
+        requests[0].get("reasoning_effort").is_none(),
+        "an explicitly automatic level fell back to the configured default: {}",
+        requests[0]
+    );
+}
+
+#[test]
+fn print_resume_without_session_leaves_the_recording_unchanged() {
+    let env = Env::new(vec![text_turn("one"), text_turn("two")]);
+    let (quiet, quiet_path) = env.session(&[]);
+    let (recorded, recorded_path) = env.session(&[]);
+    let before = std::fs::read(&quiet_path).unwrap();
+    let recorded_before = std::fs::read(&recorded_path).unwrap();
+
+    let output = env.resume(&quiet, "hello", true);
+    assert!(
+        output.status.success(),
+        "resume failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&quiet_path).unwrap(),
+        before,
+        "--no-session appended to the recording"
+    );
+
+    let output = env.resume(&recorded, "hello", false);
+    assert!(
+        output.status.success(),
+        "resume failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_ne!(
+        std::fs::read(&recorded_path).unwrap(),
+        recorded_before,
+        "the control run did not record the resumed turn"
+    );
+}

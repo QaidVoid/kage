@@ -330,6 +330,10 @@ pub struct NewSessionKage {
     /// The session opens in allow mode: tools run without asking.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub yolo: bool,
+    /// The session is left unrecorded. Unset keeps the host's default
+    /// of recording every session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_record: bool,
     /// The system role the session starts with, replacing the host's
     /// own. Skills and context the host adds still follow it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3390,6 +3394,7 @@ mod tests {
                 plugins: None,
                 background: Some(SessionBackground::Wake),
                 yolo: true,
+                no_record: false,
                 system_prompt: Some("code carefully".into()),
                 opt: Some(SessionOpt {
                     compaction_threshold: Some(0.5),

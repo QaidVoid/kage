@@ -23,9 +23,17 @@ pub fn run_tui(
     resume: Option<&std::path::Path>,
     yolo: bool,
     standalone: bool,
+    no_session: bool,
 ) -> ExitCode {
     if std::env::var_os("KAGE_LINK").is_some_and(|link| link == "acp") {
-        return super::acp::run(model, system, resume, yolo, super::acp::Upstream::Child);
+        return super::acp::run(
+            model,
+            system,
+            resume,
+            yolo,
+            no_session,
+            super::acp::Upstream::Child,
+        );
     }
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     crate::trust::confirm_project_trust(&workdir);
@@ -34,6 +42,7 @@ pub fn run_tui(
         system,
         resume,
         yolo,
+        no_session,
         super::acp::Upstream::Decide { standalone },
     )
 }
@@ -106,6 +115,8 @@ pub(super) struct Frontend {
     pub(super) notices: Vec<(NoticeLevel, String)>,
     /// The session the TUI starts on.
     pub(super) session: kage_core::SessionId,
+    /// Whether this run records the session it opens.
+    pub(super) recorded: bool,
 }
 
 impl Frontend {
@@ -119,6 +130,7 @@ impl Frontend {
                 return ExitCode::from(1);
             }
         };
+        let recorded = self.recorded;
         let options = Arc::clone(&self.options);
         let mirror = Arc::clone(&self.mirror);
         let mut app = self.into_app();
@@ -130,7 +142,7 @@ impl Frontend {
         stop();
         match result {
             Ok(_) => {
-                print_exit_summary(&buffer, width, &options, lock(&mirror).path());
+                print_exit_summary(&buffer, width, &options, lock(&mirror).path(), recorded);
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -277,14 +289,15 @@ fn wire_sessions(
 
 /// Print what stays in the terminal once the alt screen is gone: the
 /// transcript `transcript_on_exit` asks for at `width`, then the
-/// session file when one was recorded. Nothing runs any more, so live
-/// text is finished and unfinished tool calls and agent cards read as
-/// interrupted.
+/// session file when this run recorded one. Nothing runs any more, so
+/// live text is finished and unfinished tool calls and agent cards read
+/// as interrupted.
 fn print_exit_summary(
     buffer: &kage_tui::SharedBuffer,
     width: u16,
     options: &kage_plugin::SharedOptions,
     session: Option<&std::path::Path>,
+    recorded: bool,
 ) {
     let scope = lock(options)
         .get("transcript_on_exit")
@@ -300,12 +313,18 @@ fn print_exit_summary(
     if !transcript.is_empty() {
         println!("{transcript}\n");
     }
-    if let Some(path) = session.filter(|path| path.exists()) {
+    if let Some(path) = saved_session(session, recorded) {
         println!("session saved to {}", path.display());
         if let Some(id) = crate::engine::session_id_of(path) {
             println!("resume it with `kage resume {id}`");
         }
     }
+}
+
+/// The session file the exit summary names: the mirror's path when this
+/// run recorded it and the file exists.
+fn saved_session(session: Option<&std::path::Path>, recorded: bool) -> Option<&std::path::Path> {
+    session.filter(|path| recorded && path.exists())
 }
 
 /// Read the options that apply when a session starts: the loop config
@@ -345,4 +364,21 @@ pub(crate) fn startup_options(
         .and_then(OptionValue::as_str)
         .and_then(ThinkingLevel::parse);
     (loop_cfg, thinking)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_session_requires_a_recorded_run_and_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(saved_session(Some(&path), true), Some(path.as_path()));
+        assert_eq!(saved_session(Some(&path), false), None);
+        let missing = dir.path().join("missing.jsonl");
+        assert_eq!(saved_session(Some(&missing), true), None);
+        assert_eq!(saved_session(None, true), None);
+    }
 }

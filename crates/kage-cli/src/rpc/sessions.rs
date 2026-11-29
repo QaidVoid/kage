@@ -93,7 +93,7 @@ impl super::CliAcpAgent {
         replay_file: bool,
         meta: Option<&NewSessionMeta>,
     ) -> Result<Vec<SessionConfigOption>, RpcError> {
-        SessionSettings::of(meta, self.kage_client.load(Ordering::SeqCst))?;
+        let settings = SessionSettings::of(meta, self.kage_client.load(Ordering::SeqCst))?;
         let servers = editor_servers(servers)?;
         let path = self.recorded_path(client_id)?;
         require_native_backend(&path)?;
@@ -103,6 +103,15 @@ impl super::CliAcpAgent {
         let id = crate::engine::session_id_of(&path).ok_or_else(|| {
             RpcError::internal(format!("bad session file name {}", path.display()))
         })?;
+        if settings.no_record
+            && (lock(&self.ids).by_engine.contains_key(&id)
+                || self.host.open_settings(id).is_some())
+        {
+            return Err(RpcError::new(
+                -32602,
+                "cannot stop recording a session that is already open; quit it first",
+            ));
+        }
         if lock(&self.ids).by_engine.contains_key(&id) {
             if replay_file && let Some(ctx) = ctx {
                 let replay = replay_native(&path)?;
@@ -132,7 +141,17 @@ impl super::CliAcpAgent {
             return self.attach_live(id, client_id, &path, &settings, replay_file, ctx);
         }
         let live = || self.host.open_settings(id).is_some();
-        let Some((writer, replay)) = Self::open_hosted(&path, live)? else {
+        let (writer, replay) = if settings.no_record {
+            if live() {
+                return Err(RpcError::new(
+                    -32602,
+                    "cannot stop recording a session that is already open; quit it first",
+                ));
+            }
+            (None, replay_native(&path)?)
+        } else if let Some((writer, replay)) = Self::open_hosted(&path, live)? {
+            (Some(writer), replay)
+        } else {
             let settings = self
                 .host
                 .open_settings(id)
@@ -181,7 +200,7 @@ impl super::CliAcpAgent {
             &model,
             servers,
             self.hosted_plugins(id, meta)?,
-            &SessionSettings::of(meta, self.kage_client.load(Ordering::SeqCst))?,
+            &settings,
         )?;
         spec.initial_usage = Some(initial_usage);
         spec.cx.history = replay.history;
@@ -200,7 +219,9 @@ impl super::CliAcpAgent {
                 .as_deref()
                 .and_then(kage_core::ThinkingLevel::parse);
         }
-        spec.recorder = Some(Recorder::new(writer, spec.plugins.clone()));
+        if let Some(writer) = writer {
+            spec.recorder = Some(Recorder::new(writer, spec.plugins.clone()));
+        }
         Ok(self.open(&providers, client_id.to_owned(), spec, runtime))
     }
 

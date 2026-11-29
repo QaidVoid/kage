@@ -596,11 +596,21 @@ pub(crate) enum AuthAction {
     List,
 }
 
+/// Session-wide switches that apply whether the session is new or
+/// resumed.
+#[derive(Clone, Copy)]
+pub(crate) struct SessionFlags {
+    /// Every tool call runs without asking.
+    pub(crate) yolo: bool,
+    /// Leave the session unrecorded.
+    pub(crate) no_session: bool,
+}
+
 /// Dispatch a parsed subcommand. Lives outside [`main`] so its body
 /// doesn't push the entry point past clippy's `too_many_lines`
 /// threshold; the print-mode path below still runs from [`main`]
 /// directly because it needs every local in scope.
-pub(crate) fn run_subcommand(command: Command, standalone: bool) -> ExitCode {
+pub(crate) fn run_subcommand(command: Command, standalone: bool, flags: SessionFlags) -> ExitCode {
     match command {
         Command::List => run_list(),
         Command::MigrateSessions { offline: _ } => migrate_sessions(),
@@ -618,6 +628,7 @@ pub(crate) fn run_subcommand(command: Command, standalone: bool) -> ExitCode {
                 model.as_deref(),
                 json,
                 standalone,
+                flags,
             )
         }),
         Command::Fork { id, at } => run_fork(&id, &at),
@@ -1202,7 +1213,14 @@ fn main() -> ExitCode {
     }
 
     if let Some(command) = cli.command {
-        return run_subcommand(command, cli.standalone);
+        return run_subcommand(
+            command,
+            cli.standalone,
+            SessionFlags {
+                yolo: cli.yolo,
+                no_session: cli.no_session,
+            },
+        );
     }
     if let Some(code) = config_error() {
         return code;
@@ -1219,6 +1237,7 @@ fn main() -> ExitCode {
         None,
         cli.yolo,
         cli.standalone,
+        cli.no_session,
     )
 }
 
@@ -1375,6 +1394,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
             None,
             cli.yolo,
             cli.standalone,
+            cli.no_session,
         );
     };
     let mut registry = match build_provider_registry() {
@@ -1457,6 +1477,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
         &registry,
         &model,
         &layered,
+        None,
     );
     let writer = match open_session_writer(cli.no_session, &model, &system_prompt) {
         Ok(writer) => writer,
@@ -1478,6 +1499,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
         Some(mcp_manager),
         cli.json,
         cli.yolo,
+        false,
     );
     if let Err(err) = state::record_last_model(&model) {
         eprintln!("kage: {err}");
@@ -1486,20 +1508,26 @@ fn run_print_mode(cli: Cli) -> ExitCode {
 }
 
 /// `cx` sized for `model` of `registry` (its context window and output
-/// ceiling) and seeded with the `[ui] thinking_level` default of
-/// `config`, as a TUI session is. An unset level stays automatic.
-fn print_context(
+/// ceiling) and seeded with the thinking level a print run starts with:
+/// the level a resumed session recorded when `recorded` names one, else
+/// the `[ui] thinking_level` default of `config`. An unset level stays
+/// automatic.
+pub(crate) fn print_context(
     mut cx: AgentContext,
     registry: &kage_provider::ProviderRegistry,
     model: &str,
     config: &kage_core::config::Config,
+    recorded: Option<&str>,
 ) -> AgentContext {
-    if let Some(level) = config
-        .ui
-        .thinking_level
-        .as_deref()
-        .and_then(kage_provider::ThinkingLevel::parse)
-    {
+    let level = match recorded {
+        Some(level) => kage_provider::ThinkingLevel::parse(level),
+        None => config
+            .ui
+            .thinking_level
+            .as_deref()
+            .and_then(kage_provider::ThinkingLevel::parse),
+    };
+    if let Some(level) = level {
         cx = cx.with_thinking_level(level);
     }
     if let Some(window) = runtime_env::context_window_for(registry, model) {

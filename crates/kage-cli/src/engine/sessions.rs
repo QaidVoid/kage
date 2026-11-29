@@ -489,20 +489,9 @@ impl super::Dispatcher {
                 replay.model, session.state.model
             ));
         }
-        cx.history = replay.history;
+        let plan = super::restore_replay(&mut cx, &replay);
         session.swarm_mode = replay.swarm_mode.unwrap_or(false);
-        session.gate.set_plan(replay.plan_mode.unwrap_or(false));
-        cx.budget = kage_loop::TokenBudget {
-            used_input: replay.usage_total.input,
-            used_output: replay.usage_total.output,
-            used_cache_read: replay.usage_total.cache_read,
-            used_cache_write: replay.usage_total.cache_write,
-            current_context: replay.usage_total.last_context,
-        };
-        cx.thinking_level = replay
-            .thinking_level
-            .as_deref()
-            .and_then(kage_core::ThinkingLevel::parse);
+        session.gate.set_plan(plan);
         let new_id = replay.header.session;
         let message = format!(
             "resumed session {} on {}",
@@ -736,20 +725,9 @@ impl super::Dispatcher {
                 ));
             }
             let mut cx = super::clone_shallow(&idle.cx);
-            cx.history = replay.history;
-            cx.budget = kage_loop::TokenBudget {
-                used_input: replay.usage_total.input,
-                used_output: replay.usage_total.output,
-                used_cache_read: replay.usage_total.cache_read,
-                used_cache_write: replay.usage_total.cache_write,
-                current_context: replay.usage_total.last_context,
-            };
-            cx.thinking_level = replay
-                .thinking_level
-                .as_deref()
-                .and_then(kage_core::ThinkingLevel::parse);
+            let plan = super::restore_replay(&mut cx, &replay);
             session.swarm_mode = replay.swarm_mode.unwrap_or(false);
-            session.gate.set_plan(replay.plan_mode.unwrap_or(false));
+            session.gate.set_plan(plan);
             super::fit_context(
                 &mut cx,
                 &self.registry,

@@ -873,6 +873,7 @@ fn session_meta(
     system: &str,
     yolo: bool,
     plugins: bool,
+    no_record: bool,
 ) -> NewSessionMeta {
     let store = lock(options);
     // A fresh store pre-seeds every option with its default, so only
@@ -913,6 +914,7 @@ fn session_meta(
             plugins: plugins.then_some(PluginsSource::Client),
             background: None,
             yolo,
+            no_record,
             system_prompt: (!system.is_empty()).then(|| system.to_owned()),
             opt,
             max_output_tokens: crate::runtime_env::max_output_tokens_for(registry, model),
@@ -1544,6 +1546,8 @@ struct Pump {
     run_error: Option<String>,
     /// The run-wide session settings that do not come from options.
     yolo: bool,
+    /// Whether the sessions this connection opens are left unrecorded.
+    no_record: bool,
     /// Whether the agent serves sessions for this connection without
     /// this process's environment, so the pump announces it in
     /// `_kage/environment` and their tools run with the terminal's
@@ -2495,6 +2499,7 @@ impl Pump {
             &self.system_prompt,
             self.yolo,
             self.plugins.is_some(),
+            self.no_record,
         )
     }
 
@@ -5251,6 +5256,7 @@ pub(crate) fn run(
     system: &str,
     resume: Option<&Path>,
     yolo: bool,
+    no_record: bool,
     upstream: Upstream,
 ) -> ExitCode {
     // Before the registry, so a model list written meanwhile reaches the
@@ -5472,6 +5478,7 @@ pub(crate) fn run(
         run_error: None,
         external: HashMap::new(),
         yolo,
+        no_record,
         environment,
         system_prompt: system.to_owned(),
         seq: 0,
@@ -5578,6 +5585,7 @@ pub(crate) fn run(
         skills,
         notices,
         session: app_session,
+        recorded: !no_record,
     }
     .run(|| {})
 }
@@ -6251,6 +6259,7 @@ mod tests {
             in_turn: false,
             run_error: None,
             yolo: false,
+            no_record: false,
             environment: false,
             system_prompt: String::new(),
             seq: 0,
@@ -8730,11 +8739,11 @@ mod tests {
             )
             .unwrap();
         let registry = ProviderRegistry::default();
-        let meta = session_meta(&options, &registry, "test:model", "", false, false);
+        let meta = session_meta(&options, &registry, "test:model", "", false, false, false);
         let kage = meta.kage.expect("the settings are set");
         assert_eq!(kage.model.as_deref(), Some("test:model"));
         assert!(
-            session_meta(&options, &registry, "acp:reviewer", "", false, false)
+            session_meta(&options, &registry, "acp:reviewer", "", false, false, false)
                 .kage
                 .unwrap()
                 .model
@@ -8754,11 +8763,26 @@ mod tests {
         // A clean store sends nothing, and a system prompt rides along.
         let clean: kage_plugin::SharedOptions =
             Arc::new(Mutex::new(kage_core::options::OptionStore::default()));
-        let meta = session_meta(&clean, &registry, "test:model", "be brief", true, false);
+        let meta = session_meta(
+            &clean,
+            &registry,
+            "test:model",
+            "be brief",
+            true,
+            false,
+            false,
+        );
         let kage = meta.kage.expect("yolo and the system prompt are set");
         assert!(kage.yolo);
+        assert!(!kage.no_record);
         assert_eq!(kage.system_prompt.as_deref(), Some("be brief"));
         assert!(kage.opt.is_none(), "nothing set sends nothing");
+
+        let meta = session_meta(&clean, &registry, "test:model", "", false, false, true);
+        assert!(
+            meta.kage.expect("no_record is set").no_record,
+            "the no-record flag did not reach the meta"
+        );
     }
 
     #[test]
@@ -8769,7 +8793,7 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let options = Arc::new(Mutex::new(store));
         let registry = ProviderRegistry::default();
-        let current = session_meta(&options, &registry, "test:model", "", false, false);
+        let current = session_meta(&options, &registry, "test:model", "", false, false, false);
         assert_eq!(
             current
                 .kage
@@ -8789,7 +8813,7 @@ mod tests {
         runtime
             .eval("kage.opt.compaction_reserve_tokens = 0")
             .unwrap();
-        let next = session_meta(&options, &registry, "test:model", "", false, false);
+        let next = session_meta(&options, &registry, "test:model", "", false, false, false);
         let json = serde_json::to_value(&next).unwrap();
         assert_eq!(json["kage"]["opt"]["compactionReserveTokens"], 0);
         assert_eq!(
@@ -8813,7 +8837,7 @@ mod tests {
                 kage_core::options::OptionSource::Lua,
             )
             .unwrap();
-        let meta = session_meta(&clean, &registry, "test:model", "", false, false);
+        let meta = session_meta(&clean, &registry, "test:model", "", false, false, false);
         let json = serde_json::to_value(meta).unwrap();
         assert!(json["kage"]["opt"].get("compactionReserveTokens").is_none());
     }

@@ -13,7 +13,7 @@ use crate::cli_loop_run::execute_print_run;
 use crate::plugins::setup_runtime;
 use crate::{
     DEFAULT_SYSTEM, NO_CREDENTIALS_MESSAGE, acp_glue, build_provider_registry, has_usable_provider,
-    plugins, plugins_dir, runtime_env, sessions_dir, state, truncate_one_line, tui,
+    plugins, plugins_dir, sessions_dir, state, truncate_one_line, tui,
 };
 
 /// Implement `kage resume`: open an existing session in the TUI, or with
@@ -27,6 +27,7 @@ pub(crate) fn run_resume(
     model_override: Option<&str>,
     json: bool,
     standalone: bool,
+    flags: crate::SessionFlags,
 ) -> ExitCode {
     let dir = match sessions_dir() {
         Ok(d) => d,
@@ -47,19 +48,16 @@ pub(crate) fn run_resume(
             model_override,
             DEFAULT_SYSTEM,
             Some(&path),
-            false,
+            flags.yolo,
             standalone,
+            flags.no_session,
         );
     };
 
-    let (writer, replay) = match SessionWriter::open_native_replay(&path) {
-        Ok(Some(result)) => result,
-        Ok(None) => {
-            eprintln!("kage: external sessions cannot be resumed in print mode");
-            return ExitCode::from(1);
-        }
+    let (writer, replay) = match open_resume(&path, flags.no_session) {
+        Ok(result) => result,
         Err(e) => {
-            eprintln!("kage: failed to reopen session file: {e}");
+            eprintln!("kage: {e}");
             return ExitCode::from(1);
         }
     };
@@ -113,26 +111,24 @@ pub(crate) fn run_resume(
         }
     };
 
-    eprintln!("kage: appending to session {}", writer.path().display());
-    let Ok((_layered, tools, mcp_manager)) = crate::run_tools(&workdir, plugin_runtime.as_deref())
+    if let Some(writer) = writer.as_ref() {
+        eprintln!("kage: appending to session {}", writer.path().display());
+    }
+    let Ok((layered, tools, mcp_manager)) = crate::run_tools(&workdir, plugin_runtime.as_deref())
     else {
         return ExitCode::from(1);
     };
     let mut cx = AgentContext::new(resolved.model.clone(), &replay.header.system_prompt)
         .with_workdir(&workdir);
-    if let Some(window) = runtime_env::context_window_for(&registry, &model) {
-        cx = cx.with_context_window(window);
-    }
-    if let Some(out) = runtime_env::max_output_tokens_for(&registry, &model) {
-        cx = cx.with_max_output_tokens(out);
-    }
+    let plan = crate::engine::restore_replay(&mut cx, &replay);
+    cx = crate::print_context(
+        cx,
+        &registry,
+        &model,
+        &layered,
+        replay.thinking_level.as_deref(),
+    );
     let initial_usage = crate::engine::usage_from_replay(&replay, &registry);
-    cx.history = replay.history;
-    cx.budget.used_input = replay.usage_total.input;
-    cx.budget.used_output = replay.usage_total.output;
-    cx.budget.used_cache_read = replay.usage_total.cache_read;
-    cx.budget.used_cache_write = replay.usage_total.cache_write;
-    cx.budget.current_context = replay.usage_total.last_context;
     let exit = execute_print_run(
         Arc::new(registry),
         &model,
@@ -140,16 +136,40 @@ pub(crate) fn run_resume(
         cx,
         Some(initial_usage),
         prompt.to_owned(),
-        Some(writer),
+        writer,
         plugin_runtime,
         Some(mcp_manager),
         json,
-        false,
+        flags.yolo,
+        plan,
     );
     if let Err(err) = state::record_last_model(&model) {
         eprintln!("kage: {err}");
     }
     exit
+}
+
+/// Open a recorded session for a print resume. Without recording, read
+/// it without taking the writer so no new entry is appended.
+fn open_resume(
+    path: &std::path::Path,
+    no_session: bool,
+) -> Result<(Option<SessionWriter>, kage_session::ReplayResult), String> {
+    if !no_session {
+        return match SessionWriter::open_native_replay(path) {
+            Ok(Some((writer, replay))) => Ok((Some(writer), replay)),
+            Ok(None) => Err("external sessions cannot be resumed in print mode".to_owned()),
+            Err(e) => Err(format!("failed to reopen session file: {e}")),
+        };
+    }
+    let tree = kage_session::SessionTree::read(path)
+        .map_err(|e| format!("failed to reopen session file: {e}"))?;
+    if tree.header().backend.is_some() {
+        return Err("external sessions cannot be resumed in print mode".to_owned());
+    }
+    let replay = kage_session::replay_tree(path, tree)
+        .map_err(|e| format!("failed to reopen session file: {e}"))?;
+    Ok((None, replay))
 }
 
 /// Implement `kage search <query>`: full-text search across the sessions
@@ -266,7 +286,13 @@ pub(crate) fn run_fork(src_id_prefix: &str, at_prefix: &str) -> ExitCode {
         eprintln!("kage: fork failed: {e}");
         return ExitCode::from(1);
     }
-    println!("{new_session}");
+    if let Err(err) = writeln!(io::stdout().lock(), "{new_session}") {
+        eprintln!(
+            "kage: forked into {} as {new_session}, but writing the id to stdout failed: {err}",
+            dst.display()
+        );
+        return ExitCode::from(1);
+    }
     eprintln!("kage: forked {} into {}", src_path.display(), dst.display());
     ExitCode::SUCCESS
 }

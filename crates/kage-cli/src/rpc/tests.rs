@@ -5439,6 +5439,44 @@ fn a_new_session_is_recorded_in_the_host_sessions_directory() {
 }
 
 #[test]
+fn a_no_record_session_is_not_written_to_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve(
+        vec![text_turn("hi"), text_turn("title")],
+        dir.path(),
+        dir.path(),
+    );
+    let params = serde_json::json!({
+        "cwd": dir.path(),
+        "mcpServers": [],
+        "_meta": { "kage": { "noRecord": true } },
+    });
+    let created = h.client.request("session/new", params).unwrap();
+    let session = created["sessionId"].as_str().unwrap().to_owned();
+    assert_eq!(prompt(&h.client, &session, "hi")["stopReason"], "end_turn");
+    let file =
+        kage_session::layout::project_dir(dir.path(), dir.path(), crate::paths::session_grouping())
+            .join(format!("{session}.jsonl"));
+    assert!(
+        !file.exists(),
+        "a no-record session wrote {}",
+        file.display()
+    );
+}
+
+#[test]
+fn the_meta_no_record_flag_reaches_the_settings() {
+    let meta = NewSessionMeta {
+        kage: Some(NewSessionKage {
+            no_record: true,
+            ..NewSessionKage::default()
+        }),
+    };
+    assert!(SessionSettings::of(Some(&meta), false).unwrap().no_record);
+    assert!(!SessionSettings::of(None, false).unwrap().no_record);
+}
+
+#[test]
 fn two_connections_prompt_their_own_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(
@@ -5498,6 +5536,54 @@ fn a_second_connection_attaches_to_an_open_session() {
         1,
         "{hosted:?}"
     );
+}
+
+#[test]
+fn a_no_record_load_leaves_the_recording_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let session = record(dir.path(), &cwd, "mock/m", 0, &[]);
+    let file = dir.path().join(format!("{session}.jsonl"));
+    let before = std::fs::read(&file).unwrap();
+    let h = serve(vec![text_turn("hi")], dir.path(), dir.path());
+    let params = serde_json::json!({
+        "sessionId": session,
+        "cwd": cwd,
+        "mcpServers": [],
+        "_meta": { "kage": { "noRecord": true } },
+    });
+    h.client.request("session/load", params).unwrap();
+    assert_eq!(prompt(&h.client, &session, "hi")["stopReason"], "end_turn");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "a no-record load appended to the recording"
+    );
+}
+
+#[test]
+fn a_no_record_load_refuses_a_session_that_is_already_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let session = record(dir.path(), &cwd, "mock/m", 0, &[]);
+    let h = serve(vec![text_turn("opened")], dir.path(), dir.path());
+    let c2 = h.connect();
+
+    let params = serde_json::json!({
+        "sessionId": session.clone(),
+        "cwd": cwd.clone(),
+        "mcpServers": [],
+    });
+    h.client.request("session/resume", params).unwrap();
+    let params = serde_json::json!({
+        "sessionId": session,
+        "cwd": cwd,
+        "mcpServers": [],
+        "_meta": { "kage": { "noRecord": true } },
+    });
+    let error = c2.client.request("session/load", params).unwrap_err();
+    assert_eq!(error.code, -32602);
+    assert!(error.message.contains("already open"), "{}", error.message);
 }
 
 #[test]
@@ -9038,6 +9124,7 @@ fn session_meta_settings_reach_the_spec() {
             plugins: None,
             background: Some(SessionBackground::Wake),
             yolo: true,
+            no_record: false,
             system_prompt: Some("be terse".into()),
             opt: Some(SessionOpt {
                 compaction_threshold: Some(0.5),

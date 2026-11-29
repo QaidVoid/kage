@@ -29,7 +29,8 @@ fn checked_config(workdir: &std::path::Path) -> Result<kage_core::config::Config
 /// session only, while JSON mode prints the envelopes of its agents too.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each argument is separately built run state"
+    clippy::too_many_lines,
+    reason = "print-mode run state is built inline; each argument is separate"
 )]
 pub(crate) fn execute_print_run(
     registry: Arc<ProviderRegistry>,
@@ -43,6 +44,7 @@ pub(crate) fn execute_print_run(
     mcp: Option<kage_mcp::McpManager>,
     json_mode: bool,
     yolo: bool,
+    plan: bool,
 ) -> ExitCode {
     use kage_core::protocol::{Command, CommandKind, Delivery, Event, HostEvent, RunOutcome};
 
@@ -102,6 +104,7 @@ pub(crate) fn execute_print_run(
     if yolo {
         gate.set_mode(Some(kage_core::permissions::PermissionAction::Allow));
     }
+    gate.set_plan(plan);
     let plugin_runtime = plugin_runtime.map(|rt| rt as Arc<dyn SessionPlugins>);
     engine.open(crate::engine::SessionSpec {
         id: session,

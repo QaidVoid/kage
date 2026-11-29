@@ -79,9 +79,10 @@ kage plugin update web          # just web
 
 `list` shows each plugin's kind, version and source (`kura` or
 `local`), and flags one that is disabled, has an update, was yanked,
-or was edited since it was installed. `update` skips an edited package
-unless you pass `--force`, which discards your edits. When a release
-you have is yanked, `update` says why and how to move off it.
+was edited since it was installed, or came from a different registry
+than the one configured now. `update` skips an edited package unless
+you pass `--force`, which discards your edits. When a release you have
+is yanked, `update` says why and how to move off it.
 
 ## turning plugins off
 

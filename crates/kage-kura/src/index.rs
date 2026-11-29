@@ -1,7 +1,7 @@
 //! The registry index: every package kura holds and every release of
 //! each, as `kage-kura`'s CI publishes it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -100,7 +100,20 @@ impl Index {
                 head.schema
             )));
         }
-        serde_json::from_slice(text).map_err(|e| Error::Index(format!("not a kura index: {e}")))
+        let index: Self = serde_json::from_slice(text)
+            .map_err(|e| Error::Index(format!("not a kura index: {e}")))?;
+        for (name, package) in &index.packages {
+            let mut seen = BTreeSet::new();
+            for release in &package.releases {
+                if !seen.insert(&release.version) {
+                    return Err(Error::Index(format!(
+                        "{name} lists version {} more than once",
+                        release.version
+                    )));
+                }
+            }
+        }
+        Ok(index)
     }
 
     /// The release of package `name` to install: `version` when given,

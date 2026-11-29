@@ -117,8 +117,9 @@ impl Lock {
 }
 
 impl Locked {
-    /// The files of the package at `dir` that differ from what was
-    /// installed: changed, missing, or added under `lua/`.
+    /// The entries of the package at `dir` that differ from what was
+    /// installed: changed or missing files, and anything added under
+    /// `dir` that the install did not create.
     #[must_use]
     pub fn changed_files(&self, dir: &Path) -> Vec<String> {
         let mut changed: Vec<String> = self
@@ -127,13 +128,28 @@ impl Locked {
             .filter(|(path, sha)| sha256_of(&dir.join(path)).as_deref() != Some(sha.as_str()))
             .map(|(path, _)| path.clone())
             .collect();
-        for path in shipped_files(dir) {
-            if !self.files.contains_key(&path) {
+        let owned = self.owned_directories();
+        for path in package_entries(dir) {
+            if !self.files.contains_key(&path) && !owned.contains(&path) {
                 changed.push(path);
             }
         }
         changed.sort();
         changed
+    }
+
+    /// The directories the installed files live in, relative to the
+    /// package directory.
+    fn owned_directories(&self) -> HashSet<String> {
+        let mut owned = HashSet::new();
+        for path in self.files.keys() {
+            let mut rest = path.as_str();
+            while let Some((parent, _)) = rest.rsplit_once('/') {
+                owned.insert(parent.to_owned());
+                rest = parent;
+            }
+        }
+        owned
     }
 }
 
@@ -147,23 +163,13 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// The paths, relative to `dir`, of the files a package ships:
-/// `plugin.toml`, `init.lua` and everything under `lua/`.
-pub(crate) fn shipped_files(dir: &Path) -> Vec<String> {
+/// Every entry under `dir`, relative to it, with `/` separators. A
+/// symlinked directory is not followed, so a cycle cannot hang the
+/// scan, and the link itself is reported.
+pub(crate) fn package_entries(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    for top in [kage_plugin::package::MANIFEST, kage_plugin::package::ENTRY] {
-        if dir.join(top).is_file() {
-            out.push(top.to_owned());
-        }
-    }
     let mut visited = HashSet::new();
-    let mut stack: Vec<PathBuf> = Vec::new();
-    let modules = dir.join(kage_plugin::package::MODULES);
-    if let Ok(meta) = std::fs::symlink_metadata(&modules)
-        && meta.file_type().is_dir()
-    {
-        stack.push(modules);
-    }
+    let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
     while let Some(next) = stack.pop() {
         let Ok(canonical) = std::fs::canonicalize(&next) else {
             continue;
@@ -179,16 +185,15 @@ pub(crate) fn shipped_files(dir: &Path) -> Vec<String> {
                 continue;
             };
             let path = entry.path();
-            if file_type.is_dir() {
-                stack.push(path);
-            } else if (file_type.is_file() || (file_type.is_symlink() && path.is_file()))
-                && let Ok(rel) = path.strip_prefix(dir)
-            {
+            if let Ok(rel) = path.strip_prefix(dir) {
                 let rel: Vec<_> = rel
                     .components()
                     .map(|part| part.as_os_str().to_string_lossy())
                     .collect();
                 out.push(rel.join("/"));
+            }
+            if file_type.is_dir() {
+                stack.push(path);
             }
         }
     }
@@ -200,7 +205,7 @@ pub(crate) fn shipped_files(dir: &Path) -> Vec<String> {
 mod tests {
     use std::fs;
 
-    use super::shipped_files;
+    use super::package_entries;
 
     #[cfg(unix)]
     #[test]
@@ -212,19 +217,22 @@ mod tests {
         fs::write(pkg.join("lua/sub/b.lua"), "return {}").unwrap();
         std::os::unix::fs::symlink(pkg.join("lua"), pkg.join("lua/loop")).unwrap();
 
-        assert_eq!(shipped_files(&pkg), ["lua/a.lua", "lua/sub/b.lua"]);
+        assert_eq!(
+            package_entries(&pkg),
+            ["lua", "lua/a.lua", "lua/loop", "lua/sub", "lua/sub/b.lua"]
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_symlinked_file_is_counted_as_shipped() {
+    fn a_symlinked_file_is_listed() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("pkg");
         fs::create_dir_all(pkg.join("lua")).unwrap();
         fs::write(pkg.join("lua/a.lua"), "return {}").unwrap();
         std::os::unix::fs::symlink(pkg.join("lua/a.lua"), pkg.join("lua/link.lua")).unwrap();
 
-        assert_eq!(shipped_files(&pkg), ["lua/a.lua", "lua/link.lua"]);
+        assert_eq!(package_entries(&pkg), ["lua", "lua/a.lua", "lua/link.lua"]);
     }
 
     #[cfg(unix)]
@@ -238,7 +246,7 @@ mod tests {
         fs::write(modules.join("a.lua"), "return {}").unwrap();
         std::os::unix::fs::symlink(&modules, pkg.join("lua")).unwrap();
 
-        assert!(shipped_files(&pkg).is_empty());
+        assert_eq!(package_entries(&pkg), ["lua"]);
     }
 
     #[cfg(unix)]
@@ -252,6 +260,9 @@ mod tests {
         fs::write(pkg.join("shared/b.lua"), "return {}").unwrap();
         std::os::unix::fs::symlink(pkg.join("shared"), pkg.join("lua/linked")).unwrap();
 
-        assert_eq!(shipped_files(&pkg), ["lua/a.lua"]);
+        assert_eq!(
+            package_entries(&pkg),
+            ["lua", "lua/a.lua", "lua/linked", "shared", "shared/b.lua"]
+        );
     }
 }

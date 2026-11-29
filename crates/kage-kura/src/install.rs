@@ -17,6 +17,9 @@ const MAX_FILES: usize = 256;
 /// The most bytes one package may install.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
+/// The interprocess lock file in a plugins directory.
+const DIR_LOCK: &str = ".kura.lock";
+
 /// What an install did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
@@ -30,6 +33,35 @@ pub struct Installed {
     pub capabilities: Vec<String>,
 }
 
+/// The interprocess lock held while a plugins directory changes.
+struct DirLock {
+    file: std::fs::File,
+}
+
+impl DirLock {
+    fn acquire(plugins_dir: &Path) -> Result<Self, Error> {
+        std::fs::create_dir_all(plugins_dir)
+            .map_err(|e| Error::Io(format!("create {}: {e}", plugins_dir.display())))?;
+        let path = plugins_dir.join(DIR_LOCK);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| Error::Io(format!("open {}: {e}", path.display())))?;
+        file.lock()
+            .map_err(|e| Error::Io(format!("lock {}: {e}", path.display())))?;
+        Ok(Self { file })
+    }
+}
+
+impl Drop for DirLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 pub(crate) fn install(
     transport: &dyn Transport,
     registry: &str,
@@ -41,6 +73,7 @@ pub(crate) fn install(
 ) -> Result<Installed, Error> {
     package::check_name(name).map_err(Error::Integrity)?;
     check_commit(&release.commit)?;
+    let _dir_lock = DirLock::acquire(plugins_dir)?;
     let mut lock = Lock::load(plugins_dir)?;
     let previous = lock.plugins.get(name);
     check_target(plugins_dir, name, previous, force)?;
@@ -50,12 +83,14 @@ pub(crate) fn install(
     let io = |what: &str, path: &Path, err: std::io::Error| {
         Error::Io(format!("{what} {}: {err}", path.display()))
     };
-    std::fs::create_dir_all(plugins_dir).map_err(|e| io("create", plugins_dir, e))?;
     let target = plugins_dir.join(name);
-    let staging = plugins_dir.join(format!(".{name}.kura-new"));
-    let old = plugins_dir.join(format!(".{name}.kura-old"));
+    let staging = plugins_dir.join(format!(".{name}.kura-new-{}", std::process::id()));
+    let old = plugins_dir.join(format!(".{name}.kura-old-{}", std::process::id()));
+    let script = plugins_dir.join(format!("{name}.lua"));
+    let script_old = plugins_dir.join(format!(".{name}.lua.kura-old-{}", std::process::id()));
     remove_dir(&staging).map_err(|e| io("clear", &staging, e))?;
     remove_dir(&old).map_err(|e| io("clear", &old, e))?;
+    let _ = std::fs::remove_file(&script_old);
     for (rel, bytes) in &files {
         let path = staging.join(rel);
         if let Some(parent) = path.parent() {
@@ -63,24 +98,25 @@ pub(crate) fn install(
         }
         std::fs::write(&path, bytes).map_err(|e| io("write", &path, e))?;
     }
-    if force {
-        let script = plugins_dir.join(format!("{name}.lua"));
-        if script.is_file() {
-            std::fs::remove_file(&script).map_err(|e| io("remove", &script, e))?;
-        }
+    let mut script_moved = false;
+    if force && script.is_file() {
+        std::fs::rename(&script, &script_old).map_err(|e| io("move aside", &script, e))?;
+        script_moved = true;
     }
     let replacing = target.is_dir();
-    if replacing {
-        std::fs::rename(&target, &old).map_err(|e| io("move aside", &target, e))?;
+    if replacing && let Err(err) = std::fs::rename(&target, &old) {
+        restore_script(&script, &script_old, script_moved);
+        let _ = remove_dir(&staging);
+        return Err(io("move aside", &target, err));
     }
     if let Err(err) = std::fs::rename(&staging, &target) {
         if replacing {
             let _ = std::fs::rename(&old, &target);
         }
+        restore_script(&script, &script_old, script_moved);
         let _ = remove_dir(&staging);
         return Err(io("move into place", &target, err));
     }
-    let _ = remove_dir(&old);
 
     let previous = previous.map(|locked| locked.version.clone());
     lock.plugins.insert(
@@ -95,7 +131,18 @@ pub(crate) fn install(
                 .collect(),
         },
     );
-    lock.save(plugins_dir)?;
+    if let Err(err) = lock.save(plugins_dir) {
+        let _ = remove_dir(&target);
+        if replacing {
+            let _ = std::fs::rename(&old, &target);
+        }
+        restore_script(&script, &script_old, script_moved);
+        return Err(err);
+    }
+    let _ = remove_dir(&old);
+    if script_moved {
+        let _ = std::fs::remove_file(&script_old);
+    }
     Ok(Installed {
         name: name.to_owned(),
         version: release.version.clone(),
@@ -160,12 +207,26 @@ fn download(
             release.files.len()
         )));
     }
-    let total: u64 = release.files.iter().map(|file| file.size).sum();
-    if total > MAX_BYTES {
-        return Err(Error::Integrity(format!(
-            "{name} {} is {total} bytes; the limit is {MAX_BYTES}",
-            release.version
-        )));
+    let mut total: u64 = 0;
+    for file in &release.files {
+        if file.size > MAX_BYTES {
+            return Err(Error::Integrity(format!(
+                "{name} {}: {} is {} bytes; the limit is {MAX_BYTES}",
+                release.version, file.path, file.size
+            )));
+        }
+        total = total.checked_add(file.size).ok_or_else(|| {
+            Error::Integrity(format!(
+                "{name} {} lists sizes that overflow a byte count",
+                release.version
+            ))
+        })?;
+        if total > MAX_BYTES {
+            return Err(Error::Integrity(format!(
+                "{name} {} is {total} bytes; the limit is {MAX_BYTES}",
+                release.version
+            )));
+        }
     }
     let base = index.base.trim_end_matches('/');
     let mut files = BTreeMap::new();
@@ -292,6 +353,13 @@ fn remove_dir(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Puts a script moved aside by a forced install back when it fails.
+fn restore_script(script: &Path, script_old: &Path, moved: bool) {
+    if moved {
+        let _ = std::fs::rename(script_old, script);
+    }
+}
+
 /// Removes plugin `name` from `plugins_dir`: its script, its package
 /// directory, or both, and its lock entry. A symlinked package loses
 /// only its link, never the checkout it points at. Returns whether
@@ -302,6 +370,11 @@ fn remove_dir(path: &Path) -> std::io::Result<()> {
 /// A file cannot be removed, or the lock cannot be updated.
 pub fn remove(plugins_dir: &Path, name: &str) -> Result<bool, Error> {
     package::check_name(name).map_err(Error::Conflict)?;
+    if !plugins_dir.exists() {
+        return Ok(false);
+    }
+    let _dir_lock = DirLock::acquire(plugins_dir)?;
+    Lock::forget(plugins_dir, name)?;
     let io =
         |path: &Path, err: std::io::Error| Error::Io(format!("remove {}: {err}", path.display()));
     let script = plugins_dir.join(format!("{name}.lua"));
@@ -325,7 +398,6 @@ pub fn remove(plugins_dir: &Path, name: &str) -> Result<bool, Error> {
         }
         found = true;
     }
-    Lock::forget(plugins_dir, name)?;
     Ok(found)
 }
 
@@ -349,6 +421,11 @@ pub struct PluginStatus {
     pub version: Option<Version>,
     /// Its lock entry, when it came from a registry.
     pub locked: Option<Locked>,
+    /// The registry URL recorded in the lock, when it came from one.
+    pub registry: Option<String>,
+    /// Whether that registry differs from the one this status was asked
+    /// about, so its releases were not compared.
+    pub registry_mismatch: bool,
     /// Files changed since it was installed from a registry.
     pub changed: Vec<String>,
     /// A newer release this kage can load, when the index has one.
@@ -357,16 +434,25 @@ pub struct PluginStatus {
     pub yanked: Option<String>,
 }
 
-/// Every plugin in `plugins_dir`, with what `index` says about the ones
-/// a registry installed.
+/// Every plugin in `plugins_dir`, with what the registry and its index
+/// say about the ones a registry installed. `registry` pairs the index
+/// URL with the index itself; a package the lock records from another
+/// registry is not compared against this one.
 ///
 /// # Errors
 ///
 /// The directory or its lock cannot be read.
-pub fn status(plugins_dir: &Path, index: Option<&Index>) -> Result<Vec<PluginStatus>, Error> {
+pub fn status(
+    plugins_dir: &Path,
+    registry: Option<(&str, &Index)>,
+) -> Result<Vec<PluginStatus>, Error> {
     let lock = Lock::load(plugins_dir)?;
     let found = package::discover(plugins_dir)
         .map_err(|e| Error::Io(format!("{}: {e}", plugins_dir.display())))?;
+    let (registry_url, index) = match registry {
+        Some((url, index)) => (Some(url), Some(index)),
+        None => (None, None),
+    };
     let mut out = Vec::new();
     for entry in found {
         let (name, kind, dir) = match entry {
@@ -379,11 +465,19 @@ pub fn status(plugins_dir: &Path, index: Option<&Index>) -> Result<Vec<PluginSta
             .and_then(|dir| Manifest::read(dir).ok())
             .map(|manifest| manifest.version);
         let locked = dir.as_ref().and_then(|_| lock.plugins.get(&name).cloned());
+        let registry_mismatch = match (&locked, registry_url) {
+            (Some(locked), Some(url)) => locked.registry != url,
+            _ => false,
+        };
         let changed = match (&locked, &dir) {
             (Some(locked), Some(dir)) => locked.changed_files(dir),
             _ => Vec::new(),
         };
-        let package = locked.as_ref().and_then(|_| index?.packages.get(&name));
+        let package = if registry_mismatch {
+            None
+        } else {
+            locked.as_ref().and_then(|_| index?.packages.get(&name))
+        };
         let update = package
             .and_then(|_| index?.resolve(&name, None).ok())
             .filter(|release| locked.as_ref().is_some_and(|l| release.version > l.version))
@@ -393,11 +487,14 @@ pub fn status(plugins_dir: &Path, index: Option<&Index>) -> Result<Vec<PluginSta
             let release = package.releases.iter().find(|r| &r.version == installed)?;
             release.yanked.clone()
         });
+        let registry = locked.as_ref().map(|locked| locked.registry.clone());
         out.push(PluginStatus {
             name,
             kind,
             version,
             locked,
+            registry,
+            registry_mismatch,
             changed,
             update,
             yanked,

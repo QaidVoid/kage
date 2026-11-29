@@ -242,14 +242,66 @@ fn touch(path: &Path) {
 }
 
 /// Stores a fetched index. The cache is an optimization, so a failure to
-/// write it is not an error.
+/// write it is not an error. The body and its entity tag are written as
+/// a pair: when either write fails, both are removed so a later
+/// conditional request cannot pair a stale body with a fresh validator.
 fn store_cache(body: &Path, etag_path: &Path, bytes: &[u8], etag: Option<&str>) {
     if let Some(dir) = body.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = kage_core::fsutil::atomic_write(body, bytes);
-    match etag {
-        Some(etag) => drop(kage_core::fsutil::atomic_write(etag_path, etag.as_bytes())),
-        None => drop(std::fs::remove_file(etag_path)),
+    let body_written = kage_core::fsutil::atomic_write(body, bytes).is_ok();
+    let etag_written = body_written
+        && match etag {
+            Some(etag) => kage_core::fsutil::atomic_write(etag_path, etag.as_bytes()).is_ok(),
+            None => match std::fs::remove_file(etag_path) {
+                Ok(()) => true,
+                Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+            },
+        };
+    if !etag_written {
+        let _ = std::fs::remove_file(body);
+        let _ = std::fs::remove_file(etag_path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::store_cache;
+
+    #[test]
+    fn a_body_and_its_etag_are_written_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = dir.path().join("index.json");
+        let etag = dir.path().join("index.etag");
+
+        store_cache(&body, &etag, b"{}", Some("\"v1\""));
+
+        assert_eq!(std::fs::read(&body).unwrap(), b"{}");
+        assert_eq!(std::fs::read_to_string(&etag).unwrap(), "\"v1\"");
+    }
+
+    #[test]
+    fn a_failed_etag_write_removes_the_new_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = dir.path().join("index.json");
+        let etag = dir.path().join("index.etag");
+        std::fs::create_dir(&etag).unwrap();
+
+        store_cache(&body, &etag, b"{}", Some("\"v1\""));
+
+        assert!(!body.exists(), "a body must not outlive its failed etag");
+    }
+
+    #[test]
+    fn a_failed_body_write_removes_the_old_etag() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = dir.path().join("index.json");
+        let etag = dir.path().join("index.etag");
+        std::fs::write(&etag, "\"old\"").unwrap();
+        std::fs::create_dir(&body).unwrap();
+
+        store_cache(&body, &etag, b"{}", Some("\"new\""));
+
+        assert!(!etag.exists(), "an etag must not outlive its failed body");
     }
 }

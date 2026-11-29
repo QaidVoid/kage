@@ -102,8 +102,8 @@ impl Ctx {
         } else {
             self.registry.index(false).ok().map(|fetched| fetched.index)
         };
-        let statuses =
-            kage_kura::status(&self.plugins_dir, index.as_ref()).map_err(|e| e.to_string())?;
+        let registry = index.as_ref().map(|index| (self.registry.url(), index));
+        let statuses = kage_kura::status(&self.plugins_dir, registry).map_err(|e| e.to_string())?;
         if statuses.is_empty() {
             println!("no plugins in {}", self.plugins_dir.display());
             return Ok(true);
@@ -128,6 +128,11 @@ impl Ctx {
             let mut notes = Vec::new();
             if !effective.loads(&status.name) {
                 notes.push("disabled".to_owned());
+            }
+            if status.registry_mismatch
+                && let Some(registry) = &status.registry
+            {
+                notes.push(format!("from {registry}"));
             }
             if let Some(update) = &status.update {
                 notes.push(format!("update {update}"));

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use kage_kura::{
     Error, FileEntry, Index, Kind, LOCK_FILE, Lock, Package, Registry, Release, Reply, Transport,
@@ -52,6 +53,19 @@ impl Transport for Fake {
             return Err("too large".to_owned());
         }
         Ok(Reply::Body { bytes, etag: None })
+    }
+}
+
+#[derive(Clone)]
+struct Slow {
+    inner: Fake,
+    delay: Duration,
+}
+
+impl Transport for Slow {
+    fn get(&self, url: &str, etag: Option<&str>, max_bytes: u64) -> Result<Reply, String> {
+        std::thread::sleep(self.delay);
+        self.inner.get(url, etag, max_bytes)
     }
 }
 
@@ -121,6 +135,18 @@ fn web(fake: &Fake, version: &str, commit: char, module: Option<&str>) -> Releas
         files.push(("lua/web/util.lua", module));
     }
     release(fake, "web", version, commit, &files, &["net"])
+}
+
+fn pkg(fake: &Fake, name: &str, version: &str, commit: char) -> Release {
+    let toml = manifest(name, version, 3, &[]);
+    release(
+        fake,
+        name,
+        version,
+        commit,
+        &[("plugin.toml", toml.as_str()), ("init.lua", "return {}")],
+        &[],
+    )
 }
 
 fn index(packages: Vec<(&str, Vec<Release>)>) -> Index {
@@ -201,13 +227,19 @@ fn an_install_verifies_writes_and_locks_the_package() {
     assert_eq!(installed.capabilities, ["net"]);
     let dir = plugins.path().join("web");
     assert!(dir.join("lua/web/util.lua").is_file());
-    let names: Vec<_> = std::fs::read_dir(plugins.path())
+    let all: std::collections::BTreeSet<_> = std::fs::read_dir(plugins.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
         .collect();
-    assert_eq!(names, [LOCK_FILE, "web"], "no staging left behind");
+    assert!(
+        !all.iter().any(|name| name.starts_with(".web.kura-")),
+        "no staging left behind: {all:?}"
+    );
+    let names: Vec<_> = all
+        .into_iter()
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    assert_eq!(names, [LOCK_FILE, "web"]);
     let lock = Lock::load(plugins.path()).unwrap();
     let locked = &lock.plugins["web"];
     assert_eq!(locked.version, v("0.1.0"));
@@ -287,7 +319,14 @@ fn a_tampered_file_installs_nothing() {
         .install(plugins.path(), &index, "web", &release, false)
         .unwrap_err();
     assert!(matches!(err, Error::Integrity(_)), "{err}");
-    assert_eq!(std::fs::read_dir(plugins.path()).unwrap().count(), 0);
+    assert!(!plugins.path().join("web").exists());
+    assert!(!std::fs::read_dir(plugins.path()).unwrap().any(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with('.')
+    }));
 }
 
 #[test]
@@ -388,7 +427,7 @@ fn an_update_replaces_the_whole_package_unless_it_was_edited() {
         .install(plugins.path(), &index, "web", &old, false)
         .unwrap();
 
-    let statuses = kage_kura::status(plugins.path(), Some(&index)).unwrap();
+    let statuses = kage_kura::status(plugins.path(), Some((INDEX_URL, &index))).unwrap();
     assert_eq!(statuses[0].kind, Kind::Package);
     assert_eq!(statuses[0].update, Some(v("0.2.0")));
 
@@ -401,7 +440,7 @@ fn an_update_replaces_the_whole_package_unless_it_was_edited() {
         err.to_string().contains("local changes (lua/web/util.lua)"),
         "{err}"
     );
-    let statuses = kage_kura::status(plugins.path(), Some(&index)).unwrap();
+    let statuses = kage_kura::status(plugins.path(), Some((INDEX_URL, &index))).unwrap();
     assert_eq!(statuses[0].changed, ["lua/web/util.lua"]);
 
     let installed = registry
@@ -409,7 +448,7 @@ fn an_update_replaces_the_whole_package_unless_it_was_edited() {
         .unwrap();
     assert_eq!(installed.previous, Some(v("0.1.0")));
     assert!(!module.exists(), "files the new release dropped are gone");
-    let statuses = kage_kura::status(plugins.path(), Some(&index)).unwrap();
+    let statuses = kage_kura::status(plugins.path(), Some((INDEX_URL, &index))).unwrap();
     assert_eq!(statuses[0].update, None);
     assert_eq!(statuses[0].version, Some(v("0.2.0")));
 }
@@ -427,7 +466,7 @@ fn a_yanked_install_is_flagged() {
     let mut withdrawn = release.clone();
     withdrawn.yanked = Some("breaks shell".to_owned());
     let later = index(vec![("web", vec![withdrawn])]);
-    let statuses = kage_kura::status(plugins.path(), Some(&later)).unwrap();
+    let statuses = kage_kura::status(plugins.path(), Some((INDEX_URL, &later))).unwrap();
     assert_eq!(statuses[0].yanked.as_deref(), Some("breaks shell"));
 }
 
@@ -474,4 +513,344 @@ fn forgetting_the_last_package_removes_the_lock() {
         .unwrap();
     Lock::forget(plugins.path(), "web").unwrap();
     assert!(!plugins.path().join(LOCK_FILE).exists());
+}
+
+const SIZE_LIMIT: usize = 4 * 1024 * 1024;
+
+#[test]
+fn an_overflowing_size_is_refused_before_any_download() {
+    let fake = Fake::default();
+    let mut release = web(&fake, "0.1.0", 'a', None);
+    release.files[0].size = u64::MAX;
+    release.files[1].size = 1;
+    let index = index(vec![("web", vec![release.clone()])]);
+    let plugins = tempfile::tempdir().unwrap();
+
+    let err = registry(&fake, None)
+        .install(plugins.path(), &index, "web", &release, false)
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Integrity(_)), "{err}");
+    assert_eq!(fake.calls.lock().unwrap().len(), 0, "no file was requested");
+}
+
+#[test]
+fn a_package_at_the_size_limit_installs() {
+    let fake = Fake::default();
+    let toml = manifest("web", "0.1.0", 3, &[]);
+    let init = "a".repeat(SIZE_LIMIT - toml.len());
+    let release = release(
+        &fake,
+        "web",
+        "0.1.0",
+        'a',
+        &[("plugin.toml", toml.as_str()), ("init.lua", init.as_str())],
+        &[],
+    );
+    let index = index(vec![("web", vec![release.clone()])]);
+    let plugins = tempfile::tempdir().unwrap();
+
+    let installed = registry(&fake, None)
+        .install(plugins.path(), &index, "web", &release, false)
+        .unwrap();
+
+    assert_eq!(installed.version, v("0.1.0"));
+}
+
+#[test]
+fn a_package_over_the_size_limit_installs_nothing() {
+    let fake = Fake::default();
+    let toml = manifest("web", "0.1.0", 3, &[]);
+    let init = "a".repeat(SIZE_LIMIT - toml.len() + 1);
+    let release = release(
+        &fake,
+        "web",
+        "0.1.0",
+        'a',
+        &[("plugin.toml", toml.as_str()), ("init.lua", init.as_str())],
+        &[],
+    );
+    let index = index(vec![("web", vec![release.clone()])]);
+    let plugins = tempfile::tempdir().unwrap();
+
+    let err = registry(&fake, None)
+        .install(plugins.path(), &index, "web", &release, false)
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Integrity(_)), "{err}");
+    assert_eq!(fake.calls.lock().unwrap().len(), 0, "no file was requested");
+    assert!(!plugins.path().join("web").exists());
+}
+
+#[test]
+fn a_non_forced_update_refuses_to_discard_added_files() {
+    let fake = Fake::default();
+    let old = web(&fake, "0.1.0", 'a', Some("return {}"));
+    let new = web(&fake, "0.2.0", 'b', Some("return {}"));
+    let index = index(vec![("web", vec![new.clone(), old.clone()])]);
+    let registry = registry(&fake, None);
+    let plugins = tempfile::tempdir().unwrap();
+    registry
+        .install(plugins.path(), &index, "web", &old, false)
+        .unwrap();
+    let dir = plugins.path().join("web");
+    std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+    std::fs::create_dir(dir.join("data")).unwrap();
+    std::fs::write(dir.join("data/settings.json"), "{}").unwrap();
+
+    let err = registry
+        .install(plugins.path(), &index, "web", &new, false)
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Conflict(_)), "{err}");
+    assert!(err.to_string().contains("notes.txt"), "{err}");
+    assert!(err.to_string().contains("data/settings.json"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("data/settings.json")).unwrap(),
+        "{}"
+    );
+
+    registry
+        .install(plugins.path(), &index, "web", &new, true)
+        .unwrap();
+    assert!(!dir.join("notes.txt").exists());
+    assert!(!dir.join("data").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_lock_save_restores_the_previous_package() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fake = Fake::default();
+    let old = web(&fake, "0.1.0", 'a', Some("return {}"));
+    let new = web(&fake, "0.2.0", 'b', None);
+    let index = index(vec![("web", vec![new.clone(), old.clone()])]);
+    let registry = registry(&fake, None);
+    let plugins = tempfile::tempdir().unwrap();
+    registry
+        .install(plugins.path(), &index, "web", &old, false)
+        .unwrap();
+
+    let held = plugins.path().join(".held");
+    std::fs::create_dir(&held).unwrap();
+    let lock_target = held.join("kura.lock");
+    std::fs::copy(plugins.path().join(LOCK_FILE), &lock_target).unwrap();
+    std::fs::remove_file(plugins.path().join(LOCK_FILE)).unwrap();
+    std::os::unix::fs::symlink(&lock_target, plugins.path().join(LOCK_FILE)).unwrap();
+
+    let set_mode = |mode| {
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o555);
+    let probe = held.join("probe");
+    let can_write = std::fs::write(&probe, b"x").is_ok();
+    set_mode(0o755);
+    let _ = std::fs::remove_file(&probe);
+    if can_write {
+        return;
+    }
+    set_mode(0o555);
+
+    let err = registry
+        .install(plugins.path(), &index, "web", &new, false)
+        .unwrap_err();
+    set_mode(0o755);
+
+    assert!(matches!(err, Error::Lock(_)), "{err}");
+    let lock = Lock::load(plugins.path()).unwrap();
+    assert_eq!(lock.plugins["web"].version, v("0.1.0"));
+    assert!(
+        plugins.path().join("web/lua/web/util.lua").is_file(),
+        "the previous package is still active"
+    );
+}
+
+#[test]
+fn concurrent_installs_keep_every_lock_entry() {
+    let fake = Fake::default();
+    let alpha = pkg(&fake, "alpha", "0.1.0", 'a');
+    let beta = pkg(&fake, "beta", "0.1.0", 'b');
+    let index = index(vec![
+        ("alpha", vec![alpha.clone()]),
+        ("beta", vec![beta.clone()]),
+    ]);
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = plugins.path().to_path_buf();
+    let spawn = |name: &'static str, release: Release| {
+        let fake = fake.clone();
+        let index = index.clone();
+        let dir = dir.clone();
+        std::thread::spawn(move || {
+            let registry = Registry::with_transport(
+                INDEX_URL,
+                None,
+                Box::new(Slow {
+                    inner: fake,
+                    delay: Duration::from_millis(100),
+                }),
+            );
+            registry.install(&dir, &index, name, &release, false)
+        })
+    };
+    let alpha_thread = spawn("alpha", alpha);
+    let beta_thread = spawn("beta", beta);
+    alpha_thread.join().unwrap().unwrap();
+    beta_thread.join().unwrap().unwrap();
+
+    let lock = Lock::load(&dir).unwrap();
+    assert!(lock.plugins.contains_key("alpha"), "alpha's entry survived");
+    assert!(lock.plugins.contains_key("beta"), "beta's entry survived");
+}
+
+#[test]
+fn status_does_not_compare_a_package_with_another_registry() {
+    let fake = Fake::default();
+    let old = web(&fake, "0.1.0", 'a', None);
+    let new = web(&fake, "0.2.0", 'b', None);
+    let installed_index = index(vec![("web", vec![old.clone()])]);
+    let plugins = tempfile::tempdir().unwrap();
+    registry(&fake, None)
+        .install(plugins.path(), &installed_index, "web", &old, false)
+        .unwrap();
+
+    let other = index(vec![("web", vec![new])]);
+    let statuses =
+        kage_kura::status(plugins.path(), Some(("https://other.test/", &other))).unwrap();
+    assert!(statuses[0].registry_mismatch);
+    assert_eq!(statuses[0].registry.as_deref(), Some(INDEX_URL));
+    assert_eq!(statuses[0].update, None);
+    assert_eq!(statuses[0].yanked, None);
+
+    let statuses = kage_kura::status(plugins.path(), Some((INDEX_URL, &other))).unwrap();
+    assert!(!statuses[0].registry_mismatch);
+    assert_eq!(statuses[0].update, Some(v("0.2.0")));
+}
+
+#[test]
+fn an_index_with_a_duplicate_release_version_is_refused() {
+    let body = serde_json::json!({
+        "schema": 1,
+        "base": BASE,
+        "commit": "f".repeat(40),
+        "packages": {
+            "web": {
+                "releases": [
+                    {"version": "0.1.0", "api": 3, "commit": "a".repeat(40), "files": []},
+                    {"version": "0.1.0", "api": 3, "commit": "b".repeat(40), "files": []}
+                ]
+            }
+        }
+    });
+    let err = Index::parse(&serde_json::to_vec(&body).unwrap()).unwrap_err();
+    assert!(matches!(err, Error::Index(_)), "{err}");
+    assert!(err.to_string().contains("more than once"), "{err}");
+}
+
+#[test]
+fn removing_a_package_clears_a_lock_record_whose_files_are_gone() {
+    let fake = Fake::default();
+    let release = web(&fake, "0.1.0", 'a', None);
+    let index = index(vec![("web", vec![release.clone()])]);
+    let plugins = tempfile::tempdir().unwrap();
+    registry(&fake, None)
+        .install(plugins.path(), &index, "web", &release, false)
+        .unwrap();
+    std::fs::remove_dir_all(plugins.path().join("web")).unwrap();
+
+    assert!(!kage_kura::remove(plugins.path(), "web").unwrap());
+
+    let lock = Lock::load(plugins.path()).unwrap();
+    assert!(
+        !lock.plugins.contains_key("web"),
+        "the stale record is gone"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_forced_update_refuses_to_discard_added_directories() {
+    let fake = Fake::default();
+    let old = web(&fake, "0.1.0", 'a', Some("return {}"));
+    let new = web(&fake, "0.2.0", 'b', Some("return {}"));
+    let index = index(vec![("web", vec![new.clone(), old.clone()])]);
+    let registry = registry(&fake, None);
+    let plugins = tempfile::tempdir().unwrap();
+    registry
+        .install(plugins.path(), &index, "web", &old, false)
+        .unwrap();
+    let dir = plugins.path().join("web");
+    std::fs::create_dir(dir.join("data")).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.join("link")).unwrap();
+
+    let err = registry
+        .install(plugins.path(), &index, "web", &new, false)
+        .unwrap_err();
+
+    assert!(matches!(err, Error::Conflict(_)), "{err}");
+    assert!(err.to_string().contains("data"), "{err}");
+    assert!(err.to_string().contains("link"), "{err}");
+    assert!(dir.join("data").is_dir(), "the user directory survives");
+    assert!(
+        dir.join("link").symlink_metadata().is_ok(),
+        "the user link survives"
+    );
+
+    registry
+        .install(plugins.path(), &index, "web", &new, true)
+        .unwrap();
+    assert!(!dir.join("data").exists());
+    assert!(dir.join("link").symlink_metadata().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_lock_save_restores_a_forced_over_script() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fake = Fake::default();
+    let release = web(&fake, "0.1.0", 'a', None);
+    let index = index(vec![("web", vec![release.clone()])]);
+    let registry = registry(&fake, None);
+    let plugins = tempfile::tempdir().unwrap();
+    std::fs::write(plugins.path().join("web.lua"), "return {}").unwrap();
+
+    let held = plugins.path().join(".held");
+    std::fs::create_dir(&held).unwrap();
+    let lock_target = held.join("kura.lock");
+    std::fs::write(&lock_target, "version = 1\n").unwrap();
+    std::os::unix::fs::symlink(&lock_target, plugins.path().join(LOCK_FILE)).unwrap();
+
+    let set_mode = |mode| {
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o555);
+    let probe = held.join("probe");
+    let can_write = std::fs::write(&probe, b"x").is_ok();
+    set_mode(0o755);
+    let _ = std::fs::remove_file(&probe);
+    if can_write {
+        return;
+    }
+    set_mode(0o555);
+
+    let err = registry
+        .install(plugins.path(), &index, "web", &release, true)
+        .unwrap_err();
+    set_mode(0o755);
+
+    assert!(matches!(err, Error::Lock(_)), "{err}");
+    assert!(
+        plugins.path().join("web.lua").is_file(),
+        "the forced-over script is restored"
+    );
+    assert!(
+        !plugins.path().join("web").exists(),
+        "nothing was installed"
+    );
 }

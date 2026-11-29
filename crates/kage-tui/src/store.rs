@@ -17,8 +17,9 @@
 use std::collections::BTreeMap;
 
 use kage_client::wire::{
-    CompactionPhase, ContentBlock, MessagePhase, NoticeTone, SessionNotification, SessionUpdate,
-    ToolCallContent, ToolCallMeta, ToolCallStatus, TurnPhase, UiCommand, UiCommandArg,
+    CompactionPhase, ContentBlock, HISTORY_NOTICE_KIND, MessagePhase, NoticeTone,
+    SessionNotification, SessionUpdate, ToolCallContent, ToolCallMeta, ToolCallStatus, TurnPhase,
+    UiCommand, UiCommandArg,
 };
 use kage_client::{Change, Client, Frame, State, ToolCallItem};
 use kage_core::keymap::{Keymap, MappingData};
@@ -36,6 +37,17 @@ use crate::events::{
 use crate::toast::{DEFAULT_TOAST_DURATION, SharedToasts, Toast, ToastKind, push_toast};
 use crate::view::tool_view::ToolPhase;
 
+/// How far back a session's transcript has been paged.
+#[derive(Debug, Default)]
+struct HistoryState {
+    cursor: Option<u64>,
+    exhausted: bool,
+    loading: bool,
+    /// The request id of the page in flight, so an answer from a page
+    /// the session no longer wants is dropped rather than landed.
+    request: Option<u64>,
+}
+
 /// The TUI's mirror of one ACP connection: the client's state, plus
 /// the buffer each session folds into.
 #[derive(Debug, Default)]
@@ -43,6 +55,7 @@ pub struct Store {
     client: Client,
     notifications: SharedToasts,
     buffers: BTreeMap<String, SharedBuffer>,
+    history: BTreeMap<String, HistoryState>,
     /// The keymap the attached `_kage/ui` builds into. Kept between
     /// rebuilds so its generation keeps rising and readers that cache
     /// on it notice each new snapshot.
@@ -90,6 +103,11 @@ impl Store {
                         .with_source("host"),
                 );
                 return Vec::new();
+            }
+            if let SessionUpdate::SessionInfoUpdate(info) = &note.update
+                && let Some(cursor) = info.history_cursor
+            {
+                self.seed_history_cursor(&note.session_id, cursor, info.history_end);
             }
             if !self.buffers.contains_key(&note.session_id) {
                 return self.client.handle(frame);
@@ -142,6 +160,7 @@ impl Store {
     pub fn reset_session(&mut self, session_id: &str) -> SharedBuffer {
         let fresh = shared_buffer();
         self.buffers.insert(session_id.to_owned(), fresh.clone());
+        self.history.remove(session_id);
         fresh
     }
 
@@ -149,6 +168,182 @@ impl Store {
     /// Handles taken before keep its blocks.
     pub fn forget_session(&mut self, session_id: &str) {
         self.buffers.remove(session_id);
+        self.history.remove(session_id);
+    }
+
+    /// The cursor of `session_id`'s next older page, `None` before the
+    /// first page or once the start is reached.
+    #[must_use]
+    pub fn history_cursor(&self, session_id: &str) -> Option<u64> {
+        if let Some(buffer) = self.buffers.get(session_id) {
+            let buffer = lock(buffer);
+            if buffer.history_seeded() {
+                return buffer.history_cursor();
+            }
+        }
+        self.history.get(session_id).and_then(|state| state.cursor)
+    }
+
+    /// Seeds the cursor of `session_id`'s next older page from the
+    /// window a load replayed, so the first page starts just before
+    /// that window even when the session grew since. `end` is the
+    /// cursor just after the window, where a trim that drops it moves
+    /// the next page. A cursor of `0` means the window began at the
+    /// start, so no older page exists.
+    fn seed_history_cursor(&mut self, session_id: &str, cursor: u64, end: Option<u64>) {
+        let cursor = (cursor > 0).then_some(cursor);
+        let state = self.history.entry(session_id.to_owned()).or_default();
+        state.cursor = cursor;
+        state.exhausted = cursor.is_none();
+        state.loading = false;
+        state.request = None;
+        if let Some(buffer) = self.buffers.get(session_id) {
+            lock(buffer).seed_history(cursor, end);
+        }
+    }
+
+    /// Whether `session_id` has no older transcript left to load. A
+    /// page the buffer still holds names the next cursor, so trimming
+    /// that page away reopens the history it had reached the start of.
+    #[must_use]
+    pub fn history_exhausted(&self, session_id: &str) -> bool {
+        if let Some(buffer) = self.buffers.get(session_id) {
+            let buffer = lock(buffer);
+            if buffer.history_seeded() && buffer.history_cursor().is_some() {
+                return false;
+            }
+        }
+        self.history
+            .get(session_id)
+            .is_some_and(|state| state.exhausted)
+    }
+
+    /// Claims the next older page of `session_id`, so one scroll does
+    /// not send the same request twice. False when a page is already
+    /// in flight, the start was reached, or the opening window has not
+    /// seeded the buffer yet, so a scroll before the session load
+    /// completes is a no-op. A trim that dropped the page which
+    /// reached the start leaves a cursor in the buffer, so that page
+    /// can be fetched again. Pair the claim with
+    /// [`Self::record_history_request`] once the request has its id.
+    pub fn begin_history_load(&mut self, session_id: &str) -> bool {
+        if self
+            .history
+            .get(session_id)
+            .is_some_and(|state| state.loading)
+        {
+            return false;
+        }
+        let (cursor, exhausted) = self
+            .history
+            .get(session_id)
+            .map_or((None, false), |state| (state.cursor, state.exhausted));
+        let seeded = self
+            .buffers
+            .get(session_id)
+            .is_some_and(|buffer| lock(buffer).history_seeded());
+        if !seeded || (cursor.is_none() && !exhausted) {
+            return false;
+        }
+        if exhausted {
+            let reopened = self.buffers.get(session_id).is_some_and(|buffer| {
+                let buffer = lock(buffer);
+                buffer.history_seeded() && buffer.history_cursor().is_some()
+            });
+            if !reopened {
+                return false;
+            }
+        }
+        let state = self.history.entry(session_id.to_owned()).or_default();
+        state.loading = true;
+        state.request = None;
+        state.exhausted = false;
+        true
+    }
+
+    /// Names the request the claimed page went out under, so only its
+    /// answer can land. A page requested before a reset or a new
+    /// opening window no longer matches and is dropped.
+    pub fn record_history_request(&mut self, session_id: &str, request: u64) {
+        let state = self.history.entry(session_id.to_owned()).or_default();
+        if state.loading {
+            state.request = Some(request);
+        }
+    }
+
+    /// Whether `session_id` still has an older-page request in flight.
+    /// A reset session drops the claim, so a page that lands afterwards
+    /// is stale and must not be prepended to the fresh transcript.
+    #[must_use]
+    pub fn is_history_loading(&self, session_id: &str) -> bool {
+        self.history
+            .get(session_id)
+            .is_some_and(|state| state.loading)
+    }
+
+    /// Records a landed page's cursor and releases the load claim. False
+    /// when `request` is not the page the session is waiting for, so a
+    /// stale answer leaves the state untouched.
+    pub fn finish_history_load(
+        &mut self,
+        session_id: &str,
+        request: u64,
+        cursor: Option<u64>,
+    ) -> bool {
+        let Some(state) = self.history.get_mut(session_id) else {
+            return false;
+        };
+        if !state.loading || state.request != Some(request) {
+            return false;
+        }
+        state.loading = false;
+        state.request = None;
+        state.cursor = cursor;
+        state.exhausted = cursor.is_none();
+        true
+    }
+
+    /// Releases a failed page's claim so a later scroll tries again. A
+    /// stale failure leaves the claim of the page still wanted alone.
+    pub fn abort_history_load(&mut self, session_id: &str, request: u64) {
+        if let Some(state) = self.history.get_mut(session_id)
+            && state.request == Some(request)
+        {
+            state.loading = false;
+            state.request = None;
+            state.exhausted = state.cursor.is_none();
+        }
+    }
+
+    /// Puts one older page of `session_id`'s transcript in front of
+    /// its buffer, naming the cursor the page begins at, and removes a
+    /// leading opening-window notice the page makes wrong. Reports
+    /// whether any block was added.
+    pub fn prepend_history(
+        &mut self,
+        session_id: &str,
+        updates: &[SessionUpdate],
+        cursor: Option<u64>,
+    ) -> bool {
+        if !self.buffers.contains_key(session_id) {
+            return false;
+        }
+        let mut scratch = Buffer::new();
+        for update in updates {
+            apply_update(&mut scratch, update);
+        }
+        let blocks = scratch.take();
+        let count = blocks.len();
+        let shared = self.shared_buffer(session_id);
+        let mut buffer = lock(&shared);
+        buffer.remove_leading_custom(HISTORY_NOTICE_KIND);
+        if count == 0 {
+            buffer.note_history_page(0, cursor);
+            return false;
+        }
+        buffer.prepend_blocks(blocks);
+        buffer.note_history_page(count, cursor);
+        true
     }
 
     /// Ends every still-running tool call in every buffer: the
@@ -273,7 +468,8 @@ fn apply_update(buf: &mut Buffer, update: &SessionUpdate) {
             if notice.tone == NoticeTone::Error {
                 buf.push_custom("kage:error", notice.text.clone(), false);
             } else {
-                buf.replace_or_push_custom("kage:notify", &notice.text);
+                let kind = notice.kind.as_deref().unwrap_or("kage:notify");
+                buf.replace_or_push_custom(kind, &notice.text);
             }
         }
         SessionUpdate::Compaction(compaction) => {
@@ -1692,5 +1888,383 @@ mod tests {
         let mut store = shown("s1");
         assert!(store.plugin_commands().is_empty());
         assert!(store.plugin_keymap().is_none());
+    }
+
+    #[test]
+    fn an_older_page_prepends_its_blocks_and_keeps_the_viewport() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "user_message_chunk",
+            &json!({"content": {"type": "text", "text": "new"}}),
+        ));
+        let buffer = store.shared_buffer("s1");
+        assert_eq!(kinds(&lock(&buffer)), ["user"]);
+        lock(&buffer).set_scroll(0);
+
+        let page: SessionNotification = serde_json::from_value(json!({
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "old"},
+            },
+        }))
+        .unwrap();
+        assert!(store.prepend_history("s1", &[page.update], Some(90)));
+
+        let buffer = lock(&buffer);
+        assert_eq!(kinds(&buffer), ["user", "user"]);
+        assert!(
+            matches!(buffer.blocks()[0].as_ref(), Block::User { text } if text == "old"),
+            "the older block is in front"
+        );
+        assert_eq!(
+            buffer.scroll(),
+            Some(2),
+            "the viewport still shows the same content"
+        );
+        assert!(!store.prepend_history("missing", &[], None));
+    }
+
+    #[test]
+    fn following_after_paging_advances_the_cursor_past_the_dropped_page() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 100}),
+        ));
+        let buffer = store.shared_buffer("s1");
+        {
+            let mut buf = lock(&buffer);
+            buf.set_cap_overrides(4, usize::MAX);
+            for i in 0..4 {
+                buf.push_user(format!("live {i}"));
+            }
+        }
+        let page: SessionNotification = serde_json::from_value(json!({
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "paged"},
+            },
+        }))
+        .unwrap();
+        assert!(store.begin_history_load("s1"));
+        store.record_history_request("s1", 1);
+        assert!(store.finish_history_load("s1", 1, Some(90)));
+        assert!(store.prepend_history("s1", &[page.update], Some(90)));
+        assert_eq!(store.history_cursor("s1"), Some(90));
+
+        lock(&buffer).follow();
+        assert!(
+            lock(&buffer).trim_scrollback() > 0,
+            "following re-arms the block cap and drops the page"
+        );
+        assert_eq!(lock(&buffer).blocks().len(), 4);
+        assert_eq!(
+            store.history_cursor("s1"),
+            Some(100),
+            "the dropped page must be fetched again, not skipped"
+        );
+    }
+
+    #[test]
+    fn following_after_the_start_reopens_the_dropped_history() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 100}),
+        ));
+        let buffer = store.shared_buffer("s1");
+        {
+            let mut buf = lock(&buffer);
+            buf.set_cap_overrides(4, usize::MAX);
+            for i in 0..4 {
+                buf.push_user(format!("live {i}"));
+            }
+        }
+        let page: SessionNotification = serde_json::from_value(json!({
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "paged"},
+            },
+        }))
+        .unwrap();
+        assert!(store.begin_history_load("s1"));
+        store.record_history_request("s1", 1);
+        assert!(store.finish_history_load("s1", 1, None));
+        assert!(store.prepend_history("s1", &[page.update], None));
+        assert!(store.history_exhausted("s1"));
+
+        lock(&buffer).follow();
+        assert!(
+            lock(&buffer).trim_scrollback() > 0,
+            "following re-arms the block cap and drops the page"
+        );
+        assert_eq!(lock(&buffer).blocks().len(), 4);
+        assert_eq!(
+            store.history_cursor("s1"),
+            Some(100),
+            "the dropped last page must be fetched again"
+        );
+        assert!(
+            !store.history_exhausted("s1"),
+            "a trim past the start reopens the history"
+        );
+        assert!(
+            store.begin_history_load("s1"),
+            "the dropped page can be fetched again"
+        );
+    }
+
+    #[test]
+    fn a_failed_page_after_the_start_reopens_can_be_retried() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 100}),
+        ));
+        let buffer = store.shared_buffer("s1");
+        {
+            let mut buf = lock(&buffer);
+            buf.set_cap_overrides(4, usize::MAX);
+            for i in 0..4 {
+                buf.push_user(format!("live {i}"));
+            }
+        }
+        let page: SessionNotification = serde_json::from_value(json!({
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "paged"},
+            },
+        }))
+        .unwrap();
+        assert!(store.begin_history_load("s1"));
+        store.record_history_request("s1", 1);
+        assert!(store.finish_history_load("s1", 1, None));
+        assert!(store.prepend_history("s1", &[page.update], None));
+        lock(&buffer).follow();
+        assert!(lock(&buffer).trim_scrollback() > 0);
+        assert!(!store.history_exhausted("s1"));
+        assert!(store.begin_history_load("s1"));
+        store.record_history_request("s1", 2);
+        store.abort_history_load("s1", 2);
+        assert!(
+            store.begin_history_load("s1"),
+            "a failed page can be retried after the start reopens"
+        );
+    }
+
+    #[test]
+    fn a_reset_session_drops_its_history_claim() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 100}),
+        ));
+        assert!(store.begin_history_load("s1"));
+        store.record_history_request("s1", 1);
+        assert!(store.is_history_loading("s1"));
+        store.reset_session("s1");
+        assert!(
+            !store.is_history_loading("s1"),
+            "a page in flight for the old transcript is stale"
+        );
+    }
+
+    #[test]
+    fn a_new_opening_window_drops_a_page_still_in_flight() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 100}),
+        ));
+        assert!(store.begin_history_load("s1"));
+        store.record_history_request("s1", 1);
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 8}),
+        ));
+        assert!(!store.is_history_loading("s1"));
+        assert!(
+            !store.finish_history_load("s1", 1, Some(4)),
+            "the page from the old window is stale"
+        );
+        assert_eq!(store.history_cursor("s1"), Some(8));
+    }
+
+    #[test]
+    fn a_load_seeds_the_cursor_where_its_opening_window_began() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 8}),
+        ));
+        assert_eq!(store.history_cursor("s1"), Some(8));
+        assert!(!store.history_exhausted("s1"));
+
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 0}),
+        ));
+        assert_eq!(store.history_cursor("s1"), None);
+        assert!(
+            store.history_exhausted("s1"),
+            "a window that began at the start has no older page"
+        );
+    }
+
+    #[test]
+    fn trimming_the_opening_window_moves_the_cursor_to_its_end() {
+        let mut store = shown("s1");
+        let buffer = store.shared_buffer("s1");
+        {
+            let mut buf = lock(&buffer);
+            buf.set_cap_overrides(8, usize::MAX);
+            for i in 0..4 {
+                buf.push_user(format!("window {i}"));
+            }
+        }
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 100, "historyEnd": 104}),
+        ));
+        {
+            let mut buf = lock(&buffer);
+            for i in 0..4 {
+                buf.push_user(format!("live {i}"));
+            }
+            assert_eq!(
+                buf.trim_scrollback(),
+                0,
+                "the window and the live output still fit"
+            );
+            buf.push_user("live 4");
+            assert!(buf.trim_scrollback() > 0);
+        }
+        assert_eq!(
+            store.history_cursor("s1"),
+            Some(104),
+            "the next page starts where the dropped window ended"
+        );
+        assert!(
+            !store.history_exhausted("s1"),
+            "the dropped window can be paged again"
+        );
+        assert!(store.begin_history_load("s1"));
+    }
+
+    #[test]
+    fn paging_before_the_opening_window_is_seeded_is_refused() {
+        let mut store = shown("s1");
+        assert!(
+            !store.begin_history_load("s1"),
+            "a scroll before the session load completes is a no-op"
+        );
+        assert!(!store.is_history_loading("s1"));
+        assert_eq!(store.history_cursor("s1"), None);
+
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 100}),
+        ));
+        assert!(store.begin_history_load("s1"));
+    }
+
+    #[test]
+    fn prepending_a_page_removes_the_opening_window_notice() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "_kage/notice",
+            &json!({
+                "tone": "info",
+                "text": "2 earlier prompts and their replies are not shown",
+                "kind": "kage:history_notice",
+            }),
+        ));
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 100}),
+        ));
+        let buffer = store.shared_buffer("s1");
+        assert_eq!(kinds(&lock(&buffer)), ["kage:history_notice"]);
+
+        let page: SessionNotification = serde_json::from_value(json!({
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "old"},
+            },
+        }))
+        .unwrap();
+        assert!(store.prepend_history("s1", &[page.update], Some(90)));
+        assert_eq!(
+            kinds(&lock(&buffer)),
+            ["user"],
+            "the notice no longer describes what the transcript shows"
+        );
+    }
+
+    #[test]
+    fn history_pages_claim_once_and_stop_at_the_start() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "session_info_update",
+            &json!({"historyCursor": 150}),
+        ));
+        assert_eq!(store.history_cursor("s1"), Some(150));
+        assert!(!store.history_exhausted("s1"));
+        assert!(store.begin_history_load("s1"));
+        store.record_history_request("s1", 7);
+        assert!(!store.begin_history_load("s1"), "one page at a time");
+        assert!(
+            !store.finish_history_load("s1", 8, Some(99)),
+            "another request's page is stale"
+        );
+        assert_eq!(store.history_cursor("s1"), Some(150));
+
+        store.abort_history_load("s1", 8);
+        assert!(
+            store.is_history_loading("s1"),
+            "a stale failure leaves the claim alone"
+        );
+        store.abort_history_load("s1", 7);
+        assert!(
+            !store.is_history_loading("s1"),
+            "a failure releases the claim"
+        );
+
+        assert!(store.begin_history_load("s1"));
+        store.record_history_request("s1", 9);
+        assert!(store.finish_history_load("s1", 9, Some(120)));
+        assert!(!store.prepend_history("s1", &[], Some(120)));
+        assert_eq!(store.history_cursor("s1"), Some(120));
+        assert!(!store.history_exhausted("s1"));
+
+        assert!(store.begin_history_load("s1"));
+        store.record_history_request("s1", 10);
+        assert!(store.finish_history_load("s1", 10, None));
+        assert!(!store.prepend_history("s1", &[], None));
+        assert!(store.history_exhausted("s1"));
+        assert!(
+            !store.begin_history_load("s1"),
+            "reaching the start stops the requests"
+        );
     }
 }

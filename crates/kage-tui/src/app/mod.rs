@@ -157,6 +157,12 @@ pub enum RunRequest {
     /// buffer and pre-load its history into the agent context. The
     /// next [`RunRequest::Submit`] continues from that history.
     ResumeSession(std::path::PathBuf),
+    /// Load one older page of `session`'s transcript into its buffer,
+    /// issued when the viewport reaches the top.
+    LoadHistory {
+        /// The session to page; `None` pages the main session.
+        session: Option<kage_core::SessionId>,
+    },
     /// Invoke a plugin-registered command by name with the trailing
     /// argument string. The host runs it on the worker thread (so the
     /// main thread keeps painting) and pushes its output as a custom

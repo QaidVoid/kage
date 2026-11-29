@@ -44,6 +44,7 @@ impl Buffer {
     /// wraps it. The renderer holds the authoritative max each frame
     /// and clamps there.
     pub fn set_scroll(&mut self, scroll: usize) {
+        self.prepend_anchor = None;
         if self.scroll != Some(scroll) {
             self.scroll = Some(scroll);
             self.bump_version();
@@ -51,12 +52,38 @@ impl Buffer {
     }
 
     /// Re-arm bottom-following: the viewport tracks the newest row as
-    /// content streams in.
+    /// content streams in, and the scrollback caps apply again.
     pub fn follow(&mut self) {
+        self.prepend_anchor = None;
+        self.history_paging = false;
         if self.scroll.is_some() {
             self.scroll = None;
             self.bump_version();
         }
+    }
+
+    /// The cursor the next older page ends at: the start of the oldest
+    /// block still shown. `None` at the start of the transcript or
+    /// before the opening window seeded it.
+    #[must_use]
+    pub(crate) fn history_cursor(&self) -> Option<u64> {
+        match self.history_pages.front() {
+            Some(&(_, start)) => start,
+            None => self.history_base,
+        }
+    }
+
+    /// Whether the store has seeded this buffer's opening window
+    /// cursor. Before that, the store's own state holds it.
+    #[must_use]
+    pub(crate) fn history_seeded(&self) -> bool {
+        self.history_seeded
+    }
+
+    /// Take the anchor a prepended history page left, for the renderer
+    /// to resolve once it has measured the page's wrapped rows.
+    pub(crate) fn take_prepend_anchor(&mut self) -> Option<(usize, usize)> {
+        self.prepend_anchor.take()
     }
 
     /// Currently focused foldable block index, if the user has
@@ -393,8 +420,9 @@ impl Buffer {
 
     /// Merge the renderer-owned state of a snapshot back into this
     /// buffer after an out-of-lock render: per-block height and line
-    /// caches, the clamped scroll, the last-drawn and last-seen focus
-    /// echoes, and the last-frame geometry tables mouse handlers read.
+    /// caches, the clamped scroll and whether it re-armed follow, the
+    /// last-drawn and last-seen focus echoes, and the last-frame
+    /// geometry tables mouse handlers read.
     ///
     /// Block content is never merged: blocks appended while the
     /// snapshot was being drawn stay in place with their (empty)
@@ -448,6 +476,7 @@ impl Buffer {
             }
         }
         self.scroll = snapshot.scroll;
+        self.history_paging = snapshot.history_paging;
         self.last_drawn_focus = snapshot.last_drawn_focus;
         self.last_user_focus = snapshot.last_user_focus;
         self.last_block_screen_rows

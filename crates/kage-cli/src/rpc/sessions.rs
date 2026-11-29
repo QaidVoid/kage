@@ -10,12 +10,16 @@ use std::time::{Duration, Instant};
 use kage_acp::acp::{
     CompactionPhase, CompactionUpdate, ContentBlock, ListSessionsRequest, ListSessionsResponse,
     McpServer, NoticeTone, NoticeUpdate, PromptRef, SessionConfigOption, SessionExportResponse,
-    SessionForkRequest, SessionForkResponse, SessionInfo, SessionInfoKage, SessionInfoMeta,
-    SessionInfoUpdate, SessionUpdate, SubagentSessionCapabilities, SubagentState, SubagentSwarm,
-    SubagentUpdate, ToolCallStatus, ToolCallUpdate, TurnPhase, TurnReason, TurnUpdate,
+    SessionForkRequest, SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse,
+    SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate, SessionUpdate,
+    SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate, ToolCallStatus,
+    ToolCallUpdate, TurnPhase, TurnReason, TurnUpdate,
 };
 use kage_acp::agent::{PromptContext, send_update};
-use kage_core::protocol::{AgentNode, AgentState, AgentTree, SwarmMember, TimelineItem};
+use kage_client::wire::HISTORY_NOTICE_KIND;
+use kage_core::protocol::{
+    AgentNode, AgentState, AgentTree, OPENING_WINDOW_BLOCKS, SwarmMember, TimelineItem,
+};
 use kage_core::sync::lock;
 use kage_core::{
     Content, LoopEvent, MediaSource, Message, MessageId, Modality, Role, SessionId, ToolCallId,
@@ -53,6 +57,14 @@ type MarkerCache = Mutex<
 
 /// Sessions per `session/list` page.
 const LIST_PAGE: usize = 50;
+
+/// Transcript items per `_kage/session/history` page when the client
+/// does not ask for a size.
+const HISTORY_PAGE: u32 = 256;
+
+/// The most transcript items one `_kage/session/history` page returns,
+/// however many the client asks for.
+const MAX_HISTORY_PAGE: u32 = 512;
 
 impl super::CliAcpAgent {
     /// Opens the recorded session `client_id` names the way the TUI resumes
@@ -104,6 +116,8 @@ impl super::CliAcpAgent {
                     let _ = ctx.update(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
                         title: Some(title),
                         updated_at: None,
+                        history_cursor: None,
+                        history_end: None,
                     }));
                 }
             }
@@ -145,6 +159,8 @@ impl super::CliAcpAgent {
                 let _ = ctx.update(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
                     title: Some(title),
                     updated_at: None,
+                    history_cursor: None,
+                    history_end: None,
                 }));
             }
         }
@@ -234,6 +250,8 @@ impl super::CliAcpAgent {
                 let _ = ctx.update(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
                     title: Some(title),
                     updated_at: None,
+                    history_cursor: None,
+                    history_end: None,
                 }));
             }
         }
@@ -306,6 +324,50 @@ impl super::CliAcpAgent {
         let replay = kage_session::replay(&path).map_err(|e| RpcError::internal(e.to_string()))?;
         Ok(SessionExportResponse {
             markdown: render_session_markdown(&replay),
+        })
+    }
+
+    /// One page of the recorded session `req.session_id` names,
+    /// ending just before `req.cursor` or at the tail the opening
+    /// window left off.
+    pub(super) fn history(
+        &self,
+        req: &SessionHistoryRequest,
+    ) -> Result<SessionHistoryResponse, RpcError> {
+        let path = self.recorded_path(&req.session_id)?;
+        let replay = replay_native(&path)?;
+        let timeline = &replay.timeline;
+        let end = match req.cursor {
+            Some(cursor) => usize::try_from(cursor)
+                .unwrap_or(usize::MAX)
+                .min(timeline.len()),
+            None => timeline.len().saturating_sub(
+                window(timeline, self.history_window.load(Ordering::SeqCst))
+                    .0
+                    .len(),
+            ),
+        };
+        if end == 0 {
+            return Ok(SessionHistoryResponse::default());
+        }
+        let limit = usize::try_from(req.limit.unwrap_or(HISTORY_PAGE).clamp(1, MAX_HISTORY_PAGE))
+            .unwrap_or(usize::MAX);
+        let mut start = end.saturating_sub(limit);
+        while start > 0
+            && matches!(
+                &timeline[start],
+                TimelineItem::Message(message) if message.role == Role::ToolResult
+            )
+        {
+            start -= 1;
+        }
+        let opener = run_opener(timeline, start);
+        Ok(SessionHistoryResponse {
+            updates: replay_updates(&timeline[start..end], opener)
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            cursor: (start > 0).then_some(u64::try_from(start).unwrap_or(u64::MAX)),
         })
     }
 }
@@ -449,20 +511,28 @@ fn restored_update(node: &AgentNode) -> SubagentUpdate {
 
 /// The tail of `timeline` a client showing at most `limit` items gets:
 /// the latest items, at most `limit` of them, never starting on a tool
-/// result, whose call would be left out. `0` means no limit. Returns
-/// the tail and how many prompts the user typed before it, which it
-/// leaves out with their replies.
+/// result, whose call would be left out, and small enough that the
+/// updates it becomes fit the client's opening-window budget. `0`
+/// means no limit. Returns the tail and how many prompts the user
+/// typed before it, which it leaves out with their replies.
 pub(super) fn window(timeline: &[TimelineItem], limit: u32) -> (&[TimelineItem], Option<usize>) {
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    if limit == 0 || timeline.len() <= limit {
+    if limit == 0 {
         return (timeline, None);
     }
-    let floor = timeline.len() - limit;
-    let opens = |at: &usize| !matches!(&timeline[*at], TimelineItem::Message(m) if m.role == Role::ToolResult);
-    let start = (floor..timeline.len())
-        .find(opens)
-        .or_else(|| (0..floor).rev().find(opens))
-        .unwrap_or(0);
+    let start = if timeline.len() <= limit {
+        0
+    } else {
+        let floor = timeline.len() - limit;
+        (floor..timeline.len())
+            .find(|at| opens_window(timeline, *at))
+            .or_else(|| (0..floor).rev().find(|at| opens_window(timeline, *at)))
+            .unwrap_or(0)
+    };
+    let start = bounded_start(timeline, start);
+    if start == 0 {
+        return (timeline, None);
+    }
     let prompts = timeline[..start]
         .iter()
         .filter(|item| matches!(item, TimelineItem::Message(m) if crate::title::typed_prompt(m)))
@@ -470,19 +540,62 @@ pub(super) fn window(timeline: &[TimelineItem], limit: u32) -> (&[TimelineItem],
     (&timeline[start..], Some(prompts))
 }
 
+/// Whether an item can open a window: a tool result cannot, because
+/// its call would be left out.
+fn opens_window(timeline: &[TimelineItem], at: usize) -> bool {
+    !matches!(&timeline[at], TimelineItem::Message(m) if m.role == Role::ToolResult)
+}
+
+/// An upper bound on the updates replaying `timeline` produces: one
+/// per content block, plus one for the run end a message can close.
+fn update_bound(timeline: &[TimelineItem]) -> usize {
+    timeline
+        .iter()
+        .map(|item| match item {
+            TimelineItem::Compaction(_) => 1,
+            TimelineItem::Message(message) => message.content.len() + 1,
+        })
+        .sum()
+}
+
+/// Advance `start` until the updates replaying `timeline[start..]`
+/// fit the opening-window budget, leaving room for the notice a
+/// windowed replay may add in front of them. A client keeps the window
+/// in the same buffer as live output, so a larger one would be trimmed
+/// before it could be read. The window still opens on an item that
+/// can open it.
+fn bounded_start(timeline: &[TimelineItem], mut start: usize) -> usize {
+    let budget = OPENING_WINDOW_BLOCKS.saturating_sub(1);
+    let mut bound = update_bound(&timeline[start..]);
+    while start < timeline.len() && bound > budget {
+        let Some(next) = (start + 1..timeline.len()).find(|at| opens_window(timeline, *at)) else {
+            break;
+        };
+        bound -= update_bound(&timeline[start..next]);
+        start = next;
+    }
+    start
+}
+
+/// The prompt that opened the run a slice of `timeline` starting at
+/// `end` falls inside, so its updates still close the run.
+fn run_opener(timeline: &[TimelineItem], end: usize) -> Option<&Message> {
+    timeline[..end].iter().rev().find_map(|item| match item {
+        TimelineItem::Message(message) if opens_run(message) => Some(message.as_ref()),
+        _ => None,
+    })
+}
+
 /// The updates replaying `timeline` to a client showing at most `limit`
-/// items: the [`window`], after a notice saying what it leaves out.
+/// items: the [`window`], after a notice saying what it leaves out, and
+/// for a windowed client a `session_info_update` naming the cursors
+/// just before and just after the window, so later growth cannot
+/// repeat what it showed and a trim that drops the window can page it
+/// again.
 pub(super) fn windowed_updates(timeline: &[TimelineItem], limit: u32) -> Vec<SessionUpdate> {
     let (tail, left_out) = window(timeline, limit);
-    // A tail that starts inside a run still ends it, timed from the
-    // prompt that opened it.
-    let opener = timeline[..timeline.len() - tail.len()]
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            TimelineItem::Message(m) if opens_run(m) => Some(m.as_ref()),
-            _ => None,
-        });
+    let start = timeline.len() - tail.len();
+    let opener = run_opener(timeline, start);
     let mut updates = Vec::new();
     if let Some(prompts) = left_out {
         let text = match prompts {
@@ -494,9 +607,17 @@ pub(super) fn windowed_updates(timeline: &[TimelineItem], limit: u32) -> Vec<Ses
             tone: NoticeTone::Info,
             text,
             transient: false,
+            kind: Some(HISTORY_NOTICE_KIND.to_owned()),
         }));
     }
     updates.extend(replay_updates(tail, opener));
+    if limit > 0 {
+        updates.push(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
+            history_cursor: Some(u64::try_from(start).unwrap_or(u64::MAX)),
+            history_end: Some(u64::try_from(timeline.len()).unwrap_or(u64::MAX)),
+            ..SessionInfoUpdate::default()
+        }));
+    }
     updates
 }
 
@@ -989,7 +1110,7 @@ mod tests {
     use std::sync::Arc;
 
     use kage_acp::acp::TurnPhase;
-    use kage_core::protocol::{CompactionRecord, TimelineItem};
+    use kage_core::protocol::{CompactionRecord, OPENING_WINDOW_BLOCKS, TimelineItem};
     use kage_core::{Content, Message, Role, ToolCallId};
 
     use super::{
@@ -1354,6 +1475,37 @@ mod tests {
                 .iter()
                 .any(|update| matches!(update, SessionUpdate::Notice(_))),
             "a whole replay says nothing"
+        );
+    }
+
+    #[test]
+    fn a_window_keeps_its_updates_within_the_client_block_budget() {
+        let mut timeline = Vec::new();
+        for turn in 0..400 {
+            timeline.push(text(Role::User, &format!("prompt {turn}")));
+            for _ in 0..8 {
+                timeline.push(text(Role::Assistant, "reply"));
+            }
+        }
+        let (tail, left_out) = window(&timeline, 1024);
+        assert!(left_out.is_some(), "the budget cuts the window short");
+        assert!(tail.len() < 1024, "the item limit is not the binding one");
+
+        let updates = windowed_updates(&timeline, 1024);
+        assert!(
+            updates.len() <= OPENING_WINDOW_BLOCKS + 2,
+            "a window must leave room for live output in the client buffer"
+        );
+        let Some(SessionUpdate::SessionInfoUpdate(info)) = updates.last() else {
+            panic!("a windowed replay names its cursor");
+        };
+        assert_eq!(
+            info.history_cursor,
+            Some(u64::try_from(timeline.len() - tail.len()).unwrap())
+        );
+        assert_eq!(
+            info.history_end,
+            Some(u64::try_from(timeline.len()).unwrap())
         );
     }
 

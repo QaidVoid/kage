@@ -279,6 +279,29 @@ fn a_finished_live_thinking_block_reports_its_real_duration() {
 }
 
 #[test]
+fn prepending_a_wrapped_page_keeps_the_pinned_viewport_on_its_content() {
+    let mut buffer = Buffer::new();
+    buffer.push_user("NEWEST");
+    for i in 0..10 {
+        buffer.push_user(format!("below {i}"));
+    }
+    buffer.set_scroll(0);
+    let mut older = Buffer::new();
+    older.push_user(
+        "an older prompt whose text is long enough to wrap over several rows at this width",
+    );
+    buffer.prepend_blocks(older.take());
+
+    let input = InputState::new();
+    let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 28, 12));
+    let bands: Vec<&String> = lines.iter().filter(|l| l.starts_with('\u{258e}')).collect();
+    assert!(
+        bands.first().is_some_and(|band| band.contains("NEWEST")),
+        "the viewport stays on its content: {lines:?}"
+    );
+}
+
+#[test]
 fn unfolded_thinking_includes_body() {
     let mut buffer = Buffer::new();
     buffer.append_thinking_delta("step 1\nstep 2");

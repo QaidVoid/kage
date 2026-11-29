@@ -1031,6 +1031,8 @@ impl CliAcpAgent {
                 let _ = ctx.update(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
                     title: Some(title),
                     updated_at: None,
+                    history_cursor: None,
+                    history_end: None,
                 }));
             }
         }

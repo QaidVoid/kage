@@ -248,8 +248,8 @@ impl SessionCache {
         let mut changed = Vec::new();
         let mut imported = false;
         if !self.loaded {
+            self.catalog = crate::catalog::Catalog::open(dir)?;
             self.loaded = true;
-            self.catalog = crate::catalog::Catalog::open(dir);
             match self.catalog.as_ref().map(crate::catalog::Catalog::rows) {
                 Some(Ok(rows)) => self.by_path = rows,
                 Some(Err(err)) if crate::catalog::is_corrupt(&err) => {
@@ -378,7 +378,7 @@ pub(crate) fn relocate_index(dir: &Path, moved: &[(PathBuf, PathBuf)]) {
     }
     // A catalog means the legacy index was imported, or never will be.
     if dir.join(crate::catalog::CATALOG_FILE).exists() {
-        if let Some(mut catalog) = crate::catalog::Catalog::open(dir) {
+        if let Ok(Some(mut catalog)) = crate::catalog::Catalog::open(dir) {
             let _ = catalog.relocate(moved);
         }
         return;
@@ -808,7 +808,11 @@ mod tests {
     }
 
     fn catalog_rows(dir: &Path) -> HashMap<PathBuf, crate::catalog::Row> {
-        crate::catalog::Catalog::open(dir).unwrap().rows().unwrap()
+        crate::catalog::Catalog::open(dir)
+            .unwrap()
+            .unwrap()
+            .rows()
+            .unwrap()
     }
 
     #[test]
@@ -958,6 +962,24 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_catalog_is_refused_on_every_listing() {
+        let dir = tempdir().unwrap();
+        write_session(dir.path(), "a.jsonl", "ask one");
+        rusqlite::Connection::open(dir.path().join(crate::CATALOG_FILE))
+            .unwrap()
+            .pragma_update(None, "user_version", crate::catalog::SCHEMA_VERSION + 1)
+            .unwrap();
+
+        let mut cache = SessionCache::default();
+        for _ in 0..2 {
+            assert!(matches!(
+                cache.list(dir.path()),
+                Err(SessionError::CatalogVersion { .. })
+            ));
+        }
+    }
+
+    #[test]
     fn a_catalog_damaged_past_its_header_is_rebuilt() {
         let dir = tempdir().unwrap();
         for n in 0..200 {
@@ -1030,6 +1052,7 @@ mod tests {
         let (size, mtime, mut summary) = rows.remove(&path).unwrap();
         summary.agent = Some("planted".to_owned());
         crate::catalog::Catalog::open(dir.path())
+            .unwrap()
             .unwrap()
             .write([(path.as_path(), &(size, mtime, summary))], [])
             .unwrap();

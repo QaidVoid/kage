@@ -460,6 +460,8 @@ impl Bridge {
                 let update = SessionInfoUpdate {
                     title: Some(title.clone()),
                     updated_at: None,
+                    history_cursor: None,
+                    history_end: None,
                 };
                 self.send(
                     session,
@@ -1806,6 +1808,7 @@ pub(super) fn notice_update(level: NoticeLevel, text: String, transient: bool) -
         },
         text,
         transient,
+        kind: None,
     })
 }
 
@@ -2011,6 +2014,7 @@ mod tests {
                         tone,
                         text,
                         transient,
+                        kind: None,
                     })
                 );
             }

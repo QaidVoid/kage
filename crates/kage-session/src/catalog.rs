@@ -14,16 +14,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+use crate::error::SessionError;
 use crate::list::SessionSummary;
 
 /// The catalog database in a sessions directory. The leading dot and the
 /// extension keep it out of every scan for session files.
 pub const CATALOG_FILE: &str = ".catalog.db";
 
-/// The schema this build writes. A catalog of another is dropped and
-/// rebuilt. Bump it when the table changes or when [`SessionSummary`]
-/// changes in a way old rows should not be read as.
-const SCHEMA_VERSION: i32 = 5;
+/// The schema this build writes. An older catalog is migrated forward
+/// one step at a time; a newer one is refused. Bump it when the table
+/// changes or when [`SessionSummary`] changes in a way old rows should
+/// not be read as.
+pub(crate) const SCHEMA_VERSION: i32 = 5;
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS session (
@@ -56,6 +58,51 @@ const SCHEMA: &str = "
         tokenize = 'unicode61'
     );
 ";
+
+/// The step from each earlier schema version to the next, indexed by
+/// target version minus two: entry `n` migrates version `n + 1` to
+/// `n + 2`. Rows are dropped where [`SessionSummary`] changed shape, so
+/// the files are summarized again, and the last step adds the search
+/// tables.
+const MIGRATIONS: &[&str] = &[
+    "DELETE FROM session;",
+    "DELETE FROM session;",
+    "DELETE FROM session;",
+    "CREATE TABLE IF NOT EXISTS scan (
+        path TEXT PRIMARY KEY,
+        byte_offset INTEGER NOT NULL,
+        mtime INTEGER
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS session_text USING fts5(
+        title,
+        agent,
+        body,
+        session_id UNINDEXED,
+        entry_id UNINDEXED,
+        file_path UNINDEXED,
+        line_no UNINDEXED,
+        byte_offset UNINDEXED,
+        stamp UNINDEXED,
+        role UNINDEXED,
+        tokenize = 'unicode61'
+    );",
+];
+
+const _: () = assert!(MIGRATIONS.len() == (SCHEMA_VERSION - 1) as usize);
+
+/// Why a catalog could not be opened. A newer schema is told apart from
+/// an I/O or corruption failure because it must be refused, not
+/// rebuilt.
+enum OpenError {
+    Newer(i32),
+    Sqlite(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for OpenError {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Sqlite(err)
+    }
+}
 
 /// One file's summary with the length and mtime it was taken at.
 pub(crate) type Row = (u64, Option<SystemTime>, SessionSummary);
@@ -101,16 +148,24 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    /// Opens the catalog of `dir`, creating it when missing and rebuilding
-    /// one that is corrupt or of another schema. `None` when it cannot be
-    /// opened, such as a busy lock, a full disk or a read-only directory:
-    /// only corruption deletes a catalog, since another process may be
-    /// using it.
-    pub(crate) fn open(dir: &Path) -> Option<Self> {
-        match Self::open_at(&dir.join(CATALOG_FILE)) {
-            Ok(catalog) => Some(catalog),
-            Err(err) if is_corrupt(&err) => Self::rebuild(dir),
-            Err(_) => None,
+    /// Opens the catalog of `dir`, creating it when missing, migrating an
+    /// older schema forward and rebuilding one that is corrupt. `Ok(None)`
+    /// when it cannot be opened, such as a busy lock, a full disk or a
+    /// read-only directory: only corruption deletes a catalog, since
+    /// another process may be using it. A catalog written by a newer
+    /// build is refused with [`SessionError::CatalogVersion`] instead of
+    /// being rebuilt.
+    pub(crate) fn open(dir: &Path) -> Result<Option<Self>, SessionError> {
+        let path = dir.join(CATALOG_FILE);
+        match Self::open_at(&path) {
+            Ok(catalog) => Ok(Some(catalog)),
+            Err(OpenError::Newer(found)) => Err(SessionError::CatalogVersion {
+                path,
+                found,
+                supported: SCHEMA_VERSION,
+            }),
+            Err(OpenError::Sqlite(err)) if is_corrupt(&err) => Ok(Self::rebuild(dir)),
+            Err(OpenError::Sqlite(_)) => Ok(None),
         }
     }
 
@@ -120,13 +175,16 @@ impl Catalog {
     /// corruption is replaced. A database `SQLite` can open is replaced
     /// through its backup interface, so the `-wal` and `-shm` files
     /// another connection holds survive. A file that is not a database
-    /// at all is removed.
+    /// at all is removed. A catalog of a newer schema is left alone.
     pub(crate) fn rebuild(dir: &Path) -> Option<Self> {
         let path = dir.join(CATALOG_FILE);
-        match Self::open_at(&path).and_then(|catalog| catalog.check().map(|()| catalog)) {
+        match Self::open_at(&path)
+            .and_then(|catalog| catalog.check().map(|()| catalog).map_err(OpenError::Sqlite))
+        {
             Ok(catalog) => return Some(catalog),
-            Err(err) if !is_corrupt(&err) => return None,
-            Err(_) => {}
+            Err(OpenError::Newer(_)) => return None,
+            Err(OpenError::Sqlite(err)) if !is_corrupt(&err) => return None,
+            Err(OpenError::Sqlite(_)) => {}
         }
         replace_corrupt(&path).ok()?;
         Self::open_at(&path).ok()
@@ -156,7 +214,7 @@ impl Catalog {
         Ok(Self { conn })
     }
 
-    fn open_at(path: &Path) -> rusqlite::Result<Self> {
+    fn open_at(path: &Path) -> Result<Self, OpenError> {
         if !path.exists() {
             create_private(path);
         }
@@ -168,20 +226,30 @@ impl Catalog {
         let version = |conn: &Connection| -> rusqlite::Result<i32> {
             conn.pragma_query_value(None, "user_version", |row| row.get(0))
         };
-        if version(&conn)? != SCHEMA_VERSION {
-            // One process at a time sets the schema up, and checks again
-            // under the lock, so two first listings do not drop each
-            // other's table.
+        let found = version(&conn)?;
+        if found > SCHEMA_VERSION {
+            return Err(OpenError::Newer(found));
+        }
+        if found != SCHEMA_VERSION {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            if version(&tx)? != SCHEMA_VERSION {
+            let found = version(&tx)?;
+            if found > SCHEMA_VERSION {
+                return Err(OpenError::Newer(found));
+            }
+            if found <= 0 {
                 tx.execute_batch(
                     "DROP TABLE IF EXISTS session;
                      DROP TABLE IF EXISTS scan;
                      DROP TABLE IF EXISTS session_text;",
                 )?;
                 tx.execute_batch(SCHEMA)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            } else {
+                for target in (found + 1)..=SCHEMA_VERSION {
+                    let step = usize::try_from(target - 2).expect("schema version fits in usize");
+                    tx.execute_batch(MIGRATIONS[step])?;
+                }
             }
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
         Ok(Self { conn })
@@ -575,4 +643,97 @@ fn restrict(path: &Path) {
     }
     #[cfg(not(unix))]
     let _ = path;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD_SCHEMA: &str = "
+        CREATE TABLE session (
+            path TEXT PRIMARY KEY,
+            id TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            mtime INTEGER,
+            cwd TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            agent TEXT,
+            summary TEXT NOT NULL
+        );
+        CREATE INDEX session_id ON session (id);
+    ";
+
+    fn old_catalog(dir: &Path, version: i32) {
+        let path = dir.join(CATALOG_FILE);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(OLD_SCHEMA).unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+        conn.execute(
+            "INSERT INTO session
+                 (path, id, size, mtime, cwd, created_at, agent, summary)
+             VALUES ('/s/a.jsonl', 'a', 1, NULL, '/s', 'now', NULL, '{}')",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn every_older_schema_migrates_forward() {
+        for version in 1..SCHEMA_VERSION {
+            let dir = tempfile::tempdir().unwrap();
+            old_catalog(dir.path(), version);
+            let catalog = Catalog::open(dir.path())
+                .unwrap()
+                .expect("an older catalog opens");
+            assert!(
+                catalog.rows().unwrap().is_empty(),
+                "version {version} kept rows whose summary shape changed"
+            );
+            assert!(
+                catalog.indexed_files().is_ok(),
+                "version {version} has the scan table"
+            );
+            assert!(
+                catalog.search_index("anything", 1).is_ok(),
+                "version {version} has the search table"
+            );
+            drop(catalog);
+            assert!(
+                Catalog::open_existing(dir.path()).is_some(),
+                "version {version} was recorded as current"
+            );
+        }
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CATALOG_FILE);
+        let newer = SCHEMA_VERSION + 1;
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", newer)
+            .unwrap();
+
+        match Catalog::open(dir.path()) {
+            Err(SessionError::CatalogVersion {
+                path: named,
+                found,
+                supported,
+            }) => {
+                assert_eq!(named, path);
+                assert_eq!(found, newer);
+                assert_eq!(supported, SCHEMA_VERSION);
+            }
+            Ok(_) => panic!("a newer catalog must be refused"),
+            Err(err) => panic!("wrong error: {err}"),
+        }
+        assert!(Catalog::rebuild(dir.path()).is_none());
+
+        let conn = Connection::open(&path).unwrap();
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, newer, "the newer catalog was not replaced");
+    }
 }

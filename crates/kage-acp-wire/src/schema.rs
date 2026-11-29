@@ -1254,6 +1254,35 @@ pub struct SessionPromptsResponse {
     pub prompts: Vec<PastPrompt>,
 }
 
+/// `_kage/session/history` params: one page of a recorded session's
+/// transcript, read backwards from `cursor` or from the end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHistoryRequest {
+    /// The session to read.
+    pub session_id: String,
+    /// Where to stop, as a previous answer's cursor named it. Omit for
+    /// the newest page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u64>,
+    /// The most transcript items to return. The agent caps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// `_kage/session/history` result: one page of transcript updates,
+/// oldest first, and where the next older page starts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHistoryResponse {
+    /// The page's updates, oldest first.
+    pub updates: Vec<SessionUpdate>,
+    /// The cursor of the next older page, or `None` when the page
+    /// reached the start of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<u64>,
+}
+
 /// One past user prompt a session can be rewound to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2767,6 +2796,15 @@ pub struct SessionInfoUpdate {
     /// ISO 8601 time of the last activity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
+    /// The cursor of the transcript page just before the window a load
+    /// replayed, for a client that pages older history. kage-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_cursor: Option<u64>,
+    /// The cursor just after the window a load replayed: where live
+    /// output began. A client that drops the window moves its next
+    /// page here. kage-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_end: Option<u64>,
 }
 
 /// A `config_option_update`.
@@ -2973,6 +3011,10 @@ pub enum NoticeTone {
     Success,
 }
 
+/// The block kind a client draws the opening-window history notice as,
+/// so a later page can remove it once it is wrong.
+pub const HISTORY_NOTICE_KIND: &str = "kage:history_notice";
+
 /// A `_kage/notice` update: a contextual message or transient notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2985,6 +3027,10 @@ pub struct NoticeUpdate {
     pub tone: NoticeTone,
     /// Message text.
     pub text: String,
+    /// The custom block kind a client draws the notice as. Unset draws
+    /// it as a plain notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// The phase of a `_kage/compaction` update.
@@ -4318,6 +4364,8 @@ mod tests {
             &SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
                 title: Some("Fix the build".into()),
                 updated_at: Some("2026-09-25T10:00:00Z".into()),
+                history_cursor: None,
+                history_end: None,
             }),
             serde_json::json!({
                 "sessionUpdate": "session_info_update",
@@ -4505,6 +4553,7 @@ mod tests {
                     transient: false,
                     tone,
                     text: "heads up".into(),
+                    kind: None,
                 }),
                 serde_json::json!({
                     "sessionUpdate": "_kage/notice",
@@ -4516,12 +4565,31 @@ mod tests {
     }
 
     #[test]
+    fn notice_kind_roundtrips() {
+        roundtrip(
+            &SessionUpdate::Notice(NoticeUpdate {
+                transient: false,
+                tone: NoticeTone::Info,
+                text: "heads up".into(),
+                kind: Some(HISTORY_NOTICE_KIND.into()),
+            }),
+            serde_json::json!({
+                "sessionUpdate": "_kage/notice",
+                "tone": "info",
+                "text": "heads up",
+                "kind": "kage:history_notice"
+            }),
+        );
+    }
+
+    #[test]
     fn transient_notice_update_roundtrips() {
         roundtrip(
             &SessionUpdate::Notice(NoticeUpdate {
                 transient: true,
                 tone: NoticeTone::Warn,
                 text: "heads up".into(),
+                kind: None,
             }),
             serde_json::json!({
                 "sessionUpdate": "_kage/notice",

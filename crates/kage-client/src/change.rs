@@ -7,7 +7,9 @@
 use serde_json::Value;
 
 use crate::frame::{RequestId, RpcError};
-use kage_acp_wire::{ContentBlock, FsResult, ModelProvider, OptionEntry, PastPrompt};
+use kage_acp_wire::{
+    ContentBlock, FsResult, ModelProvider, OptionEntry, PastPrompt, SessionUpdate,
+};
 
 /// The scopes and one-shot answers a handled frame produced.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,6 +117,20 @@ pub enum Change {
         session_id: String,
         /// The dropped prompt, for the editor.
         prompt: Vec<ContentBlock>,
+    },
+    /// A `_kage/session/history` answer arrived: one older page of the
+    /// session's transcript, oldest first.
+    HistoryPage {
+        /// The request that asked for the page, so an answer the session
+        /// no longer wants can be told apart from the current one.
+        request: u64,
+        /// The session asked about.
+        session_id: String,
+        /// The page's updates, oldest first.
+        updates: Vec<SessionUpdate>,
+        /// The cursor of the next older page, `None` at the start of
+        /// the session.
+        cursor: Option<u64>,
     },
     /// A `_kage/session/prompts` answer arrived.
     Prompts {
@@ -267,6 +283,7 @@ impl Change {
             | Self::PromptWithdrawn { session_id, .. }
             | Self::Undone { session_id, .. }
             | Self::Prompts { session_id, .. }
+            | Self::HistoryPage { session_id, .. }
             | Self::Rewound { session_id }
             | Self::Deleted { session_id } => Some(session_id),
             Self::Forked { from, .. } => Some(from),

@@ -13,7 +13,7 @@ pub(crate) use std::mem;
 pub(crate) use std::sync::Arc;
 pub(crate) use std::time::{Duration, Instant};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(crate) use ratatui::text::Line;
 
@@ -452,6 +452,41 @@ pub struct Buffer {
     /// comparison instead of a rescan of the block list.
     total_text_bytes: usize,
     scroll: Option<usize>,
+    /// Set by a prepended history page while the viewport is pinned.
+    /// The block cap is not enforced until the viewport follows the
+    /// newest output again, so a page loaded at the top is not dropped
+    /// before it can be read. The byte cap still bounds memory.
+    history_paging: bool,
+    /// The cursor the next older page ends at when no prepended page
+    /// remains: where the opening window began, or where it ended once
+    /// a trim dropped it. `None` once the start of the transcript is
+    /// reached.
+    history_base: Option<u64>,
+    /// Prepended history pages, oldest first: each page's block count
+    /// and the cursor its first block begins at. A trim drops whole
+    /// pages so the cursor moves to the next page's start instead of
+    /// skipping the page it removed.
+    history_pages: VecDeque<(usize, Option<u64>)>,
+    /// Blocks in the opening window, which follow every prepended
+    /// page. A trim drops the whole window at once so [`Self::history_base`]
+    /// can move to [`Self::history_window_end`] instead of skipping
+    /// what it dropped.
+    history_window_blocks: usize,
+    /// The cursor just after the opening window: where live output
+    /// began when the window was replayed. A trim that drops the
+    /// window moves [`Self::history_base`] here, so the dropped
+    /// window can be fetched again. `None` when the host did not name
+    /// it; a trim then leaves the cursor where it was.
+    history_window_end: Option<u64>,
+    /// Whether the store seeded this buffer's opening window cursor.
+    /// Until it does, the store's own state holds the cursor.
+    history_seeded: bool,
+    /// Where a prepended page left the pinned viewport: the index of
+    /// the first block that was already in the buffer, and the row
+    /// inside that content the viewport showed. The renderer resolves
+    /// it after measuring the new blocks, because their wrapped height
+    /// is not known when the page is spliced in.
+    prepend_anchor: Option<(usize, usize)>,
     /// Index of the user-selected foldable block, if any. `None` means
     /// "no explicit selection"; the renderer falls back to the last
     /// foldable block in the buffer for fold-toggle gestures.
@@ -588,9 +623,11 @@ const STREAM_REPARSE_THROTTLE: Duration = Duration::from_millis(50);
 /// Maximum blocks kept in the conversation buffer. Beyond this, the
 /// oldest blocks are compacted away at draw time so an all-day
 /// session can't grow memory (blocks, text, and render caches)
-/// without bound. Chosen to stay far above what a focused work
-/// session produces while keeping the per-frame block walk cheap.
-pub(crate) const MAX_BLOCKS: usize = 512;
+/// without bound. A pinned viewport browsing an older history page is
+/// the exception: its pages stay until it follows the newest output
+/// again. Chosen to stay far above what a focused work session
+/// produces while keeping the per-frame block walk cheap.
+pub(crate) const MAX_BLOCKS: usize = kage_core::protocol::MAX_TRANSCRIPT_BLOCKS;
 
 /// Maximum kept text across every block, in bytes. Beyond this,
 /// [`Buffer::trim_scrollback`] compacts the oldest blocks so huge

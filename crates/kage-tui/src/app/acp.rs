@@ -204,6 +204,26 @@ mod tests {
         assert!(!app.drain_acp_feed());
     }
 
+    #[test]
+    fn a_focused_agent_does_not_page_the_main_transcript() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(crate::events::shared_buffer(), tx);
+        app.set_acp_feed(std::sync::Arc::new(Fixed(std::sync::Mutex::new(Some(
+            AcpUpdate::default(),
+        )))));
+        let main = kage_core::SessionId::new();
+        let child = kage_core::SessionId::new();
+        app.active_session = Some(main);
+        app.agent_buffers
+            .insert(child, crate::events::shared_buffer());
+        app.set_focus(Some(child));
+        app.set_scroll(0);
+        assert!(
+            rx.try_recv().is_err(),
+            "an agent view is live and has no stored page to load"
+        );
+    }
+
     /// Adopting another session leaves the agent view and the agents
     /// of the session left, shows the handed buffer, and takes the new
     /// session's id for the status line and the session picker.

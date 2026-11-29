@@ -546,6 +546,33 @@ fn merge_render_state_skips_across_an_epoch_change() {
     assert_eq!(live.scroll(), None);
 }
 
+/// The renderer re-arms follow on the snapshot when a bottom pin
+/// clamps to the bottom. The live buffer must take that too, or it
+/// keeps the history paging exemption and never trims blocks again.
+#[test]
+fn merge_render_state_re_arms_the_block_cap_when_the_draw_followed() {
+    let mut live = Buffer::new();
+    live.push_user("newest");
+    live.set_scroll(0);
+    let mut older = Buffer::new();
+    older.push_user("older");
+    live.prepend_blocks(older.take());
+    assert!(!live.is_following(), "the prepend pinned the viewport");
+
+    let mut snap = live.clone();
+    snap.follow();
+    live.merge_render_state(&snap);
+    assert!(live.is_following());
+
+    for n in 0..MAX_BLOCKS {
+        live.push_user(format!("m{n}"));
+    }
+    assert!(
+        live.trim_scrollback() > 0,
+        "the block cap applies again once the viewport follows"
+    );
+}
+
 /// Push `n` tool call/result pairs with ids `c{start}` onward.
 fn push_tool_pairs(buf: &mut Buffer, start: usize, n: usize) {
     for i in start..start + n {
@@ -868,6 +895,191 @@ fn compact_shifts_a_pinned_scroll_anchor() {
     }
     assert_eq!(buf.compact_to(2), 2);
     assert!(buf.is_following());
+}
+
+#[test]
+fn prepend_shifts_a_pinned_scroll_anchor_by_the_new_rows() {
+    let mut buf = Buffer::new();
+    buf.push_user("new0");
+    buf.push_user("new1");
+    let mut older = Buffer::new();
+    older.push_user("old0");
+    older.push_user("old1");
+    let added = older.total_lines();
+    buf.set_scroll(0);
+
+    buf.prepend_blocks(older.take());
+
+    assert_eq!(buf.blocks().len(), 4);
+    assert_eq!(buf.total_lines(), added + 2);
+    assert_eq!(
+        buf.scroll(),
+        Some(added + 2),
+        "the new blocks and their separators push the old content down"
+    );
+    assert!(matches!(buf.blocks()[0].as_ref(), Block::User { text } if text == "old0"));
+    assert!(matches!(buf.blocks()[3].as_ref(), Block::User { text } if text == "new1"));
+
+    let mut following = Buffer::new();
+    following.push_user("new");
+    let mut older = Buffer::new();
+    older.push_user("old");
+    following.prepend_blocks(older.take());
+    assert!(following.is_following(), "a following viewport stays put");
+}
+
+#[test]
+fn paging_history_keeps_the_older_page_past_the_block_cap() {
+    let mut buf = Buffer::new();
+    buf.set_cap_overrides(4, usize::MAX);
+    for i in 0..4 {
+        buf.push_user(format!("live {i}"));
+    }
+    buf.set_scroll(0);
+    let mut older = Buffer::new();
+    for i in 0..2 {
+        older.push_user(format!("older {i}"));
+    }
+    buf.prepend_blocks(older.take());
+
+    assert_eq!(buf.blocks().len(), 6);
+    assert_eq!(
+        buf.trim_scrollback(),
+        0,
+        "a loaded history page stays in the scrollback"
+    );
+    assert!(matches!(
+        buf.blocks()[0].as_ref(),
+        Block::User { text } if text == "older 0"
+    ));
+
+    buf.follow();
+    assert!(
+        buf.trim_scrollback() > 0,
+        "following the newest output restores the cap"
+    );
+    assert_eq!(buf.blocks().len(), 4);
+}
+
+#[test]
+fn trimming_a_history_page_moves_the_cursor_to_the_page_it_kept() {
+    let mut buf = Buffer::new();
+    buf.set_cap_overrides(4, usize::MAX);
+    for i in 0..4 {
+        buf.push_user(format!("live {i}"));
+    }
+    buf.set_scroll(0);
+    buf.seed_history(Some(100), None);
+    let mut older = Buffer::new();
+    for i in 0..2 {
+        older.push_user(format!("older {i}"));
+    }
+    let blocks = older.take();
+    let count = blocks.len();
+    buf.prepend_blocks(blocks);
+    buf.note_history_page(count, Some(90));
+    assert_eq!(buf.history_cursor(), Some(90));
+    assert_eq!(
+        buf.trim_scrollback(),
+        0,
+        "a page read at the top stays past the cap"
+    );
+
+    buf.follow();
+    assert!(buf.trim_scrollback() >= count);
+    assert_eq!(buf.blocks().len(), 4);
+    assert_eq!(
+        buf.history_cursor(),
+        Some(100),
+        "the next page ends at the opening window, so the dropped page is fetched again"
+    );
+}
+
+#[test]
+fn trimming_one_page_leaves_the_cursor_at_the_next_page() {
+    let mut buf = Buffer::new();
+    buf.set_cap_overrides(6, usize::MAX);
+    for i in 0..4 {
+        buf.push_user(format!("live {i}"));
+    }
+    buf.set_scroll(0);
+    buf.seed_history(Some(100), None);
+    for (start, text) in [(90, "p1"), (80, "p2")] {
+        let mut page = Buffer::new();
+        for i in 0..2 {
+            page.push_user(format!("{text} {i}"));
+        }
+        let blocks = page.take();
+        let count = blocks.len();
+        buf.prepend_blocks(blocks);
+        buf.note_history_page(count, Some(start));
+    }
+    assert_eq!(buf.history_cursor(), Some(80));
+
+    buf.follow();
+    assert_eq!(buf.trim_scrollback(), 2, "only the oldest page is dropped");
+    assert_eq!(buf.blocks().len(), 6);
+    assert_eq!(
+        buf.history_cursor(),
+        Some(90),
+        "the next request fetches the page just dropped, not the one before it"
+    );
+}
+
+#[test]
+fn dropping_the_opening_window_moves_the_cursor_to_its_end() {
+    let mut buf = Buffer::new();
+    buf.set_cap_overrides(8, usize::MAX);
+    for i in 0..4 {
+        buf.push_user(format!("window {i}"));
+    }
+    buf.seed_history(Some(100), Some(104));
+    for i in 0..4 {
+        buf.push_user(format!("live {i}"));
+    }
+    assert_eq!(
+        buf.trim_scrollback(),
+        0,
+        "the window and the live output still fit"
+    );
+
+    buf.push_user("live 4");
+    assert!(buf.trim_scrollback() > 0);
+    assert_eq!(
+        buf.blocks().len(),
+        5,
+        "the whole window drops and the live output stays"
+    );
+    assert!(
+        buf.blocks().iter().all(
+            |block| matches!(block.as_ref(), Block::User { text } if text.starts_with("live"))
+        ),
+        "no block of the dropped window survives"
+    );
+    assert_eq!(
+        buf.history_cursor(),
+        Some(104),
+        "the next page starts where the dropped window ended, not where it began"
+    );
+}
+
+#[test]
+fn two_prepends_before_a_draw_compose_one_anchor() {
+    let mut buf = Buffer::new();
+    buf.push_user("new");
+    buf.set_scroll(0);
+    let mut first = Buffer::new();
+    first.push_user("old1");
+    buf.prepend_blocks(first.take());
+    let mut second = Buffer::new();
+    second.push_user("old2");
+    buf.prepend_blocks(second.take());
+
+    assert_eq!(
+        buf.take_prepend_anchor(),
+        Some((2, 0)),
+        "the anchor follows the content that was already shown"
+    );
 }
 
 #[test]

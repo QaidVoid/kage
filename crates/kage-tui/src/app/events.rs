@@ -525,11 +525,32 @@ impl App {
         let target = (current + i64::from(delta)).max(0);
         let clamped = usize::try_from(target).unwrap_or(0);
         buf.set_scroll(clamped);
+        drop(buf);
+        if clamped == 0 && delta < 0 {
+            self.request_older_history();
+        }
     }
 
     pub(crate) fn set_scroll(&mut self, scroll: usize) {
         let mut buf = lock(&self.buffer);
         buf.set_scroll(scroll);
+        drop(buf);
+        if scroll == 0 {
+            self.request_older_history();
+        }
+    }
+
+    /// Ask the host for the next older page once the viewport reaches
+    /// the top. The store ignores the request while a page is in flight
+    /// or the start is reached. Only the main transcript pages: an
+    /// agent view is built from live updates and has no stored page.
+    fn request_older_history(&mut self) {
+        if self.acp_feed.is_none() || self.focus.is_some() {
+            return;
+        }
+        let _ = self.send_request(RunRequest::LoadHistory {
+            session: self.active_session,
+        });
     }
 
     pub(crate) fn follow(&mut self) {

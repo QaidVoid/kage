@@ -7800,13 +7800,168 @@ fn a_client_with_a_history_window_gets_the_latest_turns_and_a_notice() {
     assert!(
         seen.iter()
             .any(|u| u["update"]["sessionUpdate"] == "_kage/notice"
-                && u["update"]["text"] == "4 earlier prompts and their replies are not shown")
+                && u["update"]["text"] == "4 earlier prompts and their replies are not shown"
+                && u["update"]["kind"] == "kage:history_notice")
     );
 
     let whole = h.connect();
     as_kage_client(&whole);
     whole.client.request("session/load", params).unwrap();
     assert_eq!(user_texts(&drain_quiet(&whole.inbox, &source)).len(), 6);
+}
+
+#[test]
+fn history_pages_older_turns_back_to_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path();
+    let mut entries = Vec::new();
+    for turn in 0..6 {
+        entries.push(message(
+            Role::User,
+            vec![text(&format!("prompt {turn}"))],
+            None,
+        ));
+        entries.push(message(Role::Assistant, vec![text("reply")], None));
+    }
+    let source = record(
+        sessions,
+        &sessions.display().to_string(),
+        "mock/m",
+        1,
+        &entries,
+    );
+    let h = serve(Vec::new(), sessions, sessions);
+    let windowed = h.connect();
+    windowed
+        .client
+        .request(
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {"_meta": {"kage": {"historyWindow": 4}}},
+            }),
+        )
+        .unwrap();
+    let params = serde_json::json!({"sessionId": source, "cwd": sessions, "mcpServers": []});
+    windowed.client.request("session/load", params).unwrap();
+    drain_quiet(&windowed.inbox, &source);
+
+    let prompts = |page: &serde_json::Value| -> Vec<String> {
+        page["updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|update| update["sessionUpdate"] == "user_message_chunk")
+            .map(|update| update["content"]["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first = windowed
+        .client
+        .request(
+            "_kage/session/history",
+            serde_json::json!({"sessionId": source, "limit": 4}),
+        )
+        .unwrap();
+    assert_eq!(prompts(&first), ["prompt 2", "prompt 3"]);
+    let cursor = first["cursor"].as_u64().expect("older turns remain");
+    assert_eq!(cursor, 4);
+
+    let second = windowed
+        .client
+        .request(
+            "_kage/session/history",
+            serde_json::json!({"sessionId": source, "cursor": cursor, "limit": 4}),
+        )
+        .unwrap();
+    assert_eq!(prompts(&second), ["prompt 0", "prompt 1"]);
+    assert!(second["cursor"].is_null(), "the start is reached");
+}
+
+#[test]
+fn a_load_reports_where_its_opening_window_began_across_later_growth() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path();
+    let mut entries = Vec::new();
+    for turn in 0..6 {
+        entries.push(message(
+            Role::User,
+            vec![text(&format!("prompt {turn}"))],
+            None,
+        ));
+        entries.push(message(Role::Assistant, vec![text("reply")], None));
+    }
+    let source = record(
+        sessions,
+        &sessions.display().to_string(),
+        "mock/m",
+        1,
+        &entries,
+    );
+    let h = serve(Vec::new(), sessions, sessions);
+    let windowed = h.connect();
+    windowed
+        .client
+        .request(
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {"_meta": {"kage": {"historyWindow": 4}}},
+            }),
+        )
+        .unwrap();
+    let params = serde_json::json!({"sessionId": source, "cwd": sessions, "mcpServers": []});
+    windowed.client.request("session/load", params).unwrap();
+    let seen = drain_quiet(&windowed.inbox, &source);
+    assert_eq!(user_texts(&seen), ["prompt 4", "prompt 5"]);
+    let window_info = seen
+        .iter()
+        .find(|update| update["update"]["sessionUpdate"] == "session_info_update")
+        .expect("the load names where its opening window began");
+    let cursor = window_info["update"]["historyCursor"]
+        .as_u64()
+        .expect("the load names where its opening window began");
+    assert_eq!(cursor, 8);
+    assert_eq!(
+        window_info["update"]["historyEnd"].as_u64(),
+        Some(12),
+        "the window ends where the live output began"
+    );
+
+    let path = kage_session::find_by_prefix(sessions, &source)
+        .unwrap()
+        .unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    for turn in 6..8 {
+        for entry in [
+            message(Role::User, vec![text(&format!("prompt {turn}"))], None),
+            message(Role::Assistant, vec![text("reply")], None),
+        ] {
+            writeln!(file, "{}", serde_json::to_string(&entry).unwrap()).unwrap();
+        }
+    }
+    file.sync_all().unwrap();
+    drop(file);
+
+    let prompts = |page: &serde_json::Value| -> Vec<String> {
+        page["updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|update| update["sessionUpdate"] == "user_message_chunk")
+            .map(|update| update["content"]["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let first = windowed
+        .client
+        .request(
+            "_kage/session/history",
+            serde_json::json!({"sessionId": source, "cursor": cursor, "limit": 4}),
+        )
+        .unwrap();
+    assert_eq!(prompts(&first), ["prompt 2", "prompt 3"]);
 }
 
 /// Initializes `c` as a kage client, which understands kage-only updates.

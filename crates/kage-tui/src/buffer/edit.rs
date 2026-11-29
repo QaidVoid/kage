@@ -24,6 +24,91 @@ impl Buffer {
         self.push_block_caches();
     }
 
+    /// Put older `blocks` in front of the conversation, keeping a pinned
+    /// viewport on the content it showed. Every index-bearing cache
+    /// shifts with the blocks. The block cap is relaxed until the
+    /// viewport follows the newest output again, so a loaded page is not
+    /// trimmed before it can be read.
+    pub(crate) fn prepend_blocks(&mut self, blocks: Vec<Arc<Block>>) {
+        if blocks.is_empty() {
+            return;
+        }
+        let added_bytes: usize = blocks.iter().map(|block| block.text_bytes()).sum();
+        let shift = blocks.len();
+        self.blocks.splice(0..0, blocks);
+        for _ in 0..shift {
+            self.block_heights.insert(0, None);
+            self.block_render_lines.insert(0, None);
+        }
+        let added_rows = self.prepended_rows(shift);
+        self.total_text_bytes += added_bytes;
+        if let Some(attempt) = &mut self.attempt {
+            for index in &mut attempt.blocks {
+                *index += shift;
+            }
+        }
+        self.focus = self.focus.map(|index| index + shift);
+        self.last_drawn_focus = self.last_drawn_focus.map(|index| index + shift);
+        self.last_user_focus = self.last_user_focus.map(|index| index + shift);
+        renumber_after_prepend(&mut self.last_block_screen_rows, shift);
+        renumber_after_prepend(&mut self.last_block_virtual_rows, shift);
+        if let Some(top) = self.scroll {
+            if let Some(anchor) = &mut self.prepend_anchor {
+                anchor.0 += shift;
+            } else {
+                self.prepend_anchor = Some((shift, top));
+            }
+            self.scroll = Some(top + added_rows);
+            self.history_paging = true;
+        }
+        self.bump_epoch();
+        self.bump_version();
+    }
+
+    /// Record a history page just put at the front, so a trim can
+    /// move the cursor to the page's start or back to the opening
+    /// window's.
+    pub(crate) fn note_history_page(&mut self, blocks: usize, start: Option<u64>) {
+        self.history_seeded = true;
+        self.history_pages.push_front((blocks, start));
+    }
+
+    /// Seed the cursor where the opening window began and the cursor
+    /// just after it, so a trim that drops the whole window can move
+    /// the next page to the window's end. A replay of a fresh window
+    /// drops the pages of the transcript it replaced.
+    pub(crate) fn seed_history(&mut self, cursor: Option<u64>, end: Option<u64>) {
+        self.history_base = cursor;
+        self.history_window_blocks = self.blocks.len();
+        self.history_window_end = end;
+        self.history_pages.clear();
+        self.history_seeded = true;
+    }
+
+    /// Virtual rows the `k` blocks just put at the front occupy,
+    /// separators included, up to and including the separator before
+    /// the first old displayed block. Blocks the renderer has not
+    /// measured yet count their logical lines.
+    fn prepended_rows(&mut self, k: usize) -> usize {
+        let topology = self.tool_topology();
+        let mut rows = 0usize;
+        let mut above: Option<usize> = None;
+        for idx in 0..self.blocks.len() {
+            if topology.is_hidden(idx) {
+                continue;
+            }
+            if let Some(prev) = above {
+                rows += gap_between(&self.blocks[prev], &self.blocks[idx]);
+            }
+            if idx >= k {
+                break;
+            }
+            rows += self.blocks[idx].line_count();
+            above = Some(idx);
+        }
+        rows
+    }
+
     /// Begin a provisional provider message, separating it from earlier streams.
     pub fn start_attempt(&mut self, id: impl Into<String>) {
         self.finish_streaming();
@@ -776,6 +861,24 @@ impl Buffer {
         self.fold_generation = self.fold_generation.wrapping_add(1);
     }
 
+    /// Drop a leading custom block of `kind`, if the buffer starts with
+    /// one. An opening-window notice becomes wrong once an older page
+    /// is prepended in front of the content it described.
+    pub(crate) fn remove_leading_custom(&mut self, kind: &str) -> bool {
+        let leading = matches!(
+            self.blocks.first().map(Arc::as_ref),
+            Some(Block::Custom { kind: k, .. }) if k == kind
+        );
+        if !leading {
+            return false;
+        }
+        let removed = self.compact_frontier(1) > 0;
+        if removed && self.history_window_blocks > 0 {
+            self.history_window_blocks -= 1;
+        }
+        removed
+    }
+
     /// Drain the buffer's blocks, resetting scroll and focus to zero.
     /// Useful for `kage resume` and tests. Focus must go too: a stale
     /// index past the (now empty) block list would panic the next
@@ -786,6 +889,13 @@ impl Buffer {
         self.total_text_bytes = 0;
         self.clear_block_caches();
         self.scroll = None;
+        self.history_paging = false;
+        self.history_base = None;
+        self.history_pages.clear();
+        self.history_window_blocks = 0;
+        self.history_window_end = None;
+        self.history_seeded = false;
+        self.prepend_anchor = None;
         self.focus = None;
         self.last_drawn_focus = None;
         self.last_user_focus = None;
@@ -797,6 +907,13 @@ impl Buffer {
     pub fn take(&mut self) -> Vec<Arc<Block>> {
         self.attempt = None;
         self.scroll = None;
+        self.history_paging = false;
+        self.history_base = None;
+        self.history_pages.clear();
+        self.history_window_blocks = 0;
+        self.history_window_end = None;
+        self.history_seeded = false;
+        self.prepend_anchor = None;
         self.focus = None;
         self.last_drawn_focus = None;
         self.last_user_focus = None;
@@ -820,20 +937,70 @@ impl Buffer {
     ///
     /// Not to be confused with the agent loop's context compaction:
     /// that compacts the *session history* against the token budget;
-    /// this only trims *rendered scrollback*.
+    /// this only trims *rendered scrollback*. A viewport browsing an
+    /// older page keeps every block until it follows the newest output
+    /// again, so the page just loaded is not the first thing dropped;
+    /// the byte cap still applies. When the frontier reaches the
+    /// opening window, the whole window drops at once and the cursor
+    /// moves to its end, so the next page fetches what was dropped
+    /// instead of skipping it.
     pub(crate) fn trim_scrollback(&mut self) -> usize {
-        let (max_blocks, max_bytes) = cap_limits(self);
-        let len = self.blocks.len();
-        if len <= max_blocks && self.total_text_bytes <= max_bytes {
+        let (mut max_blocks, max_bytes) = cap_limits(self);
+        if self.history_paging {
+            max_blocks = usize::MAX;
+        }
+        let k = self.drop_frontier(max_blocks, max_bytes);
+        if k == 0 {
             return 0;
         }
+        let page_blocks: usize = self.history_pages.iter().map(|(blocks, _)| *blocks).sum();
+        if self.history_window_blocks > 0
+            && k > page_blocks
+            && let Some(end) = self.history_window_end
+        {
+            let window_end = page_blocks + self.history_window_blocks;
+            let mut total = self.compact_frontier(k.max(window_end));
+            self.history_pages.clear();
+            self.history_window_blocks = 0;
+            self.history_window_end = None;
+            self.history_base = (end > 0).then_some(end);
+            total += self.compact_frontier(self.drop_frontier(max_blocks, max_bytes));
+            return total;
+        }
+        let mut total = self.compact_frontier(k);
+        let mut dropped = total;
+        while dropped > 0 {
+            let Some(&(blocks, _)) = self.history_pages.front() else {
+                break;
+            };
+            if dropped >= blocks {
+                dropped -= blocks;
+                self.history_pages.pop_front();
+                continue;
+            }
+            let rest = blocks - dropped;
+            let extra = self.compact_frontier(rest);
+            total += extra;
+            self.history_pages.pop_front();
+            dropped = extra.saturating_sub(rest);
+        }
+        total
+    }
+
+    /// The prefix length [`Self::trim_scrollback`] must drop to keep
+    /// the newest blocks under both caps. The count cap starts the
+    /// frontier and the byte cap walks it forward while the kept text
+    /// still exceeds the byte cap, never below the newest block, so
+    /// one oversized block is retained rather than erased.
+    fn drop_frontier(&self, max_blocks: usize, max_bytes: usize) -> usize {
+        let len = self.blocks.len();
         let mut k = len.saturating_sub(max_blocks);
         let mut kept_bytes: usize = self.blocks[k..].iter().map(|b| b.text_bytes()).sum();
-        while self.blocks.len() - k > 1 && kept_bytes > max_bytes {
+        while len - k > 1 && kept_bytes > max_bytes {
             kept_bytes -= self.blocks[k].text_bytes();
             k += 1;
         }
-        self.compact_frontier(k)
+        k
     }
 
     /// The kept text bytes of the newest open call `call_id`, captured
@@ -860,7 +1027,9 @@ impl Buffer {
     /// can leave fewer than `cap` blocks. A pinned scroll anchor
     /// shifts up by the virtual rows the dropped blocks occupied so
     /// the viewport keeps showing the same content; uncached heights
-    /// count one row (never measured). Following state is untouched.
+    /// count one row (never measured). A pending prepend anchor is
+    /// dropped because the drain renumbers its block. Following state
+    /// is untouched.
     /// Production compaction goes through [`Self::trim_scrollback`];
     /// this arbitrary-cap form is the test seam for the frontier.
     #[cfg(test)]
@@ -908,6 +1077,7 @@ impl Buffer {
         // Shift a pinned viewport anchor up by the virtual rows the
         // dropped blocks occupied so it keeps pointing at the same
         // content. Reads the height cache, so must precede the drain.
+        self.prepend_anchor = None;
         if let Some(top) = self.scroll {
             let dropped_rows = self.dropped_block_rows(k);
             self.scroll = Some(top.saturating_sub(dropped_rows));
@@ -1032,6 +1202,12 @@ fn pretty_input(input: &serde_json::Value) -> String {
 
 /// Reindex a block-keyed row cache after `k` leading blocks were
 /// dropped: entries for dropped blocks go, surviving indices shift.
+fn renumber_after_prepend<T, U>(rows: &mut [(usize, T, U)], shift: usize) {
+    for (index, ..) in rows.iter_mut() {
+        *index += shift;
+    }
+}
+
 fn renumber_after_compact<T, U>(rows: &mut Vec<(usize, T, U)>, k: usize) {
     rows.retain(|(i, ..)| *i >= k);
     for (i, ..) in rows.iter_mut() {

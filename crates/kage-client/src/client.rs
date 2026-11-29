@@ -20,10 +20,11 @@ use kage_acp_wire::{
     OptionsResponse, PROTOCOL_VERSION, PermissionOptionKind, PermissionOutcome, PlanReview,
     PromptDelivery, PromptRef, PromptRequest, PromptResponse, QuestionMeta, RequestMeta,
     RequestPermissionRequest, RequestPermissionResult, ResumeSessionRequest, SelectedOption,
-    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionNotification,
-    SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
-    SessionUndoResponse, SessionUpdate, SetSessionConfigOptionRequest, ShellRequest, SubagentState,
-    SwarmResumeRequest, UiCommandRequest, UiDialogRequest, UiKeymapRequest, UiSnapshot, UiUpdate,
+    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
+    SessionHistoryResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
+    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
+    SetSessionConfigOptionRequest, ShellRequest, SubagentState, SwarmResumeRequest,
+    UiCommandRequest, UiDialogRequest, UiKeymapRequest, UiSnapshot, UiUpdate,
 };
 
 use crate::change::Change;
@@ -159,6 +160,9 @@ enum Pending {
         session_id: String,
     },
     Prompts {
+        session_id: String,
+    },
+    History {
         session_id: String,
     },
     Rewind {
@@ -1205,6 +1209,23 @@ impl Client {
         )
     }
 
+    /// Asks for one older page of `session_id`'s transcript, ending
+    /// before `cursor` or at the tail when `cursor` is `None`. The page
+    /// arrives as [`Change::HistoryPage`].
+    pub fn session_history(&mut self, session_id: &str, cursor: Option<u64>, limit: u32) -> u64 {
+        self.request(
+            "_kage/session/history",
+            params(&SessionHistoryRequest {
+                session_id: session_id.to_owned(),
+                cursor,
+                limit: Some(limit),
+            }),
+            Pending::History {
+                session_id: session_id.to_owned(),
+            },
+        )
+    }
+
     /// Continues `session_id` from the end of the turn of the prompt
     /// `at` names, an `at` from [`Change::Prompts`]. The answer arrives
     /// as [`Change::Rewound`].
@@ -1752,12 +1773,11 @@ impl Client {
             | Pending::Options) => settings_answer(id, pending, result),
             Pending::SwarmResume { session_id }
             | Pending::Compact { session_id }
-            | Pending::Rename { session_id } => {
-                vec![Change::Session { id: session_id }]
-            }
+            | Pending::Rename { session_id } => vec![Change::Session { id: session_id }],
             pending @ (Pending::Started
             | Pending::Undo { .. }
             | Pending::Prompts { .. }
+            | Pending::History { .. }
             | Pending::Rewind { .. }
             | Pending::Fork { .. }
             | Pending::Export { .. }
@@ -2613,6 +2633,17 @@ fn session_op_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 Ok(listed) => vec![Change::Prompts {
                     session_id,
                     prompts: listed.prompts,
+                }],
+            }
+        }
+        Pending::History { session_id } => {
+            match answer::<SessionHistoryResponse>(id, result, "_kage/session/history result") {
+                Err(failed) => failed,
+                Ok(page) => vec![Change::HistoryPage {
+                    request: id,
+                    session_id,
+                    updates: page.updates,
+                    cursor: page.cursor,
                 }],
             }
         }

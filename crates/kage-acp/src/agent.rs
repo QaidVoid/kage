@@ -42,11 +42,11 @@ use crate::acp::{
     RegistryInstallRequest, RegistryInstallResult, RegistrySearchRequest, RegistrySearchResult,
     RequestMeta, RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult,
     ResumeSessionRequest, ResumeSessionResponse, SessionExportResponse, SessionForkRequest,
-    SessionForkResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
-    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest,
-    SwarmResumeRequest, SwarmResumeResponse, ThemesRequest, ThemesResult, ToolCallUpdate,
-    WithdrawRequest,
+    SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse, SessionNotification,
+    SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
+    SessionUndoResponse, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, ShellRequest, SwarmResumeRequest, SwarmResumeResponse,
+    ThemesRequest, ThemesResult, ToolCallUpdate, WithdrawRequest,
 };
 
 /// The client's answer to a `session/request_permission`.
@@ -686,6 +686,20 @@ pub trait Agent: Send + Sync + 'static {
     /// Returns an [`RpcError`] if the session is unknown.
     fn session_prompts(&self, _req: SessionRequest) -> Result<SessionPromptsResponse, RpcError> {
         Err(RpcError::method_not_found("_kage/session/prompts"))
+    }
+
+    /// One page of a recorded session's transcript
+    /// (`_kage/session/history`), read backwards from a cursor, for a
+    /// client that opened only a tail. The default rejects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`RpcError`] if the session is unknown or unreadable.
+    fn session_history(
+        &self,
+        _req: SessionHistoryRequest,
+    ) -> Result<SessionHistoryResponse, RpcError> {
+        Err(RpcError::method_not_found("_kage/session/history"))
     }
 
     /// Run a shell command the user typed in the session
@@ -1611,6 +1625,10 @@ fn handle_session_request<A: Agent>(
         },
         "_kage/session/prompts" => match parse::<SessionRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| a.session_prompts(req).map(jval)),
+            Err(e) => return parse_failed(peer, &id, e),
+        },
+        "_kage/session/history" => match parse::<SessionHistoryRequest>(params) {
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.session_history(req).map(jval)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/delete" => match parse::<SessionRequest>(params) {

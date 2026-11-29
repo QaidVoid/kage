@@ -767,10 +767,13 @@ fn needs_session(request: &RunRequest) -> bool {
     }
 }
 
-/// The most transcript items opening a session replays here: the same
-/// generous tail the engine path keeps (`2 * MAX_BLOCKS` messages), of
-/// which the buffer shows its last 512 blocks.
-const HISTORY_WINDOW: u32 = 1024;
+/// The most transcript items opening a session replays here. Older
+/// items arrive in [`HISTORY_PAGE`] pages as the viewport reaches the
+/// top.
+const HISTORY_WINDOW: u32 = 256;
+
+/// Transcript items per older-history page the TUI asks for.
+const HISTORY_PAGE: u32 = 256;
 
 /// How many runs may end before the TUI stops looking for a wire
 /// session's file the host has not recorded where it expected.
@@ -1522,6 +1525,9 @@ struct Pump {
     /// Sent prompts and their owning sessions, so failures can settle
     /// the main run or return a rejected child submission to its draft.
     prompts: HashMap<RequestId, (String, Vec<ContentBlock>)>,
+    /// Older-history requests in flight, by request id, so a failure
+    /// releases the session's load claim without a notice.
+    history_requests: HashMap<u64, String>,
     /// The main session's latest answered prompts, newest last: a steer
     /// a stop hands back can arrive after its own answer.
     answered: Vec<(String, Vec<ContentBlock>)>,
@@ -2641,6 +2647,10 @@ impl Pump {
 
     /// Turns one handled frame's changes into the App's signals.
     fn request_failed(&mut self, request: u64, error: &RpcError) {
+        if let Some(session) = self.history_requests.remove(&request) {
+            self.store.abort_history_load(&session, request);
+            return;
+        }
         let media = self.pending_media.remove(&request).is_some();
         let recall = self.recalls.remove(&request).is_some();
         let text = format!("kage agent: {}", error.message);
@@ -2726,6 +2736,12 @@ impl Pump {
             } => self.prompt_withdrawn(request, &session_id, delivery, &content),
             Change::Exported { markdown, .. } => self.export(markdown),
             Change::Models { providers } => self.models_changed(providers),
+            Change::HistoryPage {
+                request,
+                session_id,
+                updates,
+                cursor,
+            } => self.land_history_page(request, &session_id, &updates, cursor),
             change @ (Change::Undone { .. }
             | Change::Rewound { .. }
             | Change::Prompts { .. }
@@ -3867,6 +3883,7 @@ impl Pump {
             RunRequest::ListPrompts => {
                 self.store.client().session_prompts(&self.wire);
             }
+            RunRequest::LoadHistory { session } => self.load_history(session),
             RunRequest::Rewind { at } => {
                 self.store.client().rewind_session(&self.wire, &at);
             }
@@ -3975,6 +3992,47 @@ impl Pump {
             Some(app) if app == self.app_session => Some(self.wire.clone()),
             Some(app) => self.wire_of(app),
         }
+    }
+
+    /// Records a landed older-history page and shows it. Only the page
+    /// the session is still waiting for lands: one from before a reset
+    /// or a new opening window is dropped, so it cannot enter a
+    /// transcript it no longer describes.
+    fn land_history_page(
+        &mut self,
+        request: u64,
+        session_id: &str,
+        updates: &[SessionUpdate],
+        cursor: Option<u64>,
+    ) {
+        self.history_requests.remove(&request);
+        if !self.store.finish_history_load(session_id, request, cursor) {
+            return;
+        }
+        self.store.prepend_history(session_id, updates, cursor);
+        if session_id == self.wire {
+            self.feed.wake();
+            self.hand_buffer();
+        }
+    }
+
+    /// Asks the host for the next older page of `session`'s
+    /// transcript, unless one is already in flight or the start was
+    /// reached.
+    fn load_history(&mut self, session: Option<SessionId>) {
+        let Some(wire) = self.route_of(session) else {
+            return;
+        };
+        if wire.is_empty() || !self.store.begin_history_load(&wire) {
+            return;
+        }
+        let cursor = self.store.history_cursor(&wire);
+        let request = self
+            .store
+            .client()
+            .session_history(&wire, cursor, HISTORY_PAGE);
+        self.store.record_history_request(&wire, request);
+        self.history_requests.insert(request, wire);
     }
 
     /// Cancels a child's run, or the wire session's with every agent
@@ -5406,6 +5464,7 @@ pub(crate) fn run(
         plugin_refresh: refresh_tx,
         recorder,
         prompts: HashMap::new(),
+        history_requests: HashMap::new(),
         answered: Vec::new(),
         held: Vec::new(),
         recalls: HashMap::new(),
@@ -6036,6 +6095,20 @@ mod tests {
         pump.adopt(id, true);
     }
 
+    /// Seeds `s1`'s opening window cursor, as its replay does before a
+    /// scroll can page.
+    fn seed_history(pump: &mut Pump, cursor: u64) {
+        let note: SessionNotification = serde_json::from_value(serde_json::json!({
+            "sessionId": "s1",
+            "update": {"sessionUpdate": "session_info_update", "historyCursor": cursor},
+        }))
+        .unwrap();
+        pump.store.absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: serde_json::to_value(note).unwrap(),
+        });
+    }
+
     /// Empties the wire with the first `session/new` in flight, as a
     /// cold start is until its answer lands.
     fn awaiting_first_session(pump: &mut Pump) {
@@ -6054,6 +6127,61 @@ mod tests {
         assert!(
             received.recv_timeout(Duration::from_secs(1)).is_err(),
             "a refusal sends no events"
+        );
+    }
+
+    #[test]
+    fn a_stale_history_page_is_dropped_even_when_a_new_page_is_in_flight() {
+        let mut pump = test_pump().0;
+        let _ = pump.store.shared_buffer("s1");
+        seed_history(&mut pump, 100);
+        assert!(pump.store.begin_history_load("s1"));
+        pump.store.record_history_request("s1", 1);
+        pump.store.reset_session("s1");
+        seed_history(&mut pump, 100);
+        assert!(pump.store.begin_history_load("s1"));
+        pump.store.record_history_request("s1", 2);
+        let page: SessionNotification = serde_json::from_value(serde_json::json!({
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "stale"},
+            },
+        }))
+        .unwrap();
+        pump.land_history_page(1, "s1", std::slice::from_ref(&page.update), Some(4));
+        assert!(
+            lock(&pump.store.shared_buffer("s1")).blocks().is_empty(),
+            "a page from before the reset is dropped"
+        );
+        pump.land_history_page(2, "s1", std::slice::from_ref(&page.update), None);
+        assert_eq!(
+            lock(&pump.store.shared_buffer("s1")).blocks().len(),
+            1,
+            "the page the session is waiting for still lands"
+        );
+    }
+
+    #[test]
+    fn a_history_page_that_lands_after_a_reset_is_dropped() {
+        let mut pump = test_pump().0;
+        let _ = pump.store.shared_buffer("s1");
+        seed_history(&mut pump, 100);
+        assert!(pump.store.begin_history_load("s1"));
+        pump.store.record_history_request("s1", 1);
+        pump.store.reset_session("s1");
+        let page: SessionNotification = serde_json::from_value(serde_json::json!({
+            "sessionId": "s1",
+            "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "stale"},
+            },
+        }))
+        .unwrap();
+        pump.land_history_page(1, "s1", &[page.update], None);
+        assert!(
+            lock(&pump.store.shared_buffer("s1")).blocks().is_empty(),
+            "a page for the replaced transcript is dropped"
         );
     }
 
@@ -6116,6 +6244,7 @@ mod tests {
             plugin_refresh: mpsc::channel().0,
             recorder,
             prompts: HashMap::new(),
+            history_requests: HashMap::new(),
             answered: Vec::new(),
             held: Vec::new(),
             recalls: HashMap::new(),

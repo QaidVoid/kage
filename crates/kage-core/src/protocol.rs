@@ -31,6 +31,16 @@ use crate::{
     ToolCallId,
 };
 
+/// The most conversation blocks a client keeps in its transcript
+/// scrollback.
+pub const MAX_TRANSCRIPT_BLOCKS: usize = 512;
+
+/// The most blocks an opening history window fills, leaving the rest
+/// of [`MAX_TRANSCRIPT_BLOCKS`] for live output. A replayed window
+/// becomes at most one block per update, so the host also bounds its
+/// update count at this value.
+pub const OPENING_WINDOW_BLOCKS: usize = MAX_TRANSCRIPT_BLOCKS / 2;
+
 /// Stable identifier for one session.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]

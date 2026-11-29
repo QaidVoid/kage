@@ -40,6 +40,19 @@ pub enum SessionError {
         #[source]
         source: serde_json::Error,
     },
+    /// JSON decoding failed for a line found while reading backwards,
+    /// where the 1-based line number is not known. The offset is the
+    /// byte where the line begins.
+    #[error("session decode failed at {path} offset {offset}: {source}")]
+    DecodeAt {
+        /// Path of the file being read.
+        path: PathBuf,
+        /// Byte offset of the start of the offending line.
+        offset: u64,
+        /// Underlying `serde_json` error.
+        #[source]
+        source: serde_json::Error,
+    },
     /// A line exceeded the most bytes one session line may hold. The
     /// offset is the byte where the line begins.
     #[error("session {path}: the line at offset {offset} is {size} bytes; the limit is {limit}")]
@@ -64,6 +77,18 @@ pub enum SessionError {
         found: u32,
         /// Highest version this build understands.
         supported: u32,
+    },
+    /// The session catalog was written by a newer build whose schema
+    /// this one does not know. Rebuilding it would discard the newer
+    /// build's data, so it is refused instead.
+    #[error("catalog {path} uses schema version {found}; this build supports up to {supported}")]
+    CatalogVersion {
+        /// Path of the catalog database.
+        path: PathBuf,
+        /// Schema version recorded in the catalog.
+        found: i32,
+        /// Highest schema version this build understands.
+        supported: i32,
     },
     /// Another process holds the advisory lock on this session file.
     /// Appending from two processes would interleave two JSONL streams

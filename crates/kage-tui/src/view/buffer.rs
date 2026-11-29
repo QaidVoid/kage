@@ -90,6 +90,12 @@ pub(super) fn render_buffer(
 
     let max_scroll_back = total_rows.saturating_sub(visible);
 
+    if let Some((block, row)) = buffer.take_prepend_anchor()
+        && let Some(&top) = tops.get(block)
+    {
+        buffer.set_scroll(top.saturating_add(row).min(max_scroll_back));
+    }
+
     if focus != buffer.last_drawn_focus() {
         if let Some(old) = buffer.last_drawn_focus() {
             buffer.refocus_caches(old);

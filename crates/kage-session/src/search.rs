@@ -92,7 +92,7 @@ pub fn search_page(dir: &Path, query: &str, limit: usize) -> Result<SearchResult
 }
 
 fn open_catalog(dir: &Path) -> Result<Catalog, SessionError> {
-    if let Some(catalog) = Catalog::open(dir) {
+    if let Some(catalog) = Catalog::open(dir)? {
         return Ok(catalog);
     }
     Catalog::in_memory().map_err(|err| catalog_error(dir, err))

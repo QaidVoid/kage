@@ -82,11 +82,11 @@ use kage_acp::acp::{
     PromptRequest, PromptResponse, PromptWithdrawn, RegistryInstallRequest, RegistryInstallResult,
     RegistrySearchRequest, RegistrySearchResult, ResumeSessionRequest, ResumeSessionResponse,
     RunPhase, RunUpdate, SessionBackground, SessionCapabilities, SessionConfigOption,
-    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionOpt,
-    SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
-    SessionUndoResponse, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
-    ShellRequest, StopReason, Supported, SwarmResumeRequest, SwarmResumeResponse, ThemesRequest,
-    ThemesResult, WithdrawRequest,
+    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
+    SessionHistoryResponse, SessionOpt, SessionPromptsResponse, SessionRenameRequest,
+    SessionRequest, SessionRewindRequest, SessionUndoResponse, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, ShellRequest, StopReason, Supported, SwarmResumeRequest,
+    SwarmResumeResponse, ThemesRequest, ThemesResult, WithdrawRequest,
 };
 use kage_acp::acp::{UiAttachRequest, UiCommandRequest, UiKeymapRequest, UiOutput, UiSnapshot};
 use kage_acp::agent::{Agent, AgentPeer, OpenReceipt, OpenResult, PromptContext};
@@ -1665,6 +1665,13 @@ impl Agent for CliAcpAgent {
 
     fn session_prompts(&self, req: SessionRequest) -> Result<SessionPromptsResponse, RpcError> {
         self.prompts(&req.session_id)
+    }
+
+    fn session_history(
+        &self,
+        req: SessionHistoryRequest,
+    ) -> Result<SessionHistoryResponse, RpcError> {
+        self.history(&req)
     }
 
     fn session_delete(&self, req: SessionRequest) -> Result<serde_json::Value, RpcError> {

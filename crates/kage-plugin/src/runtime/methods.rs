@@ -921,10 +921,13 @@ impl PluginRuntime {
     /// Designed for hot reload between turns: a stale plugin snapshot
     /// does not survive after this call.
     ///
+    /// Tasks started by the previous runtime are invalidated before any
+    /// registration is cleared, so a task that was waiting cannot resume
+    /// and register into the fresh runtime.
+    ///
     /// The Lua side of the reload (clearing handlers, dropping plugin
-    /// environments, evaluating every file) runs as one job on the
-    /// owner thread, so no other plugin call observes a half-loaded
-    /// plugin set.
+    /// environments, evaluating every file) runs on the owner thread,
+    /// so no other plugin call observes a half-loaded plugin set.
     ///
     /// Tools, commands, and providers that the host has already handed
     /// to other registries via [`Self::registered_tools`] etc. continue
@@ -935,6 +938,7 @@ impl PluginRuntime {
         plugins_dir: Option<&std::path::Path>,
     ) -> Result<crate::loader::LoadReport, PluginError> {
         self.eval.reparse_grants()?;
+        self.host.call(tasks::advance_generation)?;
         lock(&self.tools).clear();
         lock(&self.renames).clear();
         lock(&self.tool_overrides).clear();

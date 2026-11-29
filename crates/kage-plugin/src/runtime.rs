@@ -99,6 +99,7 @@ pub(crate) use crate::slots::{self, Slots};
 pub(crate) use crate::status::{self, SharedStatus, shared_status};
 pub(crate) use crate::stdlib;
 pub(crate) use crate::store;
+pub(crate) use crate::tasks;
 pub(crate) use crate::terminal_input::{self, RegisteredTerminalHooks, registered_terminal_hooks};
 pub(crate) use crate::theme;
 pub(crate) use crate::tools::{

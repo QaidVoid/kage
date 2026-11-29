@@ -206,12 +206,34 @@ mod tests {
             .collect()
     }
 
+    fn hold_render(rt: &kage_plugin::PluginRuntime) -> Arc<std::sync::atomic::AtomicBool> {
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&released);
+        rt.with_lua(move |lua| {
+            let hold = lua
+                .create_function(move |_, ()| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !flag.load(std::sync::atomic::Ordering::SeqCst)
+                        && std::time::Instant::now() < deadline
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            lua.globals().set("hold_render", hold).unwrap();
+        })
+        .unwrap();
+        released
+    }
+
     #[test]
     fn pending_builtin_override_paints_the_builtin_widget() {
         let rt = kage_plugin::PluginRuntime::new().unwrap();
+        let released = hold_render(&rt);
         rt.eval(
             r#"kage.register_block_renderer("assistant", function(b)
-                 kage.sleep_ms(200)
+                 hold_render()
                  return "A[" .. b.text .. "]"
                end)"#,
         )
@@ -227,14 +249,17 @@ mod tests {
         assert!(text.contains("streamed"), "rendered: {text}");
         assert!(!text.contains("A["), "rendered: {text}");
         assert!(!text.contains("..."), "rendered: {text}");
+        released.store(true, std::sync::atomic::Ordering::SeqCst);
+        rt.eval("return true").unwrap();
     }
 
     #[test]
     fn pending_custom_kind_shows_the_placeholder() {
         let rt = kage_plugin::PluginRuntime::new().unwrap();
+        let released = hold_render(&rt);
         rt.eval(
             r#"kage.register_block_renderer("demo:slow", function(b)
-                 kage.sleep_ms(200)
+                 hold_render()
                  return b.text
                end)"#,
         )
@@ -248,6 +273,8 @@ mod tests {
             })
             .unwrap();
         assert_eq!(flat_text(w.as_ref()), "...");
+        released.store(true, std::sync::atomic::Ordering::SeqCst);
+        rt.eval("return true").unwrap();
     }
 
     #[test]

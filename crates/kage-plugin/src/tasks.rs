@@ -14,9 +14,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::Duration;
 
@@ -28,13 +28,14 @@ use crate::watchdog;
 /// A future the owner loop polls until it completes.
 pub(crate) type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// Tasks waiting for the owner loop to adopt them, and the coroutines
-/// being driven, by their thread pointer, with the switch that stops
-/// each.
+/// Tasks waiting for the owner loop to adopt them, the coroutines being
+/// driven, by their thread pointer with the switch that stops each, and
+/// the runtime generation a reload advances.
 #[derive(Default)]
 struct Registry {
     spawned: RefCell<Vec<Task>>,
     driven: RefCell<HashMap<usize, Arc<Abort>>>,
+    generation: Arc<AtomicU64>,
 }
 
 /// Prepare `lua` to drive coroutines.
@@ -43,11 +44,54 @@ pub(crate) fn install(lua: &Lua) {
 }
 
 /// Hand `task` to the owner loop. It is first polled once the current
-/// job returns.
+/// job returns. A task started in an earlier runtime generation is
+/// dropped at its next poll, so a reload cannot let removed plugin code
+/// run or register into the fresh runtime.
 pub(crate) fn spawn(lua: &Lua, task: impl Future<Output = ()> + Send + 'static) {
     if let Some(registry) = lua.app_data_ref::<Registry>() {
-        let task = crate::invocation::InContext::new(task);
+        let task = crate::invocation::InContext::new(GenerationGuard::new(
+            task,
+            Arc::clone(&registry.generation),
+        ));
         registry.spawned.borrow_mut().push(Box::pin(task));
+    }
+}
+
+/// Advance the runtime generation, so every task spawned before this
+/// call is dropped at its next poll.
+pub(crate) fn advance_generation(lua: &Lua) {
+    if let Some(registry) = lua.app_data_ref::<Registry>() {
+        registry.generation.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Drops a task once the runtime generation moved past the one it was
+/// spawned in.
+struct GenerationGuard<F> {
+    inner: Pin<Box<F>>,
+    generation: Arc<AtomicU64>,
+    expected: u64,
+}
+
+impl<F: Future<Output = ()>> GenerationGuard<F> {
+    fn new(inner: F, generation: Arc<AtomicU64>) -> Self {
+        let expected = generation.load(Ordering::SeqCst);
+        Self {
+            inner: Box::pin(inner),
+            generation,
+            expected,
+        }
+    }
+}
+
+impl<F: Future<Output = ()>> Future for GenerationGuard<F> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.generation.load(Ordering::SeqCst) != self.expected {
+            return Poll::Ready(());
+        }
+        self.inner.as_mut().poll(cx)
     }
 }
 

@@ -22,7 +22,8 @@
 //!   older than the generation the plugin needs.
 //! * `kage.json.decode(text)` / `kage.json.encode(value)` convert
 //!   between JSON text and Lua tables. Both directions cap table
-//!   nesting at 128 levels and raise past it.
+//!   nesting at 128 levels and raise past it. Encoding also caps the
+//!   expanded node count, so shared sub-tables cannot blow it up.
 //! * `kage.api` holds the low-level primitives (autocmds today) that the
 //!   embedded Lua stdlib builds its friendlier aliases on.
 
@@ -264,7 +265,9 @@ fn now_ms(_: &Lua, (): ()) -> mlua::Result<i64> {
 const SLEEP_MS_MAX: i64 = 500;
 
 /// Inside a driven coroutine (see [`crate::tasks`]) the wait yields the
-/// owner thread to other work; anywhere else it blocks.
+/// owner thread to other work. Anywhere else it raises instead of
+/// sleeping, because the owner thread has no coroutine to suspend and
+/// a blocking wait would stall every other plugin call.
 async fn sleep_ms(lua: Lua, ms: i64) -> mlua::Result<()> {
     if ms < 0 {
         return Err(mlua::Error::external(
@@ -278,13 +281,14 @@ async fn sleep_ms(lua: Lua, ms: i64) -> mlua::Result<()> {
         )));
     }
     if ms > 0 {
-        let duration = u64::try_from(ms).map_err(|e| mlua::Error::external(e.to_string()))?;
-        let duration = std::time::Duration::from_millis(duration);
-        if crate::tasks::is_driven(&lua) {
-            crate::tasks::sleep(duration).await;
-        } else {
-            std::thread::sleep(duration);
+        if !crate::tasks::is_driven(&lua) {
+            return Err(mlua::Error::external(
+                "kage.sleep_ms: only a tool or provider handler can sleep without \
+                 blocking the plugin runtime",
+            ));
         }
+        let duration = u64::try_from(ms).map_err(|e| mlua::Error::external(e.to_string()))?;
+        crate::tasks::sleep(std::time::Duration::from_millis(duration)).await;
     }
     Ok(())
 }
@@ -346,20 +350,56 @@ fn json_to_lua_at(lua: &Lua, value: &serde_json::Value, depth: usize) -> mlua::R
 ///
 /// Tables nested deeper than `ENCODE_DEPTH_MAX` raise instead of
 /// recursing, so a self-referential table cannot overflow the stack.
+/// A table graph that expands past `ENCODE_NODES_MAX` values raises
+/// too, so a small table that shares sub-tables at every level cannot
+/// turn into an unbounded Rust allocation.
 pub fn lua_to_json(value: Value) -> mlua::Result<serde_json::Value> {
-    encode_value(value, 0)
+    let mut budget = EncodeBudget::new();
+    encode_value(value, 0, &mut budget)
 }
 
 /// Cap on [`lua_to_json`] table nesting.
 const ENCODE_DEPTH_MAX: usize = 128;
 
-fn encode_value(value: Value, depth: usize) -> mlua::Result<serde_json::Value> {
+/// Cap on the expanded values one [`lua_to_json`] call may produce.
+/// Shared sub-tables are counted once per reference, which is what
+/// bounds an acyclic graph that doubles at every level.
+const ENCODE_NODES_MAX: usize = 1_000_000;
+
+struct EncodeBudget {
+    remaining: usize,
+}
+
+impl EncodeBudget {
+    fn new() -> Self {
+        Self {
+            remaining: ENCODE_NODES_MAX,
+        }
+    }
+
+    fn spend(&mut self) -> mlua::Result<()> {
+        if self.remaining == 0 {
+            return Err(mlua::Error::external(format!(
+                "plugin value conversion: value expands past {ENCODE_NODES_MAX} nodes"
+            )));
+        }
+        self.remaining -= 1;
+        Ok(())
+    }
+}
+
+fn encode_value(
+    value: Value,
+    depth: usize,
+    budget: &mut EncodeBudget,
+) -> mlua::Result<serde_json::Value> {
+    budget.spend()?;
     Ok(match value {
         Value::Boolean(b) => json!(b),
         Value::Integer(i) => json!(i),
         Value::Number(n) => json!(n),
         Value::String(s) => json!(s.to_str()?.to_owned()),
-        Value::Table(t) => table_to_json(&t, depth)?,
+        Value::Table(t) => table_to_json(&t, depth, budget)?,
         Value::Error(err) => json!(err.to_string()),
         Value::Nil
         | Value::Function(_)
@@ -370,7 +410,11 @@ fn encode_value(value: Value, depth: usize) -> mlua::Result<serde_json::Value> {
     })
 }
 
-fn table_to_json(table: &Table, depth: usize) -> mlua::Result<serde_json::Value> {
+fn table_to_json(
+    table: &Table,
+    depth: usize,
+    budget: &mut EncodeBudget,
+) -> mlua::Result<serde_json::Value> {
     if depth >= ENCODE_DEPTH_MAX {
         return Err(mlua::Error::external(format!(
             "kage.json.encode: table nesting exceeds cap of {ENCODE_DEPTH_MAX}"
@@ -384,7 +428,7 @@ fn table_to_json(table: &Table, depth: usize) -> mlua::Result<serde_json::Value>
         let mut arr = Vec::with_capacity(len);
         for i in 1..=len {
             let item: Value = table.raw_get(i)?;
-            arr.push(encode_value(item, depth + 1)?);
+            arr.push(encode_value(item, depth + 1, budget)?);
         }
         return Ok(serde_json::Value::Array(arr));
     }
@@ -397,7 +441,7 @@ fn table_to_json(table: &Table, depth: usize) -> mlua::Result<serde_json::Value>
             Value::Number(n) => n.to_string(),
             other => format!("{other:?}"),
         };
-        map.insert(key, encode_value(v, depth + 1)?);
+        map.insert(key, encode_value(v, depth + 1, budget)?);
     }
     Ok(serde_json::Value::Object(map))
 }
@@ -511,12 +555,20 @@ mod tests {
     }
 
     #[test]
-    fn sleep_ms_waits_at_least_requested_duration() {
+    fn sleep_ms_outside_a_driven_handler_raises_instead_of_blocking() {
         let lua = Lua::new();
         install(&lua, default_host_log(), json!({})).unwrap();
         let start = std::time::Instant::now();
-        lua.load("kage.sleep_ms(10)").exec().unwrap();
-        assert!(start.elapsed() >= std::time::Duration::from_millis(10));
+        let err = lua.load("kage.sleep_ms(400)").exec().unwrap_err();
+        assert!(
+            err.to_string().contains("blocking the plugin runtime"),
+            "{err}"
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(100),
+            "the rejected sleep blocked for {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
@@ -742,6 +794,28 @@ mod tests {
         assert_eq!(json["1"], "a");
         assert_eq!(json["2"], "b");
         assert_eq!(json["name"], "kage");
+    }
+
+    #[test]
+    fn a_shared_subtable_graph_errors_at_the_node_budget() {
+        let lua = Lua::new();
+        let table: mlua::Table = lua
+            .load("local v = 'x' for _ = 1, 30 do v = { v, v } end return v")
+            .eval()
+            .unwrap();
+        let err = lua_to_json(mlua::Value::Table(table)).unwrap_err();
+        assert!(err.to_string().contains("nodes"), "{err}");
+    }
+
+    #[test]
+    fn repeated_references_within_the_node_budget_encode() {
+        let lua = Lua::new();
+        let table: mlua::Table = lua
+            .load("local v = 'x' for _ = 1, 10 do v = { v, v } end return v")
+            .eval()
+            .unwrap();
+        let json = lua_to_json(mlua::Value::Table(table)).unwrap();
+        assert!(json.is_array());
     }
 
     #[test]

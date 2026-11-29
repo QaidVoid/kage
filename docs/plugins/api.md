@@ -96,13 +96,16 @@ log to stderr, separately from their protocol or response output.
 
 Sleep for `ms` milliseconds, at most 500 per call. Loop the call to
 wait longer. Inside a tool's `execute` or a provider's `stream` handler
-the wait lets other plugin work run meanwhile; anywhere else it holds
-the Lua thread.
+the wait lets other plugin work run meanwhile. Anywhere else the call
+raises, because a blocking sleep would stall every other plugin call.
 
 ### `kage.json.encode(value)` / `kage.json.decode(raw: string)`
 
 Encode a Lua value as a JSON string, and decode a JSON string into the
-equivalent Lua value.
+equivalent Lua value. Both directions cap table nesting at 128 levels.
+Encoding also caps the expanded node count, so a table that repeats a
+shared sub-table at every level raises instead of allocating without
+bound.
 
 ### `kage.config()`
 

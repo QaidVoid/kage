@@ -2,7 +2,7 @@
 //! input hooks are bounded, dispatch stays ordered, reload runs there.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -252,6 +252,49 @@ fn reload_dir_replaces_handlers_and_render_surfaces() {
     assert_eq!(widgets[0].render(80), "v2");
     rt.dispatch_event("turn_start", &json!({})).unwrap();
     assert_eq!(rec.snapshot().notifications, ["v2"]);
+}
+
+#[test]
+fn reload_drops_a_parked_task_before_its_post_await_code_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("a.lua"),
+        r"
+        kage.register_tool({ name = 'slow', description = '', schema = {},
+            execute = function()
+                mark_started()
+                kage.sleep_ms(300)
+                kage.register_widget({ key = 'w', render = function() return 'late' end })
+                kage.notify('late')
+                return 'done'
+            end })
+        ",
+    )
+    .unwrap();
+    let (rec, rt) = runtime_with_recording(PathBuf::from("."));
+    let started = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&started);
+    rt.with_lua(move |lua| {
+        let mark = lua
+            .create_function(move |_, ()| {
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+            .unwrap();
+        lua.globals().set("mark_started", mark).unwrap();
+    })
+    .unwrap();
+    crate::loader::load_dir(dir.path(), &rt).unwrap();
+
+    let tool = tool_named(&rt, "slow");
+    let waiting = thread::spawn(move || run_tool(&tool, &CancelFlag::new()));
+    wait_until(|| started.load(Ordering::SeqCst));
+    std::fs::remove_file(dir.path().join("a.lua")).unwrap();
+    rt.reload_dir(dir.path()).unwrap();
+
+    assert!(waiting.join().unwrap().is_err());
+    assert!(rt.registered_widgets().is_empty());
+    assert!(rec.snapshot().notifications.is_empty());
 }
 
 #[test]

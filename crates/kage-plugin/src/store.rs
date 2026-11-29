@@ -30,12 +30,12 @@ const BASE_ERR: &str =
 
 /// How long a write waits for another process's lock. The wait blocks
 /// the Lua owner thread and the instruction watchdog cannot interrupt
-/// it, so it is bounded: a holder that never lets go raises instead of
-/// stalling the plugin.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
+/// it, so it is kept short: a holder that never lets go raises instead
+/// of stalling every other plugin call.
+const LOCK_WAIT: Duration = Duration::from_millis(100);
 
 /// How often a waiting write retries [`std::fs::File::try_lock`].
-const LOCK_POLL: Duration = Duration::from_millis(50);
+const LOCK_POLL: Duration = Duration::from_millis(10);
 
 /// Install a base `kage.store` whose operations raise [`BASE_ERR`].
 ///
@@ -181,7 +181,7 @@ fn update_within(
         }
         if Instant::now() >= deadline {
             return Err(mlua::Error::external(format!(
-                "kage.store: lock {}: another process holds it",
+                "kage.store: busy: another process holds {}",
                 lock_path.display()
             )));
         }
@@ -289,10 +289,7 @@ mod tests {
             Duration::from_millis(150),
         )
         .unwrap_err();
-        assert!(
-            error.to_string().contains("another process holds it"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("busy"), "{error}");
         drop(holder);
         update_within(
             &path,
@@ -304,5 +301,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load(&path).unwrap().len(), 1);
+    }
+
+    /// A write behind a held lock reports busy within the short default
+    /// wait instead of stalling the Lua owner thread for seconds.
+    #[test]
+    fn a_held_lock_reports_busy_promptly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = store_path(dir.path(), "plugin");
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let holder = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        holder.lock().unwrap();
+        let start = Instant::now();
+        let error = update(&path, |map| {
+            map.insert("x".to_owned(), 1.into());
+            true
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("busy"), "{error}");
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "the write waited {:?}",
+            start.elapsed()
+        );
     }
 }

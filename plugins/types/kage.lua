@@ -636,9 +636,10 @@ function kage.host_version() end
 ---@param spec { api: integer? }
 function kage.requires(spec) end
 
---- Sleep the calling thread for `ms` milliseconds. Capped at
---- 500 ms per call so a host-side cancel never has to wait a
---- multi-second sleep; loop the call to wait longer.
+--- Sleep for `ms` milliseconds. Only a tool or provider handler
+--- may sleep: the wait yields the shared Lua thread there, and
+--- anywhere else the call raises. Capped at 500 ms per call so a
+--- host-side cancel never waits on a multi-second sleep.
 --- Since API 1.
 ---@param ms integer
 function kage.sleep_ms(ms) end

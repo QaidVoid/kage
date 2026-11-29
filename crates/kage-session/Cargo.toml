@@ -17,7 +17,6 @@ workspace = true
 [dependencies]
 base64.workspace = true
 chrono.workspace = true
-grep.workspace = true
 hex.workspace = true
 kage-core.workspace = true
 rusqlite.workspace = true

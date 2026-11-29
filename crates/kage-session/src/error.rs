@@ -146,4 +146,12 @@ pub enum SessionError {
         /// The branch target no earlier entry has.
         at: EntryId,
     },
+    /// A search query could not be parsed into terms and phrases.
+    #[error("invalid search query {query:?}: {reason}")]
+    InvalidQuery {
+        /// The query as the caller supplied it.
+        query: String,
+        /// What is wrong with the query.
+        reason: &'static str,
+    },
 }

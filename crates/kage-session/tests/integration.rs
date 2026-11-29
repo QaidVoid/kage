@@ -303,7 +303,7 @@ fn search_indexes_assistant_text_and_user_prompts() {
         message: Arc::new(Message::new(
             Role::Assistant,
             vec![Content::Text {
-                text: "migrations should be reversible".into(),
+                text: "migration should be reversible".into(),
             }],
             None,
         )),

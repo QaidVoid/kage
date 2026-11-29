@@ -195,9 +195,9 @@ pub(crate) enum Command {
         #[arg(long = "at")]
         at: String,
     },
-    /// Regex-search recorded sessions.
+    /// Full-text search recorded sessions.
     Search {
-        /// Regex query, ripgrep-style.
+        /// Terms or quoted phrases; every term must match.
         query: String,
     },
     /// Manage saved provider API credentials.

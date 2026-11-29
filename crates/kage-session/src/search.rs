@@ -1,21 +1,36 @@
-//! Regex search across recorded sessions.
+//! Full-text search across recorded sessions.
 //!
-//! [`search`] walks every `*.jsonl` file in a directory (the extension
-//! matches without case) and reports each
-//! matching line. The query is a regular expression; matching is done with
-//! the same engine that powers `ripgrep` (`grep-regex` + `grep-searcher`).
-//! Results carry the source path, the 1-based line number, and the
-//! matched line decoded lossily as UTF-8 so the caller can render or
-//! further parse it. The walk stops as soon as `max_hits` hits have been
-//! collected.
+//! [`search`] and [`search_page`] query an FTS5 index of session entries
+//! kept in the sessions catalog. The index is brought up to date from the
+//! session files before each query, reading only files whose length or
+//! mtime changed. Indexed text is the header system prompt, message text
+//! of every role, thinking, tool calls and results, compaction summaries,
+//! session titles and agent names. Media bytes stay out.
+//!
+//! The query grammar is a list of whitespace-separated terms, where a term
+//! wrapped in double quotes is an exact phrase. Every term is escaped before
+//! it reaches FTS5, so `*` and `NEAR(` are literal text and cannot change
+//! the query syntax. A double quote opens or closes a phrase, so one inside
+//! a bare term is invalid. A query with an unclosed or empty quoted phrase,
+//! or no terms at all, is a [`SessionError::InvalidQuery`].
+//!
+//! Hits are ordered by title match, then agent match, then BM25 rank, then
+//! newest entry, then entry id. The order is stable. A page
+//! reports the total number of matches before its limit.
 
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use grep::regex::RegexMatcher;
-use grep::searcher::{Searcher, Sink, SinkError, SinkMatch};
+use kage_core::{Content, Message, Role};
 
+use crate::catalog::{Catalog, IndexHit, IndexRow};
 use crate::entry::SessionEntry;
 use crate::error::SessionError;
+
+/// Hits returned by callers that do not choose their own limit.
+pub const DEFAULT_SEARCH_LIMIT: usize = 200;
 
 /// One match returned by [`search`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,82 +54,305 @@ impl SearchHit {
     }
 }
 
-/// Run `query` against every `*.jsonl` file in `dir` and return up to
-/// `max_hits` hits. The extension matches without case, like every
-/// session scan.
-///
-/// `query` is parsed as a regex. Hits are returned in directory-traversal
-/// order; within a single file they appear in line order. Once `max_hits`
-/// hits have been collected, later files are not searched.
-pub fn search(dir: &Path, query: &str, max_hits: usize) -> Result<Vec<SearchHit>, SessionError> {
-    let matcher = RegexMatcher::new(query).map_err(|err| SessionError::Io {
-        path: dir.to_path_buf(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()),
-    })?;
+/// One page of search results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchResults {
+    /// Matching entries in ranked order, at most the requested limit.
+    pub hits: Vec<SearchHit>,
+    /// Number of matching entries before the limit was applied.
+    pub total: usize,
+}
 
-    let mut hits = Vec::new();
-    for path in crate::resume::jsonl_candidates(dir)? {
-        if search_one(&matcher, &path, max_hits, &mut hits)? {
+/// Run `query` against the sessions in `dir` and return up to `max_hits`
+/// hits. The query is a list of terms and quoted phrases, all of which must
+/// match.
+pub fn search(dir: &Path, query: &str, max_hits: usize) -> Result<Vec<SearchHit>, SessionError> {
+    Ok(search_page(dir, query, max_hits)?.hits)
+}
+
+/// Run `query` against the sessions in `dir` and return one page of hits
+/// plus the total number of matches before the limit. The query is a list
+/// of terms and quoted phrases, all of which must match.
+pub fn search_page(dir: &Path, query: &str, limit: usize) -> Result<SearchResults, SessionError> {
+    let query = parse_query(query)?;
+    if !dir.is_dir() {
+        return Ok(SearchResults {
+            hits: Vec::new(),
+            total: 0,
+        });
+    }
+    let summaries = crate::list::list(dir)?;
+    let mut catalog = open_catalog(dir)?;
+    sync_index(dir, &summaries, &mut catalog)?;
+    let (indexed, total) = catalog
+        .search_index(&query, limit)
+        .map_err(|err| catalog_error(dir, err))?;
+    let hits = indexed.iter().filter_map(search_hit).collect();
+    Ok(SearchResults { hits, total })
+}
+
+fn open_catalog(dir: &Path) -> Result<Catalog, SessionError> {
+    if let Some(catalog) = Catalog::open(dir) {
+        return Ok(catalog);
+    }
+    Catalog::in_memory().map_err(|err| catalog_error(dir, err))
+}
+
+fn sync_index(
+    dir: &Path,
+    summaries: &[crate::list::SessionSummary],
+    catalog: &mut Catalog,
+) -> Result<(), SessionError> {
+    let indexed = catalog
+        .indexed_files()
+        .map_err(|err| catalog_error(dir, err))?;
+    let mut live = HashSet::new();
+    for summary in summaries {
+        live.insert(summary.path.clone());
+        let Ok(meta) = std::fs::metadata(&summary.path) else {
+            continue;
+        };
+        let offset = meta.len();
+        let mtime = meta.modified().ok();
+        if indexed.get(&summary.path) == Some(&(offset, mtime)) {
+            continue;
+        }
+        let (rows, indexed_offset) = index_file(&summary.path)?;
+        catalog
+            .replace_index(&summary.path, indexed_offset, mtime, &rows)
+            .map_err(|err| catalog_error(dir, err))?;
+    }
+    let removed: Vec<PathBuf> = indexed
+        .keys()
+        .filter(|path| !live.contains(*path))
+        .cloned()
+        .collect();
+    if !removed.is_empty() {
+        catalog
+            .remove_index(&removed)
+            .map_err(|err| catalog_error(dir, err))?;
+    }
+    Ok(())
+}
+
+fn index_file(path: &Path) -> Result<(Vec<IndexRow>, u64), SessionError> {
+    let file = File::open(path).map_err(|source| SessionError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut reader = BufReader::with_capacity(128 * 1024, file);
+    let mut buf = Vec::new();
+    let mut offset = 0u64;
+    let mut line_no = 0u64;
+    let mut session = None;
+    let mut rows = Vec::new();
+    loop {
+        let n = crate::list::read_line_capped(&mut reader, &mut buf).map_err(|source| {
+            SessionError::Io {
+                path: path.to_path_buf(),
+                source,
+            }
+        })?;
+        if n == 0 {
             break;
         }
-    }
-    Ok(hits)
-}
-
-/// Search one file, appending to `hits`. Returns `true` when `max_hits`
-/// was reached and the caller should stop walking.
-fn search_one(
-    matcher: &RegexMatcher,
-    path: &Path,
-    max_hits: usize,
-    hits: &mut Vec<SearchHit>,
-) -> Result<bool, SessionError> {
-    let file = std::fs::File::open(path).map_err(|err| SessionError::Io {
-        path: path.to_path_buf(),
-        source: err,
-    })?;
-    let mut sink = HitSink {
-        path: path.to_path_buf(),
-        hits,
-        max_hits,
-        capped: false,
-    };
-    Searcher::new()
-        .search_file(matcher, &file, &mut sink)
-        .map_err(|err| SessionError::Io {
-            path: path.to_path_buf(),
-            source: std::io::Error::other(err.to_string()),
-        })?;
-    Ok(sink.capped)
-}
-
-struct HitSink<'a> {
-    path: PathBuf,
-    hits: &'a mut Vec<SearchHit>,
-    max_hits: usize,
-    capped: bool,
-}
-
-impl Sink for HitSink<'_> {
-    type Error = std::io::Error;
-
-    fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch) -> Result<bool, Self::Error> {
-        if self.hits.len() >= self.max_hits {
-            self.capped = true;
-            return Ok(false);
+        line_no += 1;
+        let line = buf.trim_ascii_end();
+        if !line.is_empty()
+            && let Ok(entry) = serde_json::from_slice::<SessionEntry>(line)
+        {
+            if let SessionEntry::Header(header) = &entry {
+                session = Some(header.session.to_string());
+            }
+            if let Some(row) = index_row(&entry, session.as_deref(), path, line_no, offset) {
+                rows.push(row);
+            }
         }
-        let line_no = mat
-            .line_number()
-            .ok_or_else(|| std::io::Error::error_message("line number unavailable"))?;
-        let raw = mat.bytes();
-        let trimmed = raw.strip_suffix(b"\n").unwrap_or(raw);
-        let line = String::from_utf8_lossy(trimmed).into_owned();
-        self.hits.push(SearchHit {
-            path: self.path.clone(),
-            line_no,
-            line,
-        });
-        Ok(true)
+        offset += n as u64;
+    }
+    Ok((rows, offset))
+}
+
+fn index_row(
+    entry: &SessionEntry,
+    session: Option<&str>,
+    path: &Path,
+    line_no: u64,
+    offset: u64,
+) -> Option<IndexRow> {
+    let session = session?;
+    let path = path.to_str()?;
+    let stamp = entry.ts().timestamp_micros();
+    let (role, title, agent, body) = match entry {
+        SessionEntry::Header(header) => {
+            if header.system_prompt.is_empty() {
+                return None;
+            }
+            ("header", None, None, Some(header.system_prompt.clone()))
+        }
+        SessionEntry::Message(message) => {
+            let body = message_text(&message.message);
+            if body.is_empty() {
+                return None;
+            }
+            (role_name(message.message.role), None, None, Some(body))
+        }
+        SessionEntry::Title(title) => ("title", Some(title.title.clone()), None, None),
+        SessionEntry::Custom(custom) if crate::list::is_agent_marker(custom) => {
+            let agent = custom
+                .data
+                .get("agent")
+                .and_then(serde_json::Value::as_str)?
+                .to_owned();
+            ("agent", None, Some(agent), None)
+        }
+        SessionEntry::Compaction(compaction) => {
+            if compaction.summary.is_empty() {
+                return None;
+            }
+            ("compaction", None, None, Some(compaction.summary.clone()))
+        }
+        _ => return None,
+    };
+    Some(IndexRow {
+        session: session.to_owned(),
+        entry: entry.id().to_string(),
+        path: path.to_owned(),
+        line_no,
+        offset,
+        stamp,
+        role: role.to_owned(),
+        title,
+        agent,
+        body,
+    })
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::ToolResult => "tool_result",
+        Role::System => "system",
+    }
+}
+
+fn message_text(message: &Message) -> String {
+    let mut text = String::new();
+    for block in &message.content {
+        match block {
+            Content::Text { text: body } | Content::Thinking { text: body, .. } => {
+                append_text(&mut text, body);
+            }
+            Content::ToolCall { name, input, .. } => {
+                append_text(&mut text, name);
+                append_text(&mut text, &input.to_string());
+            }
+            Content::ToolResultBlock { output, .. } => append_text(&mut text, output),
+            _ => {}
+        }
+    }
+    text
+}
+
+fn append_text(text: &mut String, part: &str) {
+    if part.is_empty() {
+        return;
+    }
+    if !text.is_empty() {
+        text.push(' ');
+    }
+    text.push_str(part);
+}
+
+fn parse_query(query: &str) -> Result<String, SessionError> {
+    let invalid = |reason| SessionError::InvalidQuery {
+        query: query.to_owned(),
+        reason,
+    };
+    let mut terms = Vec::new();
+    let mut chars = query.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        let Some(&first) = chars.peek() else {
+            break;
+        };
+        if first == '"' {
+            chars.next();
+            let mut phrase = String::new();
+            let mut closed = false;
+            for c in chars.by_ref() {
+                if c == '"' {
+                    closed = true;
+                    break;
+                }
+                phrase.push(c);
+            }
+            if !closed {
+                return Err(invalid("unclosed quoted phrase"));
+            }
+            let phrase = phrase.trim();
+            if phrase.is_empty() {
+                return Err(invalid("empty quoted phrase"));
+            }
+            terms.push(escape_token(phrase));
+            if chars.peek().is_some_and(|c| !c.is_whitespace()) {
+                return Err(invalid("quoted phrase must be followed by whitespace"));
+            }
+        } else {
+            let mut term = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                if c == '"' {
+                    return Err(invalid("quote inside a term"));
+                }
+                term.push(c);
+                chars.next();
+            }
+            terms.push(escape_token(&term));
+        }
+    }
+    if terms.is_empty() {
+        return Err(invalid("query is empty"));
+    }
+    Ok(terms.join(" "))
+}
+
+fn escape_token(token: &str) -> String {
+    format!("\"{}\"", token.replace('"', "\"\""))
+}
+
+fn search_hit(hit: &IndexHit) -> Option<SearchHit> {
+    let path = PathBuf::from(&hit.path);
+    let line = read_line_at(&path, hit.offset)?;
+    Some(SearchHit {
+        path,
+        line_no: hit.line_no,
+        line,
+    })
+}
+
+fn read_line_at(path: &Path, offset: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let n = crate::list::read_line_capped(&mut reader, &mut line).ok()?;
+    if n == 0 {
+        return None;
+    }
+    let raw = line.strip_suffix(b"\n").unwrap_or(&line);
+    Some(String::from_utf8_lossy(raw).into_owned())
+}
+
+fn catalog_error(dir: &Path, err: rusqlite::Error) -> SessionError {
+    SessionError::Io {
+        path: dir.to_path_buf(),
+        source: std::io::Error::other(err),
     }
 }
 
@@ -123,12 +361,15 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use chrono::Utc;
-    use kage_core::{Content, Message, Role};
+    use chrono::{TimeZone, Utc};
+    use kage_core::{Content, Message, Role, ToolCallId};
     use tempfile::tempdir;
 
     use super::*;
-    use crate::entry::{EntryId, FORMAT_VERSION, Header, MessageEntry, SessionEntry, SessionId};
+    use crate::entry::{
+        Compaction, Custom, EntryId, FORMAT_VERSION, Header, MessageEntry, SessionEntry, SessionId,
+        SessionTitle,
+    };
     use crate::writer::SessionWriter;
 
     fn fresh_header() -> Header {
@@ -161,6 +402,23 @@ mod tests {
         })
     }
 
+    fn title_entry(title: &str) -> SessionEntry {
+        SessionEntry::Title(SessionTitle {
+            id: EntryId::new(),
+            ts: Utc::now(),
+            title: title.to_owned(),
+        })
+    }
+
+    fn agent_entry(name: &str) -> SessionEntry {
+        SessionEntry::Custom(Custom {
+            id: EntryId::new(),
+            ts: Utc::now(),
+            kind: crate::list::AGENT_ENTRY_KIND.to_owned(),
+            data: serde_json::json!({ "agent": name }),
+        })
+    }
+
     fn write_session(path: &Path, prompt: &str) {
         let mut w = SessionWriter::create(path, fresh_header()).unwrap();
         w.append(&message_entry(Role::User, prompt)).unwrap();
@@ -186,13 +444,16 @@ mod tests {
     }
 
     #[test]
-    fn search_supports_regex() {
+    fn search_matches_every_term() {
         let dir = tempdir().unwrap();
         write_session(&dir.path().join("a.jsonl"), "fix bug 1234");
         write_session(&dir.path().join("b.jsonl"), "fix typo");
 
-        let hits = search(dir.path(), r"bug \d+", 100).unwrap();
+        let hits = search(dir.path(), "bug 1234", 100).unwrap();
         assert_eq!(hits.len(), 1);
+        let hits = search(dir.path(), "fix typo", 100).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].line.contains("fix typo"));
     }
 
     #[test]
@@ -232,11 +493,71 @@ mod tests {
     }
 
     #[test]
-    fn invalid_regex_errors() {
+    fn header_system_prompt_is_searchable() {
         let dir = tempdir().unwrap();
         write_session(&dir.path().join("a.jsonl"), "hi");
-        let err = search(dir.path(), "(unbalanced", 100).unwrap_err();
-        assert!(matches!(err, SessionError::Io { .. }));
+        let hits = search(dir.path(), "helpful", 100).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(matches!(hits[0].entry(), Some(SessionEntry::Header(_))));
+    }
+
+    #[test]
+    fn out_of_range_timestamp_is_searchable() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let mut w = SessionWriter::create(&path, fresh_header()).unwrap();
+        let mut entry = message_entry(Role::User, "far future");
+        if let SessionEntry::Message(message) = &mut entry {
+            message.ts = Utc.with_ymd_and_hms(3000, 1, 1, 0, 0, 0).unwrap();
+        }
+        w.append(&entry).unwrap();
+        drop(w);
+
+        let hits = search(dir.path(), "future", 100).unwrap();
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn unclosed_quote_is_rejected() {
+        let dir = tempdir().unwrap();
+        write_session(&dir.path().join("a.jsonl"), "hi");
+        let err = search(dir.path(), "\"unbalanced", 100).unwrap_err();
+        assert!(matches!(err, SessionError::InvalidQuery { .. }));
+    }
+
+    #[test]
+    fn empty_query_is_rejected() {
+        let dir = tempdir().unwrap();
+        write_session(&dir.path().join("a.jsonl"), "hi");
+        for query in ["", "   ", "\"\"", "\"   \""] {
+            let err = search(dir.path(), query, 100).unwrap_err();
+            assert!(
+                matches!(err, SessionError::InvalidQuery { .. }),
+                "query {query:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn fts_metacharacters_are_literal() {
+        let dir = tempdir().unwrap();
+        write_session(
+            &dir.path().join("a.jsonl"),
+            "literal star * near( token and a quoted hi",
+        );
+
+        assert!(search(dir.path(), "*", 100).unwrap().is_empty());
+        assert_eq!(search(dir.path(), "NEAR(", 100).unwrap().len(), 1);
+        assert_eq!(search(dir.path(), "star", 100).unwrap().len(), 1);
+        assert_eq!(search(dir.path(), "a \"quoted hi\"", 100).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn quote_inside_a_term_is_rejected() {
+        let dir = tempdir().unwrap();
+        write_session(&dir.path().join("a.jsonl"), "hi");
+        let err = search(dir.path(), "foo\"bar", 100).unwrap_err();
+        assert!(matches!(err, SessionError::InvalidQuery { .. }));
     }
 
     #[test]
@@ -251,8 +572,6 @@ mod tests {
         }
         let hits = search(dir.path(), "needle", 10).unwrap();
         assert_eq!(hits.len(), 10);
-        assert_eq!(hits[0].line_no, 2);
-        assert_eq!(hits[9].line_no, 11);
     }
 
     #[test]
@@ -265,21 +584,221 @@ mod tests {
     }
 
     #[test]
-    fn a_matched_line_with_invalid_utf8_is_decoded_lossily() {
+    fn search_with_zero_cap_returns_no_hits_but_reports_the_total() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("a.jsonl");
-        std::fs::write(&path, b"{\"text\":\"needle \xff\xfe\"}\n").unwrap();
-        let hits = search(dir.path(), "needle", 100).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert!(hits[0].line.starts_with("{\"text\":\"needle "));
-        assert!(hits[0].line.contains('\u{fffd}'));
+        write_session(&dir.path().join("a.jsonl"), "needle");
+        let page = search_page(dir.path(), "needle", 0).unwrap();
+        assert!(page.hits.is_empty());
+        assert_eq!(page.total, 1);
     }
 
     #[test]
-    fn search_with_zero_cap_returns_no_hits() {
+    fn entry_is_searchable_immediately_after_append() {
         let dir = tempdir().unwrap();
-        write_session(&dir.path().join("a.jsonl"), "needle");
-        let hits = search(dir.path(), "needle", 0).unwrap();
-        assert!(hits.is_empty());
+        let path = dir.path().join("a.jsonl");
+        {
+            let mut w = SessionWriter::create(&path, fresh_header()).unwrap();
+            w.append(&message_entry(Role::User, "first needle"))
+                .unwrap();
+        }
+        assert_eq!(search(dir.path(), "first", 100).unwrap().len(), 1);
+
+        {
+            let mut w = SessionWriter::open(&path).unwrap();
+            w.append(&message_entry(Role::User, "second needle"))
+                .unwrap();
+        }
+        assert_eq!(search(dir.path(), "second", 100).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rebuild_reproduces_the_same_results() {
+        let dir = tempdir().unwrap();
+        write_session(&dir.path().join("a.jsonl"), "alpha beta");
+        write_session(&dir.path().join("b.jsonl"), "beta gamma");
+        let before = search(dir.path(), "beta", 100).unwrap();
+        assert_eq!(before.len(), 2);
+
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = dir.path().join(crate::CATALOG_FILE).into_os_string();
+            name.push(suffix);
+            let _ = std::fs::remove_file(name);
+        }
+
+        let after = search(dir.path(), "beta", 100).unwrap();
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn results_are_limited_and_total_is_true() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let mut w = SessionWriter::create(&path, fresh_header()).unwrap();
+        let entries: Vec<SessionEntry> = (0..10_000)
+            .map(|i| message_entry(Role::User, &format!("needle {i}")))
+            .collect();
+        w.append_many(&entries).unwrap();
+        drop(w);
+
+        let page = search_page(dir.path(), "needle", 25).unwrap();
+        assert_eq!(page.hits.len(), 25);
+        assert_eq!(page.total, 10_000);
+    }
+
+    #[test]
+    fn ranking_is_deterministic() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let mut w = SessionWriter::create(&path, fresh_header()).unwrap();
+        let stamp = Utc::now();
+        for _ in 0..5 {
+            let mut entry = message_entry(Role::User, "same");
+            if let SessionEntry::Message(message) = &mut entry {
+                message.ts = stamp;
+            }
+            w.append(&entry).unwrap();
+        }
+        drop(w);
+
+        let first = search(dir.path(), "same", 100).unwrap();
+        let second = search(dir.path(), "same", 100).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 5);
+
+        let ids: Vec<String> = first
+            .iter()
+            .map(|hit| hit.entry().unwrap().id().to_string())
+            .collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(ids, sorted, "equal rank and time falls back to entry id");
+    }
+
+    #[test]
+    fn rank_orders_the_shorter_match_first() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let mut w = SessionWriter::create(&path, fresh_header()).unwrap();
+        let older = Utc::now() - chrono::Duration::seconds(60);
+        let mut focused = message_entry(Role::User, "needle");
+        let mut padded = message_entry(
+            Role::User,
+            "needle with a great many unrelated filler words around it",
+        );
+        if let (SessionEntry::Message(focused_entry), SessionEntry::Message(padded_entry)) =
+            (&mut focused, &mut padded)
+        {
+            focused_entry.ts = older;
+            padded_entry.ts = Utc::now();
+        }
+        w.append(&focused).unwrap();
+        w.append(&padded).unwrap();
+        drop(w);
+
+        let hits = search(dir.path(), "needle", 100).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].entry().unwrap().id(), focused.id());
+        assert_eq!(hits[1].entry().unwrap().id(), padded.id());
+    }
+
+    #[test]
+    fn title_match_ranks_above_body_match() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let mut w = SessionWriter::create(&path, fresh_header()).unwrap();
+        w.append(&message_entry(Role::User, "needle in the body"))
+            .unwrap();
+        w.append(&title_entry("needle in the title")).unwrap();
+        drop(w);
+
+        let hits = search(dir.path(), "needle", 100).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(
+            matches!(hits[0].entry(), Some(SessionEntry::Title(_))),
+            "the title hit comes first"
+        );
+    }
+
+    #[test]
+    fn agent_name_is_searchable() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let mut w = SessionWriter::create(&path, fresh_header()).unwrap();
+        w.append(&agent_entry("reviewer")).unwrap();
+        drop(w);
+
+        let hits = search(dir.path(), "reviewer", 100).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(matches!(hits[0].entry(), Some(SessionEntry::Custom(_))));
+    }
+
+    #[test]
+    fn thinking_tool_inputs_and_results_are_searchable() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let mut w = SessionWriter::create(&path, fresh_header()).unwrap();
+        let call_id = ToolCallId::new("call-1");
+        w.append(&SessionEntry::Message(MessageEntry {
+            id: EntryId::new(),
+            ts: Utc::now(),
+            message: Arc::new(Message::new(
+                Role::Assistant,
+                vec![
+                    Content::Thinking {
+                        text: "ponder".into(),
+                        signature: None,
+                        duration_ms: None,
+                    },
+                    Content::ToolCall {
+                        id: call_id.clone(),
+                        name: "grep".into(),
+                        input: serde_json::json!({ "pattern": "secret" }),
+                    },
+                    Content::ToolResultBlock {
+                        call_id,
+                        output: "found".into(),
+                        is_error: false,
+                    },
+                ],
+                None,
+            )),
+            usage: None,
+        }))
+        .unwrap();
+        drop(w);
+
+        assert_eq!(search(dir.path(), "ponder", 100).unwrap().len(), 1);
+        assert_eq!(search(dir.path(), "secret", 100).unwrap().len(), 1);
+        assert_eq!(search(dir.path(), "found", 100).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn compaction_summary_is_searchable() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let mut w = SessionWriter::create(&path, fresh_header()).unwrap();
+        w.append(&SessionEntry::Compaction(Compaction {
+            id: EntryId::new(),
+            ts: Utc::now(),
+            kept: 1,
+            summarized: 2,
+            summary: "rolled up history".into(),
+            before: None,
+        }))
+        .unwrap();
+        drop(w);
+
+        assert_eq!(search(dir.path(), "rolled", 100).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn deleting_a_session_removes_its_hits() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        write_session(&path, "vanishing needle");
+        assert_eq!(search(dir.path(), "vanishing", 100).unwrap().len(), 1);
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(search(dir.path(), "vanishing", 100).unwrap().is_empty());
     }
 }

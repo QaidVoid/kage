@@ -23,7 +23,7 @@ pub const CATALOG_FILE: &str = ".catalog.db";
 /// The schema this build writes. A catalog of another is dropped and
 /// rebuilt. Bump it when the table changes or when [`SessionSummary`]
 /// changes in a way old rows should not be read as.
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 5;
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS session (
@@ -37,10 +37,63 @@ const SCHEMA: &str = "
         summary TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS session_id ON session (id);
+    CREATE TABLE IF NOT EXISTS scan (
+        path TEXT PRIMARY KEY,
+        byte_offset INTEGER NOT NULL,
+        mtime INTEGER
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS session_text USING fts5(
+        title,
+        agent,
+        body,
+        session_id UNINDEXED,
+        entry_id UNINDEXED,
+        file_path UNINDEXED,
+        line_no UNINDEXED,
+        byte_offset UNINDEXED,
+        stamp UNINDEXED,
+        role UNINDEXED,
+        tokenize = 'unicode61'
+    );
 ";
 
 /// One file's summary with the length and mtime it was taken at.
 pub(crate) type Row = (u64, Option<SystemTime>, SessionSummary);
+
+/// One searchable entry staged for the full-text index.
+pub(crate) struct IndexRow {
+    /// Session id from the file's header.
+    pub(crate) session: String,
+    /// Entry id.
+    pub(crate) entry: String,
+    /// Session file the entry belongs to.
+    pub(crate) path: String,
+    /// 1-based line number in the session file.
+    pub(crate) line_no: u64,
+    /// Byte offset where the entry's line begins.
+    pub(crate) offset: u64,
+    /// Entry timestamp in microseconds since the Unix epoch.
+    pub(crate) stamp: i64,
+    /// Entry role, or `header`, `title`, `agent` and `compaction` for
+    /// those entries.
+    pub(crate) role: String,
+    /// Session title, for a title entry.
+    pub(crate) title: Option<String>,
+    /// Agent name, for an agent marker entry.
+    pub(crate) agent: Option<String>,
+    /// Searchable system prompt, message, thinking, tool or summary text.
+    pub(crate) body: Option<String>,
+}
+
+/// One hit from the full-text index, before its line is read from disk.
+pub(crate) struct IndexHit {
+    /// Session file the entry belongs to.
+    pub(crate) path: String,
+    /// 1-based line number in the session file.
+    pub(crate) line_no: u64,
+    /// Byte offset where the entry's line begins.
+    pub(crate) offset: u64,
+}
 
 /// An open catalog.
 pub(crate) struct Catalog {
@@ -94,6 +147,15 @@ impl Catalog {
         (version == SCHEMA_VERSION).then_some(Self { conn })
     }
 
+    /// Creates an empty in-memory catalog, used for search when the
+    /// sessions directory cannot hold a catalog file.
+    pub(crate) fn in_memory() -> rusqlite::Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(SCHEMA)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        Ok(Self { conn })
+    }
+
     fn open_at(path: &Path) -> rusqlite::Result<Self> {
         if !path.exists() {
             create_private(path);
@@ -112,7 +174,11 @@ impl Catalog {
             // other's table.
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             if version(&tx)? != SCHEMA_VERSION {
-                tx.execute_batch("DROP TABLE IF EXISTS session;")?;
+                tx.execute_batch(
+                    "DROP TABLE IF EXISTS session;
+                     DROP TABLE IF EXISTS scan;
+                     DROP TABLE IF EXISTS session_text;",
+                )?;
                 tx.execute_batch(SCHEMA)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
@@ -269,6 +335,148 @@ impl Catalog {
         let fresh = u64::try_from(stored_size).ok() == Some(size)
             && stored_mtime == mtime.and_then(to_nanos);
         fresh.then_some(agent.is_some())
+    }
+
+    /// The byte offset and mtime at which each file was last indexed.
+    pub(crate) fn indexed_files(
+        &self,
+    ) -> rusqlite::Result<HashMap<PathBuf, (u64, Option<SystemTime>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, byte_offset, mtime FROM scan")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (path, offset, mtime) = row?;
+            out.insert(
+                PathBuf::from(path),
+                (
+                    u64::try_from(offset).unwrap_or_default(),
+                    mtime.map(from_nanos),
+                ),
+            );
+        }
+        Ok(out)
+    }
+
+    /// Replaces the indexed rows of `path` with `rows`, recording the
+    /// byte offset and mtime they were read at. Another process that
+    /// indexed the same version first makes this a no-op.
+    pub(crate) fn replace_index(
+        &mut self,
+        path: &Path,
+        offset: u64,
+        mtime: Option<SystemTime>,
+        rows: &[IndexRow],
+    ) -> rusqlite::Result<()> {
+        let Some(path_text) = path.to_str() else {
+            return Ok(());
+        };
+        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
+        let mtime = mtime.and_then(to_nanos);
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = tx
+            .query_row(
+                "SELECT byte_offset, mtime FROM scan WHERE path = ?1",
+                [path_text],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)),
+            )
+            .optional()?;
+        if current == Some((offset, mtime)) {
+            tx.commit()?;
+            return Ok(());
+        }
+        tx.execute("DELETE FROM session_text WHERE file_path = ?1", [path_text])?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO session_text
+                     (title, agent, body, session_id, entry_id, file_path,
+                      line_no, byte_offset, stamp, role)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            for row in rows {
+                insert.execute(params![
+                    row.title,
+                    row.agent,
+                    row.body,
+                    row.session,
+                    row.entry,
+                    row.path,
+                    i64::try_from(row.line_no).unwrap_or(i64::MAX),
+                    i64::try_from(row.offset).unwrap_or(i64::MAX),
+                    row.stamp,
+                    row.role,
+                ])?;
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO scan (path, byte_offset, mtime) VALUES (?1, ?2, ?3)",
+            params![path_text, offset, mtime],
+        )?;
+        tx.commit()
+    }
+
+    /// Drops every indexed row and scan record of `paths`.
+    pub(crate) fn remove_index(&mut self, paths: &[PathBuf]) -> rusqlite::Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for path in paths {
+            let Some(path) = path.to_str() else {
+                continue;
+            };
+            tx.execute("DELETE FROM session_text WHERE file_path = ?1", [path])?;
+            tx.execute("DELETE FROM scan WHERE path = ?1", [path])?;
+        }
+        tx.commit()
+    }
+
+    /// The best `limit` matches of `query` in rank order, with the total
+    /// number of matching entries before the limit.
+    pub(crate) fn search_index(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> rusqlite::Result<(Vec<IndexHit>, usize)> {
+        let total: i64 = self.conn.query_row(
+            "SELECT count(*) FROM session_text WHERE session_text MATCH ?1",
+            [query],
+            |row| row.get(0),
+        )?;
+        let mut stmt = self.conn.prepare(
+            "SELECT file_path, line_no, byte_offset
+             FROM session_text
+             WHERE session_text MATCH ?1
+             ORDER BY (title IS NOT NULL) DESC,
+                      (agent IS NOT NULL) DESC,
+                      bm25(session_text, 10.0, 5.0, 1.0),
+                      stamp DESC,
+                      entry_id ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![query, i64::try_from(limit).unwrap_or(i64::MAX)],
+            |row| {
+                Ok(IndexHit {
+                    path: row.get(0)?,
+                    line_no: u64::try_from(row.get::<_, i64>(1)?).unwrap_or_default(),
+                    offset: u64::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
+                })
+            },
+        )?;
+        let mut hits = Vec::new();
+        for row in rows {
+            hits.push(row?);
+        }
+        Ok((hits, usize::try_from(total).unwrap_or(usize::MAX)))
     }
 }
 

@@ -52,6 +52,6 @@ pub use reader::SessionReader;
 pub use resume::{
     ReplayAccounting, ReplayResult, ReplayUsage, find_by_prefix, find_last, replay, replay_tree,
 };
-pub use search::{SearchHit, search};
+pub use search::{DEFAULT_SEARCH_LIMIT, SearchHit, SearchResults, search, search_page};
 pub use tree::{SessionTree, TreeNode, TreeWalk};
 pub use writer::{SessionWriter, delete_locked, delete_with_agents, is_locked, move_locked};

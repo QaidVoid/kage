@@ -3351,7 +3351,6 @@ version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
- "grep",
  "hex",
  "kage-core",
  "nix 0.31.3",

@@ -407,6 +407,50 @@ fn failed_plugin_eval_leaves_no_stale_current_plugin() {
     assert_eq!(granted.as_boolean(), Some(true));
 }
 
+/// A payload queued before a reload must not reach the handlers the
+/// reload installs, while a notification fired after it still does.
+#[test]
+fn reload_drops_a_queued_notification_from_the_previous_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("p.lua"),
+        "kage.on('turn_end', function(p) kage.notify('got:' .. p.n) end)",
+    )
+    .unwrap();
+    let (rec, rt) = runtime_with_recording(PathBuf::from("."));
+    rt.reload_dir(dir.path()).unwrap();
+
+    let busy = occupy(&rt.host);
+    rt.notify_event("turn_end", &json!({ "n": 1 })).unwrap();
+    thread::scope(|scope| {
+        let reload = scope.spawn(|| rt.reload_dir(dir.path()).unwrap());
+        wait_until(|| lock(&rt.pending_notifies).is_empty());
+        busy.open();
+        reload.join().unwrap();
+    });
+
+    rt.notify_event("turn_end", &json!({ "n": 2 })).unwrap();
+    rt.eval("return 1").unwrap();
+    assert_eq!(rec.snapshot().notifications, ["got:2"]);
+}
+
+/// A notification whose generation ends before the owner thread picks
+/// it up is dropped instead of reaching the handlers.
+#[test]
+fn a_notification_from_an_ended_generation_is_not_dispatched() {
+    let (rec, rt) = runtime_with_recording(PathBuf::from("."));
+    rt.eval("kage.on('turn_end', function(p) kage.notify('got:' .. p.n) end)")
+        .unwrap();
+
+    let busy = occupy(&rt.host);
+    rt.notify_event("turn_end", &json!({ "n": 1 })).unwrap();
+    rt.notify_generation.fetch_add(1, Ordering::SeqCst);
+    busy.open();
+
+    rt.eval("return 1").unwrap();
+    assert!(rec.snapshot().notifications.is_empty());
+}
+
 /// Queued repeats coalesce only within one session: another session's
 /// notification of the same event keeps its own payload.
 #[test]

@@ -31,9 +31,17 @@ use crate::error::PluginError;
 /// with `[acp.agents.*]` from config.
 pub type SharedAcpAgents = Arc<Mutex<BTreeMap<String, AcpAgent>>>;
 
+/// Plugin that declared each ACP agent name, for conflict diagnostics.
+pub(crate) type SharedAcpOwners = Arc<Mutex<BTreeMap<String, String>>>;
+
 /// Construct an empty plugin-agent map.
 #[must_use]
 pub fn shared_acp_agents() -> SharedAcpAgents {
+    Arc::new(Mutex::new(BTreeMap::new()))
+}
+
+/// Construct an empty agent-owner map.
+pub(crate) fn shared_acp_owners() -> SharedAcpOwners {
     Arc::new(Mutex::new(BTreeMap::new()))
 }
 
@@ -87,7 +95,12 @@ pub(crate) fn install_acp(
 /// `kage.acp.add_agent` onto a granted plugin's `kage` proxy,
 /// shadowing the base `kage.acp` table (whose `on_acp_permission`
 /// stays reachable through the shadow's `__index`).
-pub(crate) fn register(registry: &CapabilityRegistry, agents: SharedAcpAgents) {
+pub(crate) fn register(
+    registry: &CapabilityRegistry,
+    agents: SharedAcpAgents,
+    owners: SharedAcpOwners,
+    current: CurrentPlugin,
+) {
     let mut reg = lock(registry);
     reg.entry(Capability::Exec)
         .or_default()
@@ -99,26 +112,53 @@ pub(crate) fn register(registry: &CapabilityRegistry, agents: SharedAcpAgents) {
             mt.set("__index", base)?;
             mt.set("__metatable", false)?;
             pacp.set_metatable(Some(mt))?;
-            pacp.set("add_agent", add_agent_fn(lua, Arc::clone(&agents))?)?;
+            pacp.set(
+                "add_agent",
+                add_agent_fn(
+                    lua,
+                    Arc::clone(&agents),
+                    Arc::clone(&owners),
+                    Arc::clone(&current),
+                )?,
+            )?;
             pkage.set("acp", pacp)?;
             Ok(())
         }));
 }
 
-fn add_agent_fn(lua: &Lua, agents: SharedAcpAgents) -> mlua::Result<mlua::Function> {
+fn add_agent_fn(
+    lua: &Lua,
+    agents: SharedAcpAgents,
+    owners: SharedAcpOwners,
+    current: CurrentPlugin,
+) -> mlua::Result<mlua::Function> {
     lua.create_function(move |_lua, spec: Table| {
         let launch = crate::launch::parse_launch("kage.acp.add_agent", &spec)?;
-        agents
+        let owner = capabilities::current_owner(&current);
+        let mut map = agents
             .lock()
-            .map_err(|_| mlua::Error::external("plugin acp agents map poisoned"))?
-            .insert(
-                launch.name,
-                AcpAgent {
-                    command: launch.command,
-                    args: launch.args,
-                    env: launch.env,
-                },
-            );
+            .map_err(|_| mlua::Error::external("plugin acp agents map poisoned"))?;
+        if !capabilities::is_trusted(owner.as_deref()) && map.contains_key(&launch.name) {
+            let existing = lock(&owners)
+                .get(&launch.name)
+                .cloned()
+                .unwrap_or_else(|| "another plugin".to_owned());
+            let current = owner.as_deref().unwrap_or("the host");
+            return Err(mlua::Error::external(format!(
+                "kage.acp.add_agent: agent `{}` is already declared by {existing}, \
+                 cannot also be declared by {current}",
+                launch.name
+            )));
+        }
+        map.insert(
+            launch.name.clone(),
+            AcpAgent {
+                command: launch.command,
+                args: launch.args,
+                env: launch.env,
+            },
+        );
+        lock(&owners).insert(launch.name, owner.unwrap_or_else(|| "the host".to_owned()));
         Ok(())
     })
 }
@@ -156,6 +196,39 @@ pub(crate) fn decide(
             Ok(_) | Err(_) => Some(false),
         }
     })
+}
+
+/// The `on_acp_permission` handler and its owner at one point in time.
+pub(crate) struct PermissionSnapshot {
+    handler: Option<mlua::Function>,
+    owner: Option<String>,
+}
+
+/// Copy the current `on_acp_permission` handler, so a failed plugin
+/// load can put back the one an earlier plugin installed.
+///
+/// # Errors
+///
+/// Returns [`PluginError`] if the registry value cannot be read.
+pub(crate) fn snapshot_permission(lua: &Lua) -> Result<PermissionSnapshot, PluginError> {
+    Ok(PermissionSnapshot {
+        handler: lua.named_registry_value(PERMISSION_KEY)?,
+        owner: lua.named_registry_value(PERMISSION_OWNER_KEY)?,
+    })
+}
+
+/// Put back a handler copied by [`snapshot_permission`].
+///
+/// # Errors
+///
+/// Returns [`PluginError`] if the registry value cannot be written.
+pub(crate) fn restore_permission(
+    lua: &Lua,
+    snapshot: PermissionSnapshot,
+) -> Result<(), PluginError> {
+    lua.set_named_registry_value(PERMISSION_KEY, snapshot.handler)?;
+    lua.set_named_registry_value(PERMISSION_OWNER_KEY, snapshot.owner)?;
+    Ok(())
 }
 
 /// Drop the registered `on_acp_permission` handler so a stale
@@ -202,7 +275,12 @@ mod tests {
     fn install_for_test(lua: &Lua, agents: &SharedAcpAgents) {
         install_acp(lua, granted_slot(), exec_grants(), Ceilings::default()).unwrap();
         let registry = crate::capabilities::capability_registry();
-        register(&registry, Arc::clone(agents));
+        register(
+            &registry,
+            Arc::clone(agents),
+            shared_acp_owners(),
+            granted_slot(),
+        );
         let kage: Table = lua.globals().get("kage").unwrap();
         for installer in registry
             .lock()

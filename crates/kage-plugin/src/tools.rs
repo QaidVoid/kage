@@ -237,6 +237,18 @@ fn context_table(
     Ok(ctx)
 }
 
+fn invalid_text_output(offset: usize) -> ToolOutput {
+    ToolOutput {
+        is_error: true,
+        text: format!(
+            "plugin tool returned text that is not valid UTF-8 (invalid byte at offset {offset})"
+        ),
+        structured: None,
+        terminate: false,
+        media: Vec::new(),
+    }
+}
+
 fn value_to_output(value: Value) -> ToolOutput {
     match value {
         Value::Nil => ToolOutput {
@@ -246,12 +258,15 @@ fn value_to_output(value: Value) -> ToolOutput {
             terminate: false,
             media: Vec::new(),
         },
-        Value::String(s) => ToolOutput {
-            is_error: false,
-            text: s.to_str().map(|s| s.to_owned()).unwrap_or_default(),
-            structured: None,
-            terminate: false,
-            media: Vec::new(),
+        Value::String(s) => match std::str::from_utf8(s.as_bytes().as_ref()) {
+            Ok(text) => ToolOutput {
+                is_error: false,
+                text: text.to_owned(),
+                structured: None,
+                terminate: false,
+                media: Vec::new(),
+            },
+            Err(err) => invalid_text_output(err.valid_up_to()),
         },
         Value::Boolean(b) => ToolOutput {
             is_error: false,
@@ -290,7 +305,13 @@ fn value_to_output(value: Value) -> ToolOutput {
 
 fn table_to_output(table: &Table) -> ToolOutput {
     let is_error: bool = table.get("is_error").unwrap_or(false);
-    let text: Option<String> = table.get("text").ok();
+    let text = match table.get::<Value>("text") {
+        Ok(Value::String(s)) => match std::str::from_utf8(s.as_bytes().as_ref()) {
+            Ok(text) => Some(text.to_owned()),
+            Err(err) => return invalid_text_output(err.valid_up_to()),
+        },
+        _ => None,
+    };
     let structured: Option<Value> = table.get("structured").ok();
     let structured_json = structured.and_then(|v| lua_to_json(v).ok());
     if let Some(text) = text {
@@ -578,6 +599,33 @@ mod tests {
         let out = tool.execute(json!({}), &cx).unwrap();
         assert_eq!(out.text, "ok");
         assert_eq!(out.structured.as_ref().unwrap()["count"], 7);
+    }
+
+    #[test]
+    fn lua_tool_invalid_utf8_text_is_an_error() {
+        let rt = PluginRuntime::new().unwrap();
+        rt.eval(
+            r"
+            kage.register_tool({ name = 'raw', description = '',
+                execute = function() return string.char(255) end })
+            kage.register_tool({ name = 'raw_text', description = '',
+                execute = function() return { text = string.char(255) } end })
+            ",
+        )
+        .unwrap();
+        let cancel = CancelFlag::new();
+        let workdir = PathBuf::from("/tmp");
+        let cx = ToolContext::new(&workdir, &cancel);
+        for tool in rt.registered_tools() {
+            let out = tool.execute(json!({}), &cx).unwrap();
+            assert!(out.is_error, "{} reported success", tool.name());
+            assert!(
+                out.text.contains("UTF-8") && out.text.contains("offset 0"),
+                "{}: {}",
+                tool.name(),
+                out.text
+            );
+        }
     }
 
     #[test]

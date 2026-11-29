@@ -381,17 +381,25 @@ struct Shared {
     current: CurrentPlugin,
 }
 
-#[derive(Default)]
-struct SlotTable {
+#[derive(Clone, Default)]
+pub(crate) struct SlotTable {
     set: [Option<Arc<SlotSpec>>; SLOTS],
     defaults: [Option<Arc<SlotSpec>>; SLOTS],
 }
 
+/// A slot spec set and the hook ids that feed it at one point in time.
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    table: SlotTable,
+    hooks: Option<Hooks>,
+}
+
 /// Autocmd and timer ids that feed the components of each slot's spec.
 /// Lives in the Lua app data, so only the owner thread touches it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Hooks([Vec<Hook>; SLOTS]);
 
+#[derive(Clone)]
 enum Hook {
     Autocmd(i64),
     Timer(i64),
@@ -455,6 +463,23 @@ impl Slots {
     /// clears autocmds and timers.
     pub(crate) fn clear(&self) {
         *lock(&self.shared.specs) = SlotTable::default();
+    }
+
+    /// Copy the current spec set and its hook ids, so a failed plugin
+    /// load can put them back without disturbing anything registered
+    /// earlier.
+    pub(crate) fn snapshot(&self, lua: &Lua) -> Snapshot {
+        Snapshot {
+            table: lock(&self.shared.specs).clone(),
+            hooks: lua.app_data_ref::<Hooks>().map(|hooks| (*hooks).clone()),
+        }
+    }
+
+    /// Put a spec set and hook ids copied by [`Self::snapshot`] back in
+    /// place.
+    pub(crate) fn restore(&self, lua: &Lua, snapshot: Snapshot) {
+        *lock(&self.shared.specs) = snapshot.table;
+        lua.set_app_data(snapshot.hooks.unwrap_or_default());
     }
 }
 

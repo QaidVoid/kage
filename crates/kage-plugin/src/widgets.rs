@@ -14,7 +14,9 @@
 //! `render(width)` returns a string that the TUI paints onto the
 //! status bar. The width hint lets a widget abbreviate (`main *`
 //! when room is tight, `branch: main (dirty)` when there's space).
-//! Anything other than a string is coerced to an empty render.
+//! A nil render is empty text. Any other non-string value renders as
+//! its debug representation, and a string that is not valid UTF-8
+//! renders as empty.
 //!
 //! The host's render call never runs Lua: it returns the last output
 //! computed on the Lua owner thread and queues a recompute when the
@@ -222,6 +224,26 @@ mod tests {
         let widgets = rt.registered_widgets();
         assert_eq!(widgets.len(), 1);
         assert_eq!(widgets[0].render(80), "b");
+    }
+
+    #[test]
+    fn widget_render_of_a_non_string_uses_its_debug_form() {
+        let rt = PluginRuntime::new().unwrap();
+        rt.eval(
+            r"
+            kage.register_widget({ key='number', render=function() return 42 end })
+            kage.register_widget({ key='nothing', render=function() return nil end })
+            kage.register_widget({ key='bytes', render=function() return string.char(255) end })
+            ",
+        )
+        .unwrap();
+        let widgets = rt.registered_widgets();
+        let number = widgets.iter().find(|w| w.key() == "number").unwrap();
+        assert_eq!(number.render(80), format!("{:?}", mlua::Value::Integer(42)));
+        let nothing = widgets.iter().find(|w| w.key() == "nothing").unwrap();
+        assert_eq!(nothing.render(80), "");
+        let bytes = widgets.iter().find(|w| w.key() == "bytes").unwrap();
+        assert_eq!(bytes.render(80), "");
     }
 
     #[test]

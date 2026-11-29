@@ -23,10 +23,24 @@ use std::sync::Arc;
 use kage_core::sync::lock;
 use mlua::Lua;
 
+use crate::acp::{self, SharedAcpAgents, SharedAcpOwners};
 use crate::api::LogLevel;
+use crate::autocmd;
+use crate::autocomplete::RegisteredAutocompleteProviders;
+use crate::block_renderers::SharedBlockRenderers;
+use crate::commands::RegisteredCommands;
 use crate::error::PluginError;
+use crate::keymap::Keymaps;
+use crate::mcp::{SharedMcpOwners, SharedMcpServers};
 use crate::package::{self, Found};
+use crate::providers::RegisteredProviders;
 use crate::runtime::{EvalState, PluginRuntime};
+use crate::schedule;
+use crate::slots::{self, Slots};
+use crate::status::SharedStatus;
+use crate::terminal_input::RegisteredTerminalHooks;
+use crate::tools::{RegisteredRenames, RegisteredTools};
+use crate::widgets::RegisteredWidgets;
 
 /// Outcome of [`load_dir`]: plugins (script files or package
 /// directories) that loaded cleanly and ones that did not.
@@ -81,10 +95,109 @@ pub fn load_all(
     runtime: &PluginRuntime,
 ) -> Result<LoadReport, PluginError> {
     let eval = Arc::clone(&runtime.eval);
+    let registrations = runtime.registrations();
     let dir = plugins_dir.map(Path::to_path_buf);
     runtime
         .host
-        .call(move |lua| load_on(lua, dir.as_deref(), &eval))?
+        .call(move |lua| load_on(lua, dir.as_deref(), &eval, &registrations))?
+}
+
+/// Handles to every surface a plugin can register into, so a plugin
+/// that fails partway through can have those registrations removed
+/// without touching anything an earlier plugin added.
+pub(crate) struct Registrations {
+    pub(crate) tools: RegisteredTools,
+    pub(crate) tool_overrides: RegisteredTools,
+    pub(crate) renames: RegisteredRenames,
+    pub(crate) commands: RegisteredCommands,
+    pub(crate) command_overrides: RegisteredCommands,
+    pub(crate) providers: RegisteredProviders,
+    pub(crate) widgets: RegisteredWidgets,
+    pub(crate) status: SharedStatus,
+    pub(crate) block_renderers: SharedBlockRenderers,
+    pub(crate) autocomplete: RegisteredAutocompleteProviders,
+    pub(crate) terminal_hooks: RegisteredTerminalHooks,
+    pub(crate) acp_agents: SharedAcpAgents,
+    pub(crate) acp_owners: SharedAcpOwners,
+    pub(crate) mcp_servers: SharedMcpServers,
+    pub(crate) mcp_owners: SharedMcpOwners,
+    pub(crate) keymaps: Keymaps,
+    pub(crate) slots: Slots,
+}
+
+struct Snapshot {
+    tools: Vec<Arc<dyn kage_tools::Tool>>,
+    tool_overrides: Vec<Arc<dyn kage_tools::Tool>>,
+    renames: Vec<(String, String)>,
+    commands: Vec<Arc<crate::commands::LuaCommand>>,
+    command_overrides: Vec<Arc<crate::commands::LuaCommand>>,
+    providers: Vec<Arc<crate::providers::LuaProvider>>,
+    widgets: Vec<Arc<crate::widgets::LuaWidget>>,
+    status: std::collections::BTreeMap<String, String>,
+    block_renderers:
+        std::collections::BTreeMap<String, Arc<crate::block_renderers::LuaBlockRenderer>>,
+    autocomplete: Vec<Arc<crate::autocomplete::LuaAutocompleteProvider>>,
+    terminal_hooks: Vec<Arc<crate::terminal_input::LuaTerminalHook>>,
+    acp_agents: std::collections::BTreeMap<String, kage_core::config::AcpAgent>,
+    acp_owners: std::collections::BTreeMap<String, String>,
+    mcp_servers: std::collections::BTreeMap<String, kage_core::config::McpServer>,
+    mcp_owners: std::collections::BTreeMap<String, String>,
+    acp_permission: acp::PermissionSnapshot,
+    autocmds: autocmd::Snapshot,
+    keymap: crate::keymap::Snapshot,
+    slots: slots::Snapshot,
+    schedule: schedule::Snapshot,
+}
+
+impl Registrations {
+    fn snapshot(&self, lua: &Lua) -> Result<Snapshot, PluginError> {
+        Ok(Snapshot {
+            tools: lock(&self.tools).clone(),
+            tool_overrides: lock(&self.tool_overrides).clone(),
+            renames: lock(&self.renames).clone(),
+            commands: lock(&self.commands).clone(),
+            command_overrides: lock(&self.command_overrides).clone(),
+            providers: lock(&self.providers).clone(),
+            widgets: lock(&self.widgets).clone(),
+            status: lock(&self.status).clone(),
+            block_renderers: lock(&self.block_renderers).clone(),
+            autocomplete: lock(&self.autocomplete).clone(),
+            terminal_hooks: lock(&self.terminal_hooks).clone(),
+            acp_agents: lock(&self.acp_agents).clone(),
+            acp_owners: lock(&self.acp_owners).clone(),
+            mcp_servers: lock(&self.mcp_servers).clone(),
+            mcp_owners: lock(&self.mcp_owners).clone(),
+            acp_permission: acp::snapshot_permission(lua)?,
+            autocmds: autocmd::snapshot(lua)?,
+            keymap: self.keymaps.snapshot(lua)?,
+            slots: self.slots.snapshot(lua),
+            schedule: schedule::snapshot(lua)?,
+        })
+    }
+
+    fn restore(&self, lua: &Lua, snapshot: Snapshot) -> Result<(), PluginError> {
+        *lock(&self.tools) = snapshot.tools;
+        *lock(&self.tool_overrides) = snapshot.tool_overrides;
+        *lock(&self.renames) = snapshot.renames;
+        *lock(&self.commands) = snapshot.commands;
+        *lock(&self.command_overrides) = snapshot.command_overrides;
+        *lock(&self.providers) = snapshot.providers;
+        *lock(&self.widgets) = snapshot.widgets;
+        *lock(&self.status) = snapshot.status;
+        *lock(&self.block_renderers) = snapshot.block_renderers;
+        *lock(&self.autocomplete) = snapshot.autocomplete;
+        *lock(&self.terminal_hooks) = snapshot.terminal_hooks;
+        *lock(&self.acp_agents) = snapshot.acp_agents;
+        *lock(&self.acp_owners) = snapshot.acp_owners;
+        *lock(&self.mcp_servers) = snapshot.mcp_servers;
+        *lock(&self.mcp_owners) = snapshot.mcp_owners;
+        acp::restore_permission(lua, snapshot.acp_permission)?;
+        autocmd::restore(lua, snapshot.autocmds)?;
+        self.keymaps.restore(lua, snapshot.keymap)?;
+        self.slots.restore(lua, snapshot.slots);
+        schedule::restore(lua, snapshot.schedule)?;
+        Ok(())
+    }
 }
 
 /// Body of [`load_all`], run on the owner thread.
@@ -92,12 +205,13 @@ pub(crate) fn load_on(
     lua: &Lua,
     dir: Option<&Path>,
     eval: &EvalState,
+    registrations: &Registrations,
 ) -> Result<LoadReport, PluginError> {
     if let Err(err) = eval.eval_defaults(lua) {
         lock(eval.sink()).log(LogLevel::Error, &format!("_defaults.lua: {err}"));
     }
     let mut report = match dir {
-        Some(dir) => load_plugins(lua, dir, eval)?,
+        Some(dir) => load_plugins(lua, dir, eval, registrations)?,
         None => LoadReport::default(),
     };
     report.keymap_errors = eval.keymaps.apply_toml(lua, &eval.keybindings)?;
@@ -112,7 +226,12 @@ pub(crate) fn load_on(
     Ok(report)
 }
 
-fn load_plugins(lua: &Lua, dir: &Path, eval: &EvalState) -> Result<LoadReport, PluginError> {
+fn load_plugins(
+    lua: &Lua,
+    dir: &Path,
+    eval: &EvalState,
+    registrations: &Registrations,
+) -> Result<LoadReport, PluginError> {
     let found = package::discover(dir).map_err(|err| PluginError::Io {
         path: dir.to_path_buf(),
         source: err,
@@ -127,7 +246,7 @@ fn load_plugins(lua: &Lua, dir: &Path, eval: &EvalState) -> Result<LoadReport, P
     }
     let mut report = LoadReport::default();
     for entry in found {
-        let (path, result) = match entry {
+        let (path, name, result, snapshot) = match entry {
             Found::Invalid { path, error } => {
                 lock(sink).log(
                     LogLevel::Error,
@@ -137,6 +256,7 @@ fn load_plugins(lua: &Lua, dir: &Path, eval: &EvalState) -> Result<LoadReport, P
                 continue;
             }
             Found::Script { name, path } if eval.is_enabled(&name) => {
+                let snapshot = registrations.snapshot(lua)?;
                 let result = std::fs::read_to_string(&path)
                     .map_err(|err| format!("read failed: {err}"))
                     .and_then(|source| {
@@ -144,11 +264,12 @@ fn load_plugins(lua: &Lua, dir: &Path, eval: &EvalState) -> Result<LoadReport, P
                             .map(drop)
                             .map_err(|err| err.to_string())
                     });
-                (path, result)
+                (path, name, result, Some(snapshot))
             }
             Found::Package { name, dir } if eval.is_enabled(&name) => {
+                let snapshot = registrations.snapshot(lua)?;
                 let result = package::eval_package(lua, eval, &name, &dir);
-                (dir, result)
+                (dir, name, result, Some(snapshot))
             }
             Found::Script { name, path } | Found::Package { name, dir: path } => {
                 lock(sink).log(
@@ -162,6 +283,10 @@ fn load_plugins(lua: &Lua, dir: &Path, eval: &EvalState) -> Result<LoadReport, P
         match result {
             Ok(()) => report.loaded.push(path),
             Err(err) => {
+                if let Some(snapshot) = snapshot {
+                    registrations.restore(lua, snapshot)?;
+                    eval.forget_plugin(lua, &name);
+                }
                 lock(sink).log(
                     LogLevel::Error,
                     &format!("plugin '{}': {err}", path.display()),
@@ -175,6 +300,7 @@ fn load_plugins(lua: &Lua, dir: &Path, eval: &EvalState) -> Result<LoadReport, P
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
 
     use tempfile::tempdir;
@@ -350,6 +476,296 @@ mod tests {
         assert_eq!(report.failed.len(), 1);
         assert!(!report.all_ok());
         assert_eq!(rt.registered_commands().len(), 1);
+    }
+
+    #[test]
+    fn a_failing_plugin_rolls_back_its_registrations() {
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("a.lua"),
+            r"
+            kage.register_command({ name = 'stale', description = '', handler = function() end })
+            kage.register_tool({ name = 'stale_tool', description = '',
+                execute = function() end })
+            kage.register_widget({ key = 'stale_widget', render = function() return 'x' end })
+            kage.rename_tool({ from = 'shell', to = 'stale_alias' })
+            kage.on('agent_start', function() end)
+            error('boom')
+            ",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("b.lua"),
+            "kage.register_command({ name = 'kept', description = '', handler = function() end })",
+        )
+        .unwrap();
+
+        let rt = PluginRuntime::new().unwrap();
+        let report = load_dir(dir.path(), &rt).unwrap();
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.loaded.len(), 1);
+        let commands = rt.registered_commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].name(), "kept");
+        assert!(
+            rt.registered_tools().is_empty(),
+            "a failed plugin's tool survived"
+        );
+        assert!(
+            rt.registered_widgets().is_empty(),
+            "a failed plugin's widget survived"
+        );
+        assert!(
+            rt.registered_renames().is_empty(),
+            "a failed plugin's tool alias survived"
+        );
+        assert_eq!(
+            rt.handler_count("agent_start"),
+            0,
+            "a failed plugin's autocmd survived"
+        );
+    }
+
+    #[test]
+    fn a_failing_plugin_restores_the_previous_acp_permission_handler() {
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("a.lua"),
+            "kage.on_acp_permission(function() return true end)",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("b.lua"),
+            "kage.on_acp_permission(function() return false end) error('boom')",
+        )
+        .unwrap();
+        let caps = BTreeMap::from([
+            ("a".to_owned(), vec!["exec".to_owned()]),
+            ("b".to_owned(), vec!["exec".to_owned()]),
+        ]);
+        let rt = PluginRuntime::builder().capabilities(caps).build().unwrap();
+        let report = load_dir(dir.path(), &rt).unwrap();
+        assert_eq!(report.loaded.len(), 1);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(
+            rt.acp_permission(&serde_json::json!({})),
+            Some(true),
+            "the failed plugin's permission handler replaced the loaded plugin's"
+        );
+    }
+
+    #[test]
+    fn a_failing_plugin_leaves_no_acp_permission_handler() {
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("a.lua"),
+            "kage.on_acp_permission(function() return true end) error('boom')",
+        )
+        .unwrap();
+        let caps = BTreeMap::from([("a".to_owned(), vec!["exec".to_owned()])]);
+        let rt = PluginRuntime::builder().capabilities(caps).build().unwrap();
+        let report = load_dir(dir.path(), &rt).unwrap();
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(
+            rt.acp_permission(&serde_json::json!({})),
+            None,
+            "a failed plugin's permission handler survived"
+        );
+    }
+
+    #[test]
+    fn a_failing_plugin_restores_the_slot_hooks() {
+        use std::time::Duration;
+
+        use crate::slots::{LuaComponent, SlotItem, SlotName};
+
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("a.lua"),
+            r"
+            local n = 0
+            kage.ui.set_slot('header', { left = { {
+                interval = 50,
+                render = function() n = n + 1 return 'a' .. n end,
+            } } })
+            ",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("b.lua"),
+            r"
+            kage.ui.set_slot('header', { left = { {
+                render = function() return 'b' end,
+            } } })
+            error('boom')
+            ",
+        )
+        .unwrap();
+        let rt = PluginRuntime::new().unwrap();
+        let report = load_dir(dir.path(), &rt).unwrap();
+        assert_eq!(report.failed.len(), 1);
+
+        let spec = rt.slots().spec(SlotName::Header).expect("header restored");
+        let SlotItem::Lua(component) = &spec.left[0] else {
+            panic!("expected the earlier plugin's component");
+        };
+        let component = Arc::clone(component);
+        let text = |component: &LuaComponent| {
+            component
+                .lines()
+                .iter()
+                .flat_map(|line| line.spans.iter().map(|span| span.text.clone()))
+                .collect::<String>()
+        };
+
+        let initial = text(&component);
+        crate::test_support::wait_until(|| text(&component) != initial);
+
+        rt.eval(
+            "kage.ui.set_slot('header', { left = { { render = function() return 'c' end } } })",
+        )
+        .unwrap();
+        let stopped = text(&component);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            text(&component),
+            stopped,
+            "the replaced component's timer kept running"
+        );
+    }
+
+    #[test]
+    fn a_failing_plugin_restores_a_deleted_lua_keybinding() {
+        use kage_core::keymap::{Lookup, Mode, Rhs, parse_keys};
+
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("a.lua"),
+            "kage.keymap.set('g', '<C-g>', function() return 'a' end)",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("b.lua"),
+            "kage.keymap.del('g', '<C-g>') error('boom')",
+        )
+        .unwrap();
+
+        let rt = PluginRuntime::new().unwrap();
+        let report = load_dir(dir.path(), &rt).unwrap();
+        assert_eq!(report.loaded.len(), 1);
+        assert_eq!(report.failed.len(), 1);
+
+        let keys = parse_keys("<C-g>", "\\").unwrap();
+        let mapping = match lock(&rt.keymap()).lookup(&[Mode::Global], &keys) {
+            Lookup::Exact(mapping)
+            | Lookup::Prefix {
+                exact: Some(mapping),
+            } => mapping.clone(),
+            _ => panic!("expected the earlier mapping"),
+        };
+        let id = match mapping.rhs {
+            Rhs::Lua(id) => id,
+            other => panic!("expected a Lua rhs, got {other:?}"),
+        };
+        assert!(
+            rt.keymap_handler(id).is_ok(),
+            "the deleted mapping's handler was not restored"
+        );
+        assert_eq!(
+            rt.keymap_owner(id).unwrap().as_deref(),
+            Some("a"),
+            "the deleted mapping's handler owner was not restored"
+        );
+    }
+
+    #[test]
+    fn duplicate_mcp_declarations_fail_the_second_plugin() {
+        let dir = tempdir().unwrap();
+        for name in ["a", "b"] {
+            fs::write(
+                dir.path().join(format!("{name}.lua")),
+                "kage.request_capabilities({'exec'}) \
+                 kage.mcp.add_server({ name = 'shared', command = 'server' })",
+            )
+            .unwrap();
+        }
+        let caps = BTreeMap::from([
+            ("a".to_owned(), vec!["exec".to_owned()]),
+            ("b".to_owned(), vec!["exec".to_owned()]),
+        ]);
+        let rt = PluginRuntime::builder().capabilities(caps).build().unwrap();
+        let report = load_dir(dir.path(), &rt).unwrap();
+        assert_eq!(report.loaded.len(), 1);
+        assert_eq!(report.failed.len(), 1);
+        assert!(
+            report.failed[0].1.contains("already declared by a")
+                && report.failed[0].1.contains("declared by b"),
+            "{}",
+            report.failed[0].1
+        );
+        assert_eq!(rt.registered_mcp_servers().len(), 1);
+    }
+
+    #[test]
+    fn duplicate_acp_declarations_fail_the_second_plugin() {
+        let dir = tempdir().unwrap();
+        for name in ["a", "b"] {
+            fs::write(
+                dir.path().join(format!("{name}.lua")),
+                "kage.request_capabilities({'exec'}) \
+                 kage.acp.add_agent({ name = 'shared', command = 'agent' })",
+            )
+            .unwrap();
+        }
+        let caps = BTreeMap::from([
+            ("a".to_owned(), vec!["exec".to_owned()]),
+            ("b".to_owned(), vec!["exec".to_owned()]),
+        ]);
+        let rt = PluginRuntime::builder().capabilities(caps).build().unwrap();
+        let report = load_dir(dir.path(), &rt).unwrap();
+        assert_eq!(report.loaded.len(), 1);
+        assert_eq!(report.failed.len(), 1);
+        assert!(
+            report.failed[0].1.contains("already declared by a")
+                && report.failed[0].1.contains("declared by b"),
+            "{}",
+            report.failed[0].1
+        );
+        assert_eq!(rt.registered_acp_agents().len(), 1);
+    }
+
+    #[test]
+    fn init_lua_overrides_plugin_exec_declarations() {
+        let plugins = tempdir().unwrap();
+        fs::write(
+            plugins.path().join("a.lua"),
+            "kage.request_capabilities({'exec'}) \
+             kage.mcp.add_server({ name = 'shared', command = 'plugin' }) \
+             kage.acp.add_agent({ name = 'shared', command = 'plugin' })",
+        )
+        .unwrap();
+        let user = tempdir().unwrap();
+        fs::write(
+            user.path().join("init.lua"),
+            "kage.mcp.add_server({ name = 'shared', command = 'user' }) \
+             kage.acp.add_agent({ name = 'shared', command = 'user' })",
+        )
+        .unwrap();
+        let caps = BTreeMap::from([("a".to_owned(), vec!["exec".to_owned()])]);
+        let rt = PluginRuntime::builder()
+            .user_dir(Some(user.path().to_path_buf()))
+            .capabilities(caps)
+            .build()
+            .unwrap();
+        let report = load_all(Some(plugins.path()), &rt).unwrap();
+        assert_eq!(report.loaded.len(), 1);
+        assert_eq!(report.init, Some(Ok(())));
+        let servers = rt.registered_mcp_servers();
+        let server = servers.iter().find(|(name, _)| name == "shared").unwrap();
+        assert_eq!(server.1.command.as_deref(), Some("user"));
+        let agents = rt.registered_acp_agents();
+        let agent = agents.iter().find(|(name, _)| name == "shared").unwrap();
+        assert_eq!(agent.1.command, "user");
     }
 
     #[test]

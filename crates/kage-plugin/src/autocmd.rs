@@ -64,7 +64,7 @@ pub(crate) type SharedAutocmds = Arc<Mutex<Autocmds>>;
 
 /// Every live autocmd and group. Ids are never reused, even across a
 /// reload, so a stale `off` cannot delete a newer autocmd.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Autocmds {
     next_id: i64,
     by_event: HashMap<String, Vec<Autocmd>>,
@@ -78,6 +78,7 @@ pub(crate) struct Autocmds {
     grants: crate::capabilities::Grants,
 }
 
+#[derive(Clone)]
 struct Autocmd {
     id: i64,
     group: Option<i64>,
@@ -303,6 +304,42 @@ pub(crate) fn notify(
             target.log_error(sink, event, err);
         }
     }
+}
+
+/// Metadata and callback table captured before one plugin is evaluated.
+pub(crate) struct Snapshot {
+    autocmds: Autocmds,
+    callbacks: Table,
+}
+
+/// Copy the live autocmd metadata and the registry table that holds
+/// their callbacks, so a failed plugin load can be undone.
+pub(crate) fn snapshot(lua: &Lua) -> mlua::Result<Snapshot> {
+    let autocmds = match lua.app_data_ref::<SharedAutocmds>() {
+        Some(shared) => lock(&shared).clone(),
+        None => Autocmds::default(),
+    };
+    let source: Table = lua.named_registry_value(CALLBACKS_KEY)?;
+    let callbacks = lua.create_table()?;
+    for pair in source.pairs::<Value, Value>() {
+        let (id, callback) = pair?;
+        callbacks.raw_set(id, callback)?;
+    }
+    Ok(Snapshot {
+        autocmds,
+        callbacks,
+    })
+}
+
+/// Put back a [`Snapshot`] taken before a plugin load failed. The live
+/// id counter is kept, so ids from the failed plugin are never reused.
+pub(crate) fn restore(lua: &Lua, mut snapshot: Snapshot) -> mlua::Result<()> {
+    if let Some(shared) = lua.app_data_ref::<SharedAutocmds>() {
+        let mut live = lock(&shared);
+        snapshot.autocmds.next_id = snapshot.autocmds.next_id.max(live.next_id);
+        *live = snapshot.autocmds;
+    }
+    lua.set_named_registry_value(CALLBACKS_KEY, snapshot.callbacks)
 }
 
 /// Drop every autocmd and group, and reset the exec nesting depth.

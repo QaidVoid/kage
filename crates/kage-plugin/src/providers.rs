@@ -108,17 +108,24 @@ struct TypedError {
     message: String,
     /// HTTP status, for the `http` kind.
     status: Option<u16>,
+    /// Seconds to wait, for the `rate_limited` kind.
+    retry_after: Option<u64>,
 }
 
 /// Map a kind name onto a `ProviderError`, or `None` when the name is
 /// not one this module documents.
-fn typed_error(kind: &str, message: String, status: Option<u16>) -> Option<ProviderError> {
+fn typed_error(
+    kind: &str,
+    message: String,
+    status: Option<u16>,
+    retry_after: Option<u64>,
+) -> Option<ProviderError> {
     Some(match kind {
         "transport" => ProviderError::Transport(message),
         // The plugin's detail rides along in the variant's body, so a
         // raised rate limit still says why.
         "rate_limited" => ProviderError::RateLimited {
-            retry_after: None,
+            retry_after: retry_after.map(Duration::from_secs),
             body: (!message.trim().is_empty()).then_some(message),
         },
         "http" => ProviderError::Http {
@@ -170,17 +177,13 @@ fn recover_from_text(text: &str) -> Option<TypedError> {
         None => rest,
     };
     let (kind, rest) = rest.split_once(ERROR_FIELD_SEP)?;
-    let (status, message) = match rest.split_once(ERROR_FIELD_SEP) {
-        Some((status, message)) => match status.parse::<u16>() {
-            Ok(code) => (Some(code), message),
-            Err(_) => (None, rest),
-        },
-        None => (None, rest),
-    };
+    let (status, rest) = rest.split_once(ERROR_FIELD_SEP).unwrap_or(("", rest));
+    let (retry_after, message) = rest.split_once(ERROR_FIELD_SEP).unwrap_or(("", rest));
     Some(TypedError {
         kind: kind.to_owned(),
         message: message.to_owned(),
-        status,
+        status: status.parse().ok(),
+        retry_after: retry_after.parse().ok(),
     })
 }
 
@@ -189,7 +192,7 @@ fn recover_from_text(text: &str) -> Option<TypedError> {
 /// `error("...")`.
 fn classify_raised(err: &mlua::Error) -> ProviderError {
     if let Some(typed) = recover_typed_error(err) {
-        return match typed_error(&typed.kind, typed.message, typed.status) {
+        return match typed_error(&typed.kind, typed.message, typed.status, typed.retry_after) {
             Some(mapped) => mapped,
             None => ProviderError::Decode(format!(
                 "plugin provider: unknown error kind {:?} (known: {ERROR_KINDS})",
@@ -599,23 +602,34 @@ pub(crate) fn register(
             // that registered a provider.
             pkage.set(
                 "provider_error",
-                lua.create_function(|_, (kind, message, status): (String, String, Option<u16>)| {
-                    if typed_error(&kind, String::new(), None).is_none() {
-                        return Err::<(), mlua::Error>(mlua::Error::external(format!(
-                            "kage.provider_error: unknown kind {kind:?} (known: {ERROR_KINDS})"
-                        )));
-                    }
-                    let status_field = match kind.as_str() {
-                        "http" => match status {
-                            Some(code) => code.to_string(),
-                            None => String::new(),
-                        },
-                        _ => String::new(),
-                    };
-                    Err(mlua::Error::external(format!(
-                        "{ERROR_KIND_MARKER}{kind}{ERROR_FIELD_SEP}{status_field}{ERROR_FIELD_SEP}{message}"
-                    )))
-                })?,
+                lua.create_function(
+                    |_,
+                     (kind, message, status, retry_after): (
+                        String,
+                        String,
+                        Option<u16>,
+                        Option<u64>,
+                    )| {
+                        if typed_error(&kind, String::new(), None, None).is_none() {
+                            return Err::<(), mlua::Error>(mlua::Error::external(format!(
+                                "kage.provider_error: unknown kind {kind:?} (known: {ERROR_KINDS})"
+                            )));
+                        }
+                        let status_field = match kind.as_str() {
+                            "http" => status.map(|code| code.to_string()).unwrap_or_default(),
+                            _ => String::new(),
+                        };
+                        let retry_field = match kind.as_str() {
+                            "rate_limited" => retry_after
+                                .map(|seconds| seconds.to_string())
+                                .unwrap_or_default(),
+                            _ => String::new(),
+                        };
+                        Err(mlua::Error::external(format!(
+                            "{ERROR_KIND_MARKER}{kind}{ERROR_FIELD_SEP}{status_field}{ERROR_FIELD_SEP}{retry_field}{ERROR_FIELD_SEP}{message}"
+                        )))
+                    },
+                )?,
             )?;
             Ok(())
         }));
@@ -1060,6 +1074,44 @@ mod tests {
                 "{kind} transient={} but test wants {expect_transient}: {err:?}",
                 err.is_transient()
             );
+        }
+    }
+
+    /// A rate limit raised with a retry hint keeps the hint on the
+    /// error the host sees, so its backoff can honour the provider's
+    /// own wait instead of guessing.
+    #[test]
+    fn rate_limited_retry_hint_reaches_the_host() {
+        let rt = granted_runtime();
+        eval_provider(
+            &rt,
+            r#"
+            kage.register_provider({
+                id = "slow",
+                stream = function()
+                    kage.provider_error("rate_limited", "wait a bit", nil, 7)
+                end,
+            })
+            "#,
+        )
+        .unwrap();
+        let provider = rt.registered_providers().pop().unwrap();
+        let events: Vec<_> = provider
+            .stream(
+                kage_provider::StreamRequest::new("m", vec![]),
+                &CancelFlag::new(),
+            )
+            .unwrap()
+            .collect();
+        let err = events
+            .into_iter()
+            .find_map(std::result::Result::err)
+            .unwrap();
+        match err {
+            kage_provider::ProviderError::RateLimited { retry_after, .. } => {
+                assert_eq!(retry_after, Some(std::time::Duration::from_secs(7)));
+            }
+            other => panic!("expected a rate limit, got {other:?}"),
         }
     }
 

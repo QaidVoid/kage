@@ -441,7 +441,12 @@ fn table_to_json(
             Value::Number(n) => n.to_string(),
             other => format!("{other:?}"),
         };
-        map.insert(key, encode_value(v, depth + 1, budget)?);
+        let encoded = encode_value(v, depth + 1, budget)?;
+        if map.insert(key.clone(), encoded).is_some() {
+            return Err(mlua::Error::external(format!(
+                "kage.json.encode: table has both an integer and a string key `{key}`"
+            )));
+        }
     }
     Ok(serde_json::Value::Object(map))
 }
@@ -781,6 +786,38 @@ mod tests {
         } else {
             panic!("expected table");
         }
+    }
+
+    #[test]
+    fn integer_looking_object_keys_stay_object_keys() {
+        let lua = Lua::new();
+        install(&lua, default_host_log(), json!({})).unwrap();
+        let encoded: String = lua
+            .load("return kage.json.encode(kage.json.decode('{\"1\":\"x\"}'))")
+            .eval()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert!(value.is_object(), "{encoded}");
+        assert_eq!(value["1"], "x");
+
+        let encoded: String = lua
+            .load("return kage.json.encode({ ['1'] = 'x' })")
+            .eval()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert!(value.is_object(), "{encoded}");
+        assert_eq!(value["1"], "x");
+    }
+
+    #[test]
+    fn integer_and_string_keys_that_spell_the_same_are_rejected() {
+        let lua = Lua::new();
+        let table: mlua::Table = lua
+            .load("return { [1] = 'a', ['1'] = 'b' }")
+            .eval()
+            .unwrap();
+        let err = lua_to_json(mlua::Value::Table(table)).unwrap_err();
+        assert!(err.to_string().contains("both an integer and a string key"));
     }
 
     #[test]

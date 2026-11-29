@@ -48,6 +48,7 @@ const MIN_INTERVAL_MS: u64 = 50;
 
 /// Deadlines and metadata of every pending callback. Ids are never
 /// reused, even across a reload, so a stale `stop` is harmless.
+#[derive(Clone)]
 struct Timers {
     next_id: i64,
     queue: BinaryHeap<Reverse<(Instant, i64)>>,
@@ -294,6 +295,37 @@ fn reschedule(lua: &Lua, id: i64, deadline: Instant, every: Duration, now: Insta
         let next = if next > now { next } else { now + every };
         timers.queue.push(Reverse((next, id)));
     }
+}
+
+/// Timers and callback table captured before one plugin is evaluated.
+pub(crate) struct Snapshot {
+    timers: Option<Timers>,
+    callbacks: Table,
+}
+
+/// Copy the pending timers and their callback table, so a failed
+/// plugin load can be undone.
+pub(crate) fn snapshot(lua: &Lua) -> mlua::Result<Snapshot> {
+    let timers = lua.app_data_ref::<Timers>().map(|timers| (*timers).clone());
+    let source: Table = lua.named_registry_value(CALLBACKS_KEY)?;
+    let callbacks = lua.create_table()?;
+    for pair in source.pairs::<Value, Value>() {
+        let (id, callback) = pair?;
+        callbacks.raw_set(id, callback)?;
+    }
+    Ok(Snapshot { timers, callbacks })
+}
+
+/// Put back a [`Snapshot`] taken before a plugin load failed. The live
+/// id counter is kept, so ids from the failed plugin are never reused.
+pub(crate) fn restore(lua: &Lua, mut snapshot: Snapshot) -> mlua::Result<()> {
+    if let Some(mut timers) = snapshot.timers.take() {
+        if let Some(live) = lua.app_data_ref::<Timers>() {
+            timers.next_id = timers.next_id.max(live.next_id);
+        }
+        lua.set_app_data(timers);
+    }
+    lua.set_named_registry_value(CALLBACKS_KEY, snapshot.callbacks)
 }
 
 /// Cancel every pending callback. Used by reload.

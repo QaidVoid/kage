@@ -20,16 +20,24 @@ use kage_core::config::McpServer;
 use kage_core::sync::lock;
 use mlua::{Lua, Table, Value};
 
-use crate::capabilities::{Capability, CapabilityRegistry};
+use crate::capabilities::{Capability, CapabilityRegistry, CurrentPlugin};
 use crate::error::PluginError;
 
 /// Shared map of plugin-declared MCP servers. The host merges these
 /// with `[mcp.servers.*]` from config.
 pub type SharedMcpServers = Arc<Mutex<BTreeMap<String, McpServer>>>;
 
+/// Plugin that declared each MCP server name, for conflict diagnostics.
+pub(crate) type SharedMcpOwners = Arc<Mutex<BTreeMap<String, String>>>;
+
 /// Construct an empty plugin-server map.
 #[must_use]
 pub fn shared_mcp_servers() -> SharedMcpServers {
+    Arc::new(Mutex::new(BTreeMap::new()))
+}
+
+/// Construct an empty server-owner map.
+pub(crate) fn shared_mcp_owners() -> SharedMcpOwners {
     Arc::new(Mutex::new(BTreeMap::new()))
 }
 
@@ -64,7 +72,9 @@ pub fn install_mcp(lua: &Lua, servers: SharedMcpServers) -> Result<(), PluginErr
 pub(crate) fn register(
     registry: &CapabilityRegistry,
     servers: SharedMcpServers,
+    owners: SharedMcpOwners,
     restart: SharedMcpRestart,
+    current: CurrentPlugin,
 ) {
     let mut reg = lock(registry);
     reg.entry(Capability::Exec)
@@ -77,7 +87,15 @@ pub(crate) fn register(
             mt.set("__index", base)?;
             mt.set("__metatable", false)?;
             pmcp.set_metatable(Some(mt))?;
-            pmcp.set("add_server", add_server_fn(lua, Arc::clone(&servers))?)?;
+            pmcp.set(
+                "add_server",
+                add_server_fn(
+                    lua,
+                    Arc::clone(&servers),
+                    Arc::clone(&owners),
+                    Arc::clone(&current),
+                )?,
+            )?;
             pmcp.set("restart", restart_fn(lua, Arc::clone(&restart))?)?;
             pkage.set("mcp", pmcp)?;
             Ok(())
@@ -97,27 +115,46 @@ fn list_servers_fn(lua: &Lua, servers: SharedMcpServers) -> mlua::Result<mlua::F
     })
 }
 
-fn add_server_fn(lua: &Lua, servers: SharedMcpServers) -> mlua::Result<mlua::Function> {
+fn add_server_fn(
+    lua: &Lua,
+    servers: SharedMcpServers,
+    owners: SharedMcpOwners,
+    current: CurrentPlugin,
+) -> mlua::Result<mlua::Function> {
     lua.create_function(move |_lua, spec: Table| {
         let launch = crate::launch::parse_launch("kage.mcp.add_server", &spec)?;
         let disabled = matches!(spec.get::<Value>("disabled")?, Value::Boolean(true));
-        servers
+        let owner = crate::capabilities::current_owner(&current);
+        let mut map = servers
             .lock()
-            .map_err(|_| mlua::Error::external("plugin mcp servers map poisoned"))?
-            .insert(
-                launch.name,
-                McpServer {
-                    startup_timeout_secs: None,
-                    command: Some(launch.command),
-                    args: launch.args,
-                    env: launch.env,
-                    url: None,
-                    headers: BTreeMap::new(),
-                    disabled,
-                    oauth: None,
-                    disabled_tools: Vec::new(),
-                },
-            );
+            .map_err(|_| mlua::Error::external("plugin mcp servers map poisoned"))?;
+        if !crate::capabilities::is_trusted(owner.as_deref()) && map.contains_key(&launch.name) {
+            let existing = lock(&owners)
+                .get(&launch.name)
+                .cloned()
+                .unwrap_or_else(|| "another plugin".to_owned());
+            let current = owner.as_deref().unwrap_or("the host");
+            return Err(mlua::Error::external(format!(
+                "kage.mcp.add_server: server `{}` is already declared by {existing}, \
+                 cannot also be declared by {current}",
+                launch.name
+            )));
+        }
+        map.insert(
+            launch.name.clone(),
+            McpServer {
+                startup_timeout_secs: None,
+                command: Some(launch.command),
+                args: launch.args,
+                env: launch.env,
+                url: None,
+                headers: BTreeMap::new(),
+                disabled,
+                oauth: None,
+                disabled_tools: Vec::new(),
+            },
+        );
+        lock(&owners).insert(launch.name, owner.unwrap_or_else(|| "the host".to_owned()));
         Ok(())
     })
 }
@@ -147,7 +184,13 @@ mod tests {
     fn install_for_test(lua: &Lua, servers: &SharedMcpServers, restart: &SharedMcpRestart) {
         install_mcp(lua, Arc::clone(servers)).unwrap();
         let registry = crate::capabilities::capability_registry();
-        register(&registry, Arc::clone(servers), Arc::clone(restart));
+        register(
+            &registry,
+            Arc::clone(servers),
+            shared_mcp_owners(),
+            Arc::clone(restart),
+            Arc::default(),
+        );
         let kage: Table = lua.globals().get("kage").unwrap();
         for installer in registry
             .lock()

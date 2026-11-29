@@ -1075,7 +1075,7 @@ commands, events and renders run in between, so several agents can
 stream from the same provider at once. Code that busy-loops without
 calling any of these still holds the thread until it returns.
 
-### `kage.provider_error(kind, message, status?)`
+### `kage.provider_error(kind, message, status?, retry_after?)`
 
 Requires the `provider` capability. Raise a typed
 provider error so the agent loop applies the right retry policy. Never
@@ -1098,7 +1098,8 @@ failure it hit.
 
 The message you pass reaches the user for every kind; for
 `rate_limited` it is shown after `rate limited:` instead of a canned
-phrase.
+phrase. For `rate_limited`, pass `retry_after` in seconds to tell the
+loop how long the provider asked you to wait.
 
 An unknown kind raises rather than defaulting, naming the known ones,
 so a typo is visible instead of silently non-retried.

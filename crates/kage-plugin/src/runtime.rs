@@ -50,7 +50,9 @@ use kage_core::sync::lock;
 
 pub(crate) use mlua::{Lua, RegistryKey, Table};
 
-pub(crate) use crate::acp::{self, SharedAcpAgents, shared_acp_agents};
+pub(crate) use crate::acp::{
+    self, SharedAcpAgents, SharedAcpOwners, shared_acp_agents, shared_acp_owners,
+};
 pub(crate) use crate::api::{self, SharedHostLog, default_host_log};
 pub(crate) use crate::autocmd::{self, SharedAutocmds};
 pub(crate) use crate::autocomplete::{
@@ -80,7 +82,8 @@ pub(crate) use crate::lifecycle::{
     self, SharedCompactRequest, SharedUsage, shared_compact_request, shared_usage,
 };
 pub(crate) use crate::mcp::{
-    self, SharedMcpRestart, SharedMcpServers, shared_mcp_restart, shared_mcp_servers,
+    self, SharedMcpOwners, SharedMcpRestart, SharedMcpServers, shared_mcp_owners,
+    shared_mcp_restart, shared_mcp_servers,
 };
 pub(crate) use crate::messages::{
     self, PendingMessage, SharedPendingMessages, shared_pending_messages,
@@ -134,7 +137,9 @@ pub struct PluginRuntime {
     widgets: RegisteredWidgets,
     status: SharedStatus,
     acp_agents: SharedAcpAgents,
+    acp_owners: SharedAcpOwners,
     mcp_servers: SharedMcpServers,
+    mcp_owners: SharedMcpOwners,
     mcp_restart: SharedMcpRestart,
     usage: SharedUsage,
     compact_request: SharedCompactRequest,
@@ -159,19 +164,29 @@ pub struct PluginRuntime {
     /// drained by the host.
     switch_request: SharedSwitchRequest,
     /// Queued `notify_event` payloads not yet picked up by the owner
-    /// thread, keyed by event name. See [`Self::notify_event`].
+    /// thread, keyed by event name and invocation. See
+    /// [`Self::notify_event`].
     pending_notifies: PendingNotifies,
+    /// Runtime generation a queued notification belongs to. A reload
+    /// advances it, so a payload queued for the old runtime is dropped
+    /// instead of reaching the new handlers. The reload clears the queue
+    /// and advances the generation under one lock, and a notification
+    /// reads the generation under that same lock, so a stale insert
+    /// cannot land after the clear or replace a newer payload.
+    notify_generation: Arc<std::sync::atomic::AtomicU64>,
     /// The environment of each session the runtime serves, which
     /// `kage.exec` and `kage.env` use for work that session asked for.
     environments: Environments,
 }
 
 /// Queued `notify_event` payloads not yet picked up by the owner
-/// thread, keyed by event name. At most one dispatch job per name sits
-/// in the queue; later calls replace its payload, so a lagging owner
-/// coalesces repeats instead of accumulating them.
+/// thread, keyed by event name and invocation. At most one dispatch job
+/// per key sits in the queue; later calls replace its payload, so a
+/// lagging owner coalesces repeats instead of accumulating them. Each
+/// entry records the runtime generation it was queued for, so a reload
+/// drops payloads that belong to the previous generation.
 pub(crate) type PendingNotifies =
-    Arc<Mutex<HashMap<(String, crate::Invocation), serde_json::Value>>>;
+    Arc<Mutex<HashMap<(String, crate::Invocation), (u64, serde_json::Value)>>>;
 
 /// Shared slot for [`PendingNotifies`].
 pub(crate) fn shared_pending_notifies() -> PendingNotifies {
@@ -343,6 +358,16 @@ impl EvalState {
         }
         lock(&self.ceilings).clear();
         *lock(&self.current_plugin) = None;
+    }
+
+    /// Forget the environment and ceiling of a plugin whose evaluation
+    /// failed, so a retry starts from a clean state instead of reusing
+    /// a half-populated environment.
+    pub(crate) fn forget_plugin(&self, lua: &Lua, name: &str) {
+        if let Some(key) = lock(&self.plugin_envs).remove(name) {
+            let _ = lua.remove_registry_value(key);
+        }
+        lock(&self.ceilings).remove(name);
     }
 }
 

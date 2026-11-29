@@ -1,6 +1,6 @@
 //! `PluginRuntime` inherent methods: eval, dispatch, registration snapshots, reload.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kage_core::SessionId;
 use kage_core::environment::Environment;
@@ -184,7 +184,10 @@ impl PluginRuntime {
         let key = (event_name.to_owned(), crate::Invocation::current());
         let queued = {
             let mut pending = lock(&self.pending_notifies);
-            pending.insert(key.clone(), payload.clone()).is_none()
+            let generation = self.notify_generation.load(Ordering::SeqCst);
+            pending
+                .insert(key.clone(), (generation, payload.clone()))
+                .is_none()
         };
         if !queued {
             return Ok(());
@@ -195,17 +198,22 @@ impl PluginRuntime {
             self.sink(),
             self.eval.script_budget,
         );
+        let current_generation = Arc::clone(&self.notify_generation);
         self.host.submit(move |lua| {
-            if let Some(payload) = lock(&pending).remove(&key) {
-                let result = watchdog::run(lua, budget, || {
-                    events::dispatch(lua, &name, &payload, &sink)
-                });
-                if let Err(err) = result {
-                    lock(&sink).log(
-                        crate::api::LogLevel::Error,
-                        &format!("{name} dispatch: {err}"),
-                    );
-                }
+            let Some((queued_generation, payload)) = lock(&pending).remove(&key) else {
+                return;
+            };
+            if queued_generation != current_generation.load(Ordering::SeqCst) {
+                return;
+            }
+            let result = watchdog::run(lua, budget, || {
+                events::dispatch(lua, &name, &payload, &sink)
+            });
+            if let Err(err) = result {
+                lock(&sink).log(
+                    crate::api::LogLevel::Error,
+                    &format!("{name} dispatch: {err}"),
+                );
             }
         })?;
         self.warn_queue_depth();
@@ -937,6 +945,11 @@ impl PluginRuntime {
         &self,
         plugins_dir: Option<&std::path::Path>,
     ) -> Result<crate::loader::LoadReport, PluginError> {
+        {
+            let mut pending = lock(&self.pending_notifies);
+            pending.clear();
+            self.notify_generation.fetch_add(1, Ordering::SeqCst);
+        }
         self.eval.reparse_grants()?;
         self.host.call(tasks::advance_generation)?;
         lock(&self.tools).clear();
@@ -948,10 +961,12 @@ impl PluginRuntime {
         lock(&self.command_overrides).clear();
         lock(&self.providers).clear();
         lock(&self.acp_agents).clear();
+        lock(&self.acp_owners).clear();
         lock(&self.mcp_servers).clear();
-        lock(&self.mcp_restart).clear();
-        lock(&self.pending_messages).clear();
-        lock(&self.session_ops).clear();
+        lock(&self.mcp_owners).clear();
+        drop_reloading_session(&mut lock(&self.mcp_restart));
+        drop_reloading_session(&mut lock(&self.pending_messages));
+        drop_reloading_session(&mut lock(&self.session_ops));
         *lock(&self.compact_request) = None;
         *lock(&self.fork_request) = None;
         *lock(&self.switch_request) = None;
@@ -961,6 +976,7 @@ impl PluginRuntime {
         lock(&self.terminal_hooks).clear();
         let eval = Arc::clone(&self.eval);
         let bridge = Arc::clone(&self.bridge);
+        let registrations = self.registrations();
         let dir = plugins_dir.map(std::path::Path::to_path_buf);
         self.host.call(move |lua| {
             schedule::clear(lua)?;
@@ -970,7 +986,39 @@ impl PluginRuntime {
             eval.keymaps.clear(lua)?;
             lock(&bridge).clear();
             eval.reset(lua);
-            crate::loader::load_on(lua, dir.as_deref(), &eval)
+            crate::loader::load_on(lua, dir.as_deref(), &eval, &registrations)
         })?
+    }
+
+    /// Handles to every registration surface, for the loader to roll a
+    /// failed plugin's additions back out.
+    pub(crate) fn registrations(&self) -> crate::loader::Registrations {
+        crate::loader::Registrations {
+            tools: Arc::clone(&self.tools),
+            tool_overrides: Arc::clone(&self.tool_overrides),
+            renames: Arc::clone(&self.renames),
+            commands: Arc::clone(&self.commands),
+            command_overrides: Arc::clone(&self.command_overrides),
+            providers: Arc::clone(&self.providers),
+            widgets: Arc::clone(&self.widgets),
+            status: Arc::clone(&self.status),
+            block_renderers: Arc::clone(&self.block_renderers),
+            autocomplete: Arc::clone(&self.autocomplete),
+            terminal_hooks: Arc::clone(&self.terminal_hooks),
+            acp_agents: Arc::clone(&self.acp_agents),
+            acp_owners: Arc::clone(&self.acp_owners),
+            mcp_servers: Arc::clone(&self.mcp_servers),
+            mcp_owners: Arc::clone(&self.mcp_owners),
+            keymaps: self.eval.keymaps.clone(),
+            slots: self.slots.clone(),
+        }
+    }
+}
+
+/// Drop queued work that belongs to the session reloading the runtime,
+/// leaving other sessions' work and work with no session in place.
+fn drop_reloading_session<T>(queue: &mut crate::invocation::Tagged<T>) {
+    if let Some(session) = crate::Invocation::current().session {
+        queue.retain(|(owner, _)| *owner != Some(session));
     }
 }

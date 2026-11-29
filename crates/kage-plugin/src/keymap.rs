@@ -123,6 +123,14 @@ pub(crate) struct Keymaps {
     sink: SharedHostLog,
 }
 
+/// A keymap table and the Lua handler tables that back it at one point
+/// in time.
+pub(crate) struct Snapshot {
+    table: Keymap,
+    handlers: Table,
+    owners: Table,
+}
+
 impl Keymaps {
     /// Bundle the shared state for [`install`].
     pub(crate) fn new(options: SharedOptions, current: CurrentPlugin, sink: SharedHostLog) -> Self {
@@ -225,6 +233,24 @@ impl Keymaps {
         lock(&self.table).clear();
         lua.set_named_registry_value(HANDLERS_KEY, lua.create_table()?)?;
         lua.set_named_registry_value(HANDLER_OWNERS_KEY, lua.create_table()?)
+    }
+
+    /// Copy the mappings and the Lua handler tables, so a failed plugin
+    /// load can put them back.
+    pub(crate) fn snapshot(&self, lua: &Lua) -> mlua::Result<Snapshot> {
+        Ok(Snapshot {
+            table: lock(&self.table).clone(),
+            handlers: copy_table(lua, HANDLERS_KEY)?,
+            owners: copy_table(lua, HANDLER_OWNERS_KEY)?,
+        })
+    }
+
+    /// Put a [`Snapshot`] taken before a failed plugin load back in
+    /// place, including the handlers its mappings refer to.
+    pub(crate) fn restore(&self, lua: &Lua, snapshot: Snapshot) -> mlua::Result<()> {
+        *lock(&self.table) = snapshot.table;
+        lua.set_named_registry_value(HANDLERS_KEY, snapshot.handlers)?;
+        lua.set_named_registry_value(HANDLER_OWNERS_KEY, snapshot.owners)
     }
 }
 
@@ -379,6 +405,16 @@ fn handlers(lua: &Lua) -> mlua::Result<Table> {
 
 fn handler_owners(lua: &Lua) -> mlua::Result<Table> {
     lua.named_registry_value(HANDLER_OWNERS_KEY)
+}
+
+fn copy_table(lua: &Lua, key: &str) -> mlua::Result<Table> {
+    let source: Table = lua.named_registry_value(key)?;
+    let copy = lua.create_table()?;
+    for pair in source.pairs::<Value, Value>() {
+        let (id, value) = pair?;
+        copy.raw_set(id, value)?;
+    }
+    Ok(copy)
 }
 
 fn drop_handler(lua: &Lua, mapping: Option<&Mapping>) -> mlua::Result<()> {

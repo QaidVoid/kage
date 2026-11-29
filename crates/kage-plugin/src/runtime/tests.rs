@@ -184,6 +184,63 @@ fn reload_dir_drops_pending_session_requests() {
 }
 
 #[test]
+fn reload_keeps_other_sessions_queued_work() {
+    use crate::Invocation;
+    use crate::messages::{PendingMessage, PendingRole};
+    use crate::sessions::PendingSessionOp;
+    use kage_core::SessionId;
+
+    let rt = PluginRuntime::new().unwrap();
+    let reloading = SessionId::new();
+    let other = SessionId::new();
+    let message = |text: &str| PendingMessage {
+        text: text.to_owned(),
+        trigger_turn: true,
+        deliver_as: PendingRole::User,
+    };
+    let label = |text: &str| PendingSessionOp::SetLabel {
+        anchor: "entry".to_owned(),
+        text: text.to_owned(),
+    };
+    Invocation::session(reloading).scope(|| {
+        lock(&rt.pending_messages).push((Some(reloading), message("for reloading")));
+        lock(&rt.session_ops).push((Some(reloading), label("reloading")));
+        lock(&rt.mcp_restart).push((Some(reloading), "reloading".to_owned()));
+    });
+    Invocation::session(other).scope(|| {
+        lock(&rt.pending_messages).push((Some(other), message("for other")));
+        lock(&rt.session_ops).push((Some(other), label("other")));
+        lock(&rt.mcp_restart).push((Some(other), "other".to_owned()));
+    });
+
+    let empty = tempfile::tempdir().unwrap();
+    Invocation::session(reloading)
+        .scope(|| rt.reload_dir(empty.path()))
+        .unwrap();
+
+    let messages = Invocation::session(other).scope(|| rt.take_pending_messages());
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert_eq!(messages[0].text, "for other");
+    assert_eq!(rt.take_pending_session_ops_for(other), [label("other")]);
+    assert_eq!(
+        Invocation::session(other).scope(|| rt.take_mcp_restarts()),
+        ["other"]
+    );
+    assert!(
+        Invocation::session(reloading)
+            .scope(|| rt.take_pending_messages())
+            .is_empty(),
+        "the reloading session's queued message should be dropped"
+    );
+    assert!(
+        Invocation::session(reloading)
+            .scope(|| rt.take_mcp_restarts())
+            .is_empty(),
+        "the reloading session's queued restart should be dropped"
+    );
+}
+
+#[test]
 fn reload_dir_clears_acp_and_mcp_registrations() {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
@@ -203,13 +260,17 @@ fn reload_dir_clears_acp_and_mcp_registrations() {
     assert_eq!(rt.registered_acp_agents().len(), 1);
     assert_eq!(rt.registered_mcp_servers().len(), 1);
     assert_eq!(rt.take_mcp_restarts(), ["m"]);
-    // Re-queue so the reload below must drop it.
-    rt.eval_plugin("a", "kage.mcp.restart('m')").unwrap();
+    let reloading = kage_core::SessionId::new();
+    crate::Invocation::session(reloading)
+        .scope(|| rt.eval_plugin("a", "kage.mcp.restart('m')"))
+        .unwrap();
     assert_eq!(rt.acp_permission(&serde_json::json!({})), Some(true));
 
     // Reload with the plugins gone: nothing may survive.
     let empty = tempfile::tempdir().unwrap();
-    rt.reload_dir(empty.path()).unwrap();
+    crate::Invocation::session(reloading)
+        .scope(|| rt.reload_dir(empty.path()))
+        .unwrap();
     assert!(
         rt.registered_acp_agents().is_empty(),
         "stale acp agents survived reload"

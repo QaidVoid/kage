@@ -187,7 +187,9 @@ impl PluginRuntimeBuilder {
         let widget_registry = registered_widgets();
         let status_map = shared_status();
         let acp_agents = shared_acp_agents();
+        let acp_owners = shared_acp_owners();
         let mcp_servers = shared_mcp_servers();
+        let mcp_owners = shared_mcp_owners();
         let mcp_restart = shared_mcp_restart();
         let usage_snapshot = shared_usage();
         let compact_slot = shared_compact_request();
@@ -250,9 +252,16 @@ impl PluginRuntimeBuilder {
         mcp::register(
             &cap_registry,
             Arc::clone(&mcp_servers),
+            Arc::clone(&mcp_owners),
             Arc::clone(&mcp_restart),
+            Arc::clone(&current_plugin),
         );
-        acp::register(&cap_registry, Arc::clone(&acp_agents));
+        acp::register(
+            &cap_registry,
+            Arc::clone(&acp_agents),
+            Arc::clone(&acp_owners),
+            Arc::clone(&current_plugin),
+        );
         let session_entries = session_write::shared_session_entries();
         let switch_request = session_write::shared_switch_request();
         let pending_notifies = shared_pending_notifies();
@@ -396,7 +405,9 @@ impl PluginRuntimeBuilder {
             widgets: widget_registry,
             status: status_map,
             acp_agents,
+            acp_owners,
             mcp_servers,
+            mcp_owners,
             mcp_restart,
             usage: usage_snapshot,
             compact_request: compact_slot,
@@ -414,6 +425,7 @@ impl PluginRuntimeBuilder {
             session_entries,
             switch_request,
             pending_notifies,
+            notify_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             environments,
         })
     }

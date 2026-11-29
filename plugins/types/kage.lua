@@ -1389,13 +1389,15 @@ function kage.register_provider(spec) end
 --- rate_limited, http, auth, unknown_model, decode.
 --- transport and rate_limited are retried; http is
 --- retried on 5xx, 408 and 429; the rest are permanent.
---- Pass a status for the http kind. An unknown kind
---- raises, naming the known ones.
+--- Pass a status for the http kind, and a retry_after
+--- in seconds for the rate_limited kind. An unknown
+--- kind raises, naming the known ones.
 --- Since API 2.
 ---@param kind string
 ---@param message string
 ---@param status integer? HTTP status, for the http kind.
-function kage.provider_error(kind, message, status) end
+---@param retry_after integer? Seconds to wait, for the rate_limited kind.
+function kage.provider_error(kind, message, status, retry_after) end
 
 --- Write a file under the workdir. Same restriction as
 --- read. Requires the `fs_write` capability; `kage.fs.read`

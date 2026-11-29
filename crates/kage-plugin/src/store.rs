@@ -60,7 +60,7 @@ pub(crate) fn install_base(lua: &Lua) -> Result<(), PluginError> {
 /// Attach a real `kage.store` onto a single plugin's `kage` proxy,
 /// backed by `path` (`<state_dir>/<stem>.json`). Each call loads and
 /// rewrites the file so state is durable across reloads; the parent
-/// directory is created lazily on first write. A write holds a lock on
+/// directory is created lazily on first write or delete. A write holds a lock on
 /// `<stem>.json.lock`, so writes from several runtimes or processes never
 /// drop each other's keys, and the wait for that lock is bounded, so a
 /// stuck holder raises instead of stalling the plugin.
@@ -129,12 +129,11 @@ fn load(path: &Path) -> mlua::Result<StoreMap> {
     }
 }
 
-/// Removes `key` from the store. A no-op when it is unset: nothing is
-/// created, nothing is written, and write-side setup cannot fail it.
+/// Removes `key` from the store. The removal runs inside the write
+/// lock, so a concurrent `set` cannot interleave with it and resurrect
+/// the key. A missing store file is not created, though the lock file
+/// is still taken.
 fn delete(path: &Path, key: &str) -> mlua::Result<()> {
-    if !load(path)?.contains_key(key) {
-        return Ok(());
-    }
     update(path, |map| map.remove(key).is_some())
 }
 
@@ -241,27 +240,46 @@ mod tests {
         assert_eq!(load(&path).unwrap().len(), 100);
     }
 
-    /// Deleting an unset key touches nothing: no directories, no lock
-    /// file, no rewrite of the store.
+    /// Deleting an unset key leaves an existing store untouched and
+    /// creates no store file when it is missing.
     #[test]
-    fn deleting_an_unset_key_is_a_pure_no_op() {
+    fn deleting_an_unset_key_leaves_the_store_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let nested = dir.path().join("nested");
-        delete(&nested.join("plugin.json"), "gone").unwrap();
-        assert!(!nested.exists(), "no directory is created");
+        let missing = nested.join("plugin.json");
+        delete(&missing, "gone").unwrap();
+        assert!(!missing.exists(), "no store file is created");
 
-        // An existing store is not locked either when the key is unset.
         let existing = dir.path().join("plugin.json");
         save(&existing, &StoreMap::from([("kept".to_owned(), 1.into())])).unwrap();
         delete(&existing, "gone").unwrap();
         assert_eq!(load(&existing).unwrap().len(), 1, "the store is untouched");
-        assert!(
-            !dir.path().join("plugin.json.lock").exists(),
-            "no lock file is created"
-        );
 
         delete(&existing, "kept").unwrap();
         assert!(load(&existing).unwrap().is_empty());
+    }
+
+    /// The removal takes the write lock, so a delete cannot run while a
+    /// concurrent set holds it and then remove a stale view of the map.
+    #[test]
+    fn deleting_an_unset_key_waits_for_the_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugin.json");
+        save(&path, &StoreMap::from([("kept".to_owned(), 1.into())])).unwrap();
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let holder = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        holder.lock().unwrap();
+        let error = delete(&path, "gone").unwrap_err();
+        assert!(error.to_string().contains("busy"), "{error}");
+        drop(holder);
+        delete(&path, "gone").unwrap();
+        assert_eq!(load(&path).unwrap().len(), 1);
     }
 
     /// A write whose lock another process holds gives up within the

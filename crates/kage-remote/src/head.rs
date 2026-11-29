@@ -122,11 +122,19 @@ pub fn read_head_with_timeout(
     stream: &mut TcpStream,
     timeout: Duration,
 ) -> Result<Head, HeadError> {
-    stream.set_read_timeout(Some(timeout))?;
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| HeadError::Timeout("deadline exceeds the clock range".to_owned()))?;
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
-    let start = Instant::now();
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(HeadError::Timeout(
+                "the request head missed its deadline".to_owned(),
+            ));
+        }
+        stream.set_read_timeout(Some(remaining))?;
         let n = match stream.read(&mut chunk) {
             Ok(n) => n,
             Err(e)
@@ -148,17 +156,17 @@ pub fn read_head_with_timeout(
             if end + 4 > HEAD_CAP {
                 return Err(HeadError::TooLarge);
             }
+            if Instant::now() >= deadline {
+                return Err(HeadError::Timeout(
+                    "the request head missed its deadline".to_owned(),
+                ));
+            }
             let leftover = buf.split_off(end + 4);
             buf.truncate(end);
             return parse_head(&buf, leftover);
         }
         if buf.len() > HEAD_CAP {
             return Err(HeadError::TooLarge);
-        }
-        if start.elapsed() >= timeout {
-            return Err(HeadError::Timeout(
-                "the request head missed its deadline".to_owned(),
-            ));
         }
     }
 }
@@ -405,6 +413,22 @@ mod tests {
             ),
             other => panic!("expected the whole-head deadline, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn head_completing_after_the_deadline_fails() {
+        let (mut client, mut server) = pair();
+        let budget = Duration::from_millis(400);
+        let writer = std::thread::spawn(move || {
+            client.write_all(b"GET /acp HTTP/1.1\r\nX: y").unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+            client.write_all(b"\r").unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = client.write_all(b"\n\r\n");
+        });
+        let error = read_head_with_timeout(&mut server, budget).unwrap_err();
+        writer.join().unwrap();
+        assert!(matches!(error, HeadError::Timeout(_)), "{error}");
     }
 
     #[test]

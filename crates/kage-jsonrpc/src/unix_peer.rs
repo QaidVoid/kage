@@ -27,7 +27,7 @@ const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_PENDING: usize = 256;
 const ADMISSION_INTERVAL: Duration = Duration::from_millis(10);
 const ERROR_REPLY_TIMEOUT: Duration = Duration::from_millis(100);
-const MAX_INBOUND_BUDGET: usize = 16 * 1024 * 1024;
+const MAX_INBOUND_BUDGET: usize = 64 * 1024 * 1024;
 
 /// Limits for inbound Unix peer messages, measured in encoded bytes including
 /// the newline. Parsed JSON allocation overhead and messages retained by the
@@ -35,7 +35,7 @@ const MAX_INBOUND_BUDGET: usize = 16 * 1024 * 1024;
 ///
 /// The default is a 1 MiB line limit and 8 queued items. Both values must be
 /// nonzero, the line limit may not exceed 8 MiB, queue capacity may not exceed
-/// 256, and their product may not exceed 16 MiB.
+/// 256, and their product may not exceed 64 MiB.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadLimits {
     /// Maximum encoded size of one incoming line, including its newline.
@@ -677,12 +677,12 @@ fn native_response(
 fn message(method: &str, params: serde_json::Value, id: Option<i64>) -> serde_json::Value {
     let mut object = serde_json::Map::new();
     object.insert("jsonrpc".into(), "2.0".into());
+    if let Some(id) = id {
+        object.insert("id".into(), id.into());
+    }
     object.insert("method".into(), method.into());
     if !params.is_null() {
         object.insert("params".into(), params);
-    }
-    if let Some(id) = id {
-        object.insert("id".into(), id.into());
     }
     serde_json::Value::Object(object)
 }

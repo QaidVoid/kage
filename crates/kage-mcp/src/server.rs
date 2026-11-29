@@ -19,13 +19,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use kage_core::CancelFlag;
 use kage_core::config::McpServer;
 use kage_core::environment::Environment;
 use kage_core::reaper;
 
-use kage_jsonrpc::{CancelNotice, Inbound, Peer, RpcError, connect_with};
+#[cfg(unix)]
+use kage_jsonrpc::OrderedInbound;
+#[cfg(not(unix))]
+use kage_jsonrpc::connect_with;
+#[cfg(unix)]
+use kage_jsonrpc::unix_peer::{self, DispatchError, RequestWaitOutcome, UnixPeer};
+use kage_jsonrpc::{CancelNotice, Inbound, Peer, RpcError};
 
 use crate::oauth::TokenSource;
 
@@ -47,6 +55,19 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const SERVER_REQUEST_DEADLINE: Duration = Duration::from_secs(60);
 
 const SERVER_REQUEST_QUEUE: usize = 8;
+
+/// How long a best-effort cancellation notice may wait for the pipe.
+#[cfg(unix)]
+const CANCEL_NOTICE_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// Inbound stdio lines keep the HTTP transport's 8 MiB cap. The 64 MiB
+/// wire budget allows eight queued lines at that size, leaving room for
+/// notices the server sends before its `initialize` response.
+#[cfg(unix)]
+const STDIO_READ_LIMITS: unix_peer::ReadLimits = unix_peer::ReadLimits {
+    max_line_bytes: 8 * 1024 * 1024,
+    inbound_capacity: 8,
+};
 
 /// The `notifications/cancelled` notice MCP expects when kage abandons
 /// a request. MCP forbids cancelling `initialize`, so that one gets none.
@@ -218,11 +239,156 @@ impl Drop for ProgressTicket {
     }
 }
 
+/// The transport a connection was opened over.
+#[derive(Clone)]
+enum McpPeer {
+    Generic(Peer),
+    #[cfg(unix)]
+    Unix {
+        peer: UnixPeer,
+        cancel_notice: Option<CancelNotice>,
+    },
+}
+
+impl McpPeer {
+    fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), RpcError> {
+        match self {
+            Self::Generic(peer) => peer.notify(method, params),
+            #[cfg(unix)]
+            Self::Unix { peer, .. } => peer.notify(method, params, Some(write_deadline()?), None),
+        }
+    }
+
+    fn respond(
+        &self,
+        id: &serde_json::Value,
+        outcome: Result<serde_json::Value, RpcError>,
+    ) -> Result<(), RpcError> {
+        match self {
+            Self::Generic(peer) => peer.respond(id, outcome),
+            #[cfg(unix)]
+            Self::Unix { peer, .. } => peer.respond(id, outcome, Some(write_deadline()?), None),
+        }
+    }
+
+    fn request_timeout(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, RpcError> {
+        match self {
+            Self::Generic(peer) => peer.request_timeout(method, params, timeout),
+            #[cfg(unix)]
+            Self::Unix {
+                peer,
+                cancel_notice,
+            } => {
+                let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+                    RpcError::internal("request deadline exceeds the clock range")
+                })?;
+                let request = peer.dispatch(method, params, Some(deadline), None)?;
+                let id = request.id();
+                match request.wait_typed(Some(deadline), None) {
+                    RequestWaitOutcome::Delivered { result, .. } => result,
+                    RequestWaitOutcome::LocalError(error) => {
+                        if error == RpcError::timed_out(method) {
+                            send_notice(peer, cancel_notice.as_ref(), id, method);
+                        }
+                        Err(error)
+                    }
+                    RequestWaitOutcome::Cancelled => Err(cancelled()),
+                }
+            }
+        }
+    }
+
+    fn request_cancellable(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        cancel: &CancelFlag,
+    ) -> Result<serde_json::Value, RpcError> {
+        match self {
+            Self::Generic(peer) => peer.request_cancellable(method, params, cancel),
+            #[cfg(unix)]
+            Self::Unix {
+                peer,
+                cancel_notice,
+            } => {
+                let request = match peer.dispatch_typed(
+                    method,
+                    params,
+                    Some(write_deadline()?),
+                    Some(cancel),
+                ) {
+                    Ok(request) => request,
+                    Err(DispatchError::Cancelled(_)) => return Err(cancelled()),
+                    Err(error) => return Err(error.into()),
+                };
+                let id = request.id();
+                match request.wait_typed(None, Some(cancel)) {
+                    RequestWaitOutcome::Delivered { result, .. } => result,
+                    RequestWaitOutcome::LocalError(error) => Err(error),
+                    RequestWaitOutcome::Cancelled => {
+                        send_notice(peer, cancel_notice.as_ref(), id, method);
+                        Err(cancelled())
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn write_deadline() -> Result<Instant, RpcError> {
+    Instant::now()
+        .checked_add(REQUEST_TIMEOUT)
+        .ok_or_else(|| RpcError::internal("write deadline exceeds the clock range"))
+}
+
+#[cfg(unix)]
+fn send_notice(peer: &UnixPeer, notice: Option<&CancelNotice>, id: i64, method: &str) {
+    if let Some((notice_method, params)) = notice.and_then(|build| build(id, method)) {
+        let Some(deadline) = Instant::now().checked_add(CANCEL_NOTICE_TIMEOUT) else {
+            return;
+        };
+        let _ = peer.notify(&notice_method, params, Some(deadline), None);
+    }
+}
+
+#[cfg(unix)]
+fn cancelled() -> RpcError {
+    RpcError::new(-32800, "request cancelled")
+}
+
+/// Server-initiated messages from either inbound queue shape.
+enum InboundStream {
+    Plain(std::sync::mpsc::Receiver<Inbound>),
+    #[cfg(unix)]
+    Ordered(std::sync::mpsc::Receiver<OrderedInbound>),
+}
+
+impl InboundStream {
+    fn recv(&self) -> Option<Inbound> {
+        match self {
+            Self::Plain(rx) => rx.recv().ok(),
+            #[cfg(unix)]
+            Self::Ordered(rx) => loop {
+                match rx.recv().ok()? {
+                    OrderedInbound::Message(message) => return Some(message),
+                    OrderedInbound::Barrier(marker) => marker.acknowledge(),
+                }
+            },
+        }
+    }
+}
+
 /// A live, initialized MCP connection (transport + drained
 /// notifications), independent of how the peer was created.
 pub struct McpConnection {
     server: String,
-    peer: Peer,
+    peer: McpPeer,
     changed: Arc<ListsChanged>,
     progress: ProgressRoutes,
     next_progress: AtomicU64,
@@ -272,6 +438,53 @@ impl McpConnection {
         server: impl Into<String>,
         peer: Peer,
         inbound: std::sync::mpsc::Receiver<Inbound>,
+        roots: &[std::path::PathBuf],
+        handler: Option<Arc<dyn ServerRequestHandler>>,
+        timeout: Duration,
+    ) -> Result<Self, McpError> {
+        Self::initialize_peer(
+            server,
+            McpPeer::Generic(peer),
+            InboundStream::Plain(inbound),
+            roots,
+            handler,
+            timeout,
+        )
+    }
+
+    /// Drive the handshake over an interruptible Unix pipe, where the
+    /// `initialize` request write observes the handshake deadline.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::initialize_with_timeout`].
+    #[cfg(unix)]
+    pub(crate) fn initialize_unix_with_timeout(
+        server: impl Into<String>,
+        peer: UnixPeer,
+        inbound: std::sync::mpsc::Receiver<OrderedInbound>,
+        roots: &[std::path::PathBuf],
+        handler: Option<Arc<dyn ServerRequestHandler>>,
+        timeout: Duration,
+        cancel_notice: Option<CancelNotice>,
+    ) -> Result<Self, McpError> {
+        Self::initialize_peer(
+            server,
+            McpPeer::Unix {
+                peer,
+                cancel_notice,
+            },
+            InboundStream::Ordered(inbound),
+            roots,
+            handler,
+            timeout,
+        )
+    }
+
+    fn initialize_peer(
+        server: impl Into<String>,
+        peer: McpPeer,
+        inbound: InboundStream,
         roots: &[std::path::PathBuf],
         handler: Option<Arc<dyn ServerRequestHandler>>,
         timeout: Duration,
@@ -341,7 +554,7 @@ impl McpConnection {
             let peer = peer.clone();
             std::thread::spawn(move || {
                 drain_inbound(
-                    inbound,
+                    &inbound,
                     &peer,
                     &changed,
                     &progress,
@@ -466,12 +679,6 @@ impl McpConnection {
         serde_json::json!({ "roots": entries })
     }
 
-    /// The underlying peer, for issuing `tools/list` / `tools/call`.
-    #[must_use]
-    pub fn peer(&self) -> &Peer {
-        &self.peer
-    }
-
     /// Take the "server announced its tool list changed" flag,
     /// resetting it to `false`. The result must be used: discarding
     /// it both loses the signal and clears the flag.
@@ -555,7 +762,7 @@ struct ServerJob {
     params: serde_json::Value,
 }
 
-fn answer_server_request(peer: &Peer, handler: &Arc<dyn ServerRequestHandler>, job: ServerJob) {
+fn answer_server_request(peer: &McpPeer, handler: &Arc<dyn ServerRequestHandler>, job: ServerJob) {
     let ServerJob { id, method, params } = job;
     let handler = Arc::clone(handler);
     let worker_method = method.clone();
@@ -583,15 +790,15 @@ fn answer_server_request(peer: &Peer, handler: &Arc<dyn ServerRequestHandler>, j
 }
 
 fn drain_inbound(
-    inbound: std::sync::mpsc::Receiver<Inbound>,
-    peer: &Peer,
+    inbound: &InboundStream,
+    peer: &McpPeer,
     changed: &ListsChanged,
     progress: &ProgressRoutes,
     roots_result: &serde_json::Value,
     has_handler: bool,
     server_requests: Option<&std::sync::mpsc::SyncSender<ServerJob>>,
 ) {
-    for msg in inbound {
+    while let Some(msg) = inbound.recv() {
         match msg {
             Inbound::Notification { method, params } => match method.as_str() {
                 "notifications/tools/list_changed" => {
@@ -832,28 +1039,52 @@ impl McpServerHandle {
             .take()
             .ok_or_else(|| McpError::NoStdio(name.clone()))?;
         let stderr = child.stderr.take().map(StderrTail::capture);
+        #[cfg(unix)]
+        let (peer, inbound) = match unix_peer::connect_ordered_with_limits(
+            BufReader::new(stdout),
+            stdin.into(),
+            STDIO_READ_LIMITS,
+        ) {
+            Ok((peer, inbound, _reader)) => (peer, inbound),
+            Err(source) => {
+                kill_process_group(&mut child);
+                let _ = child.wait();
+                return Err(McpError::Crashed {
+                    server: name,
+                    detail: format!("open the child's pipes: {source}"),
+                });
+            }
+        };
+        #[cfg(not(unix))]
         let (peer, inbound, _reader) =
             connect_with(BufReader::new(stdout), stdin, Some(cancel_notice()));
-        let conn = Arc::new(
-            match McpConnection::initialize_with_timeout(
-                name,
-                peer,
-                inbound,
-                roots,
-                handler,
-                startup_timeout,
-            ) {
-                Ok(conn) => conn,
-                // The handshake failed while `child` is still live on this
-                // stack, and dropping a `Child` does not kill it: kill the
-                // group here, or a silent server outlives the failed spawn.
-                Err(error) => {
-                    kill_process_group(&mut child);
-                    let _ = child.wait();
-                    return Err(error);
-                }
-            },
+        #[cfg(unix)]
+        let initialized = McpConnection::initialize_unix_with_timeout(
+            name,
+            peer,
+            inbound,
+            roots,
+            handler,
+            startup_timeout,
+            Some(cancel_notice()),
         );
+        #[cfg(not(unix))]
+        let initialized = McpConnection::initialize_with_timeout(
+            name,
+            peer,
+            inbound,
+            roots,
+            handler,
+            startup_timeout,
+        );
+        let conn = Arc::new(match initialized {
+            Ok(conn) => conn,
+            Err(error) => {
+                kill_process_group(&mut child);
+                let _ = child.wait();
+                return Err(error);
+            }
+        });
         Ok(Self {
             conn,
             child: Some(child),
@@ -968,6 +1199,10 @@ fn kill_process_group(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
+    #[cfg(unix)]
+    use std::io::BufRead as _;
+    #[cfg(unix)]
+    use std::os::fd::AsFd as _;
     use std::sync::Mutex;
     use std::thread;
 
@@ -1279,6 +1514,36 @@ mod tests {
         );
     }
 
+    /// A server may send logging notices before it answers `initialize`.
+    /// The reader must not block on the response barrier while the
+    /// handshake waits for that response.
+    #[cfg(unix)]
+    #[test]
+    fn notices_before_the_initialize_response_do_not_block_the_handshake() {
+        let script = r#"read -r line
+id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+printf '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"starting"}}\n'
+printf '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"ready"}}\n'
+printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id"
+exec sleep 30
+"#;
+        let cfg: McpServer =
+            serde_json::from_str(&format!(r#"{{"command":"sh","args":["-c",{script:?}]}}"#))
+                .unwrap();
+        let handle = McpServerHandle::spawn_with_startup_timeout(
+            "chatty",
+            &cfg,
+            &[],
+            None,
+            None,
+            Duration::from_secs(2),
+            &Environment::inherit(),
+        )
+        .expect("notices before the initialize response must not block the handshake");
+        assert_eq!(handle.connection().protocol_version(), PROTOCOL_VERSION);
+        drop(handle);
+    }
+
     #[test]
     fn tools_list_changed_sets_and_clears_flag() {
         let (conn, srv) = stub_server();
@@ -1511,6 +1776,236 @@ mod tests {
             matches!(&seen[0], Inbound::Request { method, .. } if method == "initialize"),
             "{seen:?}"
         );
+    }
+
+    #[cfg(unix)]
+    fn silent_unix_peer() -> (McpPeer, std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+        let (agent_read, client_write) = nix::unistd::pipe().unwrap();
+        let (client_read, agent_write) = nix::unistd::pipe().unwrap();
+        let (peer, _inbound, _reader) = unix_peer::connect_ordered(
+            BufReader::new(std::fs::File::from(client_read)),
+            client_write,
+        )
+        .expect("open the peer pipes");
+        (
+            McpPeer::Unix {
+                peer,
+                cancel_notice: Some(cancel_notice()),
+            },
+            agent_read,
+            agent_write,
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_write_returns_while_the_server_reads_nothing() {
+        let (peer, _agent_read, _agent_write) = silent_unix_peer();
+        let cancel = CancelFlag::new();
+        let watcher = cancel.clone();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let caller = thread::spawn(move || {
+            let error = peer
+                .request_cancellable(
+                    "tools/call",
+                    serde_json::json!({ "data": "x".repeat(4 * 1024 * 1024) }),
+                    &watcher,
+                )
+                .expect_err("the cancelled request must fail");
+            let _ = done_tx.send(error);
+        });
+        assert!(
+            done.recv_timeout(Duration::from_millis(100)).is_err(),
+            "the write must block while the server reads nothing"
+        );
+        cancel.cancel();
+        let error = done
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the blocked write must observe cancellation");
+        assert_eq!(error.code, -32800, "got {error}");
+        let _ = caller.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_deadline_bounds_a_blocked_write() {
+        let (peer, _agent_read, _agent_write) = silent_unix_peer();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let caller = thread::spawn(move || {
+            let started = Instant::now();
+            let error = peer
+                .request_timeout(
+                    "tools/call",
+                    serde_json::json!({ "data": "x".repeat(4 * 1024 * 1024) }),
+                    Duration::from_millis(100),
+                )
+                .expect_err("the timed-out request must fail");
+            let _ = done_tx.send((error, started.elapsed()));
+        });
+        let (error, elapsed) = done
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the deadline must bound the blocked write");
+        assert_eq!(error.code, -32000, "got {error}");
+        assert!(error.message.contains("timed out"), "got {error}");
+        assert!(
+            elapsed >= Duration::from_millis(100),
+            "returned before the deadline: {elapsed:?}"
+        );
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        let _ = caller.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_call_to_a_stalled_child_returns_promptly() {
+        let script = r#"read -r line
+id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id"
+exec sleep 30
+"#;
+        let cfg: McpServer =
+            serde_json::from_str(&format!(r#"{{"command":"sh","args":["-c",{script:?}]}}"#))
+                .unwrap();
+        let handle = McpServerHandle::spawn_with_startup_timeout(
+            "stalled",
+            &cfg,
+            &[],
+            None,
+            None,
+            Duration::from_secs(5),
+            &Environment::inherit(),
+        )
+        .expect("the child initializes");
+        let cancel = CancelFlag::new();
+        let watcher = cancel.clone();
+        let conn = Arc::clone(handle.connection());
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let caller = thread::spawn(move || {
+            let error = conn
+                .request_cancellable(
+                    "tools/call",
+                    serde_json::json!({ "data": "x".repeat(4 * 1024 * 1024) }),
+                    &watcher,
+                )
+                .expect_err("the cancelled call must fail");
+            let _ = done_tx.send(error);
+        });
+        assert!(
+            done.recv_timeout(Duration::from_millis(200)).is_err(),
+            "the write must block while the child is stalled"
+        );
+        cancel.cancel();
+        let error = done
+            .recv_timeout(Duration::from_secs(2))
+            .expect("cancellation must reach the stalled child's write");
+        let McpError::Rpc { source, .. } = error else {
+            panic!("expected an RPC failure, got {error:?}");
+        };
+        assert_eq!(source.code, -32800, "got {source}");
+        let _ = caller.join();
+        drop(handle);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_response_line_over_one_mib_fits_the_stdio_cap() {
+        let script = r#"read -r line
+id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"padding":"' "$id"
+head -c 2097152 /dev/zero | tr '\0' 'x'
+printf '"}}}\n'
+exec sleep 30
+"#;
+        let cfg: McpServer =
+            serde_json::from_str(&format!(r#"{{"command":"sh","args":["-c",{script:?}]}}"#))
+                .unwrap();
+        let handle = McpServerHandle::spawn_with_startup_timeout(
+            "large",
+            &cfg,
+            &[],
+            None,
+            None,
+            Duration::from_secs(5),
+            &Environment::inherit(),
+        )
+        .expect("a response line over 1 MiB must fit the stdio cap");
+        let padding = handle
+            .connection()
+            .server_capabilities()
+            .get("padding")
+            .and_then(serde_json::Value::as_str)
+            .expect("the large line must survive the handshake");
+        assert_eq!(padding.len(), 2 * 1024 * 1024);
+        drop(handle);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_notice_to_a_full_pipe_is_bounded() {
+        let (agent_read, client_write) = nix::unistd::pipe().unwrap();
+        let fill = nix::unistd::dup(&client_write).unwrap();
+        let (client_read, _agent_write) = nix::unistd::pipe().unwrap();
+        let (peer, _inbound, _reader) = unix_peer::connect_ordered(
+            BufReader::new(std::fs::File::from(client_read)),
+            client_write,
+        )
+        .unwrap();
+        loop {
+            match nix::unistd::write(&fill, &[b'x'; 4096]) {
+                Ok(_) => {}
+                Err(nix::errno::Errno::EAGAIN) => break,
+                Err(error) => panic!("fill the pipe: {error}"),
+            }
+        }
+        let started = Instant::now();
+        send_notice(&peer, Some(&cancel_notice()), 1, "tools/call");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the notice waited {:?}",
+            started.elapsed()
+        );
+        drop(agent_read);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_unix_request_sends_a_cancel_notice() {
+        let (agent_read, client_write) = nix::unistd::pipe().unwrap();
+        let (client_read, _agent_write) = nix::unistd::pipe().unwrap();
+        let (peer, _inbound, _reader) = unix_peer::connect_ordered(
+            BufReader::new(std::fs::File::from(client_read)),
+            client_write,
+        )
+        .unwrap();
+        let peer = McpPeer::Unix {
+            peer,
+            cancel_notice: Some(cancel_notice()),
+        };
+        let cancel = CancelFlag::new();
+        let watcher = cancel.clone();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let caller = thread::spawn(move || {
+            let result = peer.request_cancellable("tools/call", serde_json::json!({}), &watcher);
+            let _ = done_tx.send(result.is_err());
+        });
+        let mut input = BufReader::new(std::fs::File::from(agent_read));
+        let mut request_line = String::new();
+        input.read_line(&mut request_line).unwrap();
+        let request: serde_json::Value = serde_json::from_str(&request_line).unwrap();
+        cancel.cancel();
+        let mut fds = [nix::poll::PollFd::new(
+            input.get_ref().as_fd(),
+            nix::poll::PollFlags::POLLIN,
+        )];
+        let ready = nix::poll::poll(&mut fds, 2000u16).expect("poll for the notice");
+        assert!(ready > 0, "the cancel notice must arrive");
+        let mut notice_line = String::new();
+        input.read_line(&mut notice_line).unwrap();
+        let notice: serde_json::Value = serde_json::from_str(&notice_line).unwrap();
+        assert_eq!(notice["method"], "notifications/cancelled");
+        assert_eq!(notice["params"]["requestId"], request["id"]);
+        assert!(done.recv_timeout(Duration::from_secs(2)).unwrap());
+        let _ = caller.join();
     }
 
     /// A slow progress consumer must not hold the routes lock: while one

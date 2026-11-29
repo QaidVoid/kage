@@ -14,7 +14,7 @@
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -23,7 +23,8 @@ use crossbeam_channel::{Receiver, Select, Sender, TryRecvError, TrySendError, bo
 use tungstenite::Error as WsError;
 use tungstenite::Message;
 use tungstenite::handshake::derive_accept_key;
-use tungstenite::protocol::{Role, WebSocket, WebSocketConfig};
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, Role, WebSocket, WebSocketConfig};
 
 use crate::head::Head;
 use crate::{IDLE_TIMEOUT, MAX_MESSAGE, OUTGOING_CAP, PING_INTERVAL};
@@ -56,6 +57,10 @@ const DRAIN_BATCH: usize = 16;
 /// push the echo.
 const CLOSE_ECHO_GRACE: Duration = Duration::from_millis(50);
 
+/// How long the writer waits for the peer's close frame before it
+/// closes the socket.
+const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// Writes the `101` response for an authorized upgrade request and
 /// returns the connection as the reader and writer pair the agent
 /// serving loop consumes.
@@ -64,8 +69,9 @@ const CLOSE_ECHO_GRACE: Duration = Duration::from_millis(50);
 /// replaced. The writer buffers bytes through [`Write`] and publishes
 /// each [`Write::flush`] as one text frame. `subprotocol` is the
 /// accepted `Sec-WebSocket-Protocol` entry, echoed when present.
-/// Dropping the reader aborts the connection, shuts down the socket, and joins
-/// the transport workers. Queued outgoing messages may be discarded.
+/// Dropping the reader asks the transport to send a close frame, waits briefly
+/// for the peer's close, shuts down the socket, and joins the transport
+/// workers. Queued outgoing messages may be discarded.
 /// `connection_id` goes out as `Acp-Connection-Id`. The frame bytes
 /// read past the request head, [`Head::leftover`], seed the decoder so
 /// an early frame is never lost.
@@ -92,6 +98,7 @@ pub fn upgrade(
     let stop = Arc::new(Stop {
         sock: Arc::clone(&sock),
         cancel: Mutex::new(Some(cancel_tx)),
+        peer_closed: AtomicBool::new(false),
     });
     let mut ws_read = WebSocket::from_partially_read(
         ReaderWire {
@@ -118,8 +125,7 @@ pub fn upgrade(
         tx,
         bytes: Arc::clone(&bytes),
     };
-    let epoch = Instant::now();
-    let last_inbound = Arc::new(AtomicU64::new(0));
+    let (epoch, last_inbound) = (Instant::now(), Arc::new(AtomicU64::new(0)));
 
     let reader = {
         let worker_stop = Arc::clone(&stop);
@@ -225,23 +231,32 @@ fn send_upgrade_response(
 struct Stop {
     sock: Arc<TcpStream>,
     cancel: Mutex<Option<Sender<()>>>,
+    peer_closed: AtomicBool,
 }
 
 impl Stop {
-    fn shutdown(&self) {
+    /// Ask the writer to finish with a close handshake instead of
+    /// tearing the socket down at once.
+    fn request_close(&self) {
         self.cancel
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+    }
+
+    fn shutdown(&self) {
+        self.peer_closed.store(true, Ordering::Release);
+        self.request_close();
         let _ = self.sock.shutdown(Shutdown::Both);
     }
 }
 
 /// A bounded stream of newline-delimited messages that owns the transport workers.
 ///
-/// Dropping this reader aborts the transport and joins both worker threads.
-/// Queued outgoing messages may be discarded, including messages whose writer
-/// has already been flushed or dropped.
+/// Dropping this reader asks the transport to send a close frame, waits up to
+/// a short timeout for the peer's close, and joins both worker threads. Queued
+/// outgoing messages may be discarded, including messages whose writer has
+/// already been flushed or dropped.
 pub struct Incoming {
     rx: Receiver<Vec<u8>>,
     current: Vec<u8>,
@@ -273,6 +288,11 @@ impl Read for Incoming {
 
 impl Drop for Incoming {
     fn drop(&mut self) {
+        self.stop.request_close();
+        let deadline = Instant::now() + CLOSE_HANDSHAKE_TIMEOUT;
+        while !self.stop.peer_closed.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         self.stop.shutdown();
         for worker in self.workers.drain(..) {
             let _ = worker.join();
@@ -451,6 +471,7 @@ fn read_loop(
                 last_inbound.store(millis_since(epoch), Ordering::Release);
                 // The JSON-RPC line limit includes the appended newline.
                 if text.len() >= MAX_MESSAGE {
+                    close_oversize(ws);
                     break;
                 }
                 if text.contains('\n') {
@@ -470,6 +491,7 @@ fn read_loop(
                 last_inbound.store(millis_since(epoch), Ordering::Release);
             }
             Ok(Message::Close(_)) => {
+                stop.peer_closed.store(true, Ordering::Release);
                 let _ = ws.flush();
                 // Give the writer thread a moment to push the close
                 // echo before the socket goes down.
@@ -479,10 +501,27 @@ fn read_loop(
             Err(WsError::Io(e))
                 if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
             }
-            Err(_) => break,
+            Err(WsError::Capacity(_)) => {
+                close_oversize(ws);
+                break;
+            }
+            Err(_) => {
+                stop.peer_closed.store(true, Ordering::Release);
+                break;
+            }
         }
     }
     stop.shutdown();
+}
+
+/// Tell the peer that an inbound message exceeded the size cap before
+/// the socket goes down.
+fn close_oversize(ws: &mut WebSocket<ReaderWire>) {
+    let _ = ws.close(Some(CloseFrame {
+        code: CloseCode::Size,
+        reason: "message exceeds the inbound cap".into(),
+    }));
+    thread::sleep(CLOSE_ECHO_GRACE);
 }
 
 fn write_loop(
@@ -500,11 +539,10 @@ fn write_loop(
     let cancel_op = select.recv(cancel);
     let blobs_op = select.recv(blobs);
     let queue_op = select.recv(rx);
+    let mut graceful = false;
     loop {
-        if cancel
-            .try_recv()
-            .is_err_and(|e| e == TryRecvError::Disconnected)
-        {
+        if close_requested(cancel) {
+            graceful = true;
             break;
         }
         // Give control frames priority without starving messages or cancellation.
@@ -516,15 +554,24 @@ fn write_loop(
                 break;
             }
         }
-        if blobs_dead
-            || cancel.try_recv() == Err(TryRecvError::Disconnected)
-            || drain(&mut ws, rx, bytes)
-        {
+        if blobs_dead {
             break;
+        }
+        if close_requested(cancel) {
+            graceful = true;
+            break;
+        }
+        match drain(&mut ws, rx, bytes) {
+            Drain::Continue => {}
+            Drain::AgentGone => {
+                graceful = true;
+                break;
+            }
+            Drain::Failed => break,
         }
         let quiet = millis_since(epoch).saturating_sub(last_inbound.load(Ordering::Acquire));
         if Duration::from_millis(quiet) >= IDLE_TIMEOUT {
-            let _ = ws.close(None);
+            graceful = true;
             break;
         }
         if last_ping.elapsed() >= PING_INTERVAL {
@@ -540,6 +587,7 @@ fn write_loop(
         match select.select_timeout(wait) {
             Ok(op) if op.index() == cancel_op => {
                 let _ = op.recv(cancel);
+                graceful = true;
                 break;
             }
             Ok(op) if op.index() == blobs_op => {
@@ -560,25 +608,59 @@ fn write_loop(
             Ok(_) | Err(_) => {}
         }
     }
+    if graceful {
+        finish(&mut ws, stop);
+    } else {
+        stop.shutdown();
+    }
+}
+
+/// Whether the reader has asked the writer to close the connection.
+fn close_requested(cancel: &Receiver<()>) -> bool {
+    cancel
+        .try_recv()
+        .is_err_and(|e| e == TryRecvError::Disconnected)
+}
+
+/// Send a close frame, wait for the peer's close, then close the socket.
+/// A peer that never answers is reported and cut off after the timeout.
+fn finish(ws: &mut WebSocket<WriterWire>, stop: &Stop) {
+    let _ = ws.close(None);
+    let deadline = Instant::now() + CLOSE_HANDSHAKE_TIMEOUT;
+    while !stop.peer_closed.load(Ordering::Acquire) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if !stop.peer_closed.load(Ordering::Acquire) {
+        eprintln!("kage-remote: the peer did not answer the close handshake");
+    }
     stop.shutdown();
 }
 
-/// Sends a bounded batch of queued messages. Returns true when the loop
-/// must stop because the agent disconnected or a send failed.
-fn drain(ws: &mut WebSocket<WriterWire>, rx: &Receiver<Vec<u8>>, bytes: &Mutex<u64>) -> bool {
+/// Why a drain pass returned.
+enum Drain {
+    /// The queue may still hold messages.
+    Continue,
+    /// The agent dropped its writer.
+    AgentGone,
+    /// A message could not be sent.
+    Failed,
+}
+
+/// Sends a bounded batch of queued messages.
+fn drain(ws: &mut WebSocket<WriterWire>, rx: &Receiver<Vec<u8>>, bytes: &Mutex<u64>) -> Drain {
     for _ in 0..DRAIN_BATCH {
         match rx.try_recv() {
             Ok(message) => {
                 release(bytes, message.len());
                 if !send_frame(ws, message) {
-                    return true;
+                    return Drain::Failed;
                 }
             }
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => return true,
+            Err(TryRecvError::Empty) => return Drain::Continue,
+            Err(TryRecvError::Disconnected) => return Drain::AgentGone,
         }
     }
-    false
+    Drain::Continue
 }
 
 /// Sends every queued line as one text frame. A message that is not
@@ -633,16 +715,26 @@ mod tests {
     /// Starts [`write_loop`] against one end of a socket pair and
     /// hands back the harness and the client end.
     fn start_writer() -> (WriterHarness, TcpStream) {
+        start_writer_with_clock(Instant::now(), 0)
+    }
+
+    /// Starts [`write_loop`] with a chosen clock, so a test can make the
+    /// connection look idle.
+    fn start_writer_with_clock(
+        epoch: Instant,
+        last_inbound_value: u64,
+    ) -> (WriterHarness, TcpStream) {
         let (client, server) = socket_pair();
         let (queue, rx) = bounded(4);
         let (blobs, blob_rx) = bounded::<Vec<u8>>(8);
         let bytes = Arc::new(Mutex::new(0));
-        let last_inbound = Arc::new(AtomicU64::new(0));
+        let last_inbound = Arc::new(AtomicU64::new(last_inbound_value));
         let sock = Arc::new(server);
         let (cancel_tx, cancel_rx) = bounded(0);
         let stop = Arc::new(Stop {
             sock: Arc::clone(&sock),
             cancel: Mutex::new(Some(cancel_tx)),
+            peer_closed: AtomicBool::new(false),
         });
         let loop_stop = Arc::clone(&stop);
         let wire_sock = Arc::clone(&sock);
@@ -659,7 +751,7 @@ mod tests {
                 &bytes,
                 &loop_stop,
                 &cancel_rx,
-                (Instant::now(), &last_inbound),
+                (epoch, &last_inbound),
             );
         });
         (
@@ -684,6 +776,7 @@ mod tests {
         let stop = Arc::new(Stop {
             sock: Arc::clone(&sock),
             cancel: Mutex::new(Some(cancel_tx)),
+            peer_closed: AtomicBool::new(false),
         });
         let (inbound_tx, inbound_rx) = bounded(1);
         let inbound_cancel = cancel_rx.clone();
@@ -760,7 +853,7 @@ mod tests {
             Role::Server,
             Some(config()),
         );
-        assert!(!drain(&mut ws, &rx, &bytes));
+        assert!(matches!(drain(&mut ws, &rx, &bytes), Drain::Continue));
         assert_eq!(rx.len(), DRAIN_BATCH);
         assert_eq!(*bytes.lock().unwrap(), DRAIN_BATCH as u64);
     }
@@ -773,6 +866,7 @@ mod tests {
         let stop = Stop {
             sock: Arc::clone(&sock),
             cancel: Mutex::new(Some(cancel_tx)),
+            peer_closed: AtomicBool::new(false),
         };
         let (blobs, _rx) = bounded(1);
         blobs.send(vec![1]).unwrap();
@@ -809,6 +903,7 @@ mod tests {
         let stop = Arc::new(Stop {
             sock: Arc::clone(&sock),
             cancel: Mutex::new(Some(cancel_tx)),
+            peer_closed: AtomicBool::new(false),
         });
         let (blobs, _blob_rx) = bounded(1);
         let (tx, rx) = bounded(1);
@@ -864,6 +959,61 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_write_does_not_block_incoming_drop() {
+        let (client, server) = socket_pair();
+        server
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let sock = Arc::new(server);
+        let (queue, rx) = bounded::<Vec<u8>>(1);
+        let (_blobs, blob_rx) = bounded::<Vec<u8>>(8);
+        let bytes = Arc::new(Mutex::new(0));
+        let last_inbound = Arc::new(AtomicU64::new(0));
+        let (cancel_tx, cancel_rx) = bounded(0);
+        let stop = Arc::new(Stop {
+            sock: Arc::clone(&sock),
+            cancel: Mutex::new(Some(cancel_tx)),
+            peer_closed: AtomicBool::new(false),
+        });
+        let loop_stop = Arc::clone(&stop);
+        let wire_sock = Arc::clone(&sock);
+        let writer = thread::spawn(move || {
+            let ws = WebSocket::from_raw_socket(
+                WriterWire { sock: wire_sock },
+                Role::Server,
+                Some(config()),
+            );
+            write_loop(
+                ws,
+                &blob_rx,
+                &rx,
+                &bytes,
+                &loop_stop,
+                &cancel_rx,
+                (Instant::now(), &last_inbound),
+            );
+        });
+        queue.send(vec![b'x'; 16 * 1024 * 1024]).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let (_inbound_tx, inbound_rx) = bounded(1);
+        let incoming = Incoming {
+            rx: inbound_rx,
+            current: Vec::new(),
+            offset: 0,
+            stop,
+            workers: vec![writer],
+        };
+        let started = Instant::now();
+        drop(incoming);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "drop waited {:?}",
+            started.elapsed()
+        );
+        drop(client);
+    }
+
+    #[test]
     fn oversized_unflushed_frame_closes_connection() {
         let (mut client, server) = socket_pair();
         let (tx, _rx) = bounded(1);
@@ -876,6 +1026,7 @@ mod tests {
             stop: Arc::new(Stop {
                 sock: Arc::new(server),
                 cancel: Mutex::new(None),
+                peer_closed: AtomicBool::new(false),
             }),
             failed: false,
         };
@@ -945,6 +1096,7 @@ mod tests {
         let stop = Arc::new(Stop {
             sock: Arc::clone(&sock),
             cancel: Mutex::new(Some(cancel_tx)),
+            peer_closed: AtomicBool::new(false),
         });
         let reader_stop = Arc::clone(&stop);
         let wire_sock = Arc::clone(&sock);
@@ -974,5 +1126,99 @@ mod tests {
         let _ = peer.close(None);
         reader.join().unwrap();
         drop(blob_rx);
+    }
+
+    /// Reads frames until a close arrives, ignoring control frames.
+    fn read_close(peer: &mut WebSocket<TcpStream>) -> Option<CloseFrame> {
+        loop {
+            match peer.read().unwrap() {
+                Message::Close(frame) => return frame,
+                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                other => panic!("expected a close frame, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_idle_connection_sends_a_close_frame() {
+        let epoch = Instant::now()
+            .checked_sub(IDLE_TIMEOUT + Duration::from_secs(1))
+            .unwrap();
+        let (writer, client) = start_writer_with_clock(epoch, 0);
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut peer = WebSocket::from_raw_socket(client, Role::Client, None);
+        let _ = read_close(&mut peer);
+        let _ = peer.close(None);
+        writer.thread.join().unwrap();
+    }
+
+    #[test]
+    fn disconnecting_the_agent_sends_a_close_frame() {
+        let (writer, client) = start_writer();
+        let WriterHarness { queue, thread, .. } = writer;
+        drop(queue);
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut peer = WebSocket::from_raw_socket(client, Role::Client, None);
+        let _ = read_close(&mut peer);
+        let _ = peer.close(None);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn an_oversized_frame_closes_with_a_size_close_frame() {
+        let (client, server) = socket_pair();
+        let sock = Arc::new(server);
+        let (blobs, blob_rx) = bounded::<Vec<u8>>(8);
+        let (cancel_tx, cancel_rx) = bounded(0);
+        let stop = Arc::new(Stop {
+            sock: Arc::clone(&sock),
+            cancel: Mutex::new(Some(cancel_tx)),
+            peer_closed: AtomicBool::new(false),
+        });
+        let drain_sock = Arc::clone(&sock);
+        let drain = thread::spawn(move || {
+            while let Ok(blob) = blob_rx.recv() {
+                if (&*drain_sock).write_all(&blob).is_err() {
+                    break;
+                }
+            }
+        });
+        let (inbound, _inbound_rx) = bounded(4);
+        let reader_stop = Arc::clone(&stop);
+        let wire_sock = Arc::clone(&sock);
+        let reader = thread::spawn(move || {
+            let mut ws = WebSocket::from_raw_socket(
+                ReaderWire {
+                    sock: wire_sock,
+                    blobs,
+                    cancel: cancel_rx.clone(),
+                },
+                Role::Server,
+                Some(
+                    WebSocketConfig::default()
+                        .max_message_size(Some(64))
+                        .max_frame_size(Some(64)),
+                ),
+            );
+            read_loop(
+                &mut ws,
+                &inbound,
+                &reader_stop,
+                &cancel_rx,
+                Instant::now(),
+                &AtomicU64::new(0),
+            );
+        });
+        let mut peer = WebSocket::from_raw_socket(client, Role::Client, None);
+        peer.send(Message::text("x".repeat(128))).unwrap();
+        let frame = read_close(&mut peer).expect("a close frame carries the size code");
+        assert_eq!(frame.code, CloseCode::Size);
+        let _ = peer.close(None);
+        reader.join().unwrap();
+        drain.join().unwrap();
     }
 }

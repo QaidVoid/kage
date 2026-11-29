@@ -13,6 +13,7 @@ use common::{TIMEOUT, connect_client, fresh_token, serve_upgraded};
 use kage_jsonrpc::Inbound;
 use kage_remote::MAX_MESSAGE;
 use tungstenite::Message;
+use tungstenite::protocol::frame::coding::CloseCode;
 
 fn request(id: u64) -> String {
     format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping","params":{{}}}}"#)
@@ -154,6 +155,17 @@ fn inbound_message_cap_is_exclusive() {
     was_closed
         .recv_timeout(TIMEOUT)
         .expect("a frame at the cap must close the inbound stream without being delivered");
+    let frame = loop {
+        match client.read().unwrap() {
+            Message::Close(frame) => break frame,
+            Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+            other => panic!("expected a close frame, got {other:?}"),
+        }
+    };
+    assert_eq!(
+        frame.expect("the close frame carries a code").code,
+        CloseCode::Size
+    );
 }
 
 #[test]

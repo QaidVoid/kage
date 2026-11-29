@@ -77,8 +77,12 @@ pub struct RpcError {
     pub message: String,
 }
 
-/// Code of [`RpcError::not_sent`]: implementation-defined, never sent.
-const NOT_SENT: i64 = -32_090;
+/// Code of [`RpcError::not_sent`]: implementation-defined, outside the
+/// JSON-RPC reserved range, never sent.
+const NOT_SENT: i64 = -40_090;
+
+/// Prefix of every message built by [`RpcError::not_sent`].
+const NOT_SENT_PREFIX: &str = "not sent: ";
 
 impl RpcError {
     /// Build an error with an arbitrary code.
@@ -120,13 +124,14 @@ impl RpcError {
     /// fine. Local only; a peer never sends it.
     #[must_use]
     pub fn not_sent(reason: impl std::fmt::Display) -> Self {
-        Self::new(NOT_SENT, format!("not sent: {reason}"))
+        Self::new(NOT_SENT, format!("{NOT_SENT_PREFIX}{reason}"))
     }
 
-    /// Whether this is a [`Self::not_sent`] error.
+    /// Whether this is a [`Self::not_sent`] error. A remote error with the
+    /// same code but another message is not a local sentinel.
     #[must_use]
     pub fn is_not_sent(&self) -> bool {
-        self.code == NOT_SENT
+        self.code == NOT_SENT && self.message.starts_with(NOT_SENT_PREFIX)
     }
 
     fn from_value(value: &serde_json::Value) -> Self {
@@ -486,7 +491,7 @@ impl Peer {
         params: serde_json::Value,
         ordered: bool,
     ) -> Result<(i64, Receiver<PendingReply>), RpcError> {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let id = self.allocate_request_id()?;
         let (tx, rx) = crossbeam_channel::bounded(1);
         {
             let mut pending = lock(&self.pending);
@@ -507,6 +512,12 @@ impl Peer {
             return Err(e);
         }
         Ok((id, rx))
+    }
+
+    fn allocate_request_id(&self) -> Result<i64, RpcError> {
+        self.next_id
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |id| id.checked_add(1))
+            .map_err(|_| RpcError::internal("request IDs exhausted"))
     }
 
     /// Give up on request `id` and return the -32800 error. The
@@ -828,34 +839,40 @@ fn route_line(peer: &ReaderPeer, pending: &Pending, in_tx: &InboundSender, line:
         )
         .is_ok();
     };
-    let id = obj.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    let version_ok = obj.get("jsonrpc").and_then(serde_json::Value::as_str) == Some("2.0");
     match obj.get("method") {
-        Some(serde_json::Value::String(method)) => {
-            let params = obj
-                .get("params")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            let inbound = if id.is_null() {
-                Inbound::Notification {
-                    method: method.clone(),
-                    params,
+        Some(method) => {
+            let id = match obj.get("id") {
+                None => None,
+                Some(id) if valid_request_id(id) => Some(id.clone()),
+                Some(_) => return invalid_request(peer, None, "id must be a string or integer"),
+            };
+            let Some(method) = method.as_str() else {
+                return reject_envelope(peer, id.as_ref(), "method must be a string");
+            };
+            if !version_ok {
+                return reject_envelope(peer, id.as_ref(), "jsonrpc must be \"2.0\"");
+            }
+            let params = match obj.get("params") {
+                None => serde_json::Value::Null,
+                Some(params) if valid_params(params) => params.clone(),
+                Some(_) => {
+                    return reject_envelope(peer, id.as_ref(), "params must be an object or array");
                 }
-            } else {
-                Inbound::Request {
+            };
+            let inbound = match id {
+                Some(id) => Inbound::Request {
                     id,
-                    method: method.clone(),
+                    method: method.to_owned(),
                     params,
-                }
+                },
+                None => Inbound::Notification {
+                    method: method.to_owned(),
+                    params,
+                },
             };
             in_tx.send(inbound)
         }
-        Some(_) => reply_error(
-            peer,
-            &id,
-            -32600,
-            "invalid request: method must be a string",
-        )
-        .is_ok(),
         None => match obj.get("id") {
             // A response-shaped message: an id member and no method.
             // The spec forbids replying to a response, so an id that
@@ -867,15 +884,39 @@ fn route_line(peer: &ReaderPeer, pending: &Pending, in_tx: &InboundSender, line:
                 }
                 true
             }
-            None => reply_error(
-                peer,
-                &id,
-                -32600,
-                "invalid request: missing method or response id",
-            )
-            .is_ok(),
+            None => invalid_request(peer, None, "missing method or response id"),
         },
     }
+}
+
+fn valid_request_id(value: &serde_json::Value) -> bool {
+    value.is_string() || value.as_i64().is_some() || value.as_u64().is_some()
+}
+
+fn valid_params(value: &serde_json::Value) -> bool {
+    value.is_null() || value.is_object() || value.is_array()
+}
+
+/// Reject a malformed request envelope. A notification gets no reply, because
+/// JSON-RPC forbids answering one, while a request gets a -32600 error.
+fn reject_envelope(peer: &ReaderPeer, id: Option<&serde_json::Value>, message: &str) -> bool {
+    match id {
+        Some(id) => invalid_request(peer, Some(id), message),
+        None => true,
+    }
+}
+
+/// Reject an untrusted request envelope. A null reply id is used when the
+/// request id cannot be trusted. The connection stays usable when the error
+/// reply is written.
+fn invalid_request(peer: &ReaderPeer, id: Option<&serde_json::Value>, message: &str) -> bool {
+    reply_error(
+        peer,
+        id.unwrap_or(&serde_json::Value::Null),
+        -32600,
+        format!("invalid request: {message}"),
+    )
+    .is_ok()
 }
 
 /// Route a response-shaped object by i64 id. Unknown or late ids are
@@ -896,16 +937,25 @@ fn route_response(
             );
         }
         let outcome = match (obj.get("error"), obj.get("result")) {
-            (Some(err), None)
-                if err.get("code").is_some_and(|code| {
-                    code.as_i64().is_some()
-                        || code.as_u64().is_some()
-                        || code.as_f64().is_some_and(|number| number.fract() == 0.0)
-                }) && err
+            (Some(err), None) => {
+                if err
                     .get("message")
                     .and_then(serde_json::Value::as_str)
-                    .is_some() =>
-            {
+                    .is_none()
+                {
+                    return reject_invalid_response(
+                        pending,
+                        id,
+                        "invalid response: error message must be a string",
+                    );
+                }
+                if !err.get("code").is_some_and(is_integral_code) {
+                    return reject_invalid_response(
+                        pending,
+                        id,
+                        "invalid response: error code must be an integer",
+                    );
+                }
                 Err(RpcError::from_value(err))
             }
             (None, Some(result)) => Ok(result.clone()),
@@ -941,6 +991,10 @@ fn route_response(
         }
     }
     true
+}
+
+fn is_integral_code(code: &serde_json::Value) -> bool {
+    code.as_i64().is_some() || code.as_u64().is_some()
 }
 
 fn reject_invalid_response(pending: &Pending, id: i64, message: &str) -> bool {
@@ -1179,7 +1233,12 @@ mod tests {
         let id = serde_json::from_str::<serde_json::Value>(&line).unwrap()["id"].clone();
         let mut output = server;
         for _ in 0..=INBOUND_CAP {
-            writeln!(output, "{}", serde_json::json!({"method": "update"})).unwrap();
+            writeln!(
+                output,
+                "{}",
+                serde_json::json!({"jsonrpc": "2.0", "method": "update"})
+            )
+            .unwrap();
         }
         writeln!(
             output,
@@ -1230,14 +1289,14 @@ mod tests {
         writeln!(
             output,
             "{}",
-            serde_json::json!({"jsonrpc":"2.0", "method":"update", "params": 1})
+            serde_json::json!({"jsonrpc":"2.0", "method":"update", "params": {"n": 1}})
         )
         .unwrap();
         writeln!(output, "{}", serde_json::json!({"jsonrpc":"2.0", "id":ids["second"], "error":{"code": -1, "message":"bad"}})).unwrap();
         writeln!(
             output,
             "{}",
-            serde_json::json!({"jsonrpc":"2.0", "method":"update", "params": 2})
+            serde_json::json!({"jsonrpc":"2.0", "method":"update", "params": {"n": 2}})
         )
         .unwrap();
         writeln!(
@@ -1258,7 +1317,7 @@ mod tests {
         assert_eq!(result.unwrap(), 42);
         let first = barrier.unwrap();
         assert!(
-            matches!(incoming.recv().unwrap(), OrderedInbound::Message(Inbound::Notification { params, .. }) if params == 1)
+            matches!(incoming.recv().unwrap(), OrderedInbound::Message(Inbound::Notification { params, .. }) if params == serde_json::json!({"n": 1}))
         );
         let OrderedInbound::Barrier(marker) = incoming.recv().unwrap() else {
             panic!("expected marker")
@@ -1266,7 +1325,7 @@ mod tests {
         marker.acknowledge();
         second.wait().unwrap();
         assert!(
-            matches!(incoming.recv().unwrap(), OrderedInbound::Message(Inbound::Notification { params, .. }) if params == 2)
+            matches!(incoming.recv().unwrap(), OrderedInbound::Message(Inbound::Notification { params, .. }) if params == serde_json::json!({"n": 2}))
         );
         let OrderedInbound::Barrier(marker) = incoming.recv().unwrap() else {
             panic!("expected marker")
@@ -1712,7 +1771,7 @@ mod tests {
         let mut out = BufReader::new(out_r);
         let pad = usize::try_from(MAX_LINE / 2).unwrap();
         let raw = format!(
-            "{{\"id\":77,\"method\":\"giant\",\"params\":{{\"pad\":\"{}\"}}}}\n",
+            "{{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"giant\",\"params\":{{\"pad\":\"{}\"}}}}\n",
             "p".repeat(pad),
         );
         assert!(
@@ -1754,7 +1813,7 @@ mod tests {
     #[test]
     fn batch_and_scalar_get_32600() {
         let (_peer, mut in_w, mut out, _h) = recorded(None);
-        for raw in ["[1, 2]\n", "42\n", "{\"method\":42,\"id\":7}\n"] {
+        for raw in ["[1, 2]\n", "42\n"] {
             in_w.write_all(raw.as_bytes()).unwrap();
         }
         let mut reply = String::new();
@@ -1766,14 +1825,258 @@ mod tests {
         reply.clear();
         out.read_line(&mut reply).unwrap();
         assert!(reply.contains("-32600"), "{reply}");
-        reply.clear();
-        out.read_line(&mut reply).unwrap();
-        assert!(
-            reply.contains("-32600")
-                && reply.contains("\"id\":7")
-                && reply.contains("method must be a string"),
-            "{reply}"
+    }
+
+    #[test]
+    fn invalid_request_envelopes_get_a_null_id_error_and_the_connection_survives() {
+        let (in_r, mut in_w) = std::io::pipe().unwrap();
+        let (out_r, out_w) = std::io::pipe().unwrap();
+        let (peer, inbound, _h) = connect(BufReader::new(in_r), out_w);
+        let mut out = BufReader::new(out_r);
+        let malformed = [
+            (
+                r#"{"jsonrpc":"1.0","id":1,"method":"ping","params":{}}"#,
+                serde_json::json!(1),
+            ),
+            (
+                r#"{"id":1,"method":"ping","params":{}}"#,
+                serde_json::json!(1),
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":true,"method":"ping","params":{}}"#,
+                serde_json::Value::Null,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":{},"method":"ping","params":{}}"#,
+                serde_json::Value::Null,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":null,"method":"ping","params":{}}"#,
+                serde_json::Value::Null,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":42}"#,
+                serde_json::json!(1),
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":42,"params":{}}"#,
+                serde_json::json!(1),
+            ),
+            (r#"{"jsonrpc":"2.0","params":{}}"#, serde_json::Value::Null),
+        ];
+        for (line, expected_id) in malformed {
+            writeln!(in_w, "{line}").unwrap();
+            let reply = next_line(&mut out);
+            assert_eq!(reply["id"], expected_id, "{reply}");
+            assert_eq!(reply["error"]["code"], -32600, "{reply}");
+        }
+        assert!(matches!(
+            inbound.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        let line = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "ok",
+            "method": "ping",
+            "params": {}
+        });
+        writeln!(in_w, "{line}").unwrap();
+        match inbound.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Inbound::Request { id, method, .. } => {
+                assert_eq!(id, serde_json::json!("ok"));
+                assert_eq!(method, "ping");
+                peer.respond(&id, Ok(serde_json::json!(true))).unwrap();
+            }
+            Inbound::Notification { .. } => panic!("expected a request"),
+        }
+        let reply = next_line(&mut out);
+        assert_eq!(reply["id"], serde_json::json!("ok"));
+        assert_eq!(reply["result"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn malformed_notifications_get_no_reply() {
+        let (in_r, mut in_w) = std::io::pipe().unwrap();
+        let (out_r, out_w) = std::io::pipe().unwrap();
+        let (peer, inbound, _h) = connect(BufReader::new(in_r), out_w);
+        let mut out = BufReader::new(out_r);
+        for line in [
+            r#"{"jsonrpc":"1.0","method":"note","params":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"note","params":42}"#,
+            r#"{"jsonrpc":"2.0","method":42,"params":{}}"#,
+        ] {
+            writeln!(in_w, "{line}").unwrap();
+        }
+        let line = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": "ok",
+            "method": "ping",
+            "params": {}
+        });
+        writeln!(in_w, "{line}").unwrap();
+        match inbound.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Inbound::Request { id, .. } => {
+                peer.respond(&id, Ok(serde_json::json!(true))).unwrap();
+            }
+            Inbound::Notification { .. } => panic!("expected a request"),
+        }
+        let reply = next_line(&mut out);
+        assert_eq!(reply["id"], serde_json::json!("ok"), "{reply}");
+        assert_eq!(reply["result"], serde_json::json!(true), "{reply}");
+        assert!(inbound.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn a_deeply_nested_frame_is_a_parse_error_and_the_connection_survives() {
+        let (in_r, mut in_w) = std::io::pipe().unwrap();
+        let (out_r, out_w) = std::io::pipe().unwrap();
+        let (peer, inbound, _h) = connect(BufReader::new(in_r), out_w);
+        let mut out = BufReader::new(out_r);
+        let depth = 200;
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{}{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
         );
+        writeln!(in_w, "{line}").unwrap();
+        let reply = next_line(&mut out);
+        assert_eq!(reply["id"], serde_json::Value::Null);
+        assert_eq!(reply["error"]["code"], -32700);
+        assert!(matches!(
+            inbound.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        let line = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "ping",
+            "params": {}
+        });
+        writeln!(in_w, "{line}").unwrap();
+        match inbound.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Inbound::Request { id, .. } => {
+                peer.respond(&id, Ok(serde_json::json!(true))).unwrap();
+            }
+            Inbound::Notification { .. } => panic!("expected a request"),
+        }
+        let reply = next_line(&mut out);
+        assert_eq!(reply["id"], serde_json::json!(2));
+        assert_eq!(reply["result"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn an_inbound_request_may_share_a_pending_outbound_id() {
+        let (in_r, mut in_w) = std::io::pipe().unwrap();
+        let (out_r, out_w) = std::io::pipe().unwrap();
+        let (peer, inbound, _h) = connect(BufReader::new(in_r), out_w);
+        let mut out = BufReader::new(out_r);
+        let (id, reply) = peer.start("mine", serde_json::Value::Null, false).unwrap();
+        assert_eq!(next_line(&mut out)["id"], id);
+        writeln!(
+            in_w,
+            "{}",
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "theirs", "params": {}})
+        )
+        .unwrap();
+        let inbound_id = match inbound.recv_timeout(Duration::from_secs(2)).unwrap() {
+            Inbound::Request {
+                id: inbound_id,
+                method,
+                ..
+            } => {
+                assert_eq!(method, "theirs");
+                inbound_id
+            }
+            Inbound::Notification { .. } => panic!("expected a request"),
+        };
+        assert_eq!(inbound_id, serde_json::json!(id));
+        peer.respond(&inbound_id, Ok(serde_json::json!(true)))
+            .unwrap();
+        let answer = next_line(&mut out);
+        assert_eq!(answer["id"], serde_json::json!(id));
+        assert_eq!(answer["result"], serde_json::json!(true));
+        writeln!(
+            in_w,
+            "{}",
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "result": 7})
+        )
+        .unwrap();
+        let (result, _) = reply
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .into_legacy();
+        assert_eq!(result.unwrap(), serde_json::json!(7));
+    }
+
+    #[test]
+    fn a_response_with_both_result_and_error_is_rejected() {
+        let pending: Pending = Arc::new(Mutex::new(PendingState::default()));
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        lock(&pending)
+            .requests
+            .insert(7, PendingRequest { tx, ordered: false });
+        let obj: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+            r#"{"jsonrpc":"2.0","id":7,"result":1,"error":{"code":-1,"message":"x"}}"#,
+        )
+        .unwrap();
+        let (in_tx, _in_rx) = mpsc::sync_channel(1);
+        assert!(!route_response(
+            &pending,
+            &InboundSender::Plain(in_tx),
+            7,
+            &obj
+        ));
+        let error = rx.recv().unwrap().into_legacy().0.unwrap_err();
+        assert_eq!(error.code, -32600);
+        assert!(error.message.contains("result or error"), "{error}");
+    }
+
+    #[test]
+    fn a_fractional_error_code_is_an_invalid_response() {
+        let pending: Pending = Arc::new(Mutex::new(PendingState::default()));
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        lock(&pending)
+            .requests
+            .insert(7, PendingRequest { tx, ordered: false });
+        let obj: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
+            r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32601.0,"message":"nope"}}"#,
+        )
+        .unwrap();
+        let (in_tx, _in_rx) = mpsc::sync_channel(1);
+        assert!(!route_response(
+            &pending,
+            &InboundSender::Plain(in_tx),
+            7,
+            &obj
+        ));
+        let error = rx.recv().unwrap().into_legacy().0.unwrap_err();
+        assert_eq!(error.code, -32600);
+        assert!(error.message.contains("code"), "{error}");
+    }
+
+    #[test]
+    fn a_remote_error_with_the_local_sentinel_code_is_not_local() {
+        let pending: Pending = Arc::new(Mutex::new(PendingState::default()));
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        lock(&pending)
+            .requests
+            .insert(7, PendingRequest { tx, ordered: false });
+        let value = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "error": {"code": NOT_SENT, "message": "peer failure"}
+        });
+        let (in_tx, _in_rx) = mpsc::sync_channel(1);
+        assert!(route_response(
+            &pending,
+            &InboundSender::Plain(in_tx),
+            7,
+            value.as_object().unwrap()
+        ));
+        let error = rx.recv().unwrap().into_legacy().0.unwrap_err();
+        assert_eq!(error, RpcError::new(NOT_SENT, "peer failure"));
+        assert!(!error.is_not_sent());
+        assert!(!(-32768..=-32000).contains(&NOT_SENT));
     }
 
     /// Regression: the reader thread must not hold the write half

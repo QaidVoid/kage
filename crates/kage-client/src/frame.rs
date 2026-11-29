@@ -172,9 +172,19 @@ impl Frame {
     #[must_use]
     pub fn parse(message: &Value) -> Option<Self> {
         let object = message.as_object()?;
+        if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return None;
+        }
         let id = object.get("id").and_then(RequestId::from_value);
-        if let Some(method) = object.get("method").and_then(Value::as_str) {
-            let params = object.get("params").cloned().unwrap_or(Value::Null);
+        if let Some(method) = object.get("method") {
+            let method = method.as_str()?;
+            let params = match object.get("params") {
+                None => Value::Null,
+                Some(params) if params.is_null() || params.is_object() || params.is_array() => {
+                    params.clone()
+                }
+                Some(_) => return None,
+            };
             return match id {
                 Some(id) => Some(Self::Request {
                     id,
@@ -191,17 +201,17 @@ impl Frame {
             };
         }
         let id = id?;
-        if let Some(result) = object.get("result") {
-            return Some(Self::Success {
+        match (object.get("result"), object.get("error")) {
+            (Some(result), None) => Some(Self::Success {
                 id,
                 result: result.clone(),
-            });
+            }),
+            (None, Some(error)) => {
+                let error: RpcError = serde_json::from_value(error.clone()).ok()?;
+                Some(Self::Failure { id, error })
+            }
+            _ => None,
         }
-        if let Some(error) = object.get("error") {
-            let error: RpcError = serde_json::from_value(error.clone()).ok()?;
-            return Some(Self::Failure { id, error });
-        }
-        None
     }
 }
 
@@ -244,9 +254,16 @@ mod tests {
     #[test]
     fn malformed_messages_do_not_parse() {
         assert_eq!(Frame::parse(&serde_json::json!({"jsonrpc": "2.0"})), None);
-        assert_eq!(Frame::parse(&serde_json::json!({"id": "s1"})), None);
         assert_eq!(
-            Frame::parse(&serde_json::json!({"id": 1, "error": {"code": -1}})),
+            Frame::parse(&serde_json::json!({"jsonrpc": "2.0", "id": "s1"})),
+            None
+        );
+        assert_eq!(
+            Frame::parse(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": {"code": -1}
+            })),
             None
         );
     }
@@ -270,7 +287,7 @@ mod tests {
 
     #[test]
     fn string_id_responses_parse_as_responses() {
-        let success = serde_json::json!({"id": "a", "result": null});
+        let success = serde_json::json!({"jsonrpc": "2.0", "id": "a", "result": null});
         assert_eq!(
             Frame::parse(&success),
             Some(Frame::Success {
@@ -288,28 +305,89 @@ mod tests {
     #[test]
     fn null_bool_and_fraction_ids_do_not_parse() {
         assert_eq!(
-            Frame::parse(&serde_json::json!({"id": null, "method": "ping"})),
+            Frame::parse(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "method": "ping"
+            })),
             None
         );
         assert_eq!(
-            Frame::parse(&serde_json::json!({"id": true, "method": "ping"})),
+            Frame::parse(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": true,
+                "method": "ping"
+            })),
             None
         );
         assert_eq!(
-            Frame::parse(&serde_json::json!({"id": 1.5, "method": "ping"})),
+            Frame::parse(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1.5,
+                "method": "ping"
+            })),
             None
         );
         assert_eq!(
-            Frame::parse(&serde_json::json!({"id": -3, "method": "ping"})),
+            Frame::parse(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": -3,
+                "method": "ping"
+            })),
             None
         );
         assert_eq!(
-            Frame::parse(&serde_json::json!({"id": null, "result": 1})),
+            Frame::parse(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "result": 1
+            })),
             None
         );
         assert_eq!(
-            Frame::parse(&serde_json::json!({"id": 2.5, "result": 1})),
+            Frame::parse(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2.5,
+                "result": 1
+            })),
             None
+        );
+    }
+
+    #[test]
+    fn malformed_envelopes_do_not_parse() {
+        for value in [
+            serde_json::json!({"jsonrpc": "1.0", "id": 1, "result": null}),
+            serde_json::json!({"id": 1, "result": null}),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": null,
+                "error": {"code": -1, "message": "both"}
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "ping",
+                "params": 42
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "ping",
+                "params": "text"
+            }),
+        ] {
+            assert_eq!(Frame::parse(&value), None, "{value}");
+        }
+        assert!(
+            Frame::parse(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "ping",
+                "params": null
+            }))
+            .is_some()
         );
     }
 

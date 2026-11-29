@@ -612,9 +612,8 @@ impl UnixPeer {
         let id = self
             .0
             .peer
-            .next_id
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |id| id.checked_add(1))
-            .map_err(|_| DispatchError::Other(RpcError::internal("request IDs exhausted")))?;
+            .allocate_request_id()
+            .map_err(DispatchError::Other)?;
         let (tx, receiver) = crossbeam_channel::bounded(1);
         {
             let mut pending = lock(&self.0.peer.pending);

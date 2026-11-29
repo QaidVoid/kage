@@ -489,7 +489,7 @@ mod tests {
                 assert_eq!(request["method"], method);
                 send(
                     &mut writer,
-                    json!({"method":"example/update","params":{"n":1}}),
+                    json!({"jsonrpc":"2.0","method":"example/update","params":{"n":1}}),
                 );
                 let result = if method == "initialize" {
                     json!({"protocolVersion":1,"agentCapabilities":{}})
@@ -720,7 +720,7 @@ mod tests {
             let prompt = read(&mut reader);
             send(
                 &mut writer,
-                json!({"method":"session/update", "params":{"n":1}}),
+                json!({"jsonrpc":"2.0","method":"session/update", "params":{"n":1}}),
             );
             send(
                 &mut writer,
@@ -1571,7 +1571,7 @@ mod unix_tests {
             writeln!(
                 agent_writer,
                 "{}",
-                json!({"jsonrpc":"2.0", "method":"event", "params":n})
+                json!({"jsonrpc":"2.0", "method":"event", "params":{"n":n}})
             )
             .unwrap();
         }
@@ -1825,7 +1825,7 @@ mod unix_tests {
                 writeln!(
                     writer,
                     "{}",
-                    json!({"method":"session/update","params":{"sessionId":"upstream"}})
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"upstream"}})
                 )
                 .unwrap();
                 writeln!(writer, "{}", json!({"jsonrpc":"2.0","id":request["id"],"result":{"configOptions":[{"type":"future"},{"id":"model","name":"Model","type":"select","category":"future_category","currentValue":"m","options":[]}]}})).unwrap();
@@ -1913,7 +1913,7 @@ mod unix_tests {
             writeln!(
                 writer,
                 "{}",
-                json!({"id":7,"method":"extension/request","params":{}})
+                json!({"jsonrpc":"2.0","id":7,"method":"extension/request","params":{}})
             )
             .unwrap();
             assert_eq!(read(&mut reader)["id"], 7);
@@ -1939,7 +1939,7 @@ mod unix_tests {
             writeln!(
                 writer,
                 "{}",
-                json!({"method":"session/update","params":{"n":1}})
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"n":1}})
             )
             .unwrap();
             writeln!(
@@ -2113,7 +2113,12 @@ mod unix_tests {
     #[test]
     fn bounded_reply_can_be_retried_after_prewrite_cancellation() {
         let (_conn, incoming, mut reader, mut writer) = fixture();
-        writeln!(writer, "{}", json!({"id":7,"method":"test","params":{}})).unwrap();
+        writeln!(
+            writer,
+            "{}",
+            json!({"jsonrpc":"2.0","id":7,"method":"test","params":{}})
+        )
+        .unwrap();
         let Message::Request(mut request) = incoming.recv_timeout(Duration::from_secs(3)).unwrap()
         else {
             panic!("request expected")
@@ -2287,7 +2292,12 @@ mod unix_tests {
             .dispatch_prompt(&prompt("s", "first"), deadline(), None)
             .unwrap();
         let request = read(&mut reader);
-        writeln!(writer, "{}", json!({"method":"session/update","params":{}})).unwrap();
+        writeln!(
+            writer,
+            "{}",
+            json!({"jsonrpc":"2.0","method":"session/update","params":{}})
+        )
+        .unwrap();
         writeln!(
             writer,
             "{}",

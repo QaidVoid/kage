@@ -1243,8 +1243,8 @@ where
     Ok(())
 }
 
-fn jval<T: serde::Serialize>(value: T) -> serde_json::Value {
-    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+fn encode<T: serde::Serialize>(value: T) -> Result<serde_json::Value, RpcError> {
+    serde_json::to_value(value).map_err(|e| RpcError::internal(format!("encode response: {e}")))
 }
 
 /// Runs `op` on its own thread, answering `id` with an internal error
@@ -1313,7 +1313,7 @@ fn spawn_prompt<A: Agent>(
     let worker_id = id.clone();
     if let Err(error) = thread::Builder::new().spawn(move || {
         let _permit = permit;
-        let outcome = agent.prompt_prepared(req, &ctx, prepared).map(jval);
+        let outcome = agent.prompt_prepared(req, &ctx, prepared).and_then(encode);
         let _ = worker_peer.respond(&worker_id, outcome);
     }) {
         let _ = peer.respond(
@@ -1372,7 +1372,7 @@ fn spawn_close<A: Agent>(
 ) -> Option<thread::JoinHandle<()>> {
     let fence = agent.fence_close(&req);
     spawn_op(peer, agent, id, move |a| {
-        a.close_session_fenced(req, fence).map(jval)
+        a.close_session_fenced(req, fence).and_then(encode)
     })
 }
 
@@ -1400,7 +1400,8 @@ fn handle_request<A: Agent>(
 ) -> Option<thread::JoinHandle<()>> {
     let op = match method {
         "initialize" => {
-            let outcome = parse::<InitializeRequest>(params).map(|req| jval(agent.initialize(req)));
+            let outcome =
+                parse::<InitializeRequest>(params).and_then(|req| encode(agent.initialize(req)));
             let _ = peer.respond(&id, outcome);
             return None;
         }
@@ -1456,11 +1457,10 @@ fn handle_request<A: Agent>(
             }
         },
         "session/list" => match parse::<ListSessionsRequest>(params) {
-            Err(e) => {
-                let _ = peer.respond(&id, Err(e));
-                return None;
-            }
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.list_sessions(req).map(jval)),
+            Err(e) => return parse_failed(peer, &id, e),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.list_sessions(req).and_then(encode)
+            }),
         },
         "session/resume" => match parse::<ResumeSessionRequest>(params) {
             Err(e) => return parse_failed(peer, &id, e),
@@ -1480,7 +1480,9 @@ fn handle_request<A: Agent>(
         },
         "session/set_config_option" => match parse::<SetSessionConfigOptionRequest>(params) {
             Err(e) => return parse_failed(peer, &id, e),
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.set_config_option(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.set_config_option(req).and_then(encode)
+            }),
         },
         "session/close" => match parse::<CloseSessionRequest>(params) {
             Err(e) => return parse_failed(peer, &id, e),
@@ -1499,6 +1501,10 @@ fn handle_request<A: Agent>(
 
 /// Answer one `_kage/*` extension request on its own thread. Returns
 /// the thread to wait for at the end of the input.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match over the extension methods"
+)]
 fn handle_kage_request<A: Agent>(
     peer: &AgentPeer,
     agent: &Arc<A>,
@@ -1508,23 +1514,29 @@ fn handle_kage_request<A: Agent>(
 ) -> Option<thread::JoinHandle<()>> {
     let op = match method {
         "_kage/config/get" => match parse::<ConfigGetRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.config_get(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.config_get(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/fs" => match parse::<FsRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.fs(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.fs(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/swarm/resume" => match parse::<SwarmResumeRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.swarm_resume(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.swarm_resume(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/fork" => match parse::<SessionForkRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.session_fork(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.session_fork(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/export" => match parse::<SessionRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.session_export(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.session_export(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/compact" => match parse::<SessionRequest>(params) {
@@ -1532,20 +1544,24 @@ fn handle_kage_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/options/list" => match parse::<ConfigGetRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.options_list(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.options_list(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
-        "_kage/models/list" => spawn_op(peer, agent, id, |a| a.models_list().map(jval)),
+        "_kage/models/list" => spawn_op(peer, agent, id, |a| a.models_list().and_then(encode)),
         "_kage/options/set" => match parse::<OptionSetRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.option_set(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.option_set(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/config/set" => match parse::<ConfigSetRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.config_set(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.config_set(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/config/test" => match parse::<ConfigTestRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.config_test(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.config_test(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/auth/set" => match parse::<AuthSetRequest>(params) {
@@ -1558,16 +1574,16 @@ fn handle_kage_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/folders" => match parse::<FoldersRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.folders(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.folders(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/themes" => match parse::<ThemesRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.themes(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.themes(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/providers/directory" => match parse::<DirectoryRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| {
-                a.providers_directory(req).map(jval)
+                a.providers_directory(req).and_then(encode)
             }),
             Err(e) => return parse_failed(peer, &id, e),
         },
@@ -1580,7 +1596,7 @@ fn handle_kage_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/media/read" => match parse::<MediaReadRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.media_read(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.media_read(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/image/save" => match parse::<ImageSaveRequest>(params) {
@@ -1588,11 +1604,15 @@ fn handle_kage_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/registry/search" => match parse::<RegistrySearchRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.registry_search(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.registry_search(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/registry/install" => match parse::<RegistryInstallRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.registry_install(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.registry_install(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/rename" => match parse::<SessionRenameRequest>(params) {
@@ -1616,7 +1636,9 @@ fn handle_session_request<A: Agent>(
 ) -> Option<thread::JoinHandle<()>> {
     let op = match method {
         "_kage/session/undo" => match parse::<SessionRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.session_undo(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.session_undo(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/rewind" => match parse::<SessionRewindRequest>(params) {
@@ -1624,11 +1646,15 @@ fn handle_session_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/prompts" => match parse::<SessionRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.session_prompts(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.session_prompts(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/history" => match parse::<SessionHistoryRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.session_history(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.session_history(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/delete" => match parse::<SessionRequest>(params) {
@@ -1640,7 +1666,9 @@ fn handle_session_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/prompt/withdraw" => match parse::<WithdrawRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.prompt_withdraw(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.prompt_withdraw(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/mcp/restart" => match parse::<McpRestartRequest>(params) {
@@ -1648,15 +1676,15 @@ fn handle_session_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/ui/attach" => match parse::<UiAttachRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.ui_attach(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.ui_attach(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/ui/command" => match parse::<UiCommandRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.ui_command(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.ui_command(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/ui/keymap" => match parse::<UiKeymapRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.ui_keymap(req).map(jval)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| a.ui_keymap(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         other => {
@@ -3537,5 +3565,23 @@ mod tests {
         assert_eq!(err.message, "connection closed");
         assert!(peer.failure().is_some());
         drop(client);
+    }
+
+    #[test]
+    fn a_response_that_cannot_be_serialized_becomes_an_internal_error() {
+        struct Unserializable;
+
+        impl serde::Serialize for Unserializable {
+            fn serialize<S>(&self, _: S) -> Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                Err(serde::ser::Error::custom("cannot encode"))
+            }
+        }
+
+        let error = encode(Unserializable).unwrap_err();
+        assert_eq!(error.code, -32603);
+        assert!(error.message.contains("encode response"), "{error}");
     }
 }

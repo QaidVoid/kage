@@ -26,6 +26,7 @@ use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
@@ -184,9 +185,11 @@ pub fn canonical_url(url: &str) -> Result<String, OAuthError> {
 /// remote host, and [`OAuthError::Http`] when a server is unreachable.
 pub fn discover(server_url: &str) -> Result<Discovery, OAuthError> {
     let resource = canonical_url(server_url)?;
+    let local = is_local(&http_url(server_url)?);
     let agent = agent();
     let challenge = probe(&agent, server_url)?;
-    let metadata = protected_resource(&agent, &resource, challenge.get("resource_metadata"))?;
+    let metadata =
+        protected_resource(&agent, &resource, challenge.get("resource_metadata"), local)?;
     let issuer = metadata
         .get("authorization_servers")
         .and_then(Value::as_array)
@@ -198,7 +201,7 @@ pub fn discover(server_url: &str) -> Result<Discovery, OAuthError> {
             ))
         })?
         .to_owned();
-    let server = authorization_server(&agent, &issuer)?;
+    let server = authorization_server(&agent, &issuer, local)?;
     let s256 = server
         .get("code_challenge_methods_supported")
         .and_then(Value::as_array)
@@ -207,7 +210,7 @@ pub fn discover(server_url: &str) -> Result<Discovery, OAuthError> {
         return Err(OAuthError::NoPkce(issuer));
     }
     let registration_endpoint = match server.get("registration_endpoint") {
-        Some(_) => Some(endpoint(&server, "registration_endpoint")?),
+        Some(_) => Some(endpoint(&server, "registration_endpoint", local)?),
         None => None,
     };
     let scope = challenge
@@ -221,8 +224,8 @@ pub fn discover(server_url: &str) -> Result<Discovery, OAuthError> {
         .filter(|scope| !scope.is_empty());
     Ok(Discovery {
         resource,
-        authorization_endpoint: endpoint(&server, "authorization_endpoint")?,
-        token_endpoint: endpoint(&server, "token_endpoint")?,
+        authorization_endpoint: endpoint(&server, "authorization_endpoint", local)?,
+        token_endpoint: endpoint(&server, "token_endpoint", local)?,
         registration_endpoint,
         scope,
         iss_required: server
@@ -246,7 +249,7 @@ pub fn register(discovery: &Discovery, redirect_uri: &str) -> Result<String, OAu
         return Err(OAuthError::NoRegistration(discovery.issuer.clone()));
     };
     let url = secure_url(endpoint)?;
-    vet(&url)?;
+    vet(&url, is_local(&http_url(&discovery.resource)?))?;
     let body = serde_json::json!({
         "client_name": "kage",
         "redirect_uris": [redirect_uri],
@@ -319,6 +322,7 @@ impl fmt::Debug for Pkce {
 /// What the authorization redirect must carry to be accepted: this
 /// login's random `state`, and the issuer's `iss` when present or
 /// promised. An `Expected` without an issuer checks the state alone.
+#[derive(Clone)]
 pub struct Expected {
     state: String,
     issuer: String,
@@ -513,16 +517,24 @@ impl Loopback {
         format!("http://127.0.0.1:{}{}", self.port, self.path)
     }
 
+    /// The port this listener bound.
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// Serve until the first request for the callback path and return
-    /// its code, answering any other path with 404. The listener closes
-    /// when this returns.
+    /// its code, answering any other path with 404. Every connection is
+    /// handled on its own thread with one absolute read deadline, so a
+    /// silent or malformed client cannot block or end the wait. The
+    /// listener closes when this returns.
     ///
     /// # Errors
     ///
-    /// [`OAuthError::State`] and the other redirect errors of
-    /// [`parse_redirect`] for a bad callback, [`OAuthError::Timeout`]
-    /// after `timeout`, and [`OAuthError::Cancelled`] once `cancel` is
-    /// set.
+    /// The redirect errors of [`parse_redirect`] for a callback that
+    /// carries the right state, [`OAuthError::Timeout`] after `timeout`,
+    /// and [`OAuthError::Cancelled`] once `cancel` is set. A callback
+    /// with another login's state is ignored and the wait continues.
     pub fn wait(
         self,
         expected: &Expected,
@@ -532,6 +544,7 @@ impl Loopback {
         let local = |e: std::io::Error| OAuthError::Local(format!("loopback listener: {e}"));
         self.listener.set_nonblocking(true).map_err(local)?;
         let deadline = Instant::now() + timeout;
+        let (tx, rx) = mpsc::channel();
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Err(OAuthError::Cancelled);
@@ -539,11 +552,24 @@ impl Loopback {
             if Instant::now() >= deadline {
                 return Err(OAuthError::Timeout);
             }
+            match rx.try_recv() {
+                Ok(Some(result)) => return result,
+                Ok(None) | Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(OAuthError::Local(
+                        "the loopback listener stopped".to_owned(),
+                    ));
+                }
+            }
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if let Some(result) = serve_callback(&stream, self.path, expected) {
-                        return result;
-                    }
+                    let tx = tx.clone();
+                    let expected = expected.clone();
+                    let path = self.path;
+                    let deadline = (Instant::now() + READ_TIMEOUT).min(deadline);
+                    std::thread::spawn(move || {
+                        let _ = tx.send(serve_callback(&stream, path, &expected, deadline));
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(POLL),
                 Err(e) => return Err(local(e)),
@@ -553,15 +579,16 @@ impl Loopback {
 }
 
 /// Answer one loopback connection. `None` means it was not the
-/// callback (another path, or no readable request), so the wait goes on.
+/// callback (another path, no readable request, or another login's
+/// state), so the wait goes on.
 fn serve_callback(
     mut stream: &TcpStream,
     callback: &str,
     expected: &Expected,
+    deadline: Instant,
 ) -> Option<Result<AuthCode, OAuthError>> {
     stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(READ_TIMEOUT)).ok()?;
-    let target = read_target(stream)?;
+    let target = read_target(stream, deadline)?;
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     if path != callback {
         respond(&mut stream, "404 Not Found", "Not found.");
@@ -581,24 +608,45 @@ fn serve_callback(
             "kage could not finish the login. Return to the terminal.",
         );
     }
-    Some(result)
+    match result {
+        Ok(code) => Some(Ok(code)),
+        Err(OAuthError::State) => None,
+        Err(error) => Some(Err(error)),
+    }
 }
 
 /// Read the request line and headers, returning the request target.
-fn read_target(stream: &TcpStream) -> Option<String> {
+/// Every read is bounded by `deadline` rather than by a fresh timeout.
+fn read_target(stream: &TcpStream, deadline: Instant) -> Option<String> {
     let mut reader = BufReader::new(stream.take(MAX_REQUEST_HEAD));
     let mut line = String::new();
-    reader.read_line(&mut line).ok()?;
+    read_line(stream, &mut reader, &mut line, deadline)?;
     let target = line.split_whitespace().nth(1)?.to_owned();
     loop {
         let mut header = String::new();
-        match reader.read_line(&mut header) {
-            Ok(0) | Err(_) => break,
-            Ok(_) if header.trim_end().is_empty() => break,
-            Ok(_) => {}
+        match read_line(stream, &mut reader, &mut header, deadline)? {
+            0 => break,
+            _ if header.trim_end().is_empty() => break,
+            _ => {}
         }
     }
     Some(target)
+}
+
+/// Read one line with the time left before `deadline` as the socket
+/// timeout, so a client dribbling bytes cannot extend the read.
+fn read_line(
+    stream: &TcpStream,
+    reader: &mut impl BufRead,
+    line: &mut String,
+    deadline: Instant,
+) -> Option<usize> {
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    if remaining.is_zero() {
+        return None;
+    }
+    stream.set_read_timeout(Some(remaining)).ok()?;
+    reader.read_line(line).ok()
 }
 
 /// Write a small HTML page and close.
@@ -678,6 +726,7 @@ pub fn exchange(
             ("code_verifier", &pkce.verifier),
             ("resource", &discovery.resource),
         ],
+        is_local(&http_url(&discovery.resource)?),
     )
 }
 
@@ -701,6 +750,7 @@ pub fn refresh(
             ("client_id", client_id),
             ("resource", resource),
         ],
+        is_local(&http_url(resource)?),
     )?;
     if tokens.refresh_token.is_none() {
         tokens.refresh_token = Some(refresh_token.to_owned());
@@ -709,9 +759,9 @@ pub fn refresh(
 }
 
 /// POST `form` to the token endpoint and parse the answer.
-fn token_request(endpoint: &str, form: &[(&str, &str)]) -> Result<Tokens, OAuthError> {
+fn token_request(endpoint: &str, form: &[(&str, &str)], local: bool) -> Result<Tokens, OAuthError> {
     let url = secure_url(endpoint)?;
-    vet(&url)?;
+    vet(&url, local)?;
     let mut response = agent()
         .post(url.as_str())
         .header("accept", "application/json")
@@ -852,6 +902,7 @@ fn protected_resource(
     agent: &ureq::Agent,
     resource: &str,
     from_challenge: Option<&String>,
+    local: bool,
 ) -> Result<Value, OAuthError> {
     let candidates = match from_challenge {
         Some(url) => vec![url.clone()],
@@ -859,7 +910,7 @@ fn protected_resource(
     };
     for candidate in &candidates {
         let url = secure_url(candidate)?;
-        let Some(metadata) = get_json(agent, &url)? else {
+        let Some(metadata) = get_json(agent, &url, local)? else {
             continue;
         };
         if let Some(named) = metadata.get("resource").and_then(Value::as_str)
@@ -905,7 +956,11 @@ fn well_known(url: &str, suffix: &str) -> Result<Vec<String>, OAuthError> {
 /// Load the metadata of the authorization server `issuer`, trying
 /// RFC 8414 before `OpenID` Connect discovery as the MCP spec orders
 /// them, and check that it names the same issuer.
-fn authorization_server(agent: &ureq::Agent, issuer: &str) -> Result<Value, OAuthError> {
+fn authorization_server(
+    agent: &ureq::Agent,
+    issuer: &str,
+    local: bool,
+) -> Result<Value, OAuthError> {
     let parsed = secure_url(issuer)?;
     let origin = parsed.origin().ascii_serialization();
     let path = parsed.path().trim_end_matches('/');
@@ -923,7 +978,7 @@ fn authorization_server(agent: &ureq::Agent, issuer: &str) -> Result<Value, OAut
     };
     for candidate in &candidates {
         let url = secure_url(candidate)?;
-        let Some(metadata) = get_json(agent, &url)? else {
+        let Some(metadata) = get_json(agent, &url, local)? else {
             continue;
         };
         let named = metadata
@@ -944,29 +999,30 @@ fn authorization_server(agent: &ureq::Agent, issuer: &str) -> Result<Value, OAut
 
 /// The endpoint `key` of authorization server metadata, which must be
 /// HTTPS or loopback.
-fn endpoint(metadata: &Value, key: &str) -> Result<String, OAuthError> {
+fn endpoint(metadata: &Value, key: &str, local: bool) -> Result<String, OAuthError> {
     let value = metadata
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| OAuthError::Discovery(format!("the server metadata has no `{key}`")))?;
     let url = secure_url(value)?;
-    vet(&url)?;
+    vet(&url, local)?;
     Ok(url.into())
 }
 
 /// Resolve `url` and refuse a host that answers on a non-routable
 /// address: the metadata chain is served by the remote server, so a
 /// hostile one could otherwise point the fetches at internal services.
-/// Loopback stays allowed so local dev servers keep working.
-fn vet(url: &Url) -> Result<(), OAuthError> {
-    ssrf::check_allowing(url, std::net::IpAddr::is_loopback)
+/// Loopback stays allowed only when the server the user configured is
+/// itself local, so a remote server cannot probe local addresses.
+fn vet(url: &Url, local: bool) -> Result<(), OAuthError> {
+    ssrf::check_allowing(url, |ip| local && ip.is_loopback())
         .map_err(|e| OAuthError::Discovery(e.to_string()))
 }
 
 /// GET a JSON object. `None` for a non-success status or a body that is
 /// not a JSON object, so discovery can try the next candidate.
-fn get_json(agent: &ureq::Agent, url: &Url) -> Result<Option<Value>, OAuthError> {
-    vet(url)?;
+fn get_json(agent: &ureq::Agent, url: &Url, local: bool) -> Result<Option<Value>, OAuthError> {
+    vet(url, local)?;
     let mut response = agent
         .get(url.as_str())
         .header("accept", "application/json")
@@ -1029,17 +1085,22 @@ fn http_url(url: &str) -> Result<Url, OAuthError> {
         .ok_or_else(|| OAuthError::Url(url.to_owned()))
 }
 
-/// Parse an authorization server URL, which must be HTTPS unless it is
-/// on a loopback host.
-fn secure_url(url: &str) -> Result<Url, OAuthError> {
-    let parsed = http_url(url)?;
-    let loopback = match parsed.host() {
+/// Whether `url` names a loopback host, so plain http and local
+/// development endpoints stay reachable.
+fn is_local(url: &Url) -> bool {
+    match url.host() {
         Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
-    };
-    if parsed.scheme() == "https" || loopback {
+    }
+}
+
+/// Parse an authorization server URL, which must be HTTPS unless it is
+/// on a loopback host.
+fn secure_url(url: &str) -> Result<Url, OAuthError> {
+    let parsed = http_url(url)?;
+    if parsed.scheme() == "https" || is_local(&parsed) {
         Ok(parsed)
     } else {
         Err(OAuthError::Insecure(url.to_owned()))
@@ -1259,6 +1320,36 @@ mod tests {
         assert!(err.to_string().contains("10.255.255.1"), "{err}");
     }
 
+    /// A challenge on a remote server may not name a loopback metadata
+    /// address, and the refusal happens before the target is dialed.
+    #[test]
+    fn a_remote_challenge_cannot_probe_a_loopback_address() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let target = format!(
+            "http://127.0.0.1:{}/prm",
+            listener.local_addr().unwrap().port()
+        );
+        let err = protected_resource(
+            &agent(),
+            "https://mcp.example.com/mcp",
+            Some(&target),
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(err, OAuthError::Discovery(_)), "{err}");
+        let token = format!(
+            "http://127.0.0.1:{}/token",
+            listener.local_addr().unwrap().port()
+        );
+        let err = token_request(&token, &[], false).unwrap_err();
+        assert!(matches!(err, OAuthError::Discovery(_)), "{err}");
+        assert!(
+            listener.accept().is_err(),
+            "the loopback target must not be contacted"
+        );
+    }
+
     #[test]
     fn discovery_refuses_metadata_for_another_resource_or_issuer() {
         let server = serve(|request, base| match request.path.as_str() {
@@ -1321,7 +1412,7 @@ mod tests {
     /// A discovery result pointing at `base`, with `registration`.
     fn discovered(base: &str, registration: bool) -> Discovery {
         Discovery {
-            resource: "https://mcp.example.com/mcp".to_owned(),
+            resource: format!("{base}/mcp"),
             issuer: base.to_owned(),
             authorization_endpoint: format!("{base}/authorize?tenant=t"),
             token_endpoint: format!("{base}/token"),
@@ -1387,7 +1478,7 @@ mod tests {
         assert_eq!(query["code_challenge"], challenge);
         assert_eq!(query["code_challenge_method"], "S256");
         assert_eq!(query["state"], expected.state);
-        assert_eq!(query["resource"], "https://mcp.example.com/mcp");
+        assert_eq!(query["resource"], "https://auth.example.com/mcp");
         assert_eq!(query["scope"], "read write");
         assert_eq!(query["client_id"], "cid");
         assert_eq!(query["redirect_uri"], redirect);
@@ -1482,20 +1573,54 @@ mod tests {
         assert!(callback.contains("200"), "{callback}");
     }
 
+    /// Another login's state is refused without ending the wait, so a
+    /// local process racing the callback cannot deny the login.
     #[test]
-    fn the_loopback_rejects_a_wrong_state() {
+    fn the_loopback_ignores_a_wrong_state_and_keeps_waiting() {
         let loopback = Loopback::bind().unwrap();
         let port = loopback.port;
-        let browser = std::thread::spawn(move || browse(port, "/callback?code=c&state=forged"));
-        let err = loopback
+        let browser = std::thread::spawn(move || {
+            [
+                browse(port, "/callback?code=c&state=forged"),
+                browse(port, "/callback?code=c1&state=s1"),
+            ]
+        });
+        let code = loopback
             .wait(
                 &expected_for("s1", false),
                 Duration::from_secs(10),
                 &AtomicBool::new(false),
             )
-            .unwrap_err();
-        assert!(matches!(err, OAuthError::State), "{err}");
-        assert!(browser.join().unwrap().contains("400"));
+            .unwrap();
+        assert_eq!(code.secret(), "c1");
+        let [wrong, right] = browser.join().unwrap();
+        assert!(wrong.contains("400"), "{wrong}");
+        assert!(right.contains("200"), "{right}");
+    }
+
+    /// A connection that never sends its request is handled on its own
+    /// thread, so it cannot hold the listener against the real callback.
+    #[test]
+    fn a_silent_connection_does_not_hold_the_loopback() {
+        let loopback = Loopback::bind().unwrap();
+        let port = loopback.port;
+        let silent = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let browser = std::thread::spawn(move || browse(port, "/callback?code=ok&state=s1"));
+        let start = Instant::now();
+        let code = loopback
+            .wait(
+                &expected_for("s1", false),
+                Duration::from_secs(10),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(code.secret(), "ok");
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "the silent connection delayed the login"
+        );
+        assert!(browser.join().unwrap().contains("200"));
+        drop(silent);
     }
 
     #[test]
@@ -1585,12 +1710,12 @@ mod tests {
         assert_eq!(form["code_verifier"], pkce.verifier);
         assert_eq!(form["redirect_uri"], redirect);
         assert_eq!(form["client_id"], "cid");
-        assert_eq!(form["resource"], "https://mcp.example.com/mcp");
+        assert_eq!(form["resource"], format!("{}/mcp", server.base));
 
         server.seen.lock().unwrap().clear();
         let token_endpoint = format!("{}/token", server.base);
-        let resource = "https://mcp.example.com/mcp";
-        refresh(&token_endpoint, "cid", resource, "refresh-secret-0").unwrap();
+        let resource = format!("{}/mcp", server.base);
+        refresh(&token_endpoint, "cid", &resource, "refresh-secret-0").unwrap();
         let form = server.find("POST", "/token").unwrap().form();
         assert_eq!(form["grant_type"], "refresh_token");
         assert_eq!(form["refresh_token"], "refresh-secret-0");
@@ -1605,7 +1730,14 @@ mod tests {
                 &serde_json::json!({ "access_token": "a2", "expires_in": "60" }),
             )
         });
-        let tokens = refresh(&format!("{}/token", server.base), "cid", "r", "keep-me").unwrap();
+        let resource = format!("{}/mcp", server.base);
+        let tokens = refresh(
+            &format!("{}/token", server.base),
+            "cid",
+            &resource,
+            "keep-me",
+        )
+        .unwrap();
         assert_eq!(tokens.refresh_token.as_deref(), Some("keep-me"));
         assert!(tokens.expires_at.is_some());
     }
@@ -1629,14 +1761,15 @@ mod tests {
             }
         });
         let endpoint = format!("{}/token", server.base);
-        let err = refresh(&endpoint, "cid", "r", "refresh-secret").unwrap_err();
+        let resource = format!("{}/mcp", server.base);
+        let err = refresh(&endpoint, "cid", &resource, "refresh-secret").unwrap_err();
         assert!(
             matches!(&err, OAuthError::Rejected { status: 400, error, .. } if error == "invalid_grant"),
             "{err}"
         );
         assert!(!err.to_string().contains("refresh-secret"), "{err}");
         assert!(!format!("{err:?}").contains("refresh-secret"), "{err:?}");
-        let err = refresh(&endpoint, "cid", "r", "other").unwrap_err();
+        let err = refresh(&endpoint, "cid", &resource, "other").unwrap_err();
         assert!(matches!(err, OAuthError::Response(_)), "{err}");
     }
 

@@ -85,6 +85,10 @@ pub(crate) struct McpAuthEntry {
     pub(crate) token_endpoint: String,
     /// The client id kage used, configured or registered.
     pub(crate) client_id: String,
+    /// The loopback redirect port this login used, so a client id is
+    /// only reused on the port it was issued for.
+    #[serde(default)]
+    pub(crate) redirect_port: u16,
     /// The `resource` indicator the token was issued for.
     pub(crate) resource: String,
     /// The tokens themselves.
@@ -123,6 +127,29 @@ impl McpAuthStore {
             serde_json::to_string_pretty(&bumped).map_err(|e| format!("mcp auth: encode: {e}"))?;
         kage_core::fsutil::atomic_write_private(path, raw.as_bytes())
             .map_err(|err| format!("mcp auth: write {}: {err}", path.display()))
+    }
+
+    /// Apply `change` to the store at `path` under the store's
+    /// cross-process lock, then save it when `change` altered it. The
+    /// file is read after the lock is taken, so an entry another
+    /// process wrote since the caller last read the store is merged
+    /// rather than overwritten.
+    ///
+    /// # Errors
+    ///
+    /// When the lock, the reload, or the save fails.
+    pub(crate) fn update_at<T>(
+        path: &Path,
+        change: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T, String> {
+        let _lock = crate::auth::store_lock(path)?;
+        let mut store = Self::load_from(path)?;
+        let before = store.clone();
+        let changed = change(&mut store);
+        if store != before {
+            store.save_to(path)?;
+        }
+        Ok(changed)
     }
 }
 
@@ -195,15 +222,16 @@ impl McpTokens {
         .ok()?;
         let token = credential(tokens);
         let access = token.access_token.clone();
-        let mut store = self.load().ok()?;
-        store.servers.insert(
-            key.to_owned(),
-            McpAuthEntry {
-                token,
-                ..entry.clone()
-            },
-        );
-        store.save_to(&self.path).ok()?;
+        McpAuthStore::update_at(&self.path, |store| {
+            store.servers.insert(
+                key.to_owned(),
+                McpAuthEntry {
+                    token,
+                    ..entry.clone()
+                },
+            );
+        })
+        .ok()?;
         Some(access)
     }
 }
@@ -273,8 +301,8 @@ fn server_url<'a>(name: &str, servers: &'a BTreeMap<String, McpServer>) -> Resul
 /// browser coming back to the loopback listener or a redirect URL
 /// arriving on `pasted`, and gives up once `cancel` is set. `open`
 /// tries to show the URL in a browser. The client id is the configured
-/// one, else the one stored by an earlier login at the same issuer,
-/// else a newly registered one.
+/// one, else the one stored by an earlier login at the same issuer and
+/// redirect port, else a newly registered one.
 pub(crate) fn login(
     name: &str,
     servers: &BTreeMap<String, McpServer>,
@@ -286,14 +314,24 @@ pub(crate) fn login(
     let url = server_url(name, servers)?;
     let config = servers[name].oauth.clone().unwrap_or_default();
     let discovery = oauth::discover(url).map_err(|e| e.to_string())?;
-    let loopback = Loopback::bind().map_err(|e| e.to_string())?;
-    let redirect_uri = loopback.redirect_uri();
     let stored = McpAuthStore::load_from(path)?
         .servers
-        .remove(&discovery.resource)
+        .get(&discovery.resource)
         .filter(|entry| entry.issuer == discovery.issuer)
+        .cloned();
+    let loopback = match stored.as_ref().map(|entry| entry.redirect_port) {
+        Some(port) if port != 0 => {
+            Loopback::bind_on(&[port], "/callback").or_else(|_| Loopback::bind())
+        }
+        _ => Loopback::bind(),
+    }
+    .map_err(|e| e.to_string())?;
+    let port = loopback.port();
+    let redirect_uri = loopback.redirect_uri();
+    let stored_client = stored
+        .filter(|entry| entry.redirect_port == port)
         .map(|entry| entry.client_id);
-    let client_id = match config.client_id.or(stored) {
+    let client_id = match config.client_id.or(stored_client) {
         Some(id) => id,
         None => oauth::register(&discovery, &redirect_uri).map_err(|e| e.to_string())?,
     };
@@ -316,18 +354,17 @@ pub(crate) fn login(
     let code = wait_for_code(loopback, &expected, pasted, cancel).map_err(|e| e.to_string())?;
     let tokens = oauth::exchange(&discovery, &client_id, &redirect_uri, &code, &pkce)
         .map_err(|e| e.to_string())?;
-    let mut store = McpAuthStore::load_from(path)?;
-    store.servers.insert(
-        discovery.resource.clone(),
-        McpAuthEntry {
-            issuer: discovery.issuer,
-            token_endpoint: discovery.token_endpoint,
-            client_id,
-            resource: discovery.resource,
-            token: credential(tokens),
-        },
-    );
-    store.save_to(path)?;
+    let entry = McpAuthEntry {
+        issuer: discovery.issuer,
+        token_endpoint: discovery.token_endpoint,
+        client_id,
+        redirect_port: port,
+        resource: discovery.resource.clone(),
+        token: credential(tokens),
+    };
+    McpAuthStore::update_at(path, |store| {
+        store.servers.insert(discovery.resource, entry);
+    })?;
     eprintln!("kage: {name} authorized");
     Ok(())
 }
@@ -389,12 +426,7 @@ pub(crate) fn wait_for_code(
 /// whether there were any.
 fn forget(path: &Path, url: &str) -> Result<bool, String> {
     let key = oauth::canonical_url(url).map_err(|e| e.to_string())?;
-    let mut store = McpAuthStore::load_from(path)?;
-    if store.servers.remove(&key).is_none() {
-        return Ok(false);
-    }
-    store.save_to(path)?;
-    Ok(true)
+    McpAuthStore::update_at(path, |store| store.servers.remove(&key).is_some())
 }
 
 /// Forward stdin lines to `tx` until the first non-blank one, or until
@@ -603,10 +635,13 @@ mod tests {
         let Some(request) = read_request(stream) else {
             return;
         };
-        let issued = {
+        let (issued, registered) = {
             let mut log = lock(log);
             log.push(request.clone());
-            log.iter().filter(|s| s.path == "/token").count()
+            (
+                log.iter().filter(|s| s.path == "/token").count(),
+                log.iter().filter(|s| s.path == "/register").count(),
+            )
         };
         let (status, extra, body) = match (request.method.as_str(), request.path.as_str()) {
             ("POST", "/mcp") => (
@@ -639,7 +674,7 @@ mod tests {
             ("POST", "/register") => (
                 201,
                 String::new(),
-                serde_json::json!({ "client_id": "kage-client" }).to_string(),
+                serde_json::json!({ "client_id": format!("kage-client-{registered}") }).to_string(),
             ),
             ("POST", "/token") => {
                 thread::sleep(token_delay);
@@ -701,6 +736,7 @@ mod tests {
             issuer: base.to_owned(),
             token_endpoint: format!("{base}/token"),
             client_id: "kage-client".to_owned(),
+            redirect_port: 0,
             resource: format!("{base}/mcp"),
             token: OAuthCredential {
                 access_token: "access-old".to_owned(),
@@ -1036,7 +1072,7 @@ mod tests {
 
         let authorize = lock(&opened).clone();
         let params = url_form(authorize.split_once('?').unwrap().1);
-        assert_eq!(params["client_id"], "kage-client");
+        assert_eq!(params["client_id"], "kage-client-1");
         assert_eq!(params["resource"], url);
         assert_eq!(params["scope"], "read");
         let issued = server.tokens_issued();
@@ -1048,7 +1084,7 @@ mod tests {
 
         let saved = McpAuthStore::load_from(&path).unwrap();
         let stored = &saved.servers[&url];
-        assert_eq!(stored.client_id, "kage-client");
+        assert_eq!(stored.client_id, "kage-client-1");
         assert_eq!(stored.token_endpoint, format!("{}/token", server.base));
         assert_eq!(stored.token.access_token, "access-1");
         assert_eq!(
@@ -1058,16 +1094,19 @@ mod tests {
     }
 
     #[test]
-    fn a_second_login_reuses_the_stored_client() {
+    fn a_client_id_is_reused_only_on_its_own_redirect_port() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
         let path = dir.path().join("mcp-auth.json");
         let url = format!("{}/mcp", server.base);
         let servers = BTreeMap::from([("remote".to_owned(), http_server(&url))]);
         let (tx, rx) = mpsc::channel();
+        let clients = Mutex::new(Vec::new());
+        let redirects = Mutex::new(Vec::new());
         let open = |authorize: &str| {
             let params = url_form(authorize.split_once('?').unwrap().1);
-            assert_eq!(params["client_id"], "kage-client");
+            lock(&clients).push(params["client_id"].clone());
+            lock(&redirects).push(params["redirect_uri"].clone());
             tx.send(format!(
                 "http://127.0.0.1/callback?code=c&state={}",
                 params["state"]
@@ -1092,12 +1131,38 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
+        assert_eq!(*lock(&clients), ["kage-client-1", "kage-client-1"]);
+        let first = lock(&redirects)[0].clone();
+        assert_eq!(lock(&redirects)[1], first);
         let registered = lock(&server.seen)
             .iter()
             .filter(|s| s.path == "/register")
             .count();
         assert_eq!(registered, 1);
         assert_eq!(server.tokens_issued().len(), 2);
+
+        let stored_port = McpAuthStore::load_from(&path).unwrap().servers[&url].redirect_port;
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, stored_port)).unwrap();
+        login(
+            "remote",
+            &servers,
+            &path,
+            &rx,
+            &open,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        drop(occupied);
+        assert_eq!(lock(&clients)[2], "kage-client-2");
+        assert_ne!(lock(&redirects)[2], first, "another port registers again");
+        let registered = lock(&server.seen)
+            .iter()
+            .filter(|s| s.path == "/register")
+            .count();
+        assert_eq!(registered, 2);
+        let stored = McpAuthStore::load_from(&path).unwrap().servers[&url].clone();
+        assert_eq!(stored.client_id, "kage-client-2");
+        assert_ne!(stored.redirect_port, stored_port);
 
         let mut store = McpAuthStore::load_from(&path).unwrap();
         store.servers.get_mut(&url).unwrap().issuer = "https://other.example.com".to_owned();
@@ -1115,7 +1180,67 @@ mod tests {
             .iter()
             .filter(|s| s.path == "/register")
             .count();
-        assert_eq!(registered, 2, "another issuer's client is not reused");
+        assert_eq!(registered, 3, "another issuer's client is not reused");
+    }
+
+    #[test]
+    fn concurrent_logins_keep_both_tokens() {
+        let first = FakeServer::start();
+        let second = FakeServer::start();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp-auth.json");
+        let servers = BTreeMap::from([
+            ("a".to_owned(), http_server(&format!("{}/mcp", first.base))),
+            ("b".to_owned(), http_server(&format!("{}/mcp", second.base))),
+        ]);
+        std::thread::scope(|scope| {
+            for name in ["a", "b"] {
+                let servers = &servers;
+                let path = &path;
+                scope.spawn(move || {
+                    let (tx, rx) = mpsc::channel();
+                    let open = |authorize: &str| {
+                        let params = url_form(authorize.split_once('?').unwrap().1);
+                        tx.send(format!(
+                            "http://127.0.0.1/callback?code=c&state={}",
+                            params["state"]
+                        ))
+                        .unwrap();
+                    };
+                    login(name, servers, path, &rx, &open, &AtomicBool::new(false)).unwrap();
+                });
+            }
+        });
+        let store = McpAuthStore::load_from(&path).unwrap();
+        assert_eq!(store.servers.len(), 2);
+        assert!(store.servers.contains_key(&format!("{}/mcp", first.base)));
+        assert!(store.servers.contains_key(&format!("{}/mcp", second.base)));
+    }
+
+    #[test]
+    fn concurrent_store_updates_keep_both_entries() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp-auth.json");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for (key, base) in [
+                ("https://a.example.com/mcp", "https://a.example.com"),
+                ("https://b.example.com/mcp", "https://b.example.com"),
+            ] {
+                let barrier = &barrier;
+                let path = &path;
+                scope.spawn(move || {
+                    barrier.wait();
+                    McpAuthStore::update_at(path, |store| {
+                        std::thread::sleep(Duration::from_millis(50));
+                        store.servers.insert(key.to_owned(), entry(base, 3600));
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        let store = McpAuthStore::load_from(&path).unwrap();
+        assert_eq!(store.servers.len(), 2);
     }
 
     #[test]

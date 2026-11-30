@@ -242,7 +242,7 @@ fn exchange_code(
         .header("content-type", "application/x-www-form-urlencoded")
         .send_form(form.iter().copied())
         .map_err(|e| ChatGptError::Http(format!("token request: {e}")))?;
-    let body = read_body(&mut response);
+    let body = read_body(&mut response)?;
     parse_answer(response.status().as_u16(), &body)
 }
 
@@ -260,7 +260,7 @@ fn refresh_tokens(refresh_token: &str) -> Result<TokenAnswer, ChatGptError> {
         .header("content-type", "application/json")
         .send_json(&body)
         .map_err(|e| ChatGptError::Http(format!("token renewal: {e}")))?;
-    let text = read_body(&mut response);
+    let text = read_body(&mut response)?;
     let mut answer = parse_answer(response.status().as_u16(), &text)?;
     if answer.refresh_token.is_none() {
         answer.refresh_token = Some(refresh_token.to_owned());
@@ -268,14 +268,16 @@ fn refresh_tokens(refresh_token: &str) -> Result<TokenAnswer, ChatGptError> {
     Ok(answer)
 }
 
-/// Read a response body, capped.
-fn read_body(response: &mut ureq::http::Response<ureq::Body>) -> String {
-    response
-        .body_mut()
-        .with_config()
-        .limit(MAX_BODY)
-        .read_to_string()
-        .unwrap_or_default()
+/// Read a response body, capped. A transport failure while reading is
+/// reported as a read error with the status, not as a malformed answer.
+fn read_body(response: &mut ureq::http::Response<ureq::Body>) -> Result<String, ChatGptError> {
+    let status = response.status().as_u16();
+    let body = response.body_mut().with_config().limit(MAX_BODY);
+    body.read_to_string().map_err(|e| {
+        ChatGptError::Http(format!(
+            "the token answer could not be read (status {status}): {e}"
+        ))
+    })
 }
 
 /// Build the stored credential from a token answer. Expiry prefers the
@@ -863,6 +865,28 @@ mod tests {
         assert!(!err.to_string().contains("refresh-secret"), "{err}");
         let err = parse_answer(200, r#"{"access_token":""}"#).unwrap_err();
         assert!(matches!(err, ChatGptError::Response(_)), "{err}");
+    }
+
+    #[test]
+    fn a_truncated_token_answer_reports_a_read_error() {
+        struct Truncated;
+        impl std::io::Read for Truncated {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "body ended early",
+                ))
+            }
+        }
+        let mut response = ureq::http::Response::builder()
+            .status(200)
+            .body(ureq::Body::builder().reader(Truncated))
+            .unwrap();
+        let err = read_body(&mut response).unwrap_err();
+        assert!(matches!(err, ChatGptError::Http(_)), "{err}");
+        let message = err.to_string();
+        assert!(message.contains("read"), "{message}");
+        assert!(message.contains("200"), "{message}");
     }
 
     /// The `ChatGPT` callback path is served, and a pasted redirect

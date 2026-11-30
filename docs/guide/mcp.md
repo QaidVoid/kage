@@ -342,9 +342,10 @@ scope = "read write"      # optional: overrides the scope the server advertises
 ```
 
 Both keys are optional. Without `client_id`, a login reuses the client
-an earlier login registered with the same authorization server. The
-first login needs dynamic client registration, or it fails and names
-the `client_id` key.
+an earlier login registered with the same authorization server, on the
+same loopback redirect port. When that port is busy, the login binds
+another port and registers a new client. The first login needs dynamic
+client registration, or it fails and names the `client_id` key.
 
 ### `kage mcp login`
 

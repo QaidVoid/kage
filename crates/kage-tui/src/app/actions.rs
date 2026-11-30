@@ -215,7 +215,15 @@ impl App {
                 None
             }
             "attach" => {
-                self.attach_image_path(rest);
+                if self.focused_read_only() {
+                    self.notify_read_only_image();
+                    return None;
+                }
+                let path = match args.get("path") {
+                    Some(ArgValue::Path(path)) => Some(path.as_str()),
+                    _ => None,
+                };
+                self.attach_image_path(path);
                 None
             }
             "compact" => {
@@ -440,6 +448,16 @@ impl App {
         })
     }
 
+    /// Whether `text` names an MCP prompt command. It runs in the main
+    /// session, so a finished agent view still lets it through.
+    pub(crate) fn is_mcp_command(&self, text: &str) -> bool {
+        let Some(line) = text.strip_prefix('/') else {
+            return false;
+        };
+        let head = line.split(char::is_whitespace).next().unwrap_or("");
+        !head.is_empty() && self.mcp_command_specs.iter().any(|spec| spec.name == head)
+    }
+
     /// Whether the session's agent publishes modes of its own.
     fn has_agent_modes(&self) -> bool {
         self.session_usage
@@ -661,8 +679,13 @@ impl App {
     /// Anchor a keyboard selection at the focused block's first
     /// visible row (or the viewport top if nothing's focused) and
     /// switch the mode to [`Mode::Visual`]. Subsequent
-    /// [`InputAction::Visual*`] events move the cursor end.
+    /// [`InputAction::Visual*`] events move the cursor end. A
+    /// read-only view cannot stay in Visual mode, so it starts no
+    /// keyboard selection.
     pub(crate) fn enter_visual_mode(&mut self) {
+        if self.focused_read_only() {
+            return;
+        }
         let anchor = {
             let buf = lock(&self.buffer);
             let area_x = buf.last_area_x();
@@ -887,8 +910,8 @@ impl App {
             }
             let slice: String = grid_row[from_col..to_col]
                 .iter()
-                .filter(|cell| !cell.decoration)
-                .map(|cell| cell.ch)
+                .filter(|cell| !cell.decoration && !cell.continuation)
+                .map(|cell| cell.symbol.as_str())
                 .collect();
             if !out.is_empty() {
                 out.push('\n');

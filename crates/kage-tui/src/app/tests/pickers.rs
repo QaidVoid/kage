@@ -203,6 +203,23 @@ fn settings_thinking_level_persists_and_sets_the_live_level() {
 }
 
 #[test]
+fn settings_leader_key_persists_and_reloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.apply_settings_at(&serde_json::json!({ "leader": "<F5>" }), Some(path.clone()));
+    let cfg = kage_core::config::Config::load(&path).unwrap();
+    assert_eq!(cfg.keybindings.leader, "<F5>");
+    assert_eq!(
+        kage_core::keymap::parse_keys("<leader>x", &cfg.keybindings.leader).unwrap(),
+        kage_core::keymap::parse_keys("<F5>x", "\\").unwrap(),
+        "the reloaded leader expands to the stored key"
+    );
+}
+
+#[test]
 fn settings_thinking_level_ignores_unknown_values() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -614,6 +631,56 @@ fn paste_routes_to_the_active_overlay() {
     // Nothing open: the main input receives it verbatim.
     app.handle_paste("plain");
     assert_eq!(app.input().text(), "plain");
+}
+
+#[test]
+fn paste_inference_only_runs_for_the_main_composer() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("shot.png");
+    std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1]).unwrap();
+    let path = png.to_string_lossy().into_owned();
+
+    app.cmdline = Some(CommandLine::new());
+    app.handle_paste(&path);
+    assert!(
+        !app.cmdline.as_ref().unwrap().text().is_empty(),
+        "the command line receives the path as text"
+    );
+    assert!(app.input.attached().is_empty(), "no hidden attachment");
+    app.cmdline = None;
+
+    app.search_line = Some(CommandLine::new());
+    app.handle_paste(&path);
+    assert!(!app.search_line.as_ref().unwrap().text().is_empty());
+    assert!(app.input.attached().is_empty(), "no hidden attachment");
+    app.search_line = None;
+
+    app.plugin_overlay = Some(Box::new(crate::overlay::widget::EmptyOverlayWidget));
+    app.handle_paste(&path);
+    assert!(app.input.attached().is_empty(), "no hidden attachment");
+    app.plugin_overlay = None;
+
+    app.open_help();
+    app.handle_paste(&path);
+    assert!(app.input.attached().is_empty(), "no hidden attachment");
+    app.help_overlay = None;
+
+    app.handle_paste("   ");
+    assert_eq!(
+        app.input.text(),
+        "   ",
+        "whitespace is prompt text, not an empty clipboard paste"
+    );
+
+    app.handle_paste(&path);
+    assert_eq!(
+        app.input.attached().len(),
+        1,
+        "the main composer still attaches an image path"
+    );
 }
 
 #[test]

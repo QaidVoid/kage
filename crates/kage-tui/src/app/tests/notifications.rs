@@ -937,7 +937,7 @@ fn selection_capture_keeps_covered_text_and_excludes_the_floating_card() {
     assert!(
         captured[usize::from(hit.area.x)..usize::from(hit.area.right())]
             .iter()
-            .any(|cell| !cell.decoration && cell.ch.is_alphanumeric())
+            .any(|cell| !cell.decoration && cell.symbol.chars().any(char::is_alphanumeric))
     );
 }
 

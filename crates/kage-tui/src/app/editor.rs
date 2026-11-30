@@ -65,10 +65,12 @@ impl super::App {
     /// Whether `key` is the external-editor chord and no modal layer
     /// would otherwise own the keyboard. A mapping on the chord from
     /// `init.lua` or `config.toml` wins, mirroring the
-    /// `Ctrl+C`/`Ctrl+Q` hatches.
+    /// `Ctrl+C`/`Ctrl+Q` hatches. A read-only view has no visible
+    /// draft, so it never opens the editor.
     pub(crate) fn external_edit_key(&self, key: ratatui::crossterm::event::KeyEvent) -> bool {
         use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-        if !key.modifiers.contains(KeyModifiers::CONTROL)
+        if self.focused_read_only()
+            || !key.modifiers.contains(KeyModifiers::CONTROL)
             || !matches!(key.code, KeyCode::Char('g'))
             || self.user_mapped(&key)
         {

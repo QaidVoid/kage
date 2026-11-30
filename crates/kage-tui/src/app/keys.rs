@@ -244,6 +244,9 @@ impl App {
             return self.dispatch_search_key(key);
         }
 
+        if self.focused_read_only() {
+            self.input_completion = None;
+        }
         // The autocomplete popup is non-modal: it only consumes its
         // own navigation/accept/dismiss keys, before any mapping.
         // Anything else falls through to the keymap and the editor
@@ -270,15 +273,31 @@ impl App {
             }
         }
 
-        // Vim normal mode has no Escape action, so its plain Esc is the
-        // way back from an agent view there.
+        let exit = self.with_read_only_editor(|app| app.dispatch_editor_key(key));
+        if exit.is_none() {
+            self.refresh_input_completion();
+        }
+        exit
+    }
+
+    /// The editor layers under the autocomplete popup: the read-only
+    /// Esc shortcut and the keymap/grammar route. Vim normal mode has
+    /// no Escape action, so its plain Esc is the way back from an agent
+    /// view there. A finished agent view shows no editor, so its Esc
+    /// leaves from any mode and does not wait on hidden state: the
+    /// draft's Insert mode or a half-typed command must not swallow the
+    /// key and demand a second press.
+    fn dispatch_editor_key(&mut self, key: ratatui::crossterm::event::KeyEvent) -> Option<AppExit> {
+        use ratatui::crossterm::event::KeyCode;
+        let read_only = self.focused_read_only();
         if self.focus.is_some()
             && key.code == KeyCode::Esc
-            && matches!(
-                self.edit_state(),
-                EditState::NormalInput | EditState::NormalBuffer
-            )
-            && !self.input.is_pending()
+            && (read_only
+                || matches!(
+                    self.edit_state(),
+                    EditState::NormalInput | EditState::NormalBuffer
+                ))
+            && (read_only || !self.input.is_pending())
             && self.sequencer.deadline().is_none()
             && self.screen_selection.is_none()
             && !self.user_mapped(&key)
@@ -288,11 +307,7 @@ impl App {
         }
 
         let routed = self.route_editor_key(key, Instant::now());
-        let exit = self.apply_routed(routed);
-        if exit.is_none() {
-            self.refresh_input_completion();
-        }
-        exit
+        self.apply_routed(routed)
     }
 
     /// One step of the Esc and Ctrl+C escalation: interrupt the run in
@@ -347,24 +362,43 @@ impl App {
         key: ratatui::crossterm::event::KeyEvent,
         now: Instant,
     ) -> Vec<Routed> {
-        self.keeping_read_only_draft(|app| app.route_editor_key_unguarded(key, now))
+        self.route_editor_key_unguarded(key, now)
     }
 
-    /// Runs `route` and, on a read-only agent view, puts back the draft
-    /// it edited: that view shows no input, so keys still act (scroll,
-    /// go back, commands) but never type into a hidden draft.
-    fn keeping_read_only_draft<T>(&mut self, route: impl FnOnce(&mut Self) -> T) -> T {
-        let kept = self
+    /// Run `route` and, on a read-only agent view, put back the editor
+    /// state it changed: that view shows no input, so keys still act
+    /// (scroll, go back, commands) but never type into a hidden draft.
+    /// The state is restored after the route runs, because some of its
+    /// actions consume the draft. A route that changes focus leaves
+    /// the snapshot with the view it came from, so the draft now on
+    /// screen is not overwritten.
+    pub(super) fn with_read_only_editor<R>(&mut self, route: impl FnOnce(&mut Self) -> R) -> R {
+        let Some((focus, kept)) = self
             .focused_read_only()
-            .then(|| self.input.text().to_owned());
+            .then(|| (self.focus, self.input.snapshot_editor()))
+        else {
+            return route(self);
+        };
         let out = route(self);
-        if let Some(kept) = kept
-            && self.input.text() != kept
-        {
-            let end = self.input.text().len();
-            self.input.splice(0, end, &kept);
+        if self.focus == focus {
+            self.input.restore_editor(kept);
+        } else {
+            let draft = kept.into_content();
+            self.drafts.insert(focus, draft);
         }
         out
+    }
+
+    /// Route a key and apply the actions it produced, keeping the
+    /// hidden editor state on a read-only view.
+    pub(super) fn apply_keeping_read_only_draft(
+        &mut self,
+        route: impl FnOnce(&mut Self) -> Vec<Routed>,
+    ) -> Option<AppExit> {
+        self.with_read_only_editor(|app| {
+            let routed = route(app);
+            app.apply_routed(routed)
+        })
     }
 
     fn route_editor_key_unguarded(
@@ -420,7 +454,7 @@ impl App {
     /// Resolve a pending key sequence whose timeout passed. A modal
     /// layer that opened meanwhile drops it instead.
     pub(crate) fn tick_keymap(&mut self, now: Instant) -> Vec<Routed> {
-        self.keeping_read_only_draft(|app| app.tick_keymap_unguarded(now))
+        self.tick_keymap_unguarded(now)
     }
 
     fn tick_keymap_unguarded(&mut self, now: Instant) -> Vec<Routed> {
@@ -508,9 +542,12 @@ impl App {
     /// Re-query the autocomplete provider stack from the current
     /// prompt text and rebuild the popup. A no-op (and closes any open
     /// popup) unless plugins registered providers and the user is
-    /// actively typing in the input pane.
+    /// actively typing in the visible input pane.
     pub(crate) fn refresh_input_completion(&mut self) {
-        if self.input.focused_pane() != Pane::Input || self.input.mode() != Mode::Insert {
+        if self.focused_read_only()
+            || self.input.focused_pane() != Pane::Input
+            || self.input.mode() != Mode::Insert
+        {
             self.input_completion = None;
             return;
         }

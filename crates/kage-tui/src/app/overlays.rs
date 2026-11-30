@@ -137,8 +137,14 @@ impl App {
     /// Drain completed async clipboard attaches. Success attaches the
     /// image and toasts; failure pushes the real reason inline so a
     /// setup that does not work is diagnosable, never a silent no-op.
+    /// A read that lands after its agent finished is dropped: the
+    /// draft is hidden and the agent takes no image.
     pub(crate) fn drain_clipboard_attach(&mut self) {
         while let Ok(result) = self.attach_rx.try_recv() {
+            if self.focused_read_only() {
+                self.notify_read_only_image();
+                continue;
+            }
             match result {
                 Ok(att) => self.attach(att),
                 Err(e) => self.push_error(format!("paste image: {e}")),
@@ -146,48 +152,31 @@ impl App {
         }
     }
 
-    /// Handle a bracketed paste. If the pasted text is just a path to
-    /// an existing image (a drag-drop, or a copied file), attach it
-    /// instead of inserting the raw path as prompt text; otherwise
-    /// route the text to the active surface: a plugin overlay's
-    /// `handle_paste`, the `:` cmdline, or the `/` search line. A
-    /// modal that does not accept text swallows
-    /// the paste so it cannot land in the hidden main input and
-    /// silently vanish. With no overlay open the main input receives
-    /// it verbatim. A path that looks like an image but fails to load
-    /// surfaces the error rather than silently pasting the path.
+    /// Handle a bracketed paste. Route the text to the active surface
+    /// first: the approval panel, a plugin overlay's `handle_paste`,
+    /// the `:` cmdline, or the `/` search line. A modal that does not
+    /// accept text swallows the paste so it cannot land in the hidden
+    /// main input and silently vanish. Only the main composer treats a
+    /// pasted path to an existing image (a drag-drop, or a copied
+    /// file) as an attachment, and only a truly empty paste as a
+    /// clipboard image attempt; whitespace is ordinary prompt text.
+    /// With no overlay open the main input receives the text verbatim,
+    /// except on a read-only view, which has no input to receive it.
+    /// A path that looks like an image but fails to load surfaces the
+    /// error rather than silently pasting the path.
     pub(crate) fn handle_paste(&mut self, text: &str) {
         if let Some(panel) = self.approval_panel.as_mut() {
             panel.paste(text);
-            return;
-        }
-        if self.notifications_overlay.is_some()
-            || self.help_overlay.is_some()
-            || self.todo_list_overlay.is_some()
-        {
-            return;
-        }
-        // A copied/dragged image *file* arrives as its path.
-        if let Some(path) = crate::image::path_if_image(text) {
-            match crate::image::load_path(&path) {
-                Ok(att) => self.attach(att),
-                Err(e) => self.push_error(format!("attach: {e}")),
-            }
-            return;
-        }
-        // A copied screenshot/image can't ride in the paste text; if
-        // the terminal does deliver an empty bracketed paste for it,
-        // treat that as an image-paste attempt (Ctrl+V is also
-        // intercepted directly for terminals that send no event).
-        if text.trim().is_empty() {
-            self.request_clipboard_attach();
             return;
         }
         if let Some(overlay) = self.plugin_overlay.as_mut() {
             overlay.handle_paste(text);
             return;
         }
-        if self.context_menu.is_some()
+        if self.notifications_overlay.is_some()
+            || self.help_overlay.is_some()
+            || self.todo_list_overlay.is_some()
+            || self.context_menu.is_some()
             || self.picker.is_some()
             || self.settings_overlay.is_some()
             || self.session_tree.is_some()
@@ -214,21 +203,34 @@ impl App {
             self.preview_search();
             return;
         }
+        if self.focused_read_only() {
+            return;
+        }
+        if let Some(path) = crate::image::path_if_image(text) {
+            match crate::image::load_path(&path) {
+                Ok(att) => self.attach(att),
+                Err(e) => self.push_error(format!("attach: {e}")),
+            }
+            return;
+        }
+        if text.is_empty() {
+            self.request_clipboard_attach();
+            return;
+        }
         self.input.paste(text);
     }
 
     /// `:attach [path]` - queue an image for the next prompt. With a
-    /// `path`, load that file; with no argument, pull the image off
-    /// the OS clipboard (off-thread, like Ctrl+V). Every failure path
-    /// is explained inline (no path + nothing on the clipboard, no
-    /// clipboard helper, bad file, unsupported format, too large) so
-    /// a non-working setup is diagnosable rather than silent.
-    pub(crate) fn attach_image_path(&mut self, rest: &str) {
-        let path = rest.trim();
-        if path.is_empty() {
+    /// parsed `path`, load that file; with no argument, pull the image
+    /// off the OS clipboard (off-thread, like Ctrl+V). Every failure
+    /// path is explained inline (no path + nothing on the clipboard,
+    /// no clipboard helper, bad file, unsupported format, too large)
+    /// so a non-working setup is diagnosable rather than silent.
+    pub(crate) fn attach_image_path(&mut self, path: Option<&str>) {
+        let Some(path) = path.filter(|path| !path.is_empty()) else {
             self.request_clipboard_attach();
             return;
-        }
+        };
         match crate::image::load_path(&kage_core::fsutil::expand_tilde(std::path::Path::new(path)))
         {
             Ok(att) => self.attach(att),
@@ -279,6 +281,14 @@ impl App {
             toasts,
             Toast::with_kind(msg, ToastKind::Info, toast::DEFAULT_TOAST_DURATION),
         );
+    }
+
+    /// Say why an image attach was dropped: the focused agent has
+    /// finished and cannot take one. `:attach`, Ctrl+V and a late
+    /// clipboard read all use this.
+    pub(crate) fn notify_read_only_image(&mut self) {
+        let agent = self.focused_agent().unwrap_or("the agent");
+        self.notify(format!("{agent} has finished; it cannot take an image"));
     }
 
     pub(crate) fn run_mouse_command(&mut self, rest: &str) {

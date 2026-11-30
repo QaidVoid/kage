@@ -46,6 +46,48 @@ use crate::theme::ColorDepth;
 
 static PANIC_HOOK: Once = Once::new();
 
+/// Terminal features this process currently has enabled. The panic
+/// hook and [`Tui`] cleanup read these so a feature is released once,
+/// and only when this process actually owns it.
+static BRACKETED_PASTE_OWNED: AtomicBool = AtomicBool::new(false);
+static KITTY_FLAGS_OWNED: AtomicBool = AtomicBool::new(false);
+static MOUSE_CAPTURE_OWNED: AtomicBool = AtomicBool::new(false);
+
+/// Features this process has enabled and must release.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct OwnedModes {
+    bracketed_paste: bool,
+    kitty_flags: bool,
+    mouse_capture: bool,
+}
+
+/// Claim ownership of every enabled feature and clear the flags, so a
+/// second cleanup call releases nothing.
+fn take_owned_modes() -> OwnedModes {
+    OwnedModes {
+        bracketed_paste: BRACKETED_PASTE_OWNED.swap(false, Ordering::SeqCst),
+        kitty_flags: KITTY_FLAGS_OWNED.swap(false, Ordering::SeqCst),
+        mouse_capture: MOUSE_CAPTURE_OWNED.swap(false, Ordering::SeqCst),
+    }
+}
+
+/// Release every feature this process still owns and report what was
+/// released. Safe to call from [`Drop`] and the panic hook in either
+/// order; a second call has nothing left to release.
+fn release_owned_modes() -> OwnedModes {
+    let owned = take_owned_modes();
+    if owned.mouse_capture {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+    }
+    if owned.kitty_flags {
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+    }
+    if owned.bracketed_paste {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+    }
+    owned
+}
+
 /// The keyboard-enhancement flags we request. We only ask for the bare
 /// minimum that buys `Shift+Enter` and `Ctrl+I` vs `Tab` disambiguation.
 /// Pushing more aggressive flags (`REPORT_ALL_KEYS_AS_ESCAPE_CODES`,
@@ -95,7 +137,10 @@ impl Tui {
         install_panic_hook();
         let terminal = ratatui::try_init()?;
         let bracketed_paste_active = match execute!(io::stdout(), EnableBracketedPaste) {
-            Ok(()) => true,
+            Ok(()) => {
+                BRACKETED_PASTE_OWNED.store(true, Ordering::SeqCst);
+                true
+            }
             Err(err) => {
                 ratatui::restore();
                 return Err(err.into());
@@ -103,7 +148,13 @@ impl Tui {
         };
         let kitty_flags_active =
             execute!(io::stdout(), PushKeyboardEnhancementFlags(KITTY_FLAGS)).is_ok();
+        if kitty_flags_active {
+            KITTY_FLAGS_OWNED.store(true, Ordering::SeqCst);
+        }
         let mouse_capture_active = execute!(io::stdout(), EnableMouseCapture).is_ok();
+        if mouse_capture_active {
+            MOUSE_CAPTURE_OWNED.store(true, Ordering::SeqCst);
+        }
         Ok(Self {
             terminal,
             bracketed_paste_active,
@@ -139,11 +190,13 @@ impl Tui {
             && execute!(io::stdout(), EnableMouseCapture).is_ok()
         {
             self.mouse_capture_active = true;
+            MOUSE_CAPTURE_OWNED.store(true, Ordering::SeqCst);
         } else if !enable
             && self.mouse_capture_active
             && execute!(io::stdout(), DisableMouseCapture).is_ok()
         {
             self.mouse_capture_active = false;
+            MOUSE_CAPTURE_OWNED.store(false, Ordering::SeqCst);
         }
         self.mouse_capture_active
     }
@@ -166,15 +219,7 @@ impl Tui {
         }
         let _ = self.terminal.flush();
         let _ = execute!(io::stdout(), SetCursorStyle::DefaultUserShape);
-        if self.mouse_capture_active {
-            let _ = execute!(io::stdout(), DisableMouseCapture);
-        }
-        if self.kitty_flags_active {
-            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-        }
-        if self.bracketed_paste_active {
-            let _ = execute!(io::stdout(), DisableBracketedPaste);
-        }
+        release_owned_modes();
         let _ = io::stdout().flush();
         ratatui::restore();
         self.suspended = true;
@@ -195,14 +240,16 @@ impl Tui {
         restore_suspended(&mut suspended, || {
             ratatui::crossterm::terminal::enable_raw_mode()?;
             let _ = execute!(io::stdout(), EnterAlternateScreen);
-            if self.bracketed_paste_active {
-                let _ = execute!(io::stdout(), EnableBracketedPaste);
+            if self.bracketed_paste_active && execute!(io::stdout(), EnableBracketedPaste).is_ok() {
+                BRACKETED_PASTE_OWNED.store(true, Ordering::SeqCst);
             }
-            if self.kitty_flags_active {
-                let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KITTY_FLAGS));
+            if self.kitty_flags_active
+                && execute!(io::stdout(), PushKeyboardEnhancementFlags(KITTY_FLAGS)).is_ok()
+            {
+                KITTY_FLAGS_OWNED.store(true, Ordering::SeqCst);
             }
-            if self.mouse_capture_active {
-                let _ = execute!(io::stdout(), EnableMouseCapture);
+            if self.mouse_capture_active && execute!(io::stdout(), EnableMouseCapture).is_ok() {
+                MOUSE_CAPTURE_OWNED.store(true, Ordering::SeqCst);
             }
             let _ = self.terminal.clear();
             Ok(())
@@ -234,18 +281,7 @@ impl Drop for Tui {
         // in Normal, bar in Insert) so the user's shell prompt
         // doesn't inherit it.
         let _ = execute!(io::stdout(), SetCursorStyle::DefaultUserShape);
-        if self.mouse_capture_active {
-            let _ = execute!(io::stdout(), DisableMouseCapture);
-            self.mouse_capture_active = false;
-        }
-        if self.kitty_flags_active {
-            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-            self.kitty_flags_active = false;
-        }
-        if self.bracketed_paste_active {
-            let _ = execute!(io::stdout(), DisableBracketedPaste);
-            self.bracketed_paste_active = false;
-        }
+        release_owned_modes();
         let _ = io::stdout().flush();
         ratatui::restore();
     }
@@ -258,9 +294,7 @@ fn install_panic_hook() {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let _ = execute!(io::stdout(), SetCursorStyle::DefaultUserShape);
-            let _ = execute!(io::stdout(), DisableMouseCapture);
-            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-            let _ = execute!(io::stdout(), DisableBracketedPaste);
+            release_owned_modes();
             ratatui::restore();
             prev(info);
         }));
@@ -520,7 +554,10 @@ mod tests {
     use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use ratatui::widgets::Paragraph;
 
-    use super::{ReplyFilter, edit_line, restore_suspended};
+    use super::{
+        BRACKETED_PASTE_OWNED, KITTY_FLAGS_OWNED, MOUSE_CAPTURE_OWNED, OwnedModes, ReplyFilter,
+        edit_line, release_owned_modes, restore_suspended, take_owned_modes,
+    };
 
     fn key(code: KeyCode) -> Event {
         Event::Key(KeyEvent::from(code))
@@ -649,6 +686,43 @@ mod tests {
         let done = edit_line(&mut line, Event::Paste("/cb?code=c\nrest".to_owned()));
         assert_eq!(done.as_deref(), Some("> http://x/cb?code=c"));
         assert!(line.is_empty());
+    }
+
+    #[test]
+    fn owned_terminal_modes_are_released_exactly_once() {
+        BRACKETED_PASTE_OWNED.store(true, std::sync::atomic::Ordering::SeqCst);
+        KITTY_FLAGS_OWNED.store(true, std::sync::atomic::Ordering::SeqCst);
+        MOUSE_CAPTURE_OWNED.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        assert_eq!(
+            take_owned_modes(),
+            OwnedModes {
+                bracketed_paste: true,
+                kitty_flags: true,
+                mouse_capture: true,
+            },
+            "every enabled feature is owned"
+        );
+        assert_eq!(
+            take_owned_modes(),
+            OwnedModes::default(),
+            "a second cleanup has nothing left to release"
+        );
+
+        KITTY_FLAGS_OWNED.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            release_owned_modes(),
+            OwnedModes {
+                kitty_flags: true,
+                ..OwnedModes::default()
+            },
+            "cleanup releases the one feature still owned"
+        );
+        assert_eq!(
+            release_owned_modes(),
+            OwnedModes::default(),
+            "the drop after a suspend has nothing left to pop"
+        );
     }
 
     #[test]

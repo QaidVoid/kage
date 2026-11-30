@@ -241,7 +241,7 @@ impl PasteBlob {
 /// registers. Everything here is view-local, so a yank or a kill in
 /// one agent's view cannot leak into another's. Each agent view
 /// keeps its own, swapped in whole with [`InputState::swap_draft`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Draft {
     text: String,
     cursor: usize,

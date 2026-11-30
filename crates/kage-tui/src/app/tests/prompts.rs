@@ -522,6 +522,36 @@ fn pasting_an_image_path_attaches_instead_of_inserting_text() {
 }
 
 #[test]
+fn attach_uses_the_parsed_path_for_slash_and_colon_commands() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    let registry: Vec<&CommandSpec> = BUILTIN_COMMANDS.iter().collect();
+    let dir = tempfile::tempdir().unwrap();
+    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1];
+
+    let spaced = dir.path().join("my shot \u{e9}.png");
+    std::fs::write(&spaced, png).unwrap();
+    let line = format!("attach \"{}\"", spaced.display());
+    app.run_command_validated(&line, &registry);
+    assert_eq!(
+        app.input.attached().len(),
+        1,
+        "a quoted path with spaces and unicode attaches through /attach"
+    );
+
+    let second = dir.path().join("second shot \u{1f5d7}.png");
+    std::fs::write(&second, png).unwrap();
+    let line = format!("attach \"{}\"", second.display());
+    app.run_command_line(&line, &registry, ':');
+    assert_eq!(
+        app.input.attached().len(),
+        2,
+        "a quoted path with spaces and unicode attaches through :attach"
+    );
+}
+
+#[test]
 fn shell_submit_sends_run_shell_without_a_user_block() {
     let buffer = shared_buffer();
     let (tx, rx) = mpsc::channel();

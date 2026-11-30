@@ -11,12 +11,13 @@
 //! Kill-ring or undo can layer on top later; the primitive itself
 //! stays lean.
 
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
 
@@ -176,16 +177,16 @@ impl OverlayWidget for EditorOverlay {
         // The offset is derived per frame from the cursor, so there
         // is no scroll state to keep in sync with edits.
         let visible = usize::from(body_area.height);
-        let offset = (self.cursor.0 + 1).saturating_sub(visible);
-        let lines: Vec<Line<'static>> = self
-            .lines
-            .iter()
-            .map(|l| Line::from(Span::styled(l.clone(), Style::default().fg(t.overlay_fg))))
+        let (wrapped, cursor) = wrap_body(&self.lines, self.cursor, usize::from(body_area.width));
+        let offset = (cursor.0 + 1).saturating_sub(visible);
+        let lines: Vec<Line<'static>> = wrapped
+            .into_iter()
+            .map(|l| Line::from(Span::styled(l, Style::default().fg(t.overlay_fg))))
             .collect();
         let scroll = u16::try_from(offset).unwrap_or(u16::MAX);
         Widget::render(Paragraph::new(lines).scroll((scroll, 0)), body_area, buf);
 
-        self.paint_cursor(body_area, buf, offset);
+        Self::paint_cursor(body_area, buf, offset, cursor);
 
         Widget::render(
             Paragraph::new(Line::from(Span::styled(
@@ -271,12 +272,12 @@ impl OverlayWidget for EditorOverlay {
 }
 
 impl EditorOverlay {
-    /// Paint the cursor cell for logical row `cursor.0`, translated
-    /// into the window `[offset, offset + height)`. Rows outside the
-    /// window (never happens with the render-side offset, but kept as
-    /// a bounds guard) are skipped.
-    fn paint_cursor(&self, body_area: Rect, buf: &mut Buffer, offset: usize) {
-        let (row, col) = self.cursor;
+    /// Paint the cursor cell for the wrapped `cursor` position,
+    /// translated into the window `[offset, offset + height)`. Rows
+    /// outside the window (never happens with the render-side offset,
+    /// but kept as a bounds guard) are skipped.
+    fn paint_cursor(body_area: Rect, buf: &mut Buffer, offset: usize, cursor: (usize, usize)) {
+        let (row, col) = cursor;
         if row < offset || row >= offset + usize::from(body_area.height) {
             return;
         }
@@ -296,6 +297,58 @@ impl EditorOverlay {
                 .add_modifier(Modifier::REVERSED),
         );
     }
+}
+
+/// Hard-wrap each logical line at `width` display cells and map the
+/// logical cursor `(line, char)` into the same wrapped space. Each
+/// grapheme cluster takes the cells the renderer gives it, and tabs
+/// take none, matching how the paragraph paints the text. A cursor at
+/// the end of a line that exactly fills the width maps onto the empty
+/// row below, where the paint will not clip it.
+fn wrap_body(
+    lines: &[String],
+    cursor: (usize, usize),
+    width: usize,
+) -> (Vec<String>, (usize, usize)) {
+    let width = width.max(1);
+    let mut out: Vec<String> = Vec::new();
+    let mut cursor_pos = (0, 0);
+    for (row, line) in lines.iter().enumerate() {
+        let mut current = String::new();
+        let mut col = 0usize;
+        let mut chars = 0usize;
+        let mut mapped = None;
+        for grapheme in line.graphemes(true) {
+            let cells = if grapheme.contains(char::is_control) {
+                0
+            } else {
+                usize::from(grapheme.cell_width())
+            };
+            if cells > 0 && col + cells > width {
+                out.push(std::mem::take(&mut current));
+                col = 0;
+            }
+            let len = grapheme.chars().count();
+            if row == cursor.0 && cursor.1 >= chars && cursor.1 < chars + len {
+                mapped = Some((out.len(), col));
+            }
+            current.push_str(grapheme);
+            col += cells;
+            chars += len;
+        }
+        if row == cursor.0 {
+            cursor_pos = match mapped {
+                Some(pos) => pos,
+                None if col >= width => {
+                    out.push(std::mem::take(&mut current));
+                    (out.len(), 0)
+                }
+                None => (out.len(), col),
+            };
+        }
+        out.push(current);
+    }
+    (out, cursor_pos)
 }
 
 #[cfg(test)]
@@ -462,5 +515,108 @@ mod tests {
         let mut e = EditorOverlay::new("Compose");
         let lines = snapshot(&mut e, Rect::new(0, 0, 42, 12));
         assert!(lines.iter().any(|l| l.contains("Compose")));
+    }
+
+    #[test]
+    fn cursor_maps_to_display_columns_for_wide_chars() {
+        let (_, cursor) = wrap_body(&["\u{65e5}\u{672c}\u{8a9e}".to_owned()], (0, 3), 80);
+        assert_eq!(cursor, (0, 6));
+        let (_, cursor) = wrap_body(&["\u{65e5}\u{672c}\u{8a9e}".to_owned()], (0, 1), 80);
+        assert_eq!(cursor, (0, 2));
+    }
+
+    #[test]
+    fn cursor_maps_to_display_columns_for_grapheme_clusters() {
+        let family = "a\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}z";
+        let (_, cursor) = wrap_body(&[family.to_owned()], (0, 6), 80);
+        assert_eq!(cursor, (0, 3));
+        let (_, cursor) = wrap_body(&["\u{ff76}\u{ff9e}z".to_owned()], (0, 2), 80);
+        assert_eq!(cursor, (0, 2));
+    }
+
+    #[test]
+    fn cursor_maps_into_the_wrapped_rows() {
+        let (wrapped, cursor) = wrap_body(&["abcdef".to_owned()], (0, 4), 3);
+        assert_eq!(wrapped, vec!["abc".to_owned(), "def".to_owned()]);
+        assert_eq!(cursor, (1, 1));
+        let (wrapped, cursor) = wrap_body(&["abcdef".to_owned()], (0, 6), 3);
+        assert_eq!(
+            wrapped,
+            vec!["abc".to_owned(), "def".to_owned(), String::new()]
+        );
+        assert_eq!(
+            cursor,
+            (2, 0),
+            "an end-of-line cursor at the exact width wraps onto its own row"
+        );
+    }
+
+    #[test]
+    fn render_paints_the_cursor_after_wide_chars() {
+        let mut e = EditorOverlay::new("Compose").with_prefill("\u{65e5}");
+        let area = Rect::new(0, 0, 80, 24);
+        let modal = e.measure(area);
+        let inner = Rect::new(
+            modal.x + 1,
+            modal.y + 1,
+            modal.width.saturating_sub(2),
+            modal.height.saturating_sub(2),
+        );
+        let body = Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            inner.height.saturating_sub(1),
+        );
+        let mut buf = Buffer::empty(area);
+        let theme = crate::theme::Theme::default();
+        let ctx = OverlayCtx {
+            theme: &theme,
+            viewport: area,
+        };
+        e.render(modal, &mut buf, &ctx);
+        assert!(!buf[(body.x, body.y)].modifier.contains(Modifier::REVERSED));
+        assert!(
+            buf[(body.x + 2, body.y)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+    }
+
+    #[test]
+    fn render_keeps_the_cursor_visible_at_the_exact_body_width() {
+        let width = 78usize;
+        let mut e = EditorOverlay::new("Compose").with_prefill("a".repeat(width));
+        let area = Rect::new(0, 0, 80, 24);
+        let modal = e.measure(area);
+        let inner = Rect::new(
+            modal.x + 1,
+            modal.y + 1,
+            modal.width.saturating_sub(2),
+            modal.height.saturating_sub(2),
+        );
+        let body = Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            inner.height.saturating_sub(1),
+        );
+        assert_eq!(usize::from(body.width), width);
+        let mut buf = Buffer::empty(area);
+        let theme = crate::theme::Theme::default();
+        let ctx = OverlayCtx {
+            theme: &theme,
+            viewport: area,
+        };
+        e.render(modal, &mut buf, &ctx);
+        let clipped =
+            (body.x..body.right()).any(|x| buf[(x, body.y)].modifier.contains(Modifier::REVERSED));
+        assert!(!clipped, "the cursor must not be clipped at the right edge");
+        assert!(
+            buf[(body.x, body.y + 1)]
+                .modifier
+                .contains(Modifier::REVERSED),
+            "the cursor wraps onto the empty row below the filled line"
+        );
     }
 }

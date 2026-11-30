@@ -32,7 +32,7 @@ const DOC_ROWS: u16 = 3;
 const NUMBER_HINT: &str = "type or left/right to change \u{b7} enter to save \u{b7} esc to cancel";
 
 /// Help line of a key row.
-const KEY_HINT: &str = "press a key to set it \u{b7} enter to save \u{b7} esc to cancel";
+const KEY_HINT: &str = "press a key to set it \u{b7} ctrl+s to save \u{b7} esc to cancel";
 
 /// Help line of every other row.
 const CYCLE_HINT: &str = "left/right to change \u{b7} enter to save \u{b7} esc to cancel";
@@ -194,17 +194,27 @@ impl SettingsOverlay {
             OptionKind::Fraction { .. } if c.is_ascii_digit() || c == '.' => {
                 self.draft.get_or_insert_default().push(c);
             }
-            OptionKind::Key { .. } => {
-                let key = if c == ' ' {
-                    "<Space>".to_owned()
-                } else {
-                    c.to_string()
-                };
-                self.set(OptionValue::Str(key));
-            }
+            OptionKind::Key { .. } => {}
             _ if c == ' ' => self.cycle(1),
             _ => {}
         }
+    }
+
+    /// Bind the pressed key on a key row. Up and Down stay free so the
+    /// list can still be navigated; every other key, including Enter,
+    /// Tab and the function keys, becomes the option's value.
+    fn capture_key(&mut self, key: &KeyEvent) -> bool {
+        if !matches!(self.row().def.kind, OptionKind::Key { .. }) {
+            return false;
+        }
+        if matches!(key.code, KeyCode::Up | KeyCode::Down) {
+            return false;
+        }
+        let Some(key) = crate::keymap::key_from_event(key) else {
+            return false;
+        };
+        self.set(OptionValue::Str(key.to_string()));
+        true
     }
 
     fn backspace(&mut self) {
@@ -353,7 +363,11 @@ impl OverlayWidget for SettingsOverlay {
     }
 
     fn footer_hint(&self) -> &'static str {
-        "enter to save \u{b7} esc to cancel"
+        if matches!(self.row().def.kind, OptionKind::Key { .. }) {
+            "ctrl+s to save \u{b7} esc to cancel"
+        } else {
+            "enter to save \u{b7} esc to cancel"
+        }
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> OverlayAction {
@@ -364,11 +378,12 @@ impl OverlayWidget for SettingsOverlay {
         match key.code {
             KeyCode::Esc => return OverlayAction::Close,
             KeyCode::Char('c') if ctrl => return OverlayAction::Close,
-            KeyCode::Enter => {
+            KeyCode::Char('s') if ctrl => {
                 self.commit();
                 return OverlayAction::Resolve(self.result_json());
             }
-            KeyCode::Char('s') if ctrl => {
+            _ if self.capture_key(&key) => {}
+            KeyCode::Enter => {
                 self.commit();
                 return OverlayAction::Resolve(self.result_json());
             }
@@ -627,6 +642,50 @@ mod tests {
         assert_eq!(value(&s, "leader"), OptionValue::Str(",".into()));
         s.handle_key(key(KeyCode::Char(' ')));
         assert_eq!(value(&s, "leader"), OptionValue::Str("<Space>".into()));
+    }
+
+    #[test]
+    fn non_character_keys_set_a_key_option() {
+        let mut s = sample();
+        select(&mut s, "leader");
+        assert_eq!(s.handle_key(key(KeyCode::Enter)), OverlayAction::Stay);
+        assert_eq!(value(&s, "leader"), OptionValue::Str("<CR>".into()));
+        s.handle_key(key(KeyCode::Tab));
+        assert_eq!(value(&s, "leader"), OptionValue::Str("<Tab>".into()));
+        s.handle_key(key(KeyCode::F(5)));
+        assert_eq!(value(&s, "leader"), OptionValue::Str("<F5>".into()));
+        s.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        assert_eq!(value(&s, "leader"), OptionValue::Str("<C-x>".into()));
+        assert_eq!(
+            s.handle_key(key(KeyCode::Right)),
+            OverlayAction::Stay,
+            "a key row binds instead of cycling"
+        );
+        assert_eq!(value(&s, "leader"), OptionValue::Str("<Right>".into()));
+        s.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(value(&s, "leader"), OptionValue::Str("<C-Right>".into()));
+    }
+
+    #[test]
+    fn up_and_down_still_move_off_a_key_row() {
+        let mut s = sample();
+        select(&mut s, "leader");
+        let leader = s.selected;
+        s.handle_key(key(KeyCode::Down));
+        assert_eq!(s.selected, leader + 1, "down moves to the next row");
+        s.handle_key(key(KeyCode::Up));
+        assert_eq!(s.selected, leader, "up moves back to the key row");
+    }
+
+    #[test]
+    fn a_key_row_footer_saves_with_ctrl_s() {
+        let mut s = sample();
+        select(&mut s, "leader");
+        assert_eq!(
+            s.footer_hint(),
+            "ctrl+s to save \u{b7} esc to cancel",
+            "enter binds the key on a key row"
+        );
     }
 
     #[test]

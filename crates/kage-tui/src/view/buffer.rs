@@ -1,6 +1,7 @@
 //! Conversation buffer rendering and cell capture.
 
 use kage_core::sync::read;
+use ratatui::buffer::CellWidth;
 
 use crate::buffer::gap_between;
 
@@ -304,19 +305,23 @@ fn emphasis_for(idx: usize, focus: Option<usize>, display_matches: &[usize]) -> 
     }
 }
 
-/// One captured cell from the rendered frame: the char that was
+/// One captured cell from the rendered frame: the symbol that was
 /// painted plus whether the renderer marked it as decoration. The
-/// host's yank path filters out non-selectable cells using this
-/// flag so clipboard text matches what the user logically owns.
-#[derive(Clone, Copy, Debug)]
+/// host's yank path filters out non-selectable cells using these
+/// flags so clipboard text matches what the user logically owns.
+#[derive(Clone, Debug)]
 pub struct CapturedCell {
-    /// First `char` of the cell's symbol. Multi-`char` graphemes
-    /// collapse to their first; OK for clipboard-style yank where
-    /// exact display width doesn't matter.
-    pub ch: char,
+    /// The complete symbol painted in the cell, which may be a
+    /// multi-`char` grapheme such as a combining sequence or a ZWJ
+    /// emoji.
+    pub symbol: String,
     /// `true` if the renderer tagged this cell as chrome via
     /// `DECORATION_MARKER`.
     pub decoration: bool,
+    /// `true` when this cell is the trailing half of a wide symbol
+    /// painted in the previous cell. Yanking skips it so the wide
+    /// glyph is not followed by padding spaces.
+    pub continuation: bool,
 }
 
 /// Walk the buffer area's cell rows once: store each visible row's
@@ -355,16 +360,27 @@ pub(crate) fn capture_and_overlay(
         for screen_row in area.y..area.y.saturating_add(area.height) {
             let vrow = virtual_top.saturating_add(usize::from(screen_row - area.y));
             let mut row_cells: Vec<CapturedCell> = Vec::with_capacity(usize::from(area.width));
+            let mut continuation = 0usize;
             for col in area.x..area.x.saturating_add(area.width) {
                 let cell = &mut buf[(col, screen_row)];
-                let ch = cell.symbol().chars().next().unwrap_or(' ');
+                let symbol = cell.symbol().to_owned();
+                let is_continuation = continuation > 0;
+                continuation = if is_continuation {
+                    continuation - 1
+                } else {
+                    usize::from(symbol.cell_width()).saturating_sub(1)
+                };
                 let decoration = cell_is_decoration(cell.modifier);
-                row_cells.push(CapturedCell { ch, decoration });
+                row_cells.push(CapturedCell {
+                    symbol,
+                    decoration,
+                    continuation: is_continuation,
+                });
             }
             if vrow >= s.0 && vrow <= e.0 {
                 let last_real_local = row_cells
                     .iter()
-                    .rposition(|cell| !cell.decoration && cell.ch != ' ');
+                    .rposition(|cell| !cell.decoration && !cell.continuation && cell.symbol != " ");
                 if let Some(last_real_idx) = last_real_local {
                     let last_real_col = area
                         .x

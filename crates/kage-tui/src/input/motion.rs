@@ -34,23 +34,26 @@ impl InputState {
     /// (vim's `3rX`), stopping at the end of the line: `r` never
     /// extends it. Cursor stays at the start of the replaced run.
     pub(crate) fn replace_chars_at_cursor(&mut self, c: char, count: usize) {
-        if char_at(&self.content.text, self.content.cursor).is_none() {
+        let start = self.content.cursor;
+        if char_at(&self.content.text, start).is_none() {
             return;
         }
         self.snapshot_for_undo();
         let mut buf = [0u8; 4];
         let s = c.encode_utf8(&mut buf);
+        let mut cursor = start;
         for _ in 0..count {
-            let Some((c, w)) = char_at(&self.content.text, self.content.cursor) else {
+            let Some((ch, width)) = char_at(&self.content.text, cursor) else {
                 break;
             };
-            if c == '\n' {
+            if ch == '\n' {
                 break;
             }
-            let end = self.content.cursor + w;
-            self.content.text.replace_range(self.content.cursor..end, s);
-            self.content.cursor = end;
+            let end = cursor + width;
+            self.content.text.replace_range(cursor..end, s);
+            cursor += s.len();
         }
+        self.content.cursor = start;
     }
 
     /// Cursor target after moving `delta` chars, clamped to text

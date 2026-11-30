@@ -1556,6 +1556,65 @@ fn r_count_clamps_at_the_line_end() {
 }
 
 #[test]
+fn r_stops_before_a_newline() {
+    let mut state = InputState::new();
+    state.paste("ab\ncd");
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('g')));
+    state.handle_key(key(KeyCode::Char('g')));
+    state.handle_key(key(KeyCode::Char('5')));
+    state.handle_key(key(KeyCode::Char('r')));
+    state.handle_key(key(KeyCode::Char('X')));
+    assert_eq!(state.text(), "XX\ncd", "r never replaces the line break");
+    assert_eq!(state.cursor(), 0);
+}
+
+#[test]
+fn r_replaces_ascii_with_a_wider_char_and_leaves_a_valid_cursor() {
+    let mut state = InputState::new();
+    state.paste("ab");
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('0')));
+    state.handle_key(key(KeyCode::Char('2')));
+    state.handle_key(key(KeyCode::Char('r')));
+    state.handle_key(key(KeyCode::Char('\u{e9}')));
+    assert_eq!(state.text(), "\u{e9}\u{e9}");
+    assert_eq!(state.cursor(), 0, "the cursor stays at the replaced run");
+    assert!(
+        state.text().is_char_boundary(state.cursor()),
+        "the cursor must land on a char boundary"
+    );
+}
+
+#[test]
+fn r_replaces_wide_chars_with_a_narrow_one_and_leaves_a_valid_cursor() {
+    let mut state = InputState::new();
+    state.paste("a\u{754c}");
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('0')));
+    state.handle_key(key(KeyCode::Char('2')));
+    state.handle_key(key(KeyCode::Char('r')));
+    state.handle_key(key(KeyCode::Char('B')));
+    assert_eq!(state.text(), "BB");
+    assert_eq!(state.cursor(), 0);
+    assert!(state.text().is_char_boundary(state.cursor()));
+}
+
+#[test]
+fn r_replaces_chars_of_differing_multibyte_widths() {
+    let mut state = InputState::new();
+    state.paste("a\u{754c}z");
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('0')));
+    state.handle_key(key(KeyCode::Char('3')));
+    state.handle_key(key(KeyCode::Char('r')));
+    state.handle_key(key(KeyCode::Char('\u{e9}')));
+    assert_eq!(state.text(), "\u{e9}\u{e9}\u{e9}");
+    assert_eq!(state.cursor(), 0);
+    assert!(state.text().is_char_boundary(state.cursor()));
+}
+
+#[test]
 fn esc_after_counted_r_cancels_without_touching_text() {
     let mut state = InputState::new();
     state.paste("abc");

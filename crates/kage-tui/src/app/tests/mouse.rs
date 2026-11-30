@@ -24,11 +24,11 @@ fn partial_selection_copies_only_highlighted_cells_not_whole_block() {
     // Locate "gamma" in the captured grid by column (cell) index,
     // not byte offset, so a multi-byte chrome glyph on the row
     // cannot skew the mapping.
-    let needle: Vec<char> = "gamma".chars().collect();
+    let needle = ["g", "a", "m", "m", "a"];
     let mut sel = None;
     for (&vrow, cells) in &app.captured_rows {
-        let chars: Vec<char> = cells.iter().map(|c| c.ch).collect();
-        if let Some(at) = chars
+        let symbols: Vec<&str> = cells.iter().map(|c| c.symbol.as_str()).collect();
+        if let Some(at) = symbols
             .windows(needle.len())
             .position(|w| w == needle.as_slice())
         {
@@ -43,6 +43,78 @@ fn partial_selection_copies_only_highlighted_cells_not_whole_block() {
     app.render_into(&mut terminal).unwrap();
 
     assert_eq!(app.extract_selection_text(), "gamma");
+}
+
+#[test]
+fn selection_yanks_whole_graphemes_and_skips_wide_continuation_cells() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer.clone(), tx);
+    let text = "e\u{301}x\u{754c}a\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}z";
+    lock(&buffer).push_user(text);
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    app.screen_selection = Some(((0, 0), (999, 59)));
+    app.render_into(&mut terminal).unwrap();
+
+    let (&vrow, cells) = app
+        .captured_rows
+        .iter()
+        .find(|(_, cells)| cells.iter().any(|cell| cell.symbol == "e\u{301}"))
+        .expect("the painted row holds the combining sequence");
+    let start = cells
+        .iter()
+        .position(|cell| cell.symbol == "e\u{301}")
+        .unwrap();
+    let end = cells
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find(|(_, cell)| cell.symbol == "z")
+        .map(|(idx, _)| idx)
+        .expect("the painted row holds the trailing z");
+    app.screen_selection = Some((
+        (vrow, u16::try_from(start).unwrap()),
+        (vrow, u16::try_from(end).unwrap()),
+    ));
+    app.render_into(&mut terminal).unwrap();
+
+    assert_eq!(app.extract_selection_text(), text);
+}
+
+#[test]
+fn selection_skips_the_padding_cell_of_halfwidth_katakana() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer.clone(), tx);
+    let text = "\u{ff76}\u{ff9e}z";
+    lock(&buffer).push_user(text);
+    let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+    app.screen_selection = Some(((0, 0), (999, 59)));
+    app.render_into(&mut terminal).unwrap();
+
+    let (&vrow, cells) = app
+        .captured_rows
+        .iter()
+        .find(|(_, cells)| cells.iter().any(|cell| cell.symbol == "\u{ff76}\u{ff9e}"))
+        .expect("the painted row holds the halfwidth katakana");
+    let start = cells
+        .iter()
+        .position(|cell| cell.symbol == "\u{ff76}\u{ff9e}")
+        .unwrap();
+    let end = cells
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find(|(_, cell)| cell.symbol == "z")
+        .map(|(idx, _)| idx)
+        .expect("the painted row holds the trailing z");
+    app.screen_selection = Some((
+        (vrow, u16::try_from(start).unwrap()),
+        (vrow, u16::try_from(end).unwrap()),
+    ));
+    app.render_into(&mut terminal).unwrap();
+
+    assert_eq!(app.extract_selection_text(), text);
 }
 
 #[test]

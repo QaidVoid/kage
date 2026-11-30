@@ -7,11 +7,19 @@ impl App {
     /// session on screen, steered into the run in flight or, with
     /// `queue`, held until it ends. A prompt the engine expands through
     /// MCP is always queued. An agent of a resumed session takes no
-    /// prompts, so the text goes back into the draft. A draft starting
-    /// with `/` is a command instead, run through the command
-    /// executor; an unknown one goes back into the draft with the
-    /// reason shown. Returns the exit requested by a command, if any.
+    /// prompts, so the text goes back into the draft. A finished agent
+    /// view takes no input at all, command or prompt, so the text goes
+    /// back there too; an MCP prompt command still goes to the main
+    /// session. A draft starting with `/` is a command instead, run
+    /// through the command executor; an unknown one goes back into the
+    /// draft with the reason shown. Returns the exit requested by a
+    /// command, if any.
     pub(crate) fn handle_submit(&mut self, text: String, queue: bool) -> Option<AppExit> {
+        if self.focused_read_only() && !self.is_mcp_command(&text) {
+            self.input.splice(0, 0, &text);
+            self.notify_read_only_prompt();
+            return None;
+        }
         if let Some(line) = text.strip_prefix('/') {
             if line.is_empty() {
                 return None;
@@ -26,13 +34,6 @@ impl App {
                 }
             }
         }
-        if self.focused_read_only() {
-            self.input.splice(0, 0, &text);
-            let agent = self.focused_agent().unwrap_or("the agent");
-            let text = format!("{agent} has finished; only a running agent can be steered");
-            self.notify(text);
-            return None;
-        }
         let queue = queue || self.mcp_expands(&text);
         if self.focus.is_some() && queue {
             self.input.splice(0, 0, &text);
@@ -42,6 +43,13 @@ impl App {
         let images = self.input.take_attached();
         self.send_prompt(text, images, queue, self.focus);
         None
+    }
+
+    /// Say that the agent on screen has finished and takes no input.
+    fn notify_read_only_prompt(&mut self) {
+        let agent = self.focused_agent().unwrap_or("the agent");
+        let text = format!("{agent} has finished; only a running agent can be steered");
+        self.notify(text);
     }
 
     /// Resolve an `InputAction::QueuePrompt`: send the draft to run
@@ -162,8 +170,14 @@ impl App {
     /// Resolve an `InputAction::RunShell`: send the command to the
     /// worker, which paints its own shell block, so no user block is
     /// pushed here, and follow the conversation to its end. It runs in
-    /// the main session, so an agent view goes back to the main one.
+    /// the main session, so an agent view goes back to the main one. A
+    /// finished agent view has no input to submit, so it takes no
+    /// shell command.
     pub(crate) fn handle_shell(&mut self, text: String) {
+        if self.focused_read_only() {
+            self.notify_read_only_prompt();
+            return;
+        }
         self.set_focus(None);
         if self.send_request(RunRequest::RunShell(text)).is_err() {
             self.push_error("shell failed: agent worker has stopped");
@@ -246,7 +260,13 @@ impl App {
             InputAction::OpenHelp => self.open_help(),
             InputAction::OpenJumpPicker => self.open_jump_picker(),
             InputAction::OpenAgents => self.open_agents(),
-            InputAction::AttachClipboardImage => self.request_clipboard_attach(),
+            InputAction::AttachClipboardImage => {
+                if self.focused_read_only() {
+                    self.notify_read_only_image();
+                } else {
+                    self.request_clipboard_attach();
+                }
+            }
         }
         None
     }

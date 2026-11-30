@@ -79,8 +79,7 @@ impl App {
             }
             if self.keymap_deadline().is_some_and(|at| at <= now) {
                 needs_redraw = true;
-                let routed = self.tick_keymap(now);
-                if let Some(exit) = self.apply_routed(routed) {
+                if let Some(exit) = self.apply_keeping_read_only_draft(|app| app.tick_keymap(now)) {
                     if let Some(state) = self.active_dialog.take() {
                         let _ = state.reply().send(None);
                     }
@@ -494,6 +493,7 @@ impl App {
         // The autocomplete popup yields to every modal layer; it only
         // paints during plain input editing.
         let show_completion = self.input_completion.is_some()
+            && !read_only
             && self.cmdline.is_none()
             && self.search_line.is_none()
             && self.picker.is_none()

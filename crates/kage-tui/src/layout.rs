@@ -57,16 +57,18 @@ fn input_bounds() -> (u16, u16) {
 }
 
 /// Set the input card's content-row bounds from config. `min` is
-/// floored at 1, `max` is clamped to `min..=INPUT_CONTENT_MAX_CEILING`
-/// so an out-of-range or inverted config can never wedge the layout.
+/// clamped to `1..=INPUT_CONTENT_MAX_CEILING` and `max` to
+/// `min..=INPUT_CONTENT_MAX_CEILING`, so an out-of-range or inverted
+/// config can never wedge the layout.
 pub fn set_input_bounds(min: u16, max: u16) {
     *write(&INPUT_BOUNDS) = clamp_bounds(min, max);
 }
 
 fn clamp_bounds(min: u16, max: u16) -> (u16, u16) {
-    let min = min.max(1);
+    let min = min.clamp(1, INPUT_CONTENT_MAX_CEILING);
     (min, max.clamp(min, INPUT_CONTENT_MAX_CEILING))
 }
+
 /// Rows the rules above and below the input content claim.
 pub const INPUT_CHROME_LINES: u16 = 2;
 /// Total minimum input region height (content + chrome).
@@ -199,6 +201,34 @@ mod tests {
         assert_eq!(input_height_for(3), 3 + INPUT_CHROME_LINES);
         assert_eq!(input_height_for(8), INPUT_MAX_LINES);
         assert_eq!(input_height_for(20), INPUT_MAX_LINES);
+    }
+
+    #[test]
+    fn clamp_bounds_keeps_a_valid_interval_when_the_min_exceeds_the_ceiling() {
+        for (min, max) in [
+            (INPUT_CONTENT_MAX_CEILING + 1, 8),
+            (u16::MAX, 0),
+            (0, 0),
+            (5, 2),
+            (u16::MAX, u16::MAX),
+        ] {
+            let (lo, hi) = clamp_bounds(min, max);
+            assert!(lo >= 1, "min {min}, max {max} produced {lo}");
+            assert!(
+                lo <= hi && hi <= INPUT_CONTENT_MAX_CEILING,
+                "min {min}, max {max} produced ({lo}, {hi})"
+            );
+        }
+        assert_eq!(
+            clamp_bounds(INPUT_CONTENT_MAX_CEILING + 1, 8),
+            (INPUT_CONTENT_MAX_CEILING, INPUT_CONTENT_MAX_CEILING)
+        );
+        assert_eq!(
+            clamp_bounds(u16::MAX, 0),
+            (INPUT_CONTENT_MAX_CEILING, INPUT_CONTENT_MAX_CEILING)
+        );
+        assert_eq!(clamp_bounds(0, 0), (1, 1));
+        assert_eq!(clamp_bounds(5, 2), (5, 5));
     }
 
     #[test]

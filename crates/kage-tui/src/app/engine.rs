@@ -869,8 +869,13 @@ impl App {
     /// Close out a finished run of `session`: drop its approvals and
     /// stop its streaming and its tool rows. Other sessions' approvals
     /// stay. A run that completed settles the calls its agent never
-    /// confirmed as done; an aborted run marks them interrupted.
+    /// confirmed as done; an aborted run marks them interrupted. A
+    /// focused agent turns read-only when its run ends, so the
+    /// completion popup anchored to its input goes with it.
     fn end_run(&mut self, session: SessionId, outcome: &RunOutcome) {
+        if self.focus == Some(session) {
+            self.input_completion = None;
+        }
         self.permission_queue.retain(|a| a.session != session);
         if self
             .pending_permission

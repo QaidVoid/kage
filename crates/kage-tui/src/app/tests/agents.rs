@@ -877,6 +877,162 @@ fn a_running_agent_takes_steering_and_a_finished_one_is_read_only() {
 }
 
 #[test]
+fn a_read_only_view_restores_the_whole_hidden_draft() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.input.attach_image(crate::image::AttachedImage {
+        source: kage_core::MediaSource::Base64 {
+            data: "AAAA".into(),
+        },
+        mime: "image/png".into(),
+        label: "shot.png".into(),
+        bytes: 3,
+    });
+    assert_eq!(app.input.attached().len(), 1);
+    assert!(app.input.text().contains("image #1"));
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    app.handle_key(code(KeyCode::Backspace));
+
+    assert!(
+        app.input.text().contains("image #1"),
+        "the chip text comes back: {:?}",
+        app.input.text()
+    );
+    assert_eq!(
+        app.input.attached().len(),
+        1,
+        "the image backing the chip comes back with it"
+    );
+    assert_eq!(
+        app.input.cursor(),
+        app.input.text().len(),
+        "the cursor comes back with the draft"
+    );
+}
+
+#[test]
+fn read_only_vim_visual_mode_does_not_leak() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.set_editor_modeless(false);
+    app.handle_key(code(KeyCode::Esc));
+    assert_eq!(app.input().mode(), Mode::Normal);
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+
+    app.handle_key(code(KeyCode::Char('v')));
+
+    assert_eq!(
+        app.input().mode(),
+        Mode::Normal,
+        "v must not change the hidden editor mode"
+    );
+}
+
+#[test]
+fn read_only_keymap_timeout_does_not_leave_a_pending_grammar_key() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.set_editor_modeless(false);
+    app.handle_key(code(KeyCode::Esc));
+    assert_eq!(app.input().mode(), Mode::Normal);
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+
+    app.handle_key(key('g'));
+    app.apply_keeping_read_only_draft(|app| {
+        app.tick_keymap(Instant::now() + Duration::from_secs(2))
+    });
+
+    assert!(
+        !app.input().has_pending(),
+        "the hidden grammar starts clean"
+    );
+}
+
+#[test]
+fn read_only_enter_does_not_submit_or_duplicate_the_hidden_draft() {
+    let (mut app, rx, events, child) = focused_app();
+    type_text(&mut app, "hello");
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+
+    app.handle_key(code(KeyCode::Enter));
+
+    assert!(rx_idle(&rx), "a finished agent takes no prompt");
+    assert_eq!(app.input.text(), "hello", "the hidden draft is unchanged");
+}
+
+#[test]
+fn read_only_enter_does_not_run_a_hidden_shell_command() {
+    let (mut app, rx, events, child) = focused_app();
+    type_text(&mut app, "!echo hi");
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    app.handle_key(code(KeyCode::Enter));
+
+    assert!(rx_idle(&rx), "a finished agent view runs no hidden shell");
+    assert_eq!(app.focus, Some(child), "the view stays on the agent");
+    assert_eq!(
+        app.input.text(),
+        "echo hi",
+        "the hidden shell draft comes back"
+    );
+    assert!(app.input().shell_armed(), "shell mode comes back with it");
+}
+
+#[test]
+fn read_only_enter_does_not_run_a_hidden_slash_command() {
+    let (mut app, _rx, events, child) = focused_app();
+    type_text(&mut app, "/clear");
+    send_to(&mut app, &events, child, vec![text_delta("hello")]);
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+    let before = lock(&app.buffer).blocks().len();
+    assert!(before > 0, "the agent buffer has a block to clear");
+
+    app.handle_key(code(KeyCode::Enter));
+
+    assert_eq!(
+        lock(&app.buffer).blocks().len(),
+        before,
+        "a hidden slash command must not run"
+    );
+    assert_eq!(
+        app.input.text(),
+        "/clear",
+        "the hidden command comes back as a draft"
+    );
+}
+
+#[test]
 fn clicking_a_pinned_row_focuses_its_agent() {
     let (mut app, _rx, _events, child) = focused_app();
     app.set_focus(None);
@@ -2533,4 +2689,366 @@ fn an_mcp_prompt_with_a_finished_agent_focused_goes_to_the_main_session() {
             session: None,
         })
     );
+}
+
+#[test]
+fn read_only_escape_keeps_the_hidden_draft_out_of_the_main_view() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.set_focus(None);
+    type_text(&mut app, "main draft");
+    app.focus_agent(child);
+    type_text(&mut app, "agent draft");
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    app.handle_key(code(KeyCode::Esc));
+
+    assert_eq!(app.focus, None, "esc leaves the finished agent view");
+    assert_eq!(
+        app.input.text(),
+        "main draft",
+        "the main draft is untouched"
+    );
+    app.focus_agent(child);
+    assert_eq!(
+        app.input.text(),
+        "agent draft",
+        "the agent draft is still there"
+    );
+}
+
+#[test]
+fn read_only_enter_does_not_add_to_history() {
+    let (mut app, _rx, events, child) = focused_app();
+    type_text(&mut app, "hello");
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    app.handle_key(code(KeyCode::Enter));
+    app.set_focus(None);
+    app.handle_key(code(KeyCode::Up));
+    assert_eq!(app.input.text(), "", "an unsent prompt is not in history");
+}
+
+#[test]
+fn read_only_visual_mode_does_not_leave_a_selection() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.set_editor_modeless(false);
+    app.handle_key(code(KeyCode::Esc));
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+    assert!(app.screen_selection.is_none());
+
+    app.handle_key(key('v'));
+
+    assert_eq!(app.input().mode(), Mode::Normal);
+    assert!(
+        app.screen_selection.is_none(),
+        "v must not leave a selection the hidden editor cannot drive"
+    );
+}
+
+#[test]
+fn read_only_buffer_visual_does_not_leave_a_selection() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.set_editor_modeless(false);
+    app.handle_key(code(KeyCode::Esc));
+    app.input.set_focused_pane(Pane::Buffer);
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+    assert!(app.screen_selection.is_none());
+
+    app.handle_key(key('v'));
+
+    assert_eq!(app.input().mode(), Mode::Normal);
+    assert!(
+        app.screen_selection.is_none(),
+        "v must not leave a buffer selection the hidden editor cannot drive"
+    );
+}
+
+#[test]
+fn read_only_paste_does_not_type_into_the_hidden_draft() {
+    let (mut app, _rx, events, child) = focused_app();
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    app.handle_paste("pasted");
+
+    assert_eq!(
+        app.input.text(),
+        "",
+        "a paste must not land in the hidden draft"
+    );
+}
+
+#[test]
+fn read_only_stale_completion_does_not_type_into_the_hidden_draft() {
+    let (mut app, _rx, events, child) = focused_app();
+    type_text(&mut app, "/");
+    assert!(app.input_completion.is_some(), "slash opens the popup");
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    app.handle_key(code(KeyCode::Enter));
+
+    assert_eq!(
+        app.input.text(),
+        "/",
+        "accepting a stale completion must not edit the hidden draft"
+    );
+    assert!(
+        app.input_completion.is_none(),
+        "the popup closes on a read-only view"
+    );
+}
+
+#[test]
+fn read_only_run_end_drops_the_completion_popup() {
+    let (mut app, _rx, events, child) = focused_app();
+    type_text(&mut app, "/");
+    assert!(app.input_completion.is_some(), "slash opens the popup");
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+    assert!(
+        app.input_completion.is_none(),
+        "the run end drops the popup with the input"
+    );
+
+    let rows = snapshot_rows(&render_app(&mut app));
+    assert!(
+        !rows
+            .last()
+            .is_some_and(|row| row.contains("enter to complete")),
+        "the footer no longer offers completion: {rows:#?}"
+    );
+}
+
+#[test]
+fn read_only_view_does_not_paint_a_stale_completion_popup() {
+    let (mut app, _rx, events, child) = focused_app();
+    type_text(&mut app, "/");
+    let stale = app.input_completion.take().expect("slash opens the popup");
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    let control = snapshot_rows(&render_app(&mut app));
+
+    app.input_completion = Some(stale);
+    let stale_rows = snapshot_rows(&render_app(&mut app));
+    let transcript = |rows: &[String]| rows[..rows.len().saturating_sub(1)].to_vec();
+    assert_eq!(
+        transcript(&stale_rows),
+        transcript(&control),
+        "a stale popup must not paint over the read-only transcript"
+    );
+}
+
+#[test]
+fn read_only_escape_leaves_with_a_pending_grammar_key() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.set_editor_modeless(false);
+    app.handle_key(code(KeyCode::Esc));
+    assert_eq!(app.input().mode(), Mode::Normal);
+    app.handle_key(key('d'));
+    assert!(app.input().is_pending(), "d starts an operator");
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    app.handle_key(code(KeyCode::Esc));
+
+    assert_eq!(
+        app.focus, None,
+        "a pending key hidden by the read-only view must not trap esc"
+    );
+    assert!(
+        !app.input().is_pending(),
+        "the hidden pending operator must not leak into the main view"
+    );
+}
+
+#[test]
+fn read_only_external_editor_key_is_not_offered() {
+    let (mut app, _rx, events, child) = focused_app();
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    assert!(
+        !app.external_edit_key(ctrl('g')),
+        "a read-only view must not open an editor on the hidden draft"
+    );
+}
+
+#[test]
+fn read_only_cmdline_attach_does_not_touch_the_hidden_draft() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.set_editor_modeless(false);
+    app.handle_key(code(KeyCode::Esc));
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("shot.png");
+    std::fs::write(&png, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1]).unwrap();
+    let line = format!("attach {}", png.display());
+    app.handle_key(key(':'));
+    for c in line.chars() {
+        app.handle_key(key(c));
+    }
+    app.handle_key(code(KeyCode::Enter));
+    assert_eq!(
+        app.input.attached().len(),
+        0,
+        "a command on a read-only view must not attach to the hidden draft"
+    );
+}
+
+#[test]
+fn read_only_ctrl_v_does_not_queue_a_clipboard_attach() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.set_toasts(crate::toast::shared_toasts());
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    app.handle_key(ctrl('v'));
+
+    assert_eq!(
+        app.input.attached().len(),
+        0,
+        "a read-only view must not queue an image for the hidden draft"
+    );
+    let toasts = app.live_toasts();
+    assert!(
+        toasts
+            .iter()
+            .any(|t| t.kind == ToastKind::Info && t.text.contains("cannot take an image")),
+        "{toasts:?}"
+    );
+}
+
+#[test]
+fn read_only_clipboard_attach_result_does_not_land_in_the_hidden_draft() {
+    let (mut app, _rx, events, child) = focused_app();
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+
+    app.attach_tx
+        .send(Ok(crate::image::AttachedImage {
+            source: kage_core::MediaSource::Base64 {
+                data: "AAAA".into(),
+            },
+            mime: "image/png".into(),
+            label: "clipboard".into(),
+            bytes: 3,
+        }))
+        .unwrap();
+    app.drain_clipboard_attach();
+
+    assert_eq!(
+        app.input.attached().len(),
+        0,
+        "a late clipboard read must not attach to the hidden draft"
+    );
+    assert_eq!(app.input.text(), "");
+}
+
+#[test]
+fn read_only_escape_leaves_the_view_from_vim_insert_mode() {
+    let (mut app, _rx, events, child) = focused_app();
+    app.set_editor_modeless(false);
+    type_text(&mut app, "agent draft");
+    assert_eq!(app.input().mode(), Mode::Insert);
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![run_ended(kage_core::protocol::RunOutcome::Completed)],
+    );
+    assert!(app.focused_read_only());
+    assert_eq!(
+        app.input().mode(),
+        Mode::Insert,
+        "the hidden draft keeps the restored mode"
+    );
+
+    app.handle_key(code(KeyCode::Esc));
+
+    assert_eq!(
+        app.focus, None,
+        "one esc leaves the finished agent view from insert mode"
+    );
+    assert_eq!(
+        app.input().text(),
+        "",
+        "leaving does not type into the main draft"
+    );
+    app.focus_agent(child);
+    assert_eq!(
+        app.input().text(),
+        "agent draft",
+        "the agent draft is still there"
+    );
+    assert_eq!(app.input().mode(), Mode::Insert);
 }

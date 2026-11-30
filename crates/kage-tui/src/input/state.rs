@@ -2,6 +2,32 @@
 
 use super::*;
 
+/// The editor state a key routed through the grammar can change while
+/// a read-only view hides the input.
+pub(crate) struct EditorSnapshot {
+    content: Draft,
+    mode: Mode,
+    pending: Option<char>,
+    pending_op: Option<Operator>,
+    pending_count: Option<usize>,
+    pending_op_count: Option<usize>,
+    pending_replace: Option<usize>,
+    visual_anchor: Option<usize>,
+    history: Vec<String>,
+    history_cursor: Option<usize>,
+    history_stash: Option<String>,
+}
+
+impl EditorSnapshot {
+    /// The draft content taken with the snapshot. A key that changes
+    /// focus files it under the view it came from, leaving the view
+    /// now on screen with the fresh transient state `swap_draft` gave
+    /// it.
+    pub(crate) fn into_content(self) -> Draft {
+        self.content
+    }
+}
+
 impl InputState {
     /// Construct a state in [`Mode::Insert`] with an empty prompt.
     #[must_use]
@@ -105,6 +131,42 @@ impl InputState {
             .into_iter()
             .map(|(_, img)| img)
             .collect()
+    }
+
+    /// Clone the editor state a key can change: the whole draft with
+    /// its undo and redo history, collapsed pastes, and attached
+    /// images, plus the grammar's transient mode, pending commands,
+    /// selection anchor, and prompt history. Used to put a read-only
+    /// view's hidden editor back exactly as it was.
+    pub(crate) fn snapshot_editor(&self) -> EditorSnapshot {
+        EditorSnapshot {
+            content: self.content.clone(),
+            mode: self.mode,
+            pending: self.pending,
+            pending_op: self.pending_op,
+            pending_count: self.pending_count,
+            pending_op_count: self.pending_op_count,
+            pending_replace: self.pending_replace,
+            visual_anchor: self.visual_anchor,
+            history: self.history.clone(),
+            history_cursor: self.history_cursor,
+            history_stash: self.history_stash.clone(),
+        }
+    }
+
+    /// Put back an editor state taken by [`Self::snapshot_editor`].
+    pub(crate) fn restore_editor(&mut self, snapshot: EditorSnapshot) {
+        self.mode = snapshot.mode;
+        self.pending = snapshot.pending;
+        self.pending_op = snapshot.pending_op;
+        self.pending_count = snapshot.pending_count;
+        self.pending_op_count = snapshot.pending_op_count;
+        self.pending_replace = snapshot.pending_replace;
+        self.visual_anchor = snapshot.visual_anchor;
+        self.history = snapshot.history;
+        self.history_cursor = snapshot.history_cursor;
+        self.history_stash = snapshot.history_stash;
+        self.content = snapshot.content;
     }
 
     /// Put `draft` in the editor and return the draft it held. A

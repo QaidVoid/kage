@@ -2625,9 +2625,10 @@ pub struct ToolCallUpdate {
     /// New status, if changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ToolCallStatus>,
-    /// Replacement content, if any.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub content: Vec<ToolCallContent>,
+    /// Replacement content, if changed. An omitted field preserves the
+    /// content; an explicit empty list clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Vec<ToolCallContent>>,
     /// Raw tool input, if changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_input: Option<serde_json::Value>,
@@ -3338,6 +3339,36 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn tool_call_update_distinguishes_omitted_from_empty_content() {
+        let omitted: ToolCallUpdate =
+            serde_json::from_value(serde_json::json!({"toolCallId": "c"})).unwrap();
+        assert_eq!(omitted.content, None);
+        assert!(
+            serde_json::to_value(&omitted)
+                .unwrap()
+                .get("content")
+                .is_none(),
+            "an omitted field is not written"
+        );
+
+        let cleared: ToolCallUpdate =
+            serde_json::from_value(serde_json::json!({"toolCallId": "c", "content": []})).unwrap();
+        assert_eq!(cleared.content, Some(Vec::new()));
+        assert_eq!(
+            serde_json::to_value(&cleared).unwrap()["content"],
+            serde_json::json!([]),
+            "an explicit clear survives serialization"
+        );
+
+        let filled: ToolCallUpdate = serde_json::from_value(serde_json::json!({
+            "toolCallId": "c",
+            "content": [{"type": "diff", "path": "a.rs", "newText": "x"}]
+        }))
+        .unwrap();
+        assert_eq!(filled.content.as_ref().map(Vec::len), Some(1));
     }
 
     #[test]

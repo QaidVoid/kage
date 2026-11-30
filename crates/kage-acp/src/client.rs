@@ -30,7 +30,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -366,16 +366,22 @@ type Events = mpsc::Sender<Result<ProviderEvent, ProviderError>>;
 /// Drain inbound: translate notifications to events, reject upstream
 /// permission asks, and - once the prompt has resolved and every
 /// buffered notification is forwarded - emit the terminal event.
+///
+/// An upstream EOF only ends the notification stream. The terminal
+/// event is published by the prompt worker, so this waits for it
+/// before closing the event channel instead of treating the EOF as a
+/// finished turn.
 fn spawn_drain(
     inbound: Receiver<Inbound>,
     peer: Peer,
     tx: Events,
     shutdown: Arc<AtomicBool>,
-    done: Arc<AtomicBool>,
+    done: Receiver<()>,
     terminal: Terminal,
     resolver: Option<PermissionResolver>,
 ) {
     thread::spawn(move || {
+        let mut prompt_done = false;
         loop {
             let message = match inbound.recv_timeout(Duration::from_millis(50)) {
                 Ok(m) => m,
@@ -383,7 +389,11 @@ fn spawn_drain(
                     if shutdown.load(Ordering::SeqCst) {
                         break;
                     }
-                    if done.load(Ordering::SeqCst) {
+                    if !prompt_done {
+                        prompt_done =
+                            matches!(done.try_recv(), Ok(()) | Err(TryRecvError::Disconnected));
+                    }
+                    if prompt_done {
                         if let Some(item) = lock(&terminal).take() {
                             let _ = tx.send(item);
                         }
@@ -392,6 +402,9 @@ fn spawn_drain(
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => {
+                    if !shutdown.load(Ordering::SeqCst) && !prompt_done {
+                        let _ = done.recv();
+                    }
                     if let Some(item) = lock(&terminal).take() {
                         let _ = tx.send(item);
                     }
@@ -431,7 +444,7 @@ fn spawn_prompt(
     peer: Peer,
     params: serde_json::Value,
     stop: CancelFlag,
-    done: Arc<AtomicBool>,
+    done: mpsc::Sender<()>,
     terminal: Terminal,
 ) {
     thread::spawn(move || {
@@ -455,7 +468,7 @@ fn spawn_prompt(
             Err(e) => Err(rpc_to_provider(e)),
         };
         *lock(&terminal) = Some(item);
-        done.store(true, Ordering::SeqCst);
+        let _ = done.send(());
     });
 }
 
@@ -512,7 +525,7 @@ where
     let (tx, rx) = mpsc::channel();
     let shutdown = Arc::new(AtomicBool::new(false));
     let stop = cancel.child();
-    let done = Arc::new(AtomicBool::new(false));
+    let (done_tx, done_rx) = mpsc::channel();
     let terminal: Terminal = Arc::new(std::sync::Mutex::new(None));
 
     let prompt_req = PromptRequest {
@@ -528,11 +541,11 @@ where
         peer.clone(),
         tx,
         Arc::clone(&shutdown),
-        Arc::clone(&done),
+        done_rx,
         Arc::clone(&terminal),
         resolver,
     );
-    spawn_prompt(peer, params, stop.clone(), done, terminal);
+    spawn_prompt(peer, params, stop.clone(), done_tx, terminal);
 
     Ok(AcpClientStream {
         rx,
@@ -1038,6 +1051,89 @@ mod tests {
         let events: Vec<_> = stream.collect();
         server.join().unwrap();
         events
+    }
+
+    /// Forward one update, close the upstream before the prompt worker
+    /// has published its terminal event, then release the worker.
+    fn terminal_after_early_eof(item: Result<ProviderEvent, ProviderError>, expect_end: bool) {
+        let (cli_r, srv_w) = std::io::pipe().unwrap();
+        let (srv_r, cli_w) = std::io::pipe().unwrap();
+        let (peer, inbound, reader) = connect(BufReader::new(cli_r), cli_w);
+        let (tx, rx) = mpsc::channel();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (done_tx, done_rx) = mpsc::channel();
+        let terminal: Terminal = Arc::new(Mutex::new(None));
+        spawn_drain(
+            inbound,
+            peer,
+            tx,
+            Arc::clone(&shutdown),
+            done_rx,
+            Arc::clone(&terminal),
+            None,
+        );
+
+        let mut upstream = srv_w;
+        writeln!(
+            upstream,
+            "{}",
+            serde_json::json!({
+                "jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": "s1", "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "tail"}
+                    }
+                }
+            })
+        )
+        .unwrap();
+        upstream.flush().unwrap();
+        drop(upstream);
+        drop(srv_r);
+        reader.join().unwrap();
+        thread::sleep(Duration::from_millis(100));
+
+        *lock(&terminal) = Some(item);
+        done_tx.send(()).unwrap();
+
+        let first = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("text before EOF");
+        assert!(matches!(first, Ok(ProviderEvent::TextDelta { delta }) if delta == "tail"));
+        let second = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("terminal after EOF");
+        if expect_end {
+            assert!(
+                matches!(second, Ok(ProviderEvent::MessageEnd { .. })),
+                "got {second:?}"
+            );
+        } else {
+            assert!(
+                matches!(second, Err(ProviderError::Cancelled)),
+                "got {second:?}"
+            );
+        }
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "exactly one terminal event"
+        );
+    }
+
+    #[test]
+    fn a_terminal_result_survives_an_upstream_eof() {
+        terminal_after_early_eof(
+            Ok(ProviderEvent::MessageEnd {
+                stop_reason: StopReason::EndTurn,
+                usage: TokenUsage::default(),
+            }),
+            true,
+        );
+    }
+
+    #[test]
+    fn an_eof_without_a_response_still_reports_the_turn() {
+        terminal_after_early_eof(Err(ProviderError::Cancelled), false);
     }
 
     #[test]

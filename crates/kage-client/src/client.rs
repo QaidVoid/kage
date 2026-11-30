@@ -23,7 +23,7 @@ use kage_acp_wire::{
     SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
     SessionHistoryResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
     SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
-    SetSessionConfigOptionRequest, ShellRequest, SubagentState, SwarmResumeRequest,
+    SetSessionConfigOptionRequest, ShellRequest, SubagentState, SubagentUpdate, SwarmResumeRequest,
     UiCommandRequest, UiDialogRequest, UiKeymapRequest, UiSnapshot, UiUpdate,
 };
 
@@ -238,14 +238,51 @@ pub struct Client {
     /// landing, and an older attach that already succeeded may still
     /// land under it.
     landed_attach: u64,
-    /// The newest load or resume of each session. Only it may put the
-    /// replaced session back when it fails, so an older open failing
-    /// late cannot wipe a newer one's replay.
+    /// The newest load or resume of each session. Only it may apply its
+    /// answer, so an older open landing late cannot overwrite a newer
+    /// one's replay or put a replaced session back when it fails. A
+    /// successful answer keeps the id, so a close sent before the open
+    /// cannot remove the session it reopened.
     latest_open: BTreeMap<String, u64>,
+    /// The newest config change of each session and option. Only it may
+    /// roll its shown value back, so an older failure cannot overwrite
+    /// a newer choice.
+    latest_option_change: BTreeMap<(String, String), u64>,
+    /// The newest config change of each session. Only its answer may
+    /// replace the whole option snapshot.
+    latest_config_change: BTreeMap<String, u64>,
+    /// The newest config answer that replaced the options of each
+    /// session. An open issued before it must not replace them again.
+    applied_config: BTreeMap<String, u64>,
     /// Sessions this client closed, with the subagents under them, so
-    /// a late update does not bring one back. Opening one again lets
-    /// its updates in.
+    /// a late update, answer or reverse request does not bring one
+    /// back. A subagent announced under a closed session joins them.
+    /// A successful open lets one in again.
     closed: BTreeSet<String>,
+}
+
+/// The session a pending request mutates, when it names one.
+fn pending_session(pending: &Pending) -> Option<&str> {
+    match pending {
+        Pending::Open { session_id, .. }
+        | Pending::WithdrawPrompt { session_id }
+        | Pending::Prompt { session_id, .. }
+        | Pending::SetConfigOption { session_id, .. }
+        | Pending::Close { session_id }
+        | Pending::Fs { session_id }
+        | Pending::SwarmResume { session_id }
+        | Pending::Fork { session_id }
+        | Pending::Undo { session_id }
+        | Pending::Prompts { session_id }
+        | Pending::History { session_id }
+        | Pending::Rewind { session_id }
+        | Pending::Delete { session_id }
+        | Pending::Export { session_id }
+        | Pending::Compact { session_id }
+        | Pending::Rename { session_id }
+        | Pending::MediaRead { session_id } => Some(session_id),
+        _ => None,
+    }
 }
 
 /// Every view of `session_id` an open replaces at once.
@@ -595,21 +632,30 @@ impl Client {
                 previous,
             },
         );
+        self.latest_option_change
+            .insert((session_id.to_owned(), config_id.to_owned()), id);
+        self.latest_config_change.insert(session_id.to_owned(), id);
         (id, shown.into_iter().collect())
     }
 
     /// Applies a set answer: options the answer names replace the shown
     /// ones, and a mode switch yields the mode it showed ahead of the
     /// answer to the answer's word. An answer naming no options confirms
-    /// nothing, so the value shown ahead of it reverts.
+    /// nothing, so the value shown ahead of it reverts. A request a
+    /// newer one replaced neither replaces the snapshot nor reverts its
+    /// own option, so a late answer cannot overwrite the newer choice.
     fn apply_set_config_answer(
         &mut self,
+        id: u64,
         session_id: &str,
         config_id: &str,
         previous: Option<String>,
         response: kage_acp_wire::SetSessionConfigOptionResponse,
     ) -> Vec<Change> {
         let Some(config_options) = response.config_options else {
+            if !self.is_latest_option(id, session_id, config_id) {
+                return Vec::new();
+            }
             let Some(previous) = previous else {
                 return Vec::new();
             };
@@ -623,11 +669,28 @@ impl Client {
                 .into_iter()
                 .collect();
         };
+        if !self.is_latest_config(id, session_id) {
+            return Vec::new();
+        }
         self.session_mut(session_id)
             .replace_config_options(config_options);
+        self.applied_config.insert(session_id.to_owned(), id);
         vec![Change::Session {
             id: session_id.to_owned(),
         }]
+    }
+
+    /// Whether `id` is still the newest change of `config_id` in
+    /// `session_id`.
+    fn is_latest_option(&self, id: u64, session_id: &str, config_id: &str) -> bool {
+        self.latest_option_change
+            .get(&(session_id.to_owned(), config_id.to_owned()))
+            == Some(&id)
+    }
+
+    /// Whether `id` is still the newest config change of `session_id`.
+    fn is_latest_config(&self, id: u64, session_id: &str) -> bool {
+        self.latest_config_change.get(session_id) == Some(&id)
     }
 
     /// Shows `value` for option `config_id` of `session_id` at once,
@@ -1444,7 +1507,6 @@ impl Client {
             },
         );
         self.latest_open.insert(session_id.to_owned(), id);
-        self.closed.remove(session_id);
         (id, opened_changes(session_id))
     }
 
@@ -1541,6 +1603,17 @@ impl Client {
             return Vec::new();
         };
         let session_id = request.session_id;
+        if self.closed.contains(&session_id) {
+            self.outgoing.push(Frame::Success {
+                id,
+                result: serde_json::to_value(RequestPermissionResult {
+                    outcome: PermissionOutcome::Cancelled,
+                    meta: None,
+                })
+                .unwrap_or(Value::Null),
+            });
+            return Vec::new();
+        }
         let session = self.session_mut(&session_id);
         let kage = request.meta.map(|meta| meta.kage).unwrap_or_default();
         let ask = PermissionAsk {
@@ -1602,7 +1675,15 @@ impl Client {
                     .and_then(Value::as_str)
                     .map(str::to_owned);
                 match serde_json::from_value::<SessionNotification>(params) {
-                    Ok(note) if self.closed.contains(&note.session_id) => Vec::new(),
+                    Ok(note)
+                        if self.closed.contains(&note.session_id)
+                            && !self.latest_open.contains_key(&note.session_id) =>
+                    {
+                        if let SessionUpdate::SubagentUpdate(update) = &note.update {
+                            self.closed.insert(update.subagent_session_id.clone());
+                        }
+                        Vec::new()
+                    }
                     Ok(note) => self.apply_update(&note.session_id, note.update),
                     Err(error) => {
                         log::debug!("an unreadable session/update arrived: {error}");
@@ -1711,15 +1792,7 @@ impl Client {
                 cwd,
                 external_agent,
             } => self.apply_new_session(id, cwd, external_agent, result),
-            Pending::Open {
-                session_id,
-                snapshot: _,
-            } => {
-                if self.latest_open.get(&session_id) == Some(&id) {
-                    self.latest_open.remove(&session_id);
-                }
-                self.apply_open(id, session_id, result)
-            }
+            Pending::Open { session_id, .. } => self.apply_open_if_latest(id, session_id, result),
             Pending::List { cwd, cursor } => {
                 self.apply_list_page(id, cwd.as_deref(), cursor.as_deref(), result)
             }
@@ -1738,21 +1811,10 @@ impl Client {
             ) {
                 Err(failed) => failed,
                 Ok(response) => {
-                    self.apply_set_config_answer(&session_id, &config_id, previous, response)
+                    self.apply_set_config_answer(id, &session_id, &config_id, previous, response)
                 }
             },
-            Pending::Close { session_id } => {
-                let mut gone = self.descendants(&session_id);
-                gone.push(session_id);
-                gone.into_iter()
-                    .map(|id| {
-                        self.state.sessions.remove(&id);
-                        self.attempts.remove(&id);
-                        self.closed.insert(id.clone());
-                        Change::Session { id }
-                    })
-                    .collect()
-            }
+            Pending::Close { session_id } => self.apply_close(&session_id, id),
             Pending::Delete { session_id } => {
                 self.state
                     .directory
@@ -1899,27 +1961,111 @@ impl Client {
         vec![Change::Directory]
     }
 
+    /// Applies an open answer only when it belongs to the newest open
+    /// of its session, so an older answer changes nothing.
+    fn apply_open_if_latest(&mut self, id: u64, session_id: String, result: Value) -> Vec<Change> {
+        if self.latest_open.get(&session_id) != Some(&id) {
+            return Vec::new();
+        }
+        self.apply_open(id, session_id, result)
+    }
+
     /// Records the answer to a `session/load` or `session/resume`. A
     /// session the directory lists as external stays marked as such.
+    /// The open's answer replaces whatever config answers were still
+    /// in flight from before it, so only a later change may move the
+    /// options again. A config answer that already landed after the
+    /// open was sent stays in place.
     fn apply_open(&mut self, id: u64, session_id: String, result: Value) -> Vec<Change> {
         match answer::<kage_acp_wire::LoadSessionResponse>(id, result, "session open result") {
-            Err(failed) => failed,
+            Err(failed) => {
+                self.latest_open.remove(&session_id);
+                failed
+            }
             Ok(response) => {
+                self.closed.remove(&session_id);
+                self.forget_config_before(&session_id, id);
                 let external_agent = self
                     .state
                     .directory
                     .iter()
                     .find(|listed| listed.session_id == session_id)
                     .and_then(|listed| listed.meta.as_ref()?.kage.as_ref()?.external_agent.clone());
+                let stale_options = self
+                    .applied_config
+                    .get(&session_id)
+                    .is_some_and(|applied| *applied > id);
                 let session = self.session_mut(&session_id);
                 session.opened = true;
-                session.replace_config_options(response.config_options);
+                if !stale_options {
+                    session.replace_config_options(response.config_options);
+                }
                 if external_agent.is_some() {
                     session.external_agent = external_agent;
                 }
                 vec![Change::Session { id: session_id }]
             }
         }
+    }
+
+    /// Ends a close answer. Each closed session leaves the state and is
+    /// marked closed, unless a newer open was sent for it: a pending
+    /// open keeps it so its replay can land, and one that already
+    /// answered keeps it open. A session under a newer open of the
+    /// closed session or of one of its subagents stays too, since the
+    /// replay rebuilding that subtree may report its updates before
+    /// announcing it again.
+    fn apply_close(&mut self, session_id: &str, before: u64) -> Vec<Change> {
+        let mut gone = self.descendants(session_id);
+        gone.push(session_id.to_owned());
+        self.forget_sessions(&gone, before);
+        let mut changes = Vec::new();
+        for gone_id in gone {
+            self.attempts.remove(&gone_id);
+            let reopened = self.latest_open.contains_key(&gone_id);
+            if !reopened && self.reopened_in(&gone_id, session_id) {
+                self.closed.remove(&gone_id);
+                continue;
+            }
+            let settled = reopened
+                && self
+                    .state
+                    .sessions
+                    .get(&gone_id)
+                    .is_some_and(|session| session.opened);
+            if settled {
+                continue;
+            }
+            self.closed.insert(gone_id.clone());
+            if !reopened {
+                self.state.sessions.remove(&gone_id);
+                changes.push(Change::Session { id: gone_id });
+            }
+        }
+        changes
+    }
+
+    /// Whether `id` or an ancestor up to `target` has a newer open, so
+    /// a replay of that session may still report `id`'s updates.
+    fn reopened_in(&self, id: &str, target: &str) -> bool {
+        let mut current = Some(id);
+        for _ in 0..=self.state.sessions.len() {
+            let Some(id) = current else {
+                return false;
+            };
+            if self.latest_open.contains_key(id) {
+                return true;
+            }
+            if id == target {
+                return false;
+            }
+            current = self
+                .state
+                .sessions
+                .get(id)
+                .and_then(|session| session.parent.as_deref());
+        }
+        false
     }
 
     /// Records the session a `session/new` answer created.
@@ -2000,7 +2146,7 @@ impl Client {
                 session_id,
                 config_id,
                 previous: Some(previous),
-            } => {
+            } if self.is_latest_option(id, &session_id, &config_id) => {
                 let restored = self
                     .set_shown_option(&session_id, &config_id, &previous)
                     .is_some();
@@ -2014,16 +2160,31 @@ impl Client {
             } if self.latest_open.get(&session_id) == Some(&id) => {
                 self.latest_open.remove(&session_id);
                 self.attempts.remove(&session_id);
-                let session = self.session_mut(&session_id);
-                let draft = session.draft.take();
-                let queue = std::mem::take(&mut session.queue);
-                *session = *snapshot;
-                session.draft = draft;
-                session.queue = queue;
-                session.running = false;
-                session.in_turn = false;
-                session.compacting = false;
-                changes.extend(opened_changes(&session_id));
+                if self.closed.contains(&session_id) {
+                    let mut gone = self.descendants(&session_id);
+                    gone.push(session_id);
+                    self.forget_sessions(&gone, id);
+                    for gone_id in gone {
+                        self.attempts.remove(&gone_id);
+                        if !self.has_pending_open(&gone_id) {
+                            self.latest_open.remove(&gone_id);
+                        }
+                        self.closed.insert(gone_id.clone());
+                        self.state.sessions.remove(&gone_id);
+                        changes.extend(opened_changes(&gone_id));
+                    }
+                } else {
+                    let session = self.session_mut(&session_id);
+                    let draft = session.draft.take();
+                    let queue = std::mem::take(&mut session.queue);
+                    *session = *snapshot;
+                    session.draft = draft;
+                    session.queue = queue;
+                    session.running = false;
+                    session.in_turn = false;
+                    session.compacting = false;
+                    changes.extend(opened_changes(&session_id));
+                }
             }
             _ => {}
         }
@@ -2155,14 +2316,7 @@ impl Client {
                 }]
             }
             SessionUpdate::SubagentUpdate(update) => {
-                let child = update.subagent_session_id.clone();
-                let session = self.session_mut(session_id);
-                let agent = session.agents.entry(child.clone()).or_default();
-                agent.merge(&update);
-                self.session_mut(&child).parent = Some(session_id.to_owned());
-                vec![Change::Agents {
-                    id: session_id.into(),
-                }]
+                self.apply_subagent_update(session_id, &update)
             }
             SessionUpdate::Turn(turn) => self.apply_turn(session_id, turn),
             SessionUpdate::Message(message) => {
@@ -2272,8 +2426,95 @@ impl Client {
         changes
     }
 
-    /// An undo or rewind replaced the session's conversation: drop the
-    /// transcript and agents, which the replay that follows rebuilds.
+    /// Drops the pending requests and open or config markers bound to
+    /// `sessions`, so an answer issued before the close `before`
+    /// cannot mutate state the close removed. A reopen sent after the
+    /// close is kept, so its answer may bring the session back.
+    fn forget_sessions(&mut self, sessions: &[String], before: u64) {
+        let gone = |session: &str| sessions.iter().any(|closed| closed == session);
+        self.pending
+            .retain(|request, pending| match pending_session(pending) {
+                Some(session) if gone(session) => {
+                    matches!(pending, Pending::Open { .. })
+                        && request.as_number().is_some_and(|id| id > before)
+                }
+                _ => true,
+            });
+        self.latest_open
+            .retain(|id, latest| !sessions.contains(id) || *latest > before);
+        self.latest_config_change
+            .retain(|id, latest| !sessions.contains(id) || *latest > before);
+        self.latest_option_change
+            .retain(|(id, _), latest| !sessions.contains(id) || *latest > before);
+        self.applied_config
+            .retain(|id, latest| !sessions.contains(id) || *latest > before);
+    }
+
+    /// Drops the config answers and their markers for `session_id`
+    /// that were issued before `before`, such as an open that replaced
+    /// the options they were answered against.
+    fn forget_config_before(&mut self, session_id: &str, before: u64) {
+        self.pending.retain(|request, pending| {
+            let Pending::SetConfigOption {
+                session_id: target, ..
+            } = pending
+            else {
+                return true;
+            };
+            target != session_id || request.as_number().is_some_and(|id| id > before)
+        });
+        self.latest_config_change
+            .retain(|id, latest| id != session_id || *latest > before);
+        self.latest_option_change
+            .retain(|(id, _), latest| id != session_id || *latest > before);
+    }
+
+    /// Merges a subagent announcement into its parent, unless the child
+    /// was closed and no replay is bringing it back.
+    fn apply_subagent_update(&mut self, session_id: &str, update: &SubagentUpdate) -> Vec<Change> {
+        let child = update.subagent_session_id.clone();
+        if self.closed.contains(&child) {
+            if !self.replaying(session_id) {
+                return Vec::new();
+            }
+            self.closed.remove(&child);
+        }
+        let session = self.session_mut(session_id);
+        let agent = session.agents.entry(child.clone()).or_default();
+        agent.merge(update);
+        self.session_mut(&child).parent = Some(session_id.to_owned());
+        vec![Change::Agents {
+            id: session_id.into(),
+        }]
+    }
+
+    /// Whether an open of `session_id` is still unanswered.
+    fn has_pending_open(&self, session_id: &str) -> bool {
+        self.pending.values().any(
+            |pending| matches!(pending, Pending::Open { session_id: id, .. } if id == session_id),
+        )
+    }
+
+    /// Whether `session_id` or one of its ancestors has a pending open,
+    /// so a replay may announce its subtree again.
+    fn replaying(&self, session_id: &str) -> bool {
+        let mut current = Some(session_id);
+        for _ in 0..=self.state.sessions.len() {
+            let Some(id) = current else {
+                return false;
+            };
+            if self.has_pending_open(id) {
+                return true;
+            }
+            current = self
+                .state
+                .sessions
+                .get(id)
+                .and_then(|session| session.parent.as_deref());
+        }
+        false
+    }
+
     /// The subagent sessions under `session_id`, at any depth.
     fn descendants(&self, session_id: &str) -> Vec<String> {
         self.state
@@ -2304,6 +2545,8 @@ impl Client {
         false
     }
 
+    /// An undo or rewind replaced the session's conversation: drop the
+    /// transcript and agents, which the replay that follows rebuilds.
     fn replace_session(
         &mut self,
         session_id: &str,

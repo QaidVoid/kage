@@ -1246,7 +1246,7 @@ impl Bridge {
         let progress = |text: String| {
             let update = ToolCallUpdate {
                 tool_call_id: call_id.clone(),
-                content: vec![text_content(format!("{agent}: {text}"))],
+                content: Some(vec![text_content(format!("{agent}: {text}"))]),
                 ..ToolCallUpdate::default()
             };
             let _ = send_update(
@@ -1592,7 +1592,7 @@ pub(super) fn to_update(
         LoopEvent::ToolUpdate { id, update } => {
             Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                 tool_call_id: id.to_string(),
-                content: vec![text_content(update.content.clone())],
+                content: Some(vec![text_content(update.content.clone())]),
                 ..ToolCallUpdate::default()
             }))
         }
@@ -1611,7 +1611,7 @@ pub(super) fn to_update(
                 } else {
                     ToolCallStatus::Completed
                 }),
-                content,
+                content: Some(content),
                 raw_output: output.structured.clone(),
                 ..ToolCallUpdate::default()
             }))

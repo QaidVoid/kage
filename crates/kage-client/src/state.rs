@@ -669,8 +669,8 @@ impl ToolCallItem {
         if update.raw_input.is_some() {
             self.input.clone_from(&update.raw_input);
         }
-        if !update.content.is_empty() {
-            self.content.clone_from(&update.content);
+        if let Some(content) = &update.content {
+            self.content.clone_from(content);
         }
         if update.raw_output.is_some() {
             self.raw_output.clone_from(&update.raw_output);
@@ -821,10 +821,10 @@ mod tests {
         call.merge(&ToolCallUpdate {
             tool_call_id: "c1".into(),
             status: Some(ToolCallStatus::Completed),
-            content: vec![ToolCallContent::Content(MessageChunk {
+            content: Some(vec![ToolCallContent::Content(MessageChunk {
                 content: ContentBlock::text("line 2\nline 3"),
                 meta: None,
-            })],
+            })]),
             raw_output: Some(serde_json::json!({"exit_code": 0})),
             ..ToolCallUpdate::default()
         });
@@ -838,11 +838,53 @@ mod tests {
         });
         call.merge(&ToolCallUpdate {
             tool_call_id: "c1".into(),
-            content: vec![diff.clone()],
+            content: Some(vec![diff.clone()]),
             ..ToolCallUpdate::default()
         });
         assert_eq!(call.content, vec![diff]);
         assert_eq!(call.status, ToolCallStatus::Completed, "status untouched");
+    }
+
+    #[test]
+    fn a_tool_update_with_empty_content_clears_it() {
+        let mut call = ToolCallItem {
+            tool_call_id: "c1".into(),
+            title: "shell".into(),
+            name: None,
+            locations: None,
+            kind: ToolKind::Execute,
+            status: ToolCallStatus::InProgress,
+            input: None,
+            swarm: None,
+            content: vec![ToolCallContent::Content(MessageChunk {
+                content: ContentBlock::text("stale output"),
+                meta: None,
+            })],
+            raw_output: None,
+            took_ms: None,
+        };
+        call.merge(&ToolCallUpdate {
+            tool_call_id: "c1".into(),
+            content: Some(Vec::new()),
+            ..ToolCallUpdate::default()
+        });
+        assert!(call.content.is_empty(), "an explicit empty list clears");
+        assert_eq!(call.status, ToolCallStatus::InProgress, "status untouched");
+
+        call.merge(&ToolCallUpdate {
+            tool_call_id: "c1".into(),
+            content: Some(vec![ToolCallContent::Content(MessageChunk {
+                content: ContentBlock::text("fresh output"),
+                meta: None,
+            })]),
+            ..ToolCallUpdate::default()
+        });
+        call.merge(&ToolCallUpdate {
+            tool_call_id: "c1".into(),
+            status: Some(ToolCallStatus::Completed),
+            ..ToolCallUpdate::default()
+        });
+        assert_eq!(call.text(), "fresh output", "an omitted field keeps it");
     }
 
     #[test]

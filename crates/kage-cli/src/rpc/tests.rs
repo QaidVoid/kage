@@ -5231,6 +5231,8 @@ fn a_finished_edit_carries_its_changes_as_diffs() {
     };
     let diffs: Vec<_> = update
         .content
+        .as_deref()
+        .unwrap_or_default()
         .iter()
         .filter_map(|content| match content {
             kage_acp::acp::ToolCallContent::Diff(diff) => Some(diff),
@@ -11649,7 +11651,10 @@ fn a_reused_tool_id_in_a_new_attempt_announces_a_fresh_call() {
             SessionUpdate::ToolCallUpdate(call)
                 if call.status == Some(ToolCallStatus::Completed) =>
             {
-                let kage_acp::acp::ToolCallContent::Content(chunk) = &call.content[0] else {
+                let Some(content) = call.content.as_ref() else {
+                    panic!("text output");
+                };
+                let kage_acp::acp::ToolCallContent::Content(chunk) = &content[0] else {
                     panic!("text output");
                 };
                 let ContentBlock::Text(text) = &chunk.content else {

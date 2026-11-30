@@ -773,9 +773,9 @@ pub(super) fn interrupted_calls(history: &[Arc<Message>]) -> Vec<SessionUpdate> 
                 Some(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
                     tool_call_id: id.to_string(),
                     status: Some(ToolCallStatus::Failed),
-                    content: vec![super::bridge::text_content(
+                    content: Some(vec![super::bridge::text_content(
                         "Interrupted: kage stopped before this call finished.".to_owned(),
-                    )],
+                    )]),
                     ..ToolCallUpdate::default()
                 }))
             }
@@ -1307,7 +1307,7 @@ mod tests {
                 _ => None,
             })
             .expect("the call ends");
-        let content = &done.content;
+        let content = done.content.as_deref().unwrap_or_default();
         assert!(
             content.iter().any(|c| matches!(c,
                 kage_acp::acp::ToolCallContent::Content(chunk)
@@ -1435,7 +1435,7 @@ mod tests {
                 _ => None,
             })
             .expect("the call ends");
-        let content = &done.content;
+        let content = done.content.as_deref().unwrap_or_default();
         assert!(
             content.iter().any(|c| matches!(c,
                 kage_acp::acp::ToolCallContent::Content(chunk)

@@ -524,6 +524,384 @@ fn an_answer_without_options_reverts_the_shown_value() {
     );
 }
 
+fn mode_options(current: &str) -> Value {
+    json!({
+        "configOptions": [{
+            "id": "mode", "name": "Mode", "type": "select", "currentValue": current,
+            "options": [
+                {"value": "default", "name": "Default"},
+                {"value": "plan", "name": "Plan"},
+                {"value": "code", "name": "Code"},
+            ],
+        }],
+    })
+}
+
+fn mode_update(current: &str) -> Value {
+    let mut value = mode_options(current);
+    value["sessionUpdate"] = json!("config_option_update");
+    value
+}
+
+fn shown_mode(client: &Client) -> String {
+    client.state().session("s1").unwrap().config_options[0]
+        .current_value
+        .clone()
+}
+
+#[test]
+fn a_stale_open_success_keeps_the_newer_replay() {
+    let mut client = opened();
+    let (older, _) = client.load_session("s1", "/srv/proj", &[], None);
+    let (newer, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(Frame::Success {
+        id: n(newer),
+        result: mode_options("plan"),
+    });
+    client.handle(Frame::Success {
+        id: n(older),
+        result: mode_options("default"),
+    });
+    assert_eq!(
+        shown_mode(&client),
+        "plan",
+        "the older open must not overwrite the newer replay"
+    );
+}
+
+#[test]
+fn an_older_open_success_does_not_apply_while_a_newer_open_is_pending() {
+    let mut client = opened();
+    let (older, _) = client.load_session("s1", "/srv/proj", &[], None);
+    let (newer, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(Frame::Success {
+        id: n(older),
+        result: mode_options("plan"),
+    });
+    assert!(
+        client
+            .state()
+            .session("s1")
+            .unwrap()
+            .config_options
+            .is_empty(),
+        "the answer of a superseded open must not apply"
+    );
+    client.handle(Frame::Success {
+        id: n(newer),
+        result: mode_options("code"),
+    });
+    assert_eq!(shown_mode(&client), "code", "the newest open applies");
+}
+
+#[test]
+fn a_stale_config_failure_keeps_the_newer_choice() {
+    let mut client = opened();
+    client.handle(update("s1", &mode_update("default")));
+    let (older, _) = client.set_config_option("s1", "mode", "plan");
+    let (newer, _) = client.set_config_option("s1", "mode", "code");
+    client.handle(Frame::Success {
+        id: n(newer),
+        result: mode_options("code"),
+    });
+    client.handle(Frame::Failure {
+        id: n(older),
+        error: kage_client::RpcError {
+            code: -32602,
+            message: "no".into(),
+            data: None,
+        },
+    });
+    assert_eq!(
+        shown_mode(&client),
+        "code",
+        "an obsolete failure must not roll back the newer choice"
+    );
+}
+
+#[test]
+fn a_stale_empty_config_success_keeps_the_newer_choice() {
+    let mut client = opened();
+    client.handle(update("s1", &mode_update("default")));
+    let (older, _) = client.set_config_option("s1", "mode", "plan");
+    let (newer, _) = client.set_config_option("s1", "mode", "code");
+    client.handle(Frame::Success {
+        id: n(newer),
+        result: mode_options("code"),
+    });
+    client.handle(Frame::Success {
+        id: n(older),
+        result: json!({}),
+    });
+    assert_eq!(
+        shown_mode(&client),
+        "code",
+        "an obsolete answer that confirms nothing must not revert the newer choice"
+    );
+}
+
+#[test]
+fn a_late_prompt_answer_does_not_recreate_a_closed_session() {
+    for succeeds in [true, false] {
+        let mut client = opened();
+        let PromptOutcome::Sent { request_id } =
+            client.prompt("s1", vec![ContentBlock::text("hi")])
+        else {
+            panic!("the idle session starts a run");
+        };
+        let close = client.close_session("s1");
+        client.handle(Frame::Success {
+            id: n(close),
+            result: json!({}),
+        });
+        assert!(client.state().session("s1").is_none(), "close removes it");
+        if succeeds {
+            client.handle(Frame::Success {
+                id: n(request_id),
+                result: json!({"stopReason": "end_turn"}),
+            });
+        } else {
+            client.handle(Frame::Failure {
+                id: n(request_id),
+                error: kage_client::RpcError {
+                    code: -32603,
+                    message: "late".into(),
+                    data: None,
+                },
+            });
+        }
+        assert!(
+            client.state().session("s1").is_none(),
+            "a late prompt answer must not recreate it"
+        );
+    }
+}
+
+#[test]
+fn closing_a_parent_invalidates_a_childs_pending_answer() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    assert!(client.state().session("c1").is_some());
+    let PromptOutcome::Sent { request_id } = client.prompt("c1", vec![ContentBlock::text("child")])
+    else {
+        panic!("the idle child starts a run");
+    };
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    client.handle(Frame::Success {
+        id: n(request_id),
+        result: json!({"stopReason": "end_turn"}),
+    });
+    assert!(
+        client.state().session("c1").is_none(),
+        "a child answer must not recreate the closed child"
+    );
+}
+
+#[test]
+fn a_child_announced_after_its_parent_closed_stays_gone() {
+    let mut client = opened();
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c2",
+                "name": "explore", "state": "running"}),
+    ));
+    client.handle(update(
+        "c2",
+        &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "late"}}),
+    ));
+    assert!(
+        client.state().session("c2").is_none(),
+        "a late child of a closed session must not appear"
+    );
+}
+
+#[test]
+fn a_late_permission_ask_does_not_recreate_a_closed_session() {
+    let mut client = opened();
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    let _ = client.take_outgoing();
+    client.handle(Frame::Request {
+        id: n(99),
+        method: "session/request_permission".into(),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "call-1"},
+            "options": [{"optionId": "reject", "name": "Reject", "kind": "reject_once"}],
+        }),
+    });
+    assert!(
+        client.state().session("s1").is_none(),
+        "a late ask must not recreate it"
+    );
+    let outgoing = client.take_outgoing();
+    assert_eq!(
+        outgoing.len(),
+        1,
+        "the late ask is answered, not left hanging"
+    );
+    assert_eq!(
+        outgoing[0].to_value()["result"]["outcome"]["outcome"],
+        json!("cancelled")
+    );
+}
+
+#[test]
+fn reopening_before_the_close_answers_keeps_the_session() {
+    let mut client = opened();
+    let close = client.close_session("s1");
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    client.handle(Frame::Success {
+        id: n(open),
+        result: json!({}),
+    });
+    assert!(
+        client.state().session("s1").is_some(),
+        "the reopen sent after the close must win"
+    );
+    let _ = client.take_outgoing();
+    client.handle(Frame::Request {
+        id: n(99),
+        method: "session/request_permission".into(),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "call-1"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+        }),
+    });
+    assert!(
+        client.take_outgoing().is_empty(),
+        "the reopened session is not still tombstoned"
+    );
+}
+
+#[test]
+fn a_reopen_keeps_the_replay_streamed_before_its_answer() {
+    let mut client = opened();
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "replayed"}}),
+    ));
+    client.handle(Frame::Success {
+        id: n(open),
+        result: json!({}),
+    });
+    let session = client.state().session("s1").expect("reopened");
+    assert!(
+        matches!(
+            session.items.last(),
+            Some(TranscriptItem::Assistant { text }) if text == "replayed"
+        ),
+        "the replay streamed during the open must survive it: {:?}",
+        session.items
+    );
+}
+
+#[test]
+fn a_close_answered_after_the_reopen_keeps_the_session() {
+    let mut client = opened();
+    let close = client.close_session("s1");
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(Frame::Success {
+        id: n(open),
+        result: json!({}),
+    });
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    assert!(
+        client.state().session("s1").is_some(),
+        "the newer reopen must survive a late close answer"
+    );
+    let _ = client.take_outgoing();
+    client.handle(Frame::Request {
+        id: n(99),
+        method: "session/request_permission".into(),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "call-1"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+        }),
+    });
+    assert!(
+        client.take_outgoing().is_empty(),
+        "an ask of the reopened session is not cancelled as closed"
+    );
+}
+
+#[test]
+fn a_failed_reopen_of_a_closed_session_leaves_it_closed() {
+    let mut client = opened();
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(Frame::Failure {
+        id: n(open),
+        error: kage_client::RpcError {
+            code: -32603,
+            message: "gone".into(),
+            data: None,
+        },
+    });
+    assert!(
+        client.state().session("s1").is_none(),
+        "a refused reopen must not leave a session behind"
+    );
+}
+
+#[test]
+fn a_stale_config_answer_does_not_overwrite_a_reopened_session() {
+    let mut client = opened();
+    client.handle(update("s1", &mode_update("default")));
+    let (stale, _) = client.set_config_option("s1", "mode", "plan");
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(Frame::Success {
+        id: n(open),
+        result: mode_options("default"),
+    });
+    client.handle(Frame::Success {
+        id: n(stale),
+        result: mode_options("plan"),
+    });
+    assert_eq!(
+        shown_mode(&client),
+        "default",
+        "an answer from before the open must not move the options again"
+    );
+}
+
 /// The mode an agent reports through either surface moves both: a
 /// `config_option_update` moves the current mode, and a
 /// `current_mode_update` moves the mode option.
@@ -562,5 +940,345 @@ fn either_mode_report_keeps_the_mode_and_its_option_together() {
         mode(&client),
         ("plan".into(), Some("plan".into())),
         "a mode report moves the option"
+    );
+}
+
+#[test]
+fn a_failed_reopen_drops_the_children_its_replay_announced() {
+    let mut client = opened();
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c2",
+                "name": "explore", "state": "running"}),
+    ));
+    assert!(
+        client.state().session("c2").is_some(),
+        "the replay announces it"
+    );
+    client.handle(Frame::Failure {
+        id: n(open),
+        error: kage_client::RpcError {
+            code: -32603,
+            message: "gone".into(),
+            data: None,
+        },
+    });
+    assert!(
+        client.state().session("s1").is_none(),
+        "a refused reopen must not leave the session behind"
+    );
+    assert!(
+        client.state().session("c2").is_none(),
+        "a refused reopen must not leave a replayed child behind"
+    );
+}
+
+#[test]
+fn a_reopen_lets_a_replayed_childs_updates_in() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    client.handle(update(
+        "c1",
+        &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "before"}}),
+    ));
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    assert!(
+        client.state().session("c1").is_none(),
+        "the close removes it"
+    );
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    client.handle(update(
+        "c1",
+        &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "after"}}),
+    ));
+    client.handle(Frame::Success {
+        id: n(open),
+        result: json!({}),
+    });
+    let child = client
+        .state()
+        .session("c1")
+        .expect("the replayed child returns");
+    assert!(
+        matches!(
+            child.items.last(),
+            Some(TranscriptItem::Assistant { text }) if text == "after"
+        ),
+        "the replayed child's updates must survive the close: {:?}",
+        child.items
+    );
+}
+
+#[test]
+fn a_failed_reopen_does_not_leave_its_child_resurrectable() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    let (child_open, _) = client.load_session("c1", "/srv/proj", &[], None);
+    client.handle(Frame::Success {
+        id: n(child_open),
+        result: json!({}),
+    });
+    assert!(
+        client
+            .state()
+            .session("c1")
+            .is_some_and(|child| child.opened),
+        "the child is opened on its own"
+    );
+    client.handle(Frame::Failure {
+        id: n(open),
+        error: kage_client::RpcError {
+            code: -32603,
+            message: "gone".into(),
+            data: None,
+        },
+    });
+    assert!(
+        client.state().session("s1").is_none(),
+        "the refused reopen leaves no parent"
+    );
+    assert!(
+        client.state().session("c1").is_none(),
+        "the refused reopen takes the child with it"
+    );
+    client.handle(update(
+        "c1",
+        &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "late"}}),
+    ));
+    assert!(
+        client.state().session("c1").is_none(),
+        "a late update must not bring the child back: {:?}",
+        client.state().session("c1")
+    );
+}
+
+#[test]
+fn a_failed_reopen_lets_a_pending_childs_open_finish() {
+    let mut client = opened();
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    let (child_open, _) = client.load_session("c1", "/srv/proj", &[], None);
+    client.handle(Frame::Failure {
+        id: n(open),
+        error: kage_client::RpcError {
+            code: -32603,
+            message: "gone".into(),
+            data: None,
+        },
+    });
+    assert!(
+        client.state().session("s1").is_none(),
+        "the refused reopen leaves no parent"
+    );
+    assert!(
+        client.state().session("c1").is_none(),
+        "the refused reopen takes the child with it"
+    );
+    client.handle(update(
+        "c1",
+        &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "replayed"}}),
+    ));
+    assert!(
+        client.state().session("c1").is_some(),
+        "the child's own open keeps its replay coming"
+    );
+    client.handle(Frame::Success {
+        id: n(child_open),
+        result: json!({}),
+    });
+    let child = client
+        .state()
+        .session("c1")
+        .expect("the child opens on its own");
+    assert!(child.opened, "its answer opens it");
+    assert!(
+        matches!(
+            child.items.last(),
+            Some(TranscriptItem::Assistant { text }) if text == "replayed"
+        ),
+        "its replay survives the parent's failure: {:?}",
+        child.items
+    );
+}
+
+#[test]
+fn a_closed_child_stays_closed_while_its_parent_runs() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    let close = client.close_session("c1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    assert!(client.state().session("c1").is_none(), "the child closes");
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "done"}),
+    ));
+    client.handle(update(
+        "c1",
+        &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "late"}}),
+    ));
+    assert!(
+        client.state().session("c1").is_none(),
+        "a live parent's announcement must not reopen a closed child"
+    );
+}
+
+#[test]
+fn a_late_close_answer_keeps_a_replayed_child_of_the_reopened_parent() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    let close = client.close_session("s1");
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    client.handle(update(
+        "c1",
+        &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "replayed"}}),
+    ));
+    client.handle(Frame::Success {
+        id: n(open),
+        result: json!({}),
+    });
+    let child = client
+        .state()
+        .session("c1")
+        .expect("the replayed child survives");
+    assert!(
+        matches!(
+            child.items.last(),
+            Some(TranscriptItem::Assistant { text }) if text == "replayed"
+        ),
+        "the replayed child's update must survive the stale close: {:?}",
+        child.items
+    );
+}
+
+#[test]
+fn a_late_open_answer_keeps_a_newer_config_choice() {
+    let mut client = opened();
+    client.handle(update("s1", &mode_update("default")));
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    let (config, _) = client.set_config_option("s1", "mode", "plan");
+    client.handle(Frame::Success {
+        id: n(config),
+        result: mode_options("plan"),
+    });
+    client.handle(Frame::Success {
+        id: n(open),
+        result: mode_options("default"),
+    });
+    assert_eq!(
+        shown_mode(&client),
+        "plan",
+        "an open older than the config choice must not overwrite it"
+    );
+}
+
+#[test]
+fn a_late_close_answer_keeps_a_replayed_grandchild_of_the_reopened_child() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "c1",
+                "name": "explore", "state": "running"}),
+    ));
+    client.handle(update(
+        "c1",
+        &json!({"sessionUpdate": "subagent_update", "subagentSessionId": "g1",
+                "name": "explore", "state": "running"}),
+    ));
+    let close = client.close_session("s1");
+    let (open, _) = client.load_session("c1", "/srv/proj", &[], None);
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    client.handle(update(
+        "g1",
+        &json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "replayed"}}),
+    ));
+    client.handle(Frame::Success {
+        id: n(open),
+        result: json!({}),
+    });
+    let grandchild = client
+        .state()
+        .session("g1")
+        .expect("the replayed grandchild survives");
+    assert!(
+        matches!(
+            grandchild.items.last(),
+            Some(TranscriptItem::Assistant { text }) if text == "replayed"
+        ),
+        "the replayed grandchild's update must survive the stale close: {:?}",
+        grandchild.items
     );
 }

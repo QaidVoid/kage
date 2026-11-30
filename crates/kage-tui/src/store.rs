@@ -508,16 +508,15 @@ fn apply_tool_update(buf: &mut Buffer, update: &kage_client::wire::ToolCallUpdat
     }
     if !is_terminal(update.status) {
         set_status(buf, &update.tool_call_id, update.status);
-        let output = content_text(&update.content);
-        if !output.is_empty() {
-            buf.set_tool_progress(&update.tool_call_id, output);
+        if let Some(content) = &update.content {
+            buf.set_tool_progress(&update.tool_call_id, content_text(content));
         }
     }
     land_result(
         buf,
         &update.tool_call_id,
         update.status,
-        &update.content,
+        update.content.as_deref().unwrap_or_default(),
         meta_duration(update.meta.as_ref()),
     );
 }
@@ -764,6 +763,18 @@ mod tests {
                 Block::Custom { kind, .. } => kind.clone(),
             })
             .collect()
+    }
+
+    /// The progress text of the first tool call in `buffer`.
+    fn progress(buffer: &Buffer) -> String {
+        buffer
+            .blocks()
+            .iter()
+            .find_map(|block| match block.as_ref() {
+                Block::ToolCall { progress, .. } => Some(progress.clone()),
+                _ => None,
+            })
+            .expect("a tool call")
     }
 
     #[test]
@@ -1080,6 +1091,61 @@ mod tests {
         };
         assert_eq!(output, "3 files");
         assert!(!*is_error);
+    }
+
+    #[test]
+    fn an_empty_tool_update_clears_progress_and_an_omitted_one_keeps_it() {
+        let mut store = shown("s1");
+        store.absorb(update(
+            "s1",
+            "tool_call",
+            &json!({
+                "toolCallId": "c1",
+                "title": "shell",
+                "kind": "execute",
+                "status": "in_progress",
+            }),
+        ));
+        store.absorb(update(
+            "s1",
+            "tool_call_update",
+            &json!({
+                "toolCallId": "c1",
+                "content": [{"type": "content", "content": {"type": "text", "text": "step 1"}}],
+            }),
+        ));
+        let handle = store.shared_buffer("s1");
+        assert_eq!(progress(&lock(&handle)), "step 1");
+
+        store.absorb(update(
+            "s1",
+            "tool_call_update",
+            &json!({"toolCallId": "c1", "content": []}),
+        ));
+        assert_eq!(
+            progress(&lock(&handle)),
+            "",
+            "an explicit empty list clears progress"
+        );
+
+        store.absorb(update(
+            "s1",
+            "tool_call_update",
+            &json!({
+                "toolCallId": "c1",
+                "content": [{"type": "content", "content": {"type": "text", "text": "step 2"}}],
+            }),
+        ));
+        store.absorb(update(
+            "s1",
+            "tool_call_update",
+            &json!({"toolCallId": "c1", "status": "in_progress"}),
+        ));
+        assert_eq!(
+            progress(&lock(&handle)),
+            "step 2",
+            "an omitted field keeps progress"
+        );
     }
 
     /// kage's engine mirrors every `todo_list` call as an ACP plan,

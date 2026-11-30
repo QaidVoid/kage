@@ -41,9 +41,12 @@ impl InputState {
         let mut buf = [0u8; 4];
         let s = c.encode_utf8(&mut buf);
         for _ in 0..count {
-            let Some((_, w)) = char_at(&self.content.text, self.content.cursor) else {
+            let Some((c, w)) = char_at(&self.content.text, self.content.cursor) else {
                 break;
             };
+            if c == '\n' {
+                break;
+            }
             let end = self.content.cursor + w;
             self.content.text.replace_range(self.content.cursor..end, s);
             self.content.cursor = end;
@@ -159,9 +162,11 @@ impl InputState {
     }
 
     /// Paste the contents of [`Self::register`] after the cursor
-    /// (vim's `p`). Linewise registers paste below the current line;
-    /// charwise registers paste inline after the char under the
-    /// cursor. Cursor lands on the last char of the pasted text.
+    /// (vim's `p`). A linewise register inserts whole lines below the
+    /// current line, without adding an empty row when the current line
+    /// is the last one; a charwise register pastes inline after the
+    /// char under the cursor. Cursor lands at the start of a pasted
+    /// line, or on the last char of pasted text.
     pub(crate) fn paste_after(&mut self, count: usize) {
         if self.content.register.is_empty() {
             return;
@@ -173,18 +178,17 @@ impl InputState {
         self.snapshot_for_undo();
         let payload = self.content.register.repeat(count);
         if self.content.register_linewise {
-            // Insert as a new line *below* the current line. If the
-            // current line is the last (no trailing newline), prepend
-            // a newline so the pasted block lands on its own row.
             let line_end = current_line_end(&self.content.text, self.content.cursor);
-            let insert_pos = if line_end < self.content.text.len() {
-                line_end + 1
+            let (insert_pos, body) = if line_end < self.content.text.len() {
+                (line_end + 1, payload.as_str())
             } else {
-                // At end of last line: insert newline first.
                 self.content.text.push('\n');
-                self.content.text.len()
+                (
+                    self.content.text.len(),
+                    payload.strip_suffix('\n').unwrap_or(&payload),
+                )
             };
-            self.content.text.insert_str(insert_pos, &payload);
+            self.content.text.insert_str(insert_pos, body);
             self.content.cursor = insert_pos;
         } else {
             let insert_pos = if let Some((_, w)) = char_at(&self.content.text, self.content.cursor)
@@ -226,6 +230,8 @@ impl InputState {
     /// the cursor's line. `dd` removes the line and its trailing
     /// newline, `yy` only copies, `cc` removes the line content but
     /// preserves the surrounding newline structure and enters Insert.
+    /// The register always ends with a newline, including when the
+    /// covered line is the last one in the text.
     pub(crate) fn apply_op_linewise(&mut self, op: Operator, count: usize) -> Vec<InputAction> {
         let count = count.max(1);
         let line_start = current_line_start(&self.content.text, self.content.cursor);
@@ -240,7 +246,11 @@ impl InputState {
                 content_end
             };
         }
-        self.content.register = self.content.text[line_start..end].to_string();
+        let mut register = self.content.text[line_start..end].to_string();
+        if !register.ends_with('\n') {
+            register.push('\n');
+        }
+        self.content.register = register;
         self.content.register_linewise = true;
         match op {
             Operator::Yank => Vec::new(),

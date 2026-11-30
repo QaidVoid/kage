@@ -175,8 +175,8 @@ pub enum InputAction {
 pub const HISTORY_MAX: usize = 1000;
 
 /// Cap on retained undo / redo entries. Each entry stores a complete
-/// snapshot of the input text plus cursor position; capping keeps
-/// memory bounded for pathological inputs.
+/// snapshot of the draft, including pastes and queued images; capping
+/// keeps memory bounded for pathological inputs.
 const UNDO_MAX: usize = 100;
 
 /// Maximum entries kept in the Emacs kill ring. Older kills fall off
@@ -206,11 +206,14 @@ const MAX_PASTE_BYTES: usize = 1 << 20;
 /// cursor rather than diff-encode because input bodies are small
 /// (capped to a handful of KB by the host) and snapshot semantics
 /// make undo deterministic regardless of which mutation produced
-/// the change.
+/// the change. The collapsed pastes and attached images ride along so
+/// a restored chip always has the data it stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct EditSnapshot {
     text: String,
     cursor: usize,
+    pastes: Vec<PasteBlob>,
+    attached: Vec<(u32, crate::image::AttachedImage)>,
 }
 
 /// A large bracketed paste held out of the visible draft. The draft
@@ -244,9 +247,9 @@ pub(crate) struct Draft {
     cursor: usize,
     shell: bool,
     undo_stack: Vec<EditSnapshot>,
-    /// True when the live text is no longer what the undo stack's
-    /// top snapshot captured, so the next typed char must baseline a
-    /// fresh undo unit.
+    /// True when the next typed char must baseline a fresh undo unit.
+    /// Cleared by a typed char, and by a paste, whose snapshot keeps
+    /// the typing that follows in the same undo unit.
     undo_dirty: bool,
     redo_stack: Vec<EditSnapshot>,
     pastes: Vec<PasteBlob>,

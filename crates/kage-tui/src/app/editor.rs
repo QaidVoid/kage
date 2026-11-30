@@ -124,7 +124,9 @@ impl super::App {
             .arg("sh")
             .arg(&path)
             .status();
-        tui.resume();
+        if let Err(err) = tui.resume() {
+            self.notify(format!("terminal: {err}"));
+        }
 
         let Ok(status) = status else {
             self.notify(format!("editor: could not run `{}`", editor.trim()));

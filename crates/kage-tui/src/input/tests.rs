@@ -1014,10 +1014,10 @@ fn capital_p_pastes_linewise_register_above() {
     state.handle_key(key(KeyCode::Esc));
     state.handle_key(key(KeyCode::Char('y')));
     state.handle_key(key(KeyCode::Char('y')));
-    assert_eq!(state.content.register, "second");
+    assert_eq!(state.content.register, "second\n");
     assert!(state.content.register_linewise);
     state.handle_key(key(KeyCode::Char('P')));
-    assert_eq!(state.text(), "first\nsecondsecond");
+    assert_eq!(state.text(), "first\nsecond\nsecond");
 }
 
 #[test]
@@ -1596,7 +1596,10 @@ fn undone_attach_plus_typed_lookalike_drops_the_image() {
     s.attach_image(img("a.png"));
     s.handle_key(ctrl('/'));
     assert!(s.text().is_empty(), "undo removed the chip");
-    assert_eq!(s.attached().len(), 1, "undo does not touch the queue");
+    assert!(
+        s.attached().is_empty(),
+        "undo restored the pre-attach queue"
+    );
     for c in "prose [image #1 fake] end".chars() {
         s.handle_key(key(KeyCode::Char(c)));
     }
@@ -1672,11 +1675,11 @@ fn swap_draft_moves_the_register_and_kill_ring_with_the_view() {
     a.handle_key(key(KeyCode::Char('0')));
     a.handle_key(key(KeyCode::Char('y')));
     a.handle_key(key(KeyCode::Char('y')));
-    assert_eq!(a.content.register, "yank me");
+    assert_eq!(a.content.register, "yank me\n");
 
     let left = b.swap_draft(a.swap_draft(Draft::new()));
     assert_eq!(
-        b.content.register, "yank me",
+        b.content.register, "yank me\n",
         "the register follows its view"
     );
     assert!(
@@ -1685,6 +1688,190 @@ fn swap_draft_moves_the_register_and_kill_ring_with_the_view() {
     );
     assert!(left.register.is_empty());
     assert_eq!(b.text(), "yank me", "the text swapped with everything else");
+}
+
+#[test]
+fn undo_after_expand_restores_the_collapsed_paste_body() {
+    let blob = "L\n".repeat(11);
+    let mut state = InputState::new();
+    state.paste(&blob);
+    assert_eq!(state.collapsed_paste_count(), 1);
+    state.handle_key(ctrl('o'));
+    assert_eq!(state.text(), blob);
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('u')));
+    assert_eq!(state.collapsed_paste_count(), 1, "the backing body is back");
+    assert!(
+        state.text().contains("[paste #1:"),
+        "the chip is back: {:?}",
+        state.text()
+    );
+    state.handle_key(key(KeyCode::Char('i')));
+    match state.handle_key(key(KeyCode::Enter)).as_slice() {
+        [InputAction::Submit(t)] => assert_eq!(t, &blob),
+        other => panic!("expected Submit, got {other:?}"),
+    }
+}
+
+#[test]
+fn undo_after_submit_restores_the_collapsed_paste_body() {
+    let blob = "L\n".repeat(11);
+    let mut state = InputState::new();
+    state.paste(&blob);
+    match state.handle_key(key(KeyCode::Enter)).as_slice() {
+        [InputAction::Submit(t)] => assert_eq!(t, &blob),
+        other => panic!("expected Submit, got {other:?}"),
+    }
+    state.handle_key(ctrl('/'));
+    assert_eq!(
+        state.collapsed_paste_count(),
+        1,
+        "the body is back after the submit boundary"
+    );
+    assert!(state.text().contains("[paste #1:"));
+    match state.handle_key(key(KeyCode::Enter)).as_slice() {
+        [InputAction::Submit(t)] => assert_eq!(t, &blob),
+        other => panic!("expected Submit, got {other:?}"),
+    }
+}
+
+#[test]
+fn deleting_a_collapsed_paste_chip_and_undoing_restores_it() {
+    let blob = "L\n".repeat(11);
+    let mut state = InputState::new();
+    state.paste(&blob);
+    state.handle_key(key(KeyCode::Backspace));
+    assert!(state.text().is_empty(), "the chip deletes as one block");
+    assert_eq!(state.collapsed_paste_count(), 0, "its body leaves with it");
+    state.handle_key(ctrl('/'));
+    assert_eq!(state.collapsed_paste_count(), 1);
+    assert!(state.text().contains("[paste #1:"));
+    match state.handle_key(key(KeyCode::Enter)).as_slice() {
+        [InputAction::Submit(t)] => assert_eq!(t, &blob),
+        other => panic!("expected Submit, got {other:?}"),
+    }
+}
+
+#[test]
+fn deleting_one_of_two_copied_paste_chips_keeps_the_other_body() {
+    let blob = "L\n".repeat(11);
+    let mut state = InputState::new();
+    state.paste(&blob);
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('y')));
+    state.handle_key(key(KeyCode::Char('y')));
+    state.handle_key(key(KeyCode::Char('p')));
+    state.handle_key(key(KeyCode::Char('i')));
+    state.handle_key(key(KeyCode::End));
+    state.handle_key(key(KeyCode::Backspace));
+    assert_eq!(
+        state.collapsed_paste_count(),
+        1,
+        "the remaining chip still owns the body"
+    );
+    match state.handle_key(key(KeyCode::Enter)).as_slice() {
+        [InputAction::Submit(t)] => {
+            assert!(t.contains(&blob), "the remaining chip expands: {t:?}");
+            assert!(!t.contains("[paste #"), "no placeholder is sent literally");
+        }
+        other => panic!("expected Submit, got {other:?}"),
+    }
+}
+
+#[test]
+fn deleting_one_of_two_copied_image_chips_keeps_the_image() {
+    let mut state = InputState::new();
+    state.attach_image(img("a.png"));
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('y')));
+    state.handle_key(key(KeyCode::Char('y')));
+    state.handle_key(key(KeyCode::Char('p')));
+    state.handle_key(key(KeyCode::Char('i')));
+    state.handle_key(key(KeyCode::End));
+    state.handle_key(key(KeyCode::Backspace));
+    assert_eq!(
+        state.attached().len(),
+        1,
+        "the remaining chip still owns the image"
+    );
+    match state.handle_key(key(KeyCode::Enter)).as_slice() {
+        [InputAction::Submit(t)] => {
+            assert!(!t.contains("[image #"), "marker stripped: {t:?}");
+        }
+        other => panic!("expected Submit, got {other:?}"),
+    }
+    assert_eq!(
+        state.take_attached().len(),
+        1,
+        "the image survives because its other marker did"
+    );
+}
+
+#[test]
+fn undo_restores_a_deleted_image_chip_and_its_queued_image() {
+    let mut state = InputState::new();
+    state.attach_image(img("a.png"));
+    state.handle_key(key(KeyCode::Backspace));
+    assert!(state.text().is_empty());
+    assert!(state.attached().is_empty());
+    state.handle_key(ctrl('/'));
+    assert_eq!(state.attached().len(), 1, "the queued image is back");
+    assert!(
+        state.text().contains(IMAGE_MARK_OPEN),
+        "the chip is back: {:?}",
+        state.text()
+    );
+}
+
+#[test]
+fn one_undo_removes_an_inline_paste_but_keeps_earlier_typing() {
+    let mut state = InputState::new();
+    for c in "ab".chars() {
+        state.handle_key(key(KeyCode::Char(c)));
+    }
+    state.paste("cd");
+    for c in "ef".chars() {
+        state.handle_key(key(KeyCode::Char(c)));
+    }
+    assert_eq!(state.text(), "abcdef");
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('u')));
+    assert_eq!(state.text(), "ab", "one undo returns to before the paste");
+}
+
+#[test]
+fn pasting_while_browsing_history_keeps_the_pasted_text() {
+    let mut state = InputState::new();
+    for c in "sent".chars() {
+        state.handle_key(key(KeyCode::Char(c)));
+    }
+    state.handle_key(key(KeyCode::Enter));
+    for c in "draft".chars() {
+        state.handle_key(key(KeyCode::Char(c)));
+    }
+    state.handle_key(key(KeyCode::Up));
+    assert_eq!(state.text(), "sent");
+    state.paste("X");
+    assert_eq!(state.text(), "sentX");
+    state.handle_key(key(KeyCode::Down));
+    assert_eq!(
+        state.text(),
+        "sentX",
+        "Down must not restore a stale stash over the paste"
+    );
+}
+
+#[test]
+fn counted_r_stops_before_the_next_line() {
+    let mut state = InputState::new();
+    state.paste("ab\ncd");
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('g')));
+    state.handle_key(key(KeyCode::Char('g')));
+    state.handle_key(key(KeyCode::Char('3')));
+    state.handle_key(key(KeyCode::Char('r')));
+    state.handle_key(key(KeyCode::Char('X')));
+    assert_eq!(state.text(), "XX\ncd", "r never consumes the newline");
 }
 
 #[test]

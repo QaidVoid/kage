@@ -182,28 +182,50 @@ impl Tui {
 
     /// Re-enter the TUI after [`Self::suspend`]: raw mode, alternate
     /// screen, and the remembered paste/keyboard/mouse state come
-    /// back, and the next frame repaints from scratch. Idempotent.
-    pub fn resume(&mut self) {
-        if !self.suspended {
-            return;
-        }
-        if ratatui::crossterm::terminal::enable_raw_mode().is_err() {
-            self.suspended = false;
-            return;
-        }
-        let _ = execute!(io::stdout(), EnterAlternateScreen);
-        if self.bracketed_paste_active {
-            let _ = execute!(io::stdout(), EnableBracketedPaste);
-        }
-        if self.kitty_flags_active {
-            let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KITTY_FLAGS));
-        }
-        if self.mouse_capture_active {
-            let _ = execute!(io::stdout(), EnableMouseCapture);
-        }
-        let _ = self.terminal.clear();
-        self.suspended = false;
+    /// back, and the next frame repaints from scratch. Idempotent
+    /// while resumed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the terminal error when raw mode cannot be restored.
+    /// The TUI stays marked suspended, so a later call retries the
+    /// restore instead of pretending it already succeeded.
+    pub fn resume(&mut self) -> Result<(), TuiError> {
+        let mut suspended = self.suspended;
+        restore_suspended(&mut suspended, || {
+            ratatui::crossterm::terminal::enable_raw_mode()?;
+            let _ = execute!(io::stdout(), EnterAlternateScreen);
+            if self.bracketed_paste_active {
+                let _ = execute!(io::stdout(), EnableBracketedPaste);
+            }
+            if self.kitty_flags_active {
+                let _ = execute!(io::stdout(), PushKeyboardEnhancementFlags(KITTY_FLAGS));
+            }
+            if self.mouse_capture_active {
+                let _ = execute!(io::stdout(), EnableMouseCapture);
+            }
+            let _ = self.terminal.clear();
+            Ok(())
+        })?;
+        self.suspended = suspended;
+        Ok(())
     }
+}
+
+/// Run `restore` only while the terminal is suspended and clear the
+/// suspended flag after it succeeds. A failure leaves the flag set so
+/// a later resume retries instead of reporting a state the terminal
+/// never reached.
+fn restore_suspended(
+    suspended: &mut bool,
+    restore: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if !*suspended {
+        return Ok(());
+    }
+    restore()?;
+    *suspended = false;
+    Ok(())
 }
 
 impl Drop for Tui {
@@ -498,7 +520,7 @@ mod tests {
     use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use ratatui::widgets::Paragraph;
 
-    use super::{ReplyFilter, edit_line};
+    use super::{ReplyFilter, edit_line, restore_suspended};
 
     fn key(code: KeyCode) -> Event {
         Event::Key(KeyEvent::from(code))
@@ -627,6 +649,17 @@ mod tests {
         let done = edit_line(&mut line, Event::Paste("/cb?code=c\nrest".to_owned()));
         assert_eq!(done.as_deref(), Some("> http://x/cb?code=c"));
         assert!(line.is_empty());
+    }
+
+    #[test]
+    fn a_failed_restore_stays_suspended_and_a_retry_succeeds() {
+        let mut suspended = true;
+        let failed =
+            restore_suspended(&mut suspended, || Err(std::io::Error::other("no terminal")));
+        assert!(failed.is_err(), "the restore error must surface");
+        assert!(suspended, "a failed restore must stay suspended");
+        restore_suspended(&mut suspended, || Ok(())).expect("the retry restores");
+        assert!(!suspended, "a successful restore clears the flag");
     }
 
     /// Sanity check: ratatui can render a widget through `TestBackend`.

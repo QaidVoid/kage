@@ -187,16 +187,17 @@ impl InputState {
         }
     }
 
-    /// Push the current `(text, cursor)` onto the undo stack and
-    /// drop the redo stack (any forward history is invalidated by
-    /// taking a new branch). Call this *before* a mutation so undo
-    /// can return to the pre-mutation state. Marks the live state as
-    /// diverged from the stack top so the next typed char opens a
-    /// fresh undo unit.
+    /// Push a snapshot of the draft onto the undo stack and drop the
+    /// redo stack (any forward history is invalidated by taking a new
+    /// branch). Call this *before* a mutation so undo can return to
+    /// the pre-mutation state. Marks the live state as diverged from
+    /// the stack top so the next typed char opens a fresh undo unit.
     pub(crate) fn snapshot_for_undo(&mut self) {
         self.content.undo_stack.push(EditSnapshot {
             text: self.content.text.clone(),
             cursor: self.content.cursor,
+            pastes: self.content.pastes.clone(),
+            attached: self.content.attached.clone(),
         });
         if self.content.undo_stack.len() > UNDO_MAX {
             self.content.undo_stack.remove(0);
@@ -227,15 +228,15 @@ impl InputState {
     /// produced no actual mutations).
     pub fn undo(&mut self) {
         while let Some(snap) = self.content.undo_stack.pop() {
-            if snap.text == self.content.text && snap.cursor == self.content.cursor {
+            if snap == self.current_snapshot() {
                 continue;
             }
-            self.content.redo_stack.push(EditSnapshot {
-                text: std::mem::take(&mut self.content.text),
-                cursor: self.content.cursor,
-            });
+            let current = self.take_snapshot();
+            self.content.redo_stack.push(current);
             self.content.text = snap.text;
             self.content.cursor = snap.cursor;
+            self.content.pastes = snap.pastes;
+            self.content.attached = snap.attached;
             self.content.undo_dirty = true;
             return;
         }
@@ -245,13 +246,34 @@ impl InputState {
     /// restore the popped state.
     pub fn redo(&mut self) {
         if let Some(snap) = self.content.redo_stack.pop() {
-            self.content.undo_stack.push(EditSnapshot {
-                text: std::mem::take(&mut self.content.text),
-                cursor: self.content.cursor,
-            });
+            let current = self.take_snapshot();
+            self.content.undo_stack.push(current);
             self.content.text = snap.text;
             self.content.cursor = snap.cursor;
+            self.content.pastes = snap.pastes;
+            self.content.attached = snap.attached;
             self.content.undo_dirty = true;
+        }
+    }
+
+    /// Snapshot the live editor state without changing the stacks.
+    fn current_snapshot(&self) -> EditSnapshot {
+        EditSnapshot {
+            text: self.content.text.clone(),
+            cursor: self.content.cursor,
+            pastes: self.content.pastes.clone(),
+            attached: self.content.attached.clone(),
+        }
+    }
+
+    /// Move the live editor state out into a snapshot for the opposite
+    /// stack, leaving empty text, pastes and attachments behind.
+    fn take_snapshot(&mut self) -> EditSnapshot {
+        EditSnapshot {
+            text: std::mem::take(&mut self.content.text),
+            cursor: self.content.cursor,
+            pastes: std::mem::take(&mut self.content.pastes),
+            attached: std::mem::take(&mut self.content.attached),
         }
     }
 

@@ -787,7 +787,9 @@ impl App {
         };
         tui.suspend();
         self.run_login_flow(request);
-        tui.resume();
+        if let Err(err) = tui.resume() {
+            self.push_error(format!("terminal: {err}"));
+        }
         true
     }
 

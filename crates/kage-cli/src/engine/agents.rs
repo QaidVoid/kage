@@ -971,11 +971,16 @@ impl super::Dispatcher {
             .count()
     }
 
-    /// Start waiting agents while the running limit allows.
+    /// Start waiting agents while the running limit and the agent
+    /// budget allow. A child whose budget is already spent keeps its
+    /// queued prompt and stays in line for the user's next prompt.
     pub(super) fn start_waiting(&mut self) {
-        while !self.shutting_down
-            && let Some(&id) = self.waiting.front()
-        {
+        let mut remaining = self.waiting.len();
+        while !self.shutting_down && remaining > 0 {
+            remaining -= 1;
+            let Some(&id) = self.waiting.front() else {
+                return;
+            };
             let max = self
                 .sessions
                 .get(&id)
@@ -983,6 +988,18 @@ impl super::Dispatcher {
                 .map_or(usize::MAX, |a| a.max_running);
             if self.running_agents() >= max {
                 return;
+            }
+            if self.sessions.get(&id).is_some_and(|session| {
+                session.link.is_some()
+                    && session
+                        .agents
+                        .as_ref()
+                        .is_some_and(|setup| setup.budget > 0)
+                    && session.spend.is_spent()
+            }) {
+                self.waiting.pop_front();
+                self.waiting.push_back(id);
+                continue;
             }
             self.waiting.pop_front();
             let next = self

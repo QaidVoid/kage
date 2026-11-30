@@ -2993,6 +2993,42 @@ fn unknown_external_session_is_refused_instead_of_opening_an_engine_session() {
 }
 
 #[test]
+fn restoring_an_external_session_with_an_unknown_backend_is_refused() {
+    if !external::SUPPORTED {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let header = Header {
+        version: FORMAT_VERSION,
+        session: SessionId::new(),
+        id: EntryId::new(),
+        ts: chrono::Utc::now(),
+        cwd: dir.path().to_path_buf(),
+        model: "external".into(),
+        backend: Some(kage_session::entry::SessionBackend::ExternalAcp(
+            kage_session::entry::ExternalAcpSession {
+                agent_name: "kage-test-no-such-agent".into(),
+                protocol_version: 1,
+                upstream_session_id: "up".into(),
+            },
+        )),
+        system_prompt: String::new(),
+        parent_session: None,
+        parent_entry: None,
+    };
+    let source = record_header(dir.path(), header, &[]);
+    let h = serve(Vec::new(), dir.path(), dir.path());
+    let params = serde_json::json!({
+        "sessionId": source,
+        "cwd": dir.path(),
+        "mcpServers": []
+    });
+    let err = h.client.request("session/load", params).unwrap_err();
+    assert_eq!(err.code, -32602);
+    assert!(err.message.contains("unknown external agent"), "{err:?}");
+}
+
+#[test]
 fn a_new_session_lists_model_thinking_and_mode() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(Vec::new(), dir.path(), dir.path());

@@ -1,12 +1,14 @@
 //! Session file operations: fork, clone, export, and the engine commands
 //! that branch, copy, or drop a session.
 
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
 use kage_core::protocol::{HostEvent, NoticeLevel, PastPrompt};
-use kage_core::{Content, Role, SessionId};
+use kage_core::{Content, Message, Role, SessionId};
 use kage_session::{BranchEntry, EntryId, SessionEntry, SessionTree, SessionWriter};
 
 /// Read the JSONL session at `path` and return the id of its active
@@ -131,6 +133,10 @@ pub(super) fn fork_session(src: &Path, at: Option<&str>) -> Result<(PathBuf, Ses
 
 /// Write `src` as a Markdown transcript to `dest`, or to
 /// `<short-id>.md` in the working directory. Returns the written path.
+///
+/// The destination is created exclusively, so an existing file, a
+/// recording, a symlink or a FIFO is refused without being opened or
+/// overwritten. A failed write removes the partial file.
 pub(super) fn export_session(src: &Path, dest: Option<PathBuf>) -> Result<PathBuf, String> {
     if !src.exists() {
         return Err("the session has no committed entries yet".to_owned());
@@ -141,8 +147,19 @@ pub(super) fn export_session(src: &Path, dest: Option<PathBuf>) -> Result<PathBu
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(format!("{}.md", short_id(replay.header.session)))
     });
-    std::fs::write(&out, render_session_markdown(&replay))
+    let markdown = render_session_markdown(&replay);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&out)
         .map_err(|e| format!("write {}: {e}", out.display()))?;
+    let written = file.write_all(markdown.as_bytes());
+    let written = written.and_then(|()| file.flush());
+    drop(file);
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&out);
+        return Err(format!("write {}: {err}", out.display()));
+    }
     Ok(out)
 }
 
@@ -309,9 +326,12 @@ impl super::Dispatcher {
     }
 
     /// Drop the idle session `id` and its idle agent descendants, and
-    /// stop its running background agents. A session with a run or
-    /// shell in flight is kept and warned instead. Closing the active session leaves the engine without
-    /// one, so a later command without a session id is refused.
+    /// stop its running background agents. Waiting descendants end
+    /// before the session, so their cancelled reports still address it
+    /// and are recorded before it goes. A session with a run or shell
+    /// in flight is kept and warned instead. Closing the active session
+    /// leaves the engine without one, so a later command without a
+    /// session id is refused.
     pub(super) fn close(&mut self, id: SessionId) {
         if !self.ensure_idle(id, "close") {
             return;
@@ -323,18 +343,28 @@ impl super::Dispatcher {
                 session.cancel.cancel();
             }
         }
-        let mut dropped = vec![id];
-        dropped.extend(
-            self.sessions
-                .keys()
-                .copied()
-                .filter(|agent| self.descends_from(*agent, id))
-                .filter(|agent| {
-                    self.sessions
-                        .get(agent)
-                        .is_some_and(|s| s.idle.is_some() && s.shells.is_empty())
-                }),
-        );
+        let mut dropped: Vec<SessionId> = self
+            .sessions
+            .keys()
+            .copied()
+            .filter(|agent| self.descends_from(*agent, id))
+            .filter(|agent| {
+                self.sessions
+                    .get(agent)
+                    .is_some_and(|s| s.idle.is_some() && s.shells.is_empty())
+            })
+            .collect();
+        let depth = |agent: &SessionId| {
+            let mut depth = 0;
+            let mut current = self.parent_of(*agent);
+            while let Some(parent) = current {
+                depth += 1;
+                current = self.parent_of(parent);
+            }
+            depth
+        };
+        dropped.sort_by_key(|agent| std::cmp::Reverse(depth(agent)));
+        dropped.push(id);
         for dropped in &dropped {
             // A queued child still owes its call a result, so it ends
             // through the waiting path, which publishes its cancelled
@@ -342,6 +372,7 @@ impl super::Dispatcher {
             if self.waiting.contains(dropped) {
                 self.end_waiting(*dropped);
             }
+            self.record_inbox(*dropped);
             let instance = self
                 .sessions
                 .get(dropped)
@@ -354,6 +385,35 @@ impl super::Dispatcher {
         if self.active == Some(id) {
             self.active = None;
         }
+    }
+
+    /// Append the agent reports waiting in `id`'s inbox to its session
+    /// record, so closing the session does not lose them.
+    fn record_inbox(&mut self, id: SessionId) {
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let entries: Vec<String> = kage_core::sync::lock(&session.inbox).drain(..).collect();
+        let Some(idle) = session.idle.as_mut() else {
+            return;
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let message = Message::new(
+            Role::User,
+            vec![Content::Text {
+                text: entries.join("\n\n"),
+            }],
+            None,
+        );
+        super::append_history(
+            &self.bus,
+            id,
+            &mut idle.cx,
+            idle.recorder.as_mut(),
+            [message],
+        );
     }
 
     /// `true` when `id` is an agent session, which cannot be replaced or
@@ -863,10 +923,14 @@ impl super::Dispatcher {
             self.error(id, "export: the session is not recorded".to_owned());
             return;
         };
-        match export_session(&src, dest) {
-            Ok(out) => self.info(id, format!("exported to {}", out.display())),
-            Err(err) => self.error(id, format!("export: {err}")),
-        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = export_session(&src, dest);
+            let _ = tx.send(super::Input::ExportDone {
+                session: id,
+                result,
+            });
+        });
     }
 
     /// Replace session `old` with a session `new` recorded by
@@ -1030,6 +1094,50 @@ mod tests {
         assert!(body.contains("# kage session "));
         assert!(body.contains("## User"));
         assert!(body.contains("hello"));
+    }
+
+    #[test]
+    fn export_refuses_an_existing_destination_without_touching_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, _) = write_session(dir.path());
+        let before = std::fs::read(&src).unwrap();
+        assert!(export_session(&src, Some(src.clone())).is_err());
+        assert_eq!(std::fs::read(&src).unwrap(), before);
+        let out = dir.path().join("out.md");
+        std::fs::write(&out, "keep").unwrap();
+        assert!(export_session(&src, Some(out.clone())).is_err());
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "keep");
+        assert!(kage_session::replay(&src).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_refuses_an_alias_of_its_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, _) = write_session(dir.path());
+        let before = std::fs::read(&src).unwrap();
+        let alias = dir.path().join("alias.jsonl");
+        std::os::unix::fs::symlink(&src, &alias).unwrap();
+        assert!(export_session(&src, Some(alias)).is_err());
+        assert_eq!(std::fs::read(&src).unwrap(), before);
+        assert!(kage_session::replay(&src).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_refuses_a_fifo_without_waiting() {
+        use std::os::unix::fs::FileTypeExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (src, _) = write_session(dir.path());
+        let fifo = dir.path().join("pipe");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let started = std::time::Instant::now();
+        assert!(export_session(&src, Some(fifo.clone())).is_err());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "opening the destination must not block"
+        );
+        assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
     }
 
     #[test]

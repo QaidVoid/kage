@@ -322,6 +322,11 @@ enum Input {
         servers: kage_core::config::McpConfig,
     },
     ShellDone(Box<ShellDone>),
+    /// A session export finished on its worker thread.
+    ExportDone {
+        session: SessionId,
+        result: Result<PathBuf, String>,
+    },
     Title {
         session: SessionId,
         title: String,
@@ -775,6 +780,10 @@ impl Dispatcher {
                 Input::McpDone(done) => self.mcp_done(*done),
                 Input::SyncMcp { id, servers } => self.sync_mcp(id, servers),
                 Input::ShellDone(done) => self.shell_done(*done),
+                Input::ExportDone { session, result } => match result {
+                    Ok(out) => self.info(session, format!("exported to {}", out.display())),
+                    Err(err) => self.error(session, format!("export: {err}")),
+                },
                 Input::Title { session, title } => {
                     if self.sessions.get(&session).is_some_and(|s| s.title) {
                         self.record_title(session, title);
@@ -1499,17 +1508,7 @@ impl Dispatcher {
             Ok(resolved) => (Arc::clone(resolved.provider), resolved.model),
             Err(err) => {
                 let message = unresolvable_model_message(&self.registry, &model, err);
-                notice(&self.bus, id, NoticeLevel::Error, message.clone());
-                let outcome = RunOutcome::Failed {
-                    error: LoopError::Provider { message },
-                };
-                self.bus.publish(
-                    id,
-                    HostEvent::RunEnded {
-                        outcome: outcome.clone(),
-                    },
-                );
-                self.deliver(id, &outcome, &[], Usage::default(), Duration::ZERO);
+                self.fail_start(id, message);
                 return;
             }
         };
@@ -1588,6 +1587,39 @@ impl Dispatcher {
         self.bus.publish(id, HostEvent::StateChanged { state });
         self.arm_swarm_watchdog(id);
         run.spawn(self.tx.clone());
+    }
+
+    /// Report that `id`'s model could not be resolved, fail every prompt
+    /// already queued behind it, and let the session schedule its next
+    /// work instead of stranding the queue.
+    fn fail_start(&mut self, id: SessionId, message: String) {
+        notice(&self.bus, id, NoticeLevel::Error, message.clone());
+        let outcome = RunOutcome::Failed {
+            error: LoopError::Provider { message },
+        };
+        loop {
+            self.bus.publish(
+                id,
+                HostEvent::RunEnded {
+                    outcome: outcome.clone(),
+                },
+            );
+            self.deliver(id, &outcome, &[], Usage::default(), Duration::ZERO);
+            let next = if self.shutting_down {
+                None
+            } else {
+                self.sessions
+                    .get_mut(&id)
+                    .and_then(|session| session.queued.pop_front())
+            };
+            if next.is_none() {
+                break;
+            }
+        }
+        self.wake(id);
+        self.end_orphans(id);
+        self.start_waiting();
+        self.reap_agent(id);
     }
 
     /// Cancel a running swarm member when its per-run deadline of

@@ -52,7 +52,9 @@ pub(crate) type Asker =
 /// mutates every clone at once, and so the mutation can be persisted
 /// to the user config before the parked call resumes. Clone it per
 /// hook composition site; the ask channel and cancel flag are shared.
-#[derive(Clone)]
+/// The risk map is copied rather than shared: each run sets the
+/// classification of the tools its own registry offers, so a child
+/// cannot change what its parent judges by.
 pub(crate) struct PermissionGate {
     rules: Arc<Mutex<PermissionsConfig>>,
     ask: Option<Asker>,
@@ -92,6 +94,26 @@ pub(crate) struct PermissionGate {
     /// write time; tests point it at a tempdir.
     config_path: Option<PathBuf>,
     sink: SharedHostLog,
+}
+
+impl Clone for PermissionGate {
+    fn clone(&self) -> Self {
+        Self {
+            rules: Arc::clone(&self.rules),
+            ask: self.ask.clone(),
+            fallback: self.fallback,
+            aliases: Arc::clone(&self.aliases),
+            mcp_servers: Arc::clone(&self.mcp_servers),
+            cancel: self.cancel.clone(),
+            mode: Arc::clone(&self.mode),
+            session_allowed: Arc::clone(&self.session_allowed),
+            session_allowed_servers: Arc::clone(&self.session_allowed_servers),
+            plan: Arc::clone(&self.plan),
+            risks: Arc::new(Mutex::new(lock(&self.risks).clone())),
+            config_path: self.config_path.clone(),
+            sink: Arc::clone(&self.sink),
+        }
+    }
 }
 
 impl PermissionGate {
@@ -667,6 +689,20 @@ mod tests {
             out.text,
             "`shell`: permission denied by [permissions.tools.shell]"
         );
+    }
+
+    #[test]
+    fn a_child_run_cannot_widen_its_parents_risk_map() {
+        let gate = PermissionGate::new(PermissionsConfig::default());
+        gate.set_plan(true);
+        gate.set_risks(BTreeMap::from([("shell".to_owned(), Risk::Write)]));
+        let child = gate.clone();
+        child.set_risks(BTreeMap::from([("shell".to_owned(), Risk::Read)]));
+        let mut parent = gate;
+        let out = parent
+            .before_tool_call(&kage_core::ToolCallId::new("call"), "shell", &shell_input())
+            .expect("the parent still refuses a write in plan mode");
+        assert!(out.text.contains("plan mode is on"), "{}", out.text);
     }
 
     #[test]

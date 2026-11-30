@@ -519,6 +519,33 @@ fn queued_prompt_starts_a_new_run() {
 }
 
 #[test]
+fn an_unresolvable_model_fails_queued_prompts_instead_of_stranding_them() {
+    let h = harness(MockProvider::sequence(vec![
+        tool_turn("gate"),
+        text_turn("never read"),
+        text_turn("never read either"),
+    ]));
+    let id = SessionId::new();
+    h.open(id, None);
+    prompt(&h.engine, id, "one", Delivery::Steer);
+    wait_for(&h.events, is_tool_start);
+    prompt(&h.engine, id, "two", Delivery::Queue);
+    prompt(&h.engine, id, "three", Delivery::Queue);
+
+    h.engine
+        .commander()
+        .set_registry(Arc::new(ProviderRegistry::new()));
+    h.release.send(()).unwrap();
+    let events = until_runs_end(&h.events, 3);
+    let failed = outcomes(&events)
+        .into_iter()
+        .filter(|outcome| matches!(outcome, RunOutcome::Failed { .. }))
+        .count();
+    assert_eq!(failed, 2, "each queued prompt gets its own failure");
+    h.engine.shutdown();
+}
+
+#[test]
 fn an_interrupt_stops_the_run_and_runs_ahead_of_the_queue() {
     let h = harness(MockProvider::sequence(vec![
         tool_turn("gate"),
@@ -6513,6 +6540,80 @@ fn close_drops_an_idle_session_and_its_idle_agents() {
     assert_eq!(unknown.last().unwrap().session, child);
     assert!(h.engine.hosted_sessions().is_empty());
     h.engine.shutdown();
+}
+
+#[test]
+fn closing_an_idle_parent_records_a_waiting_background_childs_cancelled_report() {
+    let (h, _main, _agents) = split_harness(
+        vec![
+            agent_turn(&[
+                ("call_a", background_task("first")),
+                ("call_b", background_task("second")),
+            ]),
+            text_turn("parent done"),
+        ],
+        vec![tool_turn("gate")],
+    );
+    let setup = AgentSetup {
+        max_running: 1,
+        ..background_setup(Background::Wake)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let parent = SessionId::new();
+    let (recorder, path) = recorder_in(dir.path(), parent);
+    h.engine.open(SessionSpec {
+        recorder: Some(recorder),
+        agents: Some(setup),
+        ..h.spec(parent)
+    });
+    prompt(&h.engine, parent, "go", Delivery::Steer);
+    let mut events = wait_for(&h.events, run_ended_on(parent));
+    if spawned(&events).len() < 2 {
+        events.extend(wait_for(&h.events, |event| {
+            matches!(event.event, Event::Host(HostEvent::AgentSpawned { .. }))
+        }));
+    }
+    let children = spawned(&events);
+    assert_eq!(children.len(), 2, "{events:#?}");
+    let waiting = children[1].0;
+
+    h.engine.send(Command::to(parent, CommandKind::Close));
+    let cancelled = wait_for(&h.events, |event| {
+        event.session == waiting
+            && matches!(
+                event.event,
+                Event::Host(HostEvent::RunEnded {
+                    outcome: RunOutcome::Cancelled,
+                })
+            )
+    });
+    assert_eq!(
+        outcome_of(&cancelled, waiting),
+        [RunOutcome::Cancelled],
+        "the waiting child is explicitly cancelled before its parent goes"
+    );
+    h.engine.shutdown();
+
+    let replay = kage_session::replay(&path).unwrap();
+    let reports: Vec<AgentReport> = replay
+        .timeline
+        .iter()
+        .filter_map(|item| match item {
+            kage_core::protocol::TimelineItem::Message(message) if message.role == Role::User => {
+                Some(AgentReport::all_in(&crate::cli_loop_run::first_user_text(
+                    message,
+                )))
+            }
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(
+        reports
+            .iter()
+            .any(|report| report.session == waiting && report.state == ReportState::Cancelled),
+        "the waiting child's cancelled report is recorded: {reports:?}"
+    );
 }
 
 #[test]

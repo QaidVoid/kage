@@ -3521,4 +3521,69 @@ mod tests {
             "the pending entry is gone"
         );
     }
+
+    #[test]
+    fn a_failed_open_does_not_restore_a_session_closed_meanwhile() {
+        let mut client = Client::new();
+        let (open_id, _) = client.load_session("s1", "", &[], None);
+        let close_id = client.close_session("s1");
+        client.handle(Frame::Success {
+            id: RequestId::Number(close_id),
+            result: json!({}),
+        });
+        client.handle(Frame::Failure {
+            id: RequestId::Number(open_id),
+            error: RpcError::new(-32000, "no such session"),
+        });
+        assert!(
+            client.state().session("s1").is_none(),
+            "the completed close keeps the session gone"
+        );
+    }
+
+    #[test]
+    fn a_failed_open_after_a_close_does_not_restore_the_session() {
+        let mut client = Client::new();
+        client.load_session("s1", "", &[], None);
+        let close_id = client.close_session("s1");
+        client.handle(Frame::Success {
+            id: RequestId::Number(close_id),
+            result: json!({}),
+        });
+        let (reopen_id, _) = client.load_session("s1", "", &[], None);
+        client.handle(Frame::Failure {
+            id: RequestId::Number(reopen_id),
+            error: RpcError::new(-32000, "no such session"),
+        });
+        assert!(
+            client.state().session("s1").is_none(),
+            "a failed reopen leaves the closed session gone"
+        );
+    }
+
+    #[test]
+    fn a_subagent_update_does_not_recreate_a_closed_child() {
+        let mut client = Client::new();
+        let close_id = client.close_session("child");
+        client.handle(Frame::Success {
+            id: RequestId::Number(close_id),
+            result: json!({}),
+        });
+        let changes = client.handle(Frame::Notification {
+            method: "session/update".into(),
+            params: json!({
+                "sessionId": "parent",
+                "update": {
+                    "sessionUpdate": "subagent_update",
+                    "subagentSessionId": "child",
+                    "state": "running"
+                }
+            }),
+        });
+        assert!(changes.is_empty(), "the closed child is not announced");
+        assert!(
+            client.state().session("child").is_none(),
+            "the closed child stays gone"
+        );
+    }
 }

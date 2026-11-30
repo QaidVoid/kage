@@ -498,7 +498,12 @@ impl Live {
             | HostEvent::QuestionClosed { request_id } => {
                 self.asks.remove(request_id);
                 self.handed.remove(request_id);
-                if !is_agent {
+                if is_agent {
+                    if self.tree.get(session).is_some() {
+                        let root = self.tree.root_of(session);
+                        self.maybe_close(root);
+                    }
+                } else {
                     self.maybe_close(session);
                 }
             }
@@ -1230,5 +1235,64 @@ impl CliAcpAgent {
             }
         }
         running
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kage_core::{Content, Message, Role};
+    use kage_provider::ProviderRegistry;
+
+    #[test]
+    fn resolving_an_agents_ask_runs_the_root_close_check() {
+        let engine = crate::engine::Engine::start(Arc::new(ProviderRegistry::new()));
+        let root = SessionId::new();
+        let child = SessionId::new();
+        let mut live = Live::new(engine.commander());
+        let asked = Message::new(
+            Role::Assistant,
+            vec![Content::ToolCall {
+                id: ToolCallId("call_child".into()),
+                name: "agent".into(),
+                input: serde_json::json!({ "agent": "general", "description": "work" }),
+            }],
+            None,
+        );
+        let answered = Message::new(
+            Role::ToolResult,
+            vec![Content::ToolResultBlock {
+                call_id: ToolCallId("call_child".into()),
+                output: format!(
+                    "<agent name=\"general\" session=\"{child}\" state=\"completed\">\nwork\n</agent>"
+                ),
+                is_error: false,
+            }],
+            None,
+        );
+        live.tree.restore(root, [&asked, &answered]);
+        let request = RequestId(7);
+        live.asks.insert(
+            request,
+            OpenAsk {
+                session: child,
+                request_id: request,
+                tool_call_id: Some(ToolCallId("call_tool".into())),
+                tool: "shell".into(),
+                input: serde_json::json!({}),
+            },
+        );
+        live.observe(&Envelope {
+            session: child,
+            seq: 1,
+            event: Event::Host(HostEvent::PermissionResolved {
+                request_id: request,
+            }),
+        });
+        assert!(
+            live.closing.contains(&root),
+            "the answered agent ask triggers the root's close check"
+        );
+        engine.shutdown();
     }
 }

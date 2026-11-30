@@ -1,15 +1,18 @@
-//! One plugin runtime per project, shared by every session the host runs
-//! in that project.
+//! One plugin runtime per project and session configuration, shared by
+//! every session the host runs with that configuration.
 //!
 //! A project's runtime loads the plugins directory and the user's
 //! `init.lua`, as the TUI's does, so their tools, hooks and engine options
 //! apply to every client's sessions. It starts with the project's first
 //! session and stays [`GRACE`] after the last one lets go, so reopening a
-//! session or restarting a client does not reload every plugin. A session
-//! that opens after a plugin, `init.lua`, the config or the project's trust
-//! changed gets a freshly loaded runtime; sessions already open keep theirs.
-//! A project with nothing to load gets no runtime, for sessions and for the
-//! UI attach alike; see [`has_plugin_content`].
+//! session or restarting a client does not reload every plugin. The model
+//! and system prompt a runtime reports to `kage.config()` belong to the
+//! session that loaded it, so sessions with another model or prompt get a
+//! runtime of their own. A session that opens after a plugin, `init.lua`,
+//! the config or the project's trust changed gets a freshly loaded
+//! runtime; sessions already open keep theirs. A project with nothing to
+//! load gets no runtime, for sessions and for the UI attach alike; see
+//! [`has_plugin_content`].
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -45,14 +48,35 @@ struct Entry {
     unused_since: Option<Instant>,
 }
 
+/// The runtime identity of a project: its workdir and the model and
+/// system prompt `kage.config()` reports for the sessions that use it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ProjectKey {
+    workdir: PathBuf,
+    model: String,
+    system_prompt: String,
+}
+
+impl ProjectKey {
+    fn new(workdir: &Path, model: &str, system_prompt: &dyn Fn() -> String) -> Self {
+        Self {
+            workdir: workdir
+                .canonicalize()
+                .unwrap_or_else(|_| workdir.to_path_buf()),
+            model: model.to_owned(),
+            system_prompt: system_prompt(),
+        }
+    }
+}
+
 /// Builds the runtime of the project at a workdir, given what
 /// `kage.config()` reports for its model and system prompt and the
 /// environment work no session asked for runs with.
 type Loader = fn(&Path, &str, &str, &Environment, &SharedHostLog) -> Option<Project>;
 
-/// The runtimes of the projects the host serves, by canonical workdir.
+/// The runtimes of the projects the host serves, by project and config.
 pub(super) struct Projects {
-    entries: Mutex<HashMap<PathBuf, Entry>>,
+    entries: Mutex<HashMap<ProjectKey, Entry>>,
     /// Held while a runtime loads, so two sessions opening one project at
     /// once load its plugins once.
     loading: Mutex<()>,
@@ -96,9 +120,7 @@ impl Projects {
         env: &Environment,
     ) -> Option<Project> {
         self.prune();
-        let key = workdir
-            .canonicalize()
-            .unwrap_or_else(|_| workdir.to_path_buf());
+        let key = ProjectKey::new(workdir, model, system_prompt);
         if let Some(entry) = lock(&self.entries)
             .get_mut(&key)
             .filter(|entry| entry.checked.elapsed() < RECHECK)
@@ -106,8 +128,8 @@ impl Projects {
             entry.unused_since = None;
             return Some(entry.project.clone());
         }
-        let fingerprint = (self.fingerprint)(&key);
-        let current = |entries: &mut HashMap<PathBuf, Entry>| {
+        let fingerprint = (self.fingerprint)(&key.workdir);
+        let current = |entries: &mut HashMap<ProjectKey, Entry>| {
             let entry = entries
                 .get_mut(&key)
                 .filter(|entry| entry.fingerprint == fingerprint)?;
@@ -122,10 +144,16 @@ impl Projects {
         if let Some(project) = current(&mut lock(&self.entries)) {
             return Some(project);
         }
-        if !(self.has_content)(&key) {
+        if !(self.has_content)(&key.workdir) {
             return None;
         }
-        let project = (self.load)(&key, model, &system_prompt(), env, &self.sink)?;
+        let project = (self.load)(
+            &key.workdir,
+            &key.model,
+            &key.system_prompt,
+            env,
+            &self.sink,
+        )?;
         lock(&self.entries).insert(
             key,
             Entry {
@@ -420,14 +448,38 @@ mod tests {
             )
             .unwrap();
         assert!(!Arc::ptr_eq(&first.runtime, &elsewhere.runtime));
+        let other_model = projects
+            .get(
+                one.path(),
+                "mock/other",
+                &String::new,
+                &Environment::inherit(),
+            )
+            .unwrap();
+        assert!(
+            !Arc::ptr_eq(&first.runtime, &other_model.runtime),
+            "another model gets a runtime reporting its own kage.config()"
+        );
+        let other_prompt = projects
+            .get(
+                one.path(),
+                "mock/m",
+                &|| "another prompt".to_owned(),
+                &Environment::inherit(),
+            )
+            .unwrap();
+        assert!(
+            !Arc::ptr_eq(&first.runtime, &other_prompt.runtime),
+            "another system prompt gets a runtime reporting its own kage.config()"
+        );
         let count = || lock(&projects.entries).len();
-        assert_eq!(count(), 2);
+        assert_eq!(count(), 4);
 
         projects.prune_at(Instant::now() + GRACE + Duration::from_secs(1));
-        assert_eq!(count(), 2, "runtimes a session holds stay");
-        drop((first, second, elsewhere));
+        assert_eq!(count(), 4, "runtimes a session holds stay");
+        drop((first, second, elsewhere, other_model, other_prompt));
         projects.prune();
-        assert_eq!(count(), 2, "unused runtimes stay for the grace period");
+        assert_eq!(count(), 4, "unused runtimes stay for the grace period");
         projects.prune_at(Instant::now() + GRACE + Duration::from_secs(1));
         assert_eq!(count(), 0);
     }
@@ -460,7 +512,7 @@ mod tests {
         assert!(Arc::ptr_eq(&open.runtime, &get().runtime));
         GENERATION.store(1, std::sync::atomic::Ordering::SeqCst);
         // The recheck window trusts the fingerprint for a moment; expire it.
-        let key = dir.path().canonicalize().unwrap();
+        let key = ProjectKey::new(dir.path(), "mock/m", &String::new);
         lock(&projects.entries).get_mut(&key).unwrap().checked =
             Instant::now().checked_sub(RECHECK).unwrap();
         let fresh = get();

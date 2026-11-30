@@ -12,7 +12,7 @@
 //! code or verifier reaches the terminal, an error or a `Debug` string.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -63,6 +63,28 @@ fn refresh_lock(key: &str) -> Arc<Mutex<()>> {
         locks.clear();
     }
     Arc::clone(locks.entry(key.to_owned()).or_default())
+}
+
+/// A stable name for `key` in a lock file beside the store, so every
+/// process refreshing that server opens the same lock.
+fn key_fingerprint(key: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// The cross-process lock that serializes refreshes of `key` for the
+/// store at `path`, held until the returned file drops. The caller
+/// holds it while reloading the store and exchanging the refresh
+/// token, so a second process adopts the rotation instead of spending
+/// the token again.
+fn refresh_file_lock(path: &Path, key: &str) -> Result<File, String> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".refresh-{:016x}", key_fingerprint(key)));
+    crate::auth::store_lock(&PathBuf::from(name))
 }
 
 /// The stored tokens of every logged-in MCP server.
@@ -208,9 +230,19 @@ impl McpTokens {
         self.load().ok()?.servers.get(key).cloned()
     }
 
+    /// Re-read the store after another process may have written it,
+    /// dropping the cache first so an unchanged file identity cannot
+    /// hide the new contents.
+    fn reload(&self) -> Result<McpAuthStore, String> {
+        *lock(&self.cache) = None;
+        self.load()
+    }
+
     /// Refresh the entry under `key` and save the rotated tokens. The
     /// caller holds the server's [`refresh_lock`], and the file was
-    /// just read under it.
+    /// just read under it. A concurrent login or logout wins: the
+    /// rotation is written only when the entry still holds the token
+    /// it started from, and a removed entry stays removed.
     fn refresh(&self, key: &str, entry: &McpAuthEntry) -> Option<String> {
         let refresh_token = entry.token.refresh_token.as_deref()?;
         let tokens = oauth::refresh(
@@ -223,13 +255,11 @@ impl McpTokens {
         let token = credential(tokens);
         let access = token.access_token.clone();
         McpAuthStore::update_at(&self.path, |store| {
-            store.servers.insert(
-                key.to_owned(),
-                McpAuthEntry {
-                    token,
-                    ..entry.clone()
-                },
-            );
+            if let Some(current) = store.servers.get_mut(key)
+                && current.token == entry.token
+            {
+                current.token = token;
+            }
         })
         .ok()?;
         Some(access)
@@ -246,9 +276,21 @@ impl TokenSource for McpTokens {
         if !entry.token.expires_within(REFRESH_SLACK, now) {
             return Some(entry.token.access_token);
         }
+        let Ok(_file) = refresh_file_lock(&self.path, &key) else {
+            return None;
+        };
+        let entry = match self.reload() {
+            Ok(store) => store.servers.get(&key).cloned()?,
+            Err(_) => return None,
+        };
+        if !entry.token.expires_within(REFRESH_SLACK, Utc::now()) {
+            return Some(entry.token.access_token);
+        }
         self.refresh(&key, &entry).or_else(|| {
-            (!entry.token.expires_within(chrono::Duration::zero(), now))
-                .then_some(entry.token.access_token)
+            (!entry
+                .token
+                .expires_within(chrono::Duration::zero(), Utc::now()))
+            .then_some(entry.token.access_token)
         })
     }
 
@@ -261,6 +303,11 @@ impl TokenSource for McpTokens {
         // another request or process may have rotated already. The
         // stored token then differs from ours, and refreshing again
         // would burn a rotation the server may read as token theft.
+        if entry.token.access_token != token {
+            return Some(entry.token.access_token);
+        }
+        let _file = refresh_file_lock(&self.path, &key).ok()?;
+        let entry = self.reload().ok()?.servers.get(&key).cloned()?;
         if entry.token.access_token != token {
             return Some(entry.token.access_token);
         }
@@ -894,6 +941,81 @@ mod tests {
         assert_eq!(server.tokens_issued().len(), 1);
     }
 
+    /// A login completed between a refresh's reload and its write keeps
+    /// its registration and tokens.
+    #[test]
+    fn a_refresh_keeps_a_concurrent_login_for_the_same_server() {
+        let server = FakeServer::start_with_token_delay(Duration::from_secs(1));
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp-auth.json");
+        let key = format!("{}/mcp", server.base);
+        store_with(&path, &[(&key, entry(&server.base, 10))]);
+        let tokens = McpTokens::new(path.clone());
+
+        thread::scope(|scope| {
+            let waiter = scope.spawn(|| tokens.bearer(&key));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while server.tokens_issued().is_empty() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                !server.tokens_issued().is_empty(),
+                "the refresh must be in flight before the login"
+            );
+
+            let mut logged_in = entry(&server.base, 3600);
+            logged_in.client_id = "logged-in-client".to_owned();
+            logged_in.token.access_token = "login-access".to_owned();
+            logged_in.token.refresh_token = Some("login-refresh".to_owned());
+            McpAuthStore::update_at(&path, |store| {
+                store.servers.insert(key.clone(), logged_in);
+            })
+            .unwrap();
+
+            assert!(waiter.join().unwrap().is_some());
+        });
+
+        let saved = McpAuthStore::load_from(&path).unwrap();
+        let kept = &saved.servers[&key];
+        assert_eq!(kept.client_id, "logged-in-client");
+        assert_eq!(kept.token.access_token, "login-access");
+        assert_eq!(kept.token.refresh_token.as_deref(), Some("login-refresh"));
+    }
+
+    /// A logout completed between a refresh's reload and its write stays
+    /// forgotten.
+    #[test]
+    fn a_refresh_does_not_resurrect_a_concurrent_logout() {
+        let server = FakeServer::start_with_token_delay(Duration::from_secs(1));
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp-auth.json");
+        let key = format!("{}/mcp", server.base);
+        store_with(&path, &[(&key, entry(&server.base, 10))]);
+        let tokens = McpTokens::new(path.clone());
+
+        thread::scope(|scope| {
+            let waiter = scope.spawn(|| tokens.bearer(&key));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while server.tokens_issued().is_empty() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                !server.tokens_issued().is_empty(),
+                "the refresh must be in flight before the logout"
+            );
+
+            McpAuthStore::update_at(&path, |store| {
+                store.servers.remove(&key);
+            })
+            .unwrap();
+
+            let _ = waiter.join().unwrap();
+        });
+
+        let saved = McpAuthStore::load_from(&path).unwrap();
+        assert!(!saved.servers.contains_key(&key));
+    }
+
     #[test]
     fn a_rejected_token_is_refreshed_once() {
         let server = FakeServer::start();
@@ -945,6 +1067,72 @@ mod tests {
             Some("access-2")
         );
         assert_eq!(server.tokens_issued().len(), 2);
+    }
+
+    /// A refresh waits on the store's per-server lock file and adopts
+    /// the rotation another process made while holding it, instead of
+    /// spending the refresh token a second time.
+    #[test]
+    fn a_blocked_refresh_adopts_the_rotation_of_another_process() {
+        let server = FakeServer::start();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp-auth.json");
+        let key = format!("{}/mcp", server.base);
+        store_with(&path, &[(&key, entry(&server.base, 10))]);
+        let tokens = McpTokens::new(path.clone());
+        let held = refresh_file_lock(&path, &key).unwrap();
+
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| tokens.bearer(&key));
+            thread::sleep(Duration::from_millis(100));
+            assert!(
+                server.tokens_issued().is_empty(),
+                "the waiter must not exchange while the lock is held"
+            );
+            let mut store = McpAuthStore::load_from(&path).unwrap();
+            let mut rotated = store.servers[&key].clone();
+            rotated.token.access_token = "access-external".to_owned();
+            rotated.token.refresh_token = Some("refresh-external".to_owned());
+            rotated.token.expires_at = Some(Utc::now() + chrono::Duration::hours(1));
+            store.servers.insert(key.clone(), rotated);
+            store.save_to(&path).unwrap();
+            drop(held);
+            assert_eq!(waiter.join().unwrap().as_deref(), Some("access-external"));
+        });
+        assert!(server.tokens_issued().is_empty());
+    }
+
+    /// A rejected token waits on the same per-server lock file and
+    /// adopts another process's rotation instead of spending the
+    /// refresh token again.
+    #[test]
+    fn a_blocked_rejection_adopts_the_rotation_of_another_process() {
+        let server = FakeServer::start();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("mcp-auth.json");
+        let key = format!("{}/mcp", server.base);
+        store_with(&path, &[(&key, entry(&server.base, 3600))]);
+        let tokens = McpTokens::new(path.clone());
+        let held = refresh_file_lock(&path, &key).unwrap();
+
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| tokens.rejected(&key, "access-old"));
+            thread::sleep(Duration::from_millis(100));
+            assert!(
+                server.tokens_issued().is_empty(),
+                "the waiter must not exchange while the lock is held"
+            );
+            let mut store = McpAuthStore::load_from(&path).unwrap();
+            let mut rotated = store.servers[&key].clone();
+            rotated.token.access_token = "access-external".to_owned();
+            rotated.token.refresh_token = Some("refresh-external".to_owned());
+            rotated.token.expires_at = Some(Utc::now() + chrono::Duration::hours(1));
+            store.servers.insert(key.clone(), rotated);
+            store.save_to(&path).unwrap();
+            drop(held);
+            assert_eq!(waiter.join().unwrap().as_deref(), Some("access-external"));
+        });
+        assert!(server.tokens_issued().is_empty());
     }
 
     /// The per-key locks this guards: a refresh of one server must not

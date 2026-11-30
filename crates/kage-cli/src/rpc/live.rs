@@ -243,6 +243,8 @@ pub(super) struct Live {
     /// One admission lifetime per announcement, expired at its true terminal end.
     steering_lifetimes: HashMap<SessionId, Arc<AtomicBool>>,
     working: HashSet<SessionId>,
+    /// Sessions with a run in flight, client and agent alike.
+    runs: HashSet<SessionId>,
     /// The user shell commands running in each session, with the tail
     /// of their output so far, for a client that attaches mid-command.
     shells: HashMap<SessionId, Vec<(String, String)>>,
@@ -339,6 +341,7 @@ impl Live {
             owners: HashMap::new(),
             steering_lifetimes: HashMap::new(),
             working: HashSet::new(),
+            runs: HashSet::new(),
             shells: HashMap::new(),
             attached: HashMap::new(),
             closing: HashSet::new(),
@@ -504,6 +507,7 @@ impl Live {
             }
             HostEvent::RunStarted => {
                 self.paused.remove(&session);
+                self.runs.insert(session);
             }
             HostEvent::RunEnded { outcome } => self.run_ended(session, outcome, is_agent),
             HostEvent::AgentSpawned { .. } => {
@@ -577,6 +581,7 @@ impl Live {
             }
         }
         self.running.remove(&session);
+        self.runs.remove(&session);
         if !is_agent {
             self.prune_ended_agents(session);
             self.maybe_close(session);
@@ -813,6 +818,7 @@ impl Live {
             self.titles.remove(&id);
             self.owners.remove(&id);
             self.working.remove(&id);
+            self.runs.remove(&id);
             self.shells.remove(&id);
             let roots: Vec<SessionId> = self
                 .tree
@@ -907,6 +913,11 @@ impl Live {
     /// The connection a session's running prompt came from.
     pub(super) fn owner_of(&self, id: SessionId) -> Option<u64> {
         self.owners.get(&id).copied()
+    }
+
+    /// Whether `session` has a run in flight, whoever started it.
+    pub(super) fn run_in_flight(&self, session: SessionId) -> bool {
+        self.runs.contains(&session)
     }
 
     /// Whether some connection holds the session `session` hangs under:

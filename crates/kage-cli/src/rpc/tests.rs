@@ -3553,6 +3553,267 @@ fn an_interrupt_is_answered_by_its_own_run_not_the_one_it_stops() {
 }
 
 #[test]
+fn a_queued_prompt_is_answered_by_its_own_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve_paused(
+        vec![
+            Ok(ProviderEvent::MessageStart),
+            Ok(ProviderEvent::TextDelta {
+                delta: "one".into(),
+            }),
+        ],
+        vec![
+            Ok(ProviderEvent::TextDelta {
+                delta: " done".into(),
+            }),
+            Ok(ProviderEvent::MessageEnd {
+                stop_reason: CoreStopReason::EndTurn,
+                usage: TokenUsage::default(),
+            }),
+        ],
+        vec![
+            vec![Err(ProviderError::Auth("no".into()))],
+            vec![Err(ProviderError::Auth("no".into()))],
+            vec![Err(ProviderError::Auth("no".into()))],
+        ],
+        dir.path(),
+        dir.path(),
+    );
+    let first = prompt_async(&h.client, &h.session, "go");
+    until(|| h.paused.is_parked());
+    let queued = prompt_async_with(&h.client, &h.session, "later", Some("queue"));
+    std::thread::sleep(Duration::from_millis(250));
+    h.release.send(()).unwrap();
+
+    let response = first.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(response["stopReason"], "end_turn");
+    let queued = queued.recv_timeout(WAIT).unwrap();
+    assert!(
+        queued.is_err(),
+        "the queued prompt must get its own run's failure: {queued:?}"
+    );
+}
+
+/// A provider whose first run parks on a channel, then answers each
+/// later run by the last user text its request carries. Two queued
+/// prompts get distinguishable outcomes without relying on the order
+/// of the provider calls, which title generation shares.
+struct QueuedAnswers {
+    metadata: kage_provider::ProviderMetadata,
+    first: AtomicBool,
+    gate: Mutex<Option<mpsc::Receiver<()>>>,
+    parked: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for QueuedAnswers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueuedAnswers").finish_non_exhaustive()
+    }
+}
+
+impl QueuedAnswers {
+    fn new(gate: mpsc::Receiver<()>) -> Self {
+        Self {
+            metadata: kage_provider::ProviderMetadata {
+                id: "mock".into(),
+                display_name: "Mock".into(),
+                supports_caching: false,
+                supports_thinking: true,
+                supports_tool_use: true,
+            },
+            first: AtomicBool::new(true),
+            gate: Mutex::new(Some(gate)),
+            parked: Arc::default(),
+        }
+    }
+
+    fn is_parked(&self) -> bool {
+        self.parked.load(Ordering::SeqCst)
+    }
+}
+
+impl kage_provider::Provider for QueuedAnswers {
+    fn metadata(&self) -> &kage_provider::ProviderMetadata {
+        &self.metadata
+    }
+
+    fn stream(
+        &self,
+        req: kage_provider::StreamRequest,
+        _cancel: &kage_core::CancelFlag,
+    ) -> Result<kage_provider::EventStream, ProviderError> {
+        if self.first.swap(false, Ordering::SeqCst) {
+            return Ok(Box::new(PausedStream {
+                head: vec![
+                    Ok(ProviderEvent::MessageStart),
+                    Ok(ProviderEvent::TextDelta {
+                        delta: "one".into(),
+                    }),
+                ]
+                .into_iter(),
+                tail: vec![Ok(ProviderEvent::MessageEnd {
+                    stop_reason: CoreStopReason::EndTurn,
+                    usage: TokenUsage::default(),
+                })]
+                .into_iter(),
+                gate: lock(&self.gate).take(),
+                parked: Arc::clone(&self.parked),
+            }));
+        }
+        let last = req
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == Role::User)
+            .map(|message| {
+                message
+                    .content
+                    .iter()
+                    .filter_map(|content| match content {
+                        Content::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let script = if last.contains("two") {
+            vec![Err(ProviderError::Auth("second".into()))]
+        } else {
+            text_turn("done")
+        };
+        Ok(Box::new(script.into_iter()))
+    }
+
+    fn models(&self) -> Vec<kage_provider::ProviderModel> {
+        ["m"]
+            .map(|id| kage_provider::ProviderModel {
+                id: id.into(),
+                name: format!("Mock {id}"),
+                input: Modalities::default(),
+                ..kage_provider::ProviderModel::default()
+            })
+            .into()
+    }
+}
+
+#[test]
+fn two_queued_prompts_are_each_answered_by_their_own_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (release, gate) = mpsc::channel();
+    let provider = Arc::new(QueuedAnswers::new(gate));
+    let host = test_host(
+        provider.clone(),
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+        false,
+    );
+    let h = serve_on_host(
+        MockProvider::sequence(Vec::new()),
+        host,
+        SessionId::new(),
+        dir.path(),
+        false,
+    );
+    let first = prompt_async(&h.client, &h.session, "go");
+    until(|| provider.is_parked());
+    let one = prompt_async_with(&h.client, &h.session, "one", Some("queue"));
+    let two = prompt_async_with(&h.client, &h.session, "two", Some("queue"));
+    std::thread::sleep(Duration::from_millis(250));
+    release.send(()).unwrap();
+
+    let response = first.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(response["stopReason"], "end_turn");
+    let one = one.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        one.unwrap()["stopReason"],
+        "end_turn",
+        "the first queued prompt gets the first queued run"
+    );
+    let two = two.recv_timeout(WAIT).unwrap();
+    assert!(
+        two.is_err(),
+        "the second queued prompt gets its own run's failure: {two:?}"
+    );
+}
+
+#[test]
+fn an_engine_started_run_does_not_answer_the_queued_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve_paused(
+        vec![
+            Ok(ProviderEvent::MessageStart),
+            Ok(ProviderEvent::TextDelta {
+                delta: "goal".into(),
+            }),
+        ],
+        vec![
+            Ok(ProviderEvent::TextDelta {
+                delta: " done".into(),
+            }),
+            Ok(ProviderEvent::MessageEnd {
+                stop_reason: CoreStopReason::MaxTokens,
+                usage: TokenUsage::default(),
+            }),
+        ],
+        vec![text_turn("a"), text_turn("b"), text_turn("c")],
+        dir.path(),
+        dir.path(),
+    );
+    h.client
+        .request(
+            "session/set_config_option",
+            serde_json::json!({"sessionId": h.session, "configId": "goal", "value": "ship it"}),
+        )
+        .unwrap();
+    until(|| h.paused.is_parked());
+    let mine = prompt_async(&h.client, &h.session, "mine");
+    std::thread::sleep(Duration::from_millis(250));
+    h.release.send(()).unwrap();
+    let response = mine.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(response["stopReason"], "end_turn");
+}
+
+#[test]
+fn a_withdrawn_queued_prompt_does_not_hold_the_next_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve_paused(
+        vec![
+            Ok(ProviderEvent::MessageStart),
+            Ok(ProviderEvent::TextDelta {
+                delta: "one".into(),
+            }),
+        ],
+        vec![Ok(ProviderEvent::MessageEnd {
+            stop_reason: CoreStopReason::EndTurn,
+            usage: TokenUsage::default(),
+        })],
+        vec![text_turn("title"), text_turn("third")],
+        dir.path(),
+        dir.path(),
+    );
+    let first = prompt_async(&h.client, &h.session, "go");
+    until(|| h.paused.is_parked());
+    let queued = prompt_async_with(&h.client, &h.session, "later", Some("queue"));
+    std::thread::sleep(Duration::from_millis(250));
+    let withdrawn = h
+        .client
+        .request(
+            "_kage/prompt/withdraw",
+            serde_json::json!({"sessionId": h.session, "delivery": "queue"}),
+        )
+        .unwrap();
+    assert_eq!(withdrawn["content"][0]["text"], "later");
+    h.release.send(()).unwrap();
+    let cancelled = queued.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(cancelled["stopReason"], "cancelled");
+    first.recv_timeout(WAIT).unwrap().unwrap();
+    until(|| lock(&h.paused.requests).len() >= 2);
+    let third = prompt_async(&h.client, &h.session, "third");
+    let response = third.recv_timeout(WAIT).unwrap();
+    assert!(response.is_ok(), "{response:?}");
+}
+
+#[test]
 fn a_close_refusal_during_a_run_reaches_the_client_as_a_warn_notice() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve_paused(
@@ -8516,6 +8777,83 @@ fn the_cwd_attach_follows_the_plugin_content_gate() {
             .any(|c| c["name"] == "first"),
         "{ui}"
     );
+}
+
+#[test]
+fn an_attach_to_an_empty_project_stops_the_previous_watcher() {
+    static RUNTIME: std::sync::OnceLock<Arc<kage_plugin::PluginRuntime>> =
+        std::sync::OnceLock::new();
+
+    fn load(
+        _: &Path,
+        _: &str,
+        _: &str,
+        _: &Environment,
+        _: &kage_plugin::SharedHostLog,
+    ) -> Option<super::projects::Project> {
+        RUNTIME.get().map(|runtime| super::projects::Project {
+            runtime: Arc::clone(runtime),
+            options: kage_plugin::SharedOptions::default(),
+        })
+    }
+
+    fn has_plugin(path: &Path) -> bool {
+        path.join("plugin.lua").is_file()
+    }
+
+    let sessions = tempfile::tempdir().unwrap();
+    let populated = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    std::fs::write(populated.path().join("plugin.lua"), "").unwrap();
+    let runtime = Arc::new(kage_plugin::PluginRuntime::builder().build().unwrap());
+    RUNTIME.set(Arc::clone(&runtime)).unwrap();
+    let h = serve(Vec::new(), sessions.path(), sessions.path());
+    h.host
+        .set_projects_for_test(super::projects::Projects::with_hooks(load, has_plugin));
+    let attach = |dir: &Path, id: u64| {
+        h.client.request(
+            "_kage/ui/attach",
+            serde_json::json!({"cwd": dir.display().to_string(), "attachId": id}),
+        )
+    };
+    attach(populated.path(), 1).unwrap();
+    runtime
+        .eval("kage.keymap.set('n', '<F1>', function() return 'one' end)")
+        .unwrap();
+    let mut seen = false;
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        match h.inbox.recv_timeout(Duration::from_millis(100)) {
+            Ok(Inbound::Notification { method, params, .. })
+                if method == "_kage/ui/update" && params["attachId"] == 1 =>
+            {
+                seen = true;
+                break;
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+    assert!(seen, "the first attach's watcher sent no update");
+
+    attach(empty.path(), 2).unwrap();
+    runtime
+        .eval("kage.keymap.set('n', '<F2>', function() return 'two' end)")
+        .unwrap();
+    let until = Instant::now() + Duration::from_millis(700);
+    while Instant::now() < until {
+        match h
+            .inbox
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            Ok(Inbound::Notification { method, params, .. })
+                if method == "_kage/ui/update" && params["attachId"] == 1 =>
+            {
+                panic!("the replaced watcher still sent {params}");
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
 }
 
 /// A session without plugins refuses a session-bound attach, and so

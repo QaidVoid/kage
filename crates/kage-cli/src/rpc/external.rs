@@ -301,7 +301,18 @@ mod unix {
 
         // A turn still active when the session closes ended in failure.
         fn close(&mut self) {
+            self.close_with(false);
+        }
+
+        fn close_with_gap(&mut self) {
+            self.close_with(true);
+        }
+
+        fn close_with(&mut self, gap: bool) {
             self.end_turn(PresentationTurnOutcome::Failed);
+            if gap {
+                self.record(ExternalAcpPresentation::Gap);
+            }
             self.recorder = None;
             self.closed = true;
             self.cancels = None;
@@ -589,6 +600,23 @@ mod unix {
         }
     }
 
+    fn open_append_recorder(
+        state: &Mutex<State>,
+        record: Option<Recording>,
+        slot: &Arc<Slot>,
+    ) -> Result<(Option<Recording>, Option<std::path::PathBuf>), RpcError> {
+        match record {
+            Some(Recording::Append { writer }) => {
+                let path = writer.path().to_path_buf();
+                let recorder =
+                    Recorder::start(slot, path.clone(), Target::Append(writer), TIMEOUT)?;
+                lock(state).recorder = Some(recorder);
+                Ok((None, Some(path)))
+            }
+            other => Ok((other, None)),
+        }
+    }
+
     /// A single upstream process and session, shared by host attachments.
     pub(crate) struct External {
         id: String,
@@ -649,25 +677,25 @@ mod unix {
                 turn_open: false,
                 discard_replay: false,
             }));
+            let (record, append_path) = open_append_recorder(&state, record, slot)?;
             let started = receive_updates(incoming, Arc::clone(&state), id.clone(), slot)
                 .and_then(|()| initialize(&mut connection, &state, cwd, restore.as_ref()))
                 .and_then(|initialized| {
-                    let seed = match &record {
-                        Some(Recording::Append { writer }) => {
-                            let replay =
-                                kage_session::external_replay::replay_external(writer.path())
-                                    .map_err(|e| {
-                                        RpcError::internal(format!(
-                                            "cannot read the external session record: {e}"
-                                        ))
-                                    })?;
+                    let seed = match &append_path {
+                        Some(path) => {
+                            let replay = kage_session::external_replay::replay_external(path)
+                                .map_err(|e| {
+                                    RpcError::internal(format!(
+                                        "cannot read the external session record: {e}"
+                                    ))
+                                })?;
                             let mut events = replay.events;
                             if replay.truncated {
                                 events.push(ExternalAcpPresentation::Gap);
                             }
                             events
                         }
-                        _ => Vec::new(),
+                        None => Vec::new(),
                     };
                     let recorder = record
                         .map(|record| start_recording(slot, record, name, &initialized))
@@ -1333,6 +1361,14 @@ mod unix {
             };
             // A switch the agent did not confirm changes nothing: the
             // next report of the mode corrects the shown value.
+            if let Some(options) = &answer
+                && !options.is_empty()
+                && !options.iter().any(|option| option.id == config_id)
+            {
+                return Err(RpcError::internal(format!(
+                    "the external agent's answer omits the {config_id} option"
+                )));
+            }
             let reported = switched.or_else(|| {
                 answer
                     .as_ref()?
@@ -1450,7 +1486,7 @@ mod unix {
                             if let Some(update) = Buffered::new(params, &state.bytes, None) {
                                 state.early.push(update);
                             } else {
-                                state.close();
+                                state.close_with_gap();
                             }
                         } else {
                             forward(&mut state, &external_id, params);
@@ -2122,7 +2158,9 @@ mod unix {
             ),
             None => None,
         };
-        state.recorder = recorder;
+        if recorder.is_some() {
+            state.recorder = recorder;
+        }
         let early = std::mem::take(&mut state.early);
         for update in early {
             let value = update.value.clone();
@@ -2130,6 +2168,9 @@ mod unix {
             forward(&mut state, id, value);
         }
         if state.closed {
+            if state.recorder.is_some() {
+                state.record(ExternalAcpPresentation::Gap);
+            }
             return Err(RpcError::internal(
                 "external agent sent too many updates before session announcement",
             ));
@@ -2378,7 +2419,7 @@ mod unix {
         for attachment in state.attachments.values_mut() {
             let Some(update) = Buffered::new(params.clone(), &state.bytes, Some(&attachment.bytes))
             else {
-                state.close();
+                state.close_with_gap();
                 break;
             };
             if attachment.announced {
@@ -2389,7 +2430,7 @@ mod unix {
                     .try_send(WriteItem::Update(update))
                     .is_err()
                 {
-                    state.close();
+                    state.close_with_gap();
                     break;
                 }
             } else {
@@ -3171,6 +3212,32 @@ for line in sys.stdin:
             assert!(
                 updated.iter().all(|option| option.id != "thinking"),
                 "an option the answer no longer lists is not served: {updated:?}"
+            );
+            session.detach(1);
+        }
+
+        #[test]
+        fn a_set_answer_without_the_target_option_is_refused() {
+            let session = scripted_session(
+                r"
+import json,sys
+MODE={'id':'mode','name':'Session Mode','category':'mode','type':'select','currentValue':'code','options':[{'value':'code','name':'Code'},{'value':'ask','name':'Ask'}]}
+THINK={'id':'thinking','name':'Thinking','category':'thought_level','type':'select','currentValue':'auto','options':[{'value':'auto','name':'Auto'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); p=m.get('params',{}); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new': send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','configOptions':[MODE]}})
+ elif method=='session/set_config_option': send({'jsonrpc':'2.0','id':i,'result':{'configOptions':[THINK]}})
+",
+            );
+            let before = session.config_options();
+            let err = session.set_config_option(1, "mode", "ask").unwrap_err();
+            assert!(err.message.contains("omits"), "{}", err.message);
+            assert_eq!(
+                session.config_options(),
+                before,
+                "an answer without the switched option changes nothing"
             );
             session.detach(1);
         }
@@ -4610,6 +4677,85 @@ for line in sys.stdin:
                     .count(),
                 1
             );
+        }
+
+        #[test]
+        fn an_early_update_overflow_leaves_a_gap_in_the_record() {
+            const EARLY_OVERFLOW_SCRIPT: &str = r"
+import json,sys
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new':
+  for _ in range(5):
+   send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'up','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'x'*900000}}}})
+  send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up'}})
+";
+            let dir = tempfile::tempdir().unwrap();
+            let (path, mut header) = crate::plan_session_in(dir.path(), dir.path(), "external", "");
+            header.cwd = dir.path().to_path_buf();
+            header.backend = Some(kage_session::entry::SessionBackend::ExternalAcp(
+                kage_session::entry::ExternalAcpSession {
+                    agent_name: "fake".into(),
+                    protocol_version: 1,
+                    upstream_session_id: "up-old".into(),
+                },
+            ));
+            let mut writer = kage_session::SessionWriter::create(&path, header).unwrap();
+            writer
+                .append(
+                    &ExternalAcpPresentation::Prompt {
+                        text: bounded("before"),
+                    }
+                    .into_entry(kage_session::entry::EntryId::new(), chrono::Utc::now()),
+                )
+                .unwrap();
+            drop(writer);
+            let config = kage_core::config::AcpAgent {
+                command: "python3".into(),
+                args: vec!["-u".into(), "-c".into(), EARLY_OVERFLOW_SCRIPT.into()],
+                env: BTreeMap::default(),
+            };
+            let (client, server) = UnixStream::pair().unwrap();
+            let (peer, _, _) =
+                kage_jsonrpc::connect(BufReader::new(server.try_clone().unwrap()), server);
+            let lifecycles = Lifecycles::new(1);
+            let started = External::start(
+                &lifecycles,
+                Launch {
+                    id: "local".into(),
+                    name: "fake",
+                    cwd: dir.path().to_str().unwrap(),
+                    config: &config,
+                    env: kage_core::environment::Environment::inherit(),
+                    owner: 1,
+                    peer: peer.into(),
+                    record: Some(Recording::Append {
+                        writer: Box::new(kage_session::SessionWriter::open(&path).unwrap()),
+                    }),
+                    restore: None,
+                },
+            );
+            assert!(started.is_err(), "the overflow fails the open");
+            drop(client);
+            let until = Instant::now() + WAIT;
+            loop {
+                let replay = kage_session::external_replay::replay_external(&path).unwrap();
+                if replay
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, ExternalAcpPresentation::Gap))
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "no gap was recorded: {:?}",
+                    replay.events.iter().map(shown).collect::<Vec<_>>()
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
         }
 
         // Advertises the restore capability named by its argument and fails if

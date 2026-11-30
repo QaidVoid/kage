@@ -32,7 +32,7 @@
 //! its whole life, so it cannot run alongside a `kage host` or
 //! another serve; on Windows the TCP port stays the only guard.
 
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Write as _};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -526,6 +526,24 @@ fn route(
         reject(stream, 405, "Method Not Allowed", BODY_405);
         return;
     }
+    let connection = head.header_all("connection").any(|value| {
+        value
+            .split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+    });
+    if !connection {
+        log(&format!("refuse {peer} (400)"));
+        reject(stream, 400, "Bad Request", BODY_400);
+        return;
+    }
+    if head
+        .header("sec-websocket-version")
+        .is_none_or(|value| value.trim() != "13")
+    {
+        log(&format!("refuse {peer} (426)"));
+        reject_version(stream);
+        return;
+    }
     let subprotocol = match &auth {
         Auth::Subprotocol(entry) => Some(entry.as_str()),
         Auth::Bearer | Auth::Query => None,
@@ -538,6 +556,17 @@ fn route(
             log(&format!("disconnect {peer} (connection {id})"));
         }
         Err(e) => log(&format!("refuse {peer} (upgrade failed: {e})")),
+    }
+}
+
+fn reject_version(mut stream: TcpStream) {
+    let reply = "HTTP/1.1 426 Upgrade Required\r\n\
+                 Sec-WebSocket-Version: 13\r\n\
+                 Content-Length: 0\r\n\
+                 Connection: close\r\n\r\n";
+    if stream.write_all(reply.as_bytes()).is_ok() && stream.flush().is_ok() {
+        let _ = stream.shutdown(Shutdown::Write);
+        drain_inbound(&mut stream);
     }
 }
 
@@ -572,6 +601,7 @@ pub(crate) fn drain_inbound(stream: &mut TcpStream) {
 }
 
 const BODY_401: &str = "a valid token is required\n";
+const BODY_400: &str = "the /acp upgrade needs Connection: Upgrade\n";
 const BODY_405: &str =
     "the ACP endpoint /acp speaks the WebSocket protocol; send a GET upgrade request\n";
 const BODY_503: &str = "the server is at its connection limit; try again later\n";

@@ -115,12 +115,26 @@ fn read_local(path: &Path) -> Result<String, RpcError> {
     Ok(text)
 }
 
+fn read_capped(reader: impl std::io::Read, source: &str) -> Result<String, RpcError> {
+    use std::io::Read as _;
+
+    let mut text = String::new();
+    reader
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| invalid(format!("read {source}: {e}")))?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err(invalid(format!(
+            "{source} is larger than the {MAX_BYTES} byte plugin limit"
+        )));
+    }
+    Ok(text)
+}
+
 /// GETs an https plugin source. The host is resolved and vetted before
 /// the dial, and the guarded agent re-vets every redirect hop, so a
 /// source URL cannot reach an internal address.
 fn fetch(url: &str) -> Result<String, RpcError> {
-    use std::io::Read as _;
-
     let uri: ureq::http::Uri = url
         .parse()
         .map_err(|e| invalid(format!("{url} is not a URL: {e}")))?;
@@ -140,21 +154,25 @@ fn fetch(url: &str) -> Result<String, RpcError> {
         .header("user-agent", concat!("kage/", env!("CARGO_PKG_VERSION")))
         .call()
         .map_err(|e| invalid(format!("get {url}: {e}")))?;
-    let mut text = String::new();
-    response
-        .into_body()
-        .into_reader()
-        .take(MAX_BYTES)
-        .read_to_string(&mut text)
-        .map_err(|e| invalid(format!("read {url}: {e}")))?;
-    Ok(text)
+    read_capped(response.into_body().into_reader(), url)
 }
 
 #[cfg(test)]
 mod tests {
     use kage_acp::acp::{PluginInstallRequest, PluginRemoveRequest};
 
-    use super::{MAX_BYTES, install, remove};
+    use super::{MAX_BYTES, install, read_capped, remove};
+
+    #[test]
+    fn a_fetched_plugin_is_refused_past_the_limit_instead_of_truncated() {
+        let at_limit = vec![b'a'; usize::try_from(MAX_BYTES).unwrap()];
+        let text = read_capped(std::io::Cursor::new(at_limit), "source").unwrap();
+        assert_eq!(text.len() as u64, MAX_BYTES);
+
+        let over = vec![b'a'; usize::try_from(MAX_BYTES).unwrap() + 1];
+        let err = read_capped(std::io::Cursor::new(over), "source").unwrap_err();
+        assert!(err.message.contains("larger than"), "{}", err.message);
+    }
 
     #[test]
     fn a_plugin_installs_from_a_path_and_is_removed() {

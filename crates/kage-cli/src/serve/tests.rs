@@ -503,6 +503,47 @@ fn non_upgrade_acp_traffic_gets_405_and_other_paths_get_404() {
 }
 
 #[test]
+fn an_upgrade_without_the_websocket_handshake_headers_is_refused() {
+    let server = spawn_server(vec![]);
+    let addr = server.addr;
+    let authorization = format!("Authorization: Bearer {}", server.token.as_str());
+
+    let (_, missing_version) = http_request(
+        addr,
+        &format!(
+            "GET /acp HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             {authorization}\r\n\r\n"
+        ),
+    );
+    assert!(
+        missing_version.starts_with("HTTP/1.1 426 "),
+        "{missing_version}"
+    );
+    assert!(
+        missing_version.contains("Sec-WebSocket-Version: 13"),
+        "{missing_version}"
+    );
+
+    let (_, missing_connection) = http_request(
+        addr,
+        &format!(
+            "GET /acp HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             {authorization}\r\n\r\n"
+        ),
+    );
+    assert!(
+        missing_connection.starts_with("HTTP/1.1 400 "),
+        "{missing_connection}"
+    );
+
+    server.stop();
+}
+
+#[test]
 fn wrong_token_gets_401_and_is_never_logged() {
     let server = spawn_server(vec![]);
     let presented = "de".repeat(32);

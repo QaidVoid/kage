@@ -34,7 +34,7 @@ use super::content::source_block;
 use super::live::{Live, Seed};
 use super::mcp::prompt_commands;
 use super::options::{Settings, config_options};
-use super::{Deferred, Held, Ids, PromptEnd, ShownBySession, Waiters};
+use super::{Deferred, DeferredPrompt, Held, Ids, PromptEnd, ShownBySession, Waiters};
 use crate::engine::Commander;
 
 /// A compaction whose post-compaction usage has not arrived yet: the
@@ -910,8 +910,16 @@ impl Bridge {
 
     /// A user shell command's progress, or a steer a cancel handed back.
     /// A withdraw a request asked for answers that request alone, so it is
-    /// not sent here.
+    /// not sent here. A withdrawn queued prompt is answered as cancelled
+    /// and forgotten, so a later run does not answer it in its place.
     fn shell_or_withdrawn(&self, session: SessionId, client_id: &str, event: &HostEvent) {
+        if let HostEvent::PromptWithdrawn {
+            delivery,
+            content: Some(content),
+        } = event
+        {
+            self.withdraw_deferred(session, *delivery, content);
+        }
         let update = match event {
             HostEvent::ShellOutput { command, tail } => SessionUpdate::Shell(ShellUpdate {
                 command: command.clone(),
@@ -947,6 +955,37 @@ impl Bridge {
             _ => return,
         };
         self.send(session, client_id, update);
+    }
+
+    /// Forgets the queued prompt a withdraw took back and answers its
+    /// request as cancelled, so the next run answers only its own prompt.
+    /// A queue withdraw takes the newest prompt and an interrupt the
+    /// oldest, matching the engine's queue.
+    fn withdraw_deferred(&self, session: SessionId, delivery: Delivery, content: &[Content]) {
+        let mut deferred = lock(&self.deferred);
+        let Some(queue) = deferred.get_mut(&session) else {
+            return;
+        };
+        let found = match delivery {
+            Delivery::Queue => queue
+                .iter()
+                .rposition(|prompt| same_prompt(&prompt.content, content)),
+            Delivery::Interrupt => queue
+                .iter()
+                .position(|prompt| same_prompt(&prompt.content, content)),
+            Delivery::Steer => None,
+        };
+        let Some(index) = found else {
+            return;
+        };
+        let prompt = queue.remove(index).expect("index into the queue");
+        if queue.is_empty() {
+            deferred.remove(&session);
+        }
+        let _ = prompt.done.send(PromptEnd {
+            outcome: RunOutcome::Cancelled,
+            stop: None,
+        });
     }
 
     /// Reports a streamed agent's usage and model to its parent's client
@@ -1152,8 +1191,8 @@ impl Bridge {
             }
             next
         };
-        if let Some(next) = next {
-            lock(&self.waiters).insert(session, next);
+        if let Some(DeferredPrompt { done, .. }) = next {
+            lock(&self.waiters).insert(session, vec![done]);
             lock(&self.live).claim_prompt(session, self.connection);
         }
         if let Some(parent) = parent {
@@ -1463,6 +1502,17 @@ pub(super) fn permission_call(
         raw_input: Some(input.clone()),
         ..ToolCallUpdate::default()
     }
+}
+
+/// Whether two prompt contents are the same prompt. Images are ignored
+/// because the engine drops them for a model that cannot take them.
+fn same_prompt(queued: &[Content], withdrawn: &[Content]) -> bool {
+    fn visible(content: &[Content]) -> impl Iterator<Item = &Content> {
+        content
+            .iter()
+            .filter(|block| !matches!(block, Content::Image { .. }))
+    }
+    visible(queued).eq(visible(withdrawn))
 }
 
 /// The agent that a client session's own `agent` call started, at the top

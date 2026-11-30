@@ -109,7 +109,7 @@ pub(crate) fn environment_vars() -> BTreeMap<String, String> {
 use kage_core::permissions::PermissionAction;
 use kage_core::protocol::{AgentTree, Command, CommandKind, Delivery, RunOutcome};
 use kage_core::sync::lock;
-use kage_core::{LoopError, SessionId, StopReason as CoreStopReason, ThinkingLevel};
+use kage_core::{Content, LoopError, SessionId, StopReason as CoreStopReason, ThinkingLevel};
 use kage_jsonrpc::RpcError;
 use kage_plugin::PluginRuntime;
 use kage_plugin::session_plugins::SessionPlugins;
@@ -435,7 +435,7 @@ impl Ids {
 /// prompt. Several prompts can wait on one run: one running and the
 /// prompts steering or queuing behind it.
 #[derive(Clone)]
-struct PromptEnd {
+pub(super) struct PromptEnd {
     outcome: RunOutcome,
     stop: Option<CoreStopReason>,
 }
@@ -558,13 +558,18 @@ struct PreparedExternalPrompt {
 
 type Waiters = Arc<Mutex<HashMap<SessionId, Vec<crossbeam_channel::Sender<PromptEnd>>>>>;
 
-/// Per session, the prompts later runs answer, one group per run in the
-/// order they will run, as interrupts stack up.
-type Deferred = Arc<
-    Mutex<
-        HashMap<SessionId, std::collections::VecDeque<Vec<crossbeam_channel::Sender<PromptEnd>>>>,
-    >,
->;
+/// A prompt queued behind the run in flight, kept with the content a
+/// withdrawal names it by so its request can still be answered.
+pub(super) struct DeferredPrompt {
+    /// The content the prompt was sent with, used to name it on withdrawal.
+    pub(super) content: Vec<Content>,
+    /// Where the prompt request waits for its own run's ending.
+    pub(super) done: crossbeam_channel::Sender<PromptEnd>,
+}
+
+/// Per session, the prompts later runs answer, in the order the engine
+/// will run them, as interrupts stack up.
+type Deferred = Arc<Mutex<HashMap<SessionId, std::collections::VecDeque<DeferredPrompt>>>>;
 
 type ShownBySession = Arc<Mutex<HashMap<SessionId, Shown>>>;
 
@@ -1729,6 +1734,7 @@ impl Agent for CliAcpAgent {
                 // snapshot it would have served, not an error: the
                 // TUI attaches once at startup, plugins or not.
                 None if !self.host.project_has_content(cwd) => {
+                    ui_watch.stop.store(true, Ordering::SeqCst);
                     return Ok(UiSnapshot::default());
                 }
                 None => {
@@ -1913,7 +1919,7 @@ impl Agent for CliAcpAgent {
     fn prompt(&self, req: PromptRequest, ctx: &PromptContext) -> Result<PromptResponse, RpcError> {
         let end = self.host.engine.hold_events(|| {
             let (id, expired) = self.prompt_id(&req)?;
-            let content = req.prompt.into_iter().map(prompt_content).collect();
+            let content: Vec<Content> = req.prompt.into_iter().map(prompt_content).collect();
             let delivery = match req.delivery {
                 Some(PromptDelivery::Steer) => Delivery::Steer,
                 Some(PromptDelivery::Interrupt) => Delivery::Interrupt,
@@ -1927,17 +1933,22 @@ impl Agent for CliAcpAgent {
                     ));
                 }
                 let (done, end) = crossbeam_channel::unbounded();
-                // An interrupt stops a run this connection waits on; that
-                // run's end answers its own prompt, the next one this.
                 let mut waiters = lock(&self.waiters);
-                let stops_ours = delivery == Delivery::Interrupt
-                    && waiters.get(&id).is_some_and(|pending| !pending.is_empty());
-                if stops_ours {
+                let busy = waiters.get(&id).is_some_and(|pending| !pending.is_empty())
+                    || lock(&self.host.live).run_in_flight(id);
+                if busy && delivery != Delivery::Steer {
                     drop(waiters);
-                    lock(&self.deferred)
-                        .entry(id)
-                        .or_default()
-                        .push_back(vec![done.clone()]);
+                    let mut deferred = lock(&self.deferred);
+                    let queue = deferred.entry(id).or_default();
+                    let prompt = DeferredPrompt {
+                        content: content.clone(),
+                        done: done.clone(),
+                    };
+                    if delivery == Delivery::Interrupt {
+                        queue.push_front(prompt);
+                    } else {
+                        queue.push_back(prompt);
+                    }
                 } else {
                     waiters.entry(id).or_default().push(done.clone());
                     drop(waiters);

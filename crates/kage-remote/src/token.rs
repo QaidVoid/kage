@@ -6,8 +6,8 @@
 //! hex characters is refused on load, so a truncated or edited file
 //! fails loudly instead of answering 401 to every paired client.
 //! Comparison against a presented value is constant time, and the
-//! value is never rendered: [`Token::as_str`] is the only way out,
-//! reserved for the startup connect line.
+//! value is never rendered in a log: [`Token::as_str`] is the only way
+//! out, used to build the connect URL written to `connect.txt`.
 
 use std::fmt;
 use std::fs;
@@ -102,8 +102,8 @@ impl Token {
         diff == 0
     }
 
-    /// The token itself. Never log the result; the one intended use is
-    /// the startup connect line.
+    /// The token itself. Never log the result; the intended use is the
+    /// connect URL written to `connect.txt`.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.value

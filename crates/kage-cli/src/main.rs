@@ -276,8 +276,9 @@ pub(crate) enum Command {
     /// and ACP clients can drive kage over the network. One endpoint
     /// (`/acp`) behind a bearer token; every connection shares one
     /// engine. The same listener serves the web client bundle at `/`,
-    /// so a browser needs only the page URL and the token. The startup output on stderr carries the connect
-    /// URL, the only place the token is ever printed.
+    /// so a browser needs only the page URL and the token. The startup
+    /// output names the private `connect.txt` file that holds the
+    /// connect URL; the token is never logged.
     Serve {
         /// Provider-qualified model id (`provider/model`). Defaults
         /// the same way as the top-level `-m`.

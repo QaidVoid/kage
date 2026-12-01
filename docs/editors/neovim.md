@@ -32,8 +32,9 @@ function M.start(opts)
   end
 
   local buf, id, session = "", 0, nil
+  local job
 
-  local job = vim.system({ "kage", unpack(args) }, {
+  job = vim.system({ "kage", unpack(args) }, {
     stdin = true,
     stdout = function(_, data)
       if not data then

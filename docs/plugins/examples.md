@@ -8,7 +8,10 @@ runtime. Copy whichever fits and tweak.
 
 `plugins/examples/tps.lua` reports the throughput of each run as a
 toast. It adds up the output tokens of every `message_end` payload and
-divides by the run's wall-clock time when `agent_end` fires.
+divides by the run's wall-clock time when `agent_end` fires. It
+measures one run at a time: the events carry no session identity, so
+a run that starts while another is active makes it report the overlap
+instead of combining the two runs.
 `message_end` is one of the events gated behind the `context`
 [capability](/plugins/capabilities#context); the plugin requests it at
 load and you grant it with:
@@ -22,12 +25,19 @@ tps = ["context"]
 kage.request_capabilities({ "context" })
 
 local started_at, total_output = nil, 0
+local overlapping = false
 
 kage.on("agent_start", function()
+  if started_at ~= nil then
+    overlapping = true
+    return
+  end
   started_at, total_output = kage.now_ms(), 0
+  overlapping = false
 end)
 
 kage.on("message_end", function(ev)
+  if overlapping or started_at == nil then return end
   if ev.usage and ev.usage.output then
     total_output = total_output + ev.usage.output
   end
@@ -36,15 +46,16 @@ end)
 kage.on("agent_end", function()
   if started_at == nil then return end
   local elapsed_ms = kage.now_ms() - started_at
-  if elapsed_ms <= 0 then
+  if overlapping then
+    kage.notify("tps: overlapping runs, no per-run measurement")
+  elseif elapsed_ms <= 0 then
     kage.notify(string.format("tps: %d output tokens (no elapsed time)", total_output))
-    return
+  else
+    local tps = total_output * 1000 / elapsed_ms
+    kage.notify(string.format("tps: %d tokens in %.2fs (%.1f tok/s)",
+      total_output, elapsed_ms / 1000, tps))
   end
-  local tps = total_output * 1000 / elapsed_ms
-  kage.notify(string.format("tps: %d tokens in %.2fs (%.1f tok/s)",
-    total_output, elapsed_ms / 1000, tps))
-  started_at = nil
-  total_output = 0
+  started_at, total_output, overlapping = nil, 0, false
 end)
 ```
 
@@ -100,35 +111,47 @@ It also registers `/confirm-delete` (`kage.ui.confirm`), `/ask-name`
 
 ## throughput in the footer
 
-The same readout as a footer component instead of a toast. The
-component recomputes only when `message_end` fires (a `context`
-event, so the same grant applies), so it costs
-nothing between turns. Autocmds fire in creation order, so the `kage.on`
-handler updates `last` before the component reads it:
+A throughput readout in the footer instead of a toast. It has the
+same one-active-run limitation: when a run starts while another is
+active, the readout ends up showing `overlap` instead of a number. The
+component recomputes only when `message_end` or `agent_end` fires
+(`message_end` is a `context` event, so the same grant applies), so it
+costs nothing between turns. Autocmds fire in creation order, so each
+`kage.on` handler updates `last` before the component reads it:
 
 ```lua
 kage.request_capabilities({ "context" })
 
-local start_ms, last = nil, ""
+local start_ms, last, overlapping = nil, "", false
 
 kage.api.hl_set("TpsReadout", { link = "KageMuted" })
 
 kage.on("agent_start", function()
-  start_ms = kage.now_ms()
+  if start_ms ~= nil then
+    overlapping = true
+    return
+  end
+  start_ms, last, overlapping = kage.now_ms(), "", false
 end)
 
 kage.on("message_end", function(ev)
-  if not start_ms then return end
+  if overlapping or not start_ms then return end
   local elapsed = (kage.now_ms() - start_ms) / 1000
   local out = (ev.usage and ev.usage.output) or 0
   last = string.format("%.1f tok/s", out / math.max(elapsed, 0.001))
+end)
+
+kage.on("agent_end", function()
+  if start_ms == nil then return end
+  if overlapping then last = "overlap" end
+  start_ms, overlapping = nil, false
 end)
 
 kage.ui.set_slot("footer", {
   left = { "hint" },
   right = {
     "model", "tokens", "context", "permission",
-    { events = { "message_end" }, hl = "TpsReadout", render = function() return last end },
+    { events = { "message_end", "agent_end" }, hl = "TpsReadout", render = function() return last end },
   },
   sep = " \u{B7} ",
 })
@@ -184,7 +207,7 @@ override replaces the tool, so it runs the command itself through
 local caps = kage.request_capabilities({ "exec" })
 if not caps.exec then return end
 
-local blocked = { "rm %-rf /", "mkfs", ":(){" }
+local blocked = { "rm -rf /", "mkfs", ":(){" }
 
 kage.override_tool({
   name = "shell",
@@ -197,9 +220,9 @@ kage.override_tool({
   risk = "exec",
   execute = function(input)
     local cmd = input.command or ""
-    for _, pattern in ipairs(blocked) do
-      if cmd:find(pattern) then
-        return { is_error = true, text = "blocked: " .. pattern }
+    for _, text in ipairs(blocked) do
+      if cmd:find(text, 1, true) then
+        return { is_error = true, text = "blocked: " .. text }
       end
     end
     local r = kage.exec({ cmd = "bash", args = { "-c", cmd } })
@@ -208,11 +231,16 @@ kage.override_tool({
 })
 ```
 
+The table entries are literal substrings, not Lua patterns. The list
+is illustrative rather than a confinement boundary: a destructive
+command can be spelled in many ways, so the permission rules remain
+the real limit, and this override is only an extra guardrail. A
+command that matches no entry still runs through `bash -c`.
+
 `kage.exec` waits until the command exits and kills it after 30
-seconds, so this override has no live output. Cancelling the call stops
-the wait, but unlike the built-in tool it leaves the command running
-until it ends. The snippet is Unix-only: on
-Windows the shell tool uses PowerShell.
+seconds, so this override has no live output. Cancelling the call kills
+the process it started, so it does not outlive the call. The snippet is
+Unix-only: on Windows the shell tool uses PowerShell.
 
 ## conversation and file rewind
 
@@ -226,6 +254,14 @@ it both capabilities:
 [plugins.capabilities]
 rewind = ["session_write", "exec"]
 ```
+
+This example is a fixture, not a workflow that works on a current
+host. No client populates `kage.session.entries()` yet, so
+`last_entry_id()` and the picker see an empty list. The example
+records no checkpoints and `/checkpoint-restore` has nothing to
+choose from until session metadata reaches the client that runs the
+plugin. The [capability reference](/plugins/capabilities#session-write)
+states the same limitation.
 
 It snapshots tracked files with `git stash create` on every
 `turn_end`, keyed by the session's last entry id:

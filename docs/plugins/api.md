@@ -931,7 +931,7 @@ request between turns and writes a new session file.
 ### `kage.session.append_entry(kind: string, data?: table)`
 
 Requires the `session_write`
-[capability](/plugins/capabilities#session_write). Append a custom
+[capability](/plugins/capabilities#session-write). Append a custom
 entry to the session JSONL. `kind` is a non-empty
 namespaced string such as `"my-plugin:bookmark"`. `data` is any
 table, JSON-serialized (defaults to `{}`). The host writes it
@@ -951,7 +951,7 @@ conversation.
 ### `kage.send_message(text: string, opts?: table)`
 
 Requires the `session_write`
-[capability](/plugins/capabilities#session_write): a synthetic
+[capability](/plugins/capabilities#session-write): a synthetic
 message is session content. Queue a synthetic message the host
 delivers between turns:
 
@@ -997,7 +997,7 @@ workdir tree raise an error.
 ### `kage.fs.write(path: string, contents: string)`
 
 Requires the `fs_write`
-[capability](/plugins/capabilities#fs_write). Write a file under the
+[capability](/plugins/capabilities#fs-write). Write a file under the
 workdir. Same path restriction as `read`, including through
 symlinks; missing parent directories are created.
 

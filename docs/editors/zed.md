@@ -38,12 +38,19 @@ configured `kage rpc` prints a message and exits non-zero.
 
 The same protocol is reachable over WebSocket with `kage serve`, so a
 Zed instance on another machine can drive your kage. Start the server,
-then point the client at the connect URL it prints:
+then copy the URL from the private file it names:
 
 ```sh
-kage serve                       # prints ws://127.0.0.1:7433/acp?token=...
+kage serve                            # writes the URL to connect.txt
+cat ~/.local/share/kage/connect.txt   # ws://127.0.0.1:7433/acp?token=...
 ssh -N -L 7433:127.0.0.1:7433 you@kage-host   # from the client machine
 ```
+
+The file sits beside the token file, by default at
+`$XDG_DATA_HOME/kage/connect.txt` (`~/.local/share/kage/connect.txt`
+when the variable is unset). On Unix it is created user-only; elsewhere
+it inherits the directory's default ACL. The token never appears in the
+serve log.
 
 The client opens `ws://127.0.0.1:7433/acp?token=...` through the
 tunnel. The token rides the URL, the `Authorization` header, or a

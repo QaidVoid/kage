@@ -75,9 +75,13 @@ The prompt is always editable: type, then press `enter` to send.
 Press `shift+enter` to insert a newline instead (`alt+enter` also
 works, for terminals that do not report `shift+enter`). Readline keys
 work (`ctrl+a`/`ctrl+e` line start/end, `ctrl+u`/`ctrl+k` kill,
-`ctrl+/` undo), and `up`/`down` walk your prompt history. `esc` clears
-the draft, and `up` brings it back. `ctrl+g` opens the whole draft in
-an external editor (`$VISUAL` or `$EDITOR`) for longer prompts.
+`ctrl+/` undo), and `up`/`down` walk your prompt history. `esc` never
+clears the draft: while kage works it interrupts the run, and while
+idle it clears an active search highlight, with a second `esc`
+opening the rewind picker. To clear the prompt, use the readline
+kills (`ctrl+u` to the line start, `ctrl+k` to the line end, `ctrl+w`
+for the previous word). `ctrl+g` opens the whole draft in an external
+editor (`$VISUAL` or `$EDITOR`) for longer prompts.
 `alt+t` cycles through the thinking levels the model accepts, and
 `shift+tab` toggles [plan mode](/guide/plan-mode) (terminals that do
 not send `shift+tab` can use `/plan`): the agent investigates and

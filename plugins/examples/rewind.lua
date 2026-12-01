@@ -33,7 +33,11 @@
 -- Scope/limits: file snapshots use `git stash create`, so they cover
 -- tracked changes only (not untracked files) and require a git work
 -- tree. Redo entries reference unreferenced git stash commits, so
--- very old ones may be pruned by git's garbage collection.
+-- very old ones may be pruned by git's garbage collection. No client
+-- populates kage.session.entries() yet, so last_entry_id() and the
+-- picker see an empty list and this records no checkpoints on a
+-- current host; it shows the workflow once session metadata reaches
+-- the client that runs the plugin.
 
 local caps = kage.request_capabilities({ 'session_write', 'exec' })
 

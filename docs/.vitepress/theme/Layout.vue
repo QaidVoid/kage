@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { Content, useData } from "vitepress";
 import SideRail from "./components/SideRail.vue";
+import SectionMenu from "./components/SectionMenu.vue";
 import PageOutline from "./components/PageOutline.vue";
 import Hero from "./components/Hero.vue";
 import SiteHeader from "./components/SiteHeader.vue";
@@ -18,6 +19,7 @@ const isHome = computed(() => frontmatter.value.layout === "home");
     <SiteHeader />
     <main class="kage-doc__main" :class="{ 'is-home': isHome }">
       <SideRail v-if="!isHome" />
+      <SectionMenu v-if="!isHome" />
       <article class="kage-doc__article">
         <Hero v-if="isHome" />
         <div class="kage-doc__content" :class="{ 'is-home': isHome }">

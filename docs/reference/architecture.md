@@ -391,8 +391,9 @@ serve; on Windows the TCP port is the only guard:
   asks past the ask-hold cap.
 - SIGINT and SIGTERM cancel every run and give the sessions a moment
   to close their files before the process exits; a second signal
-  exits at once. The connect URL printed at startup is the only place
-  the token is ever rendered.
+  exits at once. The startup output names the private `connect.txt`
+  file that holds the connect URL, and the token never reaches the
+  log.
 
 ## the shared host
 

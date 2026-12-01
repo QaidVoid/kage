@@ -13,16 +13,21 @@ engine, through one endpoint guarded by a token.
 kage serve
 ```
 
-The startup output on stderr carries everything a client needs:
+The startup output on stderr names the files a client needs:
 
     kage serve: token file /home/you/.local/share/kage/remote-token
-    kage serve: connect: ws://127.0.0.1:7433/acp?token=<64 hex chars>
+    kage serve: connect URL in /home/you/.local/share/kage/connect.txt
     kage serve: web UI: http://127.0.0.1:7433/
 
-The `connect:` line is the URL clients open, and the only place the
-token is ever printed. Copy it into the client's server URL field.
-The `web UI:` line appears when the server is also serving the browser
-client (below) and names the page URL, never the token.
+The `connect URL in` line names the private file that holds the URL
+clients open, with the token in its query string. Read the file, as
+in `cat ~/.local/share/kage/connect.txt`, and copy the URL into the
+client's server URL field. The token itself never appears in the log,
+because stderr can land in a journal anyone on the machine can read.
+If the file cannot be written, the line instead gives the token-free
+base URL, the write error and the token file to read. The `web UI:`
+line appears when the server is also serving the browser client
+(below) and names the page URL, never the token.
 
 Flags:
 
@@ -60,17 +65,18 @@ supports.
 | subprotocol entry        | `Sec-WebSocket-Protocol: kage.<token>` (or `acp.<token>`)         |
 | query parameter          | `?token=<token>` appended to the URL                              |
 
-The connect URL printed at startup uses the query form, which works
-in every browser client. A subprotocol entry is echoed back in the
-`101` response. Browsers cannot set headers on a WebSocket, which is
-why the subprotocol and query forms exist.
+The connect URL in `connect.txt` uses the query form, which works in
+every browser client. A subprotocol entry is echoed back in the `101`
+response. Browsers cannot set headers on a WebSocket, which is why
+the subprotocol and query forms exist.
 
 The token lives in `$XDG_DATA_HOME/kage/remote-token` with mode 0600
-on Unix, next to `auth.json`. It survives restarts, so the connect
-URL keeps working. `kage serve --rotate-token` replaces it with a
-fresh one and prints a new connect URL; every client holding the old
-URL must be sent the new one. Rotate when a URL has leaked or a
-collaborator leaves.
+on Unix, next to `auth.json`. It survives restarts, so the URL in
+`connect.txt` keeps working as long as the port does. `kage serve
+--rotate-token` replaces it with a fresh one and rewrites
+`connect.txt` with the new URL; every client holding the old URL must
+be sent the new one. Rotate when a URL has leaked or a collaborator
+leaves.
 
 ## loopback default and the warning
 
@@ -199,8 +205,10 @@ that the port exists.
   routable address across an untrusted network.
 - The token file is mode 0600 on Unix (elsewhere the file inherits
   its directory's default ACL), and the token is compared in constant
-  time. The token appears in exactly one place: the connect URL at
-  startup. Log lines name peer addresses, never tokens.
+  time. The token appears in the token file and in `connect.txt`, both
+  created user-only on Unix (elsewhere they inherit the directory's
+  default ACL). No log line contains it. Log lines name peer
+  addresses, never tokens.
 - URLs with tokens leak through shell history, pastebins, and browser
   sync. Rotate after sharing ends, and prefer the header or
   subprotocol forms where the client supports them.
@@ -287,7 +295,7 @@ Then open the page URL from the startup output:
 
 The page shows a small form before the app boots: the server URL,
 prefilled with `/acp` on the page's own origin, and the token. Enter
-the token from the connect line and press Connect. The client dials
+the token from `connect.txt` and press Connect. The client dials
 `/acp` on the same origin and presents the token as the
 `kage.<token>` `Sec-WebSocket-Protocol` entry, so the token never
 rides any URL; the serve log shows no query-string token. The three

@@ -81,6 +81,7 @@ impl App {
         }
         if let Event::Host(HostEvent::OpenFailed) = &envelope.event {
             self.opening = None;
+            self.expected_session_changes = 0;
             return;
         }
         if let Event::Host(HostEvent::CompactionEnded) = &envelope.event {
@@ -98,9 +99,12 @@ impl App {
         }
         if let Event::Host(HostEvent::SessionChanged { .. }) = &envelope.event
             && self.agents.get(envelope.session).is_none()
+            && self.active_session != Some(envelope.session)
+            && (self.active_session.is_none() || self.expected_session_changes > 0)
         {
             self.active_session = Some(envelope.session);
             self.status_session_id = Some(envelope.session.to_string().chars().take(8).collect());
+            self.expected_session_changes = self.expected_session_changes.saturating_sub(1);
         }
         let main = *self.active_session.get_or_insert(envelope.session);
         if envelope.session != main {
@@ -198,7 +202,11 @@ impl App {
     }
 
     /// Returns a prompt to its originating draft without changing focus.
-    fn restore_prompt_into_draft(&mut self, session: Option<SessionId>, content: Vec<Content>) {
+    pub(crate) fn restore_prompt_into_draft(
+        &mut self,
+        session: Option<SessionId>,
+        content: Vec<Content>,
+    ) {
         if session == self.focus {
             self.restore_prompt_into_editor(content);
             return;
@@ -896,7 +904,7 @@ impl App {
     /// Show the oldest waiting permission request once the screen is
     /// free. Returns whether a panel opened.
     fn open_next_permission(&mut self) -> bool {
-        if self.picker.is_some() || self.plugin_overlay.is_some() || self.approval_panel.is_some() {
+        if self.modal_open() {
             return false;
         }
         self.show_next_approval()
@@ -994,11 +1002,6 @@ impl App {
         }
     }
 
-    /// Send the decision for the panel on screen, then show the next
-    /// request. The tool row moves to denied, or to approved until the
-    /// loop reports that it runs. Allowing the tool for the session or
-    /// always also approves the waiting requests for the same tool,
-    /// which the new rule covers.
     /// Show the conversation the main session switched to, with its
     /// agents, and forget the views of the one it left.
     fn session_changed(
@@ -1011,6 +1014,8 @@ impl App {
         // resets; run them explicitly. The live draft belongs to the
         // old session and goes too, along with any agent view.
         self.reset_session_ui();
+        self.clear_approvals();
+        self.draft_generation = self.draft_generation.wrapping_add(1);
         self.opening = None;
         let _ = self.input.swap_draft(Draft::default());
         self.drafts.clear();
@@ -1065,9 +1070,32 @@ impl App {
         });
     }
 
+    /// Drop the approval panel and every request waiting for it. A
+    /// session switch takes the panels with it, so a request of the
+    /// session left can never be answered from the new one.
+    pub(crate) fn clear_approvals(&mut self) {
+        self.approval_panel = None;
+        self.pending_permission = None;
+        self.permission_queue.clear();
+    }
+
+    /// Whether `session` is still part of the conversation on screen:
+    /// the main session, or an agent under it.
+    fn approval_session_current(&self, session: SessionId) -> bool {
+        self.active_session == Some(session) || self.agents.get(session).is_some()
+    }
+
     /// Send the answers to the questions on screen and show the next
-    /// waiting request.
+    /// waiting request. A request of a session no longer on screen is
+    /// ignored.
     pub(crate) fn answer_question(&mut self, answers: Option<Vec<Vec<String>>>) {
+        if !self
+            .pending_permission
+            .as_ref()
+            .is_some_and(|asked| self.approval_session_current(asked.session))
+        {
+            return;
+        }
         let Some(asked) = self.pending_permission.take() else {
             return;
         };
@@ -1078,18 +1106,32 @@ impl App {
         self.advance_approvals();
     }
 
+    /// Answer the request on screen, unless it belongs to a session no
+    /// longer on screen. Allowing the tool for the session or always
+    /// also approves the waiting requests for the same tool in the same
+    /// session, which the new rule covers. Plan mode asks before every
+    /// command, so its requests are never batched.
     pub(crate) fn answer_permission(&mut self, decision: PermissionDecision) {
+        if !self
+            .pending_permission
+            .as_ref()
+            .is_some_and(|approval| self.approval_session_current(approval.session))
+        {
+            return;
+        }
         let Some(approval) = self.pending_permission.take() else {
             return;
         };
         let mut answered = vec![(approval.clone(), decision)];
-        if matches!(
-            decision,
-            PermissionDecision::AllowSession | PermissionDecision::AllowAlways
-        ) {
+        if !self.plan_mode()
+            && matches!(
+                decision,
+                PermissionDecision::AllowSession | PermissionDecision::AllowAlways
+            )
+        {
             let (same, rest) = std::mem::take(&mut self.permission_queue)
                 .into_iter()
-                .partition(|a| a.tool == approval.tool);
+                .partition(|a| a.tool == approval.tool && a.session == approval.session);
             self.permission_queue = rest;
             answered.extend(
                 same.into_iter()

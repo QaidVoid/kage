@@ -122,6 +122,33 @@ fn plugin_dialog_not_drained_while_another_overlay_is_open() {
     assert!(app.active_dialog.is_none());
 }
 
+#[test]
+fn a_plugin_dialog_waits_for_the_context_menu_to_close() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    let (dtx, drx) = mpsc::channel();
+    app.set_plugin_dialog(drx);
+    app.context_menu = Some(ContextMenu::new(1, 1, 0));
+    let (reply_tx, reply_rx) = mpsc::channel();
+    dtx.send(PluginDialog::Select {
+        title: "later".to_owned(),
+        items: vec![select_item("a", serde_json::json!("a"))],
+        reply: reply_tx,
+    })
+    .unwrap();
+
+    assert!(!app.drain_plugin_dialog());
+    assert!(app.plugin_overlay.is_none());
+    assert!(app.active_dialog.is_none());
+
+    app.context_menu = None;
+    assert!(app.drain_plugin_dialog());
+    assert!(app.plugin_overlay.is_some());
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(reply_rx.recv().unwrap(), Some(serde_json::json!("a")));
+}
+
 fn open_confirm(app: &mut App) -> std::sync::mpsc::Receiver<Option<serde_json::Value>> {
     let (dtx, drx) = mpsc::channel();
     app.set_plugin_dialog(drx);

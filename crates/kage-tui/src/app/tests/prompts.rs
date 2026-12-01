@@ -121,6 +121,46 @@ fn submit_carries_attached_images() {
 }
 
 #[test]
+fn a_stopped_worker_keeps_the_draft_and_its_images() {
+    let (tx, rx) = mpsc::channel();
+    drop(rx);
+    let mut app = app_with_defaults(shared_buffer(), tx);
+    app.input.attach_image(crate::image::AttachedImage {
+        source: kage_core::MediaSource::Base64 {
+            data: "AAAA".into(),
+        },
+        mime: "image/png".into(),
+        label: "shot.png".into(),
+        bytes: 3,
+    });
+    for c in "look".chars() {
+        app.handle_key(key(c));
+    }
+
+    app.handle_key(code(KeyCode::Enter));
+
+    assert!(app.input.text().starts_with("look"), "{}", app.input.text());
+    assert_eq!(app.input.attached().len(), 1);
+    assert_eq!(app.input().mode(), Mode::Insert);
+}
+
+#[test]
+fn a_stopped_worker_keeps_the_shell_command() {
+    let (tx, rx) = mpsc::channel();
+    drop(rx);
+    let mut app = app_with_defaults(shared_buffer(), tx);
+    for c in "!ls".chars() {
+        app.handle_key(key(c));
+    }
+    assert!(app.input().shell_armed());
+
+    app.handle_key(code(KeyCode::Enter));
+
+    assert!(app.input().shell_armed(), "shell mode comes back with it");
+    assert_eq!(app.input.text(), "ls");
+}
+
+#[test]
 fn delivered_prompts_paint_user_blocks() {
     let (mut app, _rx, events) = app_with_events();
     let session = kage_core::SessionId::new();
@@ -194,6 +234,85 @@ fn the_first_session_to_report_becomes_the_main_one() {
     );
     let count = app.buffer.lock().unwrap().blocks().len();
     assert_eq!(count, 1);
+}
+
+#[test]
+fn an_unknown_session_changed_only_takes_over_after_a_switch_request() {
+    let (mut app, _rx, events) = app_with_events();
+    let (mine, late) = (kage_core::SessionId::new(), kage_core::SessionId::new());
+    let changed = || kage_core::protocol::HostEvent::SessionChanged {
+        path: "/tmp/s.jsonl".into(),
+        title: None,
+        timeline: Vec::new(),
+        compacted_agents: Vec::new(),
+    };
+
+    events.send(envelope(mine, 1, changed())).unwrap();
+    app.drain_engine_events();
+    assert_eq!(app.active_session, Some(mine));
+
+    events.send(envelope(late, 1, changed())).unwrap();
+    app.drain_engine_events();
+    assert_eq!(
+        app.active_session,
+        Some(mine),
+        "a late event must not promote an unknown session"
+    );
+
+    let _ = app.send_request(RunRequest::CloneSession);
+    events.send(envelope(late, 2, changed())).unwrap();
+    app.drain_engine_events();
+    assert_eq!(
+        app.active_session,
+        Some(late),
+        "a requested switch still adopts the new session"
+    );
+}
+
+#[test]
+fn two_switches_before_the_first_lands_still_take_over() {
+    let (mut app, _rx, events) = app_with_events();
+    let mine = kage_core::SessionId::new();
+    let first = kage_core::SessionId::new();
+    let second = kage_core::SessionId::new();
+    let changed = || kage_core::protocol::HostEvent::SessionChanged {
+        path: "/tmp/s.jsonl".into(),
+        title: None,
+        timeline: Vec::new(),
+        compacted_agents: Vec::new(),
+    };
+    events.send(envelope(mine, 1, changed())).unwrap();
+    app.drain_engine_events();
+    let _ = app.send_request(RunRequest::CloneSession);
+    let _ = app.send_request(RunRequest::CloneSession);
+    events.send(envelope(first, 2, changed())).unwrap();
+    events.send(envelope(second, 3, changed())).unwrap();
+    app.drain_engine_events();
+    assert_eq!(app.active_session, Some(second));
+}
+
+#[test]
+fn a_same_session_reload_keeps_a_pending_switch() {
+    let (mut app, _rx, events) = app_with_events();
+    let mine = kage_core::SessionId::new();
+    let clone = kage_core::SessionId::new();
+    let changed = || kage_core::protocol::HostEvent::SessionChanged {
+        path: "/tmp/s.jsonl".into(),
+        title: None,
+        timeline: Vec::new(),
+        compacted_agents: Vec::new(),
+    };
+    events.send(envelope(mine, 1, changed())).unwrap();
+    app.drain_engine_events();
+    let _ = app.send_request(RunRequest::CloneSession);
+    events.send(envelope(mine, 2, changed())).unwrap();
+    events.send(envelope(clone, 3, changed())).unwrap();
+    app.drain_engine_events();
+    assert_eq!(
+        app.active_session,
+        Some(clone),
+        "a reload of the session on screen must not use up the clone's permit"
+    );
 }
 
 #[test]

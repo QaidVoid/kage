@@ -86,10 +86,10 @@ impl App {
                 .to_owned(),
             queued: true,
         };
-        if self
-            .send_request(RunRequest::SteerNow { text, images })
-            .is_err()
+        if let Err(TrySendError::Disconnected(RunRequest::SteerNow { text, images })) =
+            self.send_request(RunRequest::SteerNow { text, images })
         {
+            self.restore_submission(None, text, images);
             self.push_error("submit failed: agent worker has stopped");
             return None;
         }
@@ -152,7 +152,14 @@ impl App {
             queue,
             session,
         };
-        if self.send_request(submit).is_err() {
+        if let Err(TrySendError::Disconnected(RunRequest::Submit {
+            text,
+            images,
+            session,
+            ..
+        })) = self.send_request(submit)
+        {
+            self.restore_submission(session, text, images);
             self.push_error("submit failed: agent worker has stopped");
             return;
         }
@@ -164,6 +171,27 @@ impl App {
                 self.pending.partition_point(|(_, p)| !p.queued)
             };
             self.pending.insert(at, (session, pending));
+        }
+    }
+
+    /// Put a prompt the worker never received back into its draft, text
+    /// above what is already there and its images attached again.
+    fn restore_submission(
+        &mut self,
+        session: Option<kage_core::SessionId>,
+        text: String,
+        images: Vec<crate::image::AttachedImage>,
+    ) {
+        let mut content = Vec::with_capacity(images.len() + 1);
+        if !text.is_empty() {
+            content.push(kage_core::Content::Text { text });
+        }
+        content.extend(images.into_iter().map(|image| kage_core::Content::Image {
+            source: image.source,
+            mime: image.mime,
+        }));
+        if !content.is_empty() {
+            self.restore_prompt_into_draft(session, content);
         }
     }
 
@@ -179,10 +207,14 @@ impl App {
             return;
         }
         self.set_focus(None);
-        if self.send_request(RunRequest::RunShell(text)).is_err() {
-            self.push_error("shell failed: agent worker has stopped");
-        } else {
-            self.follow();
+        match self.send_request(RunRequest::RunShell(text)) {
+            Ok(()) => self.follow(),
+            Err(err) => {
+                if let TrySendError::Disconnected(RunRequest::RunShell(text)) = err {
+                    self.input.restore_shell_command(&text);
+                }
+                self.push_error("shell failed: agent worker has stopped");
+            }
         }
     }
 
@@ -273,12 +305,23 @@ impl App {
 
     /// Send a request to the worker. The channel is unbounded, so the
     /// only failure is a dropped receiver - the worker thread has
-    /// stopped - which surfaces as a toast here: every caller discards
-    /// the error, and an action that silently vanishes reads as a
+    /// stopped - which surfaces as a toast here. The error carries the
+    /// request back, so a caller that would otherwise lose user input
+    /// can restore it; an action that silently vanishes reads as a
     /// program hang.
     pub(crate) fn send_request(&mut self, req: RunRequest) -> Result<(), TrySendError<RunRequest>> {
+        let moves_session = matches!(
+            &req,
+            RunRequest::NewSession
+                | RunRequest::ResumeSession(_)
+                | RunRequest::CloneSession
+                | RunRequest::SwitchSession(_)
+        );
         match self.requests.send(req) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.expected_session_changes += usize::from(moves_session);
+                Ok(())
+            }
             Err(err) => {
                 self.notify("agent worker stopped - request not delivered");
                 Err(TrySendError::Disconnected(err.0))

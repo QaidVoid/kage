@@ -82,6 +82,9 @@ impl App {
     /// left. The composer keeps what is being typed.
     pub(crate) fn session_adopted(&mut self, session: kage_core::SessionId) {
         self.opening = None;
+        self.expected_session_changes = 0;
+        self.clear_approvals();
+        self.draft_generation = self.draft_generation.wrapping_add(1);
         let switched = self.active_session != Some(session);
         self.set_focus(None);
         self.reset_session_ui();
@@ -114,7 +117,11 @@ impl App {
         let current = self.active_session.map(|id| id.to_string());
         let stays = matches!(&request, RunRequest::ResumeSession(path)
             if path.file_stem().and_then(|stem| stem.to_str()) == current.as_deref());
-        if self.send_request(request).is_ok() && !stays {
+        let sent = self.send_request(request);
+        if stays && sent.is_ok() {
+            self.expected_session_changes = self.expected_session_changes.saturating_sub(1);
+        }
+        if sent.is_ok() && !stays {
             self.opening = Some(std::time::Instant::now());
         }
     }
@@ -291,6 +298,31 @@ mod tests {
             format!("/sessions/{current}.jsonl"),
         )));
         assert!(app.opening.is_none());
+    }
+
+    /// A resume of the session on screen opens nothing, so it must not
+    /// let a late unknown session take over either.
+    #[test]
+    fn a_needless_resume_does_not_adopt_a_late_unknown_session() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(crate::events::shared_buffer(), tx);
+        let current = kage_core::SessionId::new();
+        app.active_session = Some(current);
+        app.open_session(RunRequest::ResumeSession(std::path::PathBuf::from(
+            format!("/sessions/{current}.jsonl"),
+        )));
+        app.apply_envelope(kage_core::protocol::Envelope {
+            session: kage_core::SessionId::new(),
+            seq: 0,
+            event: kage_core::protocol::HostEvent::SessionChanged {
+                path: "/sessions/late.jsonl".into(),
+                title: None,
+                timeline: Vec::new(),
+                compacted_agents: Vec::new(),
+            }
+            .into(),
+        });
+        assert_eq!(app.active_session, Some(current));
     }
 
     /// The end of a compaction the connection reported clears the

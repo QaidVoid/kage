@@ -264,13 +264,13 @@ fn model_picker_marks_the_current_sessions_model() {
             .with_badge(' '),
     ];
 
+    let session = kage_core::SessionId::new();
     for (model, expected) in [
         ("fake/default", Some("Default model")),
         ("fake/session", Some("Session model")),
         ("fake/unlisted", None),
         ("fake:default", Some("Default model")),
     ] {
-        let session = kage_core::SessionId::new();
         send_to(
             &mut app,
             &events,

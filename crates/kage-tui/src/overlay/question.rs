@@ -17,8 +17,11 @@ const INDENT: &str = "   ";
 /// What a key did to the questions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// Still asking.
+    /// Still asking, with nothing accepted.
     Stay,
+    /// An intermediate answer was accepted and the next question is on
+    /// screen.
+    NextQuestion,
     /// Open the field for an answer in the user's own words.
     OwnWords,
     /// Every question has its answer, in order.
@@ -191,7 +194,7 @@ impl QuestionFlow {
         self.at += 1;
         self.selected = 0;
         self.picked = vec![false; self.question().options.len()];
-        Step::Stay
+        Step::NextQuestion
     }
 
     /// The question text wrapped to `width`, above its rows.
@@ -294,7 +297,7 @@ mod tests {
     fn single_choices_answer_each_question_in_turn() {
         let mut flow = flow(false);
         assert_eq!(flow.title(), "Auth (1 of 2)");
-        assert_eq!(flow.handle_key(KeyCode::Char('2')), Step::Stay);
+        assert_eq!(flow.handle_key(KeyCode::Char('2')), Step::NextQuestion);
         assert_eq!(flow.title(), "Store (2 of 2)");
         assert_eq!(
             flow.handle_key(KeyCode::Enter),
@@ -308,7 +311,11 @@ mod tests {
         flow.handle_key(KeyCode::Char(' '));
         flow.handle_key(KeyCode::Down);
         flow.handle_key(KeyCode::Enter);
-        assert_eq!(flow.handle_key(KeyCode::Char('4')), Step::Stay, "done row");
+        assert_eq!(
+            flow.handle_key(KeyCode::Char('4')),
+            Step::NextQuestion,
+            "done row"
+        );
         flow.handle_key(KeyCode::Char('3'));
         assert_eq!(
             flow.own_words("  in redis  "),
@@ -325,6 +332,18 @@ mod tests {
         assert_eq!(flow.handle_key(KeyCode::Char('3')), Step::OwnWords);
         assert_eq!(flow.own_words("  "), Step::Stay, "an empty answer waits");
         assert_eq!(flow.handle_key(KeyCode::Esc), Step::Decline);
+    }
+
+    #[test]
+    fn an_own_words_answer_advances_to_the_next_question() {
+        let mut flow = flow(false);
+        assert_eq!(flow.handle_key(KeyCode::Char('3')), Step::OwnWords);
+        assert_eq!(flow.own_words("  in redis  "), Step::NextQuestion);
+        assert_eq!(flow.title(), "Store (2 of 2)");
+        assert_eq!(
+            flow.handle_key(KeyCode::Char('2')),
+            Step::Done(vec![vec!["in redis".into()], vec!["Memory".into()]])
+        );
     }
 
     #[test]

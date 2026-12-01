@@ -94,6 +94,13 @@ impl InputState {
         self.content.shell
     }
 
+    /// Put a shell command that never reached the worker back into the
+    /// prompt and re-arm the shell escape so the next submit runs it.
+    pub(crate) fn restore_shell_command(&mut self, command: &str) {
+        self.splice(0, 0, command);
+        self.content.shell = true;
+    }
+
     /// Current prompt-input text.
     #[must_use]
     pub fn text(&self) -> &str {

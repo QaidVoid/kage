@@ -378,11 +378,18 @@ fn completion_hides_the_card_but_leaves_unread_attention_visible() {
 }
 
 #[test]
-fn approval_feedback_paste_outranks_open_notification_history() {
+fn approval_feedback_paste_keeps_the_draft() {
     let (mut app, rx, events) = app_with_events();
     type_str(&mut app, "keep my draft");
     app.open_notifications();
     feed(&mut app, &events, vec![permission_request("c1", 1)]);
+    assert!(app.notifications_overlay.is_some());
+    assert!(
+        app.approval_panel.is_none(),
+        "the panel waits for the notification history to close"
+    );
+    app.notifications_overlay = None;
+    assert!(app.drain_engine_events());
     let ready = Instant::now() + crate::overlay::approval::TYPE_AHEAD_GUARD;
     app.approval_key_at(key('t'), ready);
     assert!(app.approval_panel.as_ref().unwrap().in_feedback());

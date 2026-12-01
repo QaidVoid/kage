@@ -159,6 +159,122 @@ fn the_approval_panel_replaces_the_input_below_the_buffer() {
 }
 
 #[test]
+fn plan_mode_reviews_each_command_separately() {
+    let (mut app, rx, events) = app_with_events();
+    lock(app.session_usage.as_ref().unwrap()).plan = true;
+    feed(
+        &mut app,
+        &events,
+        vec![permission_request("c1", 1), permission_request("c2", 2)],
+    );
+
+    app.answer_permission(PermissionDecision::AllowSession);
+    assert_eq!(
+        resolutions(&rx),
+        [RunRequest::ResolvePermission {
+            request_id: kage_core::protocol::RequestId(1),
+            decision: PermissionDecision::AllowSession,
+        }]
+    );
+    assert!(
+        app.approval_panel.is_some(),
+        "the next command still needs a review"
+    );
+    assert_eq!(
+        app.pending_permission.as_ref().unwrap().request_id,
+        kage_core::protocol::RequestId(2)
+    );
+}
+
+#[test]
+fn allow_session_only_answers_the_requesting_agent() {
+    let (mut app, rx, events) = app_with_events();
+    let first = spawn_agent(&mut app, &events, "a1", "explore");
+    let second = spawn_agent(&mut app, &events, "a2", "explore");
+    send_to(&mut app, &events, first, vec![permission_request("c1", 1)]);
+    send_to(&mut app, &events, second, vec![permission_request("c2", 2)]);
+    assert_eq!(
+        app.pending_permission.as_ref().unwrap().request_id,
+        kage_core::protocol::RequestId(1)
+    );
+
+    app.answer_permission(PermissionDecision::AllowSession);
+    assert_eq!(
+        resolutions(&rx),
+        [RunRequest::ResolvePermission {
+            request_id: kage_core::protocol::RequestId(1),
+            decision: PermissionDecision::AllowSession,
+        }]
+    );
+    assert_eq!(
+        app.pending_permission.as_ref().unwrap().request_id,
+        kage_core::protocol::RequestId(2),
+        "the other agent's request waits for its own answer"
+    );
+}
+
+#[test]
+fn switching_sessions_clears_the_approval_on_screen() {
+    let (mut app, rx, events) = app_with_events();
+    feed(
+        &mut app,
+        &events,
+        vec![permission_request("c1", 1), permission_request("c2", 2)],
+    );
+    assert!(app.approval_panel.is_some());
+
+    app.session_adopted(kage_core::SessionId::new());
+
+    assert!(app.approval_panel.is_none());
+    assert!(app.pending_permission.is_none());
+    assert!(app.permission_queue.is_empty());
+    app.answer_permission(PermissionDecision::AllowOnce);
+    assert!(rx_idle(&rx), "the old session's request is not answered");
+}
+
+#[test]
+fn a_session_change_clears_the_approval_on_screen() {
+    let (mut app, _rx, events) = app_with_events();
+    let mine = kage_core::SessionId::new();
+    let changed = || kage_core::protocol::HostEvent::SessionChanged {
+        path: "/tmp/s.jsonl".into(),
+        title: None,
+        timeline: Vec::new(),
+        compacted_agents: Vec::new(),
+    };
+    events.send(envelope(mine, 1, changed())).unwrap();
+    app.drain_engine_events();
+    feed(&mut app, &events, vec![permission_request("c1", 1)]);
+    assert!(app.approval_panel.is_some());
+
+    let _ = app.send_request(RunRequest::CloneSession);
+    events
+        .send(envelope(kage_core::SessionId::new(), 1, changed()))
+        .unwrap();
+    app.drain_engine_events();
+
+    assert!(app.approval_panel.is_none());
+    assert!(app.pending_permission.is_none());
+    assert!(app.permission_queue.is_empty());
+}
+
+#[test]
+fn a_permission_request_waits_for_an_open_command_line() {
+    let (mut app, _rx, events) = app_with_events();
+    app.cmdline = Some(CommandLine::new());
+
+    feed(&mut app, &events, vec![permission_request("c1", 1)]);
+
+    assert!(app.approval_panel.is_none());
+    app.handle_key(key('x'));
+    assert_eq!(app.cmdline.as_ref().unwrap().text(), "x");
+
+    app.cmdline = None;
+    assert!(app.drain_engine_events());
+    assert!(app.approval_panel.is_some());
+}
+
+#[test]
 fn keys_right_after_the_panel_opens_are_dropped() {
     let (mut app, rx, events) = app_with_events();
     feed(&mut app, &events, vec![permission_request("c1", 1)]);

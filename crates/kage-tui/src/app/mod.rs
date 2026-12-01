@@ -696,6 +696,23 @@ impl Resolver for AppResolver<'_> {
     }
 }
 
+/// The draft a clipboard read belongs to: the focused view and the
+/// main-draft generation at request time. A completion whose pair no
+/// longer matches the live draft is stale and is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClipboardTarget {
+    focus: Option<kage_core::SessionId>,
+    generation: u64,
+}
+
+/// A finished OS-clipboard read, tagged with the draft that asked for
+/// it so a late result cannot land in another view.
+#[derive(Debug)]
+pub(crate) struct ClipboardAttach {
+    target: ClipboardTarget,
+    result: Result<crate::image::AttachedImage, String>,
+}
+
 /// Runtime state for the interactive TUI loop.
 pub struct App {
     /// The buffer on screen: [`Self::root_buffer`], or the buffer of the
@@ -1028,8 +1045,17 @@ pub struct App {
     /// on a background thread and sends the decoded attachment here;
     /// the run loop drains via [`App::drain_clipboard_attach`] so the
     /// input thread never waits on the clipboard.
-    attach_tx: std::sync::mpsc::Sender<Result<crate::image::AttachedImage, String>>,
-    attach_rx: std::sync::mpsc::Receiver<Result<crate::image::AttachedImage, String>>,
+    attach_tx: std::sync::mpsc::Sender<ClipboardAttach>,
+    attach_rx: std::sync::mpsc::Receiver<ClipboardAttach>,
+    /// Bumped whenever the main draft is replaced by a session change or
+    /// adoption, so a clipboard read requested for the old draft is
+    /// dropped instead of landing in the new one.
+    draft_generation: u64,
+    /// Requests that can move the main session onto a new id whose
+    /// `SessionChanged` has not arrived. A `SessionChanged` for a
+    /// different id is adopted only while this is nonzero, or when no
+    /// session is active yet.
+    expected_session_changes: usize,
     /// The overlay hosting the current plugin dialog, if any. A
     /// trait object so every `kage.ui.*` dialog (picker, confirm,
     /// input, editor) shares one hosting path.

@@ -126,21 +126,36 @@ impl App {
     /// on a background thread; the result surfaces through
     /// [`Self::drain_clipboard_attach`] on a later loop pass.
     pub(crate) fn request_clipboard_attach(&mut self) {
+        let target = self.clipboard_target();
         let tx = self.attach_tx.clone();
         std::thread::spawn(move || {
             let result = crate::image::clipboard_image()
                 .and_then(|bytes| crate::image::from_bytes(&bytes, "clipboard"));
-            let _ = tx.send(result);
+            let _ = tx.send(ClipboardAttach { target, result });
         });
     }
 
-    /// Drain completed async clipboard attaches. Success attaches the
+    /// The draft a clipboard read would land in now: the focused view
+    /// and the current main-draft generation.
+    pub(crate) fn clipboard_target(&self) -> ClipboardTarget {
+        ClipboardTarget {
+            focus: self.focus,
+            generation: self.draft_generation,
+        }
+    }
+
+    /// Drain completed async clipboard attaches. A completion for a
+    /// draft that is no longer live is dropped, so a delayed read never
+    /// fills another view or a replaced session. Success attaches the
     /// image and toasts; failure pushes the real reason inline so a
     /// setup that does not work is diagnosable, never a silent no-op.
     /// A read that lands after its agent finished is dropped: the
     /// draft is hidden and the agent takes no image.
     pub(crate) fn drain_clipboard_attach(&mut self) {
-        while let Ok(result) = self.attach_rx.try_recv() {
+        while let Ok(ClipboardAttach { target, result }) = self.attach_rx.try_recv() {
+            if target != self.clipboard_target() {
+                continue;
+            }
             if self.focused_read_only() {
                 self.notify_read_only_image();
                 continue;

@@ -102,6 +102,8 @@ impl App {
             pending_login: None,
             attach_tx,
             attach_rx,
+            draft_generation: 0,
+            expected_session_changes: 0,
             plugin_overlay: None,
             active_dialog: None,
             pending_tree_delete: None,

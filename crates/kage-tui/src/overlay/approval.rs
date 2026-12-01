@@ -277,7 +277,7 @@ impl ApprovalPanel {
     /// What a step of the questions does to the panel.
     fn step(&mut self, step: Step) -> ApprovalOutcome {
         match step {
-            Step::Stay => ApprovalOutcome::Stay,
+            Step::Stay | Step::NextQuestion => ApprovalOutcome::Stay,
             Step::OwnWords => {
                 self.feedback = Some(CommandLine::default());
                 ApprovalOutcome::Stay
@@ -845,6 +845,40 @@ mod tests {
         assert_eq!(
             panel.handle_key_at(key(KeyCode::Enter), now),
             ApprovalOutcome::Feedback("use ls -a".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_own_words_answer_closes_the_field_before_the_next_question() {
+        let at = Instant::now();
+        let input = json!({"questions": [
+            {"header": "Auth", "question": "Which auth?",
+             "options": [{"label": "OAuth"}, {"label": "Keys"}]},
+            {"header": "Store", "question": "Where?",
+             "options": [{"label": "Disk"}, {"label": "Memory"}]}
+        ]});
+        let mut panel = ApprovalPanel::new(ASK_USER_QUESTION_TOOL, &input, None, at);
+        let now = at + Duration::from_millis(500);
+        assert_eq!(
+            panel.handle_key_at(key(KeyCode::Char('3')), now),
+            ApprovalOutcome::Stay
+        );
+        assert!(panel.in_feedback());
+        for c in "in redis".chars() {
+            panel.handle_key_at(key(KeyCode::Char(c)), now);
+        }
+        assert_eq!(
+            panel.handle_key_at(key(KeyCode::Enter), now),
+            ApprovalOutcome::Stay
+        );
+        assert!(!panel.in_feedback(), "the answer field closes on advance");
+        assert!(rows(&panel, 80, 0)[0].contains("Store (2 of 2)"));
+        assert_eq!(
+            panel.handle_key_at(key(KeyCode::Char('2')), now),
+            ApprovalOutcome::Answer(Some(vec![
+                vec!["in redis".to_owned()],
+                vec!["Memory".to_owned()]
+            ]))
         );
     }
 

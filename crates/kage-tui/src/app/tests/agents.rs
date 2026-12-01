@@ -1259,9 +1259,17 @@ fn the_agents_overlay_fits_80_by_24_and_stays_live() {
         "{rows:#?}"
     );
     assert!(
+        !rows.iter().any(|r| r.contains("Run this command?")),
+        "the approval panel waits for the overlay to close: {rows:#?}"
+    );
+
+    app.agents_overlay = None;
+    assert!(app.drain_engine_events());
+    let rows = rendered(&mut app, 80, 24);
+    assert!(
         rows.iter()
             .any(|r| r.contains("general: general task \u{b7} Run this command?")),
-        "the approval panel shows under the overlay: {rows:#?}"
+        "the approval panel shows once the overlay closes: {rows:#?}"
     );
 }
 
@@ -2995,14 +3003,17 @@ fn read_only_clipboard_attach_result_does_not_land_in_the_hidden_draft() {
     assert!(app.focused_read_only());
 
     app.attach_tx
-        .send(Ok(crate::image::AttachedImage {
-            source: kage_core::MediaSource::Base64 {
-                data: "AAAA".into(),
-            },
-            mime: "image/png".into(),
-            label: "clipboard".into(),
-            bytes: 3,
-        }))
+        .send(crate::app::ClipboardAttach {
+            target: app.clipboard_target(),
+            result: Ok(crate::image::AttachedImage {
+                source: kage_core::MediaSource::Base64 {
+                    data: "AAAA".into(),
+                },
+                mime: "image/png".into(),
+                label: "clipboard".into(),
+                bytes: 3,
+            }),
+        })
         .unwrap();
     app.drain_clipboard_attach();
 
@@ -3011,6 +3022,72 @@ fn read_only_clipboard_attach_result_does_not_land_in_the_hidden_draft() {
         0,
         "a late clipboard read must not attach to the hidden draft"
     );
+    assert_eq!(app.input.text(), "");
+}
+
+fn clipboard_image() -> crate::image::AttachedImage {
+    crate::image::AttachedImage {
+        source: kage_core::MediaSource::Base64 {
+            data: "AAAA".into(),
+        },
+        mime: "image/png".into(),
+        label: "clipboard".into(),
+        bytes: 3,
+    }
+}
+
+#[test]
+fn a_late_clipboard_image_lands_in_the_draft_that_asked_for_it() {
+    let (mut app, _rx, _events, child) = focused_app();
+    app.set_focus(None);
+    let target = app.clipboard_target();
+    app.focus_agent(child);
+
+    app.attach_tx
+        .send(crate::app::ClipboardAttach {
+            target,
+            result: Ok(clipboard_image()),
+        })
+        .unwrap();
+    app.drain_clipboard_attach();
+    assert_eq!(
+        app.input.attached().len(),
+        0,
+        "the focused agent draft must not take the main draft's image"
+    );
+
+    app.set_focus(None);
+    assert_eq!(
+        app.input.attached().len(),
+        0,
+        "a stale image must not follow the focus back to the main draft"
+    );
+
+    app.attach_tx
+        .send(crate::app::ClipboardAttach {
+            target: app.clipboard_target(),
+            result: Ok(clipboard_image()),
+        })
+        .unwrap();
+    app.drain_clipboard_attach();
+    assert_eq!(app.input.attached().len(), 1);
+}
+
+#[test]
+fn a_late_clipboard_image_is_dropped_when_the_main_session_changes() {
+    let (mut app, _rx, _events) = app_with_events();
+    let target = app.clipboard_target();
+
+    app.session_adopted(kage_core::SessionId::new());
+    app.attach_tx
+        .send(crate::app::ClipboardAttach {
+            target,
+            result: Ok(clipboard_image()),
+        })
+        .unwrap();
+    app.drain_clipboard_attach();
+
+    assert_eq!(app.input.attached().len(), 0);
     assert_eq!(app.input.text(), "");
 }
 

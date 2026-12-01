@@ -23,6 +23,7 @@ pub mod context_menu;
 pub mod editor;
 pub mod help;
 pub mod input;
+pub mod ivy;
 pub mod notifications;
 pub mod picker;
 pub mod question;

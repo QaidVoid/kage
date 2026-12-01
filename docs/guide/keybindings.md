@@ -28,6 +28,7 @@ switch modes or panes.
 | `ctrl+t`         | Open the agents overlay                     |
 | `ctrl+f`         | Search the conversation (Insert mode or modeless) |
 | `f3`             | Open the message jump picker (type to filter, `enter` jumps) |
+| `f4`             | Open the file picker (type to filter, `enter` inserts the path) |
 | `alt+p` / `alt+n` | Jump to the previous / next block          |
 | `ctrl+n`         | Jump to the next block                      |
 | `ctrl+o`         | Toggle fold on the focused block            |
@@ -246,7 +247,8 @@ on an idle, empty modeless prompt.
 ## pickers and overlays
 
 The model picker (`ctrl+p`), the session picker (`ctrl+s`), the jump
-picker (`f3`) and the other lists share these keys. Type to filter.
+picker (`f3`), the file picker (`f4`) and the other lists share these
+keys. Type to filter.
 
 | Key | Effect |
 | --- | --- |
@@ -505,6 +507,7 @@ These action names work after `action:`:
 | navigation | `CyclePane`            | cycle pane focus (input / buffer) |
 | overlays   | `OpenModelPicker`      | open the model picker             |
 | overlays   | `OpenSessionPicker`    | open the session picker           |
+| overlays   | `OpenIvyPicker`        | open the file picker              |
 | overlays   | `OpenJumpPicker`       | open the message jump picker      |
 | overlays   | `OpenHelp`             | open the keyboard reference       |
 | overlays   | `OpenAgents`           | open the agents overlay           |

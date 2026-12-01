@@ -499,6 +499,7 @@ impl App {
             && self.cmdline.is_none()
             && self.search_line.is_none()
             && self.picker.is_none()
+            && !self.ivy_open()
             && self.settings_overlay.is_none()
             && self.session_tree.is_none()
             && self.agents_overlay.is_none()
@@ -508,6 +509,7 @@ impl App {
             && self.notifications_overlay.is_none()
             && self.plugin_overlay.is_none();
         let picker = self.picker.as_mut();
+        let ivy = self.ivy.as_mut();
         let settings_overlay = self.settings_overlay.as_mut();
         let session_tree = self.session_tree.as_mut();
         let help_overlay = self.help_overlay.as_mut();
@@ -599,6 +601,9 @@ impl App {
                 }
                 if let Some(help) = help_overlay {
                     crate::overlay::widget::paint_modal(frame, help, above_input);
+                }
+                if let Some(panel) = ivy.filter(|panel| panel.is_open()) {
+                    crate::overlay::widget::paint_modal(frame, panel, above_input);
                 }
                 if let Some(completion) = input_completion {
                     completion.render(frame, box_regions);

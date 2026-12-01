@@ -109,6 +109,7 @@ pub fn action(name: &str, arg: Option<i64>) -> Option<InputAction> {
         "Yank" => InputAction::Yank,
         "ClearSelection" => InputAction::ClearSelection,
         "OpenModelPicker" => InputAction::OpenModelPicker,
+        "OpenIvyPicker" => InputAction::OpenIvyPicker,
         "OpenSessionPicker" => InputAction::OpenSessionPicker,
         "SearchNext" => InputAction::SearchNext,
         "SearchPrev" => InputAction::SearchPrev,

@@ -204,6 +204,10 @@ impl App {
                 }
                 None
             }
+            "ivy" => {
+                self.open_ivy_file_picker();
+                None
+            }
             "fold" => {
                 if rest == "all" {
                     self.set_all_folds(true);

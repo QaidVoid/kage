@@ -60,5 +60,5 @@ highlight group (see [themes](/guide/themes)). `kage.action.TogglePlanMode`
 is the action `shift+tab` runs, so a config can bind it elsewhere:
 
 ```lua
-kage.keymap.set("g", "<F4>", kage.action.TogglePlanMode, { desc = "plan mode" })
+kage.keymap.set("g", "<F7>", kage.action.TogglePlanMode, { desc = "plan mode" })
 ```

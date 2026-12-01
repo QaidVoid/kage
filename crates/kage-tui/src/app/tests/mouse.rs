@@ -306,6 +306,10 @@ fn modal_open_reflects_every_modal_field() {
     assert!(app.modal_open());
     app.picker = None;
 
+    app.ivy = Some(crate::overlay::IvyPanel::new("files", Vec::new()));
+    assert!(app.modal_open());
+    app.ivy = None;
+
     app.session_tree = Some(SessionTreeOverlay::new(Vec::new()));
     assert!(app.modal_open());
     app.session_tree = None;

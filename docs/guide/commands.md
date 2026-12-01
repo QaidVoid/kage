@@ -38,6 +38,7 @@ The table lists every built-in command.
 | Command                   | What it does                                    |
 | ------------------------- | ----------------------------------------------- |
 | `/model [id]`             | Switch the active model (`provider/model`). Without an id, open the model picker. |
+| `/ivy`                    | Open the file picker: type to filter, `enter` inserts the selected path into the prompt |
 | `/usage` | Show the session's token usage (input, output, cache, cost) and a context window bar as a block in the conversation |
 | `/new`                    | Start a fresh empty session, keeping the current model |
 | `/compact`                | Run a compaction pass right now                 |

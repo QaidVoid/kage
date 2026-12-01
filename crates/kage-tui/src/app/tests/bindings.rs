@@ -762,6 +762,7 @@ fn insert_and_modeless_scroll_and_focus_keys() {
             (alt('p'), InputAction::FocusPrev),
             (alt('n'), InputAction::FocusNext),
             (code(KeyCode::F(3)), InputAction::OpenJumpPicker),
+            (code(KeyCode::F(4)), InputAction::OpenIvyPicker),
             (ctrl('v'), InputAction::AttachClipboardImage),
         ] {
             assert_eq!(routes(&mut app, k), input(action), "{modeless} {k:?}");

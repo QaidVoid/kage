@@ -277,8 +277,8 @@ pub fn prefix_before_cursor(text: &str, cursor: usize) -> &str {
 /// up, so a huge tree cannot stall a keystroke.
 const FILE_WALK_CAP: usize = 20_000;
 
-/// Most `@file` or `@server:` candidates handed to the popup.
-const FILE_RESULT_CAP: usize = 50;
+/// Most candidates a popup or panel shows at once.
+pub(crate) const FILE_RESULT_CAP: usize = 50;
 
 /// Built-in `@file` completion: the bottom of the provider stack.
 ///
@@ -353,6 +353,46 @@ pub fn file_completions(
             }
         })
         .collect()
+}
+
+/// Workdir-relative paths the modal file picker lists.
+///
+/// The walk honors `.gitignore` / `.kageignore`, stops at the same
+/// scan cap as [`file_completions`], and returns the entries with the
+/// shortest paths first. Each entry is the slashed path and whether it
+/// is a directory.
+#[must_use]
+pub fn file_entries(workdir: &std::path::Path) -> Vec<(String, bool)> {
+    let mut builder = ignore::WalkBuilder::new(workdir);
+    builder.add_custom_ignore_filename(".kageignore");
+
+    let mut entries: Vec<(String, bool)> = Vec::new();
+    for (scanned, entry) in builder.build().enumerate() {
+        if scanned >= FILE_WALK_CAP {
+            break;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(rel) = entry.path().strip_prefix(workdir) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() || rel.to_str().is_none() {
+            continue;
+        }
+        let rel = kage_core::fsutil::slashed(rel);
+        let is_dir = entry
+            .file_type()
+            .is_some_and(|entry_type| entry_type.is_dir());
+        entries.push((rel, is_dir));
+    }
+    entries.sort_by(|left, right| {
+        left.0
+            .len()
+            .cmp(&right.0.len())
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    entries
 }
 
 /// Built-in `@server:` completion for MCP resources.

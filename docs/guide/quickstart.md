@@ -147,6 +147,7 @@ last approval. See [permissions](/guide/permissions#approving-in-the-tui).
 - `alt+p` / `alt+n` focus the previous / next block
 - `ctrl+o` folds or unfolds the focused block
 - `f3` opens the message jump picker
+- `f4` opens the file picker
 - `ctrl+f` searches the conversation
 - the mouse wheel scrolls, and dragging selects and copies text
 

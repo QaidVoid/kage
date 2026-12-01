@@ -168,12 +168,13 @@ impl App {
     }
 
     /// Handle a bracketed paste. Route the text to the active surface
-    /// first: the approval panel, a plugin overlay's `handle_paste`,
-    /// the `:` cmdline, or the `/` search line. A modal that does not
-    /// accept text swallows the paste so it cannot land in the hidden
-    /// main input and silently vanish. Only the main composer treats a
-    /// pasted path to an existing image (a drag-drop, or a copied
-    /// file) as an attachment, and only a truly empty paste as a
+    /// first: the approval panel, the file picker, a plugin overlay's
+    /// `handle_paste`, the `:` cmdline, or the `/` search line. A
+    /// modal that does not accept text swallows the paste so it cannot
+    /// land in the hidden main input and silently vanish. Only the
+    /// main composer treats a pasted path to an existing image (a
+    /// drag-drop, or a copied file) as an attachment, and only a
+    /// truly empty paste as a
     /// clipboard image attempt; whitespace is ordinary prompt text.
     /// With no overlay open the main input receives the text verbatim,
     /// except on a read-only view, which has no input to receive it.
@@ -182,6 +183,9 @@ impl App {
     pub(crate) fn handle_paste(&mut self, text: &str) {
         if let Some(panel) = self.approval_panel.as_mut() {
             panel.paste(text);
+            return;
+        }
+        if self.paste_into_ivy(text) {
             return;
         }
         if let Some(overlay) = self.plugin_overlay.as_mut() {

@@ -236,7 +236,7 @@ mapping in `i` or `g` would catch it while you type.
 `kage.action` holds: `Cancel`, `BeginCommand`, `BeginSearch`,
 `ScrollToTop`, `ScrollToBottom`, `ToggleFold`, `UnfoldAll`, `FoldAll`,
 `Yank`, `ClearSelection`, `OpenModelPicker`, `OpenSessionPicker`,
-`SearchNext`, `SearchPrev`, `YankFocusedBlock`,
+`OpenIvyPicker`, `SearchNext`, `SearchPrev`, `YankFocusedBlock`,
 `CycleThinkingLevel`, `TogglePlanMode`, `CyclePane`, `FocusPrev`, `FocusNext`,
 `OpenHelp`, `OpenJumpPicker`, `AttachClipboardImage`, `EnterVisual`,
 `QueuePrompt`, `SteerNow`, `RecallPrompt`, `OpenAgents`, and the function

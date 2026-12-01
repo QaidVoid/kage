@@ -244,6 +244,10 @@ impl App {
             return self.dispatch_search_key(key);
         }
 
+        if self.ivy_open() {
+            return self.dispatch_ivy_key(key);
+        }
+
         if self.focused_read_only() {
             self.input_completion = None;
         }

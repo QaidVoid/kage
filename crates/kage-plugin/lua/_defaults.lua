@@ -41,6 +41,7 @@ local map, act = kage.keymap.set, kage.action
 map("g", "<C-p>", act.OpenModelPicker, { desc = "model picker", group = "general" })
 map("g", "<C-s>", act.OpenSessionPicker, { desc = "session picker", group = "general" })
 map("g", "<F3>", act.OpenJumpPicker, { desc = "jump to a message", group = "general" })
+map("g", "<F4>", act.OpenIvyPicker, { desc = "file picker", group = "general" })
 map("g", "<C-t>", act.OpenAgents, { desc = "agents", group = "general" })
 map("g", "<S-Tab>", act.TogglePlanMode, { desc = "toggle plan mode", group = "general" })
 map("g", "<M-t>", act.CycleThinkingLevel, { desc = "cycle thinking level", group = "general" })

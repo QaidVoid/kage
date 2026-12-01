@@ -205,8 +205,8 @@ impl App {
     /// The footer hint of the layer above the editor that takes the
     /// keys, in the order [`Self::dispatch_key`] offers them: a plugin
     /// dialog, the agents overlay, the approval panel, the context
-    /// menu, a picker or dialog, the `:` and search lines,
-    /// then the completion popup.
+    /// menu, a picker or dialog, the file picker, the `:` and search
+    /// lines, then the completion popup.
     fn layer_hint(&self) -> Option<String> {
         use crate::overlay::OverlayWidget;
         if let Some(overlay) = self.plugin_overlay.as_deref() {
@@ -230,6 +230,8 @@ impl App {
             Some(h)
         } else if let Some(t) = &self.todo_list_overlay {
             Some(t)
+        } else if let Some(panel) = self.ivy.as_ref().filter(|panel| panel.is_open()) {
+            Some(panel)
         } else {
             None
         };

@@ -20,6 +20,7 @@ mod commands;
 mod completion;
 mod dialogs;
 mod edits;
+mod ivy;
 mod mcp;
 mod mouse;
 mod notifications;

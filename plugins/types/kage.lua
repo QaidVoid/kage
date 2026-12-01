@@ -584,6 +584,7 @@
 ---@field Yank kage.Action Copy the active selection to the clipboard.
 ---@field ClearSelection kage.Action Drop the active selection.
 ---@field OpenModelPicker kage.Action Open the model picker.
+---@field OpenIvyPicker kage.Action Open the file picker.
 ---@field OpenSessionPicker kage.Action Open the session picker.
 ---@field SearchNext kage.Action Focus the next search match.
 ---@field SearchPrev kage.Action Focus the previous search match.

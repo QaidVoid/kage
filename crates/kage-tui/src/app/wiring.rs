@@ -24,6 +24,7 @@ impl App {
             model_choices: Vec::new(),
             picker: None,
             picker_kind: None,
+            ivy: None,
             session_scope_all: false,
             settings_overlay: None,
             session_tree: None,

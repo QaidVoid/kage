@@ -35,7 +35,7 @@ pub(crate) use crate::keymap::{
 pub(crate) use crate::layout::split;
 pub(crate) use crate::overlay::{
     ApprovalOutcome, CompletionAction, ContextAction, ContextMenu, ContextMenuOutcome,
-    InputCompletion, OverlayAction, OverlayPicker, SessionTreeOverlay, SessionTreeSource,
+    InputCompletion, IvyPanel, OverlayAction, OverlayPicker, SessionTreeOverlay, SessionTreeSource,
     SettingsOverlay, file_completions, prefix_before_cursor,
 };
 pub(crate) use crate::picker::PickItem;
@@ -748,6 +748,9 @@ pub struct App {
     /// Which picker is open, mirroring [`Self::picker`]. Used to
     /// dispatch the picked value to the right `RunRequest`.
     picker_kind: Option<PickerKind>,
+    /// Open modal file picker. Kept after it closes so reopening
+    /// restores the query and selection.
+    ivy: Option<IvyPanel>,
     /// Scope of the open session picker: `false` (default) shows only
     /// this directory's sessions; `true` shows all. Toggled in-picker
     /// with `Ctrl+A`.
@@ -1144,6 +1147,7 @@ mod chrome;
 mod editor;
 mod engine;
 mod events;
+mod ivy;
 mod keys;
 mod lifecycle;
 mod overlays;

@@ -322,6 +322,14 @@ pub(crate) static BUILTIN_COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "ivy",
+        aliases: &[],
+        description: "pick a file and insert its path into the prompt",
+        category: CommandCategory::Both,
+        args: &[],
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "usage",
         aliases: &[],
         description: "show session token usage and context window",
@@ -833,7 +841,7 @@ mod tests {
 
     #[test]
     fn builtin_registry_has_expected_command_count() {
-        assert_eq!(BUILTIN_COMMANDS.len(), 34);
+        assert_eq!(BUILTIN_COMMANDS.len(), 35);
     }
 
     #[test]

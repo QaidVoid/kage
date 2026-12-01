@@ -460,6 +460,7 @@ pub const ACTIONS: &[ActionDef] = &[
     action("Yank", "Copy the active selection to the clipboard."),
     action("ClearSelection", "Drop the active selection."),
     action("OpenModelPicker", "Open the model picker."),
+    action("OpenIvyPicker", "Open the file picker."),
     action("OpenSessionPicker", "Open the session picker."),
     action("SearchNext", "Focus the next search match."),
     action("SearchPrev", "Focus the previous search match."),
@@ -1107,7 +1108,7 @@ mod tests {
 
     #[test]
     fn actions_hold_the_rebindable_names() {
-        assert_eq!(ACTIONS.len(), 29);
+        assert_eq!(ACTIONS.len(), 30);
         for (i, a) in ACTIONS.iter().enumerate() {
             assert!(
                 ACTIONS[..i].iter().all(|b| b.name != a.name),

@@ -1,8 +1,8 @@
 //! In-TUI overlay surfaces.
 //!
 //! Overlays are interactive modals painted over the conversation
-//! buffer: model picker, session picker, settings dialog, login
-//! dialog, agents overlay. Every one of them implements
+//! buffer: model picker, session picker, file picker, settings
+//! dialog, login dialog, agents overlay. Every one of them implements
 //! [`OverlayWidget`], the shared render/input contract the App drives
 //! directly.
 //!
@@ -34,12 +34,15 @@ pub mod widget;
 
 pub use agents::{AgentsOverlay, AgentsRow, AgentsRowState};
 pub use approval::{ApprovalOutcome, ApprovalPanel};
-pub use completion::{CompletionAction, InputCompletion, file_completions, prefix_before_cursor};
+pub use completion::{
+    CompletionAction, InputCompletion, file_completions, file_entries, prefix_before_cursor,
+};
 pub use confirm::{Choice, ConfirmOverlay};
 pub use context_menu::{ContextAction, ContextMenu, ContextMenuOutcome};
 pub use editor::EditorOverlay;
 pub use help::HelpOverlay;
 pub use input::InputOverlay;
+pub use ivy::IvyPanel;
 pub use notifications::NotificationsOverlay;
 pub use picker::OverlayPicker;
 pub use session_tree::{SessionNode, SessionTreeOverlay, SessionTreeSource};

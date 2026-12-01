@@ -117,6 +117,8 @@ pub enum InputAction {
     RecallPrompt,
     /// Open the in-TUI model picker overlay.
     OpenModelPicker,
+    /// Open the modal file picker.
+    OpenIvyPicker,
     /// Open the in-TUI session picker overlay so the user can resume
     /// an earlier conversation in place.
     OpenSessionPicker,

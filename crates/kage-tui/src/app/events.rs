@@ -46,7 +46,7 @@ impl App {
     }
 
     /// Say that the agent on screen has finished and takes no input.
-    fn notify_read_only_prompt(&mut self) {
+    pub(crate) fn notify_read_only_prompt(&mut self) {
         let agent = self.focused_agent().unwrap_or("the agent");
         let text = format!("{agent} has finished; only a running agent can be steered");
         self.notify(text);
@@ -239,6 +239,7 @@ impl App {
                 self.trip_cancel();
             }
             InputAction::OpenModelPicker => self.open_model_picker(),
+            InputAction::OpenIvyPicker => self.open_ivy_file_picker(),
             InputAction::FocusPrev => {
                 let mut buf = lock(&self.buffer);
                 buf.focus_prev_any();
@@ -337,6 +338,7 @@ impl App {
     pub(crate) fn modal_open(&self) -> bool {
         self.plugin_overlay.is_some()
             || self.picker.is_some()
+            || self.ivy.as_ref().is_some_and(IvyPanel::is_open)
             || self.settings_overlay.is_some()
             || self.session_tree.is_some()
             || self.agents_overlay.is_some()

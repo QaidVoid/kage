@@ -6,6 +6,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use serde_json::json;
+use unicode_width::UnicodeWidthChar;
 
 use super::*;
 use crate::buffer::Buffer;
@@ -71,6 +72,16 @@ fn wrap_packs_rows_by_display_width_not_char_count() {
 }
 
 #[test]
+fn wrap_keeps_a_zwj_emoji_whole_at_a_row_boundary() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let text = format!("ab{family}c");
+    let rows = wrap_input_rows(&text, 3);
+    let rendered: Vec<&str> = rows.iter().map(|(s, e)| &text[*s..*e]).collect();
+    let second = format!("{family}c");
+    assert_eq!(rendered, vec!["ab", second.as_str()]);
+}
+
+#[test]
 fn visual_cursor_col_counts_display_width() {
     // Cursor after the first glyph sits at column 2 (its display
     // width), not column 1 (its char count), so the terminal cursor
@@ -84,6 +95,15 @@ fn truncate_to_width_never_exceeds_cell_budget() {
     let out = truncate_to_width("\u{4f60}\u{597d}\u{4e16}\u{754c}", 5, "\u{2026}");
     assert_eq!(out, "\u{4f60}\u{597d}\u{2026}");
     assert!(out.width() <= 5, "got {out:?} at {} cols", out.width());
+}
+
+#[test]
+fn truncate_to_width_keeps_a_grapheme_cluster_whole() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let text = format!("{family}z");
+    assert_eq!(truncate_to_width(&text, 2, ""), family);
+    assert_eq!(truncate_to_width(&text, 1, ""), "");
+    assert_eq!(truncate_to_width("e\u{301}xy", 2, "."), "e\u{301}.");
 }
 
 #[test]
@@ -123,6 +143,22 @@ fn block_wrap_breaks_at_word_boundary_when_word_fits() {
     let rows = split_line_into_rows(line, 10);
     let texts: Vec<String> = rows.iter().map(|r| row_text(r)).collect();
     assert_eq!(texts, vec!["hello", "world"]);
+}
+
+#[test]
+fn block_wrap_keeps_a_leading_space_on_the_first_row() {
+    let line = Line::from(Span::raw(" abcdefgh"));
+    let rows = split_line_into_rows(line, 5);
+    let texts: Vec<String> = rows.iter().map(|r| row_text(r)).collect();
+    assert_eq!(texts, vec![" abcd", "efgh"]);
+}
+
+#[test]
+fn block_wrap_does_not_emit_an_empty_row_at_a_leading_space() {
+    let line = Line::from(Span::raw("aaaaa bcdef"));
+    let rows = split_line_into_rows(line, 5);
+    let texts: Vec<String> = rows.iter().map(|r| row_text(r)).collect();
+    assert_eq!(texts, vec!["aaaaa", " bcde", "f"]);
 }
 
 #[test]
@@ -170,6 +206,31 @@ fn block_wrap_uses_display_width_not_char_count() {
         );
     }
     assert_eq!(rows.len(), 2, "6 wide glyphs at 6 cols is 2 rows of 3");
+}
+
+#[test]
+fn block_wrap_checks_the_prospective_width_before_adding_a_glyph() {
+    let line = Line::from(Span::raw("aaaa\u{754c}z"));
+    let rows = split_line_into_rows(line, 5);
+    let texts: Vec<String> = rows.iter().map(|r| row_text(r)).collect();
+    assert_eq!(texts, vec!["aaaa", "\u{754c}z"]);
+    for r in &rows {
+        let cells: usize = row_text(r)
+            .chars()
+            .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
+            .sum();
+        assert!(cells <= 5, "row {:?} is {cells} cols", row_text(r));
+    }
+}
+
+#[test]
+fn block_wrap_keeps_a_zwj_emoji_whole_at_a_row_boundary() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let text = format!("ab{family}c");
+    let rows = split_line_into_rows(Line::from(Span::raw(text.clone())), 3);
+    let texts: Vec<String> = rows.iter().map(|r| row_text(r)).collect();
+    let second = format!("{family}c");
+    assert_eq!(texts, vec!["ab", second.as_str()]);
 }
 
 #[test]
@@ -477,6 +538,29 @@ fn a_single_paragraph_streamed_word_by_word_shows_every_word() {
 fn push_read(buffer: &mut Buffer, id: &str, path: &str) {
     buffer.push_tool_call(id, "read", json!({"path": path}));
     buffer.push_tool_result(id, "contents", false);
+}
+
+#[test]
+fn a_scrolled_read_is_highlighted_past_the_first_screen() {
+    let mut buffer = Buffer::new();
+    buffer.push_tool_call("r1", "read", json!({"path": "big.rs"}));
+    let body: String = (0..200)
+        .map(|i| format!("fn f{i}() {{}}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    buffer.push_tool_result("r1", body, false);
+    assert!(buffer.toggle_fold(0), "read row should unfold");
+    let topo = buffer.tool_topology();
+    let registry = kage_core::sync::read(crate::view::registry::global());
+    let lines = build_block_lines(&buffer, 0, 80, &topo, Emphasis::None, &registry);
+    assert!(lines.len() > 150, "{}", lines.len());
+    let deep = &lines[150];
+    assert!(
+        deep.spans
+            .iter()
+            .any(|s| s.content == "fn" && s.style.fg.is_some()),
+        "deep read row is not highlighted: {deep:?}"
+    );
 }
 
 #[test]

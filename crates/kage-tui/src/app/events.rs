@@ -25,7 +25,7 @@ impl App {
                 return None;
             }
             let registry = self.command_registry();
-            match self.run_command_validated(line, &registry) {
+            match self.run_command_validated_queued(line, &registry, queue) {
                 CommandResult::Done(exit) => return exit,
                 CommandResult::ValidationError(msg) => {
                     self.input.splice(0, 0, &text);
@@ -34,7 +34,7 @@ impl App {
                 }
             }
         }
-        let queue = queue || self.mcp_expands(&text);
+        let queue = self.prompt_queue(&text, queue);
         if self.focus.is_some() && queue {
             self.input.splice(0, 0, &text);
             self.notify("subagents accept live steering only; queued prompts are not supported");

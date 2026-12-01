@@ -797,3 +797,36 @@ fn quote_token_quotes_only_whitespace_values_and_round_trips() {
     assert_eq!(tokens.len(), 1, "one token after quoting");
     assert_eq!(tokens[0].value, "my file.md");
 }
+
+#[test]
+fn token_end_reaches_the_end_of_a_quoted_token() {
+    let text = "/model \"my mo\" rest";
+    let start = text.find('"').unwrap();
+    let end = start + 6;
+    assert_eq!(&text[start..end], "\"my mo");
+    assert_eq!(token_end(text, start, end), text.find(" rest").unwrap());
+}
+
+#[test]
+fn token_end_reaches_the_end_of_an_unquoted_token() {
+    let text = "/model gpt-5 tail";
+    let start = text.find("gpt").unwrap();
+    let end = start + 3;
+    assert_eq!(token_end(text, start, end), start + 5);
+    assert_eq!(token_end(text, start, start + 5), start + 5);
+}
+
+#[test]
+fn token_end_handles_escaped_quotes_and_unterminated_tokens() {
+    let text = "\"say \\\"hi\\\"\" x";
+    assert_eq!(token_end(text, 0, 3), 12);
+    assert_eq!(token_end("\"open", 0, 2), 5);
+    assert_eq!(token_end("", 0, 0), 0);
+}
+
+#[test]
+fn token_end_leaves_an_invalid_range_unchanged() {
+    assert_eq!(token_end("\u{e9}", 1, 1), 1);
+    assert_eq!(token_end("abc", 2, 1), 1);
+    assert_eq!(token_end("abc", 0, 9), 9);
+}

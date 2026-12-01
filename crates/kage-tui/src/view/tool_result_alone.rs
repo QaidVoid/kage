@@ -61,7 +61,7 @@ impl BlockWidget for ToolResultAloneBlockWidget {
             output: &self.output,
             diff: None,
         };
-        tool_row_lines(&row, width, ctx.emphasis, ctx.row_budget)
+        tool_row_lines(&row, width, ctx.emphasis)
     }
 }
 
@@ -94,7 +94,6 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
-            row_budget: None,
         };
         let w = ToolResultAloneBlockWidget::from_block(&block).unwrap();
         let text: String = w

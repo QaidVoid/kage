@@ -733,8 +733,9 @@ pub(super) const CLASSES: &[Class] = &[
             "render; the rest follow the",
             "kind: `user` has `text`; `assistant` has `text` and `live`",
             "(the block is still streaming); `thinking` has `text`, `folded`",
-            "and `live`; `tool_call` has `name`, `input_summary`,",
-            "`input_pretty` and `folded`; `tool_result` has `name`,",
+            "and `live`; `tool_call` has `call_id`, `name`,",
+            "`input_summary`, `input_pretty`, `folded`, `phase` and",
+            "`progress`; `tool_result` has `name`,",
             "`output`, `is_error`, `folded` and `duration_ms`; a custom",
             "kind has `text` and `folded`.",
         ],
@@ -768,6 +769,21 @@ pub(super) const CLASSES: &[Class] = &[
                 name: "name?",
                 ty: "string",
                 doc: "Tool name, for tool_call and tool_result.",
+            },
+            Field {
+                name: "call_id?",
+                ty: "string",
+                doc: "Stable tool call id, for tool_call.",
+            },
+            Field {
+                name: "phase?",
+                ty: "string",
+                doc: "Lifecycle phase: streaming, queued, waiting, approved, running, done, failed, denied or interrupted; for tool_call.",
+            },
+            Field {
+                name: "progress?",
+                ty: "string",
+                doc: "Latest progress text, for tool_call.",
             },
             Field {
                 name: "input_summary?",

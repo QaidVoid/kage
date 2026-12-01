@@ -50,10 +50,11 @@ const HIGHLIGHT_BYTE_LIMIT: usize = 64 * 1024;
 
 thread_local! {
     /// Per-thread cache of highlight results keyed by a 64-bit hash
-    /// of `(text, marker, paired syntect theme)` where `marker`
-    /// distinguishes fenced-text vs extension-keyed renders. Rendering
-    /// happens on the main thread so a `RefCell` is sufficient; we
-    /// deliberately avoid a Mutex to keep the per-frame cost minimal.
+    /// of `(text, marker, paired syntect theme, fallback style)` where
+    /// `marker` distinguishes fenced-text vs extension-keyed renders.
+    /// Rendering happens on the main thread so a `RefCell` is
+    /// sufficient; we deliberately avoid a Mutex to keep the per-frame
+    /// cost minimal.
     static HIGHLIGHT_CACHE: RefCell<HighlightCache> = RefCell::new(HighlightCache::new());
 }
 
@@ -103,11 +104,12 @@ fn lines_size(lines: &[Line<'static>]) -> usize {
         .sum()
 }
 
-fn cache_key(text: &str, marker: &str, theme_name: &str) -> u64 {
+fn cache_key(text: &str, marker: &str, theme_name: &str, fallback: Style) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
     marker.hash(&mut h);
     theme_name.hash(&mut h);
+    fallback.hash(&mut h);
     h.finish()
 }
 
@@ -153,11 +155,12 @@ fn theme() -> &'static Theme {
 /// leading dot). Falls back to plain text styled with `fallback` when
 /// the extension is unknown. Each input line becomes one [`Line`].
 ///
-/// Results are cached per-thread on `(code, extension, paired theme)`;
-/// identical inputs reuse a previous render rather than re-running
-/// syntect each frame, and hits share one [`Arc`] instead of copying
-/// the lines. The cache holds at most [`CACHE_CAP`] entries and
-/// [`CACHE_BYTE_CAP`] bytes, evicting in FIFO order.
+/// Results are cached per-thread on `(code, extension, paired theme,
+/// fallback style)`; identical inputs reuse a previous render rather
+/// than re-running syntect each frame, and hits share one [`Arc`]
+/// instead of copying the lines. The cache holds at most
+/// [`CACHE_CAP`] entries and [`CACHE_BYTE_CAP`] bytes, evicting in
+/// FIFO order.
 #[must_use]
 pub fn highlight_extension(
     code: &str,
@@ -168,7 +171,7 @@ pub fn highlight_extension(
         return Arc::new(plain_lines(code, fallback));
     }
     let light = crate::theme::current().bg_is_light();
-    let key = cache_key(code, extension, syntect_theme_name(light));
+    let key = cache_key(code, extension, syntect_theme_name(light), fallback);
     cached_or(key, || {
         let ss = syntax_set();
         match ss.find_syntax_by_extension(extension) {
@@ -259,6 +262,17 @@ mod tests {
     }
 
     #[test]
+    fn the_fallback_style_is_part_of_the_cache_key() {
+        let red = Style::default().fg(Color::Red);
+        let blue = Style::default().fg(Color::Blue);
+        let code = "fallback cache probe";
+        let first = highlight_extension(code, "xyzz", red);
+        let second = highlight_extension(code, "xyzz", blue);
+        assert_eq!(first[0].spans[0].style.fg, Some(Color::Red));
+        assert_eq!(second[0].spans[0].style.fg, Some(Color::Blue));
+    }
+
+    #[test]
     fn highlight_extension_uses_known_syntax() {
         let lines = highlight_extension("fn main() {}", "rs", Style::default());
         assert_eq!(lines.len(), 1);
@@ -282,10 +296,23 @@ mod tests {
     #[test]
     fn cache_key_separates_paired_themes() {
         let text = "fn main() {}";
-        let dark = cache_key(text, "rs", syntect_theme_name(false));
-        let light = cache_key(text, "rs", syntect_theme_name(true));
+        let fallback = Style::default();
+        let dark = cache_key(text, "rs", syntect_theme_name(false), fallback);
+        let light = cache_key(text, "rs", syntect_theme_name(true), fallback);
         assert_ne!(dark, light);
-        assert_eq!(dark, cache_key(text, "rs", syntect_theme_name(false)));
+        assert_eq!(
+            dark,
+            cache_key(text, "rs", syntect_theme_name(false), fallback)
+        );
+    }
+
+    #[test]
+    fn cache_key_separates_fallback_styles() {
+        let text = "fn main() {}";
+        let theme = syntect_theme_name(false);
+        let red = cache_key(text, "rs", theme, Style::default().fg(Color::Red));
+        let blue = cache_key(text, "rs", theme, Style::default().fg(Color::Blue));
+        assert_ne!(red, blue);
     }
 
     #[test]

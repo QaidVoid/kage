@@ -66,15 +66,7 @@ pub fn render(buffer: &mut Buffer, width: u16, scope: TranscriptScope) -> String
         if topology.is_hidden(idx) {
             continue;
         }
-        let lines = build_block_lines(
-            buffer,
-            idx,
-            width,
-            &topology,
-            Emphasis::None,
-            &registry,
-            None,
-        );
+        let lines = build_block_lines(buffer, idx, width, &topology, Emphasis::None, &registry);
         let mut rows: Vec<String> = lines.iter().map(plain_text).collect();
         let first = rows.iter().position(|row| !row.is_empty());
         let last = rows.iter().rposition(|row| !row.is_empty());
@@ -102,10 +94,10 @@ pub fn render(buffer: &mut Buffer, width: u16, scope: TranscriptScope) -> String
     out.join("\n")
 }
 
-/// The text of `line` without its decoration spans or trailing
-/// spaces.
+/// The text of `line` without its decoration spans, terminal
+/// controls, or trailing spaces.
 fn plain_text(line: &Line<'_>) -> String {
-    let mut text: String = line
+    let raw: String = line
         .spans
         .iter()
         .filter(|span| {
@@ -117,8 +109,63 @@ fn plain_text(line: &Line<'_>) -> String {
         })
         .map(|span| span.content.as_ref())
         .collect();
+    let mut text = strip_controls(&raw);
     text.truncate(text.trim_end().len());
     text
+}
+
+/// Remove terminal control sequences and non-printing controls from
+/// `text`, keeping newlines and tabs. CSI, OSC, DCS, SOS, PM and APC
+/// sequences are consumed whole so their payload cannot leak into the
+/// printed transcript.
+fn strip_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => skip_escape(&mut chars),
+            '\n' | '\t' => out.push(c),
+            '\u{80}'..='\u{9f}' => {}
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Consume one escape sequence, leaving the iterator after its final
+/// byte. A lone ESC is dropped.
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.next() {
+        Some('[') => {
+            for c in chars.by_ref() {
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    break;
+                }
+            }
+        }
+        Some(']' | 'P' | 'X' | '^' | '_') => skip_string_sequence(chars),
+        Some('(' | ')' | '*' | '+' | '#' | '%') => {
+            chars.next();
+        }
+        Some(_) | None => {}
+    }
+}
+
+/// Consume an OSC or other string sequence up to BEL or ST.
+fn skip_string_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{7}' => break,
+            '\u{1b}' => {
+                if chars.peek() == Some(&'\\') {
+                    chars.next();
+                }
+                break;
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -217,6 +264,29 @@ mod tests {
         let text = render(&mut buf, 20, TranscriptScope::Full);
         assert!(text.lines().count() > 1, "{text:?}");
         assert!(text.lines().all(|l| l.len() <= 20), "{text:?}");
+    }
+
+    #[test]
+    fn transcript_strips_terminal_controls_and_keeps_ordinary_text() {
+        let mut buf = Buffer::new();
+        buf.push_custom(
+            "kage:error",
+            "before\u{1b}]52;c;Y2xpcGJvYXJk\u{7}after",
+            false,
+        );
+        buf.push_user("prompt\u{1b}[2Jwith csi\rtext");
+        buf.append_assistant_delta("answer\u{1b}Pdcs payload\u{1b}\\kept\u{7}");
+        buf.finish_streaming();
+        let text = render(&mut buf, 80, TranscriptScope::Full);
+        assert!(text.contains("beforeafter"), "{text:?}");
+        assert!(text.contains("promptwith csitext"), "{text:?}");
+        assert!(text.contains("answerkept"), "{text:?}");
+        assert!(
+            !text
+                .chars()
+                .any(|c| c == '\u{1b}' || c == '\u{7}' || c == '\r'),
+            "{text:?}"
+        );
     }
 
     #[test]

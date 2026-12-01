@@ -92,7 +92,19 @@ pub fn from_bytes(bytes: &[u8], label: impl Into<String>) -> Result<AttachedImag
 /// [`from_bytes`] rejects its contents. A file that is not an image
 /// is pointed at `@` mentions, which include text files.
 pub fn load_path(path: &Path) -> Result<AttachedImage, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "image is larger than {}",
+            human_bytes(MAX_IMAGE_BYTES)
+        ));
+    }
     let label = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -292,6 +304,16 @@ mod tests {
         );
         let big = vec![0u8; MAX_IMAGE_BYTES + 1];
         assert!(from_bytes(&big, "x").unwrap_err().contains("max"));
+    }
+
+    #[test]
+    fn load_path_rejects_an_oversize_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.png");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_IMAGE_BYTES as u64 + 1024).unwrap();
+        let err = load_path(&path).unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
     }
 
     #[test]

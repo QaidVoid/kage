@@ -124,6 +124,12 @@ impl OverlayWidget for ConfirmOverlay {
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             return OverlayAction::Close;
         }
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            return OverlayAction::Stay;
+        }
         match key.code {
             KeyCode::Esc => OverlayAction::Close,
             KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
@@ -203,6 +209,20 @@ mod tests {
         assert_eq!(
             action,
             OverlayAction::Resolve(serde_json::Value::Bool(false))
+        );
+    }
+
+    #[test]
+    fn modified_y_and_n_are_ignored() {
+        let mut c = ConfirmOverlay::new("ok?", "msg");
+        let ctrl_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
+        assert_eq!(c.handle_key(ctrl_y), OverlayAction::Stay);
+        let alt_n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT);
+        assert_eq!(c.handle_key(alt_n), OverlayAction::Stay);
+        let shift_y = KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT);
+        assert_eq!(
+            c.handle_key(shift_y),
+            OverlayAction::Resolve(serde_json::Value::Bool(true))
         );
     }
 

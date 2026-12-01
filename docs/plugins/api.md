@@ -322,14 +322,16 @@ instead of a custom one to re-skin a built-in block type:
 | `user`        | `{ text }`                         |
 | `assistant`   | `{ text, live }`                   |
 | `thinking`    | `{ text, folded, live }`           |
-| `tool_call`   | `{ name, input_summary, input_pretty, folded }` (unpaired) |
+| `tool_call`   | `{ call_id, name, input_summary, input_pretty, folded, phase, progress }` (unpaired) |
 | `tool_result` | `{ name, output, is_error, folded, duration_ms }` (orphan) |
 | `custom`      | default `{ kind, text, folded }` fallback for any unhandled custom kind |
 
 Every payload also carries `kind` and `width`. `tool_call` and
 `tool_result` overrides only affect *unpaired* tool blocks. A merged
 call and result pair spans two blocks and cannot be overridden through
-this single-block path.
+this single-block path. A `tool_call` payload also carries `phase`
+(`streaming`, `queued`, `waiting`, `approved`, `running`, `done`,
+`failed`, `denied` or `interrupted`) and the latest `progress` text.
 
 While your output for a block is still being computed, an override of
 a built-in kind paints the built-in widget, so a streaming `assistant`

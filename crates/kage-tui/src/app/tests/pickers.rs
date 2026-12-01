@@ -236,6 +236,21 @@ fn settings_thinking_level_ignores_unknown_values() {
 }
 
 #[test]
+fn a_failed_settings_save_leaves_the_live_value_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    let before = lock(&app.options).get("thinking_level").cloned();
+    app.apply_settings_at(
+        &serde_json::json!({ "thinking_level": "high" }),
+        Some(dir.path().to_path_buf()),
+    );
+    assert_eq!(lock(&app.options).get("thinking_level").cloned(), before);
+    assert_error_notification(&app, "save failed");
+}
+
+#[test]
 fn model_picker_renders_its_login_note() {
     let mut app = defaults_app();
     app.set_model_choices(vec![PickItem::simple("fake:m")]);

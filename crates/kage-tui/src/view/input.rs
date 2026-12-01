@@ -3,6 +3,7 @@
 use super::*;
 
 use ratatui::widgets::{Block, BorderType, Borders};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Width in cells of the prompt column: a space, the glyph and a
 /// space. The glyph is painted on the first logical line only, so it
@@ -745,10 +746,10 @@ fn build_input_body_lines(
 ///   empty logical line still produces one zero-length row so a
 ///   trailing newline grows the input.
 /// - Within a logical line, a row is filled greedily by display
-///   width. When the next character would overflow `body_width`, the
-///   row is cut at the most recent ASCII space (the space is consumed
-///   and not painted on either side); if no break point exists in the
-///   row, the cut is mid-character.
+///   width. When the next grapheme cluster would overflow
+///   `body_width`, the row is cut at the most recent ASCII space (the
+///   space is consumed and not painted on either side); if no break
+///   point exists in the row, the cut is at a grapheme boundary.
 /// - A "word" longer than `body_width` is split at `body_width`
 ///   display-column boundaries until it fits.
 pub(crate) fn wrap_input_rows(text: &str, body_width: u16) -> Vec<(usize, usize)> {
@@ -778,11 +779,10 @@ fn wrap_one_logical_line(
     let mut row_start_abs = line_start_abs;
     let mut row_width = 0usize;
     let mut last_space_abs: Option<usize> = None;
-    let mut byte_pos = line_start_abs;
-    for c in line.chars() {
-        let c_len = c.len_utf8();
-        let cw = UnicodeWidthChar::width(c).unwrap_or(0);
-        if row_width + cw > bw {
+    for (offset, grapheme) in line.grapheme_indices(true) {
+        let byte_pos = line_start_abs + offset;
+        let gw = grapheme.width();
+        if row_width > 0 && row_width + gw > bw {
             if let Some(sb) = last_space_abs.filter(|&s| s > row_start_abs) {
                 rows.push((row_start_abs, sb));
                 row_start_abs = sb + 1;
@@ -793,11 +793,10 @@ fn wrap_one_logical_line(
             row_width = line[(row_start_abs - line_start_abs)..(byte_pos - line_start_abs)].width();
             last_space_abs = None;
         }
-        if c == ' ' {
+        if grapheme == " " {
             last_space_abs = Some(byte_pos);
         }
-        byte_pos += c_len;
-        row_width += cw;
+        row_width += gw;
     }
     rows.push((row_start_abs, line_end_abs));
 }

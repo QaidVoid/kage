@@ -88,7 +88,7 @@ impl BlockWidget for ToolPairBlockWidget {
             output: &self.output,
             diff: self.diff.as_deref(),
         };
-        tool_row_lines(&row, width, ctx.emphasis, ctx.row_budget)
+        tool_row_lines(&row, width, ctx.emphasis)
     }
 }
 

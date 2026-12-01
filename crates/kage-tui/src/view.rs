@@ -37,19 +37,19 @@ pub use tool_result_alone::ToolResultAloneBlockWidget;
 pub use user::UserBlockWidget;
 pub use widget::{BlockWidget, RenderCtx, SelectionState};
 
+pub(crate) use crate::buffer::{Block, Buffer};
+pub(crate) use crate::cmdline::CommandLine;
+pub(crate) use crate::input::{InputState, Mode, Pane};
+pub(crate) use crate::layout::Regions;
+pub(crate) use crate::usage::SessionUsage;
 pub(crate) use ratatui::Frame;
 pub(crate) use ratatui::layout::{Alignment, Rect};
 pub(crate) use ratatui::style::{Color, Modifier, Style};
 pub(crate) use ratatui::text::{Line, Span};
 pub(crate) use ratatui::widgets::{Block as RtBlock, Paragraph, Wrap};
 pub(crate) use std::sync::Arc;
-pub(crate) use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-pub(crate) use crate::buffer::{Block, Buffer};
-pub(crate) use crate::cmdline::CommandLine;
-pub(crate) use crate::input::{InputState, Mode, Pane};
-pub(crate) use crate::layout::Regions;
-pub(crate) use crate::usage::SessionUsage;
+use unicode_segmentation::UnicodeSegmentation;
+pub(crate) use unicode_width::UnicodeWidthStr;
 
 /// Read-only snapshot of the live state the chrome needs to paint.
 /// Built fresh each frame from whatever the host has wired in.
@@ -434,8 +434,9 @@ pub fn input_body_width(width: u16) -> u16 {
 }
 
 /// Clip `s` to at most `max` display columns, appending `suffix`
-/// (counted against `max`) when anything was dropped. Measures cells,
-/// not chars, so wide text (CJK, emoji) never overruns its budget.
+/// (counted against `max`) when anything was dropped. Measures cells
+/// and keeps grapheme clusters whole, so wide or combined text never
+/// overruns its budget or splits a visible glyph.
 pub(crate) fn truncate_to_width(s: &str, max: usize, suffix: &str) -> String {
     if max == 0 {
         return String::new();
@@ -446,13 +447,13 @@ pub(crate) fn truncate_to_width(s: &str, max: usize, suffix: &str) -> String {
     let budget = max.saturating_sub(suffix.width());
     let mut out = String::new();
     let mut used = 0usize;
-    for c in s.chars() {
-        let cw = UnicodeWidthChar::width(c).unwrap_or(0);
-        if used + cw > budget {
+    for grapheme in s.graphemes(true) {
+        let gw = grapheme.width();
+        if used + gw > budget {
             break;
         }
-        out.push(c);
-        used += cw;
+        out.push_str(grapheme);
+        used += gw;
     }
     out.push_str(suffix);
     out

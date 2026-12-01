@@ -71,6 +71,14 @@ impl App {
         fresh
     }
 
+    /// Drain both redraw sources, evaluating each so a plugin redraw
+    /// that arrives alongside engine events is not left pending.
+    pub(crate) fn drain_redraw_sources(&mut self) -> bool {
+        let engine = self.drain_engine_events();
+        let plugin = self.take_plugin_redraw();
+        engine || plugin
+    }
+
     /// Drain any pending `kage.compact()` request and forward it as
     /// [`RunRequest::CompactNow`] to the worker. The optional prompt
     /// is currently advisory; a future compaction hook will receive it.
@@ -231,6 +239,7 @@ impl App {
         self.set_plugin_widgets(snapshot.widgets);
         self.set_plugin_autocomplete(snapshot.autocomplete);
         lock(&self.buffer).invalidate_all_heights();
+        self.theme_names_cache = None;
         if !snapshot.models.is_empty() {
             self.model_choices = snapshot.models;
         }

@@ -137,6 +137,26 @@ fn drain_plugin_refresh_reseeds_commands_and_widgets() {
 }
 
 #[test]
+fn engine_events_do_not_short_circuit_a_plugin_redraw() {
+    let (mut app, _rx, events) = app_with_events();
+    let rt = kage_plugin::PluginRuntime::new().unwrap();
+    app.attach_plugins(&rt);
+    rt.redraw_flag()
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let session = app.active_session.unwrap_or_default();
+    events
+        .send(envelope(session, next_seq(session), shell_start("c1")))
+        .unwrap();
+    assert!(app.drain_redraw_sources());
+    assert!(
+        !rt.redraw_flag()
+            .swap(false, std::sync::atomic::Ordering::Relaxed),
+        "the plugin redraw flag was consumed"
+    );
+    assert!(app.plugin_texts_dirty, "the plugin text cache is refreshed");
+}
+
+#[test]
 fn override_command_shadows_builtin_and_dispatches_first() {
     let buffer = shared_buffer();
     let (tx, rx) = mpsc::channel();

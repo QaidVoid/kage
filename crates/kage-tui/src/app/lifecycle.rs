@@ -66,7 +66,7 @@ impl App {
             if self.drain_plugin_dialog() {
                 needs_redraw = true;
             }
-            if self.drain_engine_events() || self.take_plugin_redraw() {
+            if self.drain_redraw_sources() {
                 needs_redraw = true;
             }
             if self.refresh_highlights() {

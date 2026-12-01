@@ -1,6 +1,7 @@
 //! Chat-bubble and block line builders.
 
 use super::*;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Render a user prompt as a tinted full-width band with a thin themed
 /// left-edge rule and a `>` glyph before the first line.
@@ -199,7 +200,8 @@ fn list_hang(line: &Line<'_>) -> (usize, usize) {
 /// marker. The first `gutter` of those columns repeat the line's own
 /// leading cells (a quote gutter), the rest are decoration. A hang
 /// past half of `max` shrinks to the gutter, and a gutter past half
-/// of `max` is dropped.
+/// of `max` is dropped. Rows are packed by grapheme display width so
+/// wide glyphs do not overflow into unguttered continuation rows.
 pub(crate) fn split_line_hanging(
     line: Line<'static>,
     max: usize,
@@ -227,14 +229,19 @@ pub(crate) fn split_line_hanging(
         return vec![Vec::new()];
     }
 
-    // Accumulate display width, the unicode-width metric ratatui's
-    // `Paragraph` wrap uses. Counting `char`s instead lets a row of
-    // wide glyphs (CJK, emoji) overflow `max` cells; the outer
-    // `Paragraph::wrap` then folds the overflow onto a continuation
-    // row that never received the gutter prefix, so the left rule
-    // appears to skip wrapped text.
-    let cw = |c: char| UnicodeWidthChar::width(c).unwrap_or(0);
-    let row_width = |chars: &[(char, Style)]| -> usize { chars.iter().map(|&(c, _)| cw(c)).sum() };
+    let text: String = chars.iter().map(|(c, _)| *c).collect();
+    let mut units: Vec<(usize, usize, usize, bool)> = Vec::new();
+    let mut char_idx = 0usize;
+    for grapheme in text.graphemes(true) {
+        let count = grapheme.chars().count();
+        units.push((
+            char_idx,
+            char_idx + count,
+            grapheme.width(),
+            grapheme == " ",
+        ));
+        char_idx += count;
+    }
 
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut row_start = 0usize;
@@ -242,25 +249,27 @@ pub(crate) fn split_line_hanging(
     let mut limit = max;
     let mut last_space: Option<usize> = None;
     let mut i = 0;
-    while i < chars.len() {
-        if row_used >= limit {
+    while i < units.len() {
+        let (start, _, width, space) = units[i];
+        if row_used > 0 && row_used + width > limit {
             limit = max - hang;
-            if let Some(sp) = last_space.filter(|&s| s > row_start) {
-                ranges.push((row_start, sp));
-                row_start = sp + 1;
-                row_used = row_width(&chars[row_start..i]);
+            if let Some(sp) = last_space.filter(|&sp| units[sp].0 > row_start) {
+                ranges.push((row_start, units[sp].0));
+                row_start = units[sp].0 + 1;
+                row_used = units[sp + 1..i].iter().map(|u| u.2).sum();
                 last_space = None;
                 continue;
             }
-            ranges.push((row_start, i));
-            row_start = i;
+            ranges.push((row_start, start));
+            row_start = start;
             row_used = 0;
             last_space = None;
+            continue;
         }
-        if chars[i].0 == ' ' {
+        if space {
             last_space = Some(i);
         }
-        row_used += cw(chars[i].0);
+        row_used += width;
         i += 1;
     }
     ranges.push((row_start, chars.len()));

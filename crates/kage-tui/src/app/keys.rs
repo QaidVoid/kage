@@ -565,10 +565,14 @@ impl App {
         let text = self.input.text();
         let cursor = self.input.cursor();
         if text.starts_with('/') {
-            let raw = if cursor >= 1 { &text[1..cursor] } else { "" };
+            let raw = if cursor >= 1 {
+                text[1..cursor].to_owned()
+            } else {
+                String::new()
+            };
             let resolver = self.input_resolver();
             let completions =
-                crate::cmdparse::complete(&self.command_registry(), raw, raw.len(), &resolver);
+                crate::cmdparse::complete(&self.command_registry(), &raw, raw.len(), &resolver);
             let mut items = completions
                 .items
                 .into_iter()
@@ -641,13 +645,18 @@ impl App {
     }
 
     /// The input span an accepted `item` replaces: its explicit
-    /// `range`, else the prefix before the cursor.
+    /// `range`, extended to the end of the token, else the prefix
+    /// before the cursor.
     fn completion_span(&self, item: &kage_plugin::AutocompleteItem) -> (usize, usize) {
-        item.range.unwrap_or_else(|| {
+        let (start, end) = item.range.unwrap_or_else(|| {
             let cursor = self.input.cursor();
             let plen = prefix_before_cursor(self.input.text(), cursor).len();
             (cursor.saturating_sub(plen), cursor)
-        })
+        });
+        (
+            start,
+            end.max(crate::cmdparse::token_end(self.input.text(), start, end)),
+        )
     }
 
     /// Whether accepting `item` would leave the input as it is, so
@@ -657,13 +666,25 @@ impl App {
         self.input.text().get(start..end) == Some(item.value.as_str())
     }
 
+    /// Theme names offered by completion, scanned once and reused
+    /// until [`Self::set_themes_dir`] or a plugin reload invalidates
+    /// the cache.
+    pub(crate) fn theme_names(&mut self) -> Vec<String> {
+        if let Some(names) = &self.theme_names_cache {
+            return names.clone();
+        }
+        let names = crate::theme::Theme::available_names(self.themes_dir.as_deref());
+        self.theme_names_cache = Some(names.clone());
+        names
+    }
+
     /// The resolver the in-prompt command completion asks for dynamic
     /// argument values. Sessions stay out on purpose: resolving them
     /// hits the disk, and this runs on every keystroke.
-    fn input_resolver(&self) -> InputResolver {
+    fn input_resolver(&mut self) -> InputResolver {
         InputResolver {
             models: self.model_choices.iter().map(|p| p.value.clone()).collect(),
-            themes: crate::theme::Theme::available_names(self.themes_dir.as_deref()),
+            themes: self.theme_names(),
             plugin_commands: self.plugin_commands.clone(),
             permission_modes: self.agent_mode_values(),
         }

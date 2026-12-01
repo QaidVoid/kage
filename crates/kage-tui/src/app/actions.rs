@@ -12,21 +12,45 @@ impl App {
     /// instead of pushing errors to the buffer. On
     /// [`CommandResult::ValidationError`], the caller keeps the
     /// cmdline open so the user can fix the input.
+    #[cfg(test)]
     pub(crate) fn run_command_validated(
         &mut self,
         line: &str,
         registry: &[&CommandSpec],
     ) -> CommandResult {
-        self.run_command_line(line, registry, '/')
+        self.run_command_validated_queued(line, registry, false)
     }
 
-    /// [`Self::run_command_validated`] for a line typed after `prefix`,
+    /// Validated command dispatch with the queue flag that a
+    /// submitted draft carries.
+    pub(crate) fn run_command_validated_queued(
+        &mut self,
+        line: &str,
+        registry: &[&CommandSpec],
+        queue: bool,
+    ) -> CommandResult {
+        self.run_command_line_queued(line, registry, '/', queue)
+    }
+
+    /// Validated command dispatch for a line typed after `prefix`,
     /// which a suggestion for an unknown command repeats.
     pub(crate) fn run_command_line(
         &mut self,
         line: &str,
         registry: &[&CommandSpec],
         prefix: char,
+    ) -> CommandResult {
+        self.run_command_line_queued(line, registry, prefix, false)
+    }
+
+    /// Run `line` with the queue flag a submitted draft carries. A
+    /// skill or MCP prompt command passes it to the prompt request.
+    fn run_command_line_queued(
+        &mut self,
+        line: &str,
+        registry: &[&CommandSpec],
+        prefix: char,
+        queue: bool,
     ) -> CommandResult {
         let mut parts = line.splitn(2, char::is_whitespace);
         let head = parts.next().unwrap_or("");
@@ -91,7 +115,8 @@ impl App {
             } else {
                 format!("/{head} {rest}")
             };
-            self.send_prompt(text, Vec::new(), true, None);
+            let queue = self.prompt_queue(&text, queue);
+            self.send_prompt(text, Vec::new(), queue, None);
             return CommandResult::Done(None);
         }
 
@@ -106,7 +131,8 @@ impl App {
                 prompt.push_str("\n\n");
                 prompt.push_str(rest);
             }
-            self.send_prompt(prompt, Vec::new(), false, self.focus);
+            let queue = self.prompt_queue(&prompt, queue);
+            self.send_prompt(prompt, Vec::new(), queue, self.focus);
             return CommandResult::Done(None);
         }
 
@@ -418,6 +444,12 @@ impl App {
             return;
         }
         self.pending_login = Some(PendingLogin::Mcp(server.to_owned()));
+    }
+
+    /// Whether a prompt must be queued: the caller asked for it, or
+    /// the engine expands it through MCP and cannot steer it.
+    pub(crate) fn prompt_queue(&self, text: &str, queue: bool) -> bool {
+        queue || self.mcp_expands(text)
     }
 
     /// Whether the engine expands `text` through MCP: it starts with the

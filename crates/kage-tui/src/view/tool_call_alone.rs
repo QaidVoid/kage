@@ -67,7 +67,7 @@ impl BlockWidget for ToolCallAloneBlockWidget {
             output: &self.progress,
             diff: self.diff.as_deref(),
         };
-        tool_row_lines(&row, width, ctx.emphasis, ctx.row_budget)
+        tool_row_lines(&row, width, ctx.emphasis)
     }
 }
 
@@ -88,7 +88,6 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
-            row_budget: None,
         };
         ToolCallAloneBlockWidget::from_block(&buf.blocks()[0])
             .unwrap()

@@ -56,6 +56,32 @@ fn autocomplete_respects_explicit_range() {
 }
 
 #[test]
+fn autocomplete_honours_an_explicit_range_past_the_token() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    let rt = kage_plugin::PluginRuntime::new().unwrap();
+    rt.eval(
+        r"
+            kage.add_autocomplete_provider({
+                name = 'phrase',
+                complete = function(_prefix, ctx)
+                    return { { value = 'x', range = { 0, ctx.cursor } } }
+                end,
+            })
+            ",
+    )
+    .unwrap();
+    app.set_plugin_autocomplete(rt.registered_autocomplete_providers());
+    for c in "\"foo\" bar".chars() {
+        app.handle_key(key(c));
+    }
+    assert_eq!(app.input().text(), "\"foo\" bar");
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.input().text(), "x");
+}
+
+#[test]
 fn builtin_at_file_completion_without_plugins() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("README.md"), "x").unwrap();
@@ -309,6 +335,44 @@ fn slash_completion_quotes_argument_values_with_whitespace() {
 }
 
 #[test]
+fn accepting_a_mid_token_completion_replaces_the_whole_quoted_token() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.set_model_choices(vec![PickItem::simple("my model")]);
+    for c in "/model \"my mo\"".chars() {
+        app.handle_key(key(c));
+    }
+    app.handle_key(code(KeyCode::Left));
+    app.refresh_input_completion();
+    let item = app
+        .input_completion
+        .as_ref()
+        .expect("model arg completion")
+        .items()
+        .first()
+        .expect("candidate offered")
+        .clone();
+    app.accept_completion(&item);
+    assert_eq!(app.input().text(), "/model \"my model\"");
+}
+
+#[test]
+fn theme_names_are_scanned_once_and_refreshed_when_the_dir_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("zzcachetheme.toml"), "").unwrap();
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.set_themes_dir(dir.path().to_path_buf());
+    assert!(app.theme_names().iter().any(|n| n == "zzcachetheme"));
+    std::fs::write(dir.path().join("zzlater.toml"), "").unwrap();
+    assert!(!app.theme_names().iter().any(|n| n == "zzlater"));
+    app.set_themes_dir(dir.path().to_path_buf());
+    assert!(app.theme_names().iter().any(|n| n == "zzlater"));
+}
+
+#[test]
 fn enter_accepts_a_slash_completion_then_the_next_enter_sends() {
     let buffer = shared_buffer();
     let (tx, rx) = mpsc::channel();
@@ -335,4 +399,28 @@ fn slash_completion_stops_once_arguments_begin() {
         app.handle_key(key(c));
     }
     assert!(app.input_completion.is_none());
+}
+
+#[test]
+fn autocomplete_ignores_a_range_that_splits_a_character() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    let rt = kage_plugin::PluginRuntime::new().unwrap();
+    rt.eval(
+        r"
+            kage.add_autocomplete_provider({
+                name = 'bad',
+                complete = function(_prefix, _ctx)
+                    return { { value = 'x', range = { 1, 1 } } }
+                end,
+            })
+            ",
+    )
+    .unwrap();
+    app.set_plugin_autocomplete(rt.registered_autocomplete_providers());
+    app.handle_key(key('\u{e9}'));
+    assert!(app.input_completion.is_some());
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.input().text(), "\u{e9}");
 }

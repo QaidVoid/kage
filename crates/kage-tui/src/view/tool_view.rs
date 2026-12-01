@@ -408,32 +408,59 @@ pub fn file_edit_diff(input: &Value, content: &str, side: EditSide) -> Option<Ed
         Some(changes) => changes.iter().collect(),
         None => vec![input],
     };
+    let content = normalize_newlines(content);
     let mut diff = EditDiff::default();
     for change in changes {
         if change.get("range").is_some() {
             diff.push_change(change);
             continue;
         }
-        let (old, new) = (field(change, "old_str"), field(change, "new_str"));
+        let old = normalize_newlines(field(change, "old_str"));
+        let new = normalize_newlines(field(change, "new_str"));
         let found = match side {
-            EditSide::Before => old,
-            EditSide::After => new,
+            EditSide::Before => &old,
+            EditSide::After => &new,
         };
         if found.is_empty() {
             return None;
         }
-        let at = content.find(found)?;
-        let after = at + found.len();
-        let start = content[..at].rfind('\n').map_or(0, |i| i + 1);
-        let end = if found.ends_with('\n') {
-            after
-        } else {
-            content[after..]
-                .find('\n')
-                .map_or(content.len(), |i| after + i)
-        };
-        let (head, tail) = (&content[start..at], &content[after..end]);
-        diff.push_line_change(&format!("{head}{old}{tail}"), &format!("{head}{new}{tail}"));
+        let replace_all = change
+            .get("replace_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let mut at = content.find(found.as_ref())?;
+        let mut last_span: Option<(usize, usize)> = None;
+        loop {
+            let after = at + found.len();
+            let start = content[..at].rfind('\n').map_or(0, |i| i + 1);
+            let end = if found.ends_with('\n') {
+                after
+            } else {
+                content[after..]
+                    .find('\n')
+                    .map_or(content.len(), |i| after + i)
+            };
+            if replace_all {
+                if last_span != Some((start, end)) {
+                    let line = &content[start..end];
+                    let (before_line, after_line) = match side {
+                        EditSide::Before => (line.to_owned(), line.replace(found.as_ref(), &new)),
+                        EditSide::After => (line.replace(found.as_ref(), &old), line.to_owned()),
+                    };
+                    diff.push_line_change(&before_line, &after_line);
+                    last_span = Some((start, end));
+                }
+            } else {
+                let (head, tail) = (&content[start..at], &content[after..end]);
+                diff.push_line_change(&format!("{head}{old}{tail}"), &format!("{head}{new}{tail}"));
+                break;
+            }
+            let next = after;
+            match content[next..].find(found.as_ref()) {
+                Some(offset) => at = next + offset,
+                None => break,
+            }
+        }
     }
     Some(diff.windowed())
 }
@@ -726,6 +753,16 @@ pub fn plan_document(input: &Value) -> &str {
 
 fn field<'a>(input: &'a Value, key: &str) -> &'a str {
     input.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Fold CRLF down to LF so an edit preview matches the edit tool,
+/// which normalizes line endings before matching.
+fn normalize_newlines(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains("\r\n") {
+        std::borrow::Cow::Owned(s.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
 }
 
 /// The definition an `agent` call starts. The tool defaults to
@@ -1061,6 +1098,42 @@ mod tests {
         assert_eq!(texts(&diff.lines), expected);
 
         assert_eq!(file_edit_diff(&input, after, EditSide::Before), None);
+    }
+
+    #[test]
+    fn file_edit_diff_lists_every_occurrence_when_replace_all() {
+        let before = "a\nfoo\nb\nfoo\nc\n";
+        let all = json!({"path": "f", "old_str": "foo", "new_str": "bar", "replace_all": true});
+        let diff = file_edit_diff(&all, before, EditSide::Before).unwrap();
+        assert_eq!((diff.added, diff.removed), (2, 2), "{:?}", diff.lines);
+
+        let one = json!({"path": "f", "old_str": "foo", "new_str": "bar"});
+        let diff = file_edit_diff(&one, before, EditSide::Before).unwrap();
+        assert_eq!((diff.added, diff.removed), (1, 1), "{:?}", diff.lines);
+    }
+
+    #[test]
+    fn file_edit_diff_merges_replace_all_matches_on_one_line() {
+        let before = "foo foo\n";
+        let all = json!({"path": "f", "old_str": "foo", "new_str": "bar", "replace_all": true});
+        let diff = file_edit_diff(&all, before, EditSide::Before).unwrap();
+        assert_eq!(
+            texts(&diff.lines),
+            [(LineKind::Delete, "foo foo"), (LineKind::Add, "bar bar")]
+        );
+        assert_eq!((diff.added, diff.removed), (1, 1));
+    }
+
+    #[test]
+    fn file_edit_diff_matches_an_lf_needle_in_a_crlf_file() {
+        let before = "a\r\nfoo\r\nb\r\n";
+        let input = json!({"path": "f", "old_str": "foo\n", "new_str": "bar\n"});
+        let diff = file_edit_diff(&input, before, EditSide::Before).unwrap();
+        assert_eq!(
+            texts(&diff.lines),
+            [(LineKind::Delete, "foo"), (LineKind::Add, "bar")]
+        );
+        assert_eq!((diff.added, diff.removed), (1, 1));
     }
 
     #[test]

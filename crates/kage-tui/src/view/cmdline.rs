@@ -4,6 +4,8 @@
 
 use super::*;
 
+use crate::buffer::ascii_ifind;
+
 /// Paint the open `:` command line over `row`.
 pub(super) fn render_cmdline_line(frame: &mut Frame, row: Rect, cmdline: &CommandLine) {
     let line = Line::from(vec![
@@ -38,100 +40,65 @@ pub(super) fn render_search_line(
     frame.render_widget(Paragraph::new(Line::from(spans)), row);
 }
 
-/// Walk every `Line` in `lines` and split spans whose text contains
-/// `pattern` (ASCII case-insensitive) into pre-match / match /
-/// post-match chunks, applying a high-contrast yellow highlight to
-/// the matches. Allocates nothing per call beyond the rebuilt span
-/// vector; matters because this runs per frame across every block.
+/// Walk every `Line` in `lines`, find every match of `pattern`
+/// (ASCII case-insensitive) in the line's concatenated text, and
+/// split the spans at the match boundaries so a match that crosses
+/// two spans is still highlighted whole. The concatenated matcher
+/// matches the block search, which searches across span boundaries.
 pub(crate) fn highlight_matches_in_lines(lines: &mut [Line<'static>], pattern: &str) {
     let needle = pattern.trim();
     if needle.is_empty() {
         return;
     }
     for line in lines {
-        // Alloc-free pre-check: most on-screen lines during a search
-        // contain no match, so leave them completely untouched rather
-        // than take + rebuild + reallocate their span vec every frame.
-        if !line
-            .spans
-            .iter()
-            .any(|s| ascii_ifind(&s.content, needle, 0).is_some())
-        {
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let mut matches: Vec<(usize, usize)> = Vec::new();
+        let mut cursor = 0;
+        while let Some(at) = ascii_ifind(&text, needle, cursor) {
+            let end = at + needle.len();
+            matches.push((at, end));
+            cursor = end.max(at + 1);
+        }
+        if matches.is_empty() {
             continue;
         }
-        let original = std::mem::take(&mut line.spans);
-        let mut rebuilt: Vec<Span<'static>> = Vec::with_capacity(original.len() + 2);
-        for span in original {
-            if ascii_ifind(&span.content, needle, 0).is_some() {
-                rebuilt.extend(split_span_for_match(span, needle));
-            } else {
-                // No match in this span: move it through untouched
-                // (no per-span `vec![span]` allocation).
-                rebuilt.push(span);
-            }
-        }
-        line.spans = rebuilt;
-    }
-}
-
-/// Find the byte position of `needle` inside `haystack` ignoring
-/// ASCII case, starting at `from`. No allocation. Returns absolute
-/// byte position into `haystack`.
-fn ascii_ifind(haystack: &str, needle: &str, from: usize) -> Option<usize> {
-    let h = haystack.as_bytes();
-    let n = needle.as_bytes();
-    if n.is_empty() || from >= h.len() || h.len() - from < n.len() {
-        return None;
-    }
-    let limit = h.len() - n.len();
-    'outer: for i in from..=limit {
-        for j in 0..n.len() {
-            if !h[i + j].eq_ignore_ascii_case(&n[j]) {
-                continue 'outer;
-            }
-        }
-        return Some(i);
-    }
-    None
-}
-
-fn split_span_for_match(span: Span<'static>, needle: &str) -> Vec<Span<'static>> {
-    if ascii_ifind(&span.content, needle, 0).is_none() {
-        return vec![span];
-    }
-    let theme = crate::theme::current();
-    let hit = span.style.patch(
-        Style::default()
+        let theme = crate::theme::current();
+        let highlight = Style::default()
             .bg(theme.match_color)
             .fg(theme.selection_fg)
             .add_modifier(Modifier::BOLD)
-            .add_modifier(Modifier::REVERSED),
-    );
-    let mut out: Vec<Span<'static>> = Vec::new();
-    let mut cursor = 0;
-    while let Some(abs) = ascii_ifind(&span.content, needle, cursor) {
-        if abs > cursor {
-            out.push(Span::styled(
-                span.content[cursor..abs].to_owned(),
-                span.style,
-            ));
+            .add_modifier(Modifier::REVERSED);
+        let original = std::mem::take(&mut line.spans);
+        let mut rebuilt: Vec<Span<'static>> =
+            Vec::with_capacity(original.len() + matches.len() * 2);
+        let mut here = 0usize;
+        for span in original {
+            let len = span.content.len();
+            let stop = here + len;
+            let hit = span.style.patch(highlight);
+            let mut local = 0usize;
+            for &(start, end) in &matches {
+                if end <= here || start >= stop {
+                    continue;
+                }
+                let from = start.max(here) - here;
+                let to = end.min(stop) - here;
+                if from > local {
+                    rebuilt.push(Span::styled(
+                        span.content[local..from].to_owned(),
+                        span.style,
+                    ));
+                }
+                rebuilt.push(Span::styled(span.content[from..to].to_owned(), hit));
+                local = to;
+            }
+            if local < len {
+                rebuilt.push(Span::styled(span.content[local..].to_owned(), span.style));
+            }
+            here = stop;
         }
-        let end = abs + needle.len();
-        out.push(Span::styled(span.content[abs..end].to_owned(), hit));
-        if end <= cursor {
-            // Defensive: needle was zero-width or boundary fudged;
-            // bail to avoid an infinite loop.
-            break;
-        }
-        cursor = end;
+        line.spans = rebuilt;
     }
-    if cursor < span.content.len() {
-        out.push(Span::styled(span.content[cursor..].to_owned(), span.style));
-    }
-    if out.is_empty() {
-        return vec![span];
-    }
-    out
 }
 
 /// Maximum number of completion rows painted in the popup. Anything
@@ -367,4 +334,54 @@ pub(super) fn place_cmdline_cursor(frame: &mut Frame, regions: Regions, cmdline:
         .saturating_add(col)
         .min(row.x + row.width - 1);
     frame.set_cursor_position((cx, row.y));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(spans: &[&str]) -> Line<'static> {
+        Line::from(
+            spans
+                .iter()
+                .map(|s| Span::raw((*s).to_owned()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn highlighted(line: &Line<'static>) -> String {
+        let theme = crate::theme::current();
+        line.spans
+            .iter()
+            .filter(|s| s.style.bg == Some(theme.match_color))
+            .map(|s| s.content.as_ref())
+            .collect()
+    }
+
+    #[test]
+    fn a_match_crossing_two_spans_is_highlighted_whole() {
+        let mut lines = vec![line(&["f", "oo"])];
+        highlight_matches_in_lines(&mut lines, "foo");
+        let text: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "foo");
+        assert_eq!(highlighted(&lines[0]), "foo");
+    }
+
+    #[test]
+    fn every_ascii_case_insensitive_match_is_highlighted() {
+        let mut lines = vec![line(&["ab", "cd", "bc"])];
+        highlight_matches_in_lines(&mut lines, "BC");
+        let text: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "abcdbc");
+        assert_eq!(highlighted(&lines[0]), "bcbc");
+    }
+
+    #[test]
+    fn non_ascii_text_matches_only_exactly() {
+        let mut lines = vec![line(&["caf\u{e9}"])];
+        highlight_matches_in_lines(&mut lines, "CAF\u{c9}");
+        assert_eq!(highlighted(&lines[0]), "");
+        highlight_matches_in_lines(&mut lines, "caf\u{e9}");
+        assert_eq!(highlighted(&lines[0]), "caf\u{e9}");
+    }
 }

@@ -955,6 +955,9 @@ pub struct App {
     /// not bundled are resolved to `<name>.toml` here. `None` (tests,
     /// no home) restricts theme switching to the bundled set.
     themes_dir: Option<std::path::PathBuf>,
+    /// Cached names for the completion resolver's theme list, dropped
+    /// when the theme directory or the plugin set changes.
+    theme_names_cache: Option<Vec<String>>,
     /// Shared raw terminal-input hooks from `kage.on_terminal_input`.
     /// Snapshotted per keystroke (so an `off` takes effect at once)
     /// and offered each key before any modal layer; a truthy return

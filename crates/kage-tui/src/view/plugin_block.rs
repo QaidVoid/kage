@@ -69,14 +69,18 @@ fn block_payload(block: &Block) -> serde_json::Value {
             "kind": "thinking", "text": text, "folded": folded, "live": live,
         }),
         Block::ToolCall {
+            call_id,
             name,
             input_summary,
             input_pretty,
             folded,
+            phase,
+            progress,
             ..
         } => serde_json::json!({
-            "kind": "tool_call", "name": name, "input_summary": input_summary,
-            "input_pretty": input_pretty, "folded": folded,
+            "kind": "tool_call", "call_id": call_id, "name": name,
+            "input_summary": input_summary, "input_pretty": input_pretty,
+            "folded": folded, "phase": phase_name(*phase), "progress": progress,
         }),
         Block::ToolResult {
             name,
@@ -92,6 +96,20 @@ fn block_payload(block: &Block) -> serde_json::Value {
         Block::Custom { kind, text, folded } => serde_json::json!({
             "kind": kind, "text": text, "folded": folded,
         }),
+    }
+}
+
+fn phase_name(phase: super::tool_view::ToolPhase) -> &'static str {
+    match phase {
+        super::tool_view::ToolPhase::Streaming => "streaming",
+        super::tool_view::ToolPhase::Queued => "queued",
+        super::tool_view::ToolPhase::Waiting => "waiting",
+        super::tool_view::ToolPhase::Approved => "approved",
+        super::tool_view::ToolPhase::Running => "running",
+        super::tool_view::ToolPhase::Done => "done",
+        super::tool_view::ToolPhase::Failed => "failed",
+        super::tool_view::ToolPhase::Denied => "denied",
+        super::tool_view::ToolPhase::Interrupted => "interrupted",
     }
 }
 
@@ -148,7 +166,6 @@ mod tests {
             emphasis: Emphasis::None,
             selection: None,
             search_pattern: None,
-            row_budget: None,
         }
     }
 
@@ -194,6 +211,46 @@ mod tests {
             .split_whitespace()
             .collect();
         assert!(text.contains("A[hi|true]"), "rendered: {text}");
+    }
+
+    fn tool_call_block() -> Block {
+        Block::ToolCall {
+            call_id: "c1".into(),
+            name: "shell".into(),
+            input_summary: "shell(\"ls\")".into(),
+            input_pretty: "{}".into(),
+            input: Arc::new(serde_json::json!({})),
+            folded: false,
+            phase: super::super::tool_view::ToolPhase::Running,
+            progress: "listing".into(),
+            started_at: std::time::Instant::now(),
+            diff: None,
+        }
+    }
+
+    #[test]
+    fn a_tool_call_payload_carries_its_id_phase_and_progress() {
+        let payload = block_payload(&tool_call_block());
+        assert_eq!(payload["kind"], "tool_call");
+        assert_eq!(payload["call_id"], "c1");
+        assert_eq!(payload["phase"], "running");
+        assert_eq!(payload["progress"], "listing");
+    }
+
+    #[test]
+    fn a_tool_call_override_reads_the_phase_and_progress() {
+        let rt = kage_plugin::PluginRuntime::new().unwrap();
+        rt.eval(
+            r#"kage.register_block_renderer("tool_call", function(b)
+                 return b.call_id .. "|" .. b.phase .. "|" .. b.progress
+               end)"#,
+        )
+        .unwrap();
+        let renderer = rt.registered_block_renderers().into_iter().next().unwrap();
+        let w = PluginBlockFactory::new(renderer)
+            .make(&tool_call_block())
+            .unwrap();
+        assert!(flat_text(w.as_ref()).contains("c1|running|listing"));
     }
 
     fn flat_text(w: &dyn BlockWidget) -> String {

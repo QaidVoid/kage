@@ -65,7 +65,6 @@ pub(crate) fn tool_row_lines(
     row: &ToolRow<'_>,
     width: u16,
     emphasis: Emphasis,
-    row_budget: Option<usize>,
 ) -> Vec<Line<'static>> {
     let theme = crate::theme::current();
     let mut label = describe(row.name, row.input);
@@ -118,7 +117,7 @@ pub(crate) fn tool_row_lines(
     } else if row.folded {
         folded_body(row, &label, output)
     } else {
-        unfolded_body(row, &label, output, row_budget)
+        unfolded_body(row, &label, output)
     };
     // The plan is read in full, so it wraps instead of being cut.
     let clip = (row.folded && !plan).then_some(max.saturating_sub(BODY_INDENT.len()));
@@ -441,7 +440,6 @@ fn unfolded_body(
     row: &ToolRow<'_>,
     label: &ToolLabel,
     output: Vec<BodyLine>,
-    row_budget: Option<usize>,
 ) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     if label.body == ToolBody::Diff {
@@ -467,7 +465,7 @@ fn unfolded_body(
         (ToolPhase::Failed, _) => out.extend(head(output, UNFOLDED_MAX_LINES, tool_error_style())),
         (_, ToolBody::Diff) => {}
         (phase, _) => match read_extension(row).filter(|_| phase == ToolPhase::Done) {
-            Some(ext) => out.extend(highlighted_head(output, ext, row_budget)),
+            Some(ext) => out.extend(highlighted_head(output, ext)),
             None => out.extend(head(output, UNFOLDED_MAX_LINES, tool_result_style())),
         },
     }
@@ -494,15 +492,11 @@ fn read_extension<'a>(row: &ToolRow<'a>) -> Option<&'a str> {
 }
 
 /// The first [`UNFOLDED_MAX_LINES`] lines of a read, syntax
-/// highlighted as far as the caller will display them.
-fn highlighted_head(
-    mut output: Vec<BodyLine>,
-    ext: &str,
-    row_budget: Option<usize>,
-) -> Vec<Line<'static>> {
+/// highlighted in full so the cached render is independent of the
+/// scroll position.
+fn highlighted_head(mut output: Vec<BodyLine>, ext: &str) -> Vec<Line<'static>> {
     let more = output.len().saturating_sub(UNFOLDED_MAX_LINES);
     output.truncate(UNFOLDED_MAX_LINES);
-    let plain = output.split_off(row_budget.map_or(output.len(), |b| b.min(output.len())));
     let code = output
         .iter()
         .map(|l| l.text.as_str())
@@ -517,7 +511,6 @@ fn highlighted_head(
             tool_result_style(),
         ))
     };
-    out.extend(head(plain, usize::MAX, tool_result_style()));
     if more > 0 {
         out.push(elision(more_lines(more)));
     }

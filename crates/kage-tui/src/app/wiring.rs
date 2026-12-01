@@ -74,6 +74,7 @@ impl App {
             completion_workdir: None,
             branch: None,
             themes_dir: None,
+            theme_names_cache: None,
             terminal_hooks: None,
             slots: None,
             search_line: None,
@@ -706,6 +707,7 @@ impl App {
     /// everywhere a bundled name is.
     pub fn set_themes_dir(&mut self, dir: std::path::PathBuf) {
         self.themes_dir = Some(dir);
+        self.theme_names_cache = None;
     }
 
     /// Share the option store with the plugin runtime and apply its

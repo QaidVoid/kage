@@ -265,21 +265,29 @@ fn elapsed_ms(start: Instant) -> u64 {
 /// b/B, ...). Non-ASCII bytes are compared exactly. Allocates
 /// nothing. Returns `false` for empty needles.
 fn ascii_icontains(haystack: &str, needle: &str) -> bool {
+    ascii_ifind(haystack, needle, 0).is_some()
+}
+
+/// Byte position of the first `needle` in `haystack` at or after
+/// `from`, ignoring ASCII case (a/A, b/B, ...). Non-ASCII bytes are
+/// compared exactly. Allocates nothing and returns `None` for an
+/// empty needle.
+pub(crate) fn ascii_ifind(haystack: &str, needle: &str, from: usize) -> Option<usize> {
     let h = haystack.as_bytes();
     let n = needle.as_bytes();
-    if n.is_empty() || n.len() > h.len() {
-        return false;
+    if n.is_empty() || from >= h.len() || h.len() - from < n.len() {
+        return None;
     }
     let limit = h.len() - n.len();
-    'outer: for i in 0..=limit {
+    'outer: for i in from..=limit {
         for j in 0..n.len() {
             if !h[i + j].eq_ignore_ascii_case(&n[j]) {
                 continue 'outer;
             }
         }
-        return true;
+        return Some(i);
     }
-    false
+    None
 }
 
 fn count_lines(text: &str) -> usize {

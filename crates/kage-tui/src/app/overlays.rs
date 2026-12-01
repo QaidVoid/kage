@@ -744,18 +744,19 @@ impl App {
         }
     }
 
-    /// Apply the settings-dialog result `{ name: value }`: set every
-    /// valid option not yet applied, persist them to the user config
-    /// file (comment-preserving), and move the live session to a new
-    /// thinking level once it is saved. An empty resolve means nothing
-    /// changed.
+    /// Apply the settings-dialog result `{ name: value }`: validate
+    /// every option, persist them to the user config file
+    /// (comment-preserving), then set the live values and move the
+    /// session to a new thinking level. An empty resolve means nothing
+    /// changed, and a failed save leaves the live values untouched.
     pub(crate) fn apply_settings(&mut self, value: &serde_json::Value) {
         self.apply_settings_at(value, kage_core::config::Config::default_path());
     }
 
-    /// [`Self::apply_settings`] against an explicit config path
-    /// (`None` skips persistence). Lets tests pin the file instead
-    /// of the process environment.
+    /// [`Self::apply_settings`] against an explicit config path. A
+    /// `None` path or a failed save reports the error and applies
+    /// nothing. Lets tests pin the file instead of the process
+    /// environment.
     pub(crate) fn apply_settings_at(
         &mut self,
         value: &serde_json::Value,
@@ -774,9 +775,6 @@ impl App {
             self.notify("settings: nothing changed");
             return;
         }
-        for (def, value) in &edits {
-            self.update_option(def.name, value.clone());
-        }
         let Some(path) = path else {
             self.push_error("settings: no home directory; not persisted");
             return;
@@ -784,6 +782,9 @@ impl App {
         if let Err(e) = save_options(&path, &edits) {
             self.push_error(format!("settings: save failed: {e}"));
             return;
+        }
+        for (def, value) in &edits {
+            self.update_option(def.name, value.clone());
         }
         self.notify("settings saved");
         let level = edits.iter().find_map(|(def, value)| match value {

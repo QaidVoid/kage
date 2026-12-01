@@ -291,37 +291,26 @@ impl OverlayPicker {
         Widget::render(Paragraph::new(search_text), area, buf);
     }
 
-    fn render_list(&mut self, buf: &mut Buffer, area: Rect) {
-        let filtered = filter(&self.items, &self.search);
-        let max_visible = usize::from(area.height);
-        let (offset, window) = compute_window(
-            self.scroll_offset,
-            self.selected,
-            filtered.len(),
-            max_visible,
-        );
-        self.scroll_offset = offset;
-
-        let t = crate::theme::current();
-
-        if filtered.is_empty() {
-            Widget::render(
-                Paragraph::new(Line::from(Span::styled(
-                    "(no matches)",
-                    Style::default().fg(t.muted_fg),
-                ))),
-                area,
-                buf,
-            );
-            return;
+    /// Build the visible rows, including group headers, spacers and
+    /// the above/below indicators, clipped to `capacity` rows so the
+    /// list never scrolls the selected row out of its window.
+    fn grouped_rows(
+        &self,
+        filtered: &[usize],
+        offset: usize,
+        end: usize,
+        capacity: usize,
+        width: u16,
+    ) -> (Vec<ListItem<'static>>, usize) {
+        if capacity == 0 {
+            return (Vec::new(), 0);
         }
-
+        let t = crate::theme::current();
         let total = filtered.len();
-        let end = (offset + window).min(total);
         let above = offset;
         let below = total.saturating_sub(end);
 
-        let mut items: Vec<ListItem<'static>> = Vec::with_capacity(window + 4);
+        let mut items: Vec<ListItem<'static>> = Vec::with_capacity(capacity + 4);
         if above > 0 {
             items.push(ListItem::new(Line::from(Span::styled(
                 format!("... {above} more above"),
@@ -353,7 +342,7 @@ impl OverlayPicker {
             if is_sel {
                 sel_render = items.len();
             }
-            items.push(ListItem::new(row_line(item, is_sel, area.width)));
+            items.push(ListItem::new(row_line(item, is_sel, width)));
         }
         if below > 0 {
             items.push(ListItem::new(Line::from(Span::styled(
@@ -361,6 +350,43 @@ impl OverlayPicker {
                 Style::default().fg(t.muted_fg),
             ))));
         }
+        if items.len() > capacity {
+            let drop = sel_render.saturating_add(1).saturating_sub(capacity);
+            if drop > 0 {
+                items.drain(..drop);
+                sel_render -= drop;
+            }
+            items.truncate(capacity);
+        }
+        (items, sel_render)
+    }
+
+    fn render_list(&mut self, buf: &mut Buffer, area: Rect) {
+        let filtered = filter(&self.items, &self.search);
+        let max_visible = usize::from(area.height);
+        let (offset, window) = compute_window(
+            self.scroll_offset,
+            self.selected,
+            filtered.len(),
+            max_visible,
+        );
+        self.scroll_offset = offset;
+
+        if filtered.is_empty() {
+            Widget::render(
+                Paragraph::new(Line::from(Span::styled(
+                    "(no matches)",
+                    Style::default().fg(crate::theme::current().muted_fg),
+                ))),
+                area,
+                buf,
+            );
+            return;
+        }
+
+        let end = (offset + window).min(filtered.len());
+        let (items, sel_render) =
+            self.grouped_rows(&filtered, offset, end, max_visible, area.width);
 
         let mut state = ListState::default();
         state.select(Some(sel_render));
@@ -650,5 +676,39 @@ mod tests {
             resolved(p.handle_key(key(KeyCode::Enter))),
             Some("b".into())
         );
+    }
+
+    #[test]
+    fn grouped_rows_clip_to_the_window_and_keep_the_selected_row() {
+        let items: Vec<PickItem> = (0..10)
+            .map(|i| PickItem {
+                group: Some(format!("group {i}")),
+                ..PickItem::simple(format!("item{i}"))
+            })
+            .collect();
+        let mut p = OverlayPicker::new("Pick", items);
+        p.selected = 9;
+        let filtered: Vec<usize> = (0..10).collect();
+        let (rows, sel) = p.grouped_rows(&filtered, 0, 10, 5, 20);
+        assert!(rows.len() <= 5, "{} grouped rows", rows.len());
+        assert!(sel < 5, "selected render row {sel}");
+
+        let area = Rect::new(0, 0, 20, 5);
+        let mut buf = Buffer::empty(area);
+        p.render_list(&mut buf, area);
+        let painted: Vec<String> = (0..5)
+            .map(|y| (0..20).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect();
+        assert!(
+            painted.iter().any(|row| row.contains("item9")),
+            "{painted:?}"
+        );
+
+        let (rows, sel) = p.grouped_rows(&filtered, 0, 10, 0, 20);
+        assert!(rows.is_empty(), "{} rows at zero capacity", rows.len());
+        assert_eq!(sel, 0);
+        let empty = Rect::new(0, 0, 20, 0);
+        let mut buf = Buffer::empty(empty);
+        p.render_list(&mut buf, empty);
     }
 }

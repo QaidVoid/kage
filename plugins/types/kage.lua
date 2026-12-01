@@ -355,8 +355,9 @@
 --- render; the rest follow the
 --- kind: `user` has `text`; `assistant` has `text` and `live`
 --- (the block is still streaming); `thinking` has `text`, `folded`
---- and `live`; `tool_call` has `name`, `input_summary`,
---- `input_pretty` and `folded`; `tool_result` has `name`,
+--- and `live`; `tool_call` has `call_id`, `name`,
+--- `input_summary`, `input_pretty`, `folded`, `phase` and
+--- `progress`; `tool_result` has `name`,
 --- `output`, `is_error`, `folded` and `duration_ms`; a custom
 --- kind has `text` and `folded`.
 ---@class kage.Block
@@ -366,6 +367,9 @@
 ---@field live? boolean Whether the assistant or thinking block is still streaming.
 ---@field folded? boolean Whether the block is collapsed: thinking, tool_call, tool_result and custom blocks.
 ---@field name? string Tool name, for tool_call and tool_result.
+---@field call_id? string Stable tool call id, for tool_call.
+---@field phase? string Lifecycle phase: streaming, queued, waiting, approved, running, done, failed, denied or interrupted; for tool_call.
+---@field progress? string Latest progress text, for tool_call.
 ---@field input_summary? string One-line tool input summary, for tool_call.
 ---@field input_pretty? string Pretty-printed tool input, for tool_call.
 ---@field output? string Captured tool output, for tool_result.

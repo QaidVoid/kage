@@ -400,6 +400,48 @@ pub struct EmptyResolver;
 
 impl Resolver for EmptyResolver {}
 
+/// End of the token that starts at `start`, given the cursor at `end`.
+///
+/// A quoted token extends through its closing quote; an unquoted one
+/// extends to the next whitespace. Used so completion replaces the
+/// whole token instead of leaving a tail when the cursor sits in the
+/// middle of it.
+///
+/// An out-of-bounds, inverted, or split-character range is returned
+/// unchanged so the splice path rejects it instead of panicking.
+pub(crate) fn token_end(text: &str, start: usize, end: usize) -> usize {
+    if start > end
+        || end > text.len()
+        || !text.is_char_boundary(start)
+        || !text.is_char_boundary(end)
+    {
+        return end;
+    }
+    let Some(rest) = text.get(start..) else {
+        return end;
+    };
+    let Some(first) = rest.chars().next() else {
+        return text.len();
+    };
+    if first == '"' || first == '\'' {
+        let mut escaped = false;
+        for (offset, ch) in text[start + first.len_utf8()..].char_indices() {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == first {
+                return start + first.len_utf8() + offset + ch.len_utf8();
+            }
+        }
+        return text.len();
+    }
+    text[end..]
+        .char_indices()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(text.len(), |(offset, _)| end + offset)
+}
+
 /// Compute completion candidates for `raw` at byte offset `cursor`.
 ///
 /// Determines whether the cursor is editing the command head or

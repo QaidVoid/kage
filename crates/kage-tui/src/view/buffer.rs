@@ -70,15 +70,8 @@ pub(super) fn render_buffer(
         let h = if let Some(cached) = buffer.cached_height(idx, width) {
             usize::from(cached)
         } else {
-            let block_lines = build_block_lines(
-                buffer,
-                idx,
-                width,
-                &topology,
-                Emphasis::None,
-                &registry,
-                Some(0),
-            );
+            let block_lines =
+                build_block_lines(buffer, idx, width, &topology, Emphasis::None, &registry);
             let measured = block_lines.len();
             let stored = u16::try_from(measured).unwrap_or(u16::MAX);
             buffer.set_cached_height(idx, width, stored);
@@ -201,21 +194,19 @@ pub(super) fn render_buffer(
         let cached_owner;
         let built_owner;
         let take_rows = row_budget.saturating_sub(emitted_rows);
-        let block_lines: &[Line<'static>] = if let Some(cached) =
-            buffer.cached_render_lines(idx, width)
-        {
-            cached_owner = cached;
-            cached_owner.as_slice()
-        } else {
-            let budget = Some(intra_block_skip.saturating_add(take_rows));
-            let built = build_block_lines(buffer, idx, width, &topology, emp, &registry, budget);
-            let measured = built.len();
-            let stored = u16::try_from(measured).unwrap_or(u16::MAX);
-            buffer.set_cached_height(idx, width, stored);
-            buffer.set_cached_render_lines(idx, width, std::sync::Arc::new(built.clone()));
-            built_owner = built;
-            built_owner.as_slice()
-        };
+        let block_lines: &[Line<'static>] =
+            if let Some(cached) = buffer.cached_render_lines(idx, width) {
+                cached_owner = cached;
+                cached_owner.as_slice()
+            } else {
+                let built = build_block_lines(buffer, idx, width, &topology, emp, &registry);
+                let measured = built.len();
+                let stored = u16::try_from(measured).unwrap_or(u16::MAX);
+                buffer.set_cached_height(idx, width, stored);
+                buffer.set_cached_render_lines(idx, width, std::sync::Arc::new(built.clone()));
+                built_owner = built;
+                built_owner.as_slice()
+            };
         let (sliced, slice_offset) =
             slice_lines_for_window(block_lines, width, intra_block_skip, take_rows);
         // The first emitted block sets the paragraph-level scroll;
@@ -474,7 +465,6 @@ pub(crate) fn build_block_lines(
     topology: &crate::buffer::ToolTopology,
     emphasis: Emphasis,
     registry: &registry::BlockRenderer,
-    row_budget: Option<usize>,
 ) -> Vec<Line<'static>> {
     let blocks = buffer.blocks();
     let cur = &blocks[idx];
@@ -485,7 +475,6 @@ pub(crate) fn build_block_lines(
         emphasis,
         selection: None,
         search_pattern: None,
-        row_budget,
     };
     if let Some(members) = topology.groups.get(&idx) {
         let calls: Vec<&Block> = members.iter().map(|&m| blocks[m].as_ref()).collect();

@@ -1351,7 +1351,6 @@ mod tests {
             &topo,
             crate::view::Emphasis::None,
             &registry,
-            None,
         );
         let rows: Vec<String> = lines
             .iter()

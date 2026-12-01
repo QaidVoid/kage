@@ -261,6 +261,46 @@ fn drafts_the_engine_expands_are_queued_never_steered() {
     assert_eq!(app.input.text(), "/linear:prompt is not live");
 }
 
+fn skill(name: &str, body: &str) -> kage_core::skills::Skill {
+    kage_core::skills::Skill {
+        name: name.into(),
+        description: "fixture".into(),
+        body: body.into(),
+        disable_model_invocation: false,
+        path: std::path::PathBuf::from("/skills/fixture"),
+    }
+}
+
+#[test]
+fn a_skill_body_the_engine_expands_is_queued() {
+    let (mut app, rx, _events) = mcp_app();
+    app.set_skills(vec![
+        skill("fetch", "read @everything:test://static/resource/1"),
+        skill("plain", "just do the thing"),
+    ]);
+    app.handle_submit("/fetch now".into(), false);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(RunRequest::Submit { queue: true, .. })
+    ));
+    app.handle_submit("/plain now".into(), false);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(RunRequest::Submit { queue: false, .. })
+    ));
+}
+
+#[test]
+fn a_skill_command_honours_the_explicit_queue_flag() {
+    let (mut app, rx, _events) = mcp_app();
+    app.set_skills(vec![skill("plain", "just do the thing")]);
+    app.handle_submit("/plain now".into(), true);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(RunRequest::Submit { queue: true, .. })
+    ));
+}
+
 #[test]
 fn a_resource_block_renders_one_attached_line_at_80_columns() {
     let (mut app, _rx, events) = mcp_app();

@@ -31,16 +31,20 @@ fn tagged_name(node: &kage_core::protocol::AgentNode) -> String {
 const BRANCH_TTL: Duration = Duration::from_secs(3);
 
 /// The branch checked out in the git repository that holds `dir`, read
-/// from its `HEAD`. `None` outside a repository and on a detached
-/// `HEAD`, as in a jj repository.
+/// from its `HEAD`. A linked worktree's `.git` file names its git
+/// directory, which is resolved against the worktree root. `None`
+/// outside a repository and on a detached `HEAD`, as in a jj
+/// repository.
 fn git_branch(dir: &std::path::Path) -> Option<String> {
     let dot_git = dir
         .ancestors()
         .map(|d| d.join(".git"))
         .find(|p| p.exists())?;
-    // A linked worktree's `.git` is a file naming its git directory.
     let git_dir = match std::fs::read_to_string(&dot_git) {
-        Ok(link) => std::path::PathBuf::from(link.strip_prefix("gitdir:")?.trim()),
+        Ok(link) => {
+            let target = std::path::Path::new(link.strip_prefix("gitdir:")?.trim());
+            dot_git.parent()?.join(target)
+        }
         Err(_) => dot_git,
     };
     let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
@@ -726,4 +730,48 @@ fn first_prompt(buffer: &crate::Buffer) -> Option<String> {
                 .map(str::to_owned),
             _ => None,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_linked_worktree_resolves_its_gitdir_from_the_worktree() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let worktree = repo.join("linked");
+        let gitdir = repo.join(".git").join("worktrees").join("linked");
+        fs::create_dir_all(&gitdir).unwrap();
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(gitdir.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        fs::write(worktree.join(".git"), "gitdir: ../.git/worktrees/linked\n").unwrap();
+        assert_eq!(git_branch(&worktree), Some("feature".to_owned()));
+    }
+
+    #[test]
+    fn an_absolute_gitdir_names_the_git_directory_directly() {
+        let root = tempfile::tempdir().unwrap();
+        let worktree = root.path().join("linked");
+        let gitdir = root.path().join("gitdir");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir_all(&gitdir).unwrap();
+        fs::write(gitdir.join("HEAD"), "ref: refs/heads/absolute\n").unwrap();
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", gitdir.display()),
+        )
+        .unwrap();
+        assert_eq!(git_branch(&worktree), Some("absolute".to_owned()));
+    }
+
+    #[test]
+    fn a_detached_head_has_no_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let git = root.path().join(".git");
+        fs::create_dir(&git).unwrap();
+        fs::write(git.join("HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git_branch(root.path()), None);
+    }
 }

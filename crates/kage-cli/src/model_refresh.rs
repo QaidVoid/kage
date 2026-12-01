@@ -115,7 +115,8 @@ impl Source {
 /// fetching due lists, and reloading its providers when one changed.
 /// `applied` is what the host's providers were built from, taken before
 /// they were. Refreshes and failures go to `log`; a TUI serving its own
-/// host passes none, since its terminal is the screen.
+/// host points it at its notification history, so no line reaches the
+/// terminal.
 pub(crate) fn spawn_host(host: &Arc<Host>, log: Option<Log>, applied: Applied) {
     let host = Arc::downgrade(host);
     let _ = thread::Builder::new()

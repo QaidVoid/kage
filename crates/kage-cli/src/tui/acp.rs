@@ -168,8 +168,12 @@ impl Transport {
         sink: kage_plugin::SharedHostLog,
     ) -> Result<Transport, String> {
         let applied = crate::model_refresh::Applied::now();
+        let refresh_sink = Arc::clone(&sink);
         let host = crate::rpc::host::Host::start_with_log(model, system, yolo, sink)?;
-        crate::model_refresh::spawn_host(&host, None, applied);
+        let log: crate::serve::Log = Arc::new(move |line| {
+            lock(&refresh_sink).log(kage_plugin::LogLevel::Warn, line);
+        });
+        crate::model_refresh::spawn_host(&host, Some(log), applied);
         let (client_read, client_write, host_read, host_write, hangup) =
             private_pair().map_err(|error| format!("cannot open the private pipe: {error}"))?;
         let spawned = thread::Builder::new()
@@ -287,9 +291,14 @@ type PrivatePair = (
 type ModelRebuild = Box<dyn Fn() -> Option<Arc<ProviderRegistry>> + Send>;
 type MediaOpener = fn(&str, &[u8]) -> Result<PathBuf, String>;
 
-/// The local providers used for model metadata, including plugin registrations.
-fn rebuilt_registry(plugins: Option<&PluginRuntime>) -> Option<ProviderRegistry> {
-    let mut registry = crate::build_provider_registry().ok()?;
+/// The local providers used for model metadata, including plugin
+/// registrations. Warnings go to `sink` so a background rebuild never
+/// writes over the screen.
+fn rebuilt_registry(
+    plugins: Option<&PluginRuntime>,
+    sink: &kage_plugin::SharedHostLog,
+) -> Option<ProviderRegistry> {
+    let mut registry = crate::build_provider_registry_with_log(sink).ok()?;
     if let Some(runtime) = plugins {
         crate::plugins::merge_plugin_providers(runtime, &mut registry);
     }
@@ -5262,15 +5271,16 @@ pub(crate) fn run(
     // Before the registry, so a model list written meanwhile reaches the
     // picker rather than being taken as shown.
     let applied = crate::model_refresh::Applied::now();
-    let mut registry = match crate::build_provider_registry() {
+    let buffer = shared_buffer();
+    let toasts = shared_toasts();
+    let sink = notification_host_log(toasts.clone());
+    let mut registry = match crate::build_provider_registry_with_log(&sink) {
         Ok(registry) => registry,
         Err(e) => {
             eprintln!("kage: {e}");
             return ExitCode::from(1);
         }
     };
-    let buffer = shared_buffer();
-    let toasts = shared_toasts();
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     kage_tui::theme::detect_terminal_background();
     let Some((config, options)) = startup_config(&workdir, &buffer) else {
@@ -5280,7 +5290,6 @@ pub(crate) fn run(
     // The plugins load in this process, like the engine path builds its
     // runtime: tools, commands, handlers and the UI surfaces run beside
     // the pump, and the session names this process the plugin host.
-    let sink = notification_host_log(toasts.clone());
     let plugins_dir_path = match crate::plugins_dir() {
         Ok(dir) => Some(dir),
         Err(e) => {
@@ -5341,7 +5350,7 @@ pub(crate) fn run(
                 eprintln!("{}", crate::NO_CREDENTIALS_MESSAGE);
                 return ExitCode::from(1);
             }
-            registry = match crate::build_provider_registry() {
+            registry = match crate::build_provider_registry_with_log(&sink) {
                 Ok(registry) => registry,
                 Err(e) => {
                     eprintln!("kage: {e}");
@@ -5435,7 +5444,8 @@ pub(crate) fn run(
     let (model_updates_tx, model_updates) = mpsc::channel();
     let rebuild_models: ModelRebuild = {
         let plugins = plugins.clone();
-        Box::new(move || rebuilt_registry(plugins.as_deref()).map(Arc::new))
+        let sink = Arc::clone(&sink);
+        Box::new(move || rebuilt_registry(plugins.as_deref(), &sink).map(Arc::new))
     };
     let mut pump = Pump {
         store,
@@ -5536,11 +5546,12 @@ pub(crate) fn run(
     let model_choices = external_agent_items(&config, &shown_model);
     {
         let plugins = plugins.clone();
+        let sink = Arc::clone(&sink);
         let requests = requests_tx.clone();
         crate::model_refresh::spawn_watcher(applied, move || {
             // A config that does not build cannot say what the lists now
             // hold; the next wake tries again.
-            if rebuilt_registry(plugins.as_deref()).is_none() {
+            if rebuilt_registry(plugins.as_deref(), &sink).is_none() {
                 return crate::model_refresh::Rebuilt::Failed;
             }
             if requests.send(RunRequest::RefreshProviders).is_ok() {

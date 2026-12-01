@@ -80,8 +80,9 @@ pub(crate) use paths::{
     themes_dir,
 };
 pub(crate) use providers::{
-    NO_CREDENTIALS_MESSAGE, NO_MODEL_MESSAGE, build_provider_registry, configured_default_model,
-    default_model, has_usable_provider, validate_providers,
+    NO_CREDENTIALS_MESSAGE, NO_MODEL_MESSAGE, build_provider_registry,
+    build_provider_registry_with_log, configured_default_model, default_model, has_usable_provider,
+    validate_providers,
 };
 
 use crate::plugins::setup_runtime;

@@ -156,7 +156,9 @@ impl Frontend {
         let mut app = App::new(self.buffer.clone(), self.requests);
         app.set_model_choices(self.model_choices);
         app.set_model_choices_source(self.model_updates);
-        app.set_history(crate::history::load());
+        app.set_history(crate::history::load(&notification_host_log(
+            self.toasts.clone(),
+        )));
         app.set_status_model(Arc::new(Mutex::new(self.model)));
         app.set_engine_events(self.events);
         app.set_plugin_commands(self.plugin_commands);

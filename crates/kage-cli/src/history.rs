@@ -44,17 +44,24 @@ pub fn load_from(path: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Convenience wrapper using [`default_path`]. A read failure other
-/// than a missing file is announced on stderr; the session then
-/// starts from an empty history instead of failing startup.
-pub fn load() -> Vec<String> {
-    match default_path().and_then(|p| load_from(&p)) {
-        Ok(entries) => entries,
-        Err(err) => {
-            eprintln!("kage: {err}; starting from empty history");
-            Vec::new()
-        }
-    }
+/// Load the history at [`default_path`]. A read failure other than a
+/// missing file is reported through `sink`, so a caller that owns the
+/// terminal can show it without writing over the screen. The session
+/// then starts from an empty history instead of failing startup.
+pub fn load(sink: &kage_plugin::SharedHostLog) -> Vec<String> {
+    report(default_path().and_then(|p| load_from(&p)), sink)
+}
+
+/// Show the loaded entries, or report the read error through `sink`
+/// and start empty.
+fn report(loaded: Result<Vec<String>, String>, sink: &kage_plugin::SharedHostLog) -> Vec<String> {
+    loaded.unwrap_or_else(|err| {
+        kage_core::sync::lock(sink).log(
+            kage_plugin::LogLevel::Warn,
+            &format!("{err}; starting from empty history"),
+        );
+        Vec::new()
+    })
 }
 
 /// Append `entry` to the history file, creating it if needed.
@@ -189,5 +196,52 @@ mod tests {
         let err = load_from(dir.path()).unwrap_err();
         assert!(err.starts_with("history: read "), "{err}");
         assert!(err.contains(&dir.path().display().to_string()), "{err}");
+    }
+
+    struct Recording(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl kage_plugin::HostLog for Recording {
+        fn notify(&mut self, message: &str) {
+            self.0.lock().unwrap().push(message.to_owned());
+        }
+
+        fn log(&mut self, _level: kage_plugin::LogLevel, message: &str) {
+            self.0.lock().unwrap().push(message.to_owned());
+        }
+    }
+
+    fn recording_sink() -> (
+        kage_plugin::SharedHostLog,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(Box::new(Recording(
+            std::sync::Arc::clone(&lines),
+        ))
+            as Box<dyn kage_plugin::HostLog + Send>));
+        (sink, lines)
+    }
+
+    #[test]
+    fn a_read_failure_is_reported_through_the_sink() {
+        let dir = tempdir().unwrap();
+        let (sink, lines) = recording_sink();
+        let loaded = report(load_from(dir.path()), &sink);
+        assert!(loaded.is_empty());
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains("starting from empty history"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_history_reports_nothing() {
+        let dir = tempdir().unwrap();
+        let (sink, lines) = recording_sink();
+        let loaded = report(load_from(&dir.path().join("nope.txt")), &sink);
+        assert!(loaded.is_empty());
+        assert!(lines.lock().unwrap().is_empty());
     }
 }

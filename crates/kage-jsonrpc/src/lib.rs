@@ -202,7 +202,7 @@ type Pending = Arc<Mutex<PendingState>>;
 
 /// A response ordering acknowledgement. Wait on a different thread from the
 /// inbound consumer, which must keep draining its queue.
-pub struct ResponseBarrier(mpsc::Receiver<()>);
+pub struct ResponseBarrier(mpsc::Receiver<u64>);
 
 impl ResponseBarrier {
     /// Wait until the consumer acknowledges all preceding inbound messages.
@@ -212,7 +212,7 @@ impl ResponseBarrier {
     /// # Errors
     /// Returns an error if the marker was dropped without acknowledgement.
     pub fn wait(self) -> Result<(), mpsc::RecvError> {
-        self.0.recv()
+        self.0.recv().map(|_| ())
     }
 
     /// Wait for acknowledgement or local cancellation.
@@ -245,7 +245,7 @@ impl ResponseBarrier {
                 return Ok(false);
             }
             match self.0.recv_timeout(Duration::from_millis(10)) {
-                Ok(()) => return Ok(!cancel.is_cancelled() && !stopped()),
+                Ok(_) => return Ok(!cancel.is_cancelled() && !stopped()),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(mpsc::RecvError),
             }
@@ -254,9 +254,12 @@ impl ResponseBarrier {
 
     /// Wait at most `timeout` for acknowledgement.
     ///
+    /// Returns the inbound update count the consumer had delivered when it
+    /// acknowledged the marker.
+    ///
     /// # Errors
     /// Returns a timeout or disconnection error.
-    pub fn wait_timeout(self, timeout: Duration) -> Result<(), mpsc::RecvTimeoutError> {
+    pub fn wait_timeout(self, timeout: Duration) -> Result<u64, mpsc::RecvTimeoutError> {
         self.0.recv_timeout(timeout)
     }
 }
@@ -270,12 +273,19 @@ pub enum OrderedInbound {
 }
 
 /// A marker that the consumer acknowledges after handling preceding messages.
-pub struct BarrierMarker(mpsc::Sender<()>);
+pub struct BarrierMarker(mpsc::Sender<u64>);
 
 impl BarrierMarker {
-    /// Acknowledge this marker. Dropping it instead causes the waiter to fail.
+    /// Acknowledge this marker with a zero update count. Dropping it instead
+    /// causes the waiter to fail.
     pub fn acknowledge(self) {
-        let _ = self.0.send(());
+        let _ = self.0.send(0);
+    }
+
+    /// Acknowledge this marker with the number of inbound updates the
+    /// consumer had delivered.
+    pub fn acknowledge_at(self, updates: u64) {
+        let _ = self.0.send(updates);
     }
 }
 

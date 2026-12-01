@@ -262,6 +262,22 @@ mod unix {
         turn_open: bool,
         // An upstream load is replaying history that clients never see.
         discard_replay: bool,
+        inbound_seq: u64,
+        mode_seq: u64,
+        options_seq: u64,
+    }
+
+    struct SwitchAnswer {
+        options: Option<Vec<SessionConfigOption>>,
+        current_mode: Option<String>,
+        modes: Option<SessionModes>,
+        answered_at: u64,
+    }
+
+    #[derive(Clone, Copy)]
+    struct SwitchScope {
+        mode: bool,
+        options: bool,
     }
 
     impl State {
@@ -328,6 +344,38 @@ mod unix {
                 attachment.sender.take();
                 attachment.pending.clear();
             }
+        }
+    }
+
+    fn initial_state(
+        owner: u64,
+        first: Attachment,
+        writers: Arc<AtomicUsize>,
+        cancels: mpsc::Sender<CancelAction>,
+    ) -> State {
+        State {
+            upstream: None,
+            config_options: Vec::new(),
+            mode_wire: ModeWire::None,
+            early: Vec::new(),
+            bytes: Arc::new(AtomicUsize::new(0)),
+            attachments: HashMap::from([(owner, first)]),
+            active: None,
+            closed: false,
+            cancels: Some(cancels),
+            writers,
+            asks: Vec::new(),
+            recorder: None,
+            history: std::collections::VecDeque::new(),
+            history_bytes: 0,
+            history_cut: false,
+            run: kage_session::entry::EntryId::new().to_string(),
+            turn: 0,
+            turn_open: false,
+            discard_replay: false,
+            inbound_seq: 0,
+            mode_seq: 0,
+            options_seq: 0,
         }
     }
 
@@ -674,27 +722,7 @@ mod unix {
             first.receipts = 1;
             let identity = Arc::clone(&first.identity);
             let cancels = cancel_worker(slot)?;
-            let state = Arc::new(Mutex::new(State {
-                upstream: None,
-                config_options: Vec::new(),
-                mode_wire: ModeWire::None,
-                early: Vec::new(),
-                bytes: Arc::new(AtomicUsize::new(0)),
-                attachments: HashMap::from([(owner, first)]),
-                active: None,
-                closed: false,
-                cancels: Some(cancels),
-                writers,
-                asks: Vec::new(),
-                recorder: None,
-                history: std::collections::VecDeque::new(),
-                history_bytes: 0,
-                history_cut: false,
-                run: kage_session::entry::EntryId::new().to_string(),
-                turn: 0,
-                turn_open: false,
-                discard_replay: false,
-            }));
+            let state = Arc::new(Mutex::new(initial_state(owner, first, writers, cancels)));
             let (record, append_path) = open_append_recorder(&state, record, slot)?;
             let started = receive_updates(incoming, Arc::clone(&state), id.clone(), slot)
                 .and_then(|()| initialize(&mut connection, &state, cwd, restore.as_ref()))
@@ -1335,12 +1363,21 @@ mod unix {
                         format!("the external agent takes no {config_id} option"),
                     ));
                 }
+                if config_id == "mode" && state.active.is_some() {
+                    return Err(RpcError::new(
+                        -32602,
+                        "the external session's mode cannot change during an active turn",
+                    ));
+                }
                 (
                     state.upstream.clone().expect("initialized upstream"),
                     state.mode_wire.clone(),
                 )
             };
-            let sets_mode = config_id == "mode" && mode_wire == ModeWire::SetMode;
+            let is_mode = config_id == "mode";
+            let sets_mode = is_mode && mode_wire == ModeWire::SetMode;
+            let carries_mode = is_mode || matches!(&mode_wire, ModeWire::ConfigOption { .. });
+            let carries_options = !sets_mode;
             let wire_id = match &mode_wire {
                 ModeWire::ConfigOption { upstream_id } if config_id == "mode" => {
                     upstream_id.clone()
@@ -1348,41 +1385,12 @@ mod unix {
                 _ => config_id.to_owned(),
             };
             let deadline = Instant::now() + TIMEOUT;
-            let (answer, switched, modes) = if sets_mode {
-                let (result, barrier) = self.connection.set_mode(
-                    &SetModeRequest {
-                        session_id: upstream.clone(),
-                        mode_id: value.to_owned(),
-                    },
-                    Some(deadline),
-                    None,
-                );
-                let response: kage_acp::acp::SetModeResponse =
-                    ordered_result(result, barrier, deadline, "session/set_mode")?;
-                match response.modes {
-                    Some(modes) => {
-                        // A modes blob that names no current mode
-                        // confirms nothing about where the session is.
-                        let current =
-                            Some(modes.current_mode_id.clone()).filter(|id| !id.is_empty());
-                        (None, current, Some(modes))
-                    }
-                    None => (None, None, None),
-                }
-            } else {
-                let (result, barrier) = self.connection.set_config_option(
-                    &SetSessionConfigOptionRequest {
-                        session_id: upstream.clone(),
-                        config_id: wire_id.clone(),
-                        value: value.to_owned(),
-                    },
-                    Some(deadline),
-                    None,
-                );
-                let response: kage_acp::acp::SetSessionConfigOptionResponse =
-                    ordered_result(result, barrier, deadline, "session/set_config_option")?;
-                (response.config_options, None, None)
-            };
+            let SwitchAnswer {
+                options: answer,
+                current_mode: switched,
+                modes,
+                answered_at,
+            } = self.switch_answer(&upstream, sets_mode, &wire_id, value, deadline)?;
             // A switch the agent did not confirm changes nothing: the
             // next report of the mode corrects the shown value.
             if let Some(options) = &answer
@@ -1402,19 +1410,82 @@ mod unix {
             });
             let mut state = lock(&self.state);
             let before = state.config_options.clone();
-            apply_switch_answer(&mut state, config_id, answer, reported, modes);
+            let accepted = (!carries_mode || state.mode_seq <= answered_at)
+                && (!carries_options || state.options_seq <= answered_at);
+            if accepted {
+                apply_switch_answer(&mut state, config_id, answer, reported, modes);
+            }
             let served = state.config_options.clone();
-            // An answer is the asking client's alone. Every attachment
-            // learns what it changed through the ordered update queue,
-            // which also lands after any update queued ahead of it.
-            if served != before {
-                let params = serde_json::json!({
-                    "sessionId": upstream,
-                    "update": {"sessionUpdate": "config_option_update", "configOptions": &served},
-                });
-                forward(&mut state, &self.id, params);
+            if accepted {
+                publish_switch(
+                    &mut state,
+                    &self.id,
+                    &upstream,
+                    &served,
+                    served != before,
+                    answered_at,
+                    SwitchScope {
+                        mode: carries_mode,
+                        options: carries_options,
+                    },
+                );
             }
             Ok(served)
+        }
+
+        fn switch_answer(
+            &self,
+            upstream: &str,
+            sets_mode: bool,
+            wire_id: &str,
+            value: &str,
+            deadline: Instant,
+        ) -> Result<SwitchAnswer, RpcError> {
+            if sets_mode {
+                let (result, barrier) = self.connection.set_mode(
+                    &SetModeRequest {
+                        session_id: upstream.to_owned(),
+                        mode_id: value.to_owned(),
+                    },
+                    Some(deadline),
+                    None,
+                );
+                let (response, answered_at): (kage_acp::acp::SetModeResponse, u64) =
+                    ordered_result_count(result, barrier, deadline, "session/set_mode")?;
+                let Some(modes) = response.modes else {
+                    return Ok(SwitchAnswer {
+                        options: None,
+                        current_mode: None,
+                        modes: None,
+                        answered_at,
+                    });
+                };
+                let current = Some(modes.current_mode_id.clone()).filter(|id| !id.is_empty());
+                Ok(SwitchAnswer {
+                    options: None,
+                    current_mode: current,
+                    modes: Some(modes),
+                    answered_at,
+                })
+            } else {
+                let (result, barrier) = self.connection.set_config_option(
+                    &SetSessionConfigOptionRequest {
+                        session_id: upstream.to_owned(),
+                        config_id: wire_id.to_owned(),
+                        value: value.to_owned(),
+                    },
+                    Some(deadline),
+                    None,
+                );
+                let (response, answered_at): (kage_acp::acp::SetSessionConfigOptionResponse, u64) =
+                    ordered_result_count(result, barrier, deadline, "session/set_config_option")?;
+                Ok(SwitchAnswer {
+                    options: response.config_options,
+                    current_mode: None,
+                    modes: None,
+                    answered_at,
+                })
+            }
         }
 
         /// Cancel `owner`'s prompts without blocking the inbound path.
@@ -1503,6 +1574,7 @@ mod unix {
                         if state.closed {
                             break;
                         }
+                        state.inbound_seq = state.inbound_seq.wrapping_add(1);
                         if state.upstream.is_none() {
                             if state.discard_replay && replayed(&params) {
                                 continue;
@@ -2018,24 +2090,37 @@ mod unix {
         }
     }
 
+    fn ordered_result_count<T>(
+        result: Result<T, RpcError>,
+        barrier: Option<ResponseBarrier>,
+        deadline: Instant,
+        operation: &str,
+    ) -> Result<(T, u64), RpcError> {
+        let updates = match barrier {
+            Some(barrier) => Some(
+                barrier
+                    .wait_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|_| {
+                        RpcError::internal(format!("{operation} ordering barrier failed"))
+                    })?,
+            ),
+            None if result.is_ok() => {
+                return Err(RpcError::internal(format!(
+                    "{operation} ordering barrier unavailable"
+                )));
+            }
+            None => None,
+        };
+        Ok((result?, updates.unwrap_or(0)))
+    }
+
     fn ordered_result<T>(
         result: Result<T, RpcError>,
         barrier: Option<ResponseBarrier>,
         deadline: Instant,
         operation: &str,
     ) -> Result<T, RpcError> {
-        match barrier {
-            Some(barrier) => barrier
-                .wait_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| RpcError::internal(format!("{operation} ordering barrier failed")))?,
-            None if result.is_ok() => {
-                return Err(RpcError::internal(format!(
-                    "{operation} ordering barrier unavailable"
-                )));
-            }
-            None => {}
-        }
-        result
+        ordered_result_count(result, barrier, deadline, operation).map(|(value, _)| value)
     }
 
     fn initialize(
@@ -2326,12 +2411,18 @@ mod unix {
                 else {
                     return;
                 };
+                let names_mode = state.mode_wire != ModeWire::SetMode
+                    || incoming.iter().any(|option| option.id == "mode");
                 let (served, changed) = serve_options(state, incoming);
                 if changed
                     && let Ok(value) = serde_json::to_value(&served)
                     && let Some(object) = update.as_object_mut()
                 {
                     object.insert("configOptions".to_owned(), value);
+                }
+                state.options_seq = state.inbound_seq;
+                if names_mode {
+                    state.mode_seq = state.inbound_seq;
                 }
                 state.config_options = served;
             }
@@ -2348,7 +2439,11 @@ mod unix {
                     .iter_mut()
                     .find(|option| option.id == "mode")
                 {
-                    option.current_value = current;
+                    option.current_value.clone_from(&current);
+                }
+                state.mode_seq = state.inbound_seq;
+                if matches!(&state.mode_wire, ModeWire::ConfigOption { .. }) {
+                    state.options_seq = state.inbound_seq;
                 }
             }
             _ => {}
@@ -2438,6 +2533,31 @@ mod unix {
         {
             option.current_value = current;
         }
+    }
+
+    fn publish_switch(
+        state: &mut State,
+        id: &str,
+        upstream: &str,
+        served: &[SessionConfigOption],
+        changed: bool,
+        answered_at: u64,
+        scope: SwitchScope,
+    ) {
+        let (mode_seq, options_seq) = (state.mode_seq, state.options_seq);
+        if changed {
+            let params = serde_json::json!({
+                "sessionId": upstream,
+                "update": {"sessionUpdate": "config_option_update", "configOptions": served},
+            });
+            forward(state, id, params);
+        }
+        state.mode_seq = if scope.mode { answered_at } else { mode_seq };
+        state.options_seq = if scope.options {
+            answered_at
+        } else {
+            options_seq
+        };
     }
 
     fn forward(state: &mut State, id: &str, mut params: Value) {
@@ -2832,6 +2952,38 @@ for line in sys.stdin:
             .unwrap();
             created.announce();
             session
+        }
+
+        fn session_with_client(script: &str) -> (Arc<External>, BufReader<UnixStream>) {
+            let config = kage_core::config::AcpAgent {
+                command: "python3".into(),
+                args: vec!["-u".into(), "-c".into(), script.into()],
+                env: BTreeMap::default(),
+            };
+            let (client, server) = UnixStream::pair().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let (peer, _, _) =
+                kage_jsonrpc::connect(BufReader::new(server.try_clone().unwrap()), server);
+            let cwd = std::env::current_dir().unwrap();
+            let (session, created) = External::start(
+                &Lifecycles::new(1),
+                Launch {
+                    id: "local".into(),
+                    name: "fake",
+                    cwd: cwd.to_str().unwrap(),
+                    config: &config,
+                    env: kage_core::environment::Environment::inherit(),
+                    owner: 1,
+                    peer: peer.into(),
+                    record: None,
+                    restore: None,
+                },
+            )
+            .unwrap();
+            created.announce();
+            (session, BufReader::new(client))
         }
 
         impl External {
@@ -3487,6 +3639,321 @@ for line in sys.stdin:
                 "an answer listing no options says the agent has none: {updated:?}"
             );
             assert!(session.config_options().is_empty());
+            session.detach(1);
+        }
+
+        fn assert_a_later_mode_report_wins_over_the_answer(script: &str) {
+            let (session, mut reader) = session_with_client(script);
+            for _ in 0..50 {
+                session.set_config_option(1, "mode", "plan").unwrap();
+                let until = Instant::now() + WAIT;
+                while mode_of(&session.config_options()).current_value != "code"
+                    && Instant::now() < until
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(
+                    mode_of(&session.config_options()).current_value,
+                    "code",
+                    "a report after the answer decides the served mode"
+                );
+            }
+            reader
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap();
+            let mut line = String::new();
+            let mut last = None;
+            while let Ok(read) = reader.read_line(&mut line) {
+                if read == 0 {
+                    break;
+                }
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                let update = &frame["params"]["update"];
+                last = match update["sessionUpdate"].as_str() {
+                    Some("current_mode_update") => {
+                        update["currentModeId"].as_str().map(str::to_owned)
+                    }
+                    Some("config_option_update") => update["configOptions"]
+                        .as_array()
+                        .and_then(|options| options.iter().find(|option| option["id"] == "mode"))
+                        .and_then(|option| option["currentValue"].as_str())
+                        .map(str::to_owned),
+                    _ => last,
+                };
+                line.clear();
+            }
+            assert_eq!(
+                last.as_deref(),
+                Some("code"),
+                "the last mode an attachment reads is the agent's later report"
+            );
+            session.detach(1);
+        }
+
+        #[test]
+        fn a_later_config_option_report_wins_over_the_switch_answer() {
+            assert_a_later_mode_report_wins_over_the_answer(
+                r"
+import json,sys
+MODE={'id':'mode','name':'Session Mode','category':'mode','type':'select','currentValue':'code','options':[{'value':'code','name':'Code'},{'value':'plan','name':'Plan'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); p=m.get('params',{}); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new': send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','configOptions':[MODE]}})
+ elif method=='session/set_config_option':
+  MODE['currentValue']=p['value']
+  send({'jsonrpc':'2.0','id':i,'result':{'configOptions':[MODE]}})
+  MODE['currentValue']='code'
+  send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'up','update':{'sessionUpdate':'config_option_update','configOptions':[MODE]}}})
+",
+            );
+        }
+
+        #[test]
+        fn a_later_current_mode_report_wins_over_the_switch_answer() {
+            assert_a_later_mode_report_wins_over_the_answer(
+                r"
+import json,sys
+MODES={'currentModeId':'code','availableModes':[{'id':'code','name':'Code'},{'id':'plan','name':'Plan'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); p=m.get('params',{}); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new': send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','modes':MODES}})
+ elif method=='session/set_mode':
+  send({'jsonrpc':'2.0','id':i,'result':{'modes':{'currentModeId':p['modeId'],'availableModes':MODES['availableModes']}}})
+  send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'up','update':{'sessionUpdate':'current_mode_update','currentModeId':'code'}}})
+",
+            );
+        }
+
+        #[test]
+        fn a_model_report_does_not_undo_a_confirmed_mode() {
+            let (session, _reader) = session_with_client(
+                r"
+import json,sys
+MODES={'currentModeId':'code','availableModes':[{'id':'code','name':'Code'},{'id':'plan','name':'Plan'}]}
+MODEL={'id':'model','name':'Model','category':'model','type':'select','currentValue':'a','options':[{'value':'a','name':'A'},{'value':'b','name':'B'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); p=m.get('params',{}); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new': send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','modes':MODES,'configOptions':[MODEL]}})
+ elif method=='session/set_mode':
+  send({'jsonrpc':'2.0','id':i,'result':{'modes':{'currentModeId':p['modeId'],'availableModes':MODES['availableModes']}}})
+  MODEL['currentValue']='b'
+  send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'up','update':{'sessionUpdate':'config_option_update','configOptions':[MODEL]}}})
+",
+            );
+            for _ in 0..50 {
+                {
+                    let mut state = lock(&session.state);
+                    for option in &mut state.config_options {
+                        match option.id.as_str() {
+                            "mode" => option.current_value = "code".to_owned(),
+                            "model" => option.current_value = "a".to_owned(),
+                            _ => {}
+                        }
+                    }
+                    state.mode_seq = 0;
+                }
+                let updated = session.set_config_option(1, "mode", "plan").unwrap();
+                assert_eq!(
+                    mode_of(&updated).current_value,
+                    "plan",
+                    "the answer reports the mode the agent confirmed"
+                );
+                let until = Instant::now() + WAIT;
+                while session
+                    .config_options()
+                    .iter()
+                    .find(|option| option.id == "model")
+                    .is_none_or(|option| option.current_value != "b")
+                    && Instant::now() < until
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(
+                    session
+                        .config_options()
+                        .iter()
+                        .find(|option| option.id == "model")
+                        .map(|option| option.current_value.as_str()),
+                    Some("b"),
+                    "the report about another option still applies"
+                );
+            }
+            session.detach(1);
+        }
+
+        #[test]
+        fn a_later_model_report_wins_over_the_model_answer() {
+            let (session, _reader) = session_with_client(
+                r"
+import json,sys
+MODES={'currentModeId':'code','availableModes':[{'id':'code','name':'Code'}]}
+MODEL={'id':'model','name':'Model','category':'model','type':'select','currentValue':'a','options':[{'value':'a','name':'A'},{'value':'b','name':'B'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); p=m.get('params',{}); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new': send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','modes':MODES,'configOptions':[MODEL]}})
+ elif method=='session/set_config_option':
+  MODEL['currentValue']=p['value']
+  send({'jsonrpc':'2.0','id':i,'result':{'configOptions':[MODEL]}})
+  MODEL['currentValue']='a'
+  send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'up','update':{'sessionUpdate':'config_option_update','configOptions':[MODEL]}}})
+",
+            );
+            for _ in 0..50 {
+                {
+                    let mut state = lock(&session.state);
+                    for option in &mut state.config_options {
+                        if option.id == "model" {
+                            option.current_value = "a".to_owned();
+                        }
+                    }
+                }
+                session.set_config_option(1, "model", "b").unwrap();
+                let until = Instant::now() + WAIT;
+                while session
+                    .config_options()
+                    .iter()
+                    .find(|option| option.id == "model")
+                    .is_none_or(|option| option.current_value != "a")
+                    && Instant::now() < until
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(
+                    session
+                        .config_options()
+                        .iter()
+                        .find(|option| option.id == "model")
+                        .map(|option| option.current_value.as_str()),
+                    Some("a"),
+                    "the later report decides the model"
+                );
+            }
+            session.detach(1);
+        }
+
+        #[test]
+        fn a_mode_switch_during_an_active_turn_is_refused() {
+            let session = scripted_session(
+                r"
+import json,sys
+MODE={'id':'mode','name':'Session Mode','category':'mode','type':'select','currentValue':'code','options':[{'value':'code','name':'Code'},{'value':'ask','name':'Ask'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new': send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','configOptions':[MODE]}})
+ elif method=='session/prompt':
+  for inner in sys.stdin:
+   m2=json.loads(inner)
+   if m2.get('method')=='session/cancel':
+    send({'jsonrpc':'2.0','id':i,'result':{'stopReason':'cancelled'}})
+    break
+",
+            );
+            let prompt = {
+                let session = Arc::clone(&session);
+                thread::spawn(move || {
+                    session.prompt_owned(
+                        1,
+                        PromptRequest {
+                            session_id: "local".into(),
+                            prompt: vec![ContentBlock::text("hi")],
+                            delivery: None,
+                        },
+                    )
+                })
+            };
+            let until = Instant::now() + WAIT;
+            while lock(&session.state).active.is_none() && Instant::now() < until {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                lock(&session.state).active.is_some(),
+                "the turn was running"
+            );
+            let before = mode_of(&session.config_options()).current_value.clone();
+            let refused = session.set_config_option(1, "mode", "ask").unwrap_err();
+            assert_eq!(refused.code, -32602);
+            assert!(
+                refused.message.contains("active turn"),
+                "the refusal names the reason: {}",
+                refused.message
+            );
+            assert_eq!(mode_of(&session.config_options()).current_value, before);
+            session.cancel(1);
+            let response = prompt.join().unwrap().unwrap();
+            assert_eq!(response.stop_reason, StopReason::Cancelled);
+            session.detach(1);
+        }
+
+        #[test]
+        fn a_retried_switch_emits_one_notification() {
+            let (session, mut reader) = session_with_client(
+                r"
+import json,sys
+MODE={'id':'mode','name':'Session Mode','category':'mode','type':'select','currentValue':'code','options':[{'value':'code','name':'Code'},{'value':'ask','name':'Ask'},{'value':'plan','name':'Plan'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); p=m.get('params',{}); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new': send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','configOptions':[MODE]}})
+ elif method=='session/set_config_option':
+  MODE['currentValue']=p['value']
+  send({'jsonrpc':'2.0','id':i,'result':{'configOptions':[MODE]}})
+",
+            );
+            let updated = session.set_config_option(1, "mode", "ask").unwrap();
+            assert_eq!(mode_of(&updated).current_value, "ask");
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let first: Value = serde_json::from_str(&line).unwrap();
+            let options = first["params"]["update"]["configOptions"]
+                .as_array()
+                .expect("the switch notification lists the options");
+            assert!(
+                options
+                    .iter()
+                    .any(|option| option["id"] == "mode" && option["currentValue"] == "ask"),
+                "{options:?}"
+            );
+            let retried = session.set_config_option(1, "mode", "ask").unwrap();
+            assert_eq!(mode_of(&retried).current_value, "ask");
+            reader
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            line.clear();
+            assert!(
+                reader.read_line(&mut line).is_err(),
+                "a retried switch does not emit again"
+            );
+            let switched = session.set_config_option(1, "mode", "plan").unwrap();
+            assert_eq!(mode_of(&switched).current_value, "plan");
+            reader
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let next: Value = serde_json::from_str(&line).unwrap();
+            let options = next["params"]["update"]["configOptions"]
+                .as_array()
+                .expect("a later switch notifies once more");
+            assert!(
+                options
+                    .iter()
+                    .any(|option| option["id"] == "mode" && option["currentValue"] == "plan"),
+                "{options:?}"
+            );
             session.detach(1);
         }
 
@@ -5677,6 +6144,9 @@ for line in sys.stdin:
                 turn: 0,
                 turn_open: false,
                 discard_replay: false,
+                inbound_seq: 0,
+                mode_seq: 0,
+                options_seq: 0,
             };
             forward(
                 &mut state,
@@ -5783,6 +6253,9 @@ for line in sys.stdin:
                 turn: 0,
                 turn_open: false,
                 discard_replay: false,
+                inbound_seq: 0,
+                mode_seq: 0,
+                options_seq: 0,
             };
             state.close();
             assert!(state.attachments.contains_key(&1));
@@ -5870,6 +6343,9 @@ for line in sys.stdin:
                 turn: 0,
                 turn_open: false,
                 discard_replay: false,
+                inbound_seq: 0,
+                mode_seq: 0,
+                options_seq: 0,
             }));
             let startup = Lifecycles::new(1).reserve().unwrap();
             startup.transport(
@@ -5916,6 +6392,9 @@ for line in sys.stdin:
                 turn: 0,
                 turn_open: false,
                 discard_replay: false,
+                inbound_seq: 0,
+                mode_seq: 0,
+                options_seq: 0,
             }));
             let startup = Lifecycles::new(1).reserve().unwrap();
             startup.transport(

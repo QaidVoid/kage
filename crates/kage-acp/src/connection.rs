@@ -18,6 +18,8 @@
 use kage_core::CancelFlag;
 #[cfg(unix)]
 use kage_jsonrpc::unix_peer::{CommittedRequest, UnixPeer};
+use kage_jsonrpc::{Inbound, OrderedInbound, Peer, RpcError, connect_ordered};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::{BufRead, Write};
 #[cfg(unix)]
@@ -25,8 +27,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError};
 use std::time::{Duration, Instant};
-
-use kage_jsonrpc::{Inbound, OrderedInbound, Peer, RpcError, connect_ordered};
 
 pub use kage_jsonrpc::ResponseBarrier;
 use serde::Serialize;
@@ -72,6 +72,7 @@ impl Drop for ActivePrompt<'_> {
 pub struct Incoming {
     peer: IncomingPeer,
     receiver: Receiver<OrderedInbound>,
+    updates: Cell<u64>,
 }
 
 #[derive(Clone)]
@@ -170,6 +171,17 @@ impl Incoming {
         }
     }
 
+    fn deliver(&self, message: Inbound) -> Message {
+        let message = self.convert(message);
+        if matches!(
+            &message,
+            Message::Notification { method, .. } if method == "session/update"
+        ) {
+            self.updates.set(self.updates.get() + 1);
+        }
+        message
+    }
+
     /// Wait for the next message, or return an error when the transport closes.
     ///
     /// # Errors
@@ -177,8 +189,8 @@ impl Incoming {
     pub fn recv(&self) -> Result<Message, RecvError> {
         loop {
             match self.receiver.recv()? {
-                OrderedInbound::Message(message) => return Ok(self.convert(message)),
-                OrderedInbound::Barrier(marker) => marker.acknowledge(),
+                OrderedInbound::Message(message) => return Ok(self.deliver(message)),
+                OrderedInbound::Barrier(marker) => marker.acknowledge_at(self.updates.get()),
             }
         }
     }
@@ -194,8 +206,8 @@ impl Incoming {
                 .receiver
                 .recv_timeout(timeout.saturating_sub(start.elapsed()))?
             {
-                OrderedInbound::Message(message) => return Ok(self.convert(message)),
-                OrderedInbound::Barrier(marker) => marker.acknowledge(),
+                OrderedInbound::Message(message) => return Ok(self.deliver(message)),
+                OrderedInbound::Barrier(marker) => marker.acknowledge_at(self.updates.get()),
             }
         }
     }
@@ -251,6 +263,7 @@ impl Connection {
             Incoming {
                 peer: IncomingPeer::Generic(peer),
                 receiver,
+                updates: Cell::new(0),
             },
         )
     }
@@ -1296,6 +1309,7 @@ impl UnixConnection {
             Incoming {
                 peer: IncomingPeer::Unix(peer),
                 receiver,
+                updates: Cell::new(0),
             },
             reader_thread,
         ))

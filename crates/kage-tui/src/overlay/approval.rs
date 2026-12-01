@@ -22,7 +22,9 @@
 
 use std::time::{Duration, Instant};
 
-use kage_core::protocol::{ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision};
+use kage_core::protocol::{
+    ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision, PermissionGrant,
+};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -97,6 +99,8 @@ pub struct ApprovalPanel {
     flow: Option<QuestionFlow>,
     /// Why the questions fell back to the plain panel, when they did.
     parse_notice: Option<String>,
+    /// What an allow answer covers.
+    grant: PermissionGrant,
 }
 
 impl ApprovalPanel {
@@ -134,6 +138,7 @@ impl ApprovalPanel {
             diff: None,
             flow,
             parse_notice,
+            grant: PermissionGrant::Tool,
         }
     }
 
@@ -143,6 +148,13 @@ impl ApprovalPanel {
     #[must_use]
     pub fn parse_notice(&self) -> Option<&str> {
         self.parse_notice.as_deref()
+    }
+
+    /// Say what an allow answer covers, as the gate named it.
+    #[must_use]
+    pub fn with_grant(mut self, grant: &PermissionGrant) -> Self {
+        self.grant = grant.clone();
+        self
     }
 
     /// Show `diff` as an edit's change instead of the one its input
@@ -511,16 +523,16 @@ impl ApprovalPanel {
             return lines;
         }
         let tool = &self.tool;
-        // An approval for an MCP tool (`<server>__<tool>`) covers the
-        // whole server: the gate widens the grant, so the labels say
-        // so instead of promising per-tool behavior.
-        let mcp_server = tool.split_once("__").map(|(server, _)| server);
-        let (session_label, always_label) = match mcp_server {
-            Some(server) => (
+        let (session_label, always_label) = match &self.grant {
+            PermissionGrant::Server(server) if server == "*" => (
+                "Yes, and allow every MCP server for the rest of this session".to_owned(),
+                "Yes, and always allow every MCP server (saved to config.toml)".to_owned(),
+            ),
+            PermissionGrant::Server(server) => (
                 format!("Yes, and allow all {server} tools for the rest of this session"),
                 format!("Yes, and always allow all {server} tools (saved to config.toml)"),
             ),
-            None => (
+            PermissionGrant::Tool => (
                 format!("Yes, and allow {tool} for the rest of this session"),
                 format!("Yes, and always allow {tool} (saved to config.toml)"),
             ),
@@ -666,7 +678,8 @@ mod tests {
     #[test]
     fn mcp_labels_offer_the_whole_server() {
         let at = Instant::now();
-        let panel = ApprovalPanel::new("github__create_issue", &json!({"title": "t"}), None, at);
+        let panel = ApprovalPanel::new("github__create_issue", &json!({"title": "t"}), None, at)
+            .with_grant(&PermissionGrant::Server("github".to_owned()));
         let rows = rows(&panel, 100, 0);
         assert_eq!(
             rows[4],
@@ -675,6 +688,61 @@ mod tests {
         assert_eq!(
             rows[5],
             "   3. Yes, and always allow all github tools (saved to config.toml)"
+        );
+    }
+
+    #[test]
+    fn a_per_tool_entry_labels_only_the_tool() {
+        let at = Instant::now();
+        let panel = ApprovalPanel::new("github__create_issue", &json!({"title": "t"}), None, at)
+            .with_grant(&PermissionGrant::Tool);
+        let rows = rows(&panel, 100, 0);
+        assert_eq!(
+            rows[4],
+            "   2. Yes, and allow github__create_issue for the rest of this session"
+        );
+        assert_eq!(
+            rows[5],
+            "   3. Yes, and always allow github__create_issue (saved to config.toml)"
+        );
+    }
+
+    #[test]
+    fn the_resource_tool_labels_the_server_it_names() {
+        let at = Instant::now();
+        let panel = ApprovalPanel::new(
+            "mcp_resource",
+            &json!({"server": "github", "uri": "test://a"}),
+            None,
+            at,
+        )
+        .with_grant(&PermissionGrant::Server("github".to_owned()));
+        let rows = rows(&panel, 100, 0);
+        let text = rows.join("\n");
+        assert!(
+            text.contains("2. Yes, and allow all github tools for the rest of this session"),
+            "{text}"
+        );
+        assert!(
+            text.contains("3. Yes, and always allow all github tools (saved to config.toml)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_resource_call_without_a_server_labels_every_server() {
+        let at = Instant::now();
+        let panel = ApprovalPanel::new("mcp_resource", &json!({}), None, at)
+            .with_grant(&PermissionGrant::Server("*".to_owned()));
+        let rows = rows(&panel, 100, 0);
+        let text = rows.join("\n");
+        assert!(
+            text.contains("2. Yes, and allow every MCP server for the rest of this session"),
+            "{text}"
+        );
+        assert!(
+            text.contains("3. Yes, and always allow every MCP server (saved to config.toml)"),
+            "{text}"
         );
     }
 

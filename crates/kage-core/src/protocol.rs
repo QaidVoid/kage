@@ -183,6 +183,10 @@ pub enum HostEvent {
         subject: String,
         /// The full tool input.
         input: serde_json::Value,
+        /// What an allow answer covers, as the rule that asked names
+        /// it.
+        #[serde(default, skip_serializing_if = "PermissionGrant::is_tool")]
+        grant: PermissionGrant,
     },
     /// A permission request was answered or abandoned. Durable.
     PermissionResolved {
@@ -573,6 +577,26 @@ pub enum NoticeLevel {
     Success,
 }
 
+/// What an allow answer covers, as the rule that asked names it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionGrant {
+    /// The tool named by the request, and no other.
+    #[default]
+    Tool,
+    /// Every tool of one MCP server, by server name. `"*"` covers
+    /// every server, for a call that names none.
+    Server(String),
+}
+
+impl PermissionGrant {
+    /// Whether this covers only the named tool, the default.
+    #[must_use]
+    pub fn is_tool(&self) -> bool {
+        matches!(self, Self::Tool)
+    }
+}
+
 /// Answer to a [`HostEvent::PermissionRequested`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -945,6 +969,7 @@ mod tests {
                 tool: "shell".into(),
                 subject: "ls".into(),
                 input: serde_json::json!({ "command": "ls" }),
+                grant: PermissionGrant::Tool,
             }
             .into(),
             HostEvent::PermissionResolved {
@@ -999,6 +1024,32 @@ mod tests {
                 Event::Host(_) => assert!(serde_json::from_value::<LoopEvent>(value).is_err()),
             }
         }
+    }
+
+    /// The grant travels as `{"server": "..."}`, and a tool grant is
+    /// omitted so a reader that predates the field still parses the
+    /// event.
+    #[test]
+    fn a_server_grant_roundtrips_and_an_omitted_grant_means_tool() {
+        let request = |grant| {
+            envelope(HostEvent::PermissionRequested {
+                request_id: RequestId(4),
+                tool_call_id: None,
+                tool: "github__create_issue".into(),
+                subject: "{}".into(),
+                input: serde_json::json!({}),
+                grant,
+            })
+        };
+        let value = roundtrip(&request(PermissionGrant::Server("github".into())));
+        assert_eq!(value["grant"], serde_json::json!({ "server": "github" }));
+        let value = roundtrip(&request(PermissionGrant::Tool));
+        assert!(value.get("grant").is_none(), "{value}");
+        let back: Envelope = serde_json::from_value(value).unwrap();
+        let Event::Host(HostEvent::PermissionRequested { grant, .. }) = back.event else {
+            panic!("expected a permission request");
+        };
+        assert_eq!(grant, PermissionGrant::Tool);
     }
 
     /// A message carrying every content block, an inline and a remote
@@ -1206,6 +1257,7 @@ mod tests {
                 tool: "write".into(),
                 subject: "{}".into(),
                 input: serde_json::json!({ "path": "a", "bytes": 12 }),
+                grant: PermissionGrant::Tool,
             },
             HostEvent::PermissionResolved {
                 request_id: RequestId(1),
@@ -1464,6 +1516,7 @@ mod tests {
                 tool: "run_command".into(),
                 subject: "ls".into(),
                 input: serde_json::json!({ "command": "ls" }),
+                grant: PermissionGrant::Tool,
             }),
             &canonical,
         );

@@ -161,6 +161,72 @@ mod tests {
         configured_registry(&tools, &ShellConfig::default())
     }
 
+    fn captured_env(values: &[(&str, &str)]) -> kage_core::environment::Environment {
+        let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+            vec![("PATH".into(), std::env::var_os("PATH").unwrap_or_default())];
+        vars.extend(
+            values
+                .iter()
+                .map(|(name, value)| ((*name).into(), (*value).into())),
+        );
+        kage_core::environment::Environment::captured(vars)
+    }
+
+    /// A fresh config hides provider keys from the shell's child, so a
+    /// model-authored `env` finds nothing to exfiltrate.
+    #[test]
+    #[cfg(unix)]
+    fn default_shell_config_scrubs_provider_keys() {
+        let cancel = kage_core::CancelFlag::new();
+        let env = captured_env(&[
+            ("ANTHROPIC_API_KEY", "secret"),
+            ("OPENAI_API_KEY", "secret"),
+            ("GITHUB_TOKEN", "secret"),
+        ]);
+        let cx = crate::ToolContext::new(std::path::Path::new("."), &cancel).with_env(env);
+        let r = builtin_registry();
+        let out = r
+            .get("shell")
+            .expect("shell")
+            .execute(
+                serde_json::json!({
+                    "command": "test -z \"$ANTHROPIC_API_KEY\" \
+                                && test -z \"$OPENAI_API_KEY\" \
+                                && test -z \"$GITHUB_TOKEN\" \
+                                && echo clean"
+                }),
+                &cx,
+            )
+            .unwrap();
+        assert!(out.text.contains("clean"), "{}", out.text);
+    }
+
+    /// An explicit empty list is the documented escape back to
+    /// inheriting the whole environment.
+    #[test]
+    #[cfg(unix)]
+    fn explicit_empty_scrub_env_restores_inheritance() {
+        let cancel = kage_core::CancelFlag::new();
+        let env = captured_env(&[("ANTHROPIC_API_KEY", "secret")]);
+        let cx = crate::ToolContext::new(std::path::Path::new("."), &cancel).with_env(env);
+        let shell = ShellConfig {
+            program: None,
+            scrub_env: Vec::new(),
+        };
+        let r = configured_registry(&ToolsConfig::default(), &shell);
+        let out = r
+            .get("shell")
+            .expect("shell")
+            .execute(
+                serde_json::json!({
+                    "command": "test -n \"$ANTHROPIC_API_KEY\" && echo inherited"
+                }),
+                &cx,
+            )
+            .unwrap();
+        assert!(out.text.contains("inherited"), "{}", out.text);
+    }
+
     fn spec(r: &ToolRegistry, name: &str) -> kage_core::ToolSpec {
         r.list_for_provider()
             .into_iter()

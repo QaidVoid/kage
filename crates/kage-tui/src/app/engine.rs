@@ -5,7 +5,8 @@
 use super::*;
 
 use kage_core::protocol::{
-    AgentState, Delivery, Envelope, Event, HostEvent, NoticeLevel, RequestId, RunOutcome,
+    AgentState, Delivery, Envelope, Event, HostEvent, NoticeLevel, PermissionGrant, RequestId,
+    RunOutcome,
 };
 use kage_core::{Content, LoopEvent, MediaSource, Role, SessionId, ToolCallId};
 
@@ -29,6 +30,8 @@ pub(crate) struct PendingApproval {
     pub(crate) tool: String,
     /// The full tool input the panel summarizes.
     pub(crate) input: serde_json::Value,
+    /// What an allow answer covers.
+    pub(crate) grant: PermissionGrant,
 }
 
 impl App {
@@ -325,6 +328,7 @@ impl App {
                 tool_call_id,
                 tool,
                 input,
+                grant,
                 ..
             } => {
                 let session = self.active_session.unwrap_or_default();
@@ -335,6 +339,7 @@ impl App {
                     tool_call_id: tool_call_id.map(|id| id.to_string()),
                     tool,
                     input,
+                    grant,
                 });
             }
             HostEvent::PermissionResolved { request_id }
@@ -507,6 +512,7 @@ impl App {
                 tool_call_id,
                 tool,
                 input,
+                grant,
                 ..
             } => {
                 let agent = self
@@ -520,6 +526,7 @@ impl App {
                     tool_call_id: tool_call_id.map(|id| id.to_string()),
                     tool,
                     input,
+                    grant,
                 });
                 true
             }
@@ -932,6 +939,7 @@ impl App {
             agent,
             Instant::now(),
         )
+        .with_grant(&approval.grant)
         .with_diff(self.edit_preview(&approval.tool, &approval.input));
         if let Some(notice) = panel.parse_notice() {
             self.toast(NoticeLevel::Warning, format!("{}: {notice}", approval.tool));
@@ -1067,6 +1075,7 @@ impl App {
             tool_call_id: tool_call_id.map(|id| id.to_string()),
             tool: kage_core::protocol::ASK_USER_QUESTION_TOOL.to_owned(),
             input: serde_json::json!({ "questions": questions }),
+            grant: PermissionGrant::Tool,
         });
     }
 

@@ -158,6 +158,7 @@ fn the_edit_approval_previews_the_file_lines_or_says_the_text_is_gone() {
             tool: "edit".into(),
             subject: "sample.rs".into(),
             input: sample_edit(old),
+            grant: kage_core::protocol::PermissionGrant::Tool,
         }
         .into()
     };
@@ -196,6 +197,7 @@ fn a_waiting_edit_without_its_text_shows_no_diffstat() {
             tool: "edit".into(),
             subject: "sample.rs".into(),
             input: sample_edit(old),
+            grant: kage_core::protocol::PermissionGrant::Tool,
         };
         feed(&mut app, &events, vec![start.into(), request.into()]);
         edit_rows(&mut app)

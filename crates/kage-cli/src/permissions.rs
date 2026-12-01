@@ -4,8 +4,11 @@
 //! A configured tool resolves through [`PermissionsConfig::check`]; an MCP
 //! tool (`<server>__<tool>`) of a known server without an entry resolves
 //! through [`PermissionsConfig::mcp_action`], which asks for unlisted
-//! servers; any other tool gets the gate's fallback action (allow by
-//! default, ask for editor sessions). Deny synthesizes an error output, allow
+//! servers. The resource tool resolves through the same table by the
+//! `server` argument of each call, combined with any per-tool entry so
+//! a server deny still refuses and a server allow still runs. Any other
+//! tool gets the gate's fallback action (allow by default, ask for
+//! editor sessions). Deny synthesizes an error output, allow
 //! passes through, and ask blocks the run until an [`Asker`] delivers the
 //! answer, or, when there is none (print mode), denies with a message
 //! pointing at the config. A session mode short-circuits the rules, but
@@ -26,7 +29,9 @@ use crossbeam_channel::{Receiver, select_biased};
 use kage_core::config::Config;
 use kage_core::options::OptionValue;
 use kage_core::permissions::{PermissionAction, PermissionsConfig};
-use kage_core::protocol::{ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision};
+use kage_core::protocol::{
+    ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision, PermissionGrant,
+};
 use kage_core::sync::lock;
 use kage_core::{CancelFlag, Risk, ToolCallId, ToolOutput};
 use kage_loop::Hooks;
@@ -38,6 +43,9 @@ pub(crate) struct PermissionPrompt {
     pub tool: String,
     pub subject: String,
     pub input: serde_json::Value,
+    /// What an allow answer covers, filled by the gate before the
+    /// prompt is sent.
+    pub grant: PermissionGrant,
 }
 
 /// Forwards a prompt to whoever can answer it and returns the channel the
@@ -269,6 +277,51 @@ impl PermissionGate {
             .map(String::as_str)
     }
 
+    /// The server the resource tool call acts on: its `server`
+    /// argument, or `*` when the call only lists servers.
+    fn resource_server(input: &serde_json::Value) -> String {
+        input
+            .get("server")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("*")
+            .to_owned()
+    }
+
+    /// The MCP server a call acts on: a `<server>__<tool>` name, or the
+    /// `server` argument of the resource tool. The resource tool is one
+    /// tool over every server, so it has no prefix to match; a call
+    /// that names no server lists them all and resolves as the `*`
+    /// entry.
+    fn mcp_server_of_call(&self, tool: &str, input: &serde_json::Value) -> Option<String> {
+        if tool == kage_mcp::RESOURCE_TOOL {
+            return Some(Self::resource_server(input));
+        }
+        self.mcp_server_of(tool).map(str::to_owned)
+    }
+
+    /// The verdict for the resource tool, which a per-tool entry and
+    /// the server's `[permissions.mcp]` action both govern. A deny
+    /// from either refuses, an allow from either runs the call, and
+    /// otherwise it asks. The server allow has to survive a tool entry
+    /// that only asks, or an always-allow on one server would never
+    /// take effect.
+    fn resource_verdict(
+        tool: PermissionAction,
+        server: PermissionAction,
+        server_name: String,
+    ) -> (PermissionAction, Rule) {
+        if tool == PermissionAction::Deny {
+            return (PermissionAction::Deny, Rule::Tool);
+        }
+        if server == PermissionAction::Deny {
+            return (PermissionAction::Deny, Rule::Mcp(server_name));
+        }
+        if tool == PermissionAction::Allow || server == PermissionAction::Allow {
+            return (PermissionAction::Allow, Rule::Tool);
+        }
+        (PermissionAction::Ask, Rule::Mcp(server_name))
+    }
+
     /// Point the gate at the run's real cancel flag so a Ctrl+C while
     /// parked on an ask unblocks the worker as a cancellation.
     #[must_use]
@@ -288,8 +341,10 @@ impl PermissionGate {
     /// Resolve an `ask` verdict: forward to the host and park until
     /// it answers, the channel dies, or the run is cancelled. Returns
     /// `None` to run the tool or `Some(output)` to short-circuit.
-    fn ask_user(&self, prompt: PermissionPrompt, rule: &Rule) -> Option<ToolOutput> {
+    fn ask_user(&self, mut prompt: PermissionPrompt, rule: &Rule) -> Option<ToolOutput> {
         let grants = !matches!(rule, Rule::Review);
+        let grant = self.grant_scope(&prompt.tool, &prompt.input, rule);
+        prompt.grant = grant.clone();
         let Some(ask) = self.ask.as_ref() else {
             return Some(non_interactive_output(&prompt.tool, rule));
         };
@@ -307,14 +362,14 @@ impl PermissionGate {
                 Ok(PermissionDecision::AllowOnce) => None,
                 Ok(PermissionDecision::AllowSession) => {
                     if grants {
-                        self.allow_for_session(tool);
+                        self.allow_for_session(tool, &grant);
                     }
                     None
                 }
                 Ok(PermissionDecision::AllowAlways) => {
                     if grants {
-                        self.allow_for_session(tool);
-                        self.persist_allow_always(tool);
+                        self.allow_for_session(tool, &grant);
+                        self.persist_allow_always(tool, &grant);
                     }
                     None
                 }
@@ -331,48 +386,101 @@ impl PermissionGate {
     }
 
     /// What the configured rules say about `name` on `subject`.
-    fn configured_action(&self, name: &str, subject: &str) -> (PermissionAction, Rule) {
+    fn configured_action(
+        &self,
+        name: &str,
+        subject: &str,
+        input: &serde_json::Value,
+    ) -> (PermissionAction, Rule) {
         let rules = lock(&self.rules);
+        if name == kage_mcp::RESOURCE_TOOL {
+            let server = Self::resource_server(input);
+            let Some(tool_action) = rules
+                .tools
+                .contains_key(name)
+                .then(|| rules.check(name, subject))
+            else {
+                return (rules.mcp_action(&server), Rule::Mcp(server));
+            };
+            return Self::resource_verdict(tool_action, rules.mcp_action(&server), server);
+        }
         if rules.tools.contains_key(name) {
             (rules.check(name, subject), Rule::Tool)
-        } else if let Some(server) = self.mcp_server_of(name) {
-            (rules.mcp_action(server), Rule::Mcp(server.to_owned()))
+        } else if let Some(server) = self.mcp_server_of_call(name, input) {
+            (rules.mcp_action(&server), Rule::Mcp(server))
         } else {
             (self.fallback, Rule::Tool)
         }
     }
 
-    fn allow_for_session(&self, tool: &str) {
-        if let Some(server) = self.mcp_server_of(tool) {
-            // One approval covers every tool of the server: per-tool
-            // prompts for an MCP server are exactly the noise an
-            // approval is meant to end.
-            lock(&self.session_allowed_servers).insert(server.to_owned());
-            return;
+    /// Which grant an approval should record: the MCP server when the
+    /// server rule asked, the tool when a per-tool entry governs the
+    /// call, and the call's natural server scope otherwise. A session
+    /// mode or plan prompt has no configured rule of its own, so it
+    /// follows whichever configured rule would ask after it ends; the
+    /// resource tool always uses its server. A review prompt never
+    /// grants.
+    fn grant_server(&self, tool: &str, input: &serde_json::Value, rule: &Rule) -> Option<String> {
+        match rule {
+            Rule::Mcp(server) => Some(server.clone()),
+            Rule::Tool | Rule::Review => None,
+            Rule::Mode | Rule::Plan => {
+                let tool_entry =
+                    tool != kage_mcp::RESOURCE_TOOL && lock(&self.rules).tools.contains_key(tool);
+                if tool_entry {
+                    None
+                } else {
+                    self.mcp_server_of_call(tool, input)
+                }
+            }
         }
-        lock(&self.session_allowed).insert(tool.to_owned());
+    }
+
+    /// The scope an allow answer covers, as the rule that asked names
+    /// it. The same value labels the prompt and records the answer.
+    fn grant_scope(&self, tool: &str, input: &serde_json::Value, rule: &Rule) -> PermissionGrant {
+        match self.grant_server(tool, input, rule) {
+            Some(server) => PermissionGrant::Server(server),
+            None => PermissionGrant::Tool,
+        }
+    }
+
+    /// Record a session approval for the scope that asked: the MCP
+    /// server, otherwise the tool. A server approval covers every tool
+    /// of the server, which is the noise an approval is meant to end.
+    fn allow_for_session(&self, tool: &str, grant: &PermissionGrant) {
+        match grant {
+            PermissionGrant::Server(server) => {
+                lock(&self.session_allowed_servers).insert(server.clone());
+            }
+            PermissionGrant::Tool => {
+                lock(&self.session_allowed).insert(tool.to_owned());
+            }
+        }
     }
 
     /// Whether a session approval covers `tool`: the exact tool, or
     /// any of the session-allowed MCP servers.
-    fn session_allows(&self, tool: &str) -> bool {
+    fn session_allows(&self, tool: &str, input: &serde_json::Value) -> bool {
         if lock(&self.session_allowed).contains(tool) {
             return true;
         }
-        if let Some(server) = self.mcp_server_of(tool) {
-            return lock(&self.session_allowed_servers).contains(server);
+        if let Some(server) = self.mcp_server_of_call(tool, input) {
+            let allowed = lock(&self.session_allowed_servers);
+            return allowed.contains(&server) || allowed.contains("*");
         }
         false
     }
 
-    /// Record an "always allow" for `tool`: flip the shared rules so
-    /// every clone stops asking, then persist the decision into the
-    /// user config file. The user file (not the layered config) is
-    /// the destination so project and env layers are not baked in.
-    /// IO failures only warn through the host log: the in-memory flip
+    /// Record an "always allow" for the scope that asked: flip the
+    /// shared rules so every clone stops asking, then persist the
+    /// decision into the user config file. The rule that asked picks
+    /// the key, so a saved answer is never shadowed by the rule that
+    /// prompted it. The user file (not the layered config) is the
+    /// destination so project and env layers are not baked in. IO
+    /// failures only warn through the host log: the in-memory flip
     /// already holds for this session.
-    fn persist_allow_always(&self, tool: &str) {
-        let server = self.mcp_server_of(tool).map(str::to_owned);
+    fn persist_allow_always(&self, tool: &str, grant: &PermissionGrant) {
         let path = match &self.config_path {
             Some(p) => Some(p.clone()),
             None => Config::default_path(),
@@ -384,11 +492,11 @@ impl PermissionGate {
             );
             return;
         };
-        if let Some(server) = server {
+        if let PermissionGrant::Server(server) = grant {
             lock(&self.rules)
                 .mcp
                 .insert(server.clone(), PermissionAction::Allow);
-            if let Err(e) = save_mcp_allow_always(&path, &server) {
+            if let Err(e) = save_mcp_allow_always(&path, server) {
                 lock(&self.sink).log(LogLevel::Warn, &format!("persist permission: {e}"));
             }
             return;
@@ -427,8 +535,13 @@ fn save_allow_always(path: &Path, tool: &str) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// A string describing the save failure, for the caller's warning.
+/// An empty server name is refused because the loaded config rejects
+/// empty `[permissions.mcp]` keys. Any other failure is a string
+/// describing the save failure, for the caller's warning.
 fn save_mcp_allow_always(path: &Path, server: &str) -> Result<(), String> {
+    if server.is_empty() {
+        return Err("empty MCP server name; not persisted".to_owned());
+    }
     Config::save_keys(
         path,
         &[(
@@ -462,7 +575,7 @@ impl Hooks for PermissionGate {
             .mode()
             .filter(|mode| !(*mode == PermissionAction::Deny && reads));
         let subject = PermissionsConfig::subject_for_tool(name, input);
-        let configured = self.configured_action(name, &subject);
+        let configured = self.configured_action(name, &subject, input);
         let denied = mode == Some(PermissionAction::Deny) || configured.0 == PermissionAction::Deny;
         // A question is the user's own say; there is nothing to approve
         // first, unless a rule denies the tool.
@@ -486,6 +599,7 @@ impl Hooks for PermissionGate {
                     tool: name.to_owned(),
                     subject,
                     input: input.clone(),
+                    grant: PermissionGrant::Tool,
                 };
                 let answer = self.ask_user(prompt, &rule);
                 return match rule {
@@ -496,7 +610,7 @@ impl Hooks for PermissionGate {
         }
         if mode != Some(PermissionAction::Deny)
             && configured.0 != PermissionAction::Deny
-            && self.session_allows(name)
+            && self.session_allows(name, input)
         {
             return None;
         }
@@ -529,6 +643,7 @@ impl Hooks for PermissionGate {
                     tool: name.to_owned(),
                     subject,
                     input: input.clone(),
+                    grant: PermissionGrant::Tool,
                 },
                 &rule,
             ),
@@ -589,12 +704,19 @@ fn error_output(tool: &str, reason: &str) -> ToolOutput {
 /// is refused with the remedy in the message.
 fn non_interactive_output(tool: &str, rule: &Rule) -> ToolOutput {
     let text = match rule {
-        Rule::Mcp(server) => format!(
-            "permission is `ask` (MCP tools ask by default) and this mode is non-interactive; \
-             allow the server with `{server} = \"allow\"` under [permissions.mcp], \
-             allow the tool with `default = \"allow\"` under [permissions.tools.{tool}], \
-             or run the interactive TUI"
-        ),
+        Rule::Mcp(server) => {
+            let key = if server == "*" {
+                "\"*\"".to_owned()
+            } else {
+                server.clone()
+            };
+            format!(
+                "permission is `ask` (MCP tools ask by default) and this mode is non-interactive; \
+                 allow the server with `{key} = \"allow\"` under [permissions.mcp], \
+                 allow the tool with `default = \"allow\"` under [permissions.tools.{tool}], \
+                 or run the interactive TUI"
+            )
+        }
         Rule::Plan | Rule::Review => format!(
             "plan mode asks before `{tool}` and this mode is non-interactive; \
              turn plan mode off or run the interactive TUI"
@@ -620,6 +742,7 @@ mod tests {
     struct Ask {
         tool: String,
         subject: String,
+        grant: PermissionGrant,
         reply: crossbeam_channel::Sender<PermissionDecision>,
     }
 
@@ -631,6 +754,7 @@ mod tests {
             tx.send(Ask {
                 tool: prompt.tool,
                 subject: prompt.subject,
+                grant: prompt.grant,
                 reply,
             })
             .ok()
@@ -710,7 +834,7 @@ mod tests {
         let (ask_tx, ask_rx) = channel_asker();
         let gate = PermissionGate::new(PermissionsConfig::default()).with_asker(ask_tx);
         gate.set_plan(true);
-        gate.allow_for_session("mystery");
+        gate.allow_for_session("mystery", &PermissionGrant::Tool);
         let handle = std::thread::spawn(move || {
             let mut gate = gate;
             gate.before_tool_call(
@@ -745,7 +869,7 @@ mod tests {
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         ask.reply.send(PermissionDecision::AllowAlways).unwrap();
         assert!(handle.join().unwrap().is_none());
-        assert!(!probe.session_allows(EXIT_PLAN_TOOL));
+        assert!(!probe.session_allows(EXIT_PLAN_TOOL, &serde_json::json!({})));
         assert!(!dir.path().join("config.toml").exists());
     }
 
@@ -916,7 +1040,7 @@ mod tests {
         assert_eq!(ask.tool, tool);
         ask.reply.send(PermissionDecision::AllowAlways).unwrap();
         assert!(handle.join().unwrap().is_none());
-        assert!(gate.session_allows(tool));
+        assert!(gate.session_allows(tool, &shell_input()));
         assert!(!path.exists());
         if mcp {
             assert_eq!(
@@ -1130,7 +1254,7 @@ mod tests {
         std::fs::write(&path, original).unwrap();
         let gate =
             PermissionGate::new(PermissionsConfig::default()).with_persist_path(path.clone());
-        gate.persist_allow_always("write");
+        gate.persist_allow_always("write", &PermissionGrant::Tool);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             format!("{original}\n[permissions.tools.write]\ndefault = \"allow\"\n")
@@ -1151,7 +1275,7 @@ mod tests {
         );
         let gate = PermissionGate::new(rules).with_persist_path(dir.path().join("config.toml"));
         assert!(answer_ask(&gate, PermissionDecision::AllowSession));
-        gate.persist_allow_always("write");
+        gate.persist_allow_always("write", &PermissionGrant::Tool);
         gate.reset_session();
         assert_eq!(gate.mode(), None);
         let mut gate = gate;
@@ -1273,6 +1397,14 @@ mod tests {
             &kage_core::ToolCallId::new("call"),
             tool,
             &serde_json::json!({}),
+        )
+    }
+
+    fn call_resource(gate: &mut PermissionGate, server: &str) -> Option<ToolOutput> {
+        gate.before_tool_call(
+            &kage_core::ToolCallId::new("call"),
+            "mcp_resource",
+            &serde_json::json!({ "server": server, "uri": "test://a" }),
         )
     }
 
@@ -1511,6 +1643,346 @@ mod tests {
         assert_eq!(
             out.text,
             "`github__create_issue`: permission denied by [permissions.mcp] github"
+        );
+    }
+
+    #[test]
+    fn mcp_resource_is_denied_by_its_server_rule() {
+        let mut rules = PermissionsConfig::default();
+        rules
+            .mcp
+            .insert("github".to_owned(), PermissionAction::Deny);
+        let mut gate = github_gate(rules);
+        let out = call_resource(&mut gate, "github").expect("the server deny applies");
+        assert_eq!(
+            out.text,
+            "`mcp_resource`: permission denied by [permissions.mcp] github"
+        );
+        let mut rules = PermissionsConfig::default();
+        rules
+            .mcp
+            .insert("github".to_owned(), PermissionAction::Allow);
+        let mut gate = github_gate(rules);
+        assert!(call_resource(&mut gate, "github").is_none());
+    }
+
+    /// The resource tool runs every server, so one `allow` must not
+    /// cover a server the rules say nothing about.
+    #[test]
+    fn mcp_resource_allow_does_not_cover_another_server() {
+        let mut rules = PermissionsConfig::default();
+        rules
+            .mcp
+            .insert("github".to_owned(), PermissionAction::Allow);
+        let mut gate = github_gate(rules);
+        assert!(call_resource(&mut gate, "github").is_none());
+        let out = call_resource(&mut gate, "quartz").expect("an unlisted server still asks");
+        assert!(out.text.contains("non-interactive"), "{}", out.text);
+    }
+
+    /// Print mode used to fall through to the allow default for this
+    /// one MCP path while every `<server>__<tool>` call was refused.
+    #[test]
+    fn print_mode_does_not_auto_allow_mcp_resource() {
+        let mut gate = github_gate(PermissionsConfig::default());
+        let out = call_resource(&mut gate, "github").expect("unlisted MCP servers ask");
+        assert!(
+            out.text
+                .contains(r#"`github = "allow"` under [permissions.mcp]"#),
+            "{}",
+            out.text
+        );
+    }
+
+    /// A resource call that names no server resolves as the `*` entry,
+    /// whose TOML key has to be quoted.
+    #[test]
+    fn print_mode_resource_list_quotes_the_wildcard_key() {
+        let mut gate = github_gate(PermissionsConfig::default());
+        let out = gate
+            .before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "mcp_resource",
+                &serde_json::json!({}),
+            )
+            .expect("an unlisted MCP server asks");
+        assert!(
+            out.text
+                .contains(r#"`"*" = "allow"` under [permissions.mcp]"#),
+            "{}",
+            out.text
+        );
+        assert!(!out.text.contains("`* = "), "{}", out.text);
+    }
+
+    #[test]
+    fn deny_mode_refuses_mcp_resource() {
+        let mut gate = github_gate(PermissionsConfig::default());
+        gate.set_risks(BTreeMap::from([("mcp_resource".to_owned(), Risk::Exec)]));
+        gate.set_mode(Some(PermissionAction::Deny));
+        let out = call_resource(&mut gate, "github").expect("an MCP call is not a read");
+        assert!(out.text.contains("read-only"), "{}", out.text);
+    }
+
+    #[test]
+    fn a_session_allow_on_mcp_resource_covers_only_that_server() {
+        let gate = github_gate(PermissionsConfig::default());
+        gate.allow_for_session(
+            "mcp_resource",
+            &PermissionGrant::Server("github".to_owned()),
+        );
+        let mut allowed = gate.clone().with_asker(panicking_asker());
+        assert!(call_resource(&mut allowed, "github").is_none());
+        let mut unlisted = gate;
+        let out = call_resource(&mut unlisted, "quartz").expect("another server still asks");
+        assert!(out.text.contains("non-interactive"), "{}", out.text);
+    }
+
+    #[test]
+    fn a_session_allow_on_a_resource_list_covers_every_server() {
+        let (ask_tx, ask_rx) = channel_asker();
+        let gate = github_gate(PermissionsConfig::default()).with_asker(ask_tx);
+        let handle = std::thread::spawn(move || {
+            let mut gate = gate;
+            let _ = gate.before_tool_call(
+                &kage_core::ToolCallId::new("call"),
+                "mcp_resource",
+                &serde_json::json!({}),
+            );
+            gate
+        });
+        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(ask.grant, PermissionGrant::Server("*".to_owned()));
+        ask.reply.send(PermissionDecision::AllowSession).unwrap();
+        let mut gate = handle.join().unwrap();
+        assert!(call_resource(&mut gate, "github").is_none());
+        assert!(call(&mut gate, "github__create_issue").is_none());
+    }
+
+    #[test]
+    fn allow_always_on_mcp_resource_persists_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let (ask_tx, ask_rx) = channel_asker();
+        let gate = github_gate(PermissionsConfig::default())
+            .with_asker(ask_tx)
+            .with_persist_path(path.clone());
+        let handle = std::thread::spawn(move || {
+            let mut gate = gate;
+            call_resource(&mut gate, "github").is_none()
+        });
+        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        ask.reply.send(PermissionDecision::AllowAlways).unwrap();
+        assert!(handle.join().unwrap());
+        let saved = Config::load(&path).unwrap();
+        assert_eq!(
+            saved.permissions.mcp_action("github"),
+            PermissionAction::Allow
+        );
+        assert!(saved.permissions.tools.is_empty());
+    }
+
+    /// An always-allow for a call that names no server used to persist
+    /// `"" = "allow"`, which the next load rejects and refuses startup.
+    #[test]
+    fn allow_always_for_an_unnamed_mcp_server_writes_no_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let (ask_tx, ask_rx) = channel_asker();
+        let gate = github_gate(PermissionsConfig::default())
+            .with_asker(ask_tx)
+            .with_persist_path(path.clone());
+        let handle = std::thread::spawn(move || {
+            let mut gate = gate;
+            call_resource(&mut gate, "").is_none()
+        });
+        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(ask.grant, PermissionGrant::Server(String::new()));
+        ask.reply.send(PermissionDecision::AllowAlways).unwrap();
+        assert!(handle.join().unwrap(), "the user allowed this call");
+        assert!(
+            !path.exists(),
+            "an empty server name must not reach the config file"
+        );
+    }
+
+    #[test]
+    fn a_server_deny_blocks_mcp_resource_even_with_a_tool_entry() {
+        let mut rules = PermissionsConfig::default();
+        rules
+            .mcp
+            .insert("github".to_owned(), PermissionAction::Deny);
+        rules.tools.insert(
+            "mcp_resource".to_owned(),
+            ToolPermissionRules {
+                default: PermissionAction::Allow,
+                allow: Vec::new(),
+                deny: Vec::new(),
+            },
+        );
+        let mut gate = github_gate(rules);
+        let out = call_resource(&mut gate, "github").expect("the server deny still applies");
+        assert_eq!(
+            out.text,
+            "`mcp_resource`: permission denied by [permissions.mcp] github"
+        );
+    }
+
+    #[test]
+    fn allow_always_under_a_resource_tool_entry_stops_asking_for_that_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[permissions.tools.mcp_resource]\ndefault = \"ask\"\n",
+        )
+        .unwrap();
+        let rules = Config::load(&path).unwrap().permissions;
+        let (ask_tx, ask_rx) = channel_asker();
+        let gate = github_gate(rules)
+            .with_asker(ask_tx)
+            .with_persist_path(path.clone());
+        let handle = std::thread::spawn(move || {
+            let mut gate = gate;
+            call_resource(&mut gate, "github").is_none()
+        });
+        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        ask.reply.send(PermissionDecision::AllowAlways).unwrap();
+        assert!(handle.join().unwrap());
+        let saved = Config::load(&path).unwrap();
+        let mut reopened = github_gate(saved.permissions);
+        assert!(
+            call_resource(&mut reopened, "github").is_none(),
+            "the saved answer still applies"
+        );
+        assert!(
+            call_resource(&mut reopened, "quartz").is_some(),
+            "another server still asks"
+        );
+    }
+
+    #[test]
+    fn allow_always_under_an_mcp_tool_entry_persists_that_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[permissions.tools.github__create_issue]\ndefault = \"ask\"\n",
+        )
+        .unwrap();
+        let rules = Config::load(&path).unwrap().permissions;
+        let (ask_tx, ask_rx) = channel_asker();
+        let gate = github_gate(rules)
+            .with_asker(ask_tx)
+            .with_persist_path(path.clone());
+        let handle = std::thread::spawn(move || {
+            let mut gate = gate;
+            call(&mut gate, "github__create_issue").is_none()
+        });
+        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        ask.reply.send(PermissionDecision::AllowAlways).unwrap();
+        assert!(handle.join().unwrap());
+        let saved = Config::load(&path).unwrap();
+        assert_eq!(
+            saved.permissions.check("github__create_issue", "{}"),
+            PermissionAction::Allow
+        );
+        let mut reopened = github_gate(saved.permissions);
+        assert!(call(&mut reopened, "github__create_issue").is_none());
+        let out = call(&mut reopened, "github__list_issues").expect("the server still asks");
+        assert!(out.text.contains("non-interactive"), "{}", out.text);
+    }
+
+    /// Drive one ask on `gate` and return the scope it names.
+    fn ask_grant(gate: PermissionGate, tool: &str, input: &serde_json::Value) -> PermissionGrant {
+        let (ask_tx, ask_rx) = channel_asker();
+        let mut gate = gate.with_asker(ask_tx);
+        let tool = tool.to_owned();
+        let input = input.clone();
+        let handle = std::thread::spawn(move || {
+            let _ = gate.before_tool_call(&kage_core::ToolCallId::new("call"), &tool, &input);
+        });
+        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let Ask { grant, reply, .. } = ask;
+        reply.send(PermissionDecision::Deny).unwrap();
+        handle.join().unwrap();
+        grant
+    }
+
+    #[test]
+    fn a_prompt_names_the_scope_its_allow_answer_covers() {
+        let mut rules = PermissionsConfig::default();
+        rules.tools.insert(
+            "github__create_issue".to_owned(),
+            ToolPermissionRules {
+                default: PermissionAction::Ask,
+                ..ToolPermissionRules::default()
+            },
+        );
+        assert_eq!(
+            ask_grant(
+                github_gate(rules),
+                "github__create_issue",
+                &serde_json::json!({})
+            ),
+            PermissionGrant::Tool,
+            "a per-tool entry covers only the tool"
+        );
+        assert_eq!(
+            ask_grant(
+                github_gate(PermissionsConfig::default()),
+                "github__list_issues",
+                &serde_json::json!({})
+            ),
+            PermissionGrant::Server("github".to_owned()),
+            "an unlisted server covers the server"
+        );
+        assert_eq!(
+            ask_grant(
+                github_gate(PermissionsConfig::default()),
+                "mcp_resource",
+                &serde_json::json!({ "server": "github", "uri": "test://a" })
+            ),
+            PermissionGrant::Server("github".to_owned()),
+            "the resource tool covers the server it names"
+        );
+        assert_eq!(
+            ask_grant(
+                github_gate(PermissionsConfig::default()),
+                "mcp_resource",
+                &serde_json::json!({})
+            ),
+            PermissionGrant::Server("*".to_owned()),
+            "a resource call naming no server covers all of them"
+        );
+    }
+
+    #[test]
+    fn a_mode_grant_follows_the_configured_rule_that_would_ask() {
+        let mut rules = PermissionsConfig::default();
+        rules.tools.insert(
+            "github__create_issue".to_owned(),
+            ToolPermissionRules::default(),
+        );
+        rules
+            .tools
+            .insert("mcp_resource".to_owned(), ToolPermissionRules::default());
+        let gate = github_gate(rules);
+        assert_eq!(
+            gate.grant_server("github__create_issue", &serde_json::json!({}), &Rule::Mode),
+            None
+        );
+        assert_eq!(
+            gate.grant_server("github__list_issues", &serde_json::json!({}), &Rule::Mode),
+            Some("github".to_owned())
+        );
+        assert_eq!(
+            gate.grant_server(
+                "mcp_resource",
+                &serde_json::json!({ "server": "github" }),
+                &Rule::Mode
+            ),
+            Some("github".to_owned())
         );
     }
 

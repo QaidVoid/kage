@@ -1889,7 +1889,7 @@ mod tests {
             "server names stay out of the static description: {}",
             tool.description()
         );
-        assert_eq!(tool.risk(), kage_core::Risk::Read);
+        assert_eq!(tool.risk(), kage_core::Risk::Exec);
 
         kill.store(true, Ordering::SeqCst);
         assert!(

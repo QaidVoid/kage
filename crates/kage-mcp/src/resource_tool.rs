@@ -12,8 +12,10 @@
 //! [`crate::expand::MAX_PROMPT_TEXT`] per call). Errors read like a
 //! mention's, and a URI with a template placeholder is refused.
 //!
-//! The tool is not named `<server>__<tool>`, so permission gates treat
-//! it like a built-in read tool rather than an MCP tool.
+//! The tool is not named `<server>__<tool>`, so the permission gate
+//! resolves its `server` argument through `[permissions.mcp]` instead
+//! of treating it like a built-in. It reports [`Risk::Exec`] like every
+//! other MCP call, because a server is opaque.
 
 use std::fmt::Write;
 use std::sync::Arc;
@@ -108,7 +110,7 @@ impl Tool for McpResourceTool {
     }
 
     fn risk(&self) -> Risk {
-        Risk::Read
+        Risk::Exec
     }
 
     fn execute(
@@ -449,7 +451,7 @@ mod tests {
         let (b, _) = server("b", vec![resource("test://1", "one")]);
         let (a, _) = server("a", Vec::new());
         let first = McpResourceTool::new(vec![b, a]);
-        assert_eq!(first.risk(), Risk::Read);
+        assert_eq!(first.risk(), Risk::Exec);
         assert_eq!(first.name(), "mcp_resource");
 
         let (b, _) = server("b", vec![resource("test://2", "two")]);

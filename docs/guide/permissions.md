@@ -98,14 +98,14 @@ passes over ACP are covered the same way, and `[permissions.mcp]`
 applies to them by name.
 
 `mcp_resource`, the tool that lets the model list and read MCP
-resources, is not named `<server>__<tool>`. It follows the built-in
-rules: it runs without asking in the TUI and print mode, and asks over
-ACP like every tool without a rule. Restrict it like any built-in:
-
-```toml
-[permissions.tools.mcp_resource]
-default = "ask"
-```
+resources, is not named `<server>__<tool>`. The gate reads the
+`server` argument of each call and combines that server's action with
+any `[permissions.tools.mcp_resource]` entry: a deny from either
+refuses, an allow from either runs the call, and otherwise it asks.
+So `[permissions.mcp] github = "deny"` blocks reads of that server
+even when the tool has an entry, an unlisted server asks, and print
+mode refuses it. A session or always-allow answer covers that server,
+not the whole tool.
 
 Resource mentions and MCP prompt commands you type never ask. They
 are part of your prompt, not tool calls.
@@ -155,11 +155,16 @@ which refuses the call, and `ctrl+t` opens the agents overlay so you
 can look before you answer. The tool's row in the conversation reads
 `waiting` until you answer, then runs or reads `denied`.
 
-For an MCP tool the panel says so and the grants widen to the whole
-server: option 2 allows every tool of `github` until the session ends,
-and option 3 saves `[permissions.mcp] github = "allow"` instead of a
-per-tool rule. The server scope is the point: per-tool prompts are
-exactly the noise an approval is meant to end.
+For an MCP tool the panel says so. When the server rule is what
+asked, the grants widen to the whole server: option 2 allows every
+tool of `github` until the session ends, and option 3 saves
+`[permissions.mcp] github = "allow"` instead of a per-tool rule. When
+a `[permissions.tools.<server>__<tool>]` entry governs the call, the
+grant follows that entry, since it is the rule that would ask again.
+Widening to the server is the point: per-tool prompts are exactly the
+noise an approval is meant to end. A resource call that names no
+server is not tied to a single server: its approval covers every MCP
+server, and option 3 saves `[permissions.mcp] "*" = "allow"`.
 
 Both allow scopes cover the tool (or server) by name, every call, for
 the rest of the session. `/new`, a session opened from the picker and a
@@ -246,8 +251,10 @@ per-tool rules, except a configured deny still denies.
 While `deny` is active the session is read-only: `read`, `grep`,
 `find`, `ls`, `web_fetch` and other read or fetch tools keep their
 configured verdict, and everything else, even allow-listed tools and
-tools approved in the panel, is refused. While `ask` is active, even never-configured tools
-prompt, except the tools you approved for the session or always.
+tools approved in the panel, is refused. `mcp_resource` is an MCP
+call, so deny mode refuses it too. While `ask` is active, even
+never-configured tools prompt, except the tools you approved for the
+session or always.
 
 ## plan mode
 

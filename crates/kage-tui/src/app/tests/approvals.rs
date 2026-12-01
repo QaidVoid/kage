@@ -16,6 +16,7 @@ fn permission_requests_open_a_prompt_and_answer_through_requests() {
                 tool: "shell".into(),
                 subject: "ls".into(),
                 input: serde_json::json!({ "command": "ls" }),
+                grant: kage_core::protocol::PermissionGrant::Tool,
             },
         ))
         .unwrap();
@@ -155,6 +156,35 @@ fn the_approval_panel_replaces_the_input_below_the_buffer() {
             .iter()
             .all(|r| !r.contains("1. Yes") && !r.contains("$ ls")),
         "{rows:#?}"
+    );
+}
+
+#[test]
+fn the_panel_labels_the_grant_the_gate_named() {
+    let (mut app, _rx, events) = app_with_events();
+    feed(
+        &mut app,
+        &events,
+        vec![
+            kage_core::protocol::HostEvent::PermissionRequested {
+                request_id: kage_core::protocol::RequestId(1),
+                tool_call_id: None,
+                tool: "github__create_issue".into(),
+                subject: "{}".into(),
+                input: serde_json::json!({ "title": "t" }),
+                grant: kage_core::protocol::PermissionGrant::Server("github".into()),
+            }
+            .into(),
+        ],
+    );
+    let rows = rendered(&mut app, 100, 30).join("\n");
+    assert!(
+        rows.contains("2. Yes, and allow all github tools for the rest of this session"),
+        "{rows}"
+    );
+    assert!(
+        rows.contains("3. Yes, and always allow all github tools (saved to config.toml)"),
+        "{rows}"
     );
 }
 
@@ -442,6 +472,7 @@ fn an_unparseable_question_request_falls_back_and_toasts_a_warning() {
                 tool: kage_core::protocol::ASK_USER_QUESTION_TOOL.into(),
                 subject: "questions".into(),
                 input: serde_json::json!({"questions": [{"header": 1}]}),
+                grant: kage_core::protocol::PermissionGrant::Tool,
             }
             .into(),
         ],

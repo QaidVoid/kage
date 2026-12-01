@@ -474,7 +474,7 @@ fn wrapped_agents(output: &str) -> Vec<(RestoredAgent, String)> {
 mod tests {
     use super::*;
     use crate::LoopError;
-    use crate::protocol::{RequestId, SessionState};
+    use crate::protocol::{PermissionGrant, RequestId, SessionState};
 
     fn envelope(session: SessionId, event: impl Into<Event>) -> Envelope {
         Envelope {
@@ -573,6 +573,7 @@ mod tests {
             tool: "read".into(),
             subject: "src/lib.rs".into(),
             input: serde_json::json!({ "path": "src/lib.rs" }),
+            grant: PermissionGrant::Tool,
         };
         assert!(tree.apply(&envelope(child, ask)));
         let node = tree.get(child).unwrap();

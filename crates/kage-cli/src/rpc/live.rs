@@ -431,8 +431,8 @@ impl Live {
                 request_id,
                 tool_call_id,
                 tool,
-                subject: _,
                 input,
+                ..
             } => OpenAsk {
                 session,
                 request_id: *request_id,

@@ -1112,8 +1112,23 @@ pub fn plugin_loads(enabled: &[String], disabled: &[String], name: &str) -> bool
         && (enabled.is_empty() || enabled.iter().any(|entry| entry == name))
 }
 
+/// The environment variable names the shell tool hides unless
+/// `[shell] scrub_env` says otherwise.
+const DEFAULT_SCRUB_ENV: [&str; 4] = ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"];
+
+fn default_scrub_env() -> Vec<String> {
+    DEFAULT_SCRUB_ENV
+        .iter()
+        .map(|pattern| (*pattern).to_owned())
+        .collect()
+}
+
+fn scrub_env_is_default(value: &[String]) -> bool {
+    value.iter().map(String::as_str).eq(DEFAULT_SCRUB_ENV)
+}
+
 /// The `[shell]` table: shell tool policy.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellConfig {
     /// Program the shell tool runs commands with (`bash`, `fish`, an
@@ -1124,16 +1139,27 @@ pub struct ShellConfig {
     /// Glob patterns of environment variable names the shell tool strips
     /// from its child's environment. Matched case-sensitively against the
     /// whole name, so `*_TOKEN` covers `GITHUB_TOKEN` and `PATH` names one
-    /// variable exactly. Empty leaves the environment untouched.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// variable exactly. Defaults to `*_KEY`, `*_TOKEN`, `*_SECRET` and
+    /// `*_PASSWORD`; an explicit empty list leaves the environment
+    /// untouched.
+    #[serde(skip_serializing_if = "scrub_env_is_default")]
     pub scrub_env: Vec<String>,
+}
+
+impl Default for ShellConfig {
+    fn default() -> Self {
+        Self {
+            program: None,
+            scrub_env: default_scrub_env(),
+        }
+    }
 }
 
 impl ShellConfig {
     /// Whether nothing is configured.
     #[must_use]
     pub fn is_default(&self) -> bool {
-        self.program.is_none() && self.scrub_env.is_empty()
+        self.program.is_none() && scrub_env_is_default(&self.scrub_env)
     }
 
     /// Reject patterns that could never match: they are empty or do not
@@ -2233,6 +2259,51 @@ mod tests {
                 .expect("removed [sandbox] keys must stay tolerated in existing configs");
             Ok(())
         });
+    }
+
+    #[test]
+    fn shell_scrub_env_defaults_to_provider_secret_globs() {
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(
+            cfg.shell.scrub_env,
+            ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"]
+        );
+    }
+
+    #[test]
+    fn explicit_empty_scrub_env_survives_a_save() {
+        let _globals = process_globals();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut cfg = Config::default();
+        cfg.shell.scrub_env.clear();
+        let body = toml::to_string(&cfg).unwrap();
+        assert!(body.contains("scrub_env = []"), "{body}");
+        std::fs::write(&path, body).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert!(loaded.shell.scrub_env.is_empty());
+    }
+
+    #[test]
+    fn explicit_empty_scrub_env_restores_inheritance() {
+        let cfg: Config = toml::from_str("[shell]\nscrub_env = []\n").unwrap();
+        assert!(cfg.shell.scrub_env.is_empty());
+    }
+
+    #[test]
+    fn a_loaded_config_keeps_the_default_scrub_and_an_explicit_empty_list() {
+        let _globals = process_globals();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"default\"\n").unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(
+            cfg.shell.scrub_env,
+            ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"]
+        );
+        std::fs::write(&path, "[shell]\nscrub_env = []\n").unwrap();
+        let cfg = Config::load(&path).unwrap();
+        assert!(cfg.shell.scrub_env.is_empty());
     }
 
     #[test]

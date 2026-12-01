@@ -245,8 +245,10 @@ servers that have resources.
   mention's, and a URI with a `{...}` placeholder is refused.
 
 The tool goes away when no connected server offers resources. It is
-not an MCP tool name, so it follows the built-in rules rather than
-the MCP ask default. See [permissions](/guide/permissions#mcp-tools).
+not an MCP tool name, so the gate reads its `server` argument and
+applies that server's action from `[permissions.mcp]`; an unlisted
+server asks, and print mode refuses it. See
+[permissions](/guide/permissions#mcp-tools).
 
 ## prompts as commands
 

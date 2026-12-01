@@ -79,9 +79,11 @@ disabled = []
 # program = "fish"
 # Glob patterns of environment variables to hide from shell commands
 # (case-sensitive, matched against the whole name, so "*_TOKEN" covers
-# GITHUB_TOKEN). Empty leaves the environment untouched.
-# scrub_env = ["*_TOKEN", "*_SECRET", "*_KEY", "*_PASSWORD"]
-scrub_env = []
+# GITHUB_TOKEN). By default the "*_KEY", "*_TOKEN", "*_SECRET" and
+# "*_PASSWORD" families are hidden, so provider keys stay out of every
+# command. Set an explicit empty list to inherit the whole environment
+# instead.
+# scrub_env = []
 
 [tools.rename]
 # advertise a tool under another name: the model sees only the new

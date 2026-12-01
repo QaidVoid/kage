@@ -59,8 +59,8 @@ use kage_client::{Change, DialogAsk, Frame, PermissionDecision, RequestId, RpcEr
 use kage_core::keymap::{Keymap, MappingData};
 use kage_core::options::OptionValue;
 use kage_core::protocol::{
-    Delivery, Envelope, HostEvent, ImageAction, NoticeLevel, Question, QuestionOption, RunOutcome,
-    SessionId, SessionState, SwarmMember,
+    Delivery, Envelope, HostEvent, ImageAction, NoticeLevel, PermissionGrant, Question,
+    QuestionOption, RunOutcome, SessionId, SessionState, SwarmMember,
 };
 use kage_core::{
     CancelFlag, LoopEvent, MediaSource, Message, MessageId, Modality, Role, ThinkingLevel,
@@ -3195,6 +3195,7 @@ impl Pump {
                     tool: ask.tool_call.title.clone().unwrap_or_else(|| ask.subject()),
                     subject: ask.subject(),
                     input: ask.tool_call.raw_input.clone().unwrap_or(Value::Null),
+                    grant: PermissionGrant::Tool,
                 },
             );
         }
@@ -3406,6 +3407,7 @@ impl Pump {
                     tool: ask.tool_call.title.clone().unwrap_or_else(|| ask.subject()),
                     subject: ask.subject(),
                     input: ask.tool_call.raw_input.clone().unwrap_or(Value::Null),
+                    grant: PermissionGrant::Tool,
                 });
             }
         }

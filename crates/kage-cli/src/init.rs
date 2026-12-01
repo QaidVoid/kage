@@ -60,10 +60,11 @@ disabled = []
 # flag; every other program is driven with `-c`.
 # program = "fish"
 # Glob patterns of environment variables to hide from shell commands
-# (case-sensitive, matched against the whole name). Empty leaves the
-# environment untouched.
-# scrub_env = ["*_TOKEN", "*_SECRET", "*_KEY", "*_PASSWORD"]
-scrub_env = []
+# (case-sensitive, matched against the whole name). By default the
+# "*_KEY", "*_TOKEN", "*_SECRET" and "*_PASSWORD" families are hidden,
+# so provider keys stay out of every command. Set an explicit empty
+# list to inherit the whole environment instead.
+# scrub_env = []
 
 [keybindings]
 # `bindings` maps a key to a command line, or to `action:<Name>` for a

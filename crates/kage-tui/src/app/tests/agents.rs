@@ -155,6 +155,7 @@ fn an_agent_card_follows_its_latest_tool_and_asks() {
         tool: "shell".into(),
         subject: "cargo test -p router".into(),
         input,
+        grant: kage_core::protocol::PermissionGrant::Tool,
     };
     send_to(&mut app, &events, child, vec![shell.into(), ask.into()]);
     assert_eq!(
@@ -1102,6 +1103,33 @@ fn another_agents_approval_still_opens_while_focused() {
     );
 }
 
+#[test]
+fn an_agents_server_grant_reaches_the_panel() {
+    let (mut app, _rx, events, _child) = focused_app();
+    let other = spawn_agent(&mut app, &events, "a2", "general");
+    send_to(
+        &mut app,
+        &events,
+        other,
+        vec![
+            kage_core::protocol::HostEvent::PermissionRequested {
+                request_id: kage_core::protocol::RequestId(9),
+                tool_call_id: None,
+                tool: "github__create_issue".into(),
+                subject: "{}".into(),
+                input: serde_json::json!({ "title": "t" }),
+                grant: kage_core::protocol::PermissionGrant::Server("github".into()),
+            }
+            .into(),
+        ],
+    );
+    let rows = rendered(&mut app, 100, 30).join("\n");
+    assert!(
+        rows.contains("2. Yes, and allow all github tools for the rest of this session"),
+        "{rows}"
+    );
+}
+
 /// An App with a running `general` agent that started a `test` agent,
 /// and a finished `explore` agent. Returns the three sessions in that
 /// order.
@@ -1514,6 +1542,7 @@ fn allowing_a_tool_for_the_session_answers_its_queued_asks() {
             tool: "grep".into(),
             subject: "x".into(),
             input: serde_json::json!({ "pattern": "x" }),
+            grant: kage_core::protocol::PermissionGrant::Tool,
         }
         .into()
     };

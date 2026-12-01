@@ -83,7 +83,10 @@ jobs:
   # release-plz bumps the workspace crates but cannot run our
   # generators, so a fresh release PR fails its man page check: the
   # page embeds the crate version. Regenerate it on the PR branch, so
-  # the release PR lands green without a manual round trip.
+  # the release PR lands green without a manual round trip. The push
+  # uses the personal token because a GITHUB_TOKEN push starts a
+  # bot-authored run that waits for approval, leaving the branch
+  # unvalidated until a human lets it run.
   fixup:
     name: fix up the release PR
     needs: release-pr
@@ -92,10 +95,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check the release token
+        env:
+          TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo '::error::RELEASE_PLZ_TOKEN is unset. A GITHUB_TOKEN push would wait for approval before CI runs.'
+            exit 1
+          fi
+
       - name: Find the release PR branch
         id: pr
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
         run: |
           branch="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
             --limit 100 --json headRefName --jq '.[].headRefName' \
@@ -107,7 +119,7 @@ jobs:
         with:
           ref: ${{ steps.pr.outputs.branch }}
           fetch-depth: 0
-          token: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
 
       - name: Toolchain
         if: steps.pr.outputs.branch != ''

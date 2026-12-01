@@ -193,13 +193,19 @@ jobs:
         run: |
           listing="$(tar -tJf ../../kage-web.tar.xz)"
           echo "$listing"
-          for wanted in web/VERSION web/favicon.svg web/boot.js web/kage_desktop.js \
-            web/kage_desktop_bg.wasm web/assets/icons/a-large-small.svg; do
+          for wanted in web/VERSION web/index.html web/favicon.svg web/boot.js \
+            web/kage_desktop.js web/kage_desktop_bg.wasm \
+            web/assets/icons/a-large-small.svg; do
             echo "$listing" | grep -qx "$wanted" || {
               echo "the web bundle is missing $wanted" >&2
               exit 1
             }
           done
+          version="$(tar -xOJf ../../kage-web.tar.xz web/VERSION | tr -d '\r\n')"
+          if [ "$version" != "${TAG#v}" ]; then
+            echo "the web bundle names $version, not ${TAG#v}" >&2
+            exit 1
+          fi
 
       - uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # 2.11.5
         with:
@@ -462,7 +468,7 @@ jobs:
           base="https://github.com/pkgforge-dev/archlinux-pkgs-debloated/releases/download/continuous"
           mkdir -p debloated
           cd debloated
-          for pkg in mesa-nano libxml2-iculess; do
+          for pkg in llvm-libs-nano mesa-nano libxml2-iculess; do
             curl -fsSL -O --remove-on-error "$base/$pkg-${{ matrix.arch }}.pkg.tar.zst" ||
               curl -fsSL -O --remove-on-error "$base/$pkg-${{ matrix.arch }}.pkg.tar.xz"
           done

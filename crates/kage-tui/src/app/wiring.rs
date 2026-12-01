@@ -495,14 +495,22 @@ impl App {
         self.model_choices_rx = Some(rx);
     }
 
-    /// Apply the newest model list the host pushed, if any.
-    pub(crate) fn drain_model_choices(&mut self) {
+    /// Apply the newest model list the host pushed, if any, and keep an
+    /// open model picker on the same model. An empty list is ignored so
+    /// a failed fetch cannot empty the picker.
+    pub(crate) fn drain_model_choices(&mut self) -> bool {
         let Some(rx) = self.model_choices_rx.as_ref() else {
-            return;
+            return false;
         };
-        if let Some(choices) = rx.try_iter().last() {
-            self.model_choices = choices;
+        let Some(choices) = rx.try_iter().last() else {
+            return false;
+        };
+        if choices.is_empty() || choices == self.model_choices {
+            return false;
         }
+        self.model_choices = choices;
+        self.refresh_model_picker();
+        true
     }
 
     /// Seed the prompt history with persisted entries (oldest first).

@@ -359,6 +359,110 @@ fn model_picker_prefers_reported_usage_over_status_fallback() {
 }
 
 #[test]
+fn model_picker_opens_on_the_current_model() {
+    let mut app = defaults_app();
+    app.set_status_model(Arc::new(Mutex::new("fake/c".into())));
+    app.set_model_choices(vec![
+        PickItem::simple("fake/a").with_label("A"),
+        PickItem::simple("fake/b").with_label("B"),
+        PickItem::simple("fake/c").with_label("C"),
+    ]);
+
+    let _ = app.apply(InputAction::OpenModelPicker);
+
+    assert_eq!(
+        app.picker.as_ref().unwrap().selected_value().as_deref(),
+        Some("fake/c")
+    );
+}
+
+#[test]
+fn a_model_refresh_keeps_the_selected_model() {
+    let mut app = defaults_app();
+    let (tx, rx) = mpsc::channel();
+    app.set_model_choices_source(rx);
+    app.set_status_model(Arc::new(Mutex::new("fake/a".into())));
+    app.set_model_choices(vec![
+        PickItem::simple("fake/a").with_label("A"),
+        PickItem::simple("fake/b").with_label("B"),
+        PickItem::simple("fake/c").with_label("C"),
+    ]);
+    let _ = app.apply(InputAction::OpenModelPicker);
+    app.dispatch_picker_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+
+    tx.send(vec![
+        PickItem::simple("fake/c").with_label("C"),
+        PickItem::simple("fake/a").with_label("A"),
+        PickItem::simple("fake/b").with_label("B"),
+    ])
+    .unwrap();
+    assert!(app.drain_model_choices());
+
+    let picker = app.picker.as_ref().unwrap();
+    let values: Vec<&str> = picker
+        .items()
+        .iter()
+        .map(|item| item.value.as_str())
+        .collect();
+    assert_eq!(values, ["fake/c", "fake/a", "fake/b"]);
+    assert_eq!(picker.selected_value().as_deref(), Some("fake/b"));
+}
+
+#[test]
+fn a_removed_model_falls_back_to_the_current_model_with_a_notice() {
+    let mut app = defaults_app();
+    let (tx, rx) = mpsc::channel();
+    app.set_model_choices_source(rx);
+    app.set_status_model(Arc::new(Mutex::new("fake/a".into())));
+    app.set_model_choices(vec![
+        PickItem::simple("fake/a").with_label("A"),
+        PickItem::simple("fake/b").with_label("B"),
+        PickItem::simple("fake/c").with_label("C"),
+    ]);
+    let _ = app.apply(InputAction::OpenModelPicker);
+    app.dispatch_picker_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+
+    tx.send(vec![
+        PickItem::simple("fake/a").with_label("A"),
+        PickItem::simple("fake/c").with_label("C"),
+    ])
+    .unwrap();
+    assert!(app.drain_model_choices());
+
+    let picker = app.picker.as_ref().unwrap();
+    let values: Vec<&str> = picker
+        .items()
+        .iter()
+        .map(|item| item.value.as_str())
+        .collect();
+    assert_eq!(values, ["fake/a", "fake/c"]);
+    assert_eq!(picker.selected_value().as_deref(), Some("fake/a"));
+    let notice = last_notification(&app);
+    assert!(notice.text.contains("left the list"), "{notice:?}");
+}
+
+#[test]
+fn an_empty_model_refresh_keeps_the_picker_list() {
+    let mut app = defaults_app();
+    let (tx, rx) = mpsc::channel();
+    app.set_model_choices_source(rx);
+    app.set_model_choices(vec![
+        PickItem::simple("fake/a").with_label("A"),
+        PickItem::simple("fake/b").with_label("B"),
+    ]);
+    let _ = app.apply(InputAction::OpenModelPicker);
+
+    tx.send(Vec::new()).unwrap();
+    assert!(!app.drain_model_choices());
+
+    assert_eq!(app.model_choices.len(), 2);
+    assert_eq!(
+        app.picker.as_ref().unwrap().selected_value().as_deref(),
+        Some("fake/a")
+    );
+}
+
+#[test]
 fn model_picker_keeps_host_badges_without_live_model_state() {
     let mut app = defaults_app();
     app.set_model_choices(vec![PickItem::simple("fake/m").with_badge('*')]);

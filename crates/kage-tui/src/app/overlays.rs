@@ -329,16 +329,65 @@ impl App {
         }
     }
 
-    /// Open the model picker with the current session's model marked `*`.
+    /// Open the model picker on the current session's model, marked `*`.
     pub(crate) fn open_model_picker(&mut self) {
         if self.model_choices.is_empty() {
             self.notify("no models available. Run /login to connect a provider");
             return;
         }
-        let active = self.model_id(self.main_usage().as_ref());
+        let mut picker = OverlayPicker::new("switch model", self.model_picker_items())
+            .with_note("/login to add a provider");
+        if let Some(active) = self.canonical_session_model() {
+            picker.select_matching(|value| kage_core::canonical_model(value) == active);
+        }
+        self.picker = Some(picker);
+        self.picker_kind = Some(PickerKind::Model);
+    }
+
+    /// Apply a refreshed model list to the open model picker. The
+    /// selection follows the same model id; one that left the list
+    /// falls back to the session's current model.
+    pub(crate) fn refresh_model_picker(&mut self) {
+        if self.picker_kind != Some(PickerKind::Model) {
+            return;
+        }
+        let items = self.model_picker_items();
+        let active = self.canonical_session_model();
+        let (previous, fallback) = {
+            let Some(picker) = self.picker.as_mut() else {
+                return;
+            };
+            let previous = picker.selected_value();
+            picker.set_items(items);
+            let kept = previous.as_deref().is_some_and(|value| {
+                let value = kage_core::canonical_model(value);
+                picker.select_matching(|candidate| kage_core::canonical_model(candidate) == value)
+            });
+            if kept {
+                return;
+            }
+            let fallback = active.as_deref().is_some_and(|value| {
+                picker.select_matching(|candidate| kage_core::canonical_model(candidate) == value)
+            });
+            (previous, fallback)
+        };
+        let Some(previous) = previous else {
+            return;
+        };
+        let text = if fallback {
+            format!("model {previous} left the list; selected the current model")
+        } else {
+            format!("model {previous} left the list; selected the first available model")
+        };
+        self.notify(text);
+    }
+
+    /// The picker rows for the current model list, marking the
+    /// session's model with `*`.
+    fn model_picker_items(&self) -> Vec<PickItem> {
+        let active = self.canonical_session_model();
         let mut items = self.model_choices.clone();
         if let Some(active) = active {
-            let active = kage_core::canonical_model(&active);
             for item in &mut items {
                 item.badge = Some(if kage_core::canonical_model(&item.value) == active {
                     '*'
@@ -347,9 +396,13 @@ impl App {
                 });
             }
         }
-        self.picker =
-            Some(OverlayPicker::new("switch model", items).with_note("/login to add a provider"));
-        self.picker_kind = Some(PickerKind::Model);
+        items
+    }
+
+    /// The session's current model in canonical form, when known.
+    fn canonical_session_model(&self) -> Option<String> {
+        self.model_id(self.main_usage().as_ref())
+            .map(|model| kage_core::canonical_model(&model))
     }
 
     /// Open the permission picker: the agent's own modes on an

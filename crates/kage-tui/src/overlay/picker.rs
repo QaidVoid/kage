@@ -92,6 +92,44 @@ impl OverlayPicker {
         self
     }
 
+    /// The rows the picker offers, after any replacement by a refresh.
+    #[must_use]
+    pub fn items(&self) -> &[PickItem] {
+        &self.items
+    }
+
+    /// The value of the row the selection is on, after the search
+    /// filter is applied.
+    #[must_use]
+    pub fn selected_value(&self) -> Option<String> {
+        let filtered = filter(&self.items, &self.search);
+        filtered
+            .get(self.selected)
+            .map(|&index| self.items[index].value.clone())
+    }
+
+    /// Replace the rows, keeping the search and resetting the
+    /// selection to the first visible row.
+    pub fn set_items(&mut self, items: Vec<PickItem>) {
+        self.items = items;
+        self.selected = 0;
+        self.scroll_offset = 0;
+    }
+
+    /// Move the selection to the first visible row whose value
+    /// satisfies `matches`. Returns whether a row was found.
+    pub fn select_matching(&mut self, matches: impl Fn(&str) -> bool) -> bool {
+        let filtered = filter(&self.items, &self.search);
+        let found = filtered
+            .iter()
+            .position(|&index| matches(&self.items[index].value));
+        if let Some(position) = found {
+            self.selected = position;
+            self.scroll_offset = 0;
+        }
+        found.is_some()
+    }
+
     /// Render the picker over `area`. Thin wrapper that drives the
     /// [`OverlayWidget`] impl through a [`Frame`]; kept so callers in
     /// the render closure can pass the active `Frame` directly without

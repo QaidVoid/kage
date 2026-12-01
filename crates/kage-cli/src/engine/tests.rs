@@ -546,6 +546,47 @@ fn an_unresolvable_model_fails_queued_prompts_instead_of_stranding_them() {
 }
 
 #[test]
+fn a_registry_refresh_keeps_the_running_turn_on_its_provider_and_model() {
+    let original = MockProvider::sequence(vec![tool_turn("gate"), text_turn("done")]);
+    let replacement = MockProvider::sequence(vec![text_turn("next")]);
+    let h = harness(original.clone());
+    let id = SessionId::new();
+    h.open(id, None);
+    prompt(&h.engine, id, "one", Delivery::Steer);
+    wait_for(&h.events, is_tool_start);
+    prompt(&h.engine, id, "two", Delivery::Queue);
+
+    h.engine.commander().set_registry(Arc::new(
+        ProviderRegistry::new().with(Arc::new(replacement.clone())),
+    ));
+    h.release.send(()).unwrap();
+    let events = until_runs_end(&h.events, 2);
+
+    assert_eq!(
+        outcomes(&events),
+        [RunOutcome::Completed, RunOutcome::Completed]
+    );
+    assert_eq!(original.call_count(), 2, "the turn keeps its provider");
+    assert_eq!(
+        replacement.call_count(),
+        1,
+        "the queued turn uses the refreshed list"
+    );
+    assert!(
+        original
+            .requests()
+            .iter()
+            .all(|request| request.model == "m")
+    );
+    assert!(
+        replacement
+            .requests()
+            .iter()
+            .all(|request| request.model == "m")
+    );
+}
+
+#[test]
 fn an_interrupt_stops_the_run_and_runs_ahead_of_the_queue() {
     let h = harness(MockProvider::sequence(vec![
         tool_turn("gate"),

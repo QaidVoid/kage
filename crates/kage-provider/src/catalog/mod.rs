@@ -654,6 +654,40 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_refresh_keeps_the_cached_catalog() {
+        let dir = std::env::temp_dir().join(format!("kage-refresh-500-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = dir.join("models.json");
+        let body = r#"{"anthropic": {"name": "Anthropic", "models": {
+            "a": {"id": "a", "name": "A", "tool_call": true}}}}"#;
+        let other = r#"{"anthropic": {"name": "Anthropic", "models": {
+            "b": {"id": "b", "name": "B", "tool_call": true}}}}"#;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let _ = answer_once(&listener, "200 OK", "etag: \"v1\"\r\n", body);
+            let _ = answer_once(&listener, "500 Internal Server Error", "", other);
+        });
+
+        assert_eq!(refresh_if_changed(&url, &dest), Ok(Refreshed::Changed(1)));
+        let cached = std::fs::read(&dest).unwrap();
+        let cached_tag = std::fs::read(etag_path(&dest)).unwrap();
+        let modified = std::fs::metadata(&dest).unwrap().modified().unwrap();
+
+        let error = refresh_if_changed(&url, &dest).unwrap_err();
+        assert!(error.contains("500"), "{error}");
+        assert_eq!(std::fs::read(&dest).unwrap(), cached);
+        assert_eq!(std::fs::read(etag_path(&dest)).unwrap(), cached_tag);
+        assert_eq!(
+            std::fs::metadata(&dest).unwrap().modified().unwrap(),
+            modified
+        );
+
+        server.join().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn refresh_refuses_a_catalog_without_kages_providers() {
         let dir = std::env::temp_dir().join(format!("kage-refresh-empty-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

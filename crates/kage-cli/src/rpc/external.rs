@@ -507,10 +507,11 @@ mod unix {
 
     /// How a session's mode is switched on its agent: through the
     /// config option the agent advertised, through the standard
-    /// `session/set_mode`, or not at all.
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    /// `session/set_mode`, or not at all. A config option keeps the id
+    /// the agent uses upstream while clients see the id `mode`.
+    #[derive(Clone, PartialEq, Eq)]
     enum ModeWire {
-        ConfigOption,
+        ConfigOption { upstream_id: String },
         SetMode,
         None,
     }
@@ -527,7 +528,24 @@ mod unix {
             .iter()
             .any(|option| option.id == "mode" && option.kind == SessionConfigKind::Select)
         {
-            return (options, ModeWire::ConfigOption);
+            return (
+                options,
+                ModeWire::ConfigOption {
+                    upstream_id: "mode".to_owned(),
+                },
+            );
+        }
+        let mut candidates = options.iter().enumerate().filter(|(_, option)| {
+            option.kind == SessionConfigKind::Select
+                && option.category == Some(SessionConfigCategory::Mode)
+        });
+        let unique = match (candidates.next(), candidates.next()) {
+            (Some((index, option)), None) => Some((index, option.id.clone())),
+            _ => None,
+        };
+        if let Some((index, upstream_id)) = unique {
+            "mode".clone_into(&mut options[index].id);
+            return (options, ModeWire::ConfigOption { upstream_id });
         }
         let Some(modes) = modes.filter(|modes| !modes.available_modes.is_empty()) else {
             return (options, ModeWire::None);
@@ -1319,12 +1337,18 @@ mod unix {
                 }
                 (
                     state.upstream.clone().expect("initialized upstream"),
-                    state.mode_wire,
+                    state.mode_wire.clone(),
                 )
             };
+            let sets_mode = config_id == "mode" && mode_wire == ModeWire::SetMode;
+            let wire_id = match &mode_wire {
+                ModeWire::ConfigOption { upstream_id } if config_id == "mode" => {
+                    upstream_id.clone()
+                }
+                _ => config_id.to_owned(),
+            };
             let deadline = Instant::now() + TIMEOUT;
-            let (answer, switched, modes) = if config_id == "mode" && mode_wire == ModeWire::SetMode
-            {
+            let (answer, switched, modes) = if sets_mode {
                 let (result, barrier) = self.connection.set_mode(
                     &SetModeRequest {
                         session_id: upstream.clone(),
@@ -1349,7 +1373,7 @@ mod unix {
                 let (result, barrier) = self.connection.set_config_option(
                     &SetSessionConfigOptionRequest {
                         session_id: upstream.clone(),
-                        config_id: config_id.to_owned(),
+                        config_id: wire_id.clone(),
                         value: value.to_owned(),
                     },
                     Some(deadline),
@@ -1363,7 +1387,7 @@ mod unix {
             // next report of the mode corrects the shown value.
             if let Some(options) = &answer
                 && !options.is_empty()
-                && !options.iter().any(|option| option.id == config_id)
+                && !options.iter().any(|option| option.id == wire_id)
             {
                 return Err(RpcError::internal(format!(
                     "the external agent's answer omits the {config_id} option"
@@ -1373,7 +1397,7 @@ mod unix {
                 answer
                     .as_ref()?
                     .iter()
-                    .find(|option| option.id == config_id)
+                    .find(|option| option.id == wire_id)
                     .map(|option| option.current_value.clone())
             });
             let mut state = lock(&self.state);
@@ -2146,7 +2170,7 @@ mod unix {
         let mut state = lock(state);
         state.upstream = Some(initialized.upstream.clone());
         state.config_options.clone_from(&initialized.config_options);
-        state.mode_wire = initialized.mode_wire;
+        state.mode_wire = initialized.mode_wire.clone();
         state.discard_replay = false;
         for event in seed {
             state.remember(event);
@@ -2302,8 +2326,8 @@ mod unix {
                 else {
                     return;
                 };
-                let (served, kept) = keep_synthesized_mode(state, incoming);
-                if kept
+                let (served, changed) = serve_options(state, incoming);
+                if changed
                     && let Ok(value) = serde_json::to_value(&served)
                     && let Some(object) = update.as_object_mut()
                 {
@@ -2331,16 +2355,29 @@ mod unix {
         }
     }
 
-    // An option list the agent reported names its full option state
-    // (the spec's contract, and what the client applies), so it
-    // replaces the served list. The agent never lists the mode option
-    // kage synthesized from its standard `modes`, so that option is
-    // carried over. Returns the list to serve and whether it carried
-    // the synthesized mode.
-    fn keep_synthesized_mode(
+    /// The served form of an option list the agent reported: the
+    /// agent's mode select is renamed to `mode`, and the mode kage
+    /// synthesized from the standard `modes` is carried over when the
+    /// agent does not list it. Returns the list to serve and whether it
+    /// differs from what the agent named.
+    fn serve_options(
         state: &State,
-        mut incoming: Vec<SessionConfigOption>,
+        incoming: Vec<SessionConfigOption>,
     ) -> (Vec<SessionConfigOption>, bool) {
+        let mut changed = false;
+        let mut incoming: Vec<SessionConfigOption> = incoming
+            .into_iter()
+            .map(|mut option| {
+                if let ModeWire::ConfigOption { upstream_id } = &state.mode_wire
+                    && option.id == *upstream_id
+                    && option.id != "mode"
+                {
+                    "mode".clone_into(&mut option.id);
+                    changed = true;
+                }
+                option
+            })
+            .collect();
         let synthesized = state
             .config_options
             .iter()
@@ -2348,9 +2385,11 @@ mod unix {
             .filter(|_| state.mode_wire == ModeWire::SetMode)
             .filter(|_| !incoming.iter().any(|option| option.id == "mode"))
             .cloned();
-        let kept = synthesized.is_some();
-        incoming.extend(synthesized);
-        (incoming, kept)
+        if let Some(synthesized) = synthesized {
+            incoming.push(synthesized);
+            changed = true;
+        }
+        (incoming, changed)
     }
 
     // Settle a switch the agent answered: the options it named replace
@@ -2365,7 +2404,8 @@ mod unix {
         modes: Option<SessionModes>,
     ) {
         if let Some(answer) = answer {
-            state.config_options = keep_synthesized_mode(state, answer).0;
+            let served = serve_options(state, answer).0;
+            state.config_options = served;
         }
         if let Some(modes) = modes
             && let Some(option) = state
@@ -2875,6 +2915,191 @@ for line in sys.stdin:
             let refused = session.set_config_option(1, "swarm", "on").unwrap_err();
             assert_eq!(refused.code, -32602);
             assert!(session.detach(1));
+        }
+
+        #[test]
+        fn a_mode_select_under_another_id_is_served_and_switched_as_mode() {
+            let script = r"
+import json,sys
+MODE={'id':'approval_policy','name':'Approval Policy','category':'mode','type':'select','currentValue':'code','options':[{'value':'code','name':'Code'},{'value':'ask','name':'Ask'}]}
+THINK={'id':'thinking','name':'Thinking','category':'thought_level','type':'select','currentValue':'auto','options':[{'value':'auto','name':'Auto'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); p=m.get('params',{}); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new':
+  send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','modes':{'currentModeId':'code','availableModes':[{'id':'code','name':'Code'},{'id':'plan','name':'Plan'}]},'configOptions':[MODE,THINK]}})
+ elif method=='session/set_config_option':
+  MODE['currentValue']=p['value']
+  send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'up','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':'set:'+p['configId']+':'+p['value']}}}})
+  send({'jsonrpc':'2.0','id':i,'result':{'configOptions':[MODE,THINK]}})
+";
+            let config = kage_core::config::AcpAgent {
+                command: "python3".into(),
+                args: vec!["-u".into(), "-c".into(), script.into()],
+                env: BTreeMap::default(),
+            };
+            let (client, server) = UnixStream::pair().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let (peer, _incoming, _) =
+                kage_jsonrpc::connect(BufReader::new(server.try_clone().unwrap()), server);
+            let cwd = std::env::current_dir().unwrap();
+            let (session, created) = External::start(
+                &Lifecycles::new(1),
+                Launch {
+                    id: "local".into(),
+                    name: "fake",
+                    cwd: cwd.to_str().unwrap(),
+                    config: &config,
+                    env: kage_core::environment::Environment::inherit(),
+                    owner: 1,
+                    peer: peer.into(),
+                    record: None,
+                    restore: None,
+                },
+            )
+            .unwrap();
+            created.announce();
+            let options = session.config_options();
+            assert_eq!(mode_of(&options).current_value, "code");
+            assert!(
+                options.iter().any(|option| option.id == "thinking"),
+                "the other options stay served: {options:?}"
+            );
+            assert!(
+                options.iter().all(|option| option.id != "approval_policy"),
+                "the agent's id is replaced by mode: {options:?}"
+            );
+            let updated = session.set_config_option(1, "mode", "ask").unwrap();
+            assert_eq!(mode_of(&updated).current_value, "ask");
+            let mut reader = BufReader::new(client);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                if let Some(text) = frame["params"]["update"]["content"]["text"].as_str() {
+                    assert_eq!(
+                        text, "set:approval_policy:ask",
+                        "the switch reached the agent under its own id"
+                    );
+                    break;
+                }
+            }
+            session.detach(1);
+        }
+
+        #[test]
+        fn a_mode_update_naming_the_agent_id_refreshes_the_served_mode() {
+            let script = r"
+import json,sys
+MODE={'id':'approval_policy','name':'Approval Policy','category':'mode','type':'select','currentValue':'code','options':[{'value':'code','name':'Code'},{'value':'plan','name':'Plan'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); p=m.get('params',{}); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new':
+  send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','configOptions':[MODE]}})
+  MODE['currentValue']='plan'
+  send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'up','update':{'sessionUpdate':'config_option_update','configOptions':[MODE]}}})
+";
+            let config = kage_core::config::AcpAgent {
+                command: "python3".into(),
+                args: vec!["-u".into(), "-c".into(), script.into()],
+                env: BTreeMap::default(),
+            };
+            let (client, server) = UnixStream::pair().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let (peer, _incoming, _) =
+                kage_jsonrpc::connect(BufReader::new(server.try_clone().unwrap()), server);
+            let cwd = std::env::current_dir().unwrap();
+            let (session, created) = External::start(
+                &Lifecycles::new(1),
+                Launch {
+                    id: "local".into(),
+                    name: "fake",
+                    cwd: cwd.to_str().unwrap(),
+                    config: &config,
+                    env: kage_core::environment::Environment::inherit(),
+                    owner: 1,
+                    peer: peer.into(),
+                    record: None,
+                    restore: None,
+                },
+            )
+            .unwrap();
+            created.announce();
+            let until = Instant::now() + WAIT;
+            while mode_of(&session.config_options()).current_value != "plan"
+                && Instant::now() < until
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(
+                mode_of(&session.config_options()).current_value,
+                "plan",
+                "an update naming the agent's id refreshed the served mode"
+            );
+            let mut reader = BufReader::new(client);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            let forwarded = frame["params"]["update"]["configOptions"]
+                .as_array()
+                .expect("the forwarded update lists the options");
+            assert!(
+                forwarded
+                    .iter()
+                    .any(|option| option["id"] == "mode" && option["currentValue"] == "plan"),
+                "the client reads the mode under its served id: {forwarded:?}"
+            );
+            assert!(
+                forwarded
+                    .iter()
+                    .all(|option| option["id"] != "approval_policy"),
+                "the agent's id is not forwarded: {forwarded:?}"
+            );
+            session.detach(1);
+        }
+
+        #[test]
+        fn two_mode_category_selects_without_a_mode_id_use_the_standard_modes() {
+            let session = scripted_session(
+                r"
+import json,sys
+A={'id':'mode_a','name':'Mode A','category':'mode','type':'select','currentValue':'a','options':[{'value':'a','name':'A'}]}
+B={'id':'mode_b','name':'Mode B','category':'mode','type':'select','currentValue':'b','options':[{'value':'b','name':'B'}]}
+def send(obj): print(json.dumps(obj),flush=True)
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method'); p=m.get('params',{}); i=m.get('id')
+ if method=='initialize': send({'jsonrpc':'2.0','id':i,'result':{'protocolVersion':1,'agentCapabilities':{}}})
+ elif method=='session/new':
+  send({'jsonrpc':'2.0','id':i,'result':{'sessionId':'up','modes':{'currentModeId':'code','availableModes':[{'id':'code','name':'Code'},{'id':'plan','name':'Plan'}]},'configOptions':[A,B]}})
+ elif method=='session/set_mode':
+  send({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'up','update':{'sessionUpdate':'current_mode_update','currentModeId':p['modeId']}}})
+  send({'jsonrpc':'2.0','id':i,'result':{}})
+ elif method=='session/set_config_option': send({'jsonrpc':'2.0','id':i,'result':{'configOptions':[A,B]}})
+",
+            );
+            let options = session.config_options();
+            let mode = mode_of(&options);
+            assert_eq!(mode.current_value, "code");
+            assert_eq!(mode.options.len(), 2);
+            assert!(
+                options.iter().any(|option| option.id == "mode_a"),
+                "an ambiguous category select is left alone: {options:?}"
+            );
+            assert!(
+                options.iter().any(|option| option.id == "mode_b"),
+                "an ambiguous category select is left alone: {options:?}"
+            );
+            let updated = session.set_config_option(1, "mode", "plan").unwrap();
+            assert_eq!(mode_of(&updated).current_value, "plan");
+            session.detach(1);
         }
 
         #[test]

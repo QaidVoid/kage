@@ -295,11 +295,17 @@ pub fn parse_key(notation: &str) -> Result<Key, KeymapError> {
 }
 
 fn parse(notation: &str, leader: Option<&str>) -> Result<Vec<Key>, KeymapError> {
-    if notation.is_empty() {
-        return Err(notation_error(notation, "empty key sequence"));
-    }
     if let Some(key) = parse_chord(notation)? {
         return Ok(vec![key]);
+    }
+    parse_sequence(notation, leader)
+}
+
+/// Parse a concatenated sequence of keys in Vim notation, without the
+/// whole-string chord shorthand that [`parse`] accepts.
+fn parse_sequence(notation: &str, leader: Option<&str>) -> Result<Vec<Key>, KeymapError> {
+    if notation.is_empty() {
+        return Err(notation_error(notation, "empty key sequence"));
     }
     let mut keys = Vec::new();
     let mut rest = notation;
@@ -723,7 +729,7 @@ impl Keymap {
         for entry in data {
             let mode = Mode::parse(&entry.mode)
                 .ok_or_else(|| notation_error(&entry.mode, "unknown mode"))?;
-            let lhs = parse(&entry.lhs, None)?;
+            let lhs = parse_sequence(&entry.lhs, None)?;
             let rhs = match &entry.rhs {
                 RhsData::Action { name, arg } => Rhs::action(name, *arg)?,
                 RhsData::Command { line } => Rhs::Command(line.clone()),
@@ -898,6 +904,38 @@ mod tests {
         assert_eq!(copy.to_data(), data);
         assert_eq!(copy.entries(), table.entries());
         assert!(copy.generation() > 0);
+    }
+
+    /// A literal spelling of a chord-form key keeps its own keys across
+    /// the data form instead of collapsing into one named key.
+    #[test]
+    fn literal_sequences_survive_the_data_form() {
+        let literal = |spelling: &str| -> Vec<Key> { spelling.chars().map(ch).collect() };
+        let mut table = Keymap::new();
+        for (i, spelling) in ["f5", "enter", "space"].into_iter().enumerate() {
+            table.set(
+                Mode::Normal,
+                literal(spelling),
+                Mapping {
+                    rhs: Rhs::Nop,
+                    desc: None,
+                    group: None,
+                    owner: format!("owner-{i}"),
+                },
+            );
+        }
+        let data = table.to_data();
+        let mut copy = Keymap::new();
+        copy.replace_with(&data).unwrap();
+        let round_tripped: Vec<Vec<Key>> = copy
+            .entries()
+            .into_iter()
+            .map(|entry| entry.lhs.to_vec())
+            .collect();
+        assert_eq!(
+            round_tripped,
+            [literal("f5"), literal("enter"), literal("space")]
+        );
     }
 
     fn keys(s: &str) -> Vec<Key> {

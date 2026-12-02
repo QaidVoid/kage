@@ -275,7 +275,7 @@ fn a_bare_permission_opens_the_engine_permission_picker() {
 
     let result = app.run_command_validated("permission", &registry);
     assert!(matches!(result, CommandResult::Done(None)), "{result:?}");
-    assert_eq!(app.picker_kind, Some(PickerKind::Permission));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Permission));
     assert!(rx_idle(&rx), "opening the picker sends nothing");
     let rows = rendered(&mut app, 120, 24);
     let starred: Vec<_> = rows.iter().filter(|row| row.contains(" * ")).collect();
@@ -287,8 +287,8 @@ fn a_bare_permission_opens_the_engine_permission_picker() {
     );
 }
 
-/// The picker sorts rows by label: Allow, Ask, Default, Deny. Down
-/// twice from Allow lands on Default, which clears the override.
+/// Picking Default clears the override and sends the engine's own
+/// permission mode.
 #[test]
 fn the_permission_picker_resolves_into_a_permission_override() {
     let (mut app, rx, _events) = app_with_events();
@@ -297,14 +297,18 @@ fn the_permission_picker_resolves_into_a_permission_override() {
         usage.permission_mode = Some(kage_core::permissions::PermissionAction::Ask);
     }
     app.run_permission_command("");
-    assert_eq!(app.picker_kind, Some(PickerKind::Permission));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Permission));
     let rows = rendered(&mut app, 120, 24);
     let starred: Vec<_> = rows.iter().filter(|row| row.contains(" * ")).collect();
     assert_eq!(starred.len(), 1, "{rows:#?}");
     assert!(starred[0].contains("Ask"), "{rows:#?}");
-    app.dispatch_picker_key(code(KeyCode::Down));
-    app.dispatch_picker_key(code(KeyCode::Down));
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let default = app
+        .ivy_values()
+        .iter()
+        .position(|value| value == "default")
+        .expect("the permission list offers Default");
+    app.ivy.as_mut().unwrap().select_index(default);
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(
         matches!(rx.try_recv(), Ok(RunRequest::SetPermissionMode(None))),
         "picking Default sends the engine's own mode"
@@ -372,8 +376,8 @@ fn permission_switches_an_agent_mode_on_an_external_session() {
 
     let _ = app.run_command_validated("permission", &registry);
     assert_eq!(
-        app.picker_kind,
-        Some(PickerKind::Mode),
+        app.ivy_surface,
+        Some(IvySurface::Mode),
         "a bare command opens the agent's mode picker"
     );
     let rows = rendered(&mut app, 120, 24);
@@ -407,9 +411,9 @@ fn the_mode_picker_resolves_a_selection_into_a_mode_switch() {
         usage.mode_value = Some("ask".into());
     }
     app.run_permission_command("");
-    assert_eq!(app.picker_kind, Some(PickerKind::Mode));
-    app.dispatch_picker_key(code(KeyCode::Down));
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Mode));
+    app.dispatch_key(code(KeyCode::Down));
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(
         matches!(rx.try_recv(), Ok(RunRequest::SetModeValue { value }) if value == "code"),
         "the highlighted mode is what the pump is asked to switch to"
@@ -736,6 +740,29 @@ fn slash_draft_completes_commands_on_the_prompt() {
 }
 
 #[test]
+fn colon_completions_paint_in_the_inline_band() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.handle_key(key(':'));
+    type_str(&mut app, "mo");
+    let rows = rendered(&mut app, 80, 24);
+    assert!(app.ivy_area.height > 0, "the palette reserves the band");
+    let start = usize::from(app.ivy_area.y);
+    let end = start + usize::from(app.ivy_area.height);
+    let band = &rows[start..end];
+    assert!(
+        band.iter().any(|row| row.contains("model")),
+        "the band lists command completions: {band:#?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.starts_with(":mo")),
+        "the editable line stays on the footer: {rows:#?}"
+    );
+}
+
+#[test]
 fn colon_bad_arg_keeps_cmdline_open_with_error() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
@@ -747,6 +774,12 @@ fn colon_bad_arg_keeps_cmdline_open_with_error() {
     assert!(exit.is_none());
     let cl = app.cmdline.as_ref().expect("cmdline stays open on bad arg");
     assert!(cl.error().is_some(), "validation error should be set");
+    let rows = rendered(&mut app, 80, 24);
+    assert_eq!(app.ivy_area.height, 0, "an error hides the palette");
+    assert!(
+        rows.iter().any(|row| row.contains("mouse mayb")),
+        "the bad argument stays editable: {rows:#?}"
+    );
 }
 
 #[test]
@@ -908,8 +941,8 @@ fn answers_to_commands_land_in_the_conversation() {
     let result = app.run_command_validated("permission", &registry);
     assert!(matches!(result, CommandResult::Done(None)));
     assert_eq!(
-        app.picker_kind,
-        Some(PickerKind::Permission),
+        app.ivy_surface,
+        Some(IvySurface::Permission),
         "a bare permission opens the picker instead of reporting"
     );
 }

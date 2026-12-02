@@ -504,7 +504,6 @@ impl App {
             && !read_only
             && self.cmdline.is_none()
             && self.search_line.is_none()
-            && self.picker.is_none()
             && !self.ivy_open()
             && self.settings_overlay.is_none()
             && self.session_tree.is_none()
@@ -514,7 +513,6 @@ impl App {
             && self.help_overlay.is_none()
             && self.notifications_overlay.is_none()
             && self.plugin_overlay.is_none();
-        let picker = self.picker.as_mut();
         let ivy = self.ivy.as_mut();
         let settings_overlay = self.settings_overlay.as_mut();
         let session_tree = self.session_tree.as_mut();
@@ -558,6 +556,11 @@ impl App {
                 if show_band {
                     heights.ivy = IvyPanel::band_height(area);
                     heights.ivy = crate::layout::clamp_ivy_height(area, heights);
+                } else if approval.is_none()
+                    && let Some(cmdline) = cmdline
+                {
+                    heights.ivy = crate::view::cmdline_band_height(area, cmdline);
+                    heights.ivy = crate::layout::clamp_ivy_height(area, heights);
                 }
                 let regions = split(area, heights);
                 ivy_area = regions.ivy;
@@ -596,9 +599,6 @@ impl App {
                     area.width,
                     regions.input.y.saturating_sub(area.y),
                 );
-                if let Some(picker) = picker {
-                    picker.render(frame, above_input);
-                }
                 if let Some(settings) = settings_overlay {
                     settings.render(frame, above_input);
                 }

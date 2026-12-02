@@ -1,8 +1,8 @@
-//! Modal file picker with a query line, a scored candidate list, a
-//! preview pane, and an action menu.
+//! Inline completion band with a query line, a scored candidate
+//! list, a preview pane, and an action menu.
 //!
 //! The panel is a [`crate::overlay::widget::OverlayWidget`] so the App
-//! can paint it over the area above the input. Filtering uses the
+//! can paint it into its reserved layout row. Filtering uses the
 //! scored matcher in [`r#match`], the rows come from the candidate
 //! model in [`model`], previews load through [`preview`], and the
 //! per-kind actions live in [`actions`].
@@ -22,9 +22,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::overlay::completion::FILE_RESULT_CAP;
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
-use crate::view::{UnicodeWidthStr as _, truncate_to_width};
+use crate::view::{UnicodeWidthStr, truncate_to_width};
 
 pub use actions::{Action, ActionMenu, actions_for, actions_for_candidate, default_action};
 pub use r#match::{Match, Scheme, highlight_ranges, score, sort_candidates};
@@ -62,6 +61,15 @@ const PREVIEW_MIN_LIST_WIDTH: u16 = 40;
 /// Narrowest preview column.
 const PREVIEW_MIN_WIDTH_PANE: u16 = 35;
 
+/// One painted row in the candidate list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ListRow {
+    /// A non-selectable section label.
+    Header(String),
+    /// The visible candidate at this index.
+    Candidate(usize),
+}
+
 /// What one key did to the panel.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IvyOutcome {
@@ -80,7 +88,7 @@ pub enum IvyOutcome {
     },
 }
 
-/// A modal picker over a scored candidate list.
+/// An inline panel over a scored candidate list.
 pub struct IvyPanel {
     source: String,
     all: Vec<Candidate>,
@@ -92,12 +100,15 @@ pub struct IvyPanel {
     page_rows: usize,
     open: bool,
     multi_select: bool,
+    preserve_order: bool,
+    result_cap: Option<usize>,
     marked: HashSet<CandidateId>,
     menu: Option<ActionMenu>,
     preview_choice: Option<bool>,
     preview: PreviewLoader,
     preview_key: Option<(CandidateId, PreviewSpec)>,
     preview_due: Option<Instant>,
+    hint: Option<String>,
 }
 
 impl IvyPanel {
@@ -115,12 +126,15 @@ impl IvyPanel {
             page_rows: 5,
             open: true,
             multi_select: false,
+            preserve_order: false,
+            result_cap: None,
             marked: HashSet::new(),
             menu: None,
             preview_choice: None,
             preview: PreviewLoader::new(Arc::new(FsPreviewSource), PreviewLimit::default()),
             preview_key: None,
             preview_due: None,
+            hint: None,
         };
         panel.refresh();
         panel
@@ -128,12 +142,57 @@ impl IvyPanel {
 
     /// Enable or disable multi-select for this panel.
     ///
-    /// Only file and session candidates support marking; other
-    /// surfaces keep single-select behavior.
+    /// Only file candidates support marking; every other surface
+    /// keeps single-select behavior.
     #[must_use]
     pub fn with_multi_select(mut self, multi_select: bool) -> Self {
-        self.multi_select = multi_select && self.multi_select_supported();
+        self.set_multi_select(multi_select);
         self
+    }
+
+    /// Enable or disable multi-select in place.
+    pub fn set_multi_select(&mut self, multi_select: bool) {
+        self.multi_select = multi_select && self.multi_select_supported();
+        if !self.multi_select {
+            self.marked.clear();
+        }
+    }
+
+    /// Keep the caller's row order for equal scores.
+    ///
+    /// Surfaces whose order carries meaning (newest first, branch
+    /// order) use this so equal matches keep their original order.
+    #[must_use]
+    pub fn with_preserve_order(mut self, preserve: bool) -> Self {
+        self.set_preserve_order(preserve);
+        self
+    }
+
+    /// Set whether equal scores keep the caller's row order.
+    pub fn set_preserve_order(&mut self, preserve: bool) {
+        if self.preserve_order != preserve {
+            self.preserve_order = preserve;
+            self.refresh();
+        }
+    }
+
+    /// Limit the number of visible rows after filtering.
+    ///
+    /// `None` keeps every match. The file surface caps its results so a
+    /// large tree cannot build an unbounded list; the other surfaces
+    /// keep the full candidate list.
+    #[must_use]
+    pub fn with_result_cap(mut self, cap: Option<usize>) -> Self {
+        self.set_result_cap(cap);
+        self
+    }
+
+    /// Set the visible-row cap, re-filtering the current candidates.
+    pub fn set_result_cap(&mut self, cap: Option<usize>) {
+        if self.result_cap != cap {
+            self.result_cap = cap;
+            self.refresh();
+        }
     }
 
     /// Replace the preview source, keeping the panel state.
@@ -146,6 +205,7 @@ impl IvyPanel {
     /// Open the panel again, keeping the query and the selection.
     pub fn open(&mut self) {
         self.open = true;
+        self.hint = None;
         self.schedule_preview();
     }
 
@@ -153,6 +213,7 @@ impl IvyPanel {
     pub fn close(&mut self) {
         self.open = false;
         self.menu = None;
+        self.hint = None;
         self.preview.cancel();
         self.preview_key = None;
         self.preview_due = None;
@@ -162,6 +223,11 @@ impl IvyPanel {
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// Replace the source label shown in the band chrome.
+    pub fn set_source(&mut self, source: impl Into<String>) {
+        self.source = source.into();
     }
 
     /// The current query text.
@@ -180,6 +246,29 @@ impl IvyPanel {
     #[must_use]
     pub fn selected_index(&self) -> usize {
         self.selected
+    }
+
+    /// The selected visible candidate, if any.
+    #[must_use]
+    pub fn selected_candidate(&self) -> Option<&Candidate> {
+        self.visible.get(self.selected)
+    }
+
+    /// Move the selection to a visible row.
+    pub fn select_index(&mut self, index: usize) {
+        self.select(index);
+    }
+
+    /// Move the selection to the first visible row satisfying `matches`.
+    /// Returns whether a row was found.
+    pub fn select_matching(&mut self, matches: impl Fn(&Candidate) -> bool) -> bool {
+        match self.visible.iter().position(matches) {
+            Some(index) => {
+                self.select(index);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The rows the query currently matches, in display order.
@@ -257,8 +346,14 @@ impl IvyPanel {
                     .map(|matched| (candidate.clone(), matched.score))
             })
             .collect();
-        sort_candidates(&mut scored);
-        scored.truncate(FILE_RESULT_CAP);
+        if self.preserve_order {
+            scored.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+        } else {
+            sort_candidates(&mut scored);
+        }
+        if let Some(cap) = self.result_cap {
+            scored.truncate(cap);
+        }
         self.visible = scored.into_iter().map(|(candidate, _)| candidate).collect();
         if self.selected >= self.visible.len() {
             self.selected = self.visible.len().saturating_sub(1);
@@ -295,7 +390,7 @@ impl IvyPanel {
         self.all.iter().all(|candidate| {
             matches!(
                 candidate.kind,
-                CandidateKind::ExactFile | CandidateKind::File | CandidateKind::Session
+                CandidateKind::ExactFile | CandidateKind::File
             )
         })
     }
@@ -346,19 +441,68 @@ impl IvyPanel {
         self.schedule_preview();
     }
 
+    fn group_header_count(&self) -> usize {
+        let mut count = 0;
+        let mut previous: Option<&str> = None;
+        for candidate in &self.visible {
+            match candidate.group.as_deref() {
+                Some(group) if previous != Some(group) => {
+                    count += 1;
+                    previous = Some(group);
+                }
+                Some(group) => previous = Some(group),
+                None => previous = None,
+            }
+        }
+        count
+    }
+
+    fn show_group_headers(&self, list_rows: usize) -> bool {
+        let headers = self.group_header_count();
+        headers > 0 && headers <= list_rows.saturating_sub(usize::from(MIN_LIST_ROWS))
+    }
+
+    fn display_rows(&self, list_rows: usize) -> Vec<ListRow> {
+        let headers = self.show_group_headers(list_rows);
+        let mut rows = Vec::with_capacity(self.visible.len() + self.group_header_count());
+        let mut previous: Option<&str> = None;
+        for (index, candidate) in self.visible.iter().enumerate() {
+            match candidate.group.as_deref() {
+                Some(group) if headers && previous != Some(group) => {
+                    rows.push(ListRow::Header(group.to_owned()));
+                    previous = Some(group);
+                }
+                Some(group) => previous = Some(group),
+                None => previous = None,
+            }
+            rows.push(ListRow::Candidate(index));
+        }
+        rows
+    }
+
     fn clamp_scroll(&mut self) {
         let page = self.page_rows.max(1);
-        if self.selected < self.scroll {
-            self.scroll = self.selected;
+        let rows = self.display_rows(self.page_rows);
+        if rows.is_empty() {
+            self.scroll = 0;
+            return;
         }
-        if self.selected >= self.scroll + page {
-            self.scroll = self.selected + 1 - page;
+        let selected_row = rows
+            .iter()
+            .position(|row| matches!(row, ListRow::Candidate(index) if *index == self.selected))
+            .unwrap_or(0);
+        if selected_row < self.scroll {
+            self.scroll = selected_row;
         }
-        let last = self.visible.len().saturating_sub(page);
+        if selected_row >= self.scroll + page {
+            self.scroll = selected_row + 1 - page;
+        }
+        let last = rows.len().saturating_sub(page);
         self.scroll = self.scroll.min(last);
     }
 
     fn select(&mut self, index: usize) {
+        self.hint = None;
         if self.visible.is_empty() {
             self.selected = 0;
         } else {
@@ -385,6 +529,7 @@ impl IvyPanel {
     }
 
     fn insert(&mut self, text: &str) {
+        self.hint = None;
         self.query.insert_str(self.cursor, text);
         self.cursor += text.len();
         self.selected = 0;
@@ -600,6 +745,7 @@ impl IvyPanel {
         if self.menu.is_some() {
             return self.handle_menu_key(key);
         }
+        self.hint = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
@@ -626,10 +772,10 @@ impl IvyPanel {
             KeyCode::Tab => {
                 if self.multi_select {
                     self.toggle_mark_and_advance();
-                    IvyOutcome::Stay
                 } else {
-                    self.accept_default()
+                    self.hint = Some("TAB has nothing to insert here".to_owned());
                 }
+                IvyOutcome::Stay
             }
             KeyCode::Down => {
                 self.move_next();
@@ -760,6 +906,10 @@ impl IvyPanel {
         if self.multi_select {
             status.push_str(" \u{b7} TAB select");
         }
+        if let Some(hint) = &self.hint {
+            status.push_str(" \u{b7} ");
+            status.push_str(hint);
+        }
         if self.has_secondary() {
             status.push_str(" \u{b7} M-o actions");
         }
@@ -787,17 +937,20 @@ impl IvyPanel {
             .add_modifier(Modifier::BOLD);
         let plain_style = Style::default().fg(theme.overlay_fg);
         let muted_style = Style::default().fg(theme.muted_fg);
-        for (offset, candidate) in self
-            .visible
-            .iter()
-            .enumerate()
-            .skip(self.scroll)
-            .take(list_rows)
-        {
-            let row = list_start.saturating_add(u16::try_from(offset - self.scroll).unwrap_or(0));
+        let rows = self.display_rows(list_rows);
+        for (position, entry) in rows.iter().enumerate().skip(self.scroll).take(list_rows) {
+            let row = list_start.saturating_add(u16::try_from(position - self.scroll).unwrap_or(0));
             if row >= status_row {
                 break;
             }
+            let offset = match entry {
+                ListRow::Header(group) => {
+                    Self::render_group_header(area, row, group, list_width, buf, theme);
+                    continue;
+                }
+                ListRow::Candidate(offset) => *offset,
+            };
+            let candidate = &self.visible[offset];
             let selected = offset == self.selected;
             let marked = self.marked.contains(&candidate.id);
             let prefix = if selected {
@@ -815,7 +968,18 @@ impl IvyPanel {
                 plain_style
             };
             buf.set_string(area.x, row, prefix, style);
-            let label_width = list_width.saturating_sub(prefix.width());
+            let badge_width = candidate.badge.map_or(0, |_| 2);
+            let right_text = candidate.right.as_deref().filter(|text| !text.is_empty());
+            let right_width = right_text.map_or(0, UnicodeWidthStr::width);
+            let right_gap = if right_width > 0 { 2 } else { 0 };
+            let detail_text = candidate.detail.as_deref().filter(|text| !text.is_empty());
+            let detail_width = detail_text
+                .map_or(0, UnicodeWidthStr::width)
+                .min(list_width / 3);
+            let detail_gap = if detail_width > 0 { 2 } else { 0 };
+            let fixed =
+                prefix.width() + badge_width + right_width + right_gap + detail_width + detail_gap;
+            let label_width = list_width.saturating_sub(fixed).max(1);
             let matched = score(&self.query, &candidate.label, Scheme::Path);
             let ranges = matched
                 .as_ref()
@@ -824,6 +988,15 @@ impl IvyPanel {
             let mut x = area
                 .x
                 .saturating_add(u16::try_from(prefix.width()).unwrap_or(2));
+            if let Some(badge) = candidate.badge {
+                let badge_style = if badge == '*' {
+                    Style::default().fg(theme.success_fg)
+                } else {
+                    muted_style
+                };
+                buf.set_string(x, row, format!("{badge} "), badge_style);
+                x = x.saturating_add(2);
+            }
             let mut used = 0_usize;
             for (start, grapheme) in candidate.label.grapheme_indices(true) {
                 let grapheme_width = grapheme.width();
@@ -841,7 +1014,36 @@ impl IvyPanel {
                 x = x.saturating_add(u16::try_from(grapheme_width).unwrap_or(1));
                 used += grapheme_width;
             }
+            if let Some(detail) = detail_text {
+                let detail = truncate_to_width(detail, detail_width, "");
+                buf.set_string(x, row, "  ", muted_style);
+                x = x.saturating_add(2);
+                buf.set_string(x, row, &detail, muted_style);
+            }
+            if let Some(right) = right_text {
+                let right_start = area.x.saturating_add(
+                    u16::try_from(list_width.saturating_sub(right_width)).unwrap_or(0),
+                );
+                if right_start >= x {
+                    buf.set_string(right_start, row, right, muted_style);
+                }
+            }
         }
+    }
+
+    fn render_group_header(
+        area: Rect,
+        row: u16,
+        group: &str,
+        list_width: usize,
+        buf: &mut Buffer,
+        theme: &crate::theme::Theme,
+    ) {
+        let header = truncate_to_width(group, list_width, "");
+        let style = Style::default()
+            .fg(theme.muted_fg)
+            .add_modifier(Modifier::BOLD);
+        buf.set_string(area.x, row, &header, style);
     }
 
     fn render_menu(
@@ -948,8 +1150,8 @@ impl IvyPanel {
     /// Select the visible candidate on screen row `row` of `area`.
     ///
     /// Returns whether `row` belongs to the band. A click on the query,
-    /// separator, blank chrome or status rows is consumed without
-    /// changing the selection.
+    /// separator, group header, blank chrome or status rows is consumed
+    /// without changing the selection.
     pub fn click(&mut self, area: Rect, row: u16) -> bool {
         if !self.open {
             return false;
@@ -962,9 +1164,11 @@ impl IvyPanel {
             return true;
         }
         let offset = usize::from(row - list_start);
-        let index = self.scroll.saturating_add(offset);
-        if self.menu.is_none() && offset < self.page_rows && index < self.visible.len() {
-            self.select(index);
+        if self.menu.is_none() && offset < self.page_rows {
+            let rows = self.display_rows(self.page_rows);
+            if let Some(ListRow::Candidate(index)) = rows.get(self.scroll.saturating_add(offset)) {
+                self.select(*index);
+            }
         }
         true
     }
@@ -1105,9 +1309,36 @@ impl OverlayWidget for IvyPanel {
 
     fn footer_hint(&self) -> &'static str {
         if self.menu.is_some() {
-            "enter to run \u{b7} esc to go back"
-        } else {
-            "type to filter \u{b7} enter to insert \u{b7} esc to dismiss"
+            return "enter to run \u{b7} esc to go back";
+        }
+        match self
+            .visible
+            .get(self.selected)
+            .or_else(|| self.all.first())
+            .map(|candidate| candidate.kind)
+        {
+            Some(CandidateKind::Session) => {
+                "type to filter \u{b7} enter to resume \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Model) => {
+                "type to filter \u{b7} enter to switch \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Jump) => {
+                "type to filter \u{b7} enter to focus \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Mcp) => {
+                "type to filter \u{b7} enter to restart or log in \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Rewind) => {
+                "type to filter \u{b7} enter to rewind \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Mode | CandidateKind::Permission) => {
+                "type to filter \u{b7} enter to set \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Command) => {
+                "type to filter \u{b7} enter to run \u{b7} esc to dismiss"
+            }
+            _ => "type to filter \u{b7} enter to insert \u{b7} esc to dismiss",
         }
     }
 }
@@ -1153,6 +1384,12 @@ mod tests {
     fn preview_candidate(index: u64, label: &str, text: &str) -> Candidate {
         let mut row = candidate(index, label);
         row.preview = Some(PreviewSpec::Text(text.to_owned()));
+        row
+    }
+
+    fn grouped_candidate(index: u64, label: &str, group: &str) -> Candidate {
+        let mut row = candidate(index, label);
+        row.group = Some(group.to_owned());
         row
     }
 
@@ -1267,6 +1504,65 @@ mod tests {
     }
 
     #[test]
+    fn grouped_rows_show_headers_and_clicking_one_keeps_the_selection() {
+        let candidates = vec![
+            grouped_candidate(0, "alpha", "Today"),
+            grouped_candidate(1, "beta", "Today"),
+            grouped_candidate(2, "gamma", "Yesterday"),
+        ];
+        let mut panel = IvyPanel::new("sessions", candidates).with_preserve_order(true);
+        let area = Rect::new(0, 0, 120, 14);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let buffer = render_in(&mut panel, area, viewport);
+        assert_eq!(row(&buffer, 2, 120), "Today");
+        assert!(row(&buffer, 3, 120).starts_with("> alpha"));
+        assert!(row(&buffer, 4, 120).starts_with("  beta"));
+        assert_eq!(row(&buffer, 5, 120), "Yesterday");
+        assert!(row(&buffer, 6, 120).starts_with("  gamma"));
+
+        panel.select_index(2);
+        assert!(panel.click(area, 2));
+        assert_eq!(panel.selected_index(), 2);
+    }
+
+    #[test]
+    fn group_headers_are_skipped_when_they_would_leave_too_few_candidates() {
+        let candidates = vec![
+            grouped_candidate(0, "alpha", "Today"),
+            grouped_candidate(1, "beta", "Yesterday"),
+            grouped_candidate(2, "gamma", "Tomorrow"),
+        ];
+        let mut panel = IvyPanel::new("sessions", candidates).with_preserve_order(true);
+        let area = Rect::new(0, 0, 60, 6);
+        let viewport = Rect::new(0, 0, 60, 20);
+        let buffer = render_in(&mut panel, area, viewport);
+        assert!(row(&buffer, 1, 60).starts_with("> alpha"));
+        assert!(row(&buffer, 2, 60).starts_with("  beta"));
+        assert!(row(&buffer, 3, 60).starts_with("  gamma"));
+    }
+
+    #[test]
+    fn group_headers_keep_the_selected_row_visible_when_scrolled() {
+        let mut candidates = Vec::new();
+        for group in 0..7 {
+            for index in 0..2 {
+                let id = group * 2 + index;
+                candidates.push(grouped_candidate(
+                    id,
+                    &format!("item{id:02}"),
+                    &format!("group{group}"),
+                ));
+            }
+        }
+        let mut panel = IvyPanel::new("sessions", candidates).with_preserve_order(true);
+        panel.select_index(13);
+        let area = Rect::new(0, 0, 120, 14);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let buffer = render_in(&mut panel, area, viewport);
+        assert!(row(&buffer, 11, 120).starts_with("> item13"));
+    }
+
+    #[test]
     fn a_single_row_area_shows_only_the_query() {
         let mut panel = panel();
         let buffer = render(&mut panel, 80, 1);
@@ -1369,18 +1665,35 @@ mod tests {
     }
 
     #[test]
-    fn tab_on_a_single_select_surface_accepts_like_enter() {
+    fn tab_on_a_single_select_surface_is_a_no_op_with_a_hint() {
         let mut panel = panel();
-        assert_eq!(accepted(panel.handle_key(key(KeyCode::Tab))), ["beta"]);
+        assert_eq!(panel.selected_index(), 0);
+        assert_eq!(panel.handle_key(key(KeyCode::Tab)), IvyOutcome::Stay);
+        assert_eq!(panel.selected_index(), 0);
+        assert!(panel.marked_ids().is_empty());
+        assert!(
+            panel
+                .status_text()
+                .contains("TAB has nothing to insert here")
+        );
+
+        panel.handle_key(key(KeyCode::Down));
+        assert!(
+            !panel
+                .status_text()
+                .contains("TAB has nothing to insert here")
+        );
     }
 
     #[test]
-    fn multi_select_is_refused_on_other_surfaces() {
+    fn multi_select_is_refused_on_non_file_surfaces() {
         let mut session = candidate(0, "session");
         session.kind = CandidateKind::Session;
-        let mut file = candidate(1, "file");
-        file.kind = CandidateKind::File;
-        let panel = IvyPanel::new("sessions", vec![session, file]).with_multi_select(true);
+        let panel = IvyPanel::new("sessions", vec![session]).with_multi_select(true);
+        assert!(!panel.multi_select());
+
+        let file = candidate(1, "file");
+        let panel = IvyPanel::new("files", vec![file]).with_multi_select(true);
         assert!(panel.multi_select());
 
         let mut model = candidate(0, "model");
@@ -1762,6 +2075,43 @@ mod tests {
             let area = Rect::new(0, 0, width, height);
             assert_eq!(IvyPanel::band_height(area), expected, "{width}x{height}");
         }
+    }
+
+    #[test]
+    fn a_panel_without_a_result_cap_keeps_every_match() {
+        let rows = (0..60)
+            .map(|index| candidate(index, &format!("row {index}")))
+            .collect();
+        let panel = IvyPanel::new("sessions", rows);
+        assert_eq!(panel.visible().len(), 60);
+    }
+
+    #[test]
+    fn a_result_cap_limits_the_visible_rows() {
+        let rows = (0..60)
+            .map(|index| candidate(index, &format!("row {index}")))
+            .collect();
+        let panel = IvyPanel::new("files", rows)
+            .with_result_cap(Some(crate::overlay::completion::FILE_RESULT_CAP));
+        assert_eq!(
+            panel.visible().len(),
+            crate::overlay::completion::FILE_RESULT_CAP
+        );
+    }
+
+    #[test]
+    fn the_footer_hint_keeps_the_surface_action_when_nothing_matches() {
+        let mut rows = vec![candidate(0, "alpha"), candidate(1, "beta")];
+        for row in &mut rows {
+            row.kind = CandidateKind::Session;
+        }
+        let mut panel = IvyPanel::new("sessions", rows);
+        panel.insert("zzz");
+        assert!(panel.visible().is_empty());
+        assert_eq!(
+            panel.footer_hint(),
+            "type to filter \u{b7} enter to resume \u{b7} esc to dismiss"
+        );
     }
 
     #[test]

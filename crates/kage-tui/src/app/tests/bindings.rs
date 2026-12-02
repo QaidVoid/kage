@@ -537,8 +537,7 @@ fn lua_mapping_dispatches_invoke_request() {
 #[test]
 fn open_overlay_suppresses_mappings() {
     let (mut app, rx, _) = app_with_config("kage.keymap.set('g', '<C-t>', function() end)", &[]);
-    app.picker = Some(OverlayPicker::new("busy", vec![PickItem::simple("x")]));
-    app.picker_kind = Some(PickerKind::Model);
+    app.open_test_surface(IvySurface::Model, vec![PickItem::simple("x")]);
 
     app.handle_key(ctrl('t'));
 
@@ -729,7 +728,7 @@ fn deleting_the_default_ctrl_s_lets_it_reach_the_grammar() {
     let (mut app, _rx, _) = app_with_config("kage.keymap.del('g', '<C-s>')", &[]);
     assert!(routes(&mut app, ctrl('s')).is_empty());
     assert_eq!(app.handle_key(ctrl('s')), None);
-    assert!(app.picker.is_none());
+    assert!(!app.ivy_open());
     assert_eq!(app.input().text(), "");
     assert_eq!(
         routes(&mut app, ctrl('p')),

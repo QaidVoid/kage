@@ -115,12 +115,12 @@ pub enum InputAction {
     /// of the engine queue and put it in the editor to edit. The host
     /// ignores it while nothing is pending.
     RecallPrompt,
-    /// Open the in-TUI model picker overlay.
+    /// Open the inline model picker band.
     OpenModelPicker,
-    /// Open the modal file picker.
+    /// Open the inline file picker.
     OpenIvyPicker,
-    /// Open the in-TUI session picker overlay so the user can resume
-    /// an earlier conversation in place.
+    /// Open the inline session picker so the user can resume an
+    /// earlier conversation in place.
     OpenSessionPicker,
     /// Move focus to the previous (older) foldable block.
     FocusPrev,

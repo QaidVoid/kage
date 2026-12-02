@@ -159,13 +159,55 @@ pub(super) fn render_cmdline_error(frame: &mut Frame, regions: Regions, cmdline:
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// Paint the completion popup directly above the cmdline when it has
-/// candidate completions. Each row shows the value plus an
-/// optional dimmed description; the [`CommandLine::selected`] row is
-/// highlighted. When there are more items than fit, a sliding window
-/// follows the selection and `... N more above` / `... N more below`
-/// indicator rows show how many candidates are off-screen. Suppressed
-/// when an inline error is active.
+/// Rows the command palette reserves in the inline band.
+///
+/// Returns zero when no completion is visible, including while an
+/// inline validation error is shown.
+#[must_use]
+pub(crate) fn cmdline_band_height(area: Rect, cmdline: &CommandLine) -> u16 {
+    if cmdline.error().is_some() {
+        return 0;
+    }
+    let total = cmdline.completions().items.len();
+    if total == 0 {
+        return 0;
+    }
+    let cap = usize::from(crate::overlay::IvyPanel::band_height(area));
+    let (_, window, above, below) = band_window(cmdline.selected(), total, cap);
+    u16::try_from(window + above + below).unwrap_or(u16::MAX)
+}
+
+/// Pick the visible completion window and indicator count for a band
+/// of `height` rows.
+fn band_window(
+    selected: Option<usize>,
+    total: usize,
+    height: usize,
+) -> (usize, usize, usize, usize) {
+    let height = height.max(1);
+    if height < 3 {
+        let (offset, window) = popup_scroll_window(selected, total, height);
+        return (offset, window, 0, 0);
+    }
+    let mut max_visible = POPUP_MAX_VISIBLE.min(total).min(height);
+    loop {
+        let (offset, window) = popup_scroll_window(selected, total, max_visible);
+        let above = usize::from(offset > 0);
+        let below = usize::from(total > offset + window);
+        if window + above + below <= height || max_visible <= 1 {
+            return (offset, window, above, below);
+        }
+        max_visible -= 1;
+    }
+}
+
+/// Paint the command palette in the inline band when it has candidate
+/// completions. Each row shows the value plus an optional dimmed
+/// description. The [`CommandLine::selected`] row is highlighted.
+/// When there are more items than fit, a sliding window follows the
+/// selection and `... N more above` / `... N more below` indicator
+/// rows show how many candidates are off-screen. Suppressed when an
+/// inline error is active.
 pub(super) fn render_cmdline_popup(frame: &mut Frame, regions: Regions, cmdline: &CommandLine) {
     // Suppress the popup when an error is shown so the user can
     // focus on fixing the input.
@@ -173,23 +215,18 @@ pub(super) fn render_cmdline_popup(frame: &mut Frame, regions: Regions, cmdline:
         return;
     }
     let completions = cmdline.completions();
-    if completions.items.is_empty() {
+    if completions.items.is_empty() || regions.ivy.height == 0 {
         return;
     }
     let total = completions.items.len();
-    let max_visible = POPUP_MAX_VISIBLE.min(total);
-    let (offset, window) = popup_scroll_window(cmdline.selected(), total, max_visible);
-    let above = offset;
-    let below = total.saturating_sub(offset + window);
-    let rows_above = usize::from(above > 0);
-    let rows_below = usize::from(below > 0);
+    let (offset, window, rows_above, rows_below) =
+        band_window(cmdline.selected(), total, usize::from(regions.ivy.height));
     let total_rows = window + rows_above + rows_below;
-
-    let space = usize::from(regions.footer.y.saturating_sub(regions.buffer.y));
-    let total_rows = total_rows.min(space);
     if total_rows == 0 {
         return;
     }
+    let above = offset;
+    let below = total.saturating_sub(offset + window);
     let height = u16::try_from(total_rows).unwrap_or(u16::MAX);
 
     let width = popup_width(regions, completions);
@@ -197,8 +234,8 @@ pub(super) fn render_cmdline_popup(frame: &mut Frame, regions: Regions, cmdline:
         return;
     }
     let area = Rect {
-        x: regions.footer.x.saturating_add(1),
-        y: regions.footer.y - height,
+        x: regions.ivy.x,
+        y: regions.ivy.y,
         width,
         height,
     };
@@ -276,8 +313,8 @@ fn popup_width(regions: Regions, completions: &crate::cmdparse::Completions) -> 
     if completions.items.len() > POPUP_MAX_VISIBLE {
         desired = desired.max(22);
     }
-    let viewport = usize::from(regions.footer.width);
-    let cap = viewport.saturating_sub(2).min(80);
+    let viewport = usize::from(regions.ivy.width);
+    let cap = viewport.saturating_sub(2).min(120);
     let width = desired.min(cap).max(max_value + leading);
     u16::try_from(width.min(viewport)).unwrap_or(u16::MAX)
 }

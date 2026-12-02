@@ -91,8 +91,10 @@ fn plugin_dialog_not_drained_while_another_overlay_is_open() {
     let mut app = app_with_defaults(buffer, tx);
     let (dtx, drx) = mpsc::channel();
     app.set_plugin_dialog(drx);
-    app.picker = Some(OverlayPicker::new("busy", vec![PickItem::simple("x")]));
-    app.picker_kind = Some(PickerKind::Model);
+    app.settings_overlay = Some(SettingsOverlay::new(
+        &kage_core::options::OptionStore::default(),
+        Vec::new(),
+    ));
     let (reply_tx, reply_rx) = mpsc::channel();
     dtx.send(PluginDialog::Select {
         title: "later".to_owned(),
@@ -103,13 +105,12 @@ fn plugin_dialog_not_drained_while_another_overlay_is_open() {
 
     app.drain_plugin_dialog();
 
-    assert_eq!(app.picker_kind, Some(PickerKind::Model));
+    assert!(app.settings_overlay.is_some());
     assert!(app.plugin_overlay.is_none());
     assert!(app.active_dialog.is_none());
 
     // Once the screen is free the queued dialog opens and answers.
-    app.picker = None;
-    app.picker_kind = None;
+    app.settings_overlay = None;
     assert!(
         app.drain_plugin_dialog(),
         "the queued dialog opens once free"

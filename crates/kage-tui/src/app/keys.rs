@@ -147,9 +147,9 @@ impl App {
             && matches!(self.escalation, Some((Escalation::RewindArmed, _)))
     }
 
-    /// Dispatch one key event through the modal layers, the keymap,
-    /// and the editor grammar. Grows with every modal; the line count
-    /// is layer plumbing, not complexity.
+    /// Dispatch one key event through the overlay layers, the keymap,
+    /// and the editor grammar. Grows with every overlay; the line
+    /// count is layer plumbing, not complexity.
     pub(crate) fn dispatch_key(
         &mut self,
         key: ratatui::crossterm::event::KeyEvent,
@@ -195,18 +195,10 @@ impl App {
             return self.dispatch_plugin_overlay_key(key);
         }
 
-        // The right-click context menu is a light modal layer above
-        // the pickers: while it is open it owns the keyboard.
         if self.context_menu.is_some() {
             return self.dispatch_context_menu_key(key);
         }
 
-        // When the picker overlay is open, it owns the keyboard.
-        if self.picker.is_some() {
-            return self.dispatch_picker_key(key);
-        }
-
-        // The settings dialog is a modal sibling of the picker.
         if self.settings_overlay.is_some() {
             return self.dispatch_settings_key(key);
         }

@@ -142,12 +142,13 @@ impl App {
     }
 
     /// Drain one pending blocking [`PluginDialog`] and open its
-    /// overlay. Skipped while any modal (an approval, a picker, an
-    /// earlier plugin dialog, ...) or the context menu is up: the
-    /// worker stays parked and the request is taken on a later tick
-    /// once the screen is free (the bridge is single-slot, so at most
-    /// one is queued). An empty item list resolves immediately to
-    /// "cancelled" rather than opening a dead picker.
+    /// overlay. Skipped while any modal (an approval, the inline
+    /// band's action menu, an earlier plugin dialog, ...) or the
+    /// context menu is up: the worker stays parked and the request is
+    /// taken on a later tick once the screen is free (the bridge is
+    /// single-slot, so at most one is queued). An empty item list
+    /// resolves immediately to "cancelled" rather than opening a dead
+    /// picker.
     pub(crate) fn drain_plugin_dialog(&mut self) -> bool {
         if self.modal_open() || self.context_menu.is_some() {
             return false;
@@ -180,7 +181,8 @@ impl App {
                     })
                     .collect();
                 self.close_ivy();
-                self.plugin_overlay = Some(Box::new(OverlayPicker::new(title, picks)));
+                self.plugin_overlay =
+                    Some(Box::new(crate::overlay::OverlayPicker::new(title, picks)));
                 self.active_dialog = Some(PluginDialogState::Select { reply, items });
             }
             PluginDialog::Confirm {

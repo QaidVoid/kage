@@ -20,6 +20,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::layout::Regions;
+use crate::overlay::ivy::{Scheme, score};
 use crate::view::UnicodeWidthStr as _;
 use crate::view::{pad_to_width, scroll_offset_centered, truncate_to_width};
 
@@ -288,10 +289,9 @@ pub(crate) const FILE_RESULT_CAP: usize = 50;
 /// tools) and offer the best matches as candidates that replace the
 /// whole `@...` token. A bare `@` lists the immediate children only
 /// (fast); once you type, the match is recursive, so `@main` finds
-/// `src/main.rs`. Directories gain a trailing `/`. Ranking prefers a
-/// substring of the file name, then of the full path, then a
-/// subsequence; ties break on shorter path then name. Results are
-/// capped so a large tree cannot blow up the popup.
+/// `src/main.rs`. Directories gain a trailing `/`. The shared scored
+/// matcher ranks the matches. Ties break on shorter path then name,
+/// and results are capped so a large tree cannot blow up the popup.
 #[must_use]
 pub fn file_completions(
     workdir: &std::path::Path,
@@ -311,7 +311,7 @@ pub fn file_completions(
         builder.max_depth(Some(1));
     }
 
-    let mut scored: Vec<(u8, usize, String, bool)> = Vec::new();
+    let mut scored: Vec<(i32, usize, String, bool)> = Vec::new();
     for (scanned, entry) in builder.build().enumerate() {
         if scanned >= FILE_WALK_CAP {
             break;
@@ -329,14 +329,14 @@ pub fn file_completions(
             continue;
         }
         let rel = kage_core::fsutil::slashed(rel);
-        let Some(rank) = match_rank(&query, &rel) else {
+        let Some(matched) = score(&query, &rel, Scheme::Path) else {
             continue;
         };
         let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
-        scored.push((rank, rel.len(), rel, is_dir));
+        scored.push((matched.score, rel.len(), rel, is_dir));
     }
     scored.sort_by(|a, b| {
-        a.0.cmp(&b.0)
+        b.0.cmp(&a.0)
             .then(a.1.cmp(&b.1))
             .then_with(|| a.2.cmp(&b.2))
     });
@@ -355,7 +355,7 @@ pub fn file_completions(
         .collect()
 }
 
-/// Workdir-relative paths the modal file picker lists.
+/// Workdir-relative paths the inline file picker lists.
 ///
 /// The walk honors `.gitignore` / `.kageignore`, stops at the same
 /// scan cap as [`file_completions`], and returns the entries with the
@@ -419,7 +419,7 @@ pub fn mcp_completions(
     let Some((name, part)) = frag.split_once(':') else {
         let query = frag.to_lowercase();
         return offered
-            .filter(|s| match_rank(&query, &s.name).is_some())
+            .filter(|s| score(&query, &s.name, Scheme::Default).is_some())
             .map(|s| AutocompleteItem {
                 label: format!("{}:", s.name),
                 detail: Some("mcp server".to_owned()),
@@ -433,10 +433,11 @@ pub fn mcp_completions(
     };
     let query = part.to_lowercase();
     let rank = |uri: &str, title: &str| {
-        match_rank(&query, uri)
+        score(&query, uri, Scheme::Default)
             .into_iter()
-            .chain(match_rank(&query, title))
-            .min()
+            .chain(score(&query, title, Scheme::Default))
+            .map(|matched| matched.score)
+            .max()
     };
     let item = |uri: &str, detail: String| AutocompleteItem {
         label: format!("{name}:{uri}"),
@@ -465,50 +466,13 @@ pub fn mcp_completions(
             item(&t.uri_template, detail),
         ))
     });
-    let mut scored: Vec<(u8, AutocompleteItem)> = resources.chain(templates).collect();
-    scored.sort_by_key(|(rank, _)| *rank);
+    let mut scored: Vec<(i32, AutocompleteItem)> = resources.chain(templates).collect();
+    scored.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     scored
         .into_iter()
         .take(FILE_RESULT_CAP)
         .map(|(_, item)| item)
         .collect()
-}
-
-/// Rank a workdir-relative path against the already-lowercased
-/// `query`. Lower is better; `None` means no match. An empty query
-/// matches everything at a neutral rank so a bare `@` still lists.
-fn match_rank(query: &str, rel: &str) -> Option<u8> {
-    if query.is_empty() {
-        return Some(4);
-    }
-    let lower = rel.to_lowercase();
-    let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    if base.contains(query) {
-        Some(0)
-    } else if lower.contains(query) {
-        Some(1)
-    } else if is_subsequence(query, base) {
-        Some(2)
-    } else if is_subsequence(query, &lower) {
-        Some(3)
-    } else {
-        None
-    }
-}
-
-/// `true` if every char of `needle` appears in `haystack` in order
-/// (not necessarily contiguously). Both are expected lowercased.
-fn is_subsequence(needle: &str, haystack: &str) -> bool {
-    let mut chars = haystack.chars();
-    'next: for want in needle.chars() {
-        for have in chars.by_ref() {
-            if have == want {
-                continue 'next;
-            }
-        }
-        return false;
-    }
-    true
 }
 
 #[cfg(test)]
@@ -652,6 +616,39 @@ mod tests {
         let values: Vec<&str> = items.iter().map(|i| i.value.as_str()).collect();
         assert!(values.contains(&"@app/main.rs"));
         assert!(values.contains(&"@mainframe.txt"));
+    }
+
+    #[test]
+    fn file_completions_keep_the_ranked_match_decisions() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "x").unwrap();
+        std::fs::write(dir.path().join("README.md"), "x").unwrap();
+        std::fs::write(dir.path().join("Cargo.toml"), "x").unwrap();
+        for (query, expected) in [
+            ("@main", Some("@src/main.rs")),
+            ("@mn", Some("@src/main.rs")),
+            ("@RE", Some("@README.md")),
+            ("@re", Some("@README.md")),
+            ("@toml", Some("@Cargo.toml")),
+            ("@xyz", None),
+            ("@main.rz", None),
+        ] {
+            let values: Vec<String> = file_completions(dir.path(), query, query.len())
+                .into_iter()
+                .map(|item| item.value)
+                .collect();
+            match expected {
+                Some(value) => assert!(
+                    values.iter().any(|got| got == value),
+                    "{query}: expected {value}, got {values:?}"
+                ),
+                None => assert!(
+                    values.is_empty(),
+                    "{query}: expected no match, got {values:?}"
+                ),
+            }
+        }
     }
 
     #[test]

@@ -12,6 +12,43 @@ use kage_core::keymap::Keymap;
 
 use super::*;
 use crate::events::shared_buffer;
+use crate::overlay::ivy::{CandidateKind, from_pick_items};
+
+impl App {
+    fn open_test_surface(&mut self, surface: IvySurface, items: Vec<PickItem>) {
+        let kind = match surface {
+            IvySurface::Model => CandidateKind::Model,
+            IvySurface::Session => CandidateKind::Session,
+            IvySurface::Jump => CandidateKind::Jump,
+            IvySurface::Mcp => CandidateKind::Mcp,
+            IvySurface::Rewind => CandidateKind::Rewind,
+            IvySurface::Mode => CandidateKind::Mode,
+            IvySurface::Permission => CandidateKind::Permission,
+            IvySurface::File => CandidateKind::File,
+        };
+        self.open_ivy_surface(surface, "busy", from_pick_items(kind, items));
+    }
+
+    fn ivy_selected_value(&self) -> Option<String> {
+        self.ivy
+            .as_ref()
+            .and_then(|panel| panel.selected_candidate())
+            .map(super::ivy::candidate_value)
+    }
+
+    fn ivy_values(&self) -> Vec<String> {
+        self.ivy
+            .as_ref()
+            .map(|panel| {
+                panel
+                    .visible()
+                    .iter()
+                    .map(super::ivy::candidate_value)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
 
 mod agents;
 mod approvals;

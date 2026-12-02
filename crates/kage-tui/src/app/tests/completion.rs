@@ -387,7 +387,7 @@ fn enter_accepts_a_slash_completion_then_the_next_enter_sends() {
     assert!(rx_idle(&rx), "the bare command was sent");
 
     app.handle_key(code(KeyCode::Enter));
-    assert!(app.picker.is_some(), "/model opens the model picker");
+    assert!(app.ivy_open(), "/model opens the model picker");
 }
 
 #[test]

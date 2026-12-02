@@ -1,4 +1,4 @@
-//! The modal file picker and its key dispatch.
+//! The inline band and its key dispatch.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -6,7 +6,7 @@ use std::process::Command;
 use ratatui::crossterm::event::KeyEvent;
 
 use super::*;
-use crate::overlay::completion::file_entries;
+use crate::overlay::completion::{FILE_RESULT_CAP, file_entries};
 use crate::overlay::ivy::{
     Action as IvyAction, Candidate, CandidateId, CandidateKind, CandidatePayload, IvyOutcome,
     IvyPanel, PreviewSpec, actions_for,
@@ -14,7 +14,7 @@ use crate::overlay::ivy::{
 use crate::overlay::widget::OverlayWidget;
 
 impl App {
-    /// Open the modal file picker over the working directory.
+    /// Open the inline file picker over the working directory.
     ///
     /// Reopening an existing panel keeps its query and selection.
     pub(crate) fn open_ivy_file_picker(&mut self) {
@@ -45,25 +45,70 @@ impl App {
                 }
             })
             .collect();
-        match self.ivy.as_mut() {
-            Some(panel) => {
+        match (self.ivy_surface, self.ivy.as_mut()) {
+            (Some(IvySurface::File), Some(panel)) => {
+                panel.set_preserve_order(false);
+                panel.set_multi_select(true);
+                panel.set_result_cap(Some(FILE_RESULT_CAP));
                 panel.set_candidates(candidates);
                 panel.open();
             }
-            None => {
-                self.ivy = Some(IvyPanel::new("files", candidates).with_multi_select(true));
+            _ => {
+                self.ivy = Some(
+                    IvyPanel::new("files", candidates)
+                        .with_multi_select(true)
+                        .with_result_cap(Some(FILE_RESULT_CAP)),
+                );
             }
         }
+        self.ivy_surface = Some(IvySurface::File);
     }
 
-    /// Whether the file picker is open.
+    /// Open the band on a freshly built candidate list, reusing a
+    /// panel already opened for the same surface. Returns whether an
+    /// existing panel was reused.
+    pub(crate) fn open_ivy_surface(
+        &mut self,
+        surface: IvySurface,
+        source: &str,
+        candidates: Vec<Candidate>,
+    ) -> bool {
+        if self.ivy_surface == Some(surface)
+            && let Some(panel) = self.ivy.as_mut()
+        {
+            panel.set_source(source);
+            panel.set_preserve_order(true);
+            panel.set_multi_select(surface == IvySurface::File);
+            panel.set_candidates(candidates);
+            panel.open();
+            return true;
+        }
+        let mut panel = IvyPanel::new(source, candidates).with_preserve_order(true);
+        if surface == IvySurface::File {
+            panel = panel.with_multi_select(true);
+        }
+        self.ivy = Some(panel);
+        self.ivy_surface = Some(surface);
+        false
+    }
+
+    /// Whether the inline band is open.
     pub(crate) fn ivy_open(&self) -> bool {
         self.ivy.as_ref().is_some_and(IvyPanel::is_open)
     }
 
-    /// Route one key to the open file picker. Returns `None` because
-    /// the panel owns every key it receives.
+    /// Route one key to the open band. Returns `None` because the
+    /// panel owns every key it receives.
     pub(crate) fn dispatch_ivy_key(&mut self, key: KeyEvent) -> Option<AppExit> {
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+        if self.ivy_surface == Some(IvySurface::Session)
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('a'))
+        {
+            self.session_scope_all = !self.session_scope_all;
+            self.open_session_picker(true);
+            return None;
+        }
         let outcome = match self.ivy.as_mut() {
             Some(panel) => panel.handle_key(key),
             None => return None,
@@ -79,7 +124,7 @@ impl App {
         None
     }
 
-    /// Route a bracketed paste to the open file picker.
+    /// Route a bracketed paste to the open band.
     pub(crate) fn paste_into_ivy(&mut self, text: &str) -> bool {
         let Some(panel) = self.ivy.as_mut() else {
             return false;
@@ -91,8 +136,8 @@ impl App {
         true
     }
 
-    /// Advance the preview loader for the open file picker. Returns
-    /// whether the visible state changed.
+    /// Advance the preview loader for the open band. Returns whether
+    /// the visible state changed.
     pub(crate) fn tick_ivy_preview(&mut self, now: std::time::Instant) -> bool {
         match self.ivy.as_mut() {
             Some(panel) if panel.is_open() => panel.preview_tick(now),
@@ -110,7 +155,8 @@ impl App {
         }
     }
 
-    /// Close the inline band, keeping its query and selection.
+    /// Close the inline band, keeping its query, selection, and
+    /// surface so reopening the same surface restores them.
     pub(crate) fn close_ivy(&mut self) {
         if let Some(panel) = self.ivy.as_mut() {
             panel.close();
@@ -118,6 +164,15 @@ impl App {
     }
 
     fn accept_ivy(&mut self, candidates: &[Candidate]) {
+        if self.ivy_surface == Some(IvySurface::Session) {
+            self.close_ivy();
+            if let Some(candidate) = candidates.first() {
+                self.open_session(RunRequest::ResumeSession(PathBuf::from(candidate_value(
+                    candidate,
+                ))));
+            }
+            return;
+        }
         self.close_ivy();
         if self.focused_read_only() {
             self.notify_read_only_prompt();
@@ -150,6 +205,7 @@ impl App {
         self.perform_ivy_action(action, &candidate);
     }
 
+    #[expect(clippy::too_many_lines, reason = "one match over the band actions")]
     pub(crate) fn perform_ivy_action(&mut self, action: IvyAction, candidate: &Candidate) {
         let value = candidate_value(candidate);
         match action {
@@ -180,8 +236,11 @@ impl App {
             }
             IvyAction::CopyBlockText => {
                 self.close_ivy();
-                App::copy_to_clipboard(&value);
-                self.notify("copied block text");
+                if let Ok(index) = value.parse::<usize>() {
+                    self.copy_block_raw(index);
+                } else {
+                    self.notify("could not copy block text");
+                }
             }
             IvyAction::OpenFile => {
                 self.close_ivy();
@@ -197,7 +256,7 @@ impl App {
             }
             IvyAction::ResumeSession => {
                 self.close_ivy();
-                let _ = self.send_request(RunRequest::ResumeSession(PathBuf::from(value)));
+                self.open_session(RunRequest::ResumeSession(PathBuf::from(value)));
             }
             IvyAction::ForkSession => {
                 self.close_ivy();
@@ -215,12 +274,68 @@ impl App {
                 self.close_ivy();
                 let _ = self.send_request(RunRequest::SwitchModel(value));
             }
+            IvyAction::FocusJump => {
+                self.close_ivy();
+                if let Ok(index) = value.parse::<usize>() {
+                    lock(&self.buffer).set_focus(Some(index));
+                }
+            }
+            IvyAction::RestartMcp => {
+                self.close_ivy();
+                let needs_login = self.mcp_servers.iter().any(|server| {
+                    server.name == value
+                        && server.status == kage_core::protocol::McpServerStatus::NeedsAuth
+                });
+                if needs_login {
+                    self.mcp_login(&value);
+                } else {
+                    let _ = self.send_request(RunRequest::RestartMcp(value));
+                }
+            }
+            IvyAction::SetMode => {
+                self.close_ivy();
+                let _ = self.send_request(RunRequest::SetModeValue { value });
+            }
+            IvyAction::SetPermission => {
+                self.close_ivy();
+                let mode = match value.as_str() {
+                    "allow" => Some(kage_core::permissions::PermissionAction::Allow),
+                    "ask" => Some(kage_core::permissions::PermissionAction::Ask),
+                    "deny" => Some(kage_core::permissions::PermissionAction::Deny),
+                    _ => None,
+                };
+                let _ = self.send_request(RunRequest::SetPermissionMode(mode));
+            }
+            IvyAction::RunCommand => {
+                self.close_ivy();
+                let registry = self.command_registry();
+                let _ = self.run_command_line(&value, &registry, '/');
+            }
+            IvyAction::InsertCommand => {
+                self.close_ivy();
+                if self.focused_read_only() {
+                    self.notify_read_only_prompt();
+                    return;
+                }
+                self.insert_ivy_text(&value);
+            }
+            IvyAction::ShowMcpStatus
+            | IvyAction::ShowModel
+            | IvyAction::ShowMode
+            | IvyAction::ShowPermission
+            | IvyAction::ShowEntry => {
+                let detail = candidate
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| candidate.label.clone());
+                self.notify(detail);
+            }
             _ => self.notify(format!("{} is not available here", action.label())),
         }
     }
 }
 
-fn candidate_value(candidate: &Candidate) -> String {
+pub(crate) fn candidate_value(candidate: &Candidate) -> String {
     match &candidate.payload {
         CandidatePayload::Path(path) | CandidatePayload::Session(path) => {
             path.to_string_lossy().into_owned()

@@ -526,6 +526,7 @@ mod slot;
 
 // Render entry points the top-level `render` calls.
 use buffer::{capture_and_overlay, render_buffer};
+pub(crate) use cmdline::cmdline_band_height;
 use cmdline::{
     place_cmdline_cursor, render_cmdline_error, render_cmdline_line, render_cmdline_popup,
     render_search_line,

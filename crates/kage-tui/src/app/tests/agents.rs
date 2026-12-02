@@ -550,7 +550,7 @@ fn the_pinned_list_shows_queued_running_and_waiting_agents_only() {
             .into(),
         ],
     );
-    app.picker = Some(OverlayPicker::new("busy", vec![PickItem::simple("x")]));
+    app.open_test_surface(IvySurface::Model, vec![PickItem::simple("x")]);
     send_to(
         &mut app,
         &events,
@@ -570,7 +570,10 @@ fn the_pinned_list_shows_queued_running_and_waiting_agents_only() {
             run_ended(kage_core::protocol::RunOutcome::Completed),
         ],
     );
-    assert!(app.approval_panel.is_none());
+    assert!(app.approval_panel.is_some());
+    assert!(!app.ivy_open());
+    app.approval_panel = None;
+    app.pending_permission = None;
     assert_eq!(
         pinned(&app),
         [

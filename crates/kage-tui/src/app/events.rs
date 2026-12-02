@@ -340,7 +340,6 @@ impl App {
     /// menu is modal and gates the pointer.
     pub(crate) fn modal_open(&self) -> bool {
         self.plugin_overlay.is_some()
-            || self.picker.is_some()
             || self
                 .ivy
                 .as_ref()

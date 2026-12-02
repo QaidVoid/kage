@@ -202,11 +202,9 @@ impl App {
         parts.join(HINT_SEP)
     }
 
-    /// The footer hint of the layer above the editor that takes the
-    /// keys, in the order [`Self::dispatch_key`] offers them: a plugin
-    /// dialog, the agents overlay, the approval panel, the context
-    /// menu, a picker or dialog, the file picker, the `:` and search
-    /// lines, then the completion popup.
+    /// The footer hint of the highest layer above the editor that
+    /// takes the keys: an overlay, the inline band, a line editor, or
+    /// the completion popup.
     fn layer_hint(&self) -> Option<String> {
         use crate::overlay::OverlayWidget;
         if let Some(overlay) = self.plugin_overlay.as_deref() {
@@ -218,9 +216,7 @@ impl App {
         if let Some(panel) = &self.approval_panel {
             return Some(panel.hint());
         }
-        let overlay: Option<&dyn OverlayWidget> = if let Some(p) = &self.picker {
-            Some(p)
-        } else if let Some(s) = &self.settings_overlay {
+        let overlay: Option<&dyn OverlayWidget> = if let Some(s) = &self.settings_overlay {
             Some(s)
         } else if let Some(t) = &self.session_tree {
             Some(t)

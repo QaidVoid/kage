@@ -1,14 +1,15 @@
 //! Fuzzy-filtered modal picker.
 //!
-//! [`OverlayPicker`] serves both the `Ctrl+P` model switcher and the
-//! `Ctrl+S` session resume picker. The data model (search, selection,
-//! paginated window) is identical to the standalone [`crate::picker`]
-//! used outside the TUI; we share [`crate::picker::PickItem`],
-//! [`crate::picker::filter`], and [`crate::picker::compute_window`].
+//! [`OverlayPicker`] backs the blocking `kage.ui.select` plugin
+//! dialog. The data model (search, selection, paginated window) is
+//! identical to the standalone [`crate::picker`] used outside the TUI.
+//! We share [`crate::picker::PickItem`], [`crate::picker::filter`],
+//! and [`crate::picker::compute_window`].
 //!
 //! Implements [`OverlayWidget`]. A thin Frame-based
 //! [`OverlayPicker::render`] wrapper preserves the call shape App
-//! still uses today; both paths end in the same Buffer-level paint.
+//! uses for plugin dialogs. Both paths end in the same Buffer-level
+//! paint.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;

@@ -161,6 +161,13 @@ fn spec(action: Action, label: &str) -> ActionSpec {
     }
 }
 
+fn disabled_spec(action: Action, label: &str) -> ActionSpec {
+    ActionSpec {
+        enabled: false,
+        ..spec(action, label)
+    }
+}
+
 /// The default action for `kind`.
 #[must_use]
 pub fn default_action(kind: CandidateKind) -> Action {
@@ -211,7 +218,13 @@ pub fn actions_for(kind: CandidateKind) -> Vec<ActionSpec> {
         ],
         CandidateKind::Rewind => &[(Action::ShowEntry, "Show entry preview")],
     };
-    actions.extend(secondary.iter().map(|(action, label)| spec(*action, label)));
+    actions.extend(secondary.iter().map(|(action, label)| {
+        if kind == CandidateKind::Session && *action == Action::OpenAgent {
+            disabled_spec(*action, label)
+        } else {
+            spec(*action, label)
+        }
+    }));
     actions
 }
 
@@ -393,6 +406,23 @@ mod tests {
         let actions = actions_for_candidate(&row);
         assert!(!actions.is_empty());
         assert!(actions.iter().all(|action| !action.enabled));
+    }
+
+    #[test]
+    fn the_session_table_keeps_open_in_new_agent_visible_but_disabled() {
+        let actions = actions_for(CandidateKind::Session);
+        let open_agent = actions
+            .iter()
+            .find(|action| action.id == Action::OpenAgent.id())
+            .expect("the session table lists open in new agent");
+        assert_eq!(open_agent.label, "Open in new agent");
+        assert!(!open_agent.enabled);
+        assert!(
+            actions
+                .iter()
+                .filter(|action| action.id != Action::OpenAgent.id())
+                .all(|action| action.enabled)
+        );
     }
 
     #[test]

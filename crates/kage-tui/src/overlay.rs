@@ -1,19 +1,22 @@
 //! In-TUI overlay surfaces.
 //!
-//! Overlays are interactive modals painted over the conversation
-//! buffer: model picker, session picker, file picker, settings
-//! dialog, login dialog, agents overlay. Every one of them implements
-//! [`OverlayWidget`], the shared render/input contract the App drives
-//! directly.
+//! Modal overlays are interactive surfaces painted over the
+//! conversation buffer: settings dialog, login dialog, agents
+//! overlay, plugin picker. The inline completion band shares the same
+//! [`OverlayWidget`] contract but is reserved in the layout above the
+//! input instead of painted over the buffer. Every one of them
+//! implements [`OverlayWidget`], the shared render/input contract the
+//! App drives directly.
 //!
 //! Unlike the standalone [`crate::picker::pick`] (which owns the
 //! terminal in raw mode for one-shot prompts like `kage auth login`),
-//! these overlays run *inside* the App's render loop: they draw into
-//! a sub-rect over the conversation buffer using ratatui widgets, and
-//! consume key events through the same path the rest of the App uses.
+//! these surfaces run *inside* the App's render loop: they draw into
+//! a sub-rect using ratatui widgets, and consume key events through
+//! the same path the rest of the App uses.
 //!
-//! The [`ApprovalPanel`] is the exception: it paints into the input
-//! region in place of the input box, never over the conversation.
+//! The [`ApprovalPanel`] is the exception among the modal overlays:
+//! it paints into the input region in place of the input box, never
+//! over the conversation.
 
 pub mod agents;
 pub mod approval;

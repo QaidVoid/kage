@@ -70,7 +70,7 @@ fn notifications_swallow_unrelated_keys_and_paste() {
 
     assert_eq!(app.input.text(), "keep this draft");
     assert_eq!(app.input.cursor(), cursor);
-    assert!(app.picker.is_none());
+    assert!(!app.ivy_open());
     assert!(app.cmdline.is_none());
     assert!(app.input.attached().is_empty());
     assert!(lock(app.toasts.as_ref().unwrap()).history.is_empty());

@@ -48,7 +48,7 @@ fn pickers_and_settings_never_overlap_the_input_rows() {
         let items = (0..40)
             .map(|i| PickItem::simple(format!("session {i}")))
             .collect();
-        app.picker = Some(OverlayPicker::new("sessions", items));
+        app.open_test_surface(IvySurface::Session, items);
         check(&mut app);
     }
 }
@@ -317,7 +317,7 @@ fn model_picker_marks_the_current_sessions_model() {
         } else {
             assert!(starred.is_empty(), "{model}: {rows:#?}");
         }
-        app.picker = None;
+        app.close_ivy();
     }
 }
 
@@ -347,7 +347,7 @@ fn model_picker_prefers_reported_usage_over_status_fallback() {
         "{rows:#?}"
     );
     for status in ["", "fake/stale"] {
-        app.picker = None;
+        app.close_ivy();
         app.set_status_model(Arc::new(Mutex::new(status.into())));
         let _ = app.apply(InputAction::OpenModelPicker);
         let rows = rendered(&mut app, 120, 24);
@@ -370,10 +370,7 @@ fn model_picker_opens_on_the_current_model() {
 
     let _ = app.apply(InputAction::OpenModelPicker);
 
-    assert_eq!(
-        app.picker.as_ref().unwrap().selected_value().as_deref(),
-        Some("fake/c")
-    );
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/c"));
 }
 
 #[test]
@@ -388,7 +385,7 @@ fn a_model_refresh_keeps_the_selected_model() {
         PickItem::simple("fake/c").with_label("C"),
     ]);
     let _ = app.apply(InputAction::OpenModelPicker);
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
 
     tx.send(vec![
         PickItem::simple("fake/c").with_label("C"),
@@ -398,14 +395,9 @@ fn a_model_refresh_keeps_the_selected_model() {
     .unwrap();
     assert!(app.drain_model_choices());
 
-    let picker = app.picker.as_ref().unwrap();
-    let values: Vec<&str> = picker
-        .items()
-        .iter()
-        .map(|item| item.value.as_str())
-        .collect();
+    let values = app.ivy_values();
     assert_eq!(values, ["fake/c", "fake/a", "fake/b"]);
-    assert_eq!(picker.selected_value().as_deref(), Some("fake/b"));
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/b"));
 }
 
 #[test]
@@ -420,7 +412,7 @@ fn a_removed_model_falls_back_to_the_current_model_with_a_notice() {
         PickItem::simple("fake/c").with_label("C"),
     ]);
     let _ = app.apply(InputAction::OpenModelPicker);
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
 
     tx.send(vec![
         PickItem::simple("fake/a").with_label("A"),
@@ -429,14 +421,9 @@ fn a_removed_model_falls_back_to_the_current_model_with_a_notice() {
     .unwrap();
     assert!(app.drain_model_choices());
 
-    let picker = app.picker.as_ref().unwrap();
-    let values: Vec<&str> = picker
-        .items()
-        .iter()
-        .map(|item| item.value.as_str())
-        .collect();
+    let values = app.ivy_values();
     assert_eq!(values, ["fake/a", "fake/c"]);
-    assert_eq!(picker.selected_value().as_deref(), Some("fake/a"));
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/a"));
     let notice = last_notification(&app);
     assert!(notice.text.contains("left the list"), "{notice:?}");
 }
@@ -456,10 +443,7 @@ fn an_empty_model_refresh_keeps_the_picker_list() {
     assert!(!app.drain_model_choices());
 
     assert_eq!(app.model_choices.len(), 2);
-    assert_eq!(
-        app.picker.as_ref().unwrap().selected_value().as_deref(),
-        Some("fake/a")
-    );
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/a"));
 }
 
 #[test]
@@ -472,6 +456,45 @@ fn model_picker_keeps_host_badges_without_live_model_state() {
         rows.iter().any(|row| row.contains(" * fake/m")),
         "{rows:#?}"
     );
+}
+
+#[test]
+fn session_picker_keeps_grouped_newest_first_order() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.set_session_lister(Box::new(|_| {
+        vec![
+            PickItem::simple("new")
+                .with_label("z new")
+                .with_group("today"),
+            PickItem::simple("old")
+                .with_label("a old")
+                .with_group("yesterday"),
+        ]
+    }));
+
+    app.open_session_picker(false);
+
+    assert_eq!(app.ivy_values(), ["new", "old"]);
+}
+
+#[test]
+fn the_session_picker_does_not_offer_multi_select() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.set_session_lister(Box::new(|_| {
+        vec![PickItem::simple("one"), PickItem::simple("two")]
+    }));
+
+    app.open_session_picker(false);
+    assert!(!app.ivy.as_ref().unwrap().multi_select());
+
+    app.dispatch_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    let panel = app.ivy.as_ref().unwrap();
+    assert!(panel.marked_ids().is_empty());
+    assert_eq!(panel.selected_index(), 0);
 }
 
 #[test]
@@ -490,9 +513,9 @@ fn session_picker_defaults_to_cwd_and_ctrl_a_toggles_all() {
 
     app.session_scope_all = false;
     app.open_session_picker(false);
-    assert_eq!(app.picker_kind, Some(PickerKind::Session));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Session));
     // cwd scope: Enter resolves the only cwd session.
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
         RunRequest::ResumeSession(p) => assert_eq!(p, std::path::PathBuf::from("here")),
         other => panic!("expected ResumeSession(here), got {other:?}"),
@@ -501,12 +524,15 @@ fn session_picker_defaults_to_cwd_and_ctrl_a_toggles_all() {
     // Reopen, toggle to all dirs with Ctrl+A, pick the 2nd row.
     app.session_scope_all = false;
     app.open_session_picker(false);
-    assert!(app.dispatch_picker_key(ctrl('a')).is_none());
+    assert!(app.dispatch_key(ctrl('a')).is_none());
     assert!(app.session_scope_all, "Ctrl+A switched to all dirs");
-    // Ungrouped rows sort alphabetically, so row 0 is now
-    // "elsewhere" - which only exists in the all-dirs dataset,
-    // proving the toggle re-listed with the wider scope.
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let elsewhere = app
+        .ivy_values()
+        .iter()
+        .position(|value| value == "elsewhere")
+        .expect("the wider scope lists the other project");
+    app.ivy.as_mut().unwrap().select_index(elsewhere);
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
         RunRequest::ResumeSession(p) => {
             assert_eq!(p, std::path::PathBuf::from("elsewhere"));
@@ -516,10 +542,63 @@ fn session_picker_defaults_to_cwd_and_ctrl_a_toggles_all() {
     // Toggle back to cwd-only.
     app.session_scope_all = false;
     app.open_session_picker(false);
-    assert!(app.dispatch_picker_key(ctrl('a')).is_none());
+    assert!(app.dispatch_key(ctrl('a')).is_none());
     assert!(app.session_scope_all);
-    assert!(app.dispatch_picker_key(ctrl('a')).is_none());
+    assert!(app.dispatch_key(ctrl('a')).is_none());
     assert!(!app.session_scope_all, "Ctrl+A toggles back");
+}
+
+#[test]
+fn the_session_action_menu_disables_open_in_new_agent() {
+    let buffer = shared_buffer();
+    let (tx, rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.set_toasts(crate::toast::shared_toasts());
+    app.set_session_lister(Box::new(|_| vec![PickItem::simple("here")]));
+    app.open_session_picker(false);
+
+    app.dispatch_key(alt('o'));
+    let index = app
+        .ivy
+        .as_ref()
+        .and_then(|panel| panel.menu())
+        .and_then(|menu| {
+            menu.actions()
+                .iter()
+                .position(|action| action.label == "Open in new agent")
+        })
+        .expect("the session menu lists open in new agent");
+    for _ in 0..index {
+        app.dispatch_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert!(app.ivy_open(), "the band stays open on a disabled action");
+    assert!(
+        app.ivy.as_ref().and_then(|panel| panel.menu()).is_some(),
+        "the menu stays open on a disabled action"
+    );
+    assert!(
+        matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "a disabled action sends no request"
+    );
+    assert!(
+        app.live_toasts()
+            .iter()
+            .all(|toast| !toast.text.contains("not available here")),
+        "a disabled action shows no unavailable notice"
+    );
+
+    app.dispatch_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.dispatch_key(alt('o'));
+    app.dispatch_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    match rx.try_recv() {
+        Ok(RunRequest::ForkSessionFile(path)) => {
+            assert_eq!(path, std::path::PathBuf::from("here"));
+        }
+        other => panic!("expected ForkSessionFile(here), got {other:?}"),
+    }
 }
 
 /// A rewindable prompt with entry id `at` and one text block, on the
@@ -567,7 +646,7 @@ fn the_rewind_picker_lists_oldest_first_and_starts_on_the_newest() {
             .into(),
         ],
     );
-    assert_eq!(app.picker_kind, Some(PickerKind::Rewind));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Rewind));
     // Oldest row first, and a multi-line prompt renders as its first
     // line only.
     let rows = rendered(&mut app, 60, 30);
@@ -583,8 +662,13 @@ fn the_rewind_picker_lists_oldest_first_and_starts_on_the_newest() {
         "{rows:?}"
     );
     // The selection starts on the active head, so enter rewinds there.
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert_eq!(app.picker_kind, None);
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.ivy_open());
+    assert!(
+        app.plugin_overlay.is_some(),
+        "rewind asks before dropping turns"
+    );
+    app.dispatch_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
     match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
         RunRequest::Rewind { at } => {
             assert_eq!(at, "22222222222222222222222222");
@@ -610,7 +694,7 @@ fn the_rewind_picker_indents_branches_and_badges_the_active_head() {
             .into(),
         ],
     );
-    assert_eq!(app.picker_kind, Some(PickerKind::Rewind));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Rewind));
     let rows = rendered(&mut app, 80, 30);
     // Depth-first order: a branch's descendants before its next
     // sibling.
@@ -636,7 +720,12 @@ fn the_rewind_picker_indents_branches_and_badges_the_active_head() {
             .any(|r| r.contains('*') && r.contains("round 0")),
         "the active head is badged: {rows:?}"
     );
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        app.plugin_overlay.is_some(),
+        "rewind asks before dropping turns"
+    );
+    app.dispatch_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
     match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
         RunRequest::Rewind { at } => assert_eq!(at, "11111111111111111111111111"),
         other => panic!("expected Rewind, got {other:?}"),
@@ -661,15 +750,11 @@ fn a_long_rewind_list_opens_scrolled_to_the_newest() {
         &events,
         vec![kage_core::protocol::HostEvent::PromptList { prompts }.into()],
     );
-    assert_eq!(app.picker_kind, Some(PickerKind::Rewind));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Rewind));
     let rows = rendered(&mut app, 60, 30);
     assert!(
         rows.iter().any(|r| r.contains("turn 29")),
         "the newest row is on screen: {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|r| r.contains("more above")),
-        "older rows sit above the window: {rows:?}"
     );
     assert!(
         !rows.iter().any(|r| r.contains("turn 0 of")),
@@ -690,7 +775,7 @@ fn an_empty_prompt_list_never_opens_the_picker() {
             .into(),
         ],
     );
-    assert_eq!(app.picker_kind, None);
+    assert_eq!(app.ivy_surface, None);
 }
 
 #[test]
@@ -706,19 +791,19 @@ fn a_directory_without_sessions_opens_its_own_empty_scope() {
         }
     }));
     let _ = app.apply(InputAction::OpenSessionPicker);
-    assert_eq!(app.picker_kind, Some(PickerKind::Session));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Session));
     assert!(
         !app.session_scope_all,
         "other projects stay out of this list"
     );
-    assert!(app.dispatch_picker_key(ctrl('a')).is_none());
+    assert!(app.dispatch_key(ctrl('a')).is_none());
     assert!(app.session_scope_all, "Ctrl+A still reaches them");
 
-    app.picker = None;
-    app.picker_kind = None;
+    app.close_ivy();
+    app.ivy_surface = None;
     app.set_session_lister(Box::new(|_| Vec::new()));
     let _ = app.apply(InputAction::OpenSessionPicker);
-    assert_eq!(app.picker_kind, None, "nothing anywhere opens nothing");
+    assert_eq!(app.ivy_surface, None, "nothing anywhere opens nothing");
 }
 
 #[test]
@@ -735,10 +820,10 @@ fn paste_routes_to_the_active_overlay() {
 
     // A modal without a text field swallows the paste instead of
     // letting it fall through to the hidden main input.
-    app.picker = Some(OverlayPicker::new("pick", Vec::new()));
+    app.session_tree = Some(SessionTreeOverlay::new(Vec::new()));
     app.handle_paste("leak");
     assert_eq!(app.input().text(), "");
-    app.picker = None;
+    app.session_tree = None;
 
     // Search line open: the paste lands there.
     let (tx2, _rx2) = mpsc::channel();
@@ -815,12 +900,12 @@ fn f3_opens_the_jump_picker_and_resolve_focuses_the_block() {
     }
 
     app.dispatch_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
-    assert_eq!(app.picker_kind, Some(crate::app::PickerKind::Jump));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Jump));
 
     // Rows are newest-first: row 0 is the latest block (the
     // assistant reply at buffer index 1).
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(app.picker.is_none(), "picker closed on resolve");
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.ivy_open(), "band closed on resolve");
     assert_eq!(app.buffer.lock().unwrap().effective_focus(), Some(1));
 }
 
@@ -837,8 +922,27 @@ fn jump_picker_lists_the_newest_target_first() {
         buf.push_user("zzz newest");
     }
     app.open_jump_picker();
-    app.dispatch_picker_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_eq!(app.buffer.lock().unwrap().effective_focus(), Some(2));
+}
+
+#[test]
+fn the_jump_action_menu_copies_the_block_text() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.set_toasts(crate::toast::shared_toasts());
+    {
+        let mut buf = app.buffer.lock().unwrap();
+        buf.push_user("hello");
+    }
+    app.open_jump_picker();
+    app.dispatch_key(alt('o'));
+    app.dispatch_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.ivy_open());
+    let notice = last_notification(&app);
+    assert_eq!(notice.text, "copied 5 characters", "{notice:?}");
 }
 
 #[test]
@@ -848,7 +952,7 @@ fn model_picker_with_no_models_explains_how_to_connect() {
     let mut app = app_with_defaults(buffer, tx);
     app.set_toasts(crate::toast::shared_toasts());
     let _ = app.apply(InputAction::OpenModelPicker);
-    assert!(app.picker.is_none());
+    assert!(!app.ivy_open());
     assert!(
         app.live_toasts()
             .iter()
@@ -879,13 +983,13 @@ fn idle_ctrl_c_closes_each_overlay_and_the_footer_names_its_keys() {
             |app| {
                 app.handle_key(ctrl('p'));
             },
-            "enter to pick \u{b7} esc to close",
+            "type to filter \u{b7} enter to switch \u{b7} esc to dismiss",
         ),
         (
             |app| {
                 app.handle_key(ctrl('s'));
             },
-            "enter to pick \u{b7} esc to close",
+            "type to filter \u{b7} enter to resume \u{b7} esc to dismiss",
         ),
         (App::open_settings, "enter to save \u{b7} esc to cancel"),
         (
@@ -944,10 +1048,107 @@ fn the_session_picker_and_tree_mark_the_session_on_screen() {
     let marked: Vec<&String> = rows.iter().filter(|r| r.contains(" * ")).collect();
     assert_eq!(marked.len(), 1, "{rows:#?}");
     assert!(marked[0].contains(&paths[0]), "{rows:#?}");
-    app.picker = None;
+    app.close_ivy();
     app.open_session_tree();
     let rows = rendered(&mut app, 120, 24);
     let marked: Vec<&String> = rows.iter().filter(|r| r.contains("* ")).collect();
     assert_eq!(marked.len(), 1, "{rows:#?}");
     assert!(marked[0].contains(&current.to_string()), "{rows:#?}");
+}
+
+#[test]
+fn reopening_the_model_picker_restores_the_selection() {
+    let mut app = defaults_app();
+    app.set_status_model(Arc::new(Mutex::new("fake/a".into())));
+    app.set_model_choices(vec![
+        PickItem::simple("fake/a").with_label("A"),
+        PickItem::simple("fake/b").with_label("B"),
+        PickItem::simple("fake/c").with_label("C"),
+    ]);
+    let _ = app.apply(InputAction::OpenModelPicker);
+    app.dispatch_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/b"));
+    app.dispatch_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.ivy_open());
+    let _ = app.apply(InputAction::OpenModelPicker);
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/b"));
+}
+
+#[test]
+fn a_model_refresh_without_a_match_selects_the_first_row() {
+    let mut app = defaults_app();
+    app.set_toasts(crate::toast::shared_toasts());
+    let (tx, rx) = mpsc::channel();
+    app.set_model_choices_source(rx);
+    app.set_status_model(Arc::new(Mutex::new("fake/default".into())));
+    app.set_model_choices(vec![
+        PickItem::simple("fake/a").with_label("A"),
+        PickItem::simple("fake/b").with_label("B"),
+        PickItem::simple("fake/c").with_label("C"),
+    ]);
+    let _ = app.apply(InputAction::OpenModelPicker);
+    app.dispatch_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/c"));
+    tx.send(vec![
+        PickItem::simple("fake/x").with_label("X"),
+        PickItem::simple("fake/y").with_label("Y"),
+        PickItem::simple("fake/z").with_label("Z"),
+    ])
+    .unwrap();
+    assert!(app.drain_model_choices());
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/x"));
+    let notice = last_notification(&app);
+    assert!(notice.text.contains("first available"), "{notice:?}");
+}
+
+#[test]
+fn a_model_refresh_falls_back_to_a_canonical_match() {
+    let mut app = defaults_app();
+    let (tx, rx) = mpsc::channel();
+    app.set_model_choices_source(rx);
+    app.set_status_model(Arc::new(Mutex::new("fake/default".into())));
+    app.set_model_choices(vec![
+        PickItem::simple("fake/a").with_label("A"),
+        PickItem::simple("fake/b").with_label("B"),
+    ]);
+    let _ = app.apply(InputAction::OpenModelPicker);
+    tx.send(vec![
+        PickItem::simple("fake/x").with_label("X"),
+        PickItem::simple("fake:default").with_label("D"),
+    ])
+    .unwrap();
+    assert!(app.drain_model_choices());
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake:default"));
+}
+
+#[test]
+fn reopening_the_rewind_picker_restores_the_selection() {
+    let (mut app, _rx, events) = app_with_events();
+    let prompts = vec![
+        past_prompt("11111111111111111111111111", "round 0"),
+        branch_prompt("22222222222222222222222222", "round 1", 0, true),
+        past_prompt("33333333333333333333333333", "round 2"),
+    ];
+    feed(
+        &mut app,
+        &events,
+        vec![
+            kage_core::protocol::HostEvent::PromptList {
+                prompts: prompts.clone(),
+            }
+            .into(),
+        ],
+    );
+    app.dispatch_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    let selected = app.ivy_selected_value();
+    assert_eq!(selected.as_deref(), Some("11111111111111111111111111"));
+    app.dispatch_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.ivy_open());
+    feed(
+        &mut app,
+        &events,
+        vec![kage_core::protocol::HostEvent::PromptList { prompts }.into()],
+    );
+    assert_eq!(app.ivy_selected_value(), selected);
 }

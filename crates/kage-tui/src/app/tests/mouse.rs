@@ -302,10 +302,6 @@ fn modal_open_reflects_every_modal_field() {
     assert!(app.modal_open());
     app.search_line = None;
 
-    app.picker = Some(OverlayPicker::new("pick", Vec::new()));
-    assert!(app.modal_open());
-    app.picker = None;
-
     app.ivy = Some(crate::overlay::IvyPanel::new("files", Vec::new()));
     assert!(
         !app.modal_open(),
@@ -365,14 +361,13 @@ fn mouse_events_are_swallowed_while_modal_is_open() {
     app.set_scroll(4);
     assert_eq!(buffer.lock().unwrap().scroll(), Some(4));
 
-    // Picker open: the wheel must not move the hidden buffer.
-    app.picker = Some(OverlayPicker::new("pick", Vec::new()));
+    app.session_tree = Some(SessionTreeOverlay::new(Vec::new()));
     app.handle_mouse_event(mouse_event(MouseEventKind::ScrollDown));
     assert_eq!(buffer.lock().unwrap().scroll(), Some(4));
 
     // Same while the `:` cmdline is open, and a right-click must not
     // stack a context menu on top of the modal.
-    app.picker = None;
+    app.session_tree = None;
     app.cmdline = Some(CommandLine::new());
     app.handle_mouse_event(mouse_event(MouseEventKind::ScrollDown));
     assert_eq!(buffer.lock().unwrap().scroll(), Some(4));

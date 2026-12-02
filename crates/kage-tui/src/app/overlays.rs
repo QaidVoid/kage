@@ -3,6 +3,8 @@
 use super::*;
 use kage_core::options::{OptionDef, option_from_json, save_options};
 
+use super::ivy::candidate_value;
+use crate::overlay::ivy::{CandidateKind, CandidatePayload, PreviewSpec, from_pick_items};
 use crate::view::{UnicodeWidthStr as _, pad_to_width};
 
 impl App {
@@ -168,7 +170,7 @@ impl App {
     }
 
     /// Handle a bracketed paste. Route the text to the active surface
-    /// first: the approval panel, the file picker, a plugin overlay's
+    /// first: the approval panel, the inline band, a plugin overlay's
     /// `handle_paste`, the `:` cmdline, or the `/` search line. A
     /// modal that does not accept text swallows the paste so it cannot
     /// land in the hidden main input and silently vanish. Only the
@@ -196,7 +198,6 @@ impl App {
             || self.help_overlay.is_some()
             || self.todo_list_overlay.is_some()
             || self.context_menu.is_some()
-            || self.picker.is_some()
             || self.settings_overlay.is_some()
             || self.session_tree.is_some()
             || self.agents_overlay.is_some()
@@ -339,40 +340,59 @@ impl App {
             self.notify("no models available. Run /login to connect a provider");
             return;
         }
-        let mut picker = OverlayPicker::new("switch model", self.model_picker_items())
-            .with_note("/login to add a provider");
-        if let Some(active) = self.canonical_session_model() {
-            picker.select_matching(|value| kage_core::canonical_model(value) == active);
+        let candidates = from_pick_items(CandidateKind::Model, self.model_picker_items());
+        let reused = self.open_ivy_surface(
+            IvySurface::Model,
+            "switch model \u{b7} /login to add a provider",
+            candidates,
+        );
+        if !reused {
+            let active = self.canonical_session_model();
+            if let (Some(active), Some(panel)) = (active, self.ivy.as_mut()) {
+                panel.select_matching(|candidate| {
+                    kage_core::canonical_model(&candidate_value(candidate)) == active
+                });
+            }
         }
-        self.picker = Some(picker);
-        self.picker_kind = Some(PickerKind::Model);
     }
 
     /// Apply a refreshed model list to the open model picker. The
     /// selection follows the same model id; one that left the list
     /// falls back to the session's current model.
     pub(crate) fn refresh_model_picker(&mut self) {
-        if self.picker_kind != Some(PickerKind::Model) {
+        if self.ivy_surface != Some(IvySurface::Model) || !self.ivy_open() {
             return;
         }
         let items = self.model_picker_items();
+        let candidates = from_pick_items(CandidateKind::Model, items);
         let active = self.canonical_session_model();
+        let previous = self
+            .ivy
+            .as_ref()
+            .and_then(|panel| panel.selected_candidate())
+            .map(candidate_value);
         let (previous, fallback) = {
-            let Some(picker) = self.picker.as_mut() else {
+            let Some(panel) = self.ivy.as_mut() else {
                 return;
             };
-            let previous = picker.selected_value();
-            picker.set_items(items);
+            panel.set_candidates(candidates);
             let kept = previous.as_deref().is_some_and(|value| {
                 let value = kage_core::canonical_model(value);
-                picker.select_matching(|candidate| kage_core::canonical_model(candidate) == value)
+                panel.select_matching(|candidate| {
+                    kage_core::canonical_model(&candidate_value(candidate)) == value
+                })
             });
             if kept {
                 return;
             }
             let fallback = active.as_deref().is_some_and(|value| {
-                picker.select_matching(|candidate| kage_core::canonical_model(candidate) == value)
+                panel.select_matching(|candidate| {
+                    kage_core::canonical_model(&candidate_value(candidate)) == value
+                })
             });
+            if !fallback {
+                panel.select_index(0);
+            }
             (previous, fallback)
         };
         let Some(previous) = previous else {
@@ -425,7 +445,7 @@ impl App {
             )
         };
         if !modes.is_empty() {
-            let items = modes
+            let mut items: Vec<PickItem> = modes
                 .into_iter()
                 .map(|mode| crate::picker::PickItem {
                     badge: Some(if Some(&mode.value) == active.as_ref() {
@@ -439,8 +459,14 @@ impl App {
                     right: None,
                 })
                 .collect();
-            self.picker = Some(OverlayPicker::new("switch mode", items));
-            self.picker_kind = Some(PickerKind::Mode);
+            if items.iter().all(|item| item.group.is_none()) {
+                items.sort_by(|left, right| left.label.cmp(&right.label));
+            }
+            self.open_ivy_surface(
+                IvySurface::Mode,
+                "switch mode",
+                from_pick_items(CandidateKind::Mode, items),
+            );
             return;
         }
         let current = match permission {
@@ -449,7 +475,7 @@ impl App {
             Some(kage_core::permissions::PermissionAction::Deny) => "deny",
             None => "default",
         };
-        let items = [
+        let mut items: Vec<PickItem> = [
             ("allow", "Allow"),
             ("ask", "Ask"),
             ("deny", "Deny"),
@@ -464,8 +490,14 @@ impl App {
             right: None,
         })
         .collect();
-        self.picker = Some(OverlayPicker::new("permission mode", items));
-        self.picker_kind = Some(PickerKind::Permission);
+        if items.iter().all(|item| item.group.is_none()) {
+            items.sort_by(|left, right| left.label.cmp(&right.label));
+        }
+        self.open_ivy_surface(
+            IvySurface::Permission,
+            "permission mode",
+            from_pick_items(CandidateKind::Permission, items),
+        );
     }
 
     /// Title for the session picker, encoding the active scope and
@@ -480,7 +512,7 @@ impl App {
 
     /// (Re)build the session picker for the current
     /// [`Self::session_scope_all`] scope, with the session on screen
-    /// marked `*`. `allow_empty` keeps the modal open with no rows
+    /// marked `*`. `allow_empty` keeps the picker open with no rows
     /// (used by the toggle so the user can flip back); the initial
     /// open passes `false` so `Ctrl+S` with nothing to resume is a
     /// no-op rather than an empty dialog.
@@ -493,13 +525,13 @@ impl App {
     }
 
     /// Paint the session picker on `items`, with the session on screen
-    /// marked `*`. `allow_empty` keeps the modal open with no rows
+    /// marked `*`. `allow_empty` keeps the picker open with no rows
     /// (used by the toggle so the user can flip back); the initial
     /// open passes `false` so `Ctrl+S` with nothing to resume is a
     /// no-op rather than an empty dialog.
     pub(crate) fn show_session_picker(&mut self, items: Vec<PickItem>, allow_empty: bool) {
         let current = self.active_session.map(|id| id.to_string());
-        let items: Vec<_> = items
+        let mut items: Vec<_> = items
             .into_iter()
             .map(|item| {
                 let stem = std::path::Path::new(&item.value)
@@ -512,12 +544,20 @@ impl App {
                 }
             })
             .collect();
+        if items.iter().all(|item| item.group.is_none()) {
+            items.sort_by(|left, right| left.label.cmp(&right.label));
+        }
         if items.is_empty() && !allow_empty {
             return;
         }
+        let mut candidates = from_pick_items(CandidateKind::Session, items);
+        for candidate in &mut candidates {
+            if let CandidatePayload::Text(value) = &candidate.payload {
+                candidate.preview = Some(PreviewSpec::Session(std::path::PathBuf::from(value)));
+            }
+        }
         let title = Self::session_picker_title(self.session_scope_all);
-        self.picker = Some(OverlayPicker::new(title, items));
-        self.picker_kind = Some(PickerKind::Session);
+        self.open_ivy_surface(IvySurface::Session, title, candidates);
     }
 
     /// Open the F3 history-jump picker: one row per user prompt,
@@ -539,8 +579,11 @@ impl App {
         if items.is_empty() {
             return;
         }
-        self.picker = Some(OverlayPicker::new_ordered("jump to message", items));
-        self.picker_kind = Some(PickerKind::Jump);
+        self.open_ivy_surface(
+            IvySurface::Jump,
+            "jump to message",
+            from_pick_items(CandidateKind::Jump, items),
+        );
     }
 
     /// Open the `/mcp` picker: one row per configured server of the
@@ -561,7 +604,7 @@ impl App {
             .map(|s| s.name.width())
             .max()
             .unwrap_or(0);
-        let items = self
+        let items: Vec<PickItem> = self
             .mcp_servers
             .iter()
             .map(|server| {
@@ -578,11 +621,11 @@ impl App {
                     .with_label(format!("{name}  {status:<11}  {detail}"))
             })
             .collect();
-        self.picker = Some(
-            OverlayPicker::new_ordered("mcp servers", items)
-                .with_note("enter restarts the server, or logs in when it needs a login"),
+        self.open_ivy_surface(
+            IvySurface::Mcp,
+            "mcp servers \u{b7} enter restarts, or logs in when needed",
+            from_pick_items(CandidateKind::Mcp, items),
         );
-        self.picker_kind = Some(PickerKind::Mcp);
     }
 
     /// Ask the engine for the prompts a rewind can target; the picker
@@ -603,13 +646,12 @@ impl App {
             self.notify("nothing to rewind");
             return;
         }
-        let mut selected = prompts.len() - 1;
-        let items = prompts
+        let mut selected = prompts.last().map(|prompt| prompt.at.clone());
+        let items: Vec<PickItem> = prompts
             .into_iter()
-            .enumerate()
-            .map(|(index, prompt)| {
+            .map(|prompt| {
                 if prompt.active {
-                    selected = index;
+                    selected = Some(prompt.at.clone());
                 }
                 let indent = "  ".repeat(prompt.depth as usize);
                 let width = REWIND_LABEL_WIDTH.saturating_sub(indent.len());
@@ -621,93 +663,14 @@ impl App {
                 item
             })
             .collect();
-        self.picker = Some(
-            OverlayPicker::new_ordered("rewind to prompt", items)
-                .with_selected(selected)
-                .with_note("enter keeps the picked turn and drops what follows"),
+        let reused = self.open_ivy_surface(
+            IvySurface::Rewind,
+            "rewind to prompt \u{b7} enter keeps the turn and drops what follows",
+            from_pick_items(CandidateKind::Rewind, items),
         );
-        self.picker_kind = Some(PickerKind::Rewind);
-    }
-
-    pub(crate) fn dispatch_picker_key(
-        &mut self,
-        key: ratatui::crossterm::event::KeyEvent,
-    ) -> Option<AppExit> {
-        // Ctrl+A toggles the session picker between this-directory and
-        // all-directories scope, rebuilding it in place. Intercepted
-        // before the picker sees the key (its Char arm would
-        // otherwise treat `a` as search input).
-        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-        if self.picker_kind == Some(PickerKind::Session)
-            && key.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(key.code, KeyCode::Char('a'))
-        {
-            self.session_scope_all = !self.session_scope_all;
-            self.open_session_picker(true);
-            return None;
+        if !reused && let (Some(active), Some(panel)) = (selected, self.ivy.as_mut()) {
+            panel.select_matching(|candidate| candidate_value(candidate) == active);
         }
-        let picker = self.picker.as_mut()?;
-        match crate::overlay::OverlayWidget::handle_key(picker, key) {
-            OverlayAction::Stay | OverlayAction::PropagateKey => {}
-            OverlayAction::Close => {
-                self.picker = None;
-                self.picker_kind = None;
-            }
-            OverlayAction::Resolve(value) => {
-                let kind = self.picker_kind;
-                self.picker = None;
-                self.picker_kind = None;
-                let serde_json::Value::String(value) = value else {
-                    return None;
-                };
-                match kind {
-                    Some(PickerKind::Model) => {
-                        let _ = self.send_request(RunRequest::SwitchModel(value));
-                    }
-                    Some(PickerKind::Session) => {
-                        self.open_session(RunRequest::ResumeSession(std::path::PathBuf::from(
-                            value,
-                        )));
-                    }
-                    Some(PickerKind::Mcp) => {
-                        let needs_login = self.mcp_servers.iter().any(|s| {
-                            s.name == value
-                                && s.status == kage_core::protocol::McpServerStatus::NeedsAuth
-                        });
-                        if needs_login {
-                            self.mcp_login(&value);
-                        } else {
-                            let _ = self.send_request(RunRequest::RestartMcp(value));
-                        }
-                    }
-                    Some(PickerKind::Jump) => {
-                        // Focus drives the renderer's scroll-into-view
-                        // pass; the index always came from a live
-                        // block list, but a stale pick must not panic.
-                        if let Ok(idx) = value.parse::<usize>() {
-                            lock(&self.buffer).set_focus(Some(idx));
-                        }
-                    }
-                    Some(PickerKind::Rewind) => {
-                        let _ = self.send_request(RunRequest::Rewind { at: value });
-                    }
-                    Some(PickerKind::Mode) => {
-                        let _ = self.send_request(RunRequest::SetModeValue { value });
-                    }
-                    Some(PickerKind::Permission) => {
-                        let mode = match value.as_str() {
-                            "allow" => Some(kage_core::permissions::PermissionAction::Allow),
-                            "ask" => Some(kage_core::permissions::PermissionAction::Ask),
-                            "deny" => Some(kage_core::permissions::PermissionAction::Deny),
-                            _ => None,
-                        };
-                        let _ = self.send_request(RunRequest::SetPermissionMode(mode));
-                    }
-                    None => {}
-                }
-            }
-        }
-        None
     }
 
     /// Drive the settings dialog. Each edit applies live, `Esc`

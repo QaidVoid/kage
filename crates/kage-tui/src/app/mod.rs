@@ -35,7 +35,7 @@ pub(crate) use crate::keymap::{
 pub(crate) use crate::layout::split;
 pub(crate) use crate::overlay::{
     ApprovalOutcome, CompletionAction, ContextAction, ContextMenu, ContextMenuOutcome,
-    InputCompletion, IvyPanel, OverlayAction, OverlayPicker, SessionTreeOverlay, SessionTreeSource,
+    InputCompletion, IvyPanel, OverlayAction, SessionTreeOverlay, SessionTreeSource,
     SettingsOverlay, file_completions, prefix_before_cursor,
 };
 pub(crate) use crate::picker::PickItem;
@@ -372,23 +372,23 @@ pub enum AppExit {
     Quit,
 }
 
-/// Which overlay picker is currently open. Determines how a pick is
-/// dispatched: a model id triggers a switch, a session path triggers
-/// a resume.
+/// Which surface the inline band is showing. Determines how an
+/// accepted candidate is dispatched.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PickerKind {
+pub(crate) enum IvySurface {
+    File,
     Model,
     Session,
-    /// F3 history jump: value is the target block index.
+    /// F3 history jump: the payload is the target block index.
     Jump,
-    /// `/mcp`: value is the server name.
+    /// `/mcp`: the payload is the server name.
     Mcp,
-    /// Rewind: value is the entry id of the picked prompt.
+    /// Rewind: the payload is the entry id of the picked prompt.
     Rewind,
     /// `/permission` on a session whose agent names its own modes:
-    /// value is the agent's mode id.
+    /// the payload is the agent's mode id.
     Mode,
-    /// `/permission` on an engine session: value names the
+    /// `/permission` on an engine session: the payload names the
     /// allow/ask/deny/default override to send.
     Permission,
 }
@@ -742,33 +742,29 @@ pub struct App {
     /// Available `provider/model` ids the model picker offers. Empty
     /// when the host has not registered any models with the App.
     model_choices: Vec<PickItem>,
-    /// Active modal overlay, if any. Drives both render and input
-    /// routing while present.
-    picker: Option<OverlayPicker>,
-    /// Which picker is open, mirroring [`Self::picker`]. Used to
-    /// dispatch the picked value to the right `RunRequest`.
-    picker_kind: Option<PickerKind>,
-    /// Open modal file picker. Kept after it closes so reopening
-    /// restores the query and selection.
+    /// The inline band. Kept after it closes so reopening the same
+    /// surface restores the query and selection.
     ivy: Option<IvyPanel>,
+    /// Which surface the band is showing.
+    ivy_surface: Option<IvySurface>,
     /// Scope of the open session picker: `false` (default) shows only
     /// this directory's sessions; `true` shows all. Toggled in-picker
     /// with `Ctrl+A`.
     session_scope_all: bool,
-    /// Open `:settings` overlay. A modal sibling of [`Self::picker`];
-    /// on resolve its edits are applied live and persisted.
+    /// Open `:settings` overlay. A modal sibling of the inline band.
+    /// On resolve its edits are applied live and persisted.
     settings_overlay: Option<SettingsOverlay>,
     /// Open `:tree` session-forest browser, a modal sibling of the
-    /// picker. On resolve it dispatches resume / fork / delete.
+    /// inline band. On resolve it dispatches resume / fork / delete.
     session_tree: Option<SessionTreeOverlay>,
     /// Open `?` / `:help` keyboard reference, a modal sibling of the
-    /// picker. Scroll-only; every key either scrolls or closes.
+    /// inline band. Scroll-only. Every key either scrolls or closes.
     help_overlay: Option<crate::overlay::HelpOverlay>,
     /// Session-local notification history, independent of the active conversation.
     notifications_overlay: Option<crate::overlay::NotificationsOverlay>,
     /// Open agents overlay (`Ctrl+T`, `/agents`), a modal sibling of
-    /// the picker. Its rows are rebuilt from [`Self::agents`] every
-    /// frame.
+    /// the inline band. Its rows are rebuilt from [`Self::agents`]
+    /// every frame.
     agents_overlay: Option<crate::overlay::AgentsOverlay>,
     /// Open todo-list viewer (`/todo_list`), a scroll-only modal
     /// sibling of the help reference. Its rows are rebuilt from the

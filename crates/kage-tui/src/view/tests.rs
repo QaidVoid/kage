@@ -290,7 +290,11 @@ fn paint_frame(
         std::collections::BTreeMap::new();
     terminal
         .draw(|frame| {
-            let heights = chrome_heights(status, usage, input, frame.area().width, todos);
+            let mut heights = chrome_heights(status, usage, input, frame.area().width, todos);
+            if let Some(cmdline) = cmdline {
+                heights.ivy = cmdline_band_height(frame.area(), cmdline);
+                heights.ivy = crate::layout::clamp_ivy_height(frame.area(), heights);
+            }
             let regions = crate::layout::split(frame.area(), heights);
             let _ = render(
                 frame,
@@ -1570,13 +1574,15 @@ fn cell_bg_at(cmdline: &CommandLine, area: Rect, x: u16, y: u16) -> Color {
     let status = StatusCtx::default();
     terminal
         .draw(|frame| {
-            let heights = chrome_heights(
+            let mut heights = chrome_heights(
                 &status,
                 None,
                 &input,
                 frame.area().width,
                 &todo::TodoStrip::default(),
             );
+            heights.ivy = cmdline_band_height(frame.area(), cmdline);
+            heights.ivy = crate::layout::clamp_ivy_height(frame.area(), heights);
             let regions = crate::layout::split(frame.area(), heights);
             let _ = render(
                 frame,
@@ -1649,17 +1655,28 @@ fn popup_paints_many_items_and_highlights_selected() {
     let lines = snapshot_with_cmdline(&cl, area);
     assert!(lines.iter().any(|l| l.contains("model")), "{lines:#?}");
     assert!(lines.iter().any(|l| l.contains("mouse")), "{lines:#?}");
-    // The popup sits directly above the footer row: the selected row
-    // (index 1) at y=10 has the overlay selection bg, the unselected
-    // row at y=9 does not.
+    let mouse_row = u16::try_from(
+        lines
+            .iter()
+            .position(|l| l.contains("mouse"))
+            .expect("mouse row"),
+    )
+    .unwrap();
+    let model_row = u16::try_from(
+        lines
+            .iter()
+            .position(|l| l.contains("model"))
+            .expect("model row"),
+    )
+    .unwrap();
     let sel = crate::theme::current().overlay_selected_bg;
     assert_eq!(
-        cell_bg_at(&cl, area, 3, 10),
+        cell_bg_at(&cl, area, 3, mouse_row),
         sel,
         "selected row bg should be the overlay selection color"
     );
     assert_ne!(
-        cell_bg_at(&cl, area, 3, 9),
+        cell_bg_at(&cl, area, 3, model_row),
         sel,
         "unselected row bg should not be the overlay selection color"
     );

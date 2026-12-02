@@ -1,4 +1,4 @@
-//! The modal file picker: trigger, filtering, insertion, and modal gate.
+//! The inline file picker: trigger, filtering, insertion, and action menu.
 
 use super::*;
 use crate::overlay::ivy::{
@@ -68,6 +68,94 @@ fn ivy_command_lists_files_and_enter_inserts_the_path() {
     app.handle_key(code(KeyCode::Enter));
     assert!(!app.ivy_open());
     assert_eq!(app.input().text(), "src/main.rs");
+}
+
+#[test]
+fn reopening_a_surface_after_esc_restores_its_query_and_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = picker_app(dir.path());
+    let items = || {
+        vec![
+            PickItem::simple("alpha"),
+            PickItem::simple("beta"),
+            PickItem::simple("gamma"),
+        ]
+    };
+    app.open_test_surface(IvySurface::Model, items());
+    app.handle_key(key('a'));
+    app.handle_key(code(KeyCode::Down));
+    let selected = app.ivy.as_ref().unwrap().selected_index();
+    app.handle_key(code(KeyCode::Esc));
+    assert!(!app.ivy_open());
+
+    app.open_test_surface(IvySurface::Model, items());
+    let panel = app.ivy.as_ref().unwrap();
+    assert!(app.ivy_open());
+    assert_eq!(panel.query(), "a");
+    assert_eq!(panel.selected_index(), selected);
+}
+
+#[test]
+fn switching_surfaces_does_not_carry_the_query_into_the_file_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "x").unwrap();
+    let mut app = picker_app(dir.path());
+    app.open_test_surface(IvySurface::Model, vec![PickItem::simple("x")]);
+    for character in "zzz".chars() {
+        app.handle_key(key(character));
+    }
+    app.close_ivy();
+    app.open_ivy_file_picker();
+    assert_eq!(app.ivy.as_ref().unwrap().query(), "");
+    let labels: Vec<String> = app
+        .ivy
+        .as_ref()
+        .unwrap()
+        .visible()
+        .iter()
+        .map(|candidate| candidate.label.clone())
+        .collect();
+    assert!(labels.contains(&"a.txt".to_owned()), "{labels:?}");
+    assert!(labels.contains(&"b.txt".to_owned()), "{labels:?}");
+}
+
+#[test]
+fn reopening_the_file_picker_keeps_its_own_query() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "x").unwrap();
+    let mut app = picker_app(dir.path());
+    app.open_ivy_file_picker();
+    for character in "a".chars() {
+        app.handle_key(key(character));
+    }
+    app.close_ivy();
+    app.open_ivy_file_picker();
+    assert_eq!(app.ivy.as_ref().unwrap().query(), "a");
+    let labels: Vec<String> = app
+        .ivy
+        .as_ref()
+        .unwrap()
+        .visible()
+        .iter()
+        .map(|candidate| candidate.label.clone())
+        .collect();
+    assert_eq!(labels, vec!["a.txt"]);
+}
+
+#[test]
+fn reopening_the_file_picker_after_a_model_surface_restores_multi_select() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+    let mut app = picker_app(dir.path());
+    app.open_test_surface(IvySurface::Model, vec![PickItem::simple("x")]);
+    app.close_ivy();
+    app.open_ivy_file_picker();
+    assert!(
+        app.ivy.as_ref().unwrap().multi_select(),
+        "the file picker keeps TAB marking"
+    );
 }
 
 fn mouse_click(row: u16, column: u16) -> ratatui::crossterm::event::MouseEvent {

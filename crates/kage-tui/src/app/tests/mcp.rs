@@ -355,7 +355,7 @@ fn the_mcp_picker_lists_every_status_and_enter_restarts() {
     let (mut app, rx, _events) = mcp_app();
     let registry = app.command_registry();
     let _ = app.run_command_validated("mcp", &registry);
-    assert_eq!(app.picker_kind, Some(PickerKind::Mcp));
+    assert_eq!(app.ivy_surface, Some(IvySurface::Mcp));
     for (w, h) in [(120, 36), (80, 24)] {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         app.render_into(&mut terminal).unwrap();
@@ -370,7 +370,7 @@ fn the_mcp_picker_lists_every_status_and_enter_restarts() {
         }
     }
     app.handle_key(code(KeyCode::Enter));
-    assert!(app.picker.is_none());
+    assert!(!app.ivy_open());
     assert_eq!(
         rx.try_recv(),
         Ok(RunRequest::RestartMcp("everything".into()))

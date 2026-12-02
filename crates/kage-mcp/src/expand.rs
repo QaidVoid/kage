@@ -19,6 +19,7 @@
 
 use std::sync::Arc;
 
+use base64::Engine as _;
 use kage_core::protocol::{McpPrompt, McpServerInfo, McpServerStatus};
 use kage_core::{Content, MediaSource, Role, resource_block};
 use serde_json::{Map, Value};
@@ -383,9 +384,21 @@ fn image_label(server: &str, part: &ResourceContents) -> Option<Content> {
             mime_type: Some(mime),
             data,
         } if mime.starts_with("image/") => Some(Content::Text {
-            text: resource_block::render_binary(uri, Some(server), mime, decoded_len(data)),
+            text: binary_block(uri, Some(server), mime, data),
         }),
         _ => None,
+    }
+}
+
+/// A binary resource block, or a labelled error when `data` is not
+/// valid base64.
+fn binary_block(uri: &str, server: Option<&str>, mime: &str, data: &str) -> String {
+    match decoded_len(data) {
+        Some(bytes) => resource_block::render_binary(uri, server, mime, bytes),
+        None => match server {
+            Some(server) => format!("[binary resource {server}:{uri}: {mime}, invalid base64]"),
+            None => format!("[binary resource {uri}: {mime}, invalid base64]"),
+        },
     }
 }
 
@@ -420,53 +433,71 @@ fn resource_content(
             mime_type,
             data,
         } => Content::Text {
-            text: resource_block::render_binary(
+            text: binary_block(
                 &uri,
                 Some(server),
                 mime_type.as_deref().unwrap_or("application/octet-stream"),
-                decoded_len(&data),
+                &data,
             ),
         },
     }
 }
 
 fn image(data: &str, mime: &str, budget: &mut usize) -> Content {
-    if !take_media(data, budget) {
-        return Content::Text {
-            text: "[image omitted: media budget reached]".to_owned(),
-        };
-    }
-    Content::Image {
-        source: MediaSource::Base64 {
-            data: data.to_owned(),
+    match take_media(data, budget) {
+        MediaFit::Fits(_) => Content::Image {
+            source: MediaSource::Base64 {
+                data: data.to_owned(),
+            },
+            mime: mime.to_owned(),
         },
-        mime: mime.to_owned(),
+        MediaFit::Exceeds => Content::Text {
+            text: "[image omitted: media budget reached]".to_owned(),
+        },
+        MediaFit::Invalid => Content::Text {
+            text: "[image omitted: invalid base64]".to_owned(),
+        },
     }
 }
 
 fn audio(data: &str, mime: &str, budget: &mut usize) -> Content {
-    if !take_media(data, budget) {
-        return Content::Text {
-            text: "[audio omitted: media budget reached]".to_owned(),
-        };
-    }
-    Content::Audio {
-        source: MediaSource::Base64 {
-            data: data.to_owned(),
+    match take_media(data, budget) {
+        MediaFit::Fits(_) => Content::Audio {
+            source: MediaSource::Base64 {
+                data: data.to_owned(),
+            },
+            mime: mime.to_owned(),
         },
-        mime: mime.to_owned(),
+        MediaFit::Exceeds => Content::Text {
+            text: "[audio omitted: media budget reached]".to_owned(),
+        },
+        MediaFit::Invalid => Content::Text {
+            text: "[audio omitted: invalid base64]".to_owned(),
+        },
     }
 }
 
-/// Reserve `data`'s decoded size from `budget`, or report that it no
-/// longer fits.
-pub(crate) fn take_media(data: &str, budget: &mut usize) -> bool {
-    let bytes = decoded_len(data);
+/// Whether a media payload fits the remaining budget.
+pub(crate) enum MediaFit {
+    /// Valid base64 that fits, with its decoded size reserved.
+    Fits(usize),
+    /// Valid base64 larger than what is left of the budget.
+    Exceeds,
+    /// Not valid base64.
+    Invalid,
+}
+
+/// Reserve `data`'s decoded size from `budget`, or report why it did
+/// not fit.
+pub(crate) fn take_media(data: &str, budget: &mut usize) -> MediaFit {
+    let Some(bytes) = decoded_len(data) else {
+        return MediaFit::Invalid;
+    };
     if bytes > *budget {
-        return false;
+        return MediaFit::Exceeds;
     }
     *budget -= bytes;
-    true
+    MediaFit::Fits(bytes)
 }
 
 /// `text` cut to [`MAX_RESOURCE_TEXT`] and to what is left of `budget`,
@@ -489,11 +520,13 @@ pub(crate) fn cap(text: &str, budget: &mut usize) -> String {
     )
 }
 
-/// Size of the bytes a base64 string encodes.
-pub(crate) fn decoded_len(data: &str) -> usize {
-    let data = data.trim_end();
-    let padding = data.bytes().rev().take_while(|b| *b == b'=').count();
-    (data.len() / 4 * 3).saturating_sub(padding)
+/// Decoded size of a base64 string, or `None` when it is not valid
+/// base64.
+pub(crate) fn decoded_len(data: &str) -> Option<usize> {
+    base64::engine::general_purpose::STANDARD
+        .decode(data.trim_end())
+        .ok()
+        .map(|bytes| bytes.len())
 }
 
 #[cfg(test)]
@@ -882,9 +915,28 @@ mod tests {
         );
 
         let mut media = 2;
-        assert!(take_media("aGk=", &mut media));
+        assert!(matches!(take_media("aGk=", &mut media), MediaFit::Fits(2)));
         assert_eq!(media, 0);
-        assert!(!take_media("aGk=", &mut media));
+        assert!(matches!(take_media("aGk=", &mut media), MediaFit::Exceeds));
+    }
+
+    #[test]
+    fn invalid_base64_is_labelled_instead_of_sized() {
+        let mut budget = MAX_PROMPT_TEXT;
+        let mut media = MAX_RESOURCE_MEDIA_BYTES;
+        assert!(matches!(
+            take_media("not base64!", &mut media),
+            MediaFit::Invalid
+        ));
+        let blob = ResourceContents::Blob {
+            uri: "test://bin".into(),
+            mime_type: Some("application/zip".into()),
+            data: "not base64!".into(),
+        };
+        assert_eq!(
+            resource_content("srv", blob, &mut budget, &mut media),
+            text("[binary resource srv:test://bin: application/zip, invalid base64]")
+        );
     }
 
     #[test]

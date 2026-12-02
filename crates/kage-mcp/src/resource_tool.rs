@@ -27,7 +27,7 @@ use kage_tools::tool::{Tool, ToolContext};
 
 use crate::catalog::ResourceContents;
 use crate::expand::{
-    ExpandError, MAX_PROMPT_TEXT, MAX_RESOURCE_MEDIA_BYTES, MAX_RESOURCE_PARTS, cap, decoded_len,
+    ExpandError, MAX_PROMPT_TEXT, MAX_RESOURCE_MEDIA_BYTES, MAX_RESOURCE_PARTS, MediaFit, cap,
     find_placeholder, read_error, take_media,
 };
 use crate::server::McpConnection;
@@ -234,15 +234,16 @@ fn contents(server: &str, parts: Vec<ResourceContents>) -> String {
                 data,
             } => {
                 let mime = mime_type.as_deref().unwrap_or("application/octet-stream");
-                if take_media(&data, &mut media) {
-                    format!(
-                        "[binary resource {server}:{uri}: {mime}, {} bytes]",
-                        decoded_len(&data)
-                    )
-                } else {
-                    format!(
+                match take_media(&data, &mut media) {
+                    MediaFit::Fits(bytes) => {
+                        format!("[binary resource {server}:{uri}: {mime}, {bytes} bytes]")
+                    }
+                    MediaFit::Exceeds => format!(
                         "[binary resource {server}:{uri}: {mime}, omitted: media budget reached]"
-                    )
+                    ),
+                    MediaFit::Invalid => {
+                        format!("[binary resource {server}:{uri}: {mime}, invalid base64]")
+                    }
                 }
             }
         })

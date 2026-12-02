@@ -239,6 +239,17 @@ impl Drop for ProgressTicket {
     }
 }
 
+/// A per-call progress token. The random part keeps another call from
+/// guessing it; `fallback` only distinguishes tokens when the system
+/// random source fails.
+fn progress_token(label: &str, fallback: u64) -> String {
+    let mut bytes = [0u8; 16];
+    match getrandom::fill(&mut bytes) {
+        Ok(()) => format!("{label}#{:032x}", u128::from_be_bytes(bytes)),
+        Err(_) => format!("{label}#fallback{fallback}"),
+    }
+}
+
 /// The transport a connection was opened over.
 #[derive(Clone)]
 enum McpPeer {
@@ -606,17 +617,18 @@ impl McpConnection {
             .is_some_and(|value| !value.is_null())
     }
 
-    /// Register a fresh progress token, `<label>#<n>`, for one call.
-    /// `emit` runs on the drain thread with the params of each progress
-    /// notification for it until the ticket is dropped, so it must not
-    /// block.
+    /// Register a fresh progress token, `<label>#<random>`, for one
+    /// call. `emit` runs on the drain thread with the params of each
+    /// progress notification for it until the ticket is dropped, so it
+    /// must not block. The token is unpredictable, so another call on
+    /// the same server cannot address this one's progress.
     pub(crate) fn track_progress(
         &self,
         label: &str,
         emit: impl Fn(serde_json::Value) + Send + Sync + 'static,
     ) -> ProgressTicket {
-        let n = self.next_progress.fetch_add(1, Ordering::Relaxed);
-        let token = format!("{label}#{n}");
+        let fallback = self.next_progress.fetch_add(1, Ordering::Relaxed);
+        let token = progress_token(label, fallback);
         kage_core::sync::lock(&self.progress).insert(token.clone(), Arc::new(emit));
         ProgressTicket {
             token,
@@ -2051,6 +2063,36 @@ exec sleep 30
         );
         release_tx.send(()).unwrap();
         let _ = second.join().unwrap();
+    }
+
+    /// A sequential token would let another call on the same server
+    /// address this one's progress by guessing its number.
+    #[test]
+    fn a_guessed_progress_token_does_not_route_to_another_call() {
+        let (conn, srv) = stub_server();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ticket = conn.track_progress("call", move |_| {
+            let _ = tx.send(());
+        });
+        assert_ne!(ticket.token, "call#0", "the token must not be predictable");
+        srv.notify(
+            "notifications/progress",
+            serde_json::json!({ "progressToken": "call#0", "progress": 1 }),
+        )
+        .unwrap();
+        srv.request("ping", serde_json::json!({}))
+            .expect("the drain thread handled the notice before the ping");
+        assert!(
+            rx.try_recv().is_err(),
+            "a guessed token routed another call's progress"
+        );
+        srv.notify(
+            "notifications/progress",
+            serde_json::json!({ "progressToken": ticket.token, "progress": 2 }),
+        )
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the call's own token routes progress");
     }
 
     #[test]

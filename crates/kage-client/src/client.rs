@@ -124,8 +124,9 @@ enum Pending {
     List {
         /// The directory filter of the first page, kept for the next.
         cwd: Option<String>,
-        /// The cursor that asked for this page.
-        cursor: Option<String>,
+        /// Every cursor this listing has already requested, so an agent
+        /// that hands an earlier one back cannot make it page forever.
+        seen: BTreeSet<String>,
     },
     WithdrawPrompt {
         session_id: String,
@@ -338,13 +339,19 @@ impl Client {
 
     /// Starts the handshake. The answer carries the protocol version,
     /// the agent identity and the capabilities every later command
-    /// checks, steering among them.
+    /// checks, steering among them. Initializing again starts a new
+    /// connection: every session, transcript and pending request from
+    /// the previous one is discarded first. The request id counter
+    /// keeps counting, so an id the previous connection used is never
+    /// handed out again and a late answer cannot land on a new request.
     pub fn initialize(
         &mut self,
         client_capabilities: ClientCapabilities,
         client_info: Option<Implementation>,
     ) -> u64 {
-        self.state.external_sessions = false;
+        let next_id = self.next_id;
+        *self = Self::default();
+        self.next_id = next_id;
         self.request(
             "initialize",
             params(&InitializeRequest {
@@ -435,6 +442,20 @@ impl Client {
     /// A page that names a next cursor asks for that page itself, so
     /// the directory ends up whole.
     pub fn list_sessions(&mut self, cwd: Option<&str>, cursor: Option<&str>) -> u64 {
+        let mut seen = BTreeSet::new();
+        if let Some(cursor) = cursor {
+            seen.insert(cursor.to_owned());
+        }
+        self.list_sessions_page(cwd, cursor, seen)
+    }
+
+    /// Asks for one page of a listing that already requested `seen`.
+    fn list_sessions_page(
+        &mut self,
+        cwd: Option<&str>,
+        cursor: Option<&str>,
+        seen: BTreeSet<String>,
+    ) -> u64 {
         self.request(
             "session/list",
             params(&ListSessionsRequest {
@@ -443,7 +464,7 @@ impl Client {
             }),
             Pending::List {
                 cwd: cwd.map(str::to_owned),
-                cursor: cursor.map(str::to_owned),
+                seen,
             },
         )
     }
@@ -1793,9 +1814,7 @@ impl Client {
                 external_agent,
             } => self.apply_new_session(id, cwd, external_agent, result),
             Pending::Open { session_id, .. } => self.apply_open_if_latest(id, session_id, result),
-            Pending::List { cwd, cursor } => {
-                self.apply_list_page(id, cwd.as_deref(), cursor.as_deref(), result)
-            }
+            Pending::List { cwd, seen } => self.apply_list_page(id, cwd.as_deref(), seen, result),
             Pending::Prompt {
                 session_id,
                 owns_run,
@@ -1921,15 +1940,14 @@ impl Client {
 
     /// Merges a `session/list` page into the directory and asks for
     /// the next one. An empty cursor is the end of the list, not a
-    /// page to fetch.
-    /// Merges one page into the directory and asks for the next. A
-    /// next cursor equal to the one that fetched this page would ask
-    /// for the same page forever, so paging stops there.
+    /// page to fetch. A cursor this listing already requested would
+    /// ask for an earlier page forever, so paging stops there with an
+    /// error.
     fn apply_list_page(
         &mut self,
         id: u64,
         cwd: Option<&str>,
-        sent: Option<&str>,
+        mut seen: BTreeSet<String>,
         result: Value,
     ) -> Vec<Change> {
         let page = match answer::<kage_acp_wire::ListSessionsResponse>(
@@ -1952,12 +1970,20 @@ impl Client {
                 self.state.directory.push(info);
             }
         }
-        if let Some(cursor) = page
-            .next_cursor
-            .filter(|cursor| !cursor.is_empty() && Some(cursor.as_str()) != sent)
-        {
-            self.list_sessions(cwd, Some(&cursor));
+        let Some(cursor) = page.next_cursor.filter(|cursor| !cursor.is_empty()) else {
+            return vec![Change::Directory];
+        };
+        if seen.contains(&cursor) {
+            return vec![
+                Change::Directory,
+                Change::Failed {
+                    request: id,
+                    error: RpcError::new(-32603, "session/list repeated a cursor"),
+                },
+            ];
         }
+        seen.insert(cursor.clone());
+        self.list_sessions_page(cwd, Some(&cursor), seen);
         vec![Change::Directory]
     }
 
@@ -2656,13 +2682,7 @@ fn apply_item(session: &mut Session, update: SessionUpdate, merge: bool) -> bool
                 })
         }
         SessionUpdate::Plan(plan) => {
-            session.plan = Some(plan.entries.clone());
-            match session.items.last_mut() {
-                Some(TranscriptItem::Plan { entries }) => *entries = plan.entries,
-                _ => session.items.push(TranscriptItem::Plan {
-                    entries: plan.entries,
-                }),
-            }
+            session.set_plan(plan.entries);
             true
         }
         SessionUpdate::Notice(notice) => {

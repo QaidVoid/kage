@@ -126,14 +126,10 @@ impl Managed {
     /// Reload tools, resources and prompts, returning every failure. A
     /// failing catalog list leaves the tools registered.
     fn load_all(&mut self, reg: &mut ToolRegistry) -> Vec<McpError> {
-        [
-            McpManager::reload(self, reg),
-            self.load_resources(),
-            self.load_prompts(),
-        ]
-        .into_iter()
-        .filter_map(Result::err)
-        .collect()
+        let mut failures = McpManager::reload(self, reg);
+        failures.extend(self.load_resources().err());
+        failures.extend(self.load_prompts().err());
+        failures
     }
 
     /// Forget the cached catalog of a server that is no longer live or
@@ -540,11 +536,12 @@ impl McpManager {
                 continue;
             }
             let mut failures = Vec::new();
-            if conn.take_tools_changed()
-                && let Err(e) = Self::reload(managed, reg)
-            {
-                conn.set_tools_changed(true);
-                failures.push(e);
+            if conn.take_tools_changed() {
+                let tool_failures = Self::reload(managed, reg);
+                if !tool_failures.is_empty() {
+                    conn.set_tools_changed(true);
+                    failures.extend(tool_failures);
+                }
             }
             if conn.take_resources_changed()
                 && let Err(e) = managed.load_resources()
@@ -783,11 +780,13 @@ impl McpManager {
         managed.needs_auth = false;
         managed.clear_catalog();
         let disabled = managed.spec.disabled_tools.clone();
-        register_tools(&tools, &fresh_conn, &disabled, &mut managed.registered, reg);
-        let failures: Vec<McpError> = [managed.load_resources(), managed.load_prompts()]
-            .into_iter()
-            .filter_map(Result::err)
-            .collect();
+        let mut failures =
+            register_tools(&tools, &fresh_conn, &disabled, &mut managed.registered, reg);
+        failures.extend(
+            [managed.load_resources(), managed.load_prompts()]
+                .into_iter()
+                .filter_map(Result::err),
+        );
         let failures = managed.settle(reg, failures);
         self.sync_resource_tool(reg);
         failures.into_iter().next().map_or(Ok(()), Err)
@@ -822,7 +821,7 @@ impl McpManager {
     /// Drop this server's previously registered tools and register
     /// its current set, updating the tracked names. The caller must
     /// ensure the handle is live.
-    fn reload(managed: &mut Managed, reg: &mut ToolRegistry) -> Result<(), McpError> {
+    fn reload(managed: &mut Managed, reg: &mut ToolRegistry) -> Vec<McpError> {
         let conn = Arc::clone(
             managed
                 .handle
@@ -845,17 +844,21 @@ fn reload_connection(
     disabled: &[String],
     registered: &mut Vec<String>,
     reg: &mut ToolRegistry,
-) -> Result<(), McpError> {
-    let tools = tools_from_connection(conn)?;
+) -> Vec<McpError> {
+    let tools = match tools_from_connection(conn) {
+        Ok(tools) => tools,
+        Err(error) => return vec![error],
+    };
     for stale in registered.drain(..) {
         reg.unregister(&stale);
     }
-    register_tools(&tools, conn, disabled, registered, reg);
-    Ok(())
+    register_tools(&tools, conn, disabled, registered, reg)
 }
 
 /// Register discovered tools, skipping the `disabled` ones, and track
-/// the names the registry actually took.
+/// the names the registry actually took. A name another server already
+/// exposed is reported as a conflict instead of replacing that tool,
+/// so unloading one server cannot remove the other's tool.
 ///
 /// `[tools.<server>__<tool>] enabled = false` makes `register` drop a
 /// tool, so a name is only tracked once the registry holds it. Tracking
@@ -867,13 +870,21 @@ fn register_tools(
     disabled: &[String],
     registered: &mut Vec<String>,
     reg: &mut ToolRegistry,
-) {
+) -> Vec<McpError> {
+    let mut conflicts = Vec::new();
     for tool in tools {
         let name = tool.name();
         if disabled
             .iter()
             .any(|dropped| name == format!("{}__{dropped}", conn.name()))
         {
+            continue;
+        }
+        if reg.get(name).is_some() {
+            conflicts.push(McpError::Protocol {
+                server: conn.name().to_owned(),
+                detail: format!("tool `{name}` is already exposed by another server"),
+            });
             continue;
         }
         // `register` records the name even when the overrides drop it,
@@ -884,6 +895,7 @@ fn register_tools(
             registered.push(name.to_owned());
         }
     }
+    conflicts
 }
 
 /// `err` without the `kage mcp login` hint when the server was
@@ -927,17 +939,66 @@ mod tests {
         conn
     }
 
+    /// A server that lists one tool under `name`.
+    fn tool_server(name: &str, tool: &str, description: &str) -> Arc<McpConnection> {
+        let tool = tool.to_owned();
+        let description = description.to_owned();
+        let (conn, _srv, _seen) = scripted(
+            name,
+            serde_json::json!({ "tools": {} }),
+            move |method, _| match method {
+                "tools/list" => Ok(serde_json::json!({
+                    "tools": [{
+                        "name": tool,
+                        "description": description,
+                        "inputSchema": {},
+                    }],
+                })),
+                other => Err(kage_jsonrpc::RpcError::method_not_found(other)),
+            },
+        );
+        conn
+    }
+
+    /// Server names and tool names are joined with `__`, so different
+    /// pairs can spell the same exposed name. The second server must
+    /// not silently replace the first server's tool.
+    #[test]
+    fn a_tool_name_exposed_by_another_server_is_reported_not_replaced() {
+        let first = tool_server("a", "b__c", "from a");
+        let second = tool_server("a__b", "c", "from a__b");
+        let mut reg = ToolRegistry::new();
+        let mut first_names = Vec::new();
+        let mut second_names = Vec::new();
+
+        assert!(reload_connection(&first, &[], &mut first_names, &mut reg).is_empty());
+        assert_eq!(first_names, ["a__b__c"]);
+        let conflicts = reload_connection(&second, &[], &mut second_names, &mut reg);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert!(second_names.is_empty(), "the second server owns no name");
+        assert_eq!(
+            reg.get("a__b__c").unwrap().description(),
+            "from a",
+            "the first server's tool must survive"
+        );
+
+        for name in first_names {
+            reg.unregister(&name);
+        }
+        assert!(reg.get("a__b__c").is_none());
+    }
+
     #[test]
     fn reload_swaps_stale_tools_for_current_ones() {
         let conn = flipping_server();
         let mut reg = ToolRegistry::new();
         let mut registered = Vec::new();
 
-        reload_connection(&conn, &[], &mut registered, &mut reg).unwrap();
+        assert!(reload_connection(&conn, &[], &mut registered, &mut reg).is_empty());
         assert_eq!(registered, ["x__old"]);
         assert!(reg.get("x__old").is_some());
 
-        reload_connection(&conn, &[], &mut registered, &mut reg).unwrap();
+        assert!(reload_connection(&conn, &[], &mut registered, &mut reg).is_empty());
         assert_eq!(registered, ["x__new"]);
         assert!(reg.get("x__new").is_some());
         assert!(reg.get("x__old").is_none(), "stale tool was unregistered");
@@ -948,7 +1009,9 @@ mod tests {
         let conn = flipping_server();
         let mut reg = ToolRegistry::new();
         let mut registered = Vec::new();
-        reload_connection(&conn, &["old".to_owned()], &mut registered, &mut reg).unwrap();
+        assert!(
+            reload_connection(&conn, &["old".to_owned()], &mut registered, &mut reg).is_empty()
+        );
         assert!(registered.is_empty());
         assert!(reg.get("x__old").is_none());
     }
@@ -964,13 +1027,13 @@ mod tests {
         let mut reg = ToolRegistry::new().with_overrides(overrides);
         let mut registered = Vec::new();
         // The first listing offers only `old`, which the table disables.
-        reload_connection(&conn, &[], &mut registered, &mut reg).unwrap();
+        assert!(reload_connection(&conn, &[], &mut registered, &mut reg).is_empty());
         assert!(registered.is_empty(), "a dropped tool is not tracked");
         assert!(reg.get("x__old").is_none());
         // The name was still seen, so the table is not reported as a typo.
         assert!(reg.was_registered("x__old"));
         // The second listing offers `new`, which is tracked.
-        reload_connection(&conn, &[], &mut registered, &mut reg).unwrap();
+        assert!(reload_connection(&conn, &[], &mut registered, &mut reg).is_empty());
         assert_eq!(registered, vec!["x__new".to_owned()]);
         assert!(reg.get("x__new").is_some());
     }

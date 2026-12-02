@@ -627,8 +627,9 @@ impl Store {
     }
 
     /// Accepts one incoming frame and reports what moved. The gate is
-    /// rechecked on every initialize answer, and the boot flow reacts
-    /// to the changes it has been waiting for.
+    /// rechecked on every initialize answer, a live connection lists
+    /// the directory again, and the boot flow reacts to the changes it
+    /// has been waiting for.
     pub fn absorb(&mut self, frame: Frame) -> Vec<Change> {
         let answered = match &frame {
             Frame::Success { id, .. } | Frame::Failure { id, .. } => id.as_number(),
@@ -656,14 +657,10 @@ impl Store {
                     // frame ids are fixed, so nothing else rides the
                     // link.
                     self.commands.push(Command::NewSession);
-                } else {
-                    // The recorded sessions fill the sidebar's project
-                    // groups, and a live connection lands on the
-                    // welcome pane, the way the web client boots.
-                    // Every project the engine recorded is listed,
-                    // the ones the TUI opened included.
-                    self.client.list_sessions(None, None);
                 }
+            }
+            if !self.replay {
+                self.client.list_sessions(None, None);
             }
         }
         let mut touched: Vec<&str> = changes.iter().filter_map(Change::session_id).collect();
@@ -913,8 +910,25 @@ impl Store {
     }
 
     /// Runs the handshake: `initialize` always, `session/load` for
-    /// every open session when the link came back.
+    /// every open session when the link came back. The pending new
+    /// session and loads died with the old link, so they are forgotten
+    /// before the new ones are used. Request ids keep counting across
+    /// the initialize, so an id the old link used is never handed out
+    /// again.
     pub fn handshake(&mut self, replay_sessions: bool) {
+        self.opening = None;
+        self.opening_external = false;
+        self.loads.clear();
+        let open: Vec<(String, Option<String>)> = if replay_sessions {
+            self.state()
+                .sessions
+                .values()
+                .filter(|session| session.opened)
+                .map(|session| (session.id.clone(), session.cwd.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.client.initialize(
             kage_client::wire::ClientCapabilities {
                 subagents: Some(serde_json::json!({})),
@@ -936,20 +950,11 @@ impl Store {
                 version: Some(env!("KAGE_VERSION").to_owned()),
             }),
         );
-        if replay_sessions {
-            let open: Vec<(String, Option<String>)> = self
-                .state()
-                .sessions
-                .values()
-                .filter(|session| session.opened)
-                .map(|session| (session.id.clone(), session.cwd.clone()))
-                .collect();
-            for (id, cwd) in open {
-                let (request, _) =
-                    self.client
-                        .load_session(&id, cwd.as_deref().unwrap_or(&self.cwd), &[], None);
-                self.loads.insert(request, (id, false));
-            }
+        for (id, cwd) in open {
+            let (request, _) =
+                self.client
+                    .load_session(&id, cwd.as_deref().unwrap_or(&self.cwd), &[], None);
+            self.loads.insert(request, (id, false));
         }
     }
 
@@ -2063,8 +2068,8 @@ mod tests {
         init_answer_on(1, version, steer, close)
     }
 
-    /// The same answer with an explicit id, as a re-handshake lands on a
-    /// fresh one.
+    /// The same answer under an explicit id, for a re-handshake whose
+    /// initialize id has moved past one.
     fn init_answer_on(id: u64, version: Option<&str>, steer: bool, close: bool) -> Frame {
         let agent = version.map(|version| {
             serde_json::json!({
@@ -2321,6 +2326,65 @@ mod tests {
             }
             other => panic!("expected the load, got {other:?}"),
         }
+
+        let init_id = outgoing[0].to_value()["id"]
+            .as_u64()
+            .expect("the initialize carries a numeric id");
+        store.absorb(init_answer_on(init_id, Some("0.1.0"), true, true));
+        let outgoing = store.take_outgoing();
+        assert!(
+            matches!(&outgoing[0], Frame::Request { method, .. } if method == "session/list"),
+            "the handshake reset listed the directory again: {outgoing:?}"
+        );
+    }
+
+    /// A `session/new` that was in flight when the link died is gone.
+    /// Its late answer must not land as the replay's load and take the
+    /// waiting prompt.
+    #[test]
+    fn a_reconnect_forgets_a_new_session_that_died_with_the_link() {
+        let mut store = Store::new("/w", false);
+        store.set_connect(State::Connected);
+        run_commands(&mut store);
+        let _ = store.take_outgoing();
+        store.absorb(init_answer(Some("0.1.0"), true, true));
+        let _ = store.take_outgoing();
+        open_session(&mut store, 3, "s1");
+        store.pending_prompt = Some("draft".to_owned());
+        store.new_session();
+        let dead = store
+            .take_outgoing()
+            .iter()
+            .find_map(|frame| match frame {
+                Frame::Request { id, method, .. } if method == "session/new" => id.as_number(),
+                _ => None,
+            })
+            .expect("the new session went out");
+        assert_eq!(store.opening, Some(dead));
+
+        store.set_connect(State::Closed);
+        store.set_connect(State::Connecting);
+        store.set_connect(State::Connected);
+        let _ = store.take_commands();
+        store.handshake(true);
+        let outgoing = store.take_outgoing();
+        assert_eq!(outgoing.len(), 2, "initialize then session/load");
+        let load = outgoing[1].to_value()["id"]
+            .as_u64()
+            .expect("the load carries a numeric id");
+        assert_ne!(
+            load, dead,
+            "the new link never reuses the dead request's id"
+        );
+
+        store.absorb(Frame::Success {
+            id: RequestId::Number(dead),
+            result: serde_json::json!({}),
+        });
+        assert!(
+            store.pending_prompt(),
+            "the dead new session is not the replay's load"
+        );
     }
 
     #[test]
@@ -2655,11 +2719,6 @@ mod tests {
         type FlushCase<'a> = (&'a str, Vec<&'a str>, Box<dyn Fn(&mut Store) + 'a>);
         let cases: Vec<FlushCase> = vec![
             (
-                "handshake",
-                vec!["initialize"],
-                Box::new(|store| store.handshake(false)),
-            ),
-            (
                 "new_session",
                 vec!["session/new"],
                 Box::new(|store| store.new_session()),
@@ -2685,6 +2744,11 @@ mod tests {
                 "close_active",
                 vec!["session/close", "session/list"],
                 Box::new(|store| store.close_active()),
+            ),
+            (
+                "handshake",
+                vec!["initialize"],
+                Box::new(|store| store.handshake(false)),
             ),
         ];
         for (name, expected, run) in cases {

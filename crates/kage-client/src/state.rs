@@ -248,6 +248,20 @@ impl Session {
         }
     }
 
+    /// Records `entries` as the session's plan. The plan already in the
+    /// transcript is replaced in place, even when later items follow
+    /// it, so an update does not add a second plan.
+    pub(crate) fn set_plan(&mut self, entries: Vec<Value>) {
+        self.plan = Some(entries.clone());
+        match self.items.iter_mut().rev().find_map(|item| match item {
+            TranscriptItem::Plan { entries } => Some(entries),
+            _ => None,
+        }) {
+            Some(existing) => *existing = entries,
+            None => self.items.push(TranscriptItem::Plan { entries }),
+        }
+    }
+
     /// Replaces the session's config options. A mode option among them
     /// names the active mode, so [`Self::mode`] follows its value.
     pub(crate) fn replace_config_options(&mut self, options: Vec<SessionConfigOption>) {

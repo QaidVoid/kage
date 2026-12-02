@@ -10,6 +10,17 @@ fn n(id: u64) -> RequestId {
     RequestId::Number(id)
 }
 
+/// The numeric id a queued request will answer under.
+fn request_id(frame: &Frame) -> u64 {
+    match frame {
+        Frame::Request {
+            id: RequestId::Number(id),
+            ..
+        } => *id,
+        other => panic!("expected a numeric request, got {other:?}"),
+    }
+}
+
 /// A client that initialized against a steering kage agent running in
 /// `/srv/proj`, and opened session `s1` with an empty cwd.
 fn opened() -> Client {
@@ -275,20 +286,153 @@ fn compaction_and_plans_report_the_views_they_move() {
 }
 
 /// A page that names its own cursor as the next one ends the paging
-/// instead of asking for itself forever, and withdrawing from an
-/// unknown session's queue makes no session.
+/// with an error instead of asking for itself forever, and
+/// withdrawing from an unknown session's queue makes no session.
 #[test]
-fn a_repeating_cursor_ends_the_listing() {
+fn a_repeating_cursor_ends_the_listing_with_an_error() {
     let mut client = opened();
     let first = client.list_sessions(None, Some("loop"));
     let _ = client.take_outgoing();
-    client.handle(Frame::Success {
+    let changes = client.handle(Frame::Success {
         id: n(first),
         result: json!({"sessions": [], "nextCursor": "loop"}),
     });
+    assert!(
+        changes
+            .iter()
+            .any(|change| matches!(change, Change::Failed { request, .. } if *request == first)),
+        "a repeated cursor is reported: {changes:?}"
+    );
     assert!(client.take_outgoing().is_empty());
     assert!(client.withdraw_queued("nobody", 0).is_empty());
     assert!(client.state().session("nobody").is_none());
+}
+
+/// An agent that alternates two cursors must not make the client fetch
+/// the same two pages forever.
+#[test]
+fn alternating_cursors_end_the_listing_with_an_error() {
+    let mut client = opened();
+    let first = client.list_sessions(None, None);
+    let _ = client.take_outgoing();
+    client.handle(Frame::Success {
+        id: n(first),
+        result: json!({"sessions": [], "nextCursor": "a"}),
+    });
+    let second = request_id(&client.take_outgoing()[0]);
+    client.handle(Frame::Success {
+        id: n(second),
+        result: json!({"sessions": [], "nextCursor": "b"}),
+    });
+    let third = request_id(&client.take_outgoing()[0]);
+    let changes = client.handle(Frame::Success {
+        id: n(third),
+        result: json!({"sessions": [], "nextCursor": "a"}),
+    });
+    assert!(
+        changes
+            .iter()
+            .any(|change| matches!(change, Change::Failed { request, .. } if *request == third)),
+        "an already requested cursor is reported: {changes:?}"
+    );
+    assert!(
+        client.take_outgoing().is_empty(),
+        "an already requested cursor ends the listing"
+    );
+}
+
+/// Initializing again is a new connection: the old connection's
+/// sessions, transcripts and pending requests are discarded, while
+/// request ids keep counting so the new connection never reuses one.
+#[test]
+fn reinitializing_discards_the_previous_connection_state() {
+    let mut client = opened();
+    assert!(client.state().session("s1").is_some());
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old"}}),
+    ));
+    let id = client.initialize(ClientCapabilities::default(), None);
+    assert_eq!(id, 3, "request ids keep counting past the old connection");
+    assert!(
+        client.state().sessions.is_empty(),
+        "the transcripts are gone"
+    );
+    assert!(client.state().protocol_version.is_none());
+    let outgoing = client.take_outgoing();
+    assert_eq!(outgoing.len(), 1);
+    assert_eq!(request_id(&outgoing[0]), 3);
+    let Frame::Request { method, .. } = &outgoing[0] else {
+        panic!("expected the initialize request");
+    };
+    assert_eq!(method, "initialize");
+}
+
+/// A request the old connection left pending does not answer after a
+/// reinitialize, so it cannot recreate the session it belonged to.
+#[test]
+fn reinitializing_drops_the_old_connections_pending_request() {
+    let mut client = Client::new();
+    let init = client.initialize(ClientCapabilities::default(), None);
+    client.handle(Frame::Success {
+        id: n(init),
+        result: json!({"protocolVersion": 1, "agentCapabilities": {}}),
+    });
+    let PromptOutcome::Sent { request_id: old } =
+        client.prompt("s1", vec![ContentBlock::text("old ask")])
+    else {
+        panic!("expected the prompt to go out");
+    };
+    let id = client.initialize(ClientCapabilities::default(), None);
+    assert_eq!(
+        id,
+        old + 1,
+        "request ids keep counting past the old connection"
+    );
+    let changes = client.handle(Frame::Success {
+        id: n(old),
+        result: json!({"stopReason": "end_turn"}),
+    });
+    assert!(
+        changes.is_empty(),
+        "the old pending request is gone: {changes:?}"
+    );
+    assert!(
+        client.state().session("s1").is_none(),
+        "the old answer does not recreate the session"
+    );
+}
+
+/// A plan update belongs to the plan already in the transcript, even
+/// when a notice landed after it.
+#[test]
+fn a_plan_update_after_a_notice_replaces_the_plan() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "plan", "entries": ["one"]}),
+    ));
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/notice", "tone": "info", "text": "working"}),
+    ));
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "plan", "entries": ["two"]}),
+    ));
+    let plans: Vec<_> = client
+        .state()
+        .session("s1")
+        .unwrap()
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::Plan { entries } => Some(entries),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plans.len(), 1, "the update must replace, not append");
+    assert_eq!(plans[0], &vec![json!("two")]);
 }
 
 #[test]

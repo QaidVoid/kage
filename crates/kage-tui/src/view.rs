@@ -266,6 +266,7 @@ pub fn render(
     captured_rows: &mut std::collections::BTreeMap<usize, Vec<CapturedCell>>,
     session_usage: Option<&SessionUsage>,
     toasts: &[crate::toast::Toast],
+    ivy: Option<&mut crate::overlay::IvyPanel>,
 ) -> Option<toast::ToastHit> {
     // Opaque base for the entire frame: header, conversation, input,
     // modeline, every gap and overlay paint over this, so nothing
@@ -292,6 +293,9 @@ pub fn render(
     );
     if let Some(area) = start_area(buffer, regions.buffer).filter(|_| status.breadcrumb.is_none()) {
         slot::render_start(frame, area, &sources);
+    }
+    if let Some(panel) = ivy {
+        ivy::render_band(frame, regions.ivy, panel);
     }
     // The working row and the todo box share the activity region: the
     // row takes the top, the box sits under it against the input.
@@ -326,7 +330,7 @@ pub fn render(
     } else {
         slot::render_footer(frame, regions.footer, &sources);
     }
-    if regions.buffer.height == 0 && frame.area().height > 0 {
+    if regions.buffer.height == 0 && regions.ivy.height == 0 && frame.area().height > 0 {
         render_too_small_notice(frame);
     }
     capture_and_overlay(frame, regions, buffer, screen_selection, captured_rows);
@@ -338,8 +342,9 @@ pub fn render(
 }
 
 /// One centered line painted when the fixed chrome leaves the
-/// conversation region no rows: without it a terminal shorter than
-/// the chrome would show a silent frame with nothing to read.
+/// conversation region no rows and no inline band fills them: without
+/// it a terminal shorter than the chrome would show a silent frame with
+/// nothing to read.
 fn render_too_small_notice(frame: &mut Frame) {
     let area = frame.area();
     let row = Rect {
@@ -399,6 +404,7 @@ pub fn chrome_heights(
             kage_plugin::SlotName::Header,
             &sources,
         )),
+        ivy: 0,
         activity: todo::box_height(todos)
             + u16::from(slot::row_has_content(
                 kage_plugin::SlotName::Activity,
@@ -514,6 +520,7 @@ mod bubble;
 mod buffer;
 mod cmdline;
 mod input;
+mod ivy;
 mod modeline;
 mod slot;
 

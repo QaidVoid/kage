@@ -334,11 +334,17 @@ impl App {
     /// mouse events must not reach the buffer underneath: scrolling
     /// would move invisible content and clicks would change focus
     /// under a dialog. The context menu is deliberately excluded: it
-    /// is itself driven by mouse events.
+    /// is itself driven by mouse events. The inline band is not modal:
+    /// it owns only its own rect, which [`Self::handle_mouse_event`]
+    /// hit-tests first, so the transcript above stays live. Its action
+    /// menu is modal and gates the pointer.
     pub(crate) fn modal_open(&self) -> bool {
         self.plugin_overlay.is_some()
             || self.picker.is_some()
-            || self.ivy.as_ref().is_some_and(IvyPanel::is_open)
+            || self
+                .ivy
+                .as_ref()
+                .is_some_and(|panel| panel.is_open() && panel.menu().is_some())
             || self.settings_overlay.is_some()
             || self.session_tree.is_some()
             || self.agents_overlay.is_some()
@@ -353,7 +359,9 @@ impl App {
     /// Dispatch one crossterm mouse event. While a modal overlay is
     /// open every event is swallowed so scrolling or clicking cannot
     /// act on the hidden buffer (the context menu is the exception:
-    /// it is mouse-driven and stays live). Otherwise scroll moves the
+    /// it is mouse-driven and stays live). The inline band owns only
+    /// its own rect: a click there selects a candidate, and any other
+    /// mouse event inside it is consumed. Otherwise scroll moves the
     /// buffer (and closes any context menu so it cannot hang in
     /// mid-air); a right press opens the context menu; a left press
     /// either feeds the open menu or starts the normal selection
@@ -380,6 +388,20 @@ impl App {
             return;
         }
         if self.context_menu.is_none() && self.handle_toast_mouse(mouse) {
+            return;
+        }
+        if self.context_menu.is_none()
+            && self.ivy_open()
+            && self.ivy_area.width > 0
+            && self
+                .ivy_area
+                .contains(ratatui::layout::Position::new(mouse.column, mouse.row))
+        {
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(panel) = self.ivy.as_mut()
+            {
+                panel.click(self.ivy_area, mouse.row);
+            }
             return;
         }
         match mouse.kind {

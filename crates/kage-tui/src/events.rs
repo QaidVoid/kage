@@ -1481,6 +1481,7 @@ mod tests {
                         &mut std::collections::BTreeMap::new(),
                         None,
                         &[],
+                        None,
                     );
                 })
                 .unwrap();

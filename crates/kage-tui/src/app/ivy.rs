@@ -110,7 +110,8 @@ impl App {
         }
     }
 
-    fn close_ivy(&mut self) {
+    /// Close the inline band, keeping its query and selection.
+    pub(crate) fn close_ivy(&mut self) {
         if let Some(panel) = self.ivy.as_mut() {
             panel.close();
         }

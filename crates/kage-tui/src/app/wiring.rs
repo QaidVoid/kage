@@ -130,6 +130,7 @@ impl App {
             pending: Vec::new(),
             pinned_hits: Vec::new(),
             pinned_summary_hit: None,
+            ivy_area: ratatui::layout::Rect::default(),
             escalation: None,
             acp_feed: None,
         }

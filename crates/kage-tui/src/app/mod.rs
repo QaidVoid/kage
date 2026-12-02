@@ -1136,6 +1136,10 @@ pub struct App {
     /// no agent is live but finished ones remain, so a click on it
     /// opens the agents overlay.
     pinned_summary_hit: Option<u16>,
+    /// The screen rectangle of the inline completion band painted last
+    /// frame, so a click there selects a candidate instead of reaching
+    /// the transcript.
+    ivy_area: ratatui::layout::Rect,
     /// What the last Esc or Ctrl+C left for the next press, and when
     /// it lapses.
     escalation: Option<(keys::Escalation, Instant)>,

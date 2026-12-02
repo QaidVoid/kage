@@ -909,8 +909,12 @@ impl App {
     }
 
     /// Show the oldest waiting permission request once the screen is
-    /// free. Returns whether a panel opened.
+    /// free. Returns whether a panel opened. An open inline band
+    /// closes first, so an approval always wins over it.
     fn open_next_permission(&mut self) -> bool {
+        if !self.permission_queue.is_empty() {
+            self.close_ivy();
+        }
         if self.modal_open() {
             return false;
         }

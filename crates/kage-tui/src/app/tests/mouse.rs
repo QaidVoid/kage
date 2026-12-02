@@ -307,7 +307,10 @@ fn modal_open_reflects_every_modal_field() {
     app.picker = None;
 
     app.ivy = Some(crate::overlay::IvyPanel::new("files", Vec::new()));
-    assert!(app.modal_open());
+    assert!(
+        !app.modal_open(),
+        "the inline band does not gate the pointer"
+    );
     app.ivy = None;
 
     app.session_tree = Some(SessionTreeOverlay::new(Vec::new()));

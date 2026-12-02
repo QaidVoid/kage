@@ -10,6 +10,8 @@
 //! +-----------------------------+
 //! | conversation buffer (rest)  |
 //! +-----------------------------+
+//! | inline band (0 or more)     |  the completion panel
+//! +-----------------------------+
 //! | activity (0 or 1 row)       |  the working row
 //! +-----------------------------+
 //! | top rule                    |
@@ -82,6 +84,8 @@ pub const INPUT_MAX_LINES: u16 = INPUT_CONTENT_MAX_LINES + INPUT_CHROME_LINES;
 pub struct Heights {
     /// Header rows: 1 when the header slot paints anything, else 0.
     pub header: u16,
+    /// Inline completion band rows: 0 while the band is closed.
+    pub ivy: u16,
     /// Activity rows: 1 when the activity slot paints anything, else 0.
     pub activity: u16,
     /// Input rows, rules included.
@@ -99,6 +103,9 @@ pub struct Regions {
     /// Center conversation buffer; consumes whatever vertical space is
     /// left after the other regions.
     pub buffer: Rect,
+    /// Inline completion band, between the buffer and the activity row.
+    /// Zero height while the band is closed.
+    pub ivy: Rect,
     /// The working row. Zero height while the activity slot paints
     /// nothing.
     pub activity: Rect,
@@ -117,6 +124,7 @@ pub fn split(area: Rect, heights: Heights) -> Regions {
         .constraints([
             Constraint::Length(heights.header),
             Constraint::Min(0),
+            Constraint::Length(heights.ivy),
             Constraint::Length(heights.activity),
             Constraint::Length(heights.input),
             Constraint::Length(heights.footer),
@@ -125,10 +133,23 @@ pub fn split(area: Rect, heights: Heights) -> Regions {
     Regions {
         header: chunks[0],
         buffer: chunks[1],
-        activity: chunks[2],
-        input: chunks[3],
-        footer: chunks[4],
+        ivy: chunks[2],
+        activity: chunks[3],
+        input: chunks[4],
+        footer: chunks[5],
     }
+}
+
+/// Clamp the inline band height to the rows left after the other fixed
+/// regions, so a short frame never pushes the band past the buffer.
+#[must_use]
+pub fn clamp_ivy_height(area: Rect, heights: Heights) -> u16 {
+    let fixed = heights
+        .header
+        .saturating_add(heights.activity)
+        .saturating_add(heights.input)
+        .saturating_add(heights.footer);
+    heights.ivy.min(area.height.saturating_sub(fixed))
 }
 
 /// Pick the input region height that fits `content_lines` of text,
@@ -149,9 +170,10 @@ fn input_height_within(content_lines: u16, (cmin, cmax): (u16, u16)) -> u16 {
 mod tests {
     use super::*;
 
-    fn heights(header: u16, activity: u16, input: u16) -> Heights {
+    fn heights(header: u16, ivy: u16, activity: u16, input: u16) -> Heights {
         Heights {
             header,
+            ivy,
             activity,
             input,
             footer: 1,
@@ -162,34 +184,76 @@ mod tests {
     fn split_stacks_every_height_combination_top_to_bottom() {
         let area = Rect::new(0, 0, 80, 24);
         for header in [0, 1] {
-            for activity in [0, 1] {
-                for input in [INPUT_MIN_LINES, INPUT_MAX_LINES] {
-                    let r = split(area, heights(header, activity, input));
-                    let label = format!("header {header}, activity {activity}, input {input}");
-                    assert_eq!(r.header, Rect::new(0, 0, 80, header), "{label}");
-                    assert_eq!(r.buffer.y, header, "{label}");
-                    assert_eq!(
-                        r.buffer.height,
-                        24 - header - activity - input - 1,
-                        "{label}"
-                    );
-                    assert_eq!(r.activity.y, r.buffer.bottom(), "{label}");
-                    assert_eq!(r.activity.height, activity, "{label}");
-                    assert_eq!(
-                        r.input,
-                        Rect::new(0, r.activity.bottom(), 80, input),
-                        "{label}"
-                    );
-                    assert_eq!(r.footer, Rect::new(0, 23, 80, 1), "{label}");
+            for ivy in [0, 8] {
+                for activity in [0, 1] {
+                    for input in [INPUT_MIN_LINES, INPUT_MAX_LINES] {
+                        let r = split(area, heights(header, ivy, activity, input));
+                        let label = format!(
+                            "header {header}, ivy {ivy}, activity {activity}, input {input}"
+                        );
+                        assert_eq!(r.header, Rect::new(0, 0, 80, header), "{label}");
+                        assert_eq!(r.buffer.y, header, "{label}");
+                        assert_eq!(
+                            r.buffer.height,
+                            24 - header - ivy - activity - input - 1,
+                            "{label}"
+                        );
+                        assert_eq!(r.ivy, Rect::new(0, r.buffer.bottom(), 80, ivy), "{label}");
+                        assert_eq!(r.activity.y, r.ivy.bottom(), "{label}");
+                        assert_eq!(r.activity.height, activity, "{label}");
+                        assert_eq!(
+                            r.input,
+                            Rect::new(0, r.activity.bottom(), 80, input),
+                            "{label}"
+                        );
+                        assert_eq!(r.footer, Rect::new(0, 23, 80, 1), "{label}");
+                    }
                 }
             }
         }
     }
 
     #[test]
+    fn inline_band_heights_sum_to_the_frame_at_common_sizes() {
+        for (width, height, band) in [
+            (160, 40, 16),
+            (120, 40, 14),
+            (100, 30, 10),
+            (80, 24, 8),
+            (60, 20, 6),
+        ] {
+            let area = Rect::new(0, 0, width, height);
+            let mut heights = heights(1, band, 0, INPUT_MIN_LINES);
+            heights.ivy = clamp_ivy_height(area, heights);
+            let r = split(area, heights);
+            let total = r.header.height
+                + r.buffer.height
+                + r.ivy.height
+                + r.activity.height
+                + r.input.height
+                + r.footer.height;
+            assert_eq!(total, height, "{width}x{height}");
+            assert!(r.buffer.height > 0, "{width}x{height}");
+            assert_eq!(r.ivy.height, band, "{width}x{height}");
+        }
+    }
+
+    #[test]
+    fn an_inline_band_larger_than_the_free_rows_is_clamped_to_zero() {
+        let area = Rect::new(0, 0, 80, 5);
+        let mut heights = heights(1, 8, 0, INPUT_MIN_LINES);
+        heights.ivy = clamp_ivy_height(area, heights);
+        assert_eq!(heights.ivy, 0);
+        let r = split(area, heights);
+        assert_eq!(r.buffer.height, 0);
+        assert_eq!(r.ivy.height, 0);
+        assert_eq!(r.footer, Rect::new(0, 4, 80, 1));
+    }
+
+    #[test]
     fn a_terminal_shorter_than_the_chrome_leaves_no_buffer_rows() {
         let area = Rect::new(0, 0, 80, 5);
-        let r = split(area, heights(1, 0, INPUT_MIN_LINES));
+        let r = split(area, heights(1, 0, 0, INPUT_MIN_LINES));
         assert_eq!(r.buffer.height, 0);
         assert_eq!(r.buffer.y + r.buffer.height, r.activity.y);
     }
@@ -242,7 +306,7 @@ mod tests {
         );
         let capped = input_height_within(99, bounds);
         assert_eq!(capped, 20 + INPUT_CHROME_LINES, "max cap");
-        let r = split(Rect::new(0, 0, 80, 40), heights(0, 0, capped));
+        let r = split(Rect::new(0, 0, 80, 40), heights(0, 0, 0, capped));
         assert_eq!(r.input.height, 20 + INPUT_CHROME_LINES);
         let bounds = clamp_bounds(0, 9999);
         assert_eq!(

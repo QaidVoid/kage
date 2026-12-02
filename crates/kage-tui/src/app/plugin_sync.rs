@@ -179,6 +179,7 @@ impl App {
                         right: None,
                     })
                     .collect();
+                self.close_ivy();
                 self.plugin_overlay = Some(Box::new(OverlayPicker::new(title, picks)));
                 self.active_dialog = Some(PluginDialogState::Select { reply, items });
             }
@@ -187,6 +188,7 @@ impl App {
                 message,
                 reply,
             } => {
+                self.close_ivy();
                 self.plugin_overlay = Some(Box::new(crate::overlay::ConfirmOverlay::new(
                     title, message,
                 )));
@@ -201,6 +203,7 @@ impl App {
                 if let Some(hint) = placeholder {
                     overlay = overlay.with_placeholder(hint);
                 }
+                self.close_ivy();
                 self.plugin_overlay = Some(Box::new(overlay));
                 self.active_dialog = Some(PluginDialogState::Input { reply });
             }
@@ -213,6 +216,7 @@ impl App {
                 if let Some(text) = prefill {
                     overlay = overlay.with_prefill(text);
                 }
+                self.close_ivy();
                 self.plugin_overlay = Some(Box::new(overlay));
                 self.active_dialog = Some(PluginDialogState::Editor { reply });
             }

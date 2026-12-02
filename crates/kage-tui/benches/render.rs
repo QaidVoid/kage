@@ -117,6 +117,7 @@ fn draw(terminal: &mut Terminal<TestBackend>, buffer: &mut Buffer) {
                 &mut captured,
                 None,
                 &[],
+                None,
             );
         })
         .expect("render into test backend");

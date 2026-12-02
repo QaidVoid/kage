@@ -44,6 +44,12 @@ const PROMPT: &str = "> ";
 /// line.
 const CHROME_ROWS: u16 = 3;
 
+/// Fewest candidate rows the band keeps before it drops the separator.
+const MIN_LIST_ROWS: u16 = 3;
+
+/// Narrowest band that draws the separator rule.
+const SEPARATOR_MIN_WIDTH: u16 = 80;
+
 /// Narrowest frame that shows a preview pane.
 const PREVIEW_MIN_WIDTH: u16 = 100;
 
@@ -919,6 +925,50 @@ impl IvyPanel {
         );
     }
 
+    /// Rows the inline band reserves for a frame of `area`.
+    ///
+    /// The tiers follow the frame table: a wide frame gets a taller
+    /// band, and a narrow or short frame keeps three candidate rows.
+    #[must_use]
+    pub fn band_height(area: Rect) -> u16 {
+        let (width, height) = (area.width, area.height);
+        if width >= 160 && height >= 40 {
+            16
+        } else if width >= 120 && height >= 40 {
+            14
+        } else if width >= 100 && height >= 30 {
+            10
+        } else if width >= 80 && height >= 24 {
+            8
+        } else {
+            CHROME_ROWS + MIN_LIST_ROWS
+        }
+    }
+
+    /// Select the visible candidate on screen row `row` of `area`.
+    ///
+    /// Returns whether `row` belongs to the band. A click on the query,
+    /// separator, blank chrome or status rows is consumed without
+    /// changing the selection.
+    pub fn click(&mut self, area: Rect, row: u16) -> bool {
+        if !self.open {
+            return false;
+        }
+        let separator =
+            area.height >= CHROME_ROWS + MIN_LIST_ROWS && area.width >= SEPARATOR_MIN_WIDTH;
+        let list_start = area.y.saturating_add(if separator { 2 } else { 1 });
+        let status_row = area.y.saturating_add(area.height.saturating_sub(1));
+        if row < list_start || row >= status_row {
+            return true;
+        }
+        let offset = usize::from(row - list_start);
+        let index = self.scroll.saturating_add(offset);
+        if self.menu.is_none() && offset < self.page_rows && index < self.visible.len() {
+            self.select(index);
+        }
+        true
+    }
+
     /// Candidate rows for the available area at each size tier.
     fn list_rows(available: Rect) -> u16 {
         let (width, height) = (available.width, available.height);
@@ -931,7 +981,7 @@ impl IvyPanel {
         } else if width >= 80 && height >= 24 {
             5
         } else {
-            3
+            MIN_LIST_ROWS
         }
     }
 }
@@ -951,7 +1001,14 @@ impl OverlayWidget for IvyPanel {
         let _ = self.preview_tick(Instant::now());
         let theme = ctx.theme;
         let width = usize::from(area.width);
-        let list_rows = usize::from(area.height.saturating_sub(CHROME_ROWS).max(1));
+        let separator =
+            area.height >= CHROME_ROWS + MIN_LIST_ROWS && area.width >= SEPARATOR_MIN_WIDTH;
+        let list_rows = usize::from(
+            area.height
+                .saturating_sub(if separator { CHROME_ROWS } else { 2 })
+                .max(1),
+        )
+        .min(usize::from(Self::list_rows(ctx.viewport)));
         self.page_rows = list_rows.max(1);
         self.clamp_scroll();
 
@@ -976,9 +1033,9 @@ impl OverlayWidget for IvyPanel {
                 .set_style(Style::default().add_modifier(Modifier::REVERSED));
         }
 
-        let list_start = area.y.saturating_add(2);
+        let list_start = area.y.saturating_add(if separator { 2 } else { 1 });
         let status_row = area.y + area.height.saturating_sub(1);
-        if area.height >= 2 {
+        if separator {
             let separator_row = area.y.saturating_add(1);
             let rule = "\u{2500}".repeat(width);
             buf.set_string(
@@ -1132,6 +1189,17 @@ mod tests {
         };
         let modal = panel.measure(area);
         panel.render(modal, &mut buffer, &ctx);
+        buffer
+    }
+
+    fn render_in(panel: &mut IvyPanel, area: Rect, viewport: Rect) -> Buffer {
+        let mut buffer = Buffer::empty(area);
+        let theme = Theme::default();
+        let ctx = OverlayCtx {
+            theme: &theme,
+            viewport,
+        };
+        panel.render(area, &mut buffer, &ctx);
         buffer
     }
 
@@ -1680,6 +1748,98 @@ mod tests {
             panel.preview_state(),
             PreviewState::Ready(preview) if preview.lines == ["alpha-body"]
         ));
+    }
+
+    #[test]
+    fn band_height_matches_the_frame_tiers() {
+        for (width, height, expected) in [
+            (160, 40, 16),
+            (120, 40, 14),
+            (100, 30, 10),
+            (80, 24, 8),
+            (60, 20, 6),
+        ] {
+            let area = Rect::new(0, 0, width, height);
+            assert_eq!(IvyPanel::band_height(area), expected, "{width}x{height}");
+        }
+    }
+
+    #[test]
+    fn a_short_band_drops_the_separator_to_keep_three_candidates() {
+        let mut panel = panel();
+        let area = Rect::new(0, 0, 80, 5);
+        let viewport = Rect::new(0, 0, 80, 10);
+        let buffer = render_in(&mut panel, area, viewport);
+        assert!(row(&buffer, 1, 80).starts_with("> "));
+        assert!(row(&buffer, 2, 80).starts_with("  "));
+        assert!(row(&buffer, 3, 80).starts_with("  "));
+        assert!(row(&buffer, 4, 80).starts_with("1/3"));
+    }
+
+    #[test]
+    fn a_narrow_band_drops_the_separator_and_keeps_three_candidates() {
+        let candidates: Vec<Candidate> = (0..6)
+            .map(|index| candidate(index, &format!("file{index:02}")))
+            .collect();
+        let mut panel = IvyPanel::new("files", candidates);
+        let area = Rect::new(0, 0, 60, 6);
+        let viewport = Rect::new(0, 0, 60, 20);
+        let buffer = render_in(&mut panel, area, viewport);
+        assert!(row(&buffer, 1, 60).starts_with("> "));
+        assert!(row(&buffer, 2, 60).starts_with("  "));
+        assert!(row(&buffer, 3, 60).starts_with("  "));
+        assert_eq!(row(&buffer, 4, 60), "");
+        assert!(row(&buffer, 5, 60).starts_with("1/6"));
+    }
+
+    #[test]
+    fn a_wide_band_keeps_the_tier_candidate_rows() {
+        let candidates: Vec<Candidate> = (0..20)
+            .map(|index| candidate(index, &format!("file{index:02}")))
+            .collect();
+        let mut panel = IvyPanel::new("files", candidates);
+        let area = Rect::new(0, 0, 120, 14);
+        let viewport = Rect::new(0, 0, 120, 40);
+        let buffer = render_in(&mut panel, area, viewport);
+        assert!(row(&buffer, 2, 120).starts_with("> "));
+        assert!(row(&buffer, 11, 120).starts_with("  "));
+        assert_eq!(row(&buffer, 12, 120), "");
+        assert!(row(&buffer, 13, 120).starts_with("1/20"));
+        assert!(panel.click(area, 11));
+        assert_eq!(panel.selected_index(), 9);
+        assert!(panel.click(area, 12));
+        assert_eq!(panel.selected_index(), 9);
+    }
+
+    #[test]
+    fn clicking_the_short_band_maps_every_candidate_row() {
+        let mut panel = panel();
+        let area = Rect::new(0, 0, 80, 5);
+        assert!(panel.click(area, 1));
+        assert_eq!(panel.selected_index(), 0);
+        assert!(panel.click(area, 2));
+        assert_eq!(panel.selected_index(), 1);
+        assert!(panel.click(area, 3));
+        assert_eq!(panel.selected_index(), 2);
+        assert!(panel.click(area, 4));
+        assert_eq!(panel.selected_index(), 2);
+    }
+
+    #[test]
+    fn clicking_the_narrow_band_skips_the_blank_row() {
+        let candidates: Vec<Candidate> = (0..6)
+            .map(|index| candidate(index, &format!("file{index:02}")))
+            .collect();
+        let mut panel = IvyPanel::new("files", candidates);
+        let area = Rect::new(0, 0, 60, 6);
+        let viewport = Rect::new(0, 0, 60, 20);
+        let _ = render_in(&mut panel, area, viewport);
+        assert!(panel.click(area, 2));
+        assert_eq!(panel.selected_index(), 1);
+        assert!(panel.click(area, 4));
+        assert_eq!(panel.selected_index(), 1);
+        assert!(panel.click(area, 3));
+        assert_eq!(panel.selected_index(), 2);
     }
 
     struct GatedPreview {

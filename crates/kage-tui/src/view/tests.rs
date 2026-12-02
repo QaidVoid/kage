@@ -303,6 +303,7 @@ fn paint_frame(
                 &mut captured,
                 usage,
                 &[],
+                None,
             );
         })
         .unwrap();
@@ -1588,6 +1589,7 @@ fn cell_bg_at(cmdline: &CommandLine, area: Rect, x: u16, y: u16) -> Color {
                 &mut captured,
                 None,
                 &[],
+                None,
             );
         })
         .unwrap();
@@ -3154,6 +3156,7 @@ fn a_terminal_too_small_for_the_buffer_says_so() {
         area,
         crate::layout::Heights {
             header: 1,
+            ivy: 0,
             activity: 0,
             input: crate::layout::INPUT_MIN_LINES,
             footer: 1,
@@ -3177,6 +3180,7 @@ fn a_terminal_too_small_for_the_buffer_says_so() {
                 &mut captured,
                 None,
                 &[],
+                None,
             );
         })
         .unwrap();

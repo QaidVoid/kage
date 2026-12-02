@@ -536,6 +536,7 @@ impl App {
         let input = &self.input;
         let color_depth = self.color_depth;
         let mut pinned_area = ratatui::layout::Rect::default();
+        let mut ivy_area = ratatui::layout::Rect::default();
         let mut toast_hit = None;
         terminal
             .draw(|frame| {
@@ -552,7 +553,14 @@ impl App {
                 } else if read_only {
                     heights.input = 0;
                 }
+                let show_band =
+                    approval.is_none() && ivy.as_ref().is_some_and(|panel| panel.is_open());
+                if show_band {
+                    heights.ivy = IvyPanel::band_height(area);
+                    heights.ivy = crate::layout::clamp_ivy_height(area, heights);
+                }
                 let regions = split(area, heights);
+                ivy_area = regions.ivy;
                 let mut view_regions = regions;
                 // The completion popup anchors to the
                 // input box, below the pinned agents and pending rows.
@@ -577,6 +585,7 @@ impl App {
                     &mut captured_rows,
                     session_usage.as_ref(),
                     &live_toasts,
+                    if show_band { ivy } else { None },
                 );
                 if let Some((panel, waiting)) = approval {
                     panel.render(frame, regions.input, waiting);
@@ -608,9 +617,6 @@ impl App {
                 if let Some(help) = help_overlay {
                     crate::overlay::widget::paint_modal(frame, help, above_input);
                 }
-                if let Some(panel) = ivy.filter(|panel| panel.is_open()) {
-                    crate::overlay::widget::paint_modal(frame, panel, above_input);
-                }
                 if let Some(completion) = input_completion {
                     completion.render(frame, box_regions);
                 }
@@ -633,6 +639,7 @@ impl App {
         self.captured_rows = captured_rows;
         self.toast_hit = toast_hit;
         self.sync_toast_hover();
+        self.ivy_area = ivy_area;
         self.pinned_hits = (pinned_area.y..pinned_area.bottom())
             .zip(view::pinned_shown_agents(&agent_rows))
             .map(|(row, agent)| (row, agent.session))

@@ -84,6 +84,7 @@ impl super::App {
     /// overlay, approval panel, and context menu also own keys.
     pub(crate) fn keyboard_modal_open(&self) -> bool {
         self.modal_open()
+            || self.ivy_open()
             || self.help_overlay.is_some()
             || self.notifications_overlay.is_some()
             || self.todo_list_overlay.is_some()

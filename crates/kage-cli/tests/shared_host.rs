@@ -288,8 +288,10 @@ impl Env {
         let deadline = Instant::now() + WAIT;
         loop {
             // The only session there, wherever the layout filed it.
-            if let Ok(Some(path)) = kage_session::find_by_prefix(&dir, "") {
-                return path;
+            if let Ok(sessions) = kage_session::list(&dir)
+                && let Some(summary) = sessions.into_iter().next()
+            {
+                return summary.path;
             }
             assert!(Instant::now() < deadline, "the TUI never opened a session");
             std::thread::sleep(Duration::from_millis(50));

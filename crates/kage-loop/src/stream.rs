@@ -296,8 +296,9 @@ impl Assembler {
         }
     }
 
-    /// Sign the current thinking block with `data`, or record `data`
-    /// as an empty signed block when no unsigned block is in flight.
+    /// Sign the current thinking block with `data`. A signature that
+    /// arrives after the block closed adds nothing, so history never
+    /// gains an empty phantom block.
     fn sign_thinking(&mut self, data: String) {
         self.end_thinking();
         let signed = Some(self.signature(data, false));
@@ -305,12 +306,6 @@ impl Assembler {
             && signature.is_none()
         {
             *signature = signed;
-        } else {
-            self.blocks.push(Content::Thinking {
-                text: String::new(),
-                signature: signed,
-                duration_ms: None,
-            });
         }
     }
 
@@ -621,7 +616,7 @@ mod tests {
                 _ => false,
             })
             .collect();
-        assert_eq!(timed, [true, true, false, false, false]);
+        assert_eq!(timed, [true, true, false, false]);
         let sig = |data: &str, redacted| {
             Some(ThinkingSignature {
                 model: "m".into(),
@@ -648,13 +643,29 @@ mod tests {
                     duration_ms: None,
                 },
                 Content::Text { text: "t".into() },
-                Content::Thinking {
-                    text: String::new(),
-                    signature: sig("s2", false),
-                    duration_ms: None,
-                },
             ]
         );
+    }
+
+    #[test]
+    fn a_signature_after_a_closed_block_adds_nothing() {
+        let result = run_collect(vec![
+            Ok(ProviderEvent::ThinkingDelta { delta: "a".into() }),
+            Ok(ProviderEvent::ThinkingSignature { data: "s1".into() }),
+            Ok(ProviderEvent::TextDelta { delta: "t".into() }),
+            Ok(ProviderEvent::ThinkingSignature { data: "s2".into() }),
+            Ok(end_event()),
+        ]);
+        assert_eq!(
+            result.message.content.len(),
+            2,
+            "{:?}",
+            result.message.content
+        );
+        assert!(matches!(
+            &result.message.content[1],
+            Content::Text { text } if text == "t"
+        ));
     }
 
     #[test]

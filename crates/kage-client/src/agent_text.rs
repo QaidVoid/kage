@@ -73,12 +73,10 @@ pub fn split(text: &str) -> Option<(&str, Vec<AgentText>)> {
             .strip_prefix(tag)?
             .strip_suffix('>')?;
         let attr = |key: &str| attr(attrs, key);
-        let body = body
-            .replace(&format!("<\\/{tag}"), &format!("</{tag}"))
-            .replace("\\\\", "\\");
+        let body = unescape(body);
         parts.push(if tag == "agent" {
             AgentText::Report(Report {
-                name: attr("name")?,
+                name: unescape(&attr("name")?),
                 session: attr("session")?,
                 state: attr("state")?,
                 limit: attr("limit"),
@@ -87,7 +85,7 @@ pub fn split(text: &str) -> Option<(&str, Vec<AgentText>)> {
             })
         } else {
             AgentText::Mail {
-                from: attr("from")?,
+                from: unescape(&attr("from")?),
                 body,
             }
         });
@@ -148,6 +146,24 @@ fn attr(attrs: &str, key: &str) -> Option<String> {
     let start = padded.find(&needle)? + needle.len();
     let value = &padded[start..];
     Some(value[..value.find('"')?].to_owned())
+}
+
+/// Undo the escaping the engine writes in an attribute or body.
+fn unescape(value: &str) -> String {
+    legacy_unescape(value)
+        .replace("\\\\", "\\")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+}
+
+/// Undo the backslash escaping an older engine wrote around a closing
+/// tag, so a stored report still reads back its body.
+fn legacy_unescape(value: &str) -> String {
+    value
+        .replace("<\\/agent", "</agent")
+        .replace("<\\/message", "</message")
 }
 
 #[cfg(test)]

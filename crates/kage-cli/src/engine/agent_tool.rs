@@ -575,7 +575,7 @@ mod tests {
                 ..RunFacts::default()
             },
         );
-        assert!(out.text.contains("a <\\/agent> b"));
+        assert!(out.text.contains("a &lt;/agent&gt; b"));
         assert_eq!(out.text.matches("</agent>").count(), 1);
     }
 

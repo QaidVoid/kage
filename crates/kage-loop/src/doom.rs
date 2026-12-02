@@ -6,7 +6,8 @@
 //! fails three times in a row this module synthesizes a steering message
 //! that the loop injects into history before the next turn. Streaks are
 //! tracked per (name, input-hash) key, so failures alternating across two
-//! tools still build a streak on each.
+//! tools still build a streak on each. A success clears only the streak for
+//! the call that succeeded.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -38,16 +39,14 @@ impl DoomTracker {
         is_error: bool,
     ) -> Option<String> {
         let hash = hash_value(input);
+        let key = (name.to_owned(), hash);
 
         if !is_error {
-            // A success clears every streak: "in a row" means failures
-            // with nothing successful in between.
-            self.streaks.clear();
-            self.order.clear();
+            self.streaks.remove(&key);
+            self.order.retain(|tracked| *tracked != key);
             return None;
         }
 
-        let key = (name.to_owned(), hash);
         if !self.streaks.contains_key(&key) {
             if self.streaks.len() >= KEY_CAP
                 && let Some(oldest) = self.order.pop_front()
@@ -196,24 +195,34 @@ mod tests {
         assert_eq!(t.order.len(), 32);
     }
 
-    /// A success clears every key, keeping the "in a row" semantics across
-    /// the per-key map.
+    /// A success clears only its own key, so an unrelated failure streak
+    /// survives.
     #[test]
-    fn success_clears_every_tracked_key() {
+    fn success_clears_only_its_own_streak() {
         let mut t = DoomTracker::default();
-        let _ = t.observe("read", &serde_json::json!({"x": 1}), true);
-        let _ = t.observe("write", &serde_json::json!({"y": 2}), true);
-        let _ = t.observe("read", &serde_json::json!({"x": 1}), true);
+        let failing = serde_json::json!({"x": 1});
+        let _ = t.observe("read", &failing, true);
+        let _ = t.observe("read", &failing, true);
         assert!(
-            t.observe("read", &serde_json::json!({"x": 1}), false)
+            t.observe("write", &serde_json::json!({"y": 2}), false)
                 .is_none()
         );
-        assert!(t.streaks.is_empty());
-        assert!(t.order.is_empty());
-        // Fresh streaks after the clear.
-        assert!(
-            t.observe("read", &serde_json::json!({"x": 1}), true)
-                .is_none()
-        );
+        let msg = t.observe("read", &failing, true).expect("the read streak");
+        assert!(msg.contains("'read'"));
+        assert!(msg.contains("3 times"));
+    }
+
+    /// Alternating success and failure on the same call resets that call's
+    /// streak, so it never fires.
+    #[test]
+    fn a_success_on_the_same_call_resets_its_streak() {
+        let mut t = DoomTracker::default();
+        let input = serde_json::json!({"x": 1});
+        let _ = t.observe("read", &input, true);
+        let _ = t.observe("read", &input, true);
+        assert!(t.observe("read", &input, false).is_none());
+        assert!(t.observe("read", &input, true).is_none());
+        assert!(t.observe("read", &input, true).is_none());
+        assert!(t.observe("read", &input, true).is_some());
     }
 }

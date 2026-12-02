@@ -1072,6 +1072,9 @@ pub struct App {
     /// Session file staged for deletion while the confirm dialog in
     /// [`Self::plugin_overlay`] asks; cleared when the answer arrives.
     pending_tree_delete: Option<std::path::PathBuf>,
+    /// Destructive file-picker action waiting for the confirm dialog in
+    /// [`Self::plugin_overlay`]; cleared when the answer arrives.
+    pending_ivy_action: Option<(crate::overlay::ivy::Action, crate::overlay::ivy::Candidate)>,
     /// Engine events for the sessions this App shows. Drained between
     /// event polls.
     engine_rx: Option<std::sync::mpsc::Receiver<kage_core::protocol::Envelope>>,

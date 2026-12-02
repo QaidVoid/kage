@@ -75,6 +75,9 @@ impl App {
                 needs_redraw = true;
             }
             let now = Instant::now();
+            if self.tick_ivy_preview(now) {
+                needs_redraw = true;
+            }
             if self.escalation.is_some_and(|(_, until)| until <= now) {
                 self.escalation = None;
                 needs_redraw = true;
@@ -159,6 +162,9 @@ impl App {
                 deadline = deadline.min(until);
             }
             if let Some(at) = reparse_at {
+                deadline = deadline.min(at);
+            }
+            if let Some(at) = self.ivy_preview_deadline() {
                 deadline = deadline.min(at);
             }
             if let Some(event) = wait(input.events(), &mut engine, deadline, last_draw + FRAME) {

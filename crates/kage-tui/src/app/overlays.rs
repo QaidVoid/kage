@@ -1019,6 +1019,7 @@ impl App {
             OverlayAction::Close => {
                 self.plugin_overlay = None;
                 self.pending_tree_delete = None;
+                self.pending_ivy_action = None;
                 if let Some(state) = self.active_dialog.take() {
                     let answer = state.cancelled();
                     let _ = state.reply().send(answer);
@@ -1026,6 +1027,12 @@ impl App {
             }
             OverlayAction::Resolve(value) => {
                 self.plugin_overlay = None;
+                if let Some((action, candidate)) = self.pending_ivy_action.take() {
+                    if value.as_bool() == Some(true) {
+                        self.perform_ivy_action(action, &candidate);
+                    }
+                    return None;
+                }
                 if let Some(path) = self.pending_tree_delete.take() {
                     if value.as_bool() == Some(true) {
                         let _ = self.send_request(RunRequest::DeleteSession(path));

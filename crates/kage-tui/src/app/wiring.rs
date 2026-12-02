@@ -109,6 +109,7 @@ impl App {
             plugin_overlay: None,
             active_dialog: None,
             pending_tree_delete: None,
+            pending_ivy_action: None,
             engine_rx: None,
             active_session: None,
             agents: kage_core::protocol::AgentTree::default(),

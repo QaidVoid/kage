@@ -1,13 +1,20 @@
-//! Modal file picker with a query line, a scored candidate list, and a
-//! status line.
+//! Modal file picker with a query line, a scored candidate list, a
+//! preview pane, and an action menu.
 //!
 //! The panel is a [`crate::overlay::widget::OverlayWidget`] so the App
 //! can paint it over the area above the input. Filtering uses the
-//! scored matcher in [`r#match`], and the rows come from the candidate
-//! model in [`model`].
+//! scored matcher in [`r#match`], the rows come from the candidate
+//! model in [`model`], previews load through [`preview`], and the
+//! per-kind actions live in [`actions`].
 
+pub mod actions;
 pub mod r#match;
 pub mod model;
+pub mod preview;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Instant;
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -19,10 +26,15 @@ use crate::overlay::completion::FILE_RESULT_CAP;
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
 use crate::view::{UnicodeWidthStr as _, truncate_to_width};
 
+pub use actions::{Action, ActionMenu, actions_for, actions_for_candidate, default_action};
 pub use r#match::{Match, Scheme, highlight_ranges, score, sort_candidates};
 pub use model::{
     ActionId, ActionSpec, Candidate, CandidateId, CandidateKind, CandidatePayload, PreviewSpec,
     from_autocomplete_items, from_pick_items,
+};
+pub use preview::{
+    FsPreviewSource, PREVIEW_DELAY, Preview, PreviewError, PreviewLimit, PreviewLoader,
+    PreviewSource, PreviewState,
 };
 
 /// Prompt shown before the query.
@@ -32,8 +44,37 @@ const PROMPT: &str = "> ";
 /// line.
 const CHROME_ROWS: u16 = 3;
 
+/// Narrowest frame that shows a preview pane.
+const PREVIEW_MIN_WIDTH: u16 = 100;
+
+/// Shortest frame that shows a preview pane.
+const PREVIEW_MIN_HEIGHT: u16 = 24;
+
+/// Narrowest candidate column beside a preview.
+const PREVIEW_MIN_LIST_WIDTH: u16 = 40;
+
+/// Narrowest preview column.
+const PREVIEW_MIN_WIDTH_PANE: u16 = 35;
+
+/// What one key did to the panel.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IvyOutcome {
+    /// The key was consumed and the panel stays as it was.
+    Stay,
+    /// Close the panel without accepting a candidate.
+    Close,
+    /// Accept these candidates in list order.
+    Accept(Vec<Candidate>),
+    /// Run a secondary action for one candidate.
+    Action {
+        /// The action to run.
+        action: Action,
+        /// The candidate the action belongs to.
+        candidate: Box<Candidate>,
+    },
+}
+
 /// A modal picker over a scored candidate list.
-#[derive(Debug)]
 pub struct IvyPanel {
     source: String,
     all: Vec<Candidate>,
@@ -44,6 +85,13 @@ pub struct IvyPanel {
     scroll: usize,
     page_rows: usize,
     open: bool,
+    multi_select: bool,
+    marked: HashSet<CandidateId>,
+    menu: Option<ActionMenu>,
+    preview_choice: Option<bool>,
+    preview: PreviewLoader,
+    preview_key: Option<(CandidateId, PreviewSpec)>,
+    preview_due: Option<Instant>,
 }
 
 impl IvyPanel {
@@ -60,19 +108,48 @@ impl IvyPanel {
             scroll: 0,
             page_rows: 5,
             open: true,
+            multi_select: false,
+            marked: HashSet::new(),
+            menu: None,
+            preview_choice: None,
+            preview: PreviewLoader::new(Arc::new(FsPreviewSource), PreviewLimit::default()),
+            preview_key: None,
+            preview_due: None,
         };
         panel.refresh();
         panel
     }
 
+    /// Enable or disable multi-select for this panel.
+    ///
+    /// Only file and session candidates support marking; other
+    /// surfaces keep single-select behavior.
+    #[must_use]
+    pub fn with_multi_select(mut self, multi_select: bool) -> Self {
+        self.multi_select = multi_select && self.multi_select_supported();
+        self
+    }
+
+    /// Replace the preview source, keeping the panel state.
+    #[must_use]
+    pub fn with_preview_source(mut self, source: Arc<dyn PreviewSource>) -> Self {
+        self.preview = PreviewLoader::new(source, PreviewLimit::default());
+        self
+    }
+
     /// Open the panel again, keeping the query and the selection.
     pub fn open(&mut self) {
         self.open = true;
+        self.schedule_preview();
     }
 
     /// Close the panel without clearing the query or the selection.
     pub fn close(&mut self) {
         self.open = false;
+        self.menu = None;
+        self.preview.cancel();
+        self.preview_key = None;
+        self.preview_due = None;
     }
 
     /// Whether the panel currently owns keys and paints.
@@ -105,11 +182,64 @@ impl IvyPanel {
         &self.visible
     }
 
+    /// Whether multi-select is enabled.
+    #[must_use]
+    pub fn multi_select(&self) -> bool {
+        self.multi_select
+    }
+
+    /// The candidates marked with Tab, in no particular order.
+    #[must_use]
+    pub fn marked_ids(&self) -> Vec<CandidateId> {
+        self.marked.iter().copied().collect()
+    }
+
+    /// The open action menu, if any.
+    #[must_use]
+    pub fn menu(&self) -> Option<&ActionMenu> {
+        self.menu.as_ref()
+    }
+
+    /// The state of the preview for the selected row.
+    #[must_use]
+    pub fn preview_state(&self) -> &PreviewState {
+        self.preview.state()
+    }
+
+    /// The instant the next preview should start, if one waits.
+    #[must_use]
+    pub fn preview_deadline(&self) -> Option<Instant> {
+        self.preview_due.filter(|_| self.preview_active())
+    }
+
     /// Replace the rows, keeping the query and the selection where
     /// possible.
     pub fn set_candidates(&mut self, candidates: Vec<Candidate>) {
         self.all = candidates;
+        if self.multi_select && !self.multi_select_supported() {
+            self.multi_select = false;
+            self.marked.clear();
+        }
+        let ids: HashSet<CandidateId> = self.all.iter().map(|candidate| candidate.id).collect();
+        self.marked.retain(|id| ids.contains(id));
         self.refresh();
+    }
+
+    /// Advance preview loading by `now`. Returns whether the visible
+    /// state changed.
+    pub fn preview_tick(&mut self, now: Instant) -> bool {
+        let mut changed = self.preview.poll();
+        if !self.preview_active() {
+            return changed;
+        }
+        if self.preview_due.is_some_and(|due| now >= due) {
+            self.preview_due = None;
+            if let Some((_, spec)) = self.selected_key() {
+                self.preview.request(spec);
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn refresh(&mut self) {
@@ -127,7 +257,87 @@ impl IvyPanel {
         if self.selected >= self.visible.len() {
             self.selected = self.visible.len().saturating_sub(1);
         }
+        self.menu = None;
         self.clamp_scroll();
+        self.schedule_preview();
+    }
+
+    fn selected_key(&self) -> Option<(CandidateId, PreviewSpec)> {
+        let candidate = self.visible.get(self.selected)?;
+        candidate.preview.clone().map(|spec| (candidate.id, spec))
+    }
+
+    fn preview_active(&self) -> bool {
+        self.preview_enabled() && self.menu.is_none() && self.selected_key().is_some()
+    }
+
+    fn preview_enabled(&self) -> bool {
+        self.preview_choice
+            .unwrap_or_else(|| Self::preview_default(&self.all))
+    }
+
+    fn preview_default(candidates: &[Candidate]) -> bool {
+        candidates.iter().any(|candidate| {
+            matches!(
+                candidate.kind,
+                CandidateKind::ExactFile | CandidateKind::File
+            ) && candidate.preview.is_some()
+        })
+    }
+
+    fn multi_select_supported(&self) -> bool {
+        self.all.iter().all(|candidate| {
+            matches!(
+                candidate.kind,
+                CandidateKind::ExactFile | CandidateKind::File | CandidateKind::Session
+            )
+        })
+    }
+
+    fn schedule_preview(&mut self) {
+        let key = self.selected_key();
+        if key == self.preview_key {
+            return;
+        }
+        self.preview.cancel();
+        self.preview_key = key;
+        self.preview_due = if self.preview_active() {
+            Some(Instant::now() + PREVIEW_DELAY)
+        } else {
+            None
+        };
+    }
+
+    fn toggle_preview(&mut self) {
+        if !self.preview_capable() {
+            return;
+        }
+        self.preview_choice = Some(!self.preview_enabled());
+        self.preview_key = None;
+        self.schedule_preview();
+    }
+
+    fn preview_capable(&self) -> bool {
+        self.visible
+            .iter()
+            .any(|candidate| candidate.preview.is_some())
+    }
+
+    fn open_menu(&mut self) {
+        let Some(candidate) = self.visible.get(self.selected).cloned() else {
+            return;
+        };
+        self.menu = ActionMenu::new(&candidate);
+        if self.menu.is_some() {
+            self.preview.cancel();
+            self.preview_key = None;
+            self.preview_due = None;
+        }
+    }
+
+    fn close_menu(&mut self) {
+        self.menu = None;
+        self.schedule_preview();
     }
 
     fn clamp_scroll(&mut self) {
@@ -149,6 +359,7 @@ impl IvyPanel {
             self.selected = index.min(self.visible.len() - 1);
         }
         self.clamp_scroll();
+        self.schedule_preview();
     }
 
     fn move_next(&mut self) {
@@ -219,36 +430,357 @@ impl IvyPanel {
         self.refresh();
     }
 
-    fn resolve(&self) -> Option<OverlayAction> {
-        let candidate = self.visible.get(self.selected)?;
-        if candidate.disabled.is_some() {
-            return None;
+    fn accepted_candidates(&self) -> Vec<Candidate> {
+        if self.multi_select && !self.marked.is_empty() {
+            self.visible
+                .iter()
+                .filter(|candidate| {
+                    self.marked.contains(&candidate.id) && candidate.disabled.is_none()
+                })
+                .cloned()
+                .collect()
+        } else {
+            self.visible
+                .get(self.selected)
+                .filter(|candidate| candidate.disabled.is_none())
+                .cloned()
+                .into_iter()
+                .collect()
         }
-        let value = match &candidate.payload {
-            CandidatePayload::Path(path) | CandidatePayload::Session(path) => {
-                path.to_string_lossy().into_owned()
-            }
-            CandidatePayload::Text(text) => text.clone(),
-            CandidatePayload::Index(index) => index.to_string(),
-        };
-        Some(OverlayAction::Resolve(serde_json::Value::String(value)))
     }
 
+    fn accept_current(&self) -> IvyOutcome {
+        let accepted = self.accepted_candidates();
+        if accepted.is_empty() {
+            IvyOutcome::Stay
+        } else {
+            IvyOutcome::Accept(accepted)
+        }
+    }
+
+    fn accept_default(&mut self) -> IvyOutcome {
+        let Some(candidate) = self.visible.get(self.selected).cloned() else {
+            return IvyOutcome::Stay;
+        };
+        if candidate.disabled.is_some() {
+            return IvyOutcome::Stay;
+        }
+        let Some(spec) = actions_for_candidate(&candidate).into_iter().next() else {
+            return IvyOutcome::Stay;
+        };
+        if !spec.enabled {
+            return IvyOutcome::Stay;
+        }
+        let Some(action) = Action::from_id(spec.id.0) else {
+            return IvyOutcome::Stay;
+        };
+        if action == Action::Accept {
+            self.accept_current()
+        } else {
+            IvyOutcome::Action {
+                action,
+                candidate: Box::new(candidate),
+            }
+        }
+    }
+
+    fn toggle_mark_and_advance(&mut self) {
+        if let Some(candidate) = self.visible.get(self.selected) {
+            let id = candidate.id;
+            if !self.marked.remove(&id) {
+                self.marked.insert(id);
+            }
+        }
+        self.move_next();
+    }
+
+    fn mark_all(&mut self) {
+        if !self.multi_select {
+            return;
+        }
+        for candidate in &self.visible {
+            self.marked.insert(candidate.id);
+        }
+    }
+
+    fn has_secondary(&self) -> bool {
+        self.visible
+            .get(self.selected)
+            .is_some_and(|candidate| actions_for_candidate(candidate).len() > 1)
+    }
+
+    fn handle_menu_key(&mut self, key: KeyEvent) -> IvyOutcome {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && matches!(key.code, KeyCode::Char('c')) {
+            return IvyOutcome::Close;
+        }
+        if ctrl && matches!(key.code, KeyCode::Char('g')) {
+            self.clear_query();
+            self.marked.clear();
+            return IvyOutcome::Close;
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.close_menu();
+                IvyOutcome::Stay
+            }
+            KeyCode::Enter => {
+                let Some(menu) = self.menu.as_ref() else {
+                    return IvyOutcome::Stay;
+                };
+                let Some(spec) = menu.selected_spec().cloned() else {
+                    return IvyOutcome::Stay;
+                };
+                if !spec.enabled {
+                    return IvyOutcome::Stay;
+                }
+                let Some(action) = Action::from_id(spec.id.0) else {
+                    return IvyOutcome::Stay;
+                };
+                let candidate = Box::new(menu.candidate().clone());
+                self.close_menu();
+                if action == Action::Accept {
+                    self.accept_current()
+                } else {
+                    IvyOutcome::Action { action, candidate }
+                }
+            }
+            KeyCode::Up => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.previous();
+                }
+                IvyOutcome::Stay
+            }
+            KeyCode::Down => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.next();
+                }
+                IvyOutcome::Stay
+            }
+            KeyCode::Home => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.first();
+                }
+                IvyOutcome::Stay
+            }
+            KeyCode::End => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.last();
+                }
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('p' | 'k') if ctrl => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.previous();
+                }
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('n' | 'j') if ctrl => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.next();
+                }
+                IvyOutcome::Stay
+            }
+            _ => IvyOutcome::Stay,
+        }
+    }
+
+    /// Drive the panel by one key event.
+    #[expect(clippy::too_many_lines, reason = "the panel key map")]
+    pub fn handle_key(&mut self, key: KeyEvent) -> IvyOutcome {
+        if key.kind != KeyEventKind::Press {
+            return IvyOutcome::Stay;
+        }
+        if self.menu.is_some() {
+            return self.handle_menu_key(key);
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => IvyOutcome::Close,
+            KeyCode::Char('c') if ctrl => IvyOutcome::Close,
+            KeyCode::Char('g') if ctrl => {
+                self.clear_query();
+                self.marked.clear();
+                IvyOutcome::Close
+            }
+            KeyCode::Char('o') if alt => {
+                self.open_menu();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('s') if ctrl => {
+                self.toggle_preview();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('a') if alt => {
+                self.mark_all();
+                IvyOutcome::Stay
+            }
+            KeyCode::Enter => self.accept_default(),
+            KeyCode::Tab => {
+                if self.multi_select {
+                    self.toggle_mark_and_advance();
+                    IvyOutcome::Stay
+                } else {
+                    self.accept_default()
+                }
+            }
+            KeyCode::Down => {
+                self.move_next();
+                IvyOutcome::Stay
+            }
+            KeyCode::Up => {
+                self.move_previous();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('n' | 'j') if ctrl => {
+                self.move_next();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('p' | 'k') if ctrl => {
+                self.move_previous();
+                IvyOutcome::Stay
+            }
+            KeyCode::Home => {
+                self.select(0);
+                IvyOutcome::Stay
+            }
+            KeyCode::End => {
+                self.select(self.visible.len().saturating_sub(1));
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('<') if alt => {
+                self.select(0);
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('>') if alt => {
+                self.select(self.visible.len().saturating_sub(1));
+                IvyOutcome::Stay
+            }
+            KeyCode::PageDown => {
+                self.page_forward();
+                IvyOutcome::Stay
+            }
+            KeyCode::PageUp => {
+                self.page_back();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('v') if ctrl => {
+                self.page_forward();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('v') if alt => {
+                self.page_back();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('a') if ctrl => {
+                self.cursor = 0;
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('e') if ctrl => {
+                self.cursor = self.query.len();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('l') if ctrl => {
+                self.clear_query();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('w') if ctrl => {
+                self.delete_word_before_cursor();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.delete_to_start();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char('y') if ctrl => IvyOutcome::Stay,
+            KeyCode::Backspace => {
+                self.delete_before_cursor();
+                IvyOutcome::Stay
+            }
+            KeyCode::Char(character) if !ctrl && !alt => {
+                let mut text = String::new();
+                text.push(character);
+                self.insert(&text);
+                IvyOutcome::Stay
+            }
+            _ => IvyOutcome::Stay,
+        }
+    }
+
+    fn preview_visible(&self, viewport: Rect) -> bool {
+        self.preview_active()
+            && viewport.width >= PREVIEW_MIN_WIDTH
+            && viewport.height >= PREVIEW_MIN_HEIGHT
+    }
+
+    fn preview_area(&self, area: Rect, viewport: Rect) -> Option<Rect> {
+        if !self.preview_visible(viewport) {
+            return None;
+        }
+        let wanted = if area.width >= 160 {
+            area.width / 2
+        } else {
+            area.width * 45 / 100
+        };
+        let preview_width = wanted
+            .max(PREVIEW_MIN_WIDTH_PANE)
+            .min(area.width.saturating_sub(PREVIEW_MIN_LIST_WIDTH + 1));
+        if preview_width < PREVIEW_MIN_WIDTH_PANE {
+            return None;
+        }
+        let list_width = area.width.saturating_sub(preview_width + 1);
+        if list_width < PREVIEW_MIN_LIST_WIDTH {
+            return None;
+        }
+        Some(Rect::new(
+            area.x + list_width + 1,
+            area.y + 2,
+            preview_width,
+            area.height.saturating_sub(2),
+        ))
+    }
+
+    fn status_text(&self) -> String {
+        if self.menu.is_some() {
+            let count = self.menu.as_ref().map_or(0, |menu| menu.actions().len());
+            return format!("{count} actions \u{b7} enter to run \u{b7} esc to go back");
+        }
+        let mut status = if self.visible.is_empty() {
+            "no matches".to_owned()
+        } else {
+            format!("{}/{}", self.selected + 1, self.visible.len())
+        };
+        if self.multi_select {
+            status.push_str(" \u{b7} TAB select");
+        }
+        if self.has_secondary() {
+            status.push_str(" \u{b7} M-o actions");
+        }
+        if !self.source.is_empty() {
+            status.push_str(" \u{b7} ");
+            status.push_str(&self.source);
+        }
+        status
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the pane geometry and the theme")]
     fn render_list(
         &self,
         area: Rect,
+        list_width: usize,
         list_start: u16,
         list_rows: usize,
         status_row: u16,
         buf: &mut Buffer,
         theme: &crate::theme::Theme,
     ) {
-        let width = usize::from(area.width);
         let selected_style = Style::default()
             .fg(theme.overlay_selected_fg)
             .bg(theme.overlay_selected_bg)
             .add_modifier(Modifier::BOLD);
         let plain_style = Style::default().fg(theme.overlay_fg);
+        let muted_style = Style::default().fg(theme.muted_fg);
         for (offset, candidate) in self
             .visible
             .iter()
@@ -261,14 +793,23 @@ impl IvyPanel {
                 break;
             }
             let selected = offset == self.selected;
-            let marker = if selected { "> " } else { "  " };
+            let marked = self.marked.contains(&candidate.id);
+            let prefix = if selected {
+                "> "
+            } else if marked {
+                "* "
+            } else {
+                "  "
+            };
             let style = if selected {
                 selected_style
+            } else if candidate.disabled.is_some() {
+                muted_style
             } else {
                 plain_style
             };
-            buf.set_string(area.x, row, marker, style);
-            let label_width = width.saturating_sub(marker.width());
+            buf.set_string(area.x, row, prefix, style);
+            let label_width = list_width.saturating_sub(prefix.width());
             let matched = score(&self.query, &candidate.label, Scheme::Path);
             let ranges = matched
                 .as_ref()
@@ -276,7 +817,7 @@ impl IvyPanel {
                 .unwrap_or_default();
             let mut x = area
                 .x
-                .saturating_add(u16::try_from(marker.width()).unwrap_or(2));
+                .saturating_add(u16::try_from(prefix.width()).unwrap_or(2));
             let mut used = 0_usize;
             for (start, grapheme) in candidate.label.grapheme_indices(true) {
                 let grapheme_width = grapheme.width();
@@ -297,6 +838,70 @@ impl IvyPanel {
         }
     }
 
+    fn render_menu(
+        &self,
+        area: Rect,
+        list_start: u16,
+        status_row: u16,
+        buf: &mut Buffer,
+        theme: &crate::theme::Theme,
+    ) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        let width = usize::from(area.width);
+        let header = truncate_to_width(menu.candidate().label.as_str(), width, "");
+        buf.set_string(
+            area.x,
+            list_start,
+            &header,
+            Style::default()
+                .fg(theme.overlay_fg)
+                .add_modifier(Modifier::BOLD),
+        );
+        let actions_start = list_start.saturating_add(1);
+        let rows = usize::from(status_row.saturating_sub(actions_start));
+        let selected_style = Style::default()
+            .fg(theme.overlay_selected_fg)
+            .bg(theme.overlay_selected_bg)
+            .add_modifier(Modifier::BOLD);
+        let plain_style = Style::default().fg(theme.overlay_fg);
+        let muted_style = Style::default().fg(theme.muted_fg);
+        let first = menu.selected().saturating_sub(rows.saturating_sub(1));
+        for (index, action) in menu.actions().iter().enumerate().skip(first).take(rows) {
+            let row = actions_start.saturating_add(u16::try_from(index - first).unwrap_or(0));
+            let selected = index == menu.selected();
+            let marker = if selected { "> " } else { "  " };
+            let style = if selected {
+                selected_style
+            } else if action.enabled {
+                plain_style
+            } else {
+                muted_style
+            };
+            buf.set_string(area.x, row, marker, style);
+            let label = truncate_to_width(&action.label, width.saturating_sub(2), "");
+            buf.set_string(area.x.saturating_add(2), row, &label, style);
+        }
+    }
+
+    fn render_preview(&self, area: Rect, buf: &mut Buffer, theme: &crate::theme::Theme) {
+        let width = usize::from(area.width);
+        let style = Style::default().fg(theme.muted_fg);
+        let lines: Vec<String> = match self.preview.state() {
+            PreviewState::Ready(preview) => preview.lines.clone(),
+            PreviewState::Failed(error) => vec![error.clone()],
+            PreviewState::Loading => vec!["loading".to_owned()],
+            PreviewState::Idle if self.preview_due.is_some() => vec!["loading".to_owned()],
+            PreviewState::Idle => Vec::new(),
+        };
+        for (offset, line) in lines.iter().take(usize::from(area.height)).enumerate() {
+            let row = area.y.saturating_add(u16::try_from(offset).unwrap_or(0));
+            let text = truncate_to_width(line, width, "");
+            buf.set_string(area.x, row, &text, style);
+        }
+    }
+
     fn render_status(
         &self,
         area: Rect,
@@ -305,17 +910,7 @@ impl IvyPanel {
         buf: &mut Buffer,
         theme: &crate::theme::Theme,
     ) {
-        let status = if self.visible.is_empty() {
-            format!("no matches \u{b7} {}", self.source)
-        } else {
-            format!(
-                "{}/{} \u{b7} {}",
-                self.selected + 1,
-                self.visible.len(),
-                self.source
-            )
-        };
-        let status = truncate_to_width(&status, width, "");
+        let status = truncate_to_width(&self.status_text(), width, "");
         buf.set_string(
             area.x,
             status_row,
@@ -353,6 +948,7 @@ impl OverlayWidget for IvyPanel {
         if area.height == 0 || area.width == 0 {
             return;
         }
+        let _ = self.preview_tick(Instant::now());
         let theme = ctx.theme;
         let width = usize::from(area.width);
         let list_rows = usize::from(area.height.saturating_sub(CHROME_ROWS).max(1));
@@ -392,106 +988,51 @@ impl OverlayWidget for IvyPanel {
                 Style::default().fg(theme.muted_fg),
             );
         }
-        self.render_list(area, list_start, list_rows, status_row, buf, theme);
-        if area.height >= 2 {
+        if self.menu.is_some() {
+            self.render_menu(area, list_start, status_row, buf, theme);
             self.render_status(area, status_row, width, buf, theme);
+            return;
+        }
+        let preview_area = self.preview_area(area, ctx.viewport);
+        let list_width = preview_area.map_or(area.width, |preview| {
+            preview.x.saturating_sub(area.x).saturating_sub(1)
+        });
+        self.render_list(
+            area,
+            usize::from(list_width),
+            list_start,
+            list_rows,
+            status_row,
+            buf,
+            theme,
+        );
+        if let Some(preview) = preview_area {
+            self.render_preview(preview, buf, theme);
+        }
+        if area.height >= 2 {
+            self.render_status(area, status_row, usize::from(list_width), buf, theme);
         }
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> OverlayAction {
-        if key.kind != KeyEventKind::Press {
-            return OverlayAction::Stay;
-        }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        match key.code {
-            KeyCode::Esc => OverlayAction::Close,
-            KeyCode::Char('c') if ctrl => OverlayAction::Close,
-            KeyCode::Char('g') if ctrl => {
-                self.clear_query();
-                OverlayAction::Close
+        match IvyPanel::handle_key(self, key) {
+            IvyOutcome::Stay => OverlayAction::Stay,
+            IvyOutcome::Close => OverlayAction::Close,
+            IvyOutcome::Accept(candidates) => {
+                let values: Vec<serde_json::Value> = candidates
+                    .iter()
+                    .map(|candidate| serde_json::Value::String(candidate_value(candidate)))
+                    .collect();
+                if values.len() == 1 {
+                    OverlayAction::Resolve(values[0].clone())
+                } else {
+                    OverlayAction::Resolve(serde_json::Value::Array(values))
+                }
             }
-            KeyCode::Enter | KeyCode::Tab => self.resolve().unwrap_or(OverlayAction::Stay),
-            KeyCode::Down => {
-                self.move_next();
-                OverlayAction::Stay
-            }
-            KeyCode::Up => {
-                self.move_previous();
-                OverlayAction::Stay
-            }
-            KeyCode::Char('n' | 'j') if ctrl => {
-                self.move_next();
-                OverlayAction::Stay
-            }
-            KeyCode::Char('p' | 'k') if ctrl => {
-                self.move_previous();
-                OverlayAction::Stay
-            }
-            KeyCode::Home => {
-                self.select(0);
-                OverlayAction::Stay
-            }
-            KeyCode::End => {
-                self.select(self.visible.len().saturating_sub(1));
-                OverlayAction::Stay
-            }
-            KeyCode::Char('<') if alt => {
-                self.select(0);
-                OverlayAction::Stay
-            }
-            KeyCode::Char('>') if alt => {
-                self.select(self.visible.len().saturating_sub(1));
-                OverlayAction::Stay
-            }
-            KeyCode::PageDown => {
-                self.page_forward();
-                OverlayAction::Stay
-            }
-            KeyCode::PageUp => {
-                self.page_back();
-                OverlayAction::Stay
-            }
-            KeyCode::Char('v') if ctrl => {
-                self.page_forward();
-                OverlayAction::Stay
-            }
-            KeyCode::Char('v') if alt => {
-                self.page_back();
-                OverlayAction::Stay
-            }
-            KeyCode::Char('a') if ctrl => {
-                self.cursor = 0;
-                OverlayAction::Stay
-            }
-            KeyCode::Char('e') if ctrl => {
-                self.cursor = self.query.len();
-                OverlayAction::Stay
-            }
-            KeyCode::Char('l') if ctrl => {
-                self.clear_query();
-                OverlayAction::Stay
-            }
-            KeyCode::Char('w') if ctrl => {
-                self.delete_word_before_cursor();
-                OverlayAction::Stay
-            }
-            KeyCode::Char('u') if ctrl => {
-                self.delete_to_start();
-                OverlayAction::Stay
-            }
-            KeyCode::Char('y') if ctrl => OverlayAction::Stay,
-            KeyCode::Backspace => {
-                self.delete_before_cursor();
-                OverlayAction::Stay
-            }
-            KeyCode::Char(character) if !ctrl && !alt => {
-                let mut text = String::new();
-                text.push(character);
-                self.insert(&text);
-                OverlayAction::Stay
-            }
-            _ => OverlayAction::Stay,
+            IvyOutcome::Action { action, candidate } => OverlayAction::Resolve(serde_json::json!({
+                "action": action.id().0,
+                "candidate": candidate_value(&candidate),
+            })),
         }
     }
 
@@ -506,12 +1047,28 @@ impl OverlayWidget for IvyPanel {
     }
 
     fn footer_hint(&self) -> &'static str {
-        "type to filter \u{b7} enter to insert \u{b7} esc to dismiss"
+        if self.menu.is_some() {
+            "enter to run \u{b7} esc to go back"
+        } else {
+            "type to filter \u{b7} enter to insert \u{b7} esc to dismiss"
+        }
+    }
+}
+
+fn candidate_value(candidate: &Candidate) -> String {
+    match &candidate.payload {
+        CandidatePayload::Path(path) | CandidatePayload::Session(path) => {
+            path.to_string_lossy().into_owned()
+        }
+        CandidatePayload::Text(text) => text.clone(),
+        CandidatePayload::Index(index) => index.to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crossbeam_channel::{Receiver, Sender, unbounded};
+
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::layout::Rect;
 
@@ -536,6 +1093,12 @@ mod tests {
         }
     }
 
+    fn preview_candidate(index: u64, label: &str, text: &str) -> Candidate {
+        let mut row = candidate(index, label);
+        row.preview = Some(PreviewSpec::Text(text.to_owned()));
+        row
+    }
+
     fn panel() -> IvyPanel {
         IvyPanel::new(
             "files",
@@ -553,6 +1116,10 @@ mod tests {
 
     fn ctrl(character: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL)
+    }
+
+    fn alt(character: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(character), KeyModifiers::ALT)
     }
 
     fn render(panel: &mut IvyPanel, width: u16, height: u16) -> Buffer {
@@ -576,6 +1143,32 @@ mod tests {
             .to_owned()
     }
 
+    fn accepted(outcome: IvyOutcome) -> Vec<String> {
+        match outcome {
+            IvyOutcome::Accept(candidates) => candidates
+                .iter()
+                .map(|candidate| candidate.label.clone())
+                .collect(),
+            other => panic!("expected accept, got {other:?}"),
+        }
+    }
+
+    fn wait_for_preview(panel: &mut IvyPanel) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            panel.preview_tick(Instant::now());
+            if matches!(panel.preview_state(), PreviewState::Ready(_)) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "preview did not finish: {:?}",
+                panel.preview_state()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn render_shows_the_query_rows_and_status() {
         let mut panel = panel();
@@ -584,7 +1177,7 @@ mod tests {
         assert!(row(&buffer, 17, 80).starts_with('\u{2500}'));
         assert!(row(&buffer, 18, 80).starts_with("> beta"));
         assert!(row(&buffer, 19, 80).starts_with("  alpha"));
-        assert_eq!(row(&buffer, 23, 80), "1/3 \u{b7} files");
+        assert_eq!(row(&buffer, 23, 80), "1/3 \u{b7} M-o actions \u{b7} files");
     }
 
     #[test]
@@ -618,31 +1211,28 @@ mod tests {
         for character in "gam".chars() {
             assert_eq!(
                 panel.handle_key(key(KeyCode::Char(character))),
-                OverlayAction::Stay
+                IvyOutcome::Stay
             );
         }
         assert_eq!(panel.visible().len(), 1);
         assert_eq!(panel.visible()[0].label, "gamma");
-        assert_eq!(
-            panel.handle_key(key(KeyCode::Enter)),
-            OverlayAction::Resolve(serde_json::Value::String("gamma".into()))
-        );
+        assert_eq!(accepted(panel.handle_key(key(KeyCode::Enter))), ["gamma"]);
     }
 
     #[test]
     fn navigation_moves_the_selection_without_changing_the_query() {
         let mut panel = panel();
-        assert_eq!(panel.handle_key(ctrl('n')), OverlayAction::Stay);
+        assert_eq!(panel.handle_key(ctrl('n')), IvyOutcome::Stay);
         assert_eq!(panel.selected_index(), 1);
-        assert_eq!(panel.handle_key(key(KeyCode::Down)), OverlayAction::Stay);
+        assert_eq!(panel.handle_key(key(KeyCode::Down)), IvyOutcome::Stay);
         assert_eq!(panel.selected_index(), 2);
-        assert_eq!(panel.handle_key(key(KeyCode::Down)), OverlayAction::Stay);
+        assert_eq!(panel.handle_key(key(KeyCode::Down)), IvyOutcome::Stay);
         assert_eq!(panel.selected_index(), 2);
-        assert_eq!(panel.handle_key(ctrl('p')), OverlayAction::Stay);
+        assert_eq!(panel.handle_key(ctrl('p')), IvyOutcome::Stay);
         assert_eq!(panel.selected_index(), 1);
-        assert_eq!(panel.handle_key(key(KeyCode::Home)), OverlayAction::Stay);
+        assert_eq!(panel.handle_key(key(KeyCode::Home)), IvyOutcome::Stay);
         assert_eq!(panel.selected_index(), 0);
-        assert_eq!(panel.handle_key(key(KeyCode::End)), OverlayAction::Stay);
+        assert_eq!(panel.handle_key(key(KeyCode::End)), IvyOutcome::Stay);
         assert_eq!(panel.selected_index(), 2);
         assert_eq!(panel.query(), "");
     }
@@ -681,12 +1271,25 @@ mod tests {
         for character in "al".chars() {
             panel.handle_key(key(KeyCode::Char(character)));
         }
-        assert_eq!(panel.handle_key(key(KeyCode::Esc)), OverlayAction::Close);
+        assert_eq!(panel.handle_key(key(KeyCode::Esc)), IvyOutcome::Close);
         assert_eq!(panel.query(), "al");
 
         panel.open();
-        assert_eq!(panel.handle_key(ctrl('g')), OverlayAction::Close);
+        assert_eq!(panel.handle_key(ctrl('g')), IvyOutcome::Close);
         assert_eq!(panel.query(), "");
+    }
+
+    #[test]
+    fn esc_keeps_the_marked_set_and_ctrl_g_clears_it() {
+        let mut panel = panel().with_multi_select(true);
+        panel.handle_key(key(KeyCode::Tab));
+        assert_eq!(panel.marked_ids().len(), 1);
+        assert_eq!(panel.handle_key(key(KeyCode::Esc)), IvyOutcome::Close);
+        assert_eq!(panel.marked_ids().len(), 1);
+
+        panel.open();
+        assert_eq!(panel.handle_key(ctrl('g')), IvyOutcome::Close);
+        assert!(panel.marked_ids().is_empty());
     }
 
     #[test]
@@ -694,15 +1297,80 @@ mod tests {
         let mut disabled = candidate(0, "alpha");
         disabled.disabled = Some("in use".into());
         let mut panel = IvyPanel::new("files", vec![disabled]);
-        assert_eq!(panel.handle_key(key(KeyCode::Enter)), OverlayAction::Stay);
+        assert_eq!(panel.handle_key(key(KeyCode::Enter)), IvyOutcome::Stay);
     }
 
     #[test]
-    fn tab_resolves_like_enter() {
+    fn tab_on_a_single_select_surface_accepts_like_enter() {
         let mut panel = panel();
+        assert_eq!(accepted(panel.handle_key(key(KeyCode::Tab))), ["beta"]);
+    }
+
+    #[test]
+    fn multi_select_is_refused_on_other_surfaces() {
+        let mut session = candidate(0, "session");
+        session.kind = CandidateKind::Session;
+        let mut file = candidate(1, "file");
+        file.kind = CandidateKind::File;
+        let panel = IvyPanel::new("sessions", vec![session, file]).with_multi_select(true);
+        assert!(panel.multi_select());
+
+        let mut model = candidate(0, "model");
+        model.kind = CandidateKind::Model;
+        let panel = IvyPanel::new("models", vec![model]).with_multi_select(true);
+        assert!(!panel.multi_select());
+    }
+
+    #[test]
+    fn tab_marks_candidates_and_enter_accepts_them_in_list_order() {
+        let mut panel = panel().with_multi_select(true);
+        assert_eq!(panel.handle_key(key(KeyCode::Tab)), IvyOutcome::Stay);
+        assert_eq!(panel.selected_index(), 1);
+        assert_eq!(panel.handle_key(key(KeyCode::Tab)), IvyOutcome::Stay);
+        assert_eq!(panel.selected_index(), 2);
+        assert_eq!(panel.marked_ids().len(), 2);
+        let visible: Vec<String> = panel
+            .visible()
+            .iter()
+            .map(|candidate| candidate.label.clone())
+            .collect();
         assert_eq!(
-            panel.handle_key(key(KeyCode::Tab)),
-            OverlayAction::Resolve(serde_json::Value::String("beta".into()))
+            accepted(panel.handle_key(key(KeyCode::Enter))),
+            visible[..2]
+        );
+    }
+
+    #[test]
+    fn alt_a_marks_every_visible_candidate() {
+        let mut panel = panel().with_multi_select(true);
+        assert_eq!(panel.handle_key(alt('a')), IvyOutcome::Stay);
+        assert_eq!(panel.marked_ids().len(), 3);
+        let visible: Vec<String> = panel
+            .visible()
+            .iter()
+            .map(|candidate| candidate.label.clone())
+            .collect();
+        assert_eq!(accepted(panel.handle_key(key(KeyCode::Enter))), visible);
+    }
+
+    #[test]
+    fn marked_rows_render_with_their_own_marker() {
+        let mut panel = panel().with_multi_select(true);
+        panel.handle_key(key(KeyCode::Tab));
+        panel.handle_key(key(KeyCode::Tab));
+        panel.handle_key(key(KeyCode::Home));
+        let buffer = render(&mut panel, 80, 24);
+        let labels: Vec<String> = panel
+            .visible()
+            .iter()
+            .map(|candidate| candidate.label.clone())
+            .collect();
+        assert!(row(&buffer, 18, 80).starts_with(&format!("> {}", labels[0])));
+        assert!(
+            row(&buffer, 19, 80).starts_with(&format!("* {}", labels[1])),
+            "row: {:?} labels: {:?}",
+            row(&buffer, 19, 80),
+            labels
         );
     }
 
@@ -729,5 +1397,309 @@ mod tests {
         panel.handle_paste("l\tp");
         assert_eq!(panel.query(), "alp");
         assert_eq!(panel.cursor(), 3);
+    }
+
+    #[test]
+    fn alt_o_opens_the_action_menu_and_esc_returns_to_the_list() {
+        let mut panel = panel();
+        assert_eq!(panel.handle_key(alt('o')), IvyOutcome::Stay);
+        assert!(panel.menu().is_some());
+        assert_eq!(panel.handle_key(key(KeyCode::Esc)), IvyOutcome::Stay);
+        assert!(panel.menu().is_none());
+        assert_eq!(panel.selected_index(), 0);
+    }
+
+    #[test]
+    fn ctrl_g_from_the_menu_closes_and_clears_the_query() {
+        let mut panel = panel();
+        panel.handle_key(key(KeyCode::Char('a')));
+        panel.handle_key(alt('o'));
+        assert!(panel.menu().is_some());
+        assert_eq!(panel.handle_key(ctrl('g')), IvyOutcome::Close);
+        assert!(panel.menu().is_none());
+        assert_eq!(panel.query(), "");
+    }
+
+    #[test]
+    fn the_action_menu_runs_the_highlighted_action() {
+        let mut panel = panel();
+        let selected = panel.visible()[0].label.clone();
+        panel.handle_key(alt('o'));
+        assert_eq!(panel.handle_key(key(KeyCode::Down)), IvyOutcome::Stay);
+        match panel.handle_key(key(KeyCode::Enter)) {
+            IvyOutcome::Action { action, candidate } => {
+                assert_eq!(action, Action::OpenFile);
+                assert_eq!(candidate.label, selected);
+            }
+            other => panic!("expected an action, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_action_menu_keeps_the_highlight_visible() {
+        let mut panel = panel();
+        panel.handle_key(alt('o'));
+        panel.handle_key(key(KeyCode::End));
+        let buffer = render(&mut panel, 80, 24);
+        assert!(
+            row(&buffer, 22, 80).contains("Reveal in file manager"),
+            "{:?}",
+            row(&buffer, 22, 80)
+        );
+    }
+
+    #[test]
+    fn a_disabled_action_is_visible_and_refuses_to_run() {
+        let mut disabled = candidate(0, "alpha");
+        disabled.disabled = Some("in use".into());
+        let mut panel = IvyPanel::new("files", vec![disabled]);
+        panel.handle_key(alt('o'));
+        assert!(panel.menu().is_some());
+        assert_eq!(panel.handle_key(key(KeyCode::Enter)), IvyOutcome::Stay);
+        assert!(panel.menu().is_some());
+    }
+
+    #[test]
+    fn the_default_action_for_a_session_is_resume() {
+        let mut row = candidate(0, "session");
+        row.kind = CandidateKind::Session;
+        row.payload = CandidatePayload::Session("/tmp/session".into());
+        let mut panel = IvyPanel::new("sessions", vec![row]);
+        match panel.handle_key(key(KeyCode::Enter)) {
+            IvyOutcome::Action { action, .. } => assert_eq!(action, Action::ResumeSession),
+            other => panic!("expected an action, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_wide_frame_paints_the_selected_preview() {
+        let candidates = vec![preview_candidate(0, "alpha", "preview-body")];
+        let mut panel = IvyPanel::new("files", candidates);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+        let buffer = render(&mut panel, 120, 40);
+        assert!(
+            (0..40).any(|y| row(&buffer, y, 120).contains("preview-body")),
+            "preview not painted"
+        );
+    }
+
+    #[test]
+    fn a_small_frame_keeps_the_preview_hidden_even_when_enabled() {
+        let candidates = vec![preview_candidate(0, "alpha", "preview-body")];
+        let mut panel = IvyPanel::new("files", candidates);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+        let buffer = render(&mut panel, 80, 24);
+        assert!(
+            (0..24).all(|y| !row(&buffer, y, 80).contains("preview-body")),
+            "preview painted at 80x24"
+        );
+    }
+
+    #[test]
+    fn ctrl_s_toggles_the_preview() {
+        let candidates = vec![preview_candidate(0, "alpha", "preview-body")];
+        let mut panel = IvyPanel::new("files", candidates);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+        panel.handle_key(ctrl('s'));
+        let buffer = render(&mut panel, 120, 40);
+        assert!(
+            (0..40).all(|y| !row(&buffer, y, 120).contains("preview-body")),
+            "preview painted after toggle off"
+        );
+    }
+
+    #[test]
+    fn every_kind_runs_its_default_action() {
+        let kinds = [
+            CandidateKind::ExactFile,
+            CandidateKind::File,
+            CandidateKind::Session,
+            CandidateKind::Jump,
+            CandidateKind::Mcp,
+            CandidateKind::Model,
+            CandidateKind::Mode,
+            CandidateKind::Permission,
+            CandidateKind::Command,
+            CandidateKind::Agent,
+            CandidateKind::Rewind,
+        ];
+        for kind in kinds {
+            let mut row = candidate(0, "row");
+            row.kind = kind;
+            let mut panel = IvyPanel::new("test", vec![row]);
+            let expected = default_action(kind);
+            match panel.handle_key(key(KeyCode::Enter)) {
+                IvyOutcome::Accept(_) if expected == Action::Accept => {}
+                IvyOutcome::Action { action, .. } if action == expected => {}
+                other => panic!("{kind:?} ran {other:?}, wanted {expected:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_preview_starts_off_and_toggles_on() {
+        let mut session_row = preview_candidate(0, "session", "session-body");
+        session_row.kind = CandidateKind::Session;
+        session_row.payload = CandidatePayload::Session("/tmp/session".into());
+        let mut panel = IvyPanel::new("sessions", vec![session_row]);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        assert_eq!(panel.preview_state(), &PreviewState::Idle);
+
+        panel.handle_key(ctrl('s'));
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+        let buffer = render(&mut panel, 120, 40);
+        assert!(
+            (0..40).any(|y| row(&buffer, y, 120).contains("session-body")),
+            "preview not painted after toggle on"
+        );
+    }
+
+    #[test]
+    fn a_small_frame_keeps_a_toggled_preview_hidden() {
+        let mut session_row = preview_candidate(0, "session", "session-body");
+        session_row.kind = CandidateKind::Session;
+        session_row.payload = CandidatePayload::Session("/tmp/session".into());
+        let mut panel = IvyPanel::new("sessions", vec![session_row]);
+        panel.handle_key(ctrl('s'));
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+        let buffer = render(&mut panel, 80, 24);
+        assert!(
+            (0..24).all(|y| !row(&buffer, y, 80).contains("session-body")),
+            "toggled preview painted at 80x24"
+        );
+    }
+
+    #[test]
+    fn reopening_reloads_the_preview() {
+        let candidates = vec![preview_candidate(0, "alpha", "preview-body")];
+        let mut panel = IvyPanel::new("files", candidates);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+        panel.close();
+        assert_eq!(panel.preview_state(), &PreviewState::Idle);
+        panel.open();
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+    }
+
+    #[test]
+    fn a_loading_preview_paints_loading() {
+        let (started_tx, started_rx) = unbounded();
+        let (release_tx, release_rx) = unbounded();
+        let source = Arc::new(GatedPreview {
+            started: started_tx,
+            release: release_rx,
+        });
+        let candidates = vec![preview_candidate(0, "alpha", "preview-body")];
+        let mut panel = IvyPanel::new("files", candidates).with_preview_source(source);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("load started");
+        let buffer = render(&mut panel, 120, 40);
+        assert!(
+            (0..40).any(|y| row(&buffer, y, 120).contains("loading")),
+            "loading not painted"
+        );
+        let _ = release_tx.send(());
+    }
+
+    #[test]
+    fn a_failed_preview_reports_one_line_and_keeps_the_list() {
+        let mut panel = IvyPanel::new("files", vec![preview_candidate(0, "alpha", "preview-body")])
+            .with_preview_source(Arc::new(FailingPreview));
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            panel.preview_tick(Instant::now());
+            if matches!(panel.preview_state(), PreviewState::Failed(_)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "preview did not fail");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let buffer = render(&mut panel, 120, 40);
+        assert!((0..40).any(|y| row(&buffer, y, 120).contains("cannot preview")));
+        assert!(row(&buffer, 29, 120).starts_with("> alpha"));
+    }
+
+    struct FailingPreview;
+
+    impl PreviewSource for FailingPreview {
+        fn load(&self, _spec: &PreviewSpec, _limit: PreviewLimit) -> Result<Preview, PreviewError> {
+            Err(PreviewError::Read("cannot preview".to_owned()))
+        }
+    }
+
+    #[test]
+    fn adding_file_candidates_enables_their_preview() {
+        let mut panel = IvyPanel::new("files", Vec::new());
+        panel.set_candidates(vec![preview_candidate(0, "alpha", "preview-body")]);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+        let buffer = render(&mut panel, 120, 40);
+        assert!((0..40).any(|y| row(&buffer, y, 120).contains("preview-body")));
+    }
+
+    #[test]
+    fn an_explicit_preview_toggle_survives_new_candidates() {
+        let mut panel = IvyPanel::new("files", vec![preview_candidate(0, "alpha", "preview-body")]);
+        panel.handle_key(ctrl('s'));
+        panel.set_candidates(vec![preview_candidate(1, "beta", "other-body")]);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        assert_eq!(panel.preview_state(), &PreviewState::Idle);
+    }
+
+    #[test]
+    fn a_stale_preview_is_dropped_when_the_selection_moves() {
+        let (started_tx, started_rx) = unbounded();
+        let (release_tx, release_rx) = unbounded();
+        let source = Arc::new(GatedPreview {
+            started: started_tx,
+            release: release_rx,
+        });
+        let candidates = vec![
+            preview_candidate(0, "alpha", "alpha-body"),
+            preview_candidate(1, "bravo", "bravo-body"),
+        ];
+        let mut panel = IvyPanel::new("files", candidates).with_preview_source(source);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("first load started");
+        panel.handle_key(key(KeyCode::Down));
+        let _ = release_tx.send(());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        panel.preview_tick(Instant::now());
+        assert!(!matches!(
+            panel.preview_state(),
+            PreviewState::Ready(preview) if preview.lines == ["alpha-body"]
+        ));
+    }
+
+    struct GatedPreview {
+        started: Sender<()>,
+        release: Receiver<()>,
+    }
+
+    impl PreviewSource for GatedPreview {
+        fn load(&self, spec: &PreviewSpec, _limit: PreviewLimit) -> Result<Preview, PreviewError> {
+            let _ = self.started.send(());
+            let _ = self.release.recv();
+            let lines = match spec {
+                PreviewSpec::Text(text) => text.lines().map(ToOwned::to_owned).collect(),
+                _ => vec!["stale".to_owned()],
+            };
+            Ok(Preview {
+                lines,
+                read_bytes: 0,
+                truncated: false,
+            })
+        }
     }
 }

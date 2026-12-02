@@ -304,12 +304,7 @@ fn show_line(
     shown: &mut usize,
     lines: &mut Vec<String>,
 ) -> Result<bool, ToolError> {
-    let not_text = || {
-        ToolError::InvalidInput(format!(
-            "{} is not valid UTF-8 and is likely a binary file",
-            input.path
-        ))
-    };
+    let not_text = || super::not_utf8(&input.path);
     let (head, cut) = match std::str::from_utf8(raw) {
         Ok(line) if line.len() > budget => {
             let mut at = budget;

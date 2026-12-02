@@ -29,6 +29,15 @@ use kage_core::config::{ShellConfig, ToolsConfig};
 use crate::ToolRegistry;
 use crate::registry::ToolOverrides;
 
+/// The error a text-reading tool returns for bytes that are not UTF-8.
+/// `read` and `web_fetch` share it so a binary payload fails the same
+/// way whether it came from disk or the network.
+pub(crate) fn not_utf8(subject: &str) -> crate::ToolError {
+    crate::ToolError::InvalidInput(format!(
+        "{subject} is not valid UTF-8 and is likely a binary file"
+    ))
+}
+
 /// `bytes` the way a tool description states a cap: `2MB`, `100KB`,
 /// else the exact count.
 pub(crate) fn human_bytes(bytes: u64) -> String {

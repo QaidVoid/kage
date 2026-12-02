@@ -172,12 +172,8 @@ impl EditTool {
             ))
         })?;
 
-        // Edits are applied in normalized LF space and the file's own
-        // line ending is re-applied afterwards, so a multi-line
-        // `old_str` matches a CRLF file and a line-range splice never
-        // produces mixed endings.
         let eol = Eol::detect(&original);
-        let normalized = eol.normalize(&original);
+        let (normalized, offsets) = fold_crlf_with_offsets(&original);
 
         let changes = match collect_changes(input) {
             Ok(c) => c,
@@ -197,6 +193,11 @@ impl EditTool {
                 Err(msg) => return Ok(error(&input.path, msg)),
             }
         }
+        for splice in &mut splices {
+            splice.start = offsets[splice.start];
+            splice.end = offsets[splice.end];
+            splice.replacement = eol.render(&splice.replacement);
+        }
 
         splices.sort_by_key(|s| s.start);
         if let Some(overlap) = first_overlap(&splices) {
@@ -206,7 +207,7 @@ impl EditTool {
             ));
         }
 
-        let new_content = eol.restore(&apply_splices(&normalized, &splices));
+        let new_content = apply_splices(&original, &splices);
         cx.write_file_atomic(path, new_content.as_bytes())?;
 
         let diff = unified_diff(&original, &new_content, &input.path);
@@ -244,18 +245,8 @@ impl Eol {
         if crlf > bare { Self::Crlf } else { Self::Lf }
     }
 
-    /// Fold every CRLF down to LF so matching and splicing work in
-    /// one canonical form.
-    fn normalize(self, s: &str) -> String {
-        match self {
-            Self::Lf => s.to_owned(),
-            Self::Crlf => fold_crlf(s),
-        }
-    }
-
-    /// Re-apply the file's ending to the edited text. Inputs were
-    /// normalized to LF first, so no `\r` doubles up.
-    fn restore(self, s: &str) -> String {
+    /// Re-apply this ending to replacement text that was folded to LF.
+    fn render(self, s: &str) -> String {
         match self {
             Self::Lf => s.to_owned(),
             Self::Crlf => s.replace('\n', "\r\n"),
@@ -264,9 +255,41 @@ impl Eol {
 }
 
 /// Fold every CRLF in `s` down to LF, the canonical form edits work
-/// in. Applied to the file and to every input string.
+/// in. Applied to every input string.
 fn fold_crlf(s: &str) -> String {
     s.replace("\r\n", "\n")
+}
+
+/// Fold CRLF to LF while recording, for every byte of the folded text,
+/// the byte offset it came from in `s`. The extra final entry maps the
+/// end of the folded text to the end of `s`, so splice boundaries in
+/// folded coordinates translate back to the original bytes. Untouched
+/// original bytes are never rewritten, which keeps each line's own
+/// terminator in a mixed-ending file.
+fn fold_crlf_with_offsets(s: &str) -> (String, Vec<usize>) {
+    let bytes = s.as_bytes();
+    let mut folded = String::with_capacity(bytes.len());
+    let mut offsets = Vec::with_capacity(bytes.len() + 1);
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n') {
+            offsets.push(at);
+            folded.push('\n');
+            at += 2;
+            continue;
+        }
+        let ch = s[at..]
+            .chars()
+            .next()
+            .expect("index advances by whole characters");
+        for _ in 0..ch.len_utf8() {
+            offsets.push(at);
+        }
+        folded.push(ch);
+        at += ch.len_utf8();
+    }
+    offsets.push(bytes.len());
+    (folded, offsets)
 }
 
 /// Build a normalized list of [`EditChange`]s out of the input's two
@@ -413,10 +436,22 @@ fn resolve_line_range(
         .get(end_idx + 1)
         .copied()
         .unwrap_or(original.len());
+    let replacement = fold_crlf(text);
+    let replaced_ends_with_newline = end_byte
+        .checked_sub(1)
+        .and_then(|i| original.as_bytes().get(i))
+        == Some(&b'\n');
+    if !replacement.is_empty() && replaced_ends_with_newline && !replacement.ends_with('\n') {
+        return Err(format!(
+            "replacement text for lines {}..{} in {path} must end with a newline. \
+             An unterminated replacement would join it to the next line",
+            range.start, range.end,
+        ));
+    }
     Ok(Splice {
         start: start_byte,
         end: end_byte,
-        replacement: fold_crlf(text),
+        replacement,
     })
 }
 
@@ -789,6 +824,123 @@ mod tests {
         .unwrap();
         assert!(out.is_error);
         assert!(out.text.contains("<= range.end"));
+    }
+
+    #[test]
+    fn a_nonempty_unterminated_line_range_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("f.txt"), "a\nb\n").unwrap();
+        let out = run(
+            dir.path(),
+            serde_json::json!({
+                "path": "f.txt",
+                "changes": [{"range": {"start": 1, "end": 1}, "text": "X"}],
+            }),
+        )
+        .unwrap();
+        assert!(out.is_error, "got {out:?}");
+        assert!(out.text.contains("must end with a newline"), "{}", out.text);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "a\nb\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_line_range_deletes_the_selected_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("f.txt"), "a\nb\nc\n").unwrap();
+        let out = run(
+            dir.path(),
+            serde_json::json!({
+                "path": "f.txt",
+                "changes": [{"range": {"start": 2, "end": 2}, "text": ""}],
+            }),
+        )
+        .unwrap();
+        assert!(!out.is_error, "got {out:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "a\nc\n"
+        );
+    }
+
+    #[test]
+    fn a_line_range_on_an_unterminated_final_line_accepts_unterminated_text() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("f.txt"), "a\nb").unwrap();
+        let out = run(
+            dir.path(),
+            serde_json::json!({
+                "path": "f.txt",
+                "changes": [{"range": {"start": 2, "end": 2}, "text": "B"}],
+            }),
+        )
+        .unwrap();
+        assert!(!out.is_error, "got {out:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "a\nB"
+        );
+    }
+
+    #[test]
+    fn an_unterminated_line_range_is_rejected_before_a_crlf_line() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("f.txt"), "a\r\nb\r\n").unwrap();
+        let out = run(
+            dir.path(),
+            serde_json::json!({
+                "path": "f.txt",
+                "changes": [{"range": {"start": 1, "end": 1}, "text": "X"}],
+            }),
+        )
+        .unwrap();
+        assert!(out.is_error, "got {out:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "a\r\nb\r\n"
+        );
+    }
+
+    #[test]
+    fn editing_one_line_keeps_untouched_bare_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = "one\r\ntwo\nthree\r\n";
+        fs::write(dir.path().join("f.txt"), original).unwrap();
+        let out = run(
+            dir.path(),
+            serde_json::json!({
+                "path": "f.txt",
+                "changes": [{"range": {"start": 3, "end": 3}, "text": "THREE\n"}],
+            }),
+        )
+        .unwrap();
+        assert!(!out.is_error, "got {out:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "one\r\ntwo\nTHREE\r\n"
+        );
+    }
+
+    #[test]
+    fn an_lf_dominant_file_matches_across_a_crlf_line() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("f.txt"), "one\ntwo\r\nthree\n").unwrap();
+        let out = run(
+            dir.path(),
+            serde_json::json!({
+                "path": "f.txt",
+                "old_str": "two\nthree",
+                "new_str": "TWO\nTHREE",
+            }),
+        )
+        .unwrap();
+        assert!(!out.is_error, "got {out:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("f.txt")).unwrap(),
+            "one\nTWO\nTHREE\n"
+        );
     }
 
     #[test]

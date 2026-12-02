@@ -305,6 +305,15 @@ mod tests {
     }
 
     #[test]
+    fn unicode_indentation_in_a_block_scalar_is_a_normal_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("review.md");
+        std::fs::write(&path, "---\ndescription: >\n a\n\u{00a0}b\n---\nbody\n").unwrap();
+        let err = load_template_file(&path).unwrap_err();
+        assert!(err.to_string().contains("not `key: value`"), "{err}");
+    }
+
+    #[test]
     fn rejects_when_frontmatter_name_disagrees_with_stem() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("review.md");

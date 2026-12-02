@@ -6,7 +6,8 @@
 //! runs on every DNS resolution the HTTP agent performs, so a redirect or a
 //! rebinding DNS answer cannot reach such an address either. Each fetch is
 //! bounded by `[tools.web_fetch] timeout_ms` and at most
-//! `max_redirects` redirects.
+//! `max_redirects` redirects. A body that is not valid UTF-8 is refused
+//! as binary, the same policy the `read` tool applies to files.
 
 use std::fmt::Write as _;
 use std::io::Read;
@@ -246,13 +247,18 @@ fn fetch(
     let truncated = u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes;
     if truncated {
         buf.truncate(usize::try_from(max_bytes).unwrap_or(buf.len()));
+        if let Err(incomplete) = std::str::from_utf8(&buf)
+            && incomplete.error_len().is_none()
+        {
+            buf.truncate(incomplete.valid_up_to());
+        }
     }
 
+    let text = std::str::from_utf8(&buf).map_err(|_| super::not_utf8(parsed.as_str()))?;
     let text = if content_type.contains("html") {
-        html2text::from_read(&buf[..], 100)
-            .unwrap_or_else(|_| String::from_utf8_lossy(&buf).into_owned())
+        html2text::from_read(text.as_bytes(), 100).unwrap_or_else(|_| text.to_owned())
     } else {
-        String::from_utf8_lossy(&buf).into_owned()
+        text.to_owned()
     };
 
     let mut output = text;
@@ -415,6 +421,53 @@ mod tests {
         let out = fetch_from(addr, "/start", Duration::from_secs(5)).unwrap();
         assert_eq!(out.text, "fetched");
         assert_eq!(out.structured.unwrap()["status"], 200);
+    }
+
+    #[test]
+    fn a_non_utf8_body_is_rejected_like_the_read_tool() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let mut header = String::new();
+            while reader.read_line(&mut header).is_ok_and(|n| n > 2) {
+                header.clear();
+            }
+            let body: &[u8] = b"ok \xff\xfe binary";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        });
+        let err = fetch_from(addr, "/", Duration::from_secs(5)).unwrap_err();
+        let ToolError::InvalidInput(message) = &err else {
+            panic!("got {err:?}");
+        };
+        assert!(message.contains("not valid UTF-8"), "{message}");
+    }
+
+    #[test]
+    fn a_truncated_multibyte_body_is_not_called_binary() {
+        let addr = serve(|_, _| ok(&"\u{00e9}".repeat(10)));
+        let out = fetch_capped(addr, "/", Duration::from_secs(5), 5).unwrap();
+        assert_eq!(
+            out.structured.unwrap()["truncated"],
+            serde_json::json!(true)
+        );
+        assert!(
+            out.text
+                .starts_with("\u{00e9}\u{00e9}\n\n[... truncated at 5 bytes ...]"),
+            "{}",
+            out.text
+        );
     }
 
     #[test]

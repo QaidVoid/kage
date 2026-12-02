@@ -273,9 +273,11 @@ fn scrub_env(cmd: &mut Command, patterns: &[String], env: &kage_core::environmen
     let parent = env.vars();
     cmd.env_clear();
     for (name, value) in parent {
-        let name = name.to_string_lossy();
-        if !matchers.iter().any(|m| m.is_match(name.as_ref())) {
-            cmd.env(name.into_owned(), value);
+        if !matchers
+            .iter()
+            .any(|m| m.is_match(std::path::Path::new(&name)))
+        {
+            cmd.env(name, value);
         }
     }
 }
@@ -1157,6 +1159,34 @@ mod tests {
             cmd.get_envs()
                 .map(|(name, _)| name.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
+        );
+    }
+
+    /// A non-UTF-8 environment name is a real Unix name and must reach
+    /// the child unchanged when no scrub pattern names it.
+    #[test]
+    #[cfg(unix)]
+    fn a_non_utf8_environment_name_survives_an_unrelated_scrub() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let name = std::ffi::OsString::from_vec(b"KAGE_NON_UTF8_\xff".to_vec());
+        let env = kage_core::environment::Environment::captured(vec![
+            (name.clone(), "kept".into()),
+            ("SECRET_TOKEN".into(), "hidden".into()),
+        ]);
+        let mut cmd = Command::new("true");
+        scrub_env(&mut cmd, &["SECRET_*".to_owned()], &env);
+        let vars: Vec<_> = cmd
+            .get_envs()
+            .map(|(n, v)| (n.to_owned(), v.map(std::ffi::OsStr::to_owned)))
+            .collect();
+        assert!(
+            vars.iter().any(|(n, _)| n == name.as_os_str()),
+            "the name was mangled: {vars:?}"
+        );
+        assert!(
+            !vars.iter().any(|(n, _)| n == "SECRET_TOKEN"),
+            "the scrubbed name survived: {vars:?}"
         );
     }
 

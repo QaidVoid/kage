@@ -430,6 +430,12 @@ mod tests {
     }
 
     #[test]
+    fn unicode_indentation_in_a_block_scalar_is_a_normal_error() {
+        let err = load("---\ndescription: >\n a\n\u{00a0}b\n---\nbody\n").unwrap_err();
+        assert!(err.to_string().contains("not `key: value`"), "{err}");
+    }
+
+    #[test]
     fn invalid_files_fail_with_the_path() {
         let dir = tempfile::tempdir().unwrap();
         for (file, body, reason) in [

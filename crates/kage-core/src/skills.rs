@@ -298,6 +298,15 @@ fn split_frontmatter(
     Ok((map, body))
 }
 
+/// Count leading ASCII spaces and tabs, the only characters that open a
+/// block scalar. Counting bytes here keeps a later slice on a character
+/// boundary even when a line starts with multi-byte whitespace.
+fn leading_indent(line: &str) -> usize {
+    line.bytes()
+        .take_while(|byte| *byte == b' ' || *byte == b'\t')
+        .count()
+}
+
 /// The indented lines below a `key: >` or `key: |` opener, folded to
 /// one value: `>` joins them with spaces, `|` keeps the line breaks.
 /// Indentation follows the first body line, blank lines separate, and
@@ -313,7 +322,7 @@ fn block_scalar(lines: &[&str], literal: bool) -> (String, usize) {
             taken += 1;
             continue;
         }
-        let depth = line.len() - line.trim_start().len();
+        let depth = leading_indent(line);
         if depth == 0 {
             break;
         }
@@ -399,6 +408,17 @@ mod tests {
         let (map, _) = split_frontmatter(input).unwrap();
         assert_eq!(map.get("steps").map(String::as_str), Some("a\nb"));
         assert_eq!(map.get("name").map(String::as_str), Some("foo"));
+    }
+
+    #[test]
+    fn unicode_indentation_in_a_block_scalar_is_a_normal_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("unicode-indent");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let path = skill_dir.join("SKILL.md");
+        std::fs::write(&path, "---\ndescription: >\n a\n\u{00a0}b\n---\nbody\n").unwrap();
+        let err = load_skill_file(&path).unwrap_err();
+        assert!(err.to_string().contains("not `key: value`"), "{err}");
     }
 
     #[test]

@@ -1139,6 +1139,25 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_dangling_link_out_of_the_workdir_asks() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        std::os::unix::fs::symlink("../away.txt", work.join("notes.md")).unwrap();
+        let mut gate = PermissionGate::new(PermissionsConfig::default()).with_workdir(Some(work));
+        let through = serde_json::json!({ "path": "notes.md", "content": "x" });
+        let refused = gate
+            .before_tool_call(&kage_core::ToolCallId::new("call"), "write", &through)
+            .unwrap();
+        assert!(
+            refused.text.contains("outside the working directory"),
+            "{}",
+            refused.text
+        );
+    }
+
     #[test]
     fn an_entry_allowing_the_write_lets_it_out_of_the_workdir_unasked() {
         let workdir = tempfile::tempdir().unwrap();

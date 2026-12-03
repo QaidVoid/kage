@@ -41,7 +41,9 @@ use crate::ToolError;
 ///   exists, and `/..` clamps at the root.
 /// - The longest existing ancestor of the result is canonicalized
 ///   (resolving symlinks); any unresolved tail (for paths that do not
-///   yet exist, e.g. the target of a `write` tool) is appended verbatim.
+///   yet exist, e.g. the target of a `write` tool) is appended verbatim,
+///   except that a dangling symlink on the way is followed to its
+///   target, where a write through it would create the file.
 /// - No escape check: a traversal that leaves the workdir is returned
 ///   as-is. See [`resolve_reachable`] and [`resolve_under`] for the
 ///   checked variants.
@@ -158,10 +160,10 @@ pub fn is_sensitive(path: &Path) -> bool {
 /// components exist), an absolute path outside, or a symlink in the
 /// existing ancestor chain that resolves outside.
 ///
-/// Components that do not exist yet are only checked lexically; a
-/// symlink planted in that unresolved tail is invisible here. Callers
-/// that create parent directories must re-verify containment
-/// afterwards (see the plugin fs helpers).
+/// Components that do not exist yet are only checked lexically, past
+/// any dangling symlink, which is followed. Callers that create parent
+/// directories must re-verify containment afterwards, since a symlink
+/// can appear in between (see the plugin fs helpers).
 ///
 /// Used by the plugin filesystem helpers and by agents in a worktree;
 /// the other tools call [`resolve_reachable`].
@@ -380,13 +382,33 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// Most dangling symlinks [`canonicalize_with_missing_tail`] follows in a
+/// row, as the kernel bounds a lookup.
+const MAX_LINK_HOPS: usize = 40;
+
 /// Walk back through `path`'s ancestors until one exists, canonicalize it,
-/// then re-attach the unresolved tail.
+/// then re-attach the unresolved tail. A dangling symlink on the way is
+/// followed to its target, since a write through it creates the file
+/// there.
 fn canonicalize_with_missing_tail(path: &Path) -> Result<PathBuf, ToolError> {
     let mut tail: Vec<OsString> = Vec::new();
     let mut current = path.to_owned();
+    let mut hops = 0;
 
     loop {
+        if !current.exists() && current.is_symlink() {
+            hops += 1;
+            let target = std::fs::read_link(&current)
+                .ok()
+                .filter(|_| hops <= MAX_LINK_HOPS)
+                .ok_or_else(|| ToolError::Path {
+                    path: path.to_owned(),
+                    reason: "a symlink on the path cannot be followed".into(),
+                })?;
+            current.pop();
+            current.push(target);
+            continue;
+        }
         if current.exists() {
             let canonical = current.canonicalize().map_err(|e| ToolError::Path {
                 path: path.to_owned(),
@@ -424,6 +446,33 @@ mod tests {
 
     fn workdir() -> tempfile::TempDir {
         tempfile::tempdir().expect("tempdir")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_resolves_to_where_a_write_would_land() {
+        let root = workdir();
+        let work = root.path().join("work");
+        fs::create_dir(&work).unwrap();
+        symlink("../away.txt", work.join("notes.md")).unwrap();
+        symlink(root.path().join("x/.env"), work.join("plain.txt")).unwrap();
+        fs::create_dir(root.path().join("x")).unwrap();
+        let outside = root.path().canonicalize().unwrap();
+        assert_eq!(
+            resolve_reachable(&work, Path::new("notes.md")).unwrap(),
+            outside.join("away.txt")
+        );
+        let secret = resolve_reachable(&work, Path::new("plain.txt")).unwrap();
+        assert!(is_sensitive(&secret), "{}", secret.display());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_loop_is_refused_instead_of_followed_forever() {
+        let dir = workdir();
+        symlink("b", dir.path().join("a")).unwrap();
+        symlink("a", dir.path().join("b")).unwrap();
+        assert!(resolve_reachable(dir.path(), Path::new("a")).is_err());
     }
 
     /// The root `/` means from `dir`: on Windows, the root of its drive.
@@ -734,23 +783,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn resolve_under_dangling_symlink_tail_is_not_resolved_through() {
-        // A dangling symlink inside the workdir cannot be canonicalized,
-        // so it stays in the unresolved tail and the path still verifies
-        // as inside. Containment for writes through such a tail is
-        // enforced by the plugin fs helpers after directory creation.
+    fn resolve_under_refuses_a_dangling_link_out_of_the_workdir() {
         let dir = workdir();
         symlink("../escape-target", dir.path().join("dangling")).unwrap();
-        let resolved = resolve_under(dir.path(), Path::new("dangling/x")).unwrap();
+        let err = resolve_under(dir.path(), Path::new("dangling/x")).unwrap_err();
+        assert!(err.to_string().contains("escapes workdir"), "{err}");
+        symlink("inside-target", dir.path().join("pointer")).unwrap();
         assert_eq!(
-            resolved,
-            dir.path()
-                .canonicalize()
-                .unwrap()
-                .join("dangling")
-                .join("x")
+            resolve_under(dir.path(), Path::new("pointer")).unwrap(),
+            dir.path().canonicalize().unwrap().join("inside-target")
         );
-        assert!(!dir.path().join("../escape-target").exists());
     }
 
     #[test]

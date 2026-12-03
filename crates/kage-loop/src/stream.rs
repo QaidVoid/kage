@@ -296,9 +296,13 @@ impl Assembler {
         }
     }
 
-    /// Sign the current thinking block with `data`. A signature that
-    /// arrives after the block closed adds nothing, so history never
-    /// gains an empty phantom block.
+    /// Sign the current thinking block with `data`, or record `data`
+    /// as an empty signed block when no unsigned block is in flight.
+    ///
+    /// Providers sign without any thinking text: Gemini signs function
+    /// calls and images, and an `OpenAI` reasoning item without a summary
+    /// carries only its encrypted content. Replay reads those
+    /// signatures from the block, so dropping it loses them.
     fn sign_thinking(&mut self, data: String) {
         self.end_thinking();
         let signed = Some(self.signature(data, false));
@@ -306,6 +310,12 @@ impl Assembler {
             && signature.is_none()
         {
             *signature = signed;
+        } else {
+            self.blocks.push(Content::Thinking {
+                text: String::new(),
+                signature: signed,
+                duration_ms: None,
+            });
         }
     }
 
@@ -616,7 +626,7 @@ mod tests {
                 _ => false,
             })
             .collect();
-        assert_eq!(timed, [true, true, false, false]);
+        assert_eq!(timed, [true, true, false, false, false]);
         let sig = |data: &str, redacted| {
             Some(ThinkingSignature {
                 model: "m".into(),
@@ -643,29 +653,43 @@ mod tests {
                     duration_ms: None,
                 },
                 Content::Text { text: "t".into() },
+                Content::Thinking {
+                    text: String::new(),
+                    signature: sig("s2", false),
+                    duration_ms: None,
+                },
             ]
         );
     }
 
     #[test]
-    fn a_signature_after_a_closed_block_adds_nothing() {
+    fn a_signature_with_no_open_block_signs_an_empty_one_before_the_call() {
         let result = run_collect(vec![
-            Ok(ProviderEvent::ThinkingDelta { delta: "a".into() }),
-            Ok(ProviderEvent::ThinkingSignature { data: "s1".into() }),
             Ok(ProviderEvent::TextDelta { delta: "t".into() }),
-            Ok(ProviderEvent::ThinkingSignature { data: "s2".into() }),
+            Ok(ProviderEvent::ThinkingSignature { data: "s".into() }),
+            Ok(ProviderEvent::ToolCallStart {
+                id: kage_core::ToolCallId::new("c"),
+                name: "read".into(),
+            }),
+            Ok(ProviderEvent::ToolCallEnd {
+                id: kage_core::ToolCallId::new("c"),
+                input: serde_json::json!({}),
+            }),
             Ok(end_event()),
         ]);
-        assert_eq!(
-            result.message.content.len(),
-            2,
-            "{:?}",
-            result.message.content
+        let content = &result.message.content;
+        assert!(
+            matches!(
+                &content[1],
+                Content::Thinking { text, signature: Some(sig), .. }
+                    if text.is_empty() && sig.data == "s"
+            ),
+            "{content:?}"
         );
-        assert!(matches!(
-            &result.message.content[1],
-            Content::Text { text } if text == "t"
-        ));
+        assert!(
+            matches!(&content[2], Content::ToolCall { .. }),
+            "{content:?}"
+        );
     }
 
     #[test]

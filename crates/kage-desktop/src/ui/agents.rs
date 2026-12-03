@@ -23,6 +23,9 @@ use crate::ui::transcript::model::tool_verb;
 /// Where one subagent stands, as the cards label it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
+    /// Waiting for a free slot under the limit on agents running at
+    /// once.
+    Queued,
     /// Working on its task.
     Running,
     /// Waiting out a rate limit.
@@ -132,6 +135,7 @@ impl Phase {
     #[must_use]
     pub fn of(agent: &Subagent) -> Self {
         match agent.state {
+            Some(SubagentState::Queued) => Self::Queued,
             None | Some(SubagentState::Running) => Self::Running,
             Some(SubagentState::Paused) => Self::Paused,
             Some(SubagentState::Completed) => Self::Done,
@@ -145,13 +149,14 @@ impl Phase {
     /// Whether the agent still works or waits to.
     #[must_use]
     pub fn live(self) -> bool {
-        matches!(self, Self::Running | Self::Paused)
+        matches!(self, Self::Queued | Self::Running | Self::Paused)
     }
 
     /// The label the card carries.
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
+            Self::Queued => "Queued",
             Self::Running => "Running",
             Self::Paused => "Rate limited",
             Self::Done => "Finished",
@@ -164,6 +169,7 @@ impl Phase {
     #[must_use]
     pub fn color(self, palette: &Palette) -> egui::Color32 {
         match self {
+            Self::Queued => palette.faint,
             Self::Running => palette.accent,
             Self::Paused => palette.warn,
             Self::Done => palette.ok,
@@ -176,6 +182,7 @@ impl Phase {
     #[must_use]
     pub fn icon(self) -> crate::icons::Icon {
         match self {
+            Self::Queued => crate::icons::Icon::Circle,
             Self::Running => crate::icons::Icon::LoaderCircle,
             Self::Paused => crate::icons::Icon::CirclePause,
             Self::Done => crate::icons::Icon::CircleCheck,
@@ -206,7 +213,7 @@ pub struct AgentFacts {
     pub cost: Option<f64>,
     /// Pricing quality of the reported USD amount.
     pub cost_status: kage_client::wire::CostStatus,
-    /// The model it runs.
+    /// The model it runs, with the thinking level its runs send.
     pub model: Option<String>,
     /// Its latest tool line, while it works.
     pub last: Option<String>,
@@ -289,7 +296,13 @@ pub fn agent_facts(store: &Store, parent: &Session, id: &str, agent: &Subagent) 
             .filter(|used| *used > 0),
         cost: usage.map(|usage| usage.cost),
         cost_status: usage.map(|usage| usage.cost_status).unwrap_or_default(),
-        model: agent.model.clone(),
+        model: agent
+            .model
+            .clone()
+            .map(|model| match agent.thinking.as_deref() {
+                Some(level) if level != "off" => format!("{model} \u{b7} {level}"),
+                _ => model,
+            }),
         last,
         result,
         stoppable: phase.live() && agent.capabilities.is_some_and(|caps| caps.cancel),
@@ -710,6 +723,7 @@ mod tests {
             tool_call_id: None,
             usage: None,
             model: None,
+            thinking: None,
             background: false,
         }
     }
@@ -717,6 +731,10 @@ mod tests {
     #[test]
     fn a_missing_state_is_running_and_an_unknown_one_is_failed() {
         assert_eq!(Phase::of(&agent(None, None)), Phase::Running);
+        assert_eq!(
+            Phase::of(&agent(None, Some(SubagentState::Queued))),
+            Phase::Queued
+        );
         assert_eq!(
             Phase::of(&agent(None, Some(SubagentState::Running))),
             Phase::Running
@@ -746,6 +764,7 @@ mod tests {
 
     #[test]
     fn the_live_phases_are_running_and_paused() {
+        assert!(Phase::Queued.live());
         assert!(Phase::Running.live());
         assert!(Phase::Paused.live());
         assert!(!Phase::Done.live());

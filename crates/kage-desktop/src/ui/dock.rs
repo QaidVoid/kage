@@ -75,6 +75,7 @@ pub struct SwarmState {
 /// The state word one member renders with.
 fn member_word(state: Option<SubagentState>) -> &'static str {
     match state {
+        Some(SubagentState::Queued) => "queued",
         None | Some(SubagentState::Running) => "running",
         Some(SubagentState::Paused) => "paused",
         Some(SubagentState::Completed) => "done",
@@ -878,6 +879,7 @@ mod tests {
             tool_call_id: None,
             usage: None,
             model: None,
+            thinking: None,
             background: false,
         };
         session.agents.insert("a1".to_owned(), running.clone());
@@ -906,6 +908,7 @@ mod tests {
                 tool_call_id: None,
                 usage: None,
                 model: None,
+                thinking: None,
                 background: false,
             },
         );
@@ -925,6 +928,7 @@ mod tests {
             tool_call_id: None,
             usage: None,
             model: None,
+            thinking: None,
             background: true,
         };
         session.agents.insert("b1".to_owned(), agent.clone());

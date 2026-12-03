@@ -173,7 +173,13 @@ stopped on as `reason`, as it does when a session loads or a client
 attaches.
 
 A `subagent_update` may also carry `model`, the child's
-`provider/model`, and `usage`: `{ input, output, cacheRead,
-cacheWrite, cost, costStatus?, runMs? }`, the child's token totals, its cost in
-USD and how long it has run. The engine sends them as the child
-reports usage and on the update that ends it.
+`provider/model`, `thinking`, the thinking level its runs send (such as
+`high`, absent when its model has no thinking setting), and `usage`:
+`{ input, output, cacheRead, cacheWrite, cost, costStatus?, runMs? }`,
+the child's token totals, its cost in USD and how long it has run. The
+engine sends them as the child reports usage and on the update that
+ends it.
+
+A new agent is announced with `state: queued` while it waits for a free
+slot under the limit on agents running at once. `running` follows when
+it starts. A resumed swarm member is announced the same way.

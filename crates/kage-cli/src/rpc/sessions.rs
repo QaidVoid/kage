@@ -514,7 +514,8 @@ fn restored_update(node: &AgentNode) -> SubagentUpdate {
             AgentState::Done => SubagentState::Completed,
             AgentState::Failed => SubagentState::Failed,
             AgentState::Cancelled => SubagentState::Cancelled,
-            AgentState::Queued | AgentState::Running => SubagentState::Running,
+            AgentState::Queued => SubagentState::Queued,
+            AgentState::Running => SubagentState::Running,
         }),
         swarm: node.swarm.as_ref().map(|member| SubagentSwarm {
             id: member
@@ -532,6 +533,7 @@ fn restored_update(node: &AgentNode) -> SubagentUpdate {
         tool_call_id: Some(node.tool_call_id.to_string()),
         usage: super::bridge::agent_usage(node),
         model: super::bridge::agent_model(node),
+        thinking: super::bridge::agent_thinking(node),
         background: node.background,
     }
 }
@@ -790,21 +792,27 @@ pub(super) fn interrupted_calls(history: &[Arc<Message>]) -> Vec<SessionUpdate> 
         .collect()
 }
 
-/// What an agent's own file at `path` holds of it: whether its last
-/// word is a reply, its model, its usage priced with `registry` where
-/// no cost was recorded, and how many tool calls it made. An unreadable
-/// file holds nothing.
-fn agent_file_stats(
-    path: &Path,
-    registry: &kage_provider::ProviderRegistry,
-) -> (bool, String, kage_core::protocol::Usage, u32) {
+/// What an agent's own file holds of it.
+#[derive(Default)]
+struct AgentFileStats {
+    /// Its last word is a reply.
+    finished: bool,
+    /// The model it ran.
+    model: String,
+    /// The thinking level its runs sent, fitted to the model.
+    thinking: Option<kage_core::ThinkingLevel>,
+    /// Its usage, priced where no cost was recorded.
+    usage: kage_core::protocol::Usage,
+    /// The tool calls it made.
+    tool_calls: u32,
+}
+
+/// What an agent's own file at `path` holds of it, its usage priced
+/// with `registry` where no cost was recorded. An unreadable file holds
+/// nothing.
+fn agent_file_stats(path: &Path, registry: &kage_provider::ProviderRegistry) -> AgentFileStats {
     let Ok(replay) = kage_session::replay(path) else {
-        return (
-            false,
-            String::new(),
-            kage_core::protocol::Usage::default(),
-            0,
-        );
+        return AgentFileStats::default();
     };
     let calls = replay
         .history
@@ -812,12 +820,18 @@ fn agent_file_stats(
         .flat_map(|message| &message.content)
         .filter(|block| matches!(block, Content::ToolCall { .. }))
         .count();
-    (
-        replied(&replay.history),
-        kage_core::canonical_model(&replay.model),
-        crate::engine::usage_from_replay(&replay, registry),
-        u32::try_from(calls).unwrap_or(u32::MAX),
-    )
+    let model = kage_core::canonical_model(&replay.model);
+    let chosen = replay
+        .thinking_level
+        .as_deref()
+        .and_then(kage_core::ThinkingLevel::parse);
+    AgentFileStats {
+        finished: replied(&replay.history),
+        thinking: crate::runtime_env::reasoning_for(registry, &model).resolve(chosen),
+        model,
+        usage: crate::engine::usage_from_replay(&replay, registry),
+        tool_calls: u32::try_from(calls).unwrap_or(u32::MAX),
+    }
 }
 
 /// The agents that the `agent` and `swarm` calls `history` never got a
@@ -901,7 +915,7 @@ pub(super) fn orphaned_agents(
                 index: number("index"),
                 total: number("total"),
             });
-            let (finished, model, usage, tool_calls) = agent_file_stats(&path, registry);
+            let stats = agent_file_stats(&path, registry);
             Some(AgentNode {
                 session,
                 parent: root,
@@ -909,14 +923,14 @@ pub(super) fn orphaned_agents(
                 agent: text("agent"),
                 description: text("description"),
                 swarm,
-                state: if finished {
+                state: if stats.finished {
                     AgentState::Done
                 } else {
                     AgentState::Failed
                 },
-                model,
-                usage,
-                tool_calls,
+                model: stats.model,
+                usage: stats.usage,
+                tool_calls: stats.tool_calls,
                 last_tool: None,
                 waiting: 0,
                 started: None,
@@ -924,6 +938,7 @@ pub(super) fn orphaned_agents(
                 restored: true,
                 background: false,
                 error: None,
+                thinking: stats.thinking,
             })
         })
         .collect();

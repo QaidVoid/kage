@@ -318,6 +318,8 @@ pub(super) struct RunFacts {
     /// A paragraph the reply ends with, such as where a worktree
     /// agent's work is.
     pub note: Option<String>,
+    /// The thinking level the agent's runs sent.
+    pub thinking: Option<kage_core::ThinkingLevel>,
 }
 
 /// The result an `agent` call returns: the text of the agent's last
@@ -379,6 +381,7 @@ pub(super) fn agent_result(
         limit: facts.limit,
         stats: Some(ReportStats {
             model: model.to_owned(),
+            thinking: facts.thinking,
             tool_calls: u32::try_from(tool_calls).unwrap_or(u32::MAX),
             usage: facts.usage,
             run_ms: Some(u64::try_from(facts.run_time.as_millis()).unwrap_or(u64::MAX)),

@@ -450,7 +450,8 @@ impl Filter {
             Filter::Running => matches!(
                 agent.state,
                 None | Some(
-                    kage_client::wire::SubagentState::Running
+                    kage_client::wire::SubagentState::Queued
+                        | kage_client::wire::SubagentState::Running
                         | kage_client::wire::SubagentState::Paused
                 )
             ),
@@ -2309,6 +2310,7 @@ mod tests {
             tool_call_id: None,
             usage: None,
             model: None,
+            thinking: None,
             background,
         };
         assert!(Filter::All.keeps(&agent(None, false)));

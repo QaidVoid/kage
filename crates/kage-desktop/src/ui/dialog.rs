@@ -1211,6 +1211,7 @@ mod tests {
             tool_call_id: Some(call.to_owned()),
             usage: None,
             model: None,
+            thinking: None,
             background: false,
         }
     }

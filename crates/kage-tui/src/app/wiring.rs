@@ -243,8 +243,9 @@ impl App {
 
     /// Snapshot the session-usage handle, returning `None` when the
     /// host has not registered one. While an agent is on screen, its
-    /// own model and usage stand in for the main session's, so the
-    /// statusline describes the conversation being viewed. Tokens and
+    /// own model, thinking level and usage stand in for the main
+    /// session's, so the statusline describes the conversation being
+    /// viewed. Tokens and
     /// cost also count every agent under the viewed session; the
     /// context fill stays its own.
     pub(crate) fn session_usage_snapshot(&self) -> Option<crate::usage::SessionUsage> {
@@ -253,6 +254,8 @@ impl App {
             if !node.model.is_empty() {
                 usage.model.clone_from(&node.model);
             }
+            usage.thinking_level = node.thinking;
+            usage.thinking_auto = false;
             usage.input_tokens = node.usage.total.input;
             usage.output_tokens = node.usage.total.output;
             usage.cache_read_tokens = node.usage.total.cache_read;

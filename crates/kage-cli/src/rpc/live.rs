@@ -85,6 +85,8 @@ pub(super) struct SubagentSeed {
     pub(super) usage: Option<SubagentUsage>,
     /// The model it runs, once known.
     pub(super) model: Option<String>,
+    /// The thinking level its runs send, once known.
+    pub(super) thinking: Option<String>,
     /// Whether it runs in the background.
     pub(super) background: bool,
     /// The message in flight on the child's own session.
@@ -95,7 +97,10 @@ impl SubagentSeed {
     /// Whether the agent still runs or will again, so the bridge keeps
     /// streaming it.
     pub(super) fn live(&self) -> bool {
-        matches!(self.state, SubagentState::Running | SubagentState::Paused)
+        matches!(
+            self.state,
+            SubagentState::Queued | SubagentState::Running | SubagentState::Paused
+        )
     }
 }
 
@@ -139,6 +144,9 @@ pub(super) struct Seed {
     /// The running ones paused for a rate limit, which report running
     /// again when their next run starts.
     pub(super) paused: HashSet<SessionId>,
+    /// The ones waiting for a free slot, which report running when
+    /// their run starts.
+    pub(super) queued: HashSet<SessionId>,
 }
 
 /// One replayed session's tool inputs and provisional attempt ownership.
@@ -794,7 +802,8 @@ impl Live {
                         AgentState::Done => SubagentState::Completed,
                         AgentState::Failed => SubagentState::Failed,
                         AgentState::Cancelled => SubagentState::Cancelled,
-                        AgentState::Queued | AgentState::Running => SubagentState::Running,
+                        AgentState::Queued => SubagentState::Queued,
+                        AgentState::Running => SubagentState::Running,
                     }
                 };
                 SubagentSeed {
@@ -812,6 +821,7 @@ impl Live {
                     swarm: node.swarm.clone(),
                     usage: super::bridge::agent_usage(node),
                     model: super::bridge::agent_model(node),
+                    thinking: super::bridge::agent_thinking(node),
                     background: node.background,
                     flight: self.flight_events(node.session).1,
                 }
@@ -1098,17 +1108,21 @@ impl CliAcpAgent {
             ));
         }
         self.re_ask(client, &snap.asks, subagents);
-        let paused = snap
-            .subagents
-            .iter()
-            .filter(|seed| seed.state == SubagentState::Paused)
-            .map(|seed| seed.session)
-            .collect();
+        let in_state = |state: SubagentState| {
+            snap.subagents
+                .iter()
+                .filter(|seed| seed.state == state)
+                .map(|seed| seed.session)
+                .collect()
+        };
+        let paused = in_state(SubagentState::Paused);
+        let queued = in_state(SubagentState::Queued);
         lock(&self.seeds).push(Seed {
             spawns: snap.spawns,
             flights,
             running,
             paused,
+            queued,
         });
         Ok(())
     }
@@ -1251,6 +1265,7 @@ impl CliAcpAgent {
                     tool_call_id: Some(seed.tool_call_id.clone()),
                     usage: seed.usage.clone(),
                     model: seed.model.clone(),
+                    thinking: seed.thinking.clone(),
                     background: seed.background,
                 }),
             );

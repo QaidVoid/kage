@@ -45,9 +45,9 @@ agent's reply ends with where its work is (see
 [worktree agents](#worktree-agents)). A reply over 20,000 characters is cut, and a trailer names the
 agent's session, which holds the full transcript.
 
-The header also records the child's tool count, token usage and run
-time (`tools`, `in`, `out`, `cache_read`, `cache_write`, `cost`,
-`ctx`, `win`, `run_ms`). When a session with finished agents reopens,
+The header also records the child's tool count, token usage, thinking
+level and run time (`tools`, `in`, `out`, `cache_read`, `cache_write`,
+`cost`, `ctx`, `win`, `thinking`, `run_ms`). When a session with finished agents reopens,
 the agents list reads these back, so tokens, cost and times survive a
 restart. The same attrs ride along on the `<agent>` headers inside a
 swarm aggregate.
@@ -578,7 +578,7 @@ count:
 ```
 
 The first message in the transcript is the task the parent wrote. The
-footer's model and context figures are the agent's own, and its tokens
+footer's model, thinking level and context figures are the agent's own, and its tokens
 and cost count the agent with every agent under it. In the main view
 the same totals cover the whole conversation.
 
@@ -606,7 +606,7 @@ Quitting with `ctrl+c` twice only works from the main view.
 `ctrl+t` or `/agents` opens a list of every agent of the session in the
 band above the prompt, live or finished, as a tree under the main
 session. Each row shows the agent's state, name and task, then its
-model, run time, tokens and cost. The status line counts the agents per
+model and thinking level, run time, tokens and cost. The status line counts the agents per
 state and totals the tokens and cost of every row. In the main view
 that total matches the footer, which counts the main session and every
 agent under it.
@@ -624,8 +624,8 @@ agent under it.
 
 Type to filter the rows by name or task. On a wide terminal the
 preview beside the list shows the selected agent's details: the task in
-full, its state or the error it failed on, its model, run time, tokens,
-cache use, cost, tool calls and session id. `ctrl+s` hides or shows it.
+full, its state or the error it failed on, its model, thinking level,
+run time, tokens, cache use, cost, tool calls and session id. `ctrl+s` hides or shows it.
 
 | Key | Effect |
 | --- | --- |

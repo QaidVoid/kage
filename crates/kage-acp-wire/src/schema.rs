@@ -2861,6 +2861,10 @@ pub struct SubagentUpdate {
     /// The model the child runs, as `provider/model`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The thinking level the child's runs send, such as `high`. Absent
+    /// while unknown or when its model has no thinking setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     /// Whether the child runs in the background: the parent's turn does
     /// not wait for it, and its end arrives on its own later.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2900,11 +2904,14 @@ pub struct SubagentSessionCapabilities {
     pub cancel: bool,
 }
 
-/// Lifecycle state of a subagent. Every state but `running` and
-/// `paused` is final.
+/// Lifecycle state of a subagent. Every state but `queued`, `running`
+/// and `paused` is final.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubagentState {
+    /// Announced, but waiting for a free slot under the limit on agents
+    /// running at once. `running` follows when it starts.
+    Queued,
     /// Working on its task.
     Running,
     /// Finished its task.

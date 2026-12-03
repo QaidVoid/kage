@@ -8,8 +8,8 @@
 //!
 //! ```text
 //! <agent name="general" session="01K6..." state="completed" model="anthropic/claude"
-//!   tools="3" in="1200" out="300" cache_read="0" cache_write="0" cost="0.0120" ctx="4000"
-//!   win="200000" run_ms="4200">
+//!   thinking="high" tools="3" in="1200" out="300" cache_read="0" cache_write="0"
+//!   cost="0.0120" ctx="4000" win="200000" run_ms="4200">
 //! the reply
 //! </agent>
 //! ```
@@ -23,7 +23,7 @@
 use std::fmt::Write as _;
 
 use crate::protocol::{SessionId, Usage};
-use crate::{CostStatus, TokenUsage};
+use crate::{CostStatus, ThinkingLevel, TokenUsage};
 
 /// How an agent's run stands, as its report says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +109,9 @@ impl AgentLimit {
 pub struct ReportStats {
     /// The model it ran, as `provider/model`.
     pub model: String,
+    /// The thinking level its runs sent. `None` when the model has no
+    /// thinking setting or the report predates the attribute.
+    pub thinking: Option<ThinkingLevel>,
     /// The tool calls it made.
     pub tool_calls: u32,
     /// Its token totals, context fill and cost.
@@ -164,6 +167,9 @@ impl AgentReport {
                 usage.context_used,
                 usage.context_window,
             );
+            if let Some(thinking) = stats.thinking {
+                let _ = write!(text, " thinking=\"{}\"", thinking.as_str());
+            }
             match usage.cost_status {
                 CostStatus::Recorded => {}
                 CostStatus::Estimated => text.push_str(" cost_status=\"estimated\""),
@@ -237,6 +243,7 @@ impl AgentReport {
                 .map(unescape)
                 .map(|value| crate::canonical_model(&value))
                 .unwrap_or_default(),
+            thinking: attr("thinking").and_then(ThinkingLevel::parse),
             tool_calls: u32::try_from(num("tools")).unwrap_or(u32::MAX),
             usage: Usage {
                 total: TokenUsage {
@@ -483,6 +490,7 @@ mod tests {
             limit: None,
             stats: Some(ReportStats {
                 model: "anthropic/claude".into(),
+                thinking: Some(ThinkingLevel::High),
                 tool_calls: 3,
                 usage: Usage {
                     total: TokenUsage {
@@ -518,9 +526,21 @@ mod tests {
             finished(ReportState::Completed).to_text(),
             "<agent name=\"general\" session=\"01K62W8Q3T9V5M2C7X4B1N0R6S\" state=\"completed\" \
              model=\"anthropic/claude\" tools=\"3\" in=\"1200\" out=\"300\" cache_read=\"5\" \
-             cache_write=\"6\" cost=\"0.012\" ctx=\"4000\" win=\"200000\" run_ms=\"4200\">\n\
+             cache_write=\"6\" cost=\"0.012\" ctx=\"4000\" win=\"200000\" thinking=\"high\" \
+             run_ms=\"4200\">\n\
              the reply\n</agent>"
         );
+    }
+
+    #[test]
+    fn a_report_keeps_the_thinking_level_its_runs_sent() {
+        let parsed = AgentReport::parse(&finished(ReportState::Completed).to_text()).unwrap();
+        assert_eq!(parsed.stats.unwrap().thinking, Some(ThinkingLevel::High));
+        let older = finished(ReportState::Completed)
+            .to_text()
+            .replace(" thinking=\"high\"", "");
+        let parsed = AgentReport::parse(&older).unwrap();
+        assert_eq!(parsed.stats.unwrap().thinking, None);
     }
 
     #[test]

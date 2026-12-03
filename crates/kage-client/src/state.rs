@@ -454,6 +454,8 @@ pub struct Subagent {
     pub usage: Option<kage_acp_wire::SubagentUsage>,
     /// The model the child runs, as `provider/model`.
     pub model: Option<String>,
+    /// The thinking level the child's runs send, such as `high`.
+    pub thinking: Option<String>,
     /// Whether the child runs in the background.
     pub background: bool,
 }
@@ -473,7 +475,7 @@ impl Subagent {
         }
         if update.state.is_some() {
             self.state.clone_from(&update.state);
-            // A reason belongs to the pause it explained.
+            // A reason belongs to the state it explained.
             if update.state != Some(SubagentState::Paused) {
                 self.reason = None;
             }
@@ -492,6 +494,9 @@ impl Subagent {
         }
         if update.model.is_some() {
             self.model.clone_from(&update.model);
+        }
+        if update.thinking.is_some() {
+            self.thinking.clone_from(&update.thinking);
         }
         // Only the announcement says so; later updates leave it out.
         self.background |= update.background;

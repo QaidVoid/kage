@@ -760,6 +760,7 @@ fn is_terminal(params: &serde_json::Value) -> bool {
     let state = &params["update"]["state"];
     params["update"]["sessionUpdate"] == "subagent_update"
         && !state.is_null()
+        && state != "queued"
         && state != "running"
         && state != "paused"
 }
@@ -779,6 +780,78 @@ fn until_terminal(inbox: &mpsc::Receiver<Inbound>) -> Vec<(String, serde_json::V
             }
         }
     }
+}
+
+#[test]
+fn an_agent_reports_the_thinking_level_its_runs_send() {
+    use kage_core::{Effort, Efforts, Reasoning};
+    let dir = tempfile::tempdir().unwrap();
+    let task = serde_json::json!({"description": "list files", "prompt": "list"});
+    let mock = MockProvider::sequence(vec![
+        tool_turn("call_agent", "agent", task),
+        text_turn("child done"),
+        text_turn("parent done"),
+    ]);
+    let provider = Declared {
+        mock: mock.clone(),
+        models: vec![kage_provider::ProviderModel {
+            id: "m".into(),
+            reasoning: Reasoning::Effort {
+                efforts: Efforts::of(&[Effort::Low, Effort::High]),
+                toggle: false,
+            },
+            ..kage_provider::ProviderModel::default()
+        }],
+    };
+    let h = serve_on(
+        Arc::new(provider),
+        mock.clone(),
+        dir.path(),
+        dir.path(),
+        false,
+        default_agents(),
+        false,
+    );
+    initialize(&h.client);
+    let prompt_end = prompt_async(&h.client, &h.session, "go");
+    let updates = until_terminal(&h.inbox);
+    let _ = prompt_end.recv_timeout(WAIT);
+    let terminal = &updates.last().unwrap().1["update"];
+    assert_eq!(terminal["state"], "completed");
+    assert_eq!(terminal["thinking"], "high", "{terminal}");
+    let reported = mock.requests()[2].messages.iter().any(|message| {
+        message.content.iter().any(|block| {
+            matches!(block, kage_core::Content::ToolResultBlock { output, .. }
+                if output.contains("thinking=\"high\""))
+        })
+    });
+    assert!(reported, "{:#?}", mock.requests()[2].messages);
+}
+
+#[test]
+fn a_new_agent_is_queued_until_its_run_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let task = serde_json::json!({"description": "list files", "prompt": "list"});
+    let h = serve(
+        vec![
+            tool_turn("call_agent", "agent", task),
+            text_turn("child done"),
+            text_turn("parent done"),
+        ],
+        dir.path(),
+        dir.path(),
+    );
+    initialize(&h.client);
+    let prompt_end = prompt_async(&h.client, &h.session, "go");
+    let updates = until_terminal(&h.inbox);
+    let _ = prompt_end.recv_timeout(WAIT);
+    let states: Vec<_> = updates
+        .iter()
+        .map(|(_, params)| &params["update"])
+        .filter(|update| update["sessionUpdate"] == "subagent_update")
+        .filter_map(|update| update["state"].as_str())
+        .collect();
+    assert_eq!(states, ["queued", "running", "completed"], "{updates:#?}");
 }
 
 #[test]
@@ -850,7 +923,7 @@ fn subagents_stream_and_ask_on_their_own_sessions() {
     assert_eq!(announced["update"]["name"], "general");
     assert_eq!(announced["update"]["task"], "list files");
     assert_eq!(announced["update"]["capabilities"]["cancel"], true);
-    assert_eq!(announced["update"]["state"], "running");
+    assert_eq!(announced["update"]["state"], "queued");
     assert_eq!(params["sessionId"], child);
     assert_eq!(params["toolCall"]["toolCallId"], "call_child");
     assert_eq!(params["toolCall"]["title"], "ls");
@@ -1141,6 +1214,7 @@ fn test_bridge(h: &Harness) -> Bridge {
         compacting: HashMap::new(),
         compacting_started: HashSet::new(),
         paused: HashSet::new(),
+        queued: HashSet::new(),
         held: Held::default(),
         approving: HashMap::new(),
         asks: AskSet::default(),
@@ -1718,17 +1792,12 @@ fn a_failed_swarm_member_resumes_from_the_wire() {
     assert_eq!(reannounced["update"]["swarm"]["id"], batch);
     assert_eq!(reannounced["update"]["swarm"]["item"], "b");
     assert_eq!(reannounced["update"]["toolCallId"], call);
-    assert_eq!(reannounced["update"]["state"], "running");
-    let terminal = updates
+    let states: Vec<_> = updates
         .iter()
-        .find(|p| {
-            is_terminal(p)
-                && p["update"]["subagentSessionId"] == b
-                && p["update"]["state"] != "failed"
-        })
-        .expect("b ends");
-    assert_eq!(terminal["update"]["state"], "completed");
-    assert_eq!(terminal["sessionId"], h.session);
+        .filter(|p| p["sessionId"] == h.session && p["update"]["subagentSessionId"] == b)
+        .filter_map(|p| p["update"]["state"].as_str())
+        .collect();
+    assert_eq!(states, ["queued", "running", "completed"], "{updates:#?}");
     assert!(updates.iter().any(|p| p["sessionId"] == b));
 }
 

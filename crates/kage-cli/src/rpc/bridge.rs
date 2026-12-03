@@ -125,6 +125,9 @@ pub(super) struct Bridge {
     /// Streaming children the engine requeued after a rate limit, so
     /// the `RunEnded` that precedes their next run does not end them.
     pub(super) paused: HashSet<SessionId>,
+    /// Streaming children announced as queued, whose first `RunStarted`
+    /// reports them running.
+    pub(super) queued: HashSet<SessionId>,
     pub(super) held: Held,
     /// Agent calls waiting for approval, by session and call id, with the
     /// line their card shows again once they run.
@@ -841,6 +844,7 @@ impl Bridge {
             }
             self.streaming.extend(seed.running);
             self.paused.extend(seed.paused);
+            self.queued.extend(seed.queued);
         }
     }
 
@@ -1001,6 +1005,7 @@ impl Bridge {
             subagent_session_id: session.to_string(),
             usage: agent_usage(node),
             model: agent_model(node),
+            thinking: agent_thinking(node),
             ..SubagentUpdate::default()
         };
         let _ = send_update(
@@ -1011,9 +1016,10 @@ impl Bridge {
     }
 
     /// Announces an agent as a subagent of its parent's client session,
-    /// then shows its activity on its own session until it ends. A
-    /// requeued child reports `paused` with its reason to the parent
-    /// instead of ending, and `running` again when its next run starts.
+    /// `queued` until its run starts, then shows its activity on its own
+    /// session until it ends. A requeued child reports `paused` with its
+    /// reason to the parent instead of ending, and `running` again when
+    /// its next run starts.
     fn handle_subagent(&mut self, session: SessionId, event: &Event) {
         if let Event::Host(HostEvent::AgentSpawned {
             parent,
@@ -1028,6 +1034,7 @@ impl Bridge {
                 return;
             };
             self.streaming.insert(session);
+            self.queued.insert(session);
             lock(&self.ids)
                 .subagents
                 .insert(session.to_string(), session);
@@ -1047,11 +1054,12 @@ impl Bridge {
                 }),
                 // Explicit, so a member announced again for a resume
                 // leaves the state its last run ended in.
-                state: Some(SubagentState::Running),
+                state: Some(SubagentState::Queued),
                 reason: None,
                 tool_call_id: Some(tool_call_id.to_string()),
                 usage: None,
                 model: None,
+                thinking: None,
                 background: *background,
             };
             let _ = send_update(
@@ -1081,7 +1089,7 @@ impl Bridge {
                 SessionUpdate::SubagentUpdate(update),
             );
         } else if let Event::Host(HostEvent::RunStarted) = event
-            && self.paused.remove(&session)
+            && (self.paused.remove(&session) | self.queued.remove(&session))
         {
             if let Some(parent_id) = self
                 .tree
@@ -1150,6 +1158,7 @@ impl Bridge {
             return;
         }
         self.paused.remove(&session);
+        self.queued.remove(&session);
         let child = self.streaming.remove(&session);
         let mut parent = None;
         if child {
@@ -1170,6 +1179,7 @@ impl Bridge {
                         },
                         usage: agent_usage(node),
                         model: agent_model(node),
+                        thinking: agent_thinking(node),
                         ..SubagentUpdate::default()
                     };
                     let _ = send_update(
@@ -1969,6 +1979,11 @@ pub(super) fn agent_model(node: &AgentNode) -> Option<String> {
     (!node.model.is_empty()).then(|| node.model.clone())
 }
 
+/// The thinking level a subagent update reports of `node`, once known.
+pub(super) fn agent_thinking(node: &AgentNode) -> Option<String> {
+    node.thinking.map(|level| level.as_str().to_owned())
+}
+
 /// A tool's image (or audio) as content of its `tool_call_update`.
 fn tool_media_content(media: &kage_core::ToolMedia) -> ToolCallContent {
     let kind = kage_core::Modality::of_mime(&media.mime).unwrap_or(kage_core::Modality::Image);
@@ -2033,6 +2048,7 @@ mod tests {
             compacting: HashMap::new(),
             compacting_started: HashSet::new(),
             paused: HashSet::new(),
+            queued: HashSet::new(),
             held: Held::default(),
             approving: HashMap::new(),
             asks: AskSet::default(),

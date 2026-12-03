@@ -335,6 +335,7 @@ fn the_usage_snapshot_follows_the_focused_agent() {
     let child = spawn_agent(&mut app, &events, "a1", "explore");
     let state = kage_core::protocol::SessionState {
         model: "agent:m".into(),
+        thinking_effective: Some(kage_core::ThinkingLevel::High),
         ..kage_core::protocol::SessionState::default()
     };
     let usage = kage_core::protocol::Usage {
@@ -362,6 +363,11 @@ fn the_usage_snapshot_follows_the_focused_agent() {
     app.set_focus(Some(child));
     let snapshot = app.session_usage_snapshot().unwrap();
     assert_eq!(snapshot.model, "agent:m");
+    assert_eq!(
+        snapshot.thinking_level,
+        Some(kage_core::ThinkingLevel::High)
+    );
+    assert!(!snapshot.thinking_auto);
     assert_eq!(snapshot.input_tokens, 1_000);
     assert_eq!(snapshot.output_tokens, 200);
     assert_eq!(snapshot.cache_read_tokens, 800);
@@ -371,6 +377,7 @@ fn the_usage_snapshot_follows_the_focused_agent() {
     app.set_focus(None);
     let snapshot = app.session_usage_snapshot().unwrap();
     assert_eq!(snapshot.model, "");
+    assert_eq!(snapshot.thinking_level, None);
     assert_eq!(snapshot.current_context, 0);
 }
 

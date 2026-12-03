@@ -580,6 +580,7 @@ impl App {
             activity: String::new(),
             error: None,
             model: usage.model.clone(),
+            thinking: usage.thinking_level,
             elapsed_ms: self
                 .run_started
                 .filter(|_| running)
@@ -622,6 +623,7 @@ impl App {
                     .clone()
                     .filter(|_| state == AgentsRowState::Failed),
                 model: node.model.clone(),
+                thinking: node.thinking,
                 elapsed_ms: node.elapsed().map(ms),
                 usage: node.usage.total,
                 cost: node.usage.cost,

@@ -550,7 +550,11 @@ impl Client {
                     .is_some_and(|agent| {
                         matches!(
                             agent.state,
-                            None | Some(SubagentState::Running | SubagentState::Paused)
+                            None | Some(
+                                SubagentState::Queued
+                                    | SubagentState::Running
+                                    | SubagentState::Paused
+                            )
                         )
                     })
             } else {

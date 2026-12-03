@@ -689,6 +689,7 @@ impl CliAcpAgent {
             compacting: HashMap::new(),
             compacting_started: HashSet::new(),
             paused: HashSet::new(),
+            queued: HashSet::new(),
             held: Arc::clone(&held),
             approving: HashMap::new(),
             seeds: Arc::clone(&seeds),

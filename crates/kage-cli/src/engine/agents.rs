@@ -879,6 +879,7 @@ impl super::Dispatcher {
             run_time,
             limit: session.limit.take(),
             note: session.note.take(),
+            thinking: session.state.thinking_effective,
         };
         self.swarm_requeues.remove(&id);
         let own = link

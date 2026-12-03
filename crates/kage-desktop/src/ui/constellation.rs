@@ -160,7 +160,9 @@ pub fn show(
             (points[i - per_row], phases[i - per_row])
         };
         let (color, dashed) = match (from_phase, phases[i]) {
-            (_, Phase::Running | Phase::Paused) => (faded(palette.done, 0.55), true),
+            (_, Phase::Queued | Phase::Running | Phase::Paused) => {
+                (faded(palette.done, 0.55), true)
+            }
             (Phase::Done, Phase::Done) => (faded(palette.ok, 0.35), false),
             (_, Phase::Failed) => (faded(palette.danger, 0.4), false),
             _ => (palette.line, false),

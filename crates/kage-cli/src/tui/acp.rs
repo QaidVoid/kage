@@ -2900,22 +2900,25 @@ impl Pump {
         }
     }
 
-    /// Refreshes a child's model, usage, run time and transcript. Its
-    /// parent announces the run lifetime independently of provider
-    /// turns, and reports the child's totals and run time with every
-    /// change, live, restored or attached alike. The child's own
-    /// `usage_update`s add its context fill while it streams.
+    /// Refreshes a child's model, thinking level, usage, run time and
+    /// transcript. Its parent announces the run lifetime independently
+    /// of provider turns, and reports the child's totals and run time
+    /// with every change, live, restored or attached alike. The child's
+    /// own `usage_update`s add its context fill while it streams.
     fn child_sync(&mut self, wire: &str) {
         let Some(track) = self.children.get(wire) else {
             return;
         };
         let (app, working) = (track.app, track.running);
-        let (listed, reported) = self
+        let (listed, thinking, reported) = self
             .store
             .state()
             .session(&track.parent)
             .and_then(|parent| parent.agents.get(wire))
-            .map(|agent| (agent.model.clone(), agent.usage.clone()))
+            .map(|agent| {
+                let thinking = agent.thinking.as_deref().and_then(ThinkingLevel::parse);
+                (agent.model.clone(), thinking, agent.usage.clone())
+            })
             .unwrap_or_default();
         let snapshot = self.store.state().session(wire).map(|session| {
             (
@@ -2937,6 +2940,7 @@ impl Pump {
                 HostEvent::StateChanged {
                     state: SessionState {
                         model,
+                        thinking_effective: thinking,
                         working,
                         ..SessionState::default()
                     },
@@ -3107,7 +3111,8 @@ impl Pump {
             );
             let track = self.children.get_mut(wire).expect("mapped above");
             let app = track.app;
-            let starting = !track.running && !terminal;
+            let queued = sub.state == Some(SubagentState::Queued);
+            let starting = !track.running && !terminal && !queued;
             let restarting = starting && track.ended;
             if starting {
                 track.running = true;
@@ -6830,15 +6835,37 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_child_starts_its_run_when_it_reports_running() {
+        let (mut pump, app, _dialogs, _feed, dir) = test_pump();
+        let child = announced_child(&mut pump, &app, &serde_json::json!({"state": "queued"}));
+        let queued = agent_events(&app, child);
+        pump.absorb(Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "subagent_update",
+                    "subagentSessionId": "child",
+                    "state": "running"
+                }
+            }),
+        });
+        let running = agent_events(&app, child);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(queued.is_empty(), "{queued:?}");
+        assert_eq!(running, ["runstart"]);
+    }
+
+    #[test]
     fn a_subagent_shows_the_model_its_parent_names() {
         let (mut pump, app, _dialogs, _feed, dir) = test_pump();
         let child = announced_child(&mut pump, &app, &serde_json::json!({"state": "running"}));
-        let models = |app: &mpsc::Receiver<Envelope>| -> Vec<String> {
+        let models = |app: &mpsc::Receiver<Envelope>| -> Vec<(String, Option<ThinkingLevel>)> {
             app.try_iter()
                 .filter(|envelope| envelope.session == child)
                 .filter_map(|envelope| match envelope.event {
                     kage_core::protocol::Event::Host(HostEvent::StateChanged { state }) => {
-                        Some(state.model)
+                        Some((state.model, state.thinking_effective))
                     }
                     _ => None,
                 })
@@ -6852,15 +6879,16 @@ mod tests {
                 "update": {
                     "sessionUpdate": "subagent_update",
                     "subagentSessionId": "child",
-                    "model": "lab/large"
+                    "model": "lab/large",
+                    "thinking": "high"
                 }
             }),
         });
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             models(&app),
-            ["lab/large"],
-            "the footer of the agent's view names its own model"
+            [("lab/large".to_owned(), Some(ThinkingLevel::High))],
+            "the footer of the agent's view names its own model and thinking"
         );
     }
 

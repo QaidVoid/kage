@@ -328,8 +328,9 @@ counts.
 
 - A `subagent_update` on the parent's session announces the child with
   `subagentSessionId`, `name` (the agent definition), `task` (the
-  description) and `capabilities: {cancel: true}`. A child without a
-  state is running.
+  description) and `capabilities: {cancel: true}`. Its `state` is
+  `queued` while it waits for a free slot, then `running`. A child
+  without a state is running.
 - The child's messages, tool calls, usage and permission requests
   arrive on its own session id, like any session.
 - When the child ends, a `subagent_update` on the parent sets `state`

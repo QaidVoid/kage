@@ -1703,6 +1703,7 @@ fn recorded_reply(parent: &Session, call_id: &str, id: &str) -> Option<String> {
 /// How a swarm's members stand, counted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct SwarmCounts {
+    queued: usize,
     running: usize,
     paused: usize,
     done: usize,
@@ -1719,6 +1720,7 @@ impl SwarmCounts {
         };
         for member in members {
             match member.phase {
+                Phase::Queued => counts.queued += 1,
                 Phase::Running => counts.running += 1,
                 Phase::Paused => counts.paused += 1,
                 Phase::Done => counts.done += 1,
@@ -1730,7 +1732,7 @@ impl SwarmCounts {
     }
 
     fn live(self) -> bool {
-        self.running + self.paused > 0
+        self.queued + self.running + self.paused > 0
     }
 }
 
@@ -2324,6 +2326,9 @@ fn swarm_head(
         let mut live = format!("{} running", counts.running);
         if counts.paused > 0 {
             live.push_str(&format!(", {} limited", counts.paused));
+        }
+        if counts.queued > 0 {
+            live.push_str(&format!(", {} queued", counts.queued));
         }
         let width = status_width(ui, &live);
         paint_status(

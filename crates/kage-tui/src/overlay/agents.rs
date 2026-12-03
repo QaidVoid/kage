@@ -7,7 +7,7 @@
 //! action menu stops an agent or copies its id. The App rebuilds the
 //! rows as the agents move, so states and times stay live.
 
-use kage_core::{CostStatus, SessionId, TokenUsage};
+use kage_core::{CostStatus, SessionId, ThinkingLevel, TokenUsage};
 
 use crate::overlay::ivy::{
     Action, Candidate, CandidateId, CandidateKind, CandidatePayload, PreviewSpec, actions_for,
@@ -79,6 +79,9 @@ pub struct AgentsRow {
     /// The model the session runs, as `provider:model`. Empty while
     /// unknown.
     pub model: String,
+    /// The thinking level its runs send. `None` while unknown or when
+    /// the model has no thinking setting.
+    pub thinking: Option<ThinkingLevel>,
     /// How long the session has run, its finished runs and the one in
     /// flight together.
     pub elapsed_ms: Option<u64>,
@@ -106,6 +109,18 @@ impl AgentsRow {
             AgentsRowState::Done => "done",
             AgentsRowState::Failed => "failed",
             AgentsRowState::Stopped => "stopped",
+        }
+    }
+
+    /// The model and the thinking level the row names, `None` while
+    /// neither is known. Thinking that is off is left out.
+    fn model_label(&self) -> Option<String> {
+        let thinking = self.thinking.filter(|level| !level.is_off());
+        match (self.model.as_str(), thinking) {
+            ("", None) => None,
+            ("", Some(level)) => Some(level.label().to_owned()),
+            (model, None) => Some(model.to_owned()),
+            (model, Some(level)) => Some(format!("{model} \u{b7} {}", level.label())),
         }
     }
 
@@ -143,6 +158,9 @@ impl AgentsRow {
         lines.push(format!("state: {state}"));
         if !self.model.is_empty() {
             lines.push(format!("model: {}", self.model));
+        }
+        if let Some(thinking) = self.thinking {
+            lines.push(format!("thinking: {}", thinking.label()));
         }
         if let Some(ms) = self.elapsed_ms {
             lines.push(format!(
@@ -195,7 +213,7 @@ pub fn candidates(rows: &[AgentsRow], main: SessionId) -> Vec<Candidate> {
                 id: CandidateId(u64::try_from(index).unwrap_or(u64::MAX)),
                 kind: CandidateKind::Agent,
                 label: format!("{indent}{}  {}", row.name, row.task()),
-                detail: (!row.model.is_empty()).then(|| row.model.clone()),
+                detail: row.model_label(),
                 right: Some(row.stats()),
                 group: None,
                 badge: Some(row.state.badge()),
@@ -264,6 +282,7 @@ mod tests {
             activity: String::new(),
             error: None,
             model: "anthropic:claude".to_owned(),
+            thinking: None,
             elapsed_ms: Some(4_000),
             usage: TokenUsage {
                 input: 1_000,
@@ -281,11 +300,13 @@ mod tests {
     fn rows_show_their_model_time_tokens_and_cost_as_a_tree() {
         let main = SessionId::new();
         let (child, grandchild) = (SessionId::new(), SessionId::new());
-        let rows = [
+        let mut rows = [
             row(None, 0, "kage", AgentsRowState::Idle),
             row(Some(child), 1, "explore", AgentsRowState::Running),
             row(Some(grandchild), 2, "review", AgentsRowState::Done),
         ];
+        rows[1].thinking = Some(ThinkingLevel::High);
+        rows[2].thinking = Some(ThinkingLevel::Off);
         let listed = candidates(&rows, main);
         let shown: Vec<_> = listed
             .iter()
@@ -301,7 +322,7 @@ mod tests {
                 ),
                 (
                     "explore  explore task",
-                    Some("anthropic:claude"),
+                    Some("anthropic:claude \u{b7} high"),
                     Some("4s \u{b7} in 1k out 200 \u{b7} $0.10")
                 ),
                 (
@@ -340,6 +361,7 @@ mod tests {
     fn the_preview_names_why_an_agent_failed() {
         let mut failed = row(Some(SessionId::new()), 1, "a", AgentsRowState::Failed);
         failed.error = Some("the key was refused".to_owned());
+        failed.thinking = Some(ThinkingLevel::Medium);
         let listed = candidates(&[failed], SessionId::new());
         let Some(PreviewSpec::Text(text)) = &listed[0].preview else {
             panic!("an agent row previews its details");
@@ -349,6 +371,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("model: anthropic:claude"), "{text}");
+        assert!(text.contains("thinking: medium"), "{text}");
         assert!(text.contains("cache: read 5k write 0"), "{text}");
         assert!(text.contains("tool calls: 3"), "{text}");
     }

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::{Envelope, Event, HostEvent, RunOutcome, SessionId, SwarmMember, Usage};
 use crate::agent_report::{AgentReport, ReportState};
-use crate::{Content, LoopEvent, Message, ToolCallId};
+use crate::{Content, LoopEvent, Message, ThinkingLevel, ToolCallId};
 
 /// What a client knows about agent sessions, built from envelopes.
 #[derive(Debug, Default)]
@@ -61,6 +61,9 @@ pub struct AgentNode {
     pub background: bool,
     /// Why its last run failed, while it reads as failed.
     pub error: Option<String>,
+    /// The thinking level its runs send, once known. `None` while
+    /// unknown or when its model has no thinking setting.
+    pub thinking: Option<ThinkingLevel>,
 }
 
 impl AgentNode {
@@ -154,6 +157,7 @@ impl AgentTree {
                 restored: false,
                 background: *background,
                 error: None,
+                thinking: None,
             });
         }
         let Some(&i) = self.index.get(&session) else {
@@ -167,7 +171,10 @@ impl AgentTree {
                 node.error = None;
             }
             Event::Host(HostEvent::RunEnded { outcome }) => node.end_run(outcome),
-            Event::Host(HostEvent::StateChanged { state }) => node.model.clone_from(&state.model),
+            Event::Host(HostEvent::StateChanged { state }) => {
+                node.model.clone_from(&state.model);
+                node.thinking = state.thinking_effective;
+            }
             Event::Host(HostEvent::UsageUpdated { usage }) => node.usage = *usage,
             Event::Host(HostEvent::RunTime { ms }) => {
                 node.took = Some(Duration::from_millis(*ms));
@@ -278,6 +285,7 @@ impl AgentTree {
                                 restored: true,
                                 background: agent.background,
                                 error: failures.get(&agent.session).cloned(),
+                                thinking: agent.thinking,
                             });
                         }
                     }
@@ -326,6 +334,9 @@ impl AgentTree {
             node.tool_calls = stats.tool_calls;
             if !stats.model.is_empty() {
                 node.model.clone_from(&stats.model);
+            }
+            if stats.thinking.is_some() {
+                node.thinking = stats.thinking;
             }
             node.took = stats.run_ms.map(Duration::from_millis);
         }
@@ -447,6 +458,8 @@ struct RestoredAgent {
     tool_calls: u32,
     /// The model it ran, when the header carries it.
     model: String,
+    /// The thinking level its runs sent, when the header carries it.
+    thinking: Option<ThinkingLevel>,
     /// Recorded run time in milliseconds, when the header carries it.
     run_ms: Option<u64>,
     /// It was started in the background; its report comes later.
@@ -470,6 +483,7 @@ fn agent_header(line: &str) -> Option<RestoredAgent> {
         },
         tool_calls: stats.tool_calls,
         model: stats.model,
+        thinking: stats.thinking,
         usage: stats.usage,
         run_ms: stats.run_ms,
         background: report.state == ReportState::Started,
@@ -884,8 +898,8 @@ mod tests {
                     call_id: ToolCallId(id.into()),
                     output: format!(
                         "<agent name=\"explore\" session=\"{child}\" state=\"{state}\" \
-                         model=\"anthropic:claude\" tools=\"1\" in=\"{input}\" out=\"1\" \
-                         run_ms=\"{run_ms}\">\nreply\n</agent>"
+                         model=\"anthropic:claude\" thinking=\"low\" tools=\"1\" in=\"{input}\" \
+                         out=\"1\" run_ms=\"{run_ms}\">\nreply\n</agent>"
                     ),
                     is_error: false,
                 }],
@@ -907,6 +921,7 @@ mod tests {
         assert_eq!(node.usage.total.input, 300);
         assert_eq!(node.took, Some(Duration::from_millis(2_500)));
         assert_eq!(node.description, "again");
+        assert_eq!(node.thinking, Some(ThinkingLevel::Low));
         assert_eq!(node.error, None);
         assert_eq!(tree.under(parent).len(), 1);
         let mut failed = AgentTree::default();

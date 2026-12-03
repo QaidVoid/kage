@@ -61,8 +61,9 @@ const SERVER_REQUEST_QUEUE: usize = 8;
 const CANCEL_NOTICE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Inbound stdio lines keep the HTTP transport's 8 MiB cap. The 64 MiB
-/// wire budget allows eight queued lines at that size, leaving room for
-/// notices the server sends before its `initialize` response.
+/// wire budget allows eight queued lines at that size. The drain thread
+/// runs before `initialize` is sent, so notices a server sends ahead of
+/// its response never fill the queue.
 #[cfg(unix)]
 const STDIO_READ_LIMITS: unix_peer::ReadLimits = unix_peer::ReadLimits {
     max_line_bytes: 8 * 1024 * 1024,
@@ -399,7 +400,10 @@ impl InboundStream {
 /// notifications), independent of how the peer was created.
 pub struct McpConnection {
     server: String,
-    peer: McpPeer,
+    /// The only strong handle to the peer. The drain and server request
+    /// threads hold weak ones, so a failed handshake or a dropped
+    /// connection closes the transport instead of leaving it open.
+    peer: Arc<McpPeer>,
     changed: Arc<ListsChanged>,
     progress: ProgressRoutes,
     next_progress: AtomicU64,
@@ -411,8 +415,9 @@ pub struct McpConnection {
 
 impl McpConnection {
     /// Drive the MCP `initialize` / `notifications/initialized`
-    /// handshake on an already-connected `peer`, then spawn a thread
-    /// that drains server-initiated traffic: the tools, resources and
+    /// handshake on an already-connected `peer`, with a thread that
+    /// drains server-initiated traffic from before the request on, so
+    /// notices sent ahead of the response cannot stall it: the tools, resources and
     /// prompts `list_changed` notifications each flip their own flag,
     /// `notifications/progress` runs the callback of the call that
     /// registered its token, `roots/list`
@@ -501,6 +506,7 @@ impl McpConnection {
         timeout: Duration,
     ) -> Result<Self, McpError> {
         let server = server.into();
+        let peer = Arc::new(peer);
         let roots_result = Self::roots_list_result(roots);
         let mut capabilities = serde_json::Map::new();
         capabilities.insert(
@@ -517,6 +523,41 @@ impl McpConnection {
             "capabilities": serde_json::Value::Object(capabilities),
             "clientInfo": { "name": "kage", "version": kage_core::build::version() },
         });
+        let changed = Arc::new(ListsChanged::default());
+        let progress = ProgressRoutes::default();
+        let has_handler = handler.is_some();
+        let server_requests = handler.and_then(|handler| {
+            let (sender, jobs) = std::sync::mpsc::sync_channel(SERVER_REQUEST_QUEUE);
+            let peer = Arc::downgrade(&peer);
+            std::thread::Builder::new()
+                .name("kage-mcp-server-request".to_owned())
+                .spawn(move || {
+                    for job in jobs {
+                        let Some(peer) = peer.upgrade() else {
+                            break;
+                        };
+                        answer_server_request(&peer, &handler, job);
+                    }
+                })
+                .ok()
+                .map(|_| sender)
+        });
+        let drain = {
+            let changed = Arc::clone(&changed);
+            let progress = Arc::clone(&progress);
+            let peer = Arc::downgrade(&peer);
+            std::thread::spawn(move || {
+                drain_inbound(
+                    &inbound,
+                    &peer,
+                    &changed,
+                    &progress,
+                    &roots_result,
+                    has_handler,
+                    server_requests.as_ref(),
+                );
+            })
+        };
         let result = peer
             .request_timeout("initialize", params, timeout)
             .map_err(|source| McpError::rpc(&server, source))?;
@@ -542,39 +583,6 @@ impl McpConnection {
             .unwrap_or_else(|| serde_json::json!({}));
         peer.notify("notifications/initialized", serde_json::json!({}))
             .map_err(|source| McpError::rpc(&server, source))?;
-
-        let changed = Arc::new(ListsChanged::default());
-        let progress = ProgressRoutes::default();
-        let has_handler = handler.is_some();
-        let server_requests = handler.and_then(|handler| {
-            let (sender, jobs) = std::sync::mpsc::sync_channel(SERVER_REQUEST_QUEUE);
-            let peer = peer.clone();
-            std::thread::Builder::new()
-                .name("kage-mcp-server-request".to_owned())
-                .spawn(move || {
-                    for job in jobs {
-                        answer_server_request(&peer, &handler, job);
-                    }
-                })
-                .ok()
-                .map(|_| sender)
-        });
-        let drain = {
-            let changed = Arc::clone(&changed);
-            let progress = Arc::clone(&progress);
-            let peer = peer.clone();
-            std::thread::spawn(move || {
-                drain_inbound(
-                    &inbound,
-                    &peer,
-                    &changed,
-                    &progress,
-                    &roots_result,
-                    has_handler,
-                    server_requests.as_ref(),
-                );
-            })
-        };
 
         Ok(Self {
             server,
@@ -803,7 +811,7 @@ fn answer_server_request(peer: &McpPeer, handler: &Arc<dyn ServerRequestHandler>
 
 fn drain_inbound(
     inbound: &InboundStream,
-    peer: &McpPeer,
+    peer: &std::sync::Weak<McpPeer>,
     changed: &ListsChanged,
     progress: &ProgressRoutes,
     roots_result: &serde_json::Value,
@@ -826,14 +834,18 @@ fn drain_inbound(
                 _ => {}
             },
             Inbound::Request { id, method, .. } if method == "roots/list" => {
-                let _ = peer.respond(&id, Ok(roots_result.clone()));
+                respond(peer, &id, Ok(roots_result.clone()));
             }
             Inbound::Request { id, method, .. } if method == "ping" => {
-                let _ = peer.respond(&id, Ok(serde_json::json!({})));
+                respond(peer, &id, Ok(serde_json::json!({})));
             }
             Inbound::Request { id, method, params } => {
                 if !has_handler {
-                    let _ = peer.respond(&id, Err(RpcError::method_not_found("client capability")));
+                    respond(
+                        peer,
+                        &id,
+                        Err(RpcError::method_not_found("client capability")),
+                    );
                     continue;
                 }
                 let outcome = match server_requests {
@@ -852,9 +864,20 @@ fn drain_inbound(
                     },
                     None => Err(RpcError::internal("server request worker is unavailable")),
                 };
-                let _ = peer.respond(&id, outcome);
+                respond(peer, &id, outcome);
             }
         }
+    }
+}
+
+/// Answers server request `id` while the connection still exists.
+fn respond(
+    peer: &std::sync::Weak<McpPeer>,
+    id: &serde_json::Value,
+    outcome: Result<serde_json::Value, RpcError>,
+) {
+    if let Some(peer) = peer.upgrade() {
+        let _ = peer.respond(id, outcome);
     }
 }
 
@@ -1534,8 +1557,9 @@ mod tests {
     fn notices_before_the_initialize_response_do_not_block_the_handshake() {
         let script = r#"read -r line
 id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-printf '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"starting"}}\n'
-printf '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"ready"}}\n'
+for n in $(seq 1 20); do
+  printf '{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"starting"}}\n'
+done
 printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id"
 exec sleep 30
 "#;

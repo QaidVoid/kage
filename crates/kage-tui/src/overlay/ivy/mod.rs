@@ -457,9 +457,10 @@ impl IvyPanel {
         count
     }
 
+    /// Whether the list draws group headers. A band no taller than
+    /// [`MIN_LIST_ROWS`] keeps every row for candidates.
     fn show_group_headers(&self, list_rows: usize) -> bool {
-        let headers = self.group_header_count();
-        headers > 0 && headers <= list_rows.saturating_sub(usize::from(MIN_LIST_ROWS))
+        list_rows > usize::from(MIN_LIST_ROWS) && self.group_header_count() > 0
     }
 
     fn display_rows(&self, list_rows: usize) -> Vec<ListRow> {
@@ -499,6 +500,42 @@ impl IvyPanel {
         }
         let last = rows.len().saturating_sub(page);
         self.scroll = self.scroll.min(last);
+        if self.scroll == selected_row && self.sticky_header(&rows, self.scroll).is_some() {
+            self.scroll -= 1;
+        }
+    }
+
+    /// The header pinned over the top row of a window starting at
+    /// `scroll`, when headers are drawn and that row is a grouped
+    /// candidate whose own header scrolled above the window.
+    fn sticky_header(&self, rows: &[ListRow], scroll: usize) -> Option<String> {
+        if scroll == 0 || rows.len() == self.visible.len() {
+            return None;
+        }
+        let ListRow::Candidate(index) = rows.get(scroll)? else {
+            return None;
+        };
+        self.visible[*index].group.clone()
+    }
+
+    /// The rows painted in a window of `list_rows` lines from the
+    /// current scroll offset. When the window opens inside a group, its
+    /// header replaces the top row so every visible candidate shows
+    /// which group it belongs to.
+    fn page(&self, list_rows: usize) -> Vec<ListRow> {
+        let rows = self.display_rows(list_rows);
+        let mut page: Vec<ListRow> = rows
+            .iter()
+            .skip(self.scroll)
+            .take(list_rows)
+            .cloned()
+            .collect();
+        if let (Some(header), Some(top)) =
+            (self.sticky_header(&rows, self.scroll), page.first_mut())
+        {
+            *top = ListRow::Header(header);
+        }
+        page
     }
 
     fn select(&mut self, index: usize) {
@@ -937,9 +974,8 @@ impl IvyPanel {
             .add_modifier(Modifier::BOLD);
         let plain_style = Style::default().fg(theme.overlay_fg);
         let muted_style = Style::default().fg(theme.muted_fg);
-        let rows = self.display_rows(list_rows);
-        for (position, entry) in rows.iter().enumerate().skip(self.scroll).take(list_rows) {
-            let row = list_start.saturating_add(u16::try_from(position - self.scroll).unwrap_or(0));
+        for (position, entry) in self.page(list_rows).iter().enumerate() {
+            let row = list_start.saturating_add(u16::try_from(position).unwrap_or(0));
             if row >= status_row {
                 break;
             }
@@ -1164,11 +1200,11 @@ impl IvyPanel {
             return true;
         }
         let offset = usize::from(row - list_start);
-        if self.menu.is_none() && offset < self.page_rows {
-            let rows = self.display_rows(self.page_rows);
-            if let Some(ListRow::Candidate(index)) = rows.get(self.scroll.saturating_add(offset)) {
-                self.select(*index);
-            }
+        if self.menu.is_none()
+            && offset < self.page_rows
+            && let Some(ListRow::Candidate(index)) = self.page(self.page_rows).get(offset)
+        {
+            self.select(*index);
         }
         true
     }
@@ -1560,6 +1596,50 @@ mod tests {
         let viewport = Rect::new(0, 0, 120, 40);
         let buffer = render_in(&mut panel, area, viewport);
         assert!(row(&buffer, 11, 120).starts_with("> item13"));
+    }
+
+    fn providers(groups: u64, per_group: u64) -> Vec<Candidate> {
+        let mut candidates = Vec::new();
+        for group in 0..groups {
+            for index in 0..per_group {
+                let id = group * per_group + index;
+                candidates.push(grouped_candidate(
+                    id,
+                    &format!("model{id:02}"),
+                    &format!("provider{group}"),
+                ));
+            }
+        }
+        candidates
+    }
+
+    #[test]
+    fn group_headers_show_when_groups_outnumber_the_page() {
+        let mut panel = IvyPanel::new("models", providers(8, 3)).with_preserve_order(true);
+        let area = Rect::new(0, 0, 80, 8);
+        let viewport = Rect::new(0, 0, 80, 24);
+        let buffer = render_in(&mut panel, area, viewport);
+        assert_eq!(row(&buffer, 2, 80), "provider0");
+        assert!(row(&buffer, 3, 80).starts_with("> model00"));
+    }
+
+    #[test]
+    fn scrolling_into_a_group_pins_its_header_on_top() {
+        let mut panel = IvyPanel::new("models", providers(2, 8)).with_preserve_order(true);
+        let area = Rect::new(0, 0, 80, 8);
+        let viewport = Rect::new(0, 0, 80, 24);
+        panel.select_index(6);
+        let buffer = render_in(&mut panel, area, viewport);
+        assert_eq!(row(&buffer, 2, 80), "provider0");
+        assert!(row(&buffer, 6, 80).starts_with("> model06"));
+
+        panel.select_index(15);
+        panel.select_index(10);
+        let buffer = render_in(&mut panel, area, viewport);
+        assert_eq!(row(&buffer, 2, 80), "provider1");
+        assert!(row(&buffer, 3, 80).starts_with("> model10"));
+        assert!(panel.click(area, 2));
+        assert_eq!(panel.selected_index(), 10);
     }
 
     #[test]

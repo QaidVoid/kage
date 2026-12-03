@@ -141,7 +141,7 @@ fn usage_command_renders_totals_cache_and_context_bar() {
     };
     assert!(rendered.contains("Session usage"), "{rendered}");
     assert!(rendered.contains("p:m"), "{rendered}");
-    assert!(rendered.contains("input 650.2M"), "{rendered}");
+    assert!(rendered.contains("input 650M"), "{rendered}");
     assert!(rendered.contains("output 1.8M"), "{rendered}");
     assert!(rendered.contains("cache read 12.4M"), "{rendered}");
     assert!(rendered.contains("cache write 3.1M"), "{rendered}");
@@ -155,7 +155,7 @@ fn usage_command_renders_totals_cache_and_context_bar() {
 }
 
 #[test]
-fn usage_command_without_window_shows_recorded_zero_cost() {
+fn usage_command_without_window_shows_no_cost_for_nothing_spent() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer.clone(), tx);
@@ -167,7 +167,7 @@ fn usage_command_without_window_shows_recorded_zero_cost() {
     };
     assert!(rendered.contains("input 0"), "{rendered}");
     assert!(rendered.contains("(unknown window)"), "{rendered}");
-    assert!(rendered.contains("($0.00)"), "{rendered}");
+    assert!(!rendered.contains('$'), "{rendered}");
 }
 
 #[test]
@@ -1092,13 +1092,13 @@ fn rewind_command_requests_the_prompt_list() {
 }
 
 #[test]
-fn usage_details_qualify_cost_and_show_known_free_usage() {
+fn usage_details_qualify_cost_and_leave_out_no_cost() {
     use kage_core::CostStatus;
     for (total_cost, cost_status, expected) in [
-        (1.25, CostStatus::Estimated, "(~$1.25)"),
-        (1.25, CostStatus::Incomplete, "($1.25 (partial))"),
-        (0.0, CostStatus::Incomplete, "(cost unknown)"),
-        (0.0, CostStatus::Recorded, "($0.00)"),
+        (1.25, CostStatus::Estimated, Some("(~$1.25)")),
+        (1.25, CostStatus::Incomplete, Some("($1.25 (partial))")),
+        (0.0, CostStatus::Incomplete, None),
+        (0.0, CostStatus::Recorded, None),
     ] {
         let buffer = shared_buffer();
         let (tx, _rx) = mpsc::channel();
@@ -1117,6 +1117,9 @@ fn usage_details_qualify_cost_and_show_known_free_usage() {
         else {
             panic!("expected usage details");
         };
-        assert!(text.contains(expected), "{text}");
+        match expected {
+            Some(expected) => assert!(text.contains(expected), "{text}"),
+            None => assert!(!text.contains('$') && !text.contains("cost"), "{text}"),
+        }
     }
 }

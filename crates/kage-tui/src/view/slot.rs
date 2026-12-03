@@ -11,7 +11,8 @@ use super::*;
 
 use kage_plugin::{ChromeLine, SlotItem, SlotName, SlotSpec};
 
-use super::modeline::{format_token_count, mode_label, spinner_frame};
+use super::modeline::{mode_label, spinner_frame};
+use crate::usage::format_tokens;
 
 /// Styles one slot paints with.
 pub(super) struct Styles {
@@ -859,7 +860,7 @@ fn push_breadcrumb(
     let mut stats = vec![crumb.state.to_owned()];
     stats.extend(crumb.elapsed_ms.map(super::tool_view::format_seconds));
     if crumb.tokens > 0 {
-        stats.push(format!("{} tok", format_token_count(crumb.tokens)));
+        stats.push(format!("{} tok", format_tokens(crumb.tokens)));
     }
     let tools = usize::try_from(crumb.tool_calls).unwrap_or(usize::MAX);
     stats.push(format!(
@@ -919,14 +920,14 @@ fn push_usage(name: &str, u: &SessionUsage, styles: &Styles, out: &mut Vec<Span<
                 out.push(Span::styled(
                     format!(
                         "{about}{pct:.0}% ctx ({about}{}/{})",
-                        format_token_count(u.current_context),
-                        format_token_count(u.context_window)
+                        format_tokens(u.current_context),
+                        format_tokens(u.context_window)
                     ),
                     styles.text,
                 ));
             } else if u.current_context > 0 {
                 out.push(Span::styled(
-                    format!("{about}{} ctx", format_token_count(u.current_context)),
+                    format!("{about}{} ctx", format_tokens(u.current_context)),
                     styles.text,
                 ));
             }
@@ -936,27 +937,19 @@ fn push_usage(name: &str, u: &SessionUsage, styles: &Styles, out: &mut Vec<Span<
             let shown = u.total_tokens() > 0 || cached > 0;
             if shown {
                 out.push(Span::styled(
-                    format!(
-                        "in {} out {}",
-                        format_token_count(u.input_tokens),
-                        format_token_count(u.output_tokens),
-                    ),
+                    crate::usage::tokens_label(u.input_tokens, u.output_tokens),
                     styles.text,
                 ));
                 if cached > 0 {
                     let hit = cached_hit(u).unwrap_or_default();
                     out.push(Span::styled(
-                        format!(
-                            " cached {} ({hit:.2}%)",
-                            format_token_count(u.cache_read_tokens)
-                        ),
+                        format!(" cached {} ({hit:.2}%)", format_tokens(u.cache_read_tokens)),
                         styles.text,
                     ));
                 }
             }
-            if u.total_cost > 0.0 || !u.cost_status.is_recorded() {
+            if let Some(cost) = crate::usage::cost_label(u.total_cost, u.cost_status) {
                 let lead = if shown { " " } else { "" };
-                let cost = crate::usage::cost_label(u.total_cost, u.cost_status);
                 out.push(Span::styled(format!("{lead}{cost}"), styles.text));
             }
         }
@@ -1104,15 +1097,15 @@ mod tests {
     }
 
     #[test]
-    fn footer_cost_labels_distinguish_estimates_partial_and_unknown() {
+    fn footer_cost_labels_mark_estimates_and_partial_costs_and_hide_none() {
         use kage_core::CostStatus;
         let input = InputState::new();
         for (total_cost, cost_status, expected) in [
             (1.25, CostStatus::Recorded, "$1.25"),
             (1.25, CostStatus::Estimated, "~$1.25"),
             (1.25, CostStatus::Incomplete, "$1.25 (partial)"),
-            (0.0, CostStatus::Incomplete, "cost unknown"),
-            (0.0, CostStatus::Estimated, "~$0.00"),
+            (0.0, CostStatus::Incomplete, ""),
+            (0.0, CostStatus::Estimated, ""),
             (0.0, CostStatus::Recorded, ""),
         ] {
             let usage = SessionUsage {

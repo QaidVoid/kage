@@ -66,38 +66,6 @@ pub(super) fn mode_label(mode: kage_core::permissions::PermissionAction) -> &'st
     }
 }
 
-/// Format a token count compactly so the modeline stays narrow:
-/// under 1k as raw digits, then `k` / `M` / `B` with adaptive
-/// precision and trailing zeros trimmed (`21M`, not `21000k` or
-/// `21.0M`; `78.7k`; `1.16k`; `1.5M`).
-pub(crate) fn format_token_count(n: u64) -> String {
-    if n < 1_000 {
-        return n.to_string();
-    }
-    #[expect(clippy::cast_precision_loss, reason = "a count shown to one decimal")]
-    let (value, suffix) = if n < 1_000_000 {
-        (n as f64 / 1_000.0, 'k')
-    } else if n < 1_000_000_000 {
-        (n as f64 / 1_000_000.0, 'M')
-    } else {
-        (n as f64 / 1_000_000_000.0, 'B')
-    };
-    let decimals = if value >= 100.0 {
-        0
-    } else if value >= 10.0 {
-        1
-    } else {
-        2
-    };
-    let mut s = format!("{value:.decimals$}");
-    if s.contains('.') {
-        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-        s.truncate(trimmed.len());
-    }
-    s.push(suffix);
-    s
-}
-
 /// Pick a spinner glyph keyed off wall-clock time so the modeline
 /// ticks while the agent is working without us having to thread a
 /// frame counter through `App::draw`. A pulsing dot from the Geometric

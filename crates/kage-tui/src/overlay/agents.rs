@@ -273,9 +273,7 @@ impl AgentsOverlay {
         let status = self.rows.iter().fold(CostStatus::Recorded, |status, row| {
             status.merge(row.cost_status)
         });
-        if cost > 0.0 || !status.is_recorded() {
-            parts.push(crate::usage::cost_label(cost, status));
-        }
+        parts.extend(crate::usage::cost_label(cost, status));
         if parts.is_empty() {
             return String::new();
         }
@@ -315,7 +313,7 @@ fn tokens_label(tokens: u64) -> String {
     if tokens == 0 {
         return String::new();
     }
-    format!("{} tok", crate::view::format_token_count(tokens))
+    format!("{} tok", crate::usage::format_tokens(tokens))
 }
 
 fn time_label(row: &AgentsRow) -> String {
@@ -681,7 +679,7 @@ mod tests {
         for row in &mut overlay.rows {
             row.cost = 0.0;
         }
-        assert!(overlay.summary().contains("cost unknown"));
+        assert!(!overlay.summary().contains('$'));
     }
 
     #[test]

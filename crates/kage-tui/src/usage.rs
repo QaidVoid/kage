@@ -95,13 +95,25 @@ impl SessionUsage {
     }
 }
 
-pub(crate) fn cost_label(cost: f64, status: CostStatus) -> String {
-    match status {
+/// The cost to show for `cost` dollars of `status`, or `None` when
+/// nothing was spent or nothing is known, as for a model without
+/// prices.
+pub(crate) fn cost_label(cost: f64, status: CostStatus) -> Option<String> {
+    if cost <= 0.0 {
+        return None;
+    }
+    Some(match status {
         CostStatus::Recorded => format!("${cost:.2}"),
         CostStatus::Estimated => format!("~${cost:.2}"),
-        CostStatus::Incomplete if cost > 0.0 => format!("${cost:.2} (partial)"),
-        CostStatus::Incomplete => "cost unknown".to_owned(),
-    }
+        CostStatus::Incomplete => format!("${cost:.2} (partial)"),
+    })
+}
+
+/// The tokens a session used, as the footer, the agents list and
+/// `/usage` show them: `in 12.3k out 4.5k`, the input without what the
+/// cache served.
+pub(crate) fn tokens_label(input: u64, output: u64) -> String {
+    format!("in {} out {}", format_tokens(input), format_tokens(output))
 }
 
 /// Shared handle the host wires into [`crate::App`] and updates from
@@ -114,34 +126,35 @@ pub fn shared_session_usage() -> SharedSessionUsage {
     Arc::new(Mutex::new(SessionUsage::default()))
 }
 
-/// Compact token count in Kimi's style: `999`, `188k`, `650.2M`.
-/// Millions keep one decimal trimmed of a trailing `.0`; thousands
-/// round to whole `k`. Integer math throughout: token counts never
-/// touch `f64`.
-#[must_use]
-pub fn compact_tokens(n: u64) -> String {
-    const MILLION: u64 = 1_000_000;
-    const HUNDRED_THOUSAND: u64 = 100_000;
-    const THOUSAND: u64 = 1_000;
-    if n >= MILLION {
-        let tenths = half_up(n, HUNDRED_THOUSAND);
-        let (whole, frac) = (tenths / 10, tenths % 10);
-        if frac == 0 {
-            format!("{whole}M")
-        } else {
-            format!("{whole}.{frac}M")
-        }
-    } else if n >= THOUSAND {
-        format!("{}k", half_up(n, THOUSAND))
-    } else {
-        format!("{n}")
+/// A token count kept narrow: under 1k as raw digits, then `k`, `M`
+/// or `B` with up to three significant digits and trailing zeros
+/// trimmed (`21M`, not `21000k` or `21.0M`; `78.7k`; `1.16k`; `1.5M`).
+pub(crate) fn format_tokens(n: u64) -> String {
+    if n < 1_000 {
+        return n.to_string();
     }
-}
-
-/// `n` rounded to a multiple of `unit`, half up, in units, without the
-/// overflow `n + unit / 2` would risk near `u64::MAX`.
-fn half_up(n: u64, unit: u64) -> u64 {
-    n / unit + u64::from(n % unit * 2 >= unit)
+    #[expect(clippy::cast_precision_loss, reason = "a count shown to one decimal")]
+    let (value, suffix) = if n < 1_000_000 {
+        (n as f64 / 1_000.0, 'k')
+    } else if n < 1_000_000_000 {
+        (n as f64 / 1_000_000.0, 'M')
+    } else {
+        (n as f64 / 1_000_000_000.0, 'B')
+    };
+    let decimals = if value >= 100.0 {
+        0
+    } else if value >= 10.0 {
+        1
+    } else {
+        2
+    };
+    let mut s = format!("{value:.decimals$}");
+    if s.contains('.') {
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        s.truncate(trimmed.len());
+    }
+    s.push(suffix);
+    s
 }
 
 #[cfg(test)]
@@ -158,16 +171,32 @@ mod tests {
         assert_eq!(u.total_tokens(), 1250);
     }
 
-    /// The largest counts must format without an overflow in the
-    /// rounding, and the rounding itself must not change.
     #[test]
-    fn compact_tokens_rounds_half_up_without_overflowing() {
-        assert_eq!(compact_tokens(u64::MAX), "18446744073709.6M");
-        assert_eq!(compact_tokens(1_999_999), "2M");
-        assert_eq!(compact_tokens(1_949_999), "1.9M");
-        assert_eq!(compact_tokens(1_500_000), "1.5M");
-        assert_eq!(compact_tokens(999_999), "1000k");
-        assert_eq!(compact_tokens(999_499), "999k");
-        assert_eq!(compact_tokens(999), "999");
+    fn token_counts_scale_to_k_m_b_trimmed() {
+        assert_eq!(format_tokens(999), "999");
+        assert_eq!(format_tokens(1_000), "1k");
+        assert_eq!(format_tokens(1_160), "1.16k");
+        assert_eq!(format_tokens(78_700), "78.7k");
+        assert_eq!(format_tokens(200_000), "200k");
+        assert_eq!(format_tokens(1_500_000), "1.5M");
+        assert_eq!(format_tokens(21_000_000), "21M");
+        assert_eq!(format_tokens(200_000_000), "200M");
+        assert_eq!(format_tokens(2_000_000_000), "2B");
+        assert_eq!(format_tokens(u64::MAX), "18446744074B");
+    }
+
+    #[test]
+    fn nothing_spent_shows_no_cost() {
+        for status in [
+            CostStatus::Recorded,
+            CostStatus::Estimated,
+            CostStatus::Incomplete,
+        ] {
+            assert_eq!(cost_label(0.0, status), None);
+        }
+        assert_eq!(
+            cost_label(1.25, CostStatus::Incomplete).as_deref(),
+            Some("$1.25 (partial)")
+        );
     }
 }

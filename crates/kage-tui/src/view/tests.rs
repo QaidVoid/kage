@@ -743,19 +743,6 @@ fn toggling_either_half_of_a_pair_flips_both() {
     ));
 }
 
-#[test]
-fn token_counts_scale_to_k_m_b_trimmed() {
-    assert_eq!(super::format_token_count(999), "999");
-    assert_eq!(super::format_token_count(1_000), "1k");
-    assert_eq!(super::format_token_count(1_160), "1.16k");
-    assert_eq!(super::format_token_count(78_700), "78.7k");
-    assert_eq!(super::format_token_count(200_000), "200k");
-    assert_eq!(super::format_token_count(1_500_000), "1.5M");
-    assert_eq!(super::format_token_count(21_000_000), "21M");
-    assert_eq!(super::format_token_count(200_000_000), "200M");
-    assert_eq!(super::format_token_count(2_000_000_000), "2B");
-}
-
 /// Mirror what [`super::render_input`] does to derive the draft's
 /// text rect (`body_area`) from a full input region rect: the rules
 /// take the top and bottom rows, the prompt column the left

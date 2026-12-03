@@ -1100,7 +1100,7 @@ pub(super) const SUBAGENT_QUEUE_REFUSAL: &str =
 
 const USAGE_BAR_WIDTH: usize = 20;
 
-use crate::usage::compact_tokens;
+use crate::usage::format_tokens;
 
 /// Cells of [`usage_bar`] that fit `used` of `total`, rounded to the
 /// nearest cell and clamped to the width. Integer math: token counts
@@ -1142,17 +1142,16 @@ fn usage_body(usage: &crate::usage::SessionUsage) -> String {
             usage.model.as_str()
         }
     ));
-    let cost = format!(
-        "  ({})",
-        crate::usage::cost_label(usage.total_cost, usage.cost_status)
-    );
+    let cost = crate::usage::cost_label(usage.total_cost, usage.cost_status)
+        .map(|cost| format!("  ({cost})"))
+        .unwrap_or_default();
     lines.push(format!(
         "    input {}  output {}  cache read {}  cache write {}  total {}{cost}",
-        compact_tokens(usage.input_tokens),
-        compact_tokens(usage.output_tokens),
-        compact_tokens(usage.cache_read_tokens),
-        compact_tokens(usage.cache_write_tokens),
-        compact_tokens(usage.total_tokens()),
+        format_tokens(usage.input_tokens),
+        format_tokens(usage.output_tokens),
+        format_tokens(usage.cache_read_tokens),
+        format_tokens(usage.cache_write_tokens),
+        format_tokens(usage.total_tokens()),
     ));
     lines.push("Context window".to_owned());
     if usage.context_window == 0 {
@@ -1167,8 +1166,8 @@ fn usage_body(usage: &crate::usage::SessionUsage) -> String {
         lines.push(format!(
             "  {}  {about}{percent}%  ({about}{} / {})",
             usage_bar(usage.current_context, usage.context_window),
-            compact_tokens(usage.current_context),
-            compact_tokens(usage.context_window),
+            format_tokens(usage.current_context),
+            format_tokens(usage.context_window),
         ));
     }
     lines.join("\n")

@@ -293,8 +293,8 @@ pub(crate) fn tokens_suffix(tokens: Option<(u64, u64)>) -> String {
     match tokens {
         Some((before, after)) => format!(
             " \u{b7} {} \u{2192} {} tokens",
-            crate::usage::compact_tokens(before),
-            crate::usage::compact_tokens(after),
+            crate::usage::format_tokens(before),
+            crate::usage::format_tokens(after),
         ),
         None => String::new(),
     }

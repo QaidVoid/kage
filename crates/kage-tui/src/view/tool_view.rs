@@ -15,7 +15,6 @@ use kage_core::event::AGENT_NO_REPLY_TEXT as NO_REPLY;
 use kage_core::protocol::{ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL};
 use serde_json::Value;
 
-use super::modeline::format_token_count;
 use super::{UnicodeWidthStr, pad_to_width};
 
 /// Lifecycle of one tool call as the conversation shows it.
@@ -567,7 +566,7 @@ pub fn agent_stats(tool_calls: u32, tokens: u64) -> String {
     if tokens == 0 {
         return tools;
     }
-    format!("{tools} \u{b7} {} tok", format_token_count(tokens))
+    format!("{tools} \u{b7} {} tok", crate::usage::format_tokens(tokens))
 }
 
 /// The headers of the questions an `ask_user_question` input asks,

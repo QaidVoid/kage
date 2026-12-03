@@ -567,9 +567,7 @@ pub(crate) use input::{
     pinned_summary_hit, split_input,
 };
 pub use modeline::input_visual_row_count;
-pub(crate) use modeline::{
-    chrome_lines_to_ratatui, format_token_count, spinner_frame, spinner_frame_index,
-};
+pub(crate) use modeline::{chrome_lines_to_ratatui, spinner_frame, spinner_frame_index};
 pub(crate) use slot::START_SESSIONS;
 
 #[cfg(test)]

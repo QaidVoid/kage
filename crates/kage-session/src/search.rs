@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufReader, Seek, SeekFrom};
+use std::io::{BufRead as _, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use kage_core::{Content, Message, Role};
@@ -135,6 +135,10 @@ fn sync_index(
     Ok(())
 }
 
+/// The index rows of the session file at `path` and the offset they
+/// reach. A line over [`crate::MAX_ENTRY_BYTES`] is skipped unindexed, so
+/// the entries after it are still found and the file is not read again
+/// on every search.
 fn index_file(path: &Path) -> Result<(Vec<IndexRow>, u64), SessionError> {
     let file = File::open(path).map_err(|source| SessionError::Io {
         path: path.to_path_buf(),
@@ -153,10 +157,20 @@ fn index_file(path: &Path) -> Result<(Vec<IndexRow>, u64), SessionError> {
                 source,
             }
         })?;
-        if n == 0 {
+        if n == 0 && buf.is_empty() {
             break;
         }
         line_no += 1;
+        if n == 0 {
+            let rest = reader
+                .skip_until(b'\n')
+                .map_err(|source| SessionError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            offset += (buf.len() + rest) as u64;
+            continue;
+        }
         let line = buf.trim_ascii_end();
         if !line.is_empty()
             && let Ok(entry) = serde_json::from_slice::<SessionEntry>(line)
@@ -445,6 +459,31 @@ mod tests {
         write_session(&dir.path().join("a.jsonl"), "add the migrations table");
         assert_eq!(search(dir.path(), "migration", 10).unwrap().len(), 1);
         assert!(search(dir.path(), "\"migration\"", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_oversized_line_does_not_hide_the_entries_after_it() {
+        use std::io::Write as _;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        write_session(&path, "beforeword");
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let huge = vec![b'x'; usize::try_from(crate::MAX_ENTRY_BYTES).unwrap() + 10];
+        file.write_all(&huge).unwrap();
+        file.write_all(b"\n").unwrap();
+        let after = serde_json::to_vec(&message_entry(Role::User, "afterword")).unwrap();
+        file.write_all(&after).unwrap();
+        file.write_all(b"\n").unwrap();
+        drop(file);
+
+        for _ in 0..2 {
+            assert_eq!(search(dir.path(), "afterword", 10).unwrap().len(), 1);
+            assert_eq!(search(dir.path(), "beforeword", 10).unwrap().len(), 1);
+        }
     }
 
     #[test]

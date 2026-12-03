@@ -308,15 +308,26 @@ impl IvyPanel {
     }
 
     /// Replace the rows, keeping the query and the selection where
-    /// possible.
+    /// possible. Marks follow each row's payload, since a rebuilt list
+    /// may number its rows differently.
     pub fn set_candidates(&mut self, candidates: Vec<Candidate>) {
+        let marked: HashSet<CandidatePayload> = self
+            .all
+            .iter()
+            .filter(|candidate| self.marked.contains(&candidate.id))
+            .map(|candidate| candidate.payload.clone())
+            .collect();
         self.all = candidates;
+        self.marked = self
+            .all
+            .iter()
+            .filter(|candidate| marked.contains(&candidate.payload))
+            .map(|candidate| candidate.id)
+            .collect();
         if self.multi_select && !self.multi_select_supported() {
             self.multi_select = false;
             self.marked.clear();
         }
-        let ids: HashSet<CandidateId> = self.all.iter().map(|candidate| candidate.id).collect();
-        self.marked.retain(|id| ids.contains(id));
         self.refresh();
     }
 
@@ -1780,6 +1791,20 @@ mod tests {
         model.kind = CandidateKind::Model;
         let panel = IvyPanel::new("models", vec![model]).with_multi_select(true);
         assert!(!panel.multi_select());
+    }
+
+    #[test]
+    fn a_mark_stays_on_its_file_when_a_refresh_renumbers_the_rows() {
+        let mut panel = IvyPanel::new("files", vec![candidate(0, "a.rs"), candidate(1, "b.rs")])
+            .with_multi_select(true);
+        assert_eq!(panel.handle_key(key(KeyCode::Tab)), IvyOutcome::Stay);
+
+        panel.set_candidates(vec![
+            candidate(0, "new.rs"),
+            candidate(1, "a.rs"),
+            candidate(2, "b.rs"),
+        ]);
+        assert_eq!(panel.marked_ids(), vec![CandidateId(1)]);
     }
 
     #[test]

@@ -104,7 +104,7 @@ pub struct Candidate {
 }
 
 /// The value a host acts on when a candidate is accepted.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum CandidatePayload {
     /// A filesystem path.
     Path(PathBuf),

@@ -525,7 +525,10 @@ fn restored_update(node: &AgentNode) -> SubagentUpdate {
             index: member.index,
             total: member.total,
         }),
-        reason: None,
+        reason: node
+            .error
+            .clone()
+            .filter(|_| node.state == AgentState::Failed),
         tool_call_id: Some(node.tool_call_id.to_string()),
         usage: super::bridge::agent_usage(node),
         model: super::bridge::agent_model(node),
@@ -920,6 +923,7 @@ pub(super) fn orphaned_agents(
                 took: None,
                 restored: true,
                 background: false,
+                error: None,
             })
         })
         .collect();

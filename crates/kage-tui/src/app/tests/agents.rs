@@ -2182,6 +2182,35 @@ fn stored_prompt(text: &str) -> crate::app::StoredAgent {
 }
 
 #[test]
+fn a_failed_agent_read_back_from_disk_ends_with_its_error() {
+    let (mut app, _rx, events) = app_with_events();
+    app.set_agent_loader(Box::new(|_| Some(stored_prompt("read back from disk"))));
+    let child = spawn_agent(&mut app, &events, "a1", "explore");
+    send_to(
+        &mut app,
+        &events,
+        child,
+        vec![
+            kage_core::protocol::HostEvent::RunStarted.into(),
+            run_ended(kage_core::protocol::RunOutcome::Failed {
+                error: kage_core::LoopError::Other {
+                    message: "the key was refused".into(),
+                },
+            }),
+        ],
+    );
+    assert!(!app.agent_buffers.contains_key(&child));
+
+    app.focus_agent(child);
+    let last = lock(&app.buffer).blocks().last().cloned().unwrap();
+    assert!(
+        matches!(last.as_ref(), crate::buffer::Block::Custom { kind, text, .. }
+            if kind == "kage:error" && text == "the key was refused"),
+        "{last:?}"
+    );
+}
+
+#[test]
 fn a_finished_agent_off_screen_gives_its_buffer_back() {
     let (mut app, _rx, events) = app_with_events();
     app.set_agent_loader(Box::new(|_| Some(stored_prompt("read back from disk"))));

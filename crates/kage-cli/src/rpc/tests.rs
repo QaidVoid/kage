@@ -782,6 +782,46 @@ fn until_terminal(inbox: &mpsc::Receiver<Inbound>) -> Vec<(String, serde_json::V
 }
 
 #[test]
+fn a_failed_subagent_shows_its_error_on_its_own_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let task = serde_json::json!({"description": "list files", "prompt": "list"});
+    let h = serve(
+        vec![
+            tool_turn("call_agent", "agent", task),
+            vec![Err(ProviderError::Auth("the key was refused".into()))],
+            text_turn("parent done"),
+        ],
+        dir.path(),
+        dir.path(),
+    );
+    initialize(&h.client);
+    let prompt_end = prompt_async(&h.client, &h.session, "go");
+    let updates = until_terminal(&h.inbox);
+    let _ = prompt_end.recv_timeout(WAIT);
+    let terminal = &updates.last().unwrap().1["update"];
+    assert_eq!(terminal["state"], "failed");
+    let child = terminal["subagentSessionId"].clone();
+    let shown: Vec<_> = updates
+        .iter()
+        .map(|(_, params)| params)
+        .filter(|params| params["sessionId"] == child)
+        .filter_map(|params| params["update"]["text"].as_str())
+        .collect();
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("the key was refused")),
+        "{updates:#?}"
+    );
+    assert!(
+        terminal["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("the key was refused")),
+        "{terminal}"
+    );
+}
+
+#[test]
 fn subagents_stream_and_ask_on_their_own_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().display().to_string();

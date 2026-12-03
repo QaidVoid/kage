@@ -3126,7 +3126,7 @@ impl Pump {
             if terminal {
                 let outcome = match sub.state {
                     Some(SubagentState::Failed | SubagentState::Unknown) => RunOutcome::Failed {
-                        error: kage_core::LoopError::Provider {
+                        error: kage_core::LoopError::Other {
                             message: sub
                                 .reason
                                 .clone()
@@ -6895,7 +6895,7 @@ mod tests {
         assert_eq!(
             outcomes,
             [RunOutcome::Failed {
-                error: kage_core::LoopError::Provider {
+                error: kage_core::LoopError::Other {
                     message: "subagent failed".to_owned(),
                 },
             }],
@@ -7096,7 +7096,7 @@ mod tests {
             ("cancelled", "Cancelled"),
             (
                 "failed",
-                "Failed { error: Provider { message: \"subagent failed\" } }",
+                "Failed { error: Other { message: \"subagent failed\" } }",
             ),
         ] {
             let (mut pump, app, _dialogs, _feed, dir) = test_pump();
@@ -8106,6 +8106,39 @@ mod tests {
         });
         assert!(to_child, "the cancel rides the child session: {sent:?}");
         assert!(!to_main, "the main run keeps going: {sent:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_child_shows_its_error_in_its_view() {
+        let (mut pump, app, _dialogs, _feed, dir) = test_pump();
+        let child = announced_child(&mut pump, &app, &serde_json::json!({}));
+        child_update(
+            &mut pump,
+            &serde_json::json!({
+                "sessionUpdate": "_kage/notice",
+                "tone": "error",
+                "text": "auth failed: the key was refused"
+            }),
+        );
+        pump.absorb(Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({"sessionId": "s1", "update": {
+                "sessionUpdate": "subagent_update",
+                "subagentSessionId": "child",
+                "state": "failed",
+                "reason": "auth failed: the key was refused"
+            }}),
+        });
+        let notices: Vec<_> = app
+            .try_iter()
+            .filter(|envelope| envelope.session == child)
+            .filter_map(|envelope| match envelope.event {
+                kage_core::protocol::Event::Host(HostEvent::Notice { text, .. }) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices, ["auth failed: the key was refused"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

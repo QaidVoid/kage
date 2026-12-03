@@ -2844,7 +2844,8 @@ pub struct SubagentUpdate {
     /// Swarm batch membership, when a `swarm` call started the child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swarm: Option<SubagentSwarm>,
-    /// Why the child paused. Set while [`SubagentState::Paused`].
+    /// Why the child paused, while [`SubagentState::Paused`], or why its
+    /// last run failed, once [`SubagentState::Failed`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The parent's `agent` or `swarm` call that started the child.

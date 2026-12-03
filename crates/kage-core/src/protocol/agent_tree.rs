@@ -59,6 +59,8 @@ pub struct AgentNode {
     /// It runs in the background: its parent's call returned at once
     /// and its result arrives as a message.
     pub background: bool,
+    /// Why its last run failed, while it reads as failed.
+    pub error: Option<String>,
 }
 
 impl AgentNode {
@@ -71,6 +73,18 @@ impl AgentNode {
             (None, None) => None,
             (took, current) => Some(took.unwrap_or_default() + current.unwrap_or_default()),
         }
+    }
+
+    fn end_run(&mut self, outcome: &RunOutcome) {
+        (self.state, self.error) = match outcome {
+            RunOutcome::Completed => (AgentState::Done, None),
+            RunOutcome::Cancelled => (AgentState::Cancelled, None),
+            RunOutcome::Failed { error } => (AgentState::Failed, Some(error.to_string())),
+        };
+        if let Some(started) = self.started.take() {
+            self.took = Some(self.took.unwrap_or_default() + started.elapsed());
+        }
+        self.waiting = 0;
     }
 }
 
@@ -115,6 +129,7 @@ impl AgentTree {
                 let node = &mut self.nodes[i];
                 node.restored = false;
                 node.state = AgentState::Queued;
+                node.error = None;
                 node.background = *background;
                 node.tool_call_id.clone_from(tool_call_id);
                 node.description.clone_from(description);
@@ -138,6 +153,7 @@ impl AgentTree {
                 took: None,
                 restored: false,
                 background: *background,
+                error: None,
             });
         }
         let Some(&i) = self.index.get(&session) else {
@@ -148,18 +164,9 @@ impl AgentTree {
             Event::Host(HostEvent::RunStarted) => {
                 node.state = AgentState::Running;
                 node.started = Some(Instant::now());
+                node.error = None;
             }
-            Event::Host(HostEvent::RunEnded { outcome }) => {
-                node.state = match outcome {
-                    RunOutcome::Completed => AgentState::Done,
-                    RunOutcome::Cancelled => AgentState::Cancelled,
-                    RunOutcome::Failed { .. } => AgentState::Failed,
-                };
-                if let Some(started) = node.started.take() {
-                    node.took = Some(node.took.unwrap_or_default() + started.elapsed());
-                }
-                node.waiting = 0;
-            }
+            Event::Host(HostEvent::RunEnded { outcome }) => node.end_run(outcome),
             Event::Host(HostEvent::StateChanged { state }) => node.model.clone_from(&state.model),
             Event::Host(HostEvent::UsageUpdated { usage }) => node.usage = *usage,
             Event::Host(HostEvent::RunTime { ms }) => {
@@ -232,6 +239,11 @@ impl AgentTree {
                         };
                         let wrapped = wrapped_agents(output);
                         let total = wrapped.len();
+                        let failures: HashMap<SessionId, String> = AgentReport::all_in(output)
+                            .into_iter()
+                            .filter(|report| report.state == ReportState::Failed)
+                            .map(|report| (report.session, report.body.trim().to_owned()))
+                            .collect();
                         for (index, (agent, item)) in wrapped.into_iter().enumerate() {
                             let index = u32::try_from(index).unwrap_or(u32::MAX);
                             // A recorded run time is the truth; the gap
@@ -265,6 +277,7 @@ impl AgentTree {
                                 took,
                                 restored: true,
                                 background: agent.background,
+                                error: failures.get(&agent.session).cloned(),
                             });
                         }
                     }
@@ -307,6 +320,7 @@ impl AgentTree {
             ReportState::Failed => AgentState::Failed,
             ReportState::Cancelled | ReportState::Started => AgentState::Cancelled,
         };
+        node.error = (report.state == ReportState::Failed).then(|| report.body.trim().to_owned());
         if let Some(stats) = &report.stats {
             node.usage = stats.usage;
             node.tool_calls = stats.tool_calls;
@@ -893,7 +907,14 @@ mod tests {
         assert_eq!(node.usage.total.input, 300);
         assert_eq!(node.took, Some(Duration::from_millis(2_500)));
         assert_eq!(node.description, "again");
+        assert_eq!(node.error, None);
         assert_eq!(tree.under(parent).len(), 1);
+        let mut failed = AgentTree::default();
+        failed.restore(
+            parent,
+            [&call("first"), &result("first", "failed", 100, 1_000)],
+        );
+        assert_eq!(failed.get(child).unwrap().error.as_deref(), Some("reply"));
     }
 
     #[test]

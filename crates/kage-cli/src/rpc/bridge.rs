@@ -1164,6 +1164,10 @@ impl Bridge {
                             RunOutcome::Cancelled => SubagentState::Cancelled,
                             RunOutcome::Failed { .. } => SubagentState::Failed,
                         }),
+                        reason: match &end.outcome {
+                            RunOutcome::Failed { error } => Some(error.to_string()),
+                            RunOutcome::Completed | RunOutcome::Cancelled => None,
+                        },
                         usage: agent_usage(node),
                         model: agent_model(node),
                         ..SubagentUpdate::default()

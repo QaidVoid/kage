@@ -652,7 +652,8 @@ impl App {
 
     /// Point the transcript, the working row, the header and the input
     /// at agent `session`, when it is an agent under the main session.
-    /// An agent of a resumed session first loads its stored transcript.
+    /// An agent of a resumed session first loads its stored transcript,
+    /// which ends with the error a failed agent stopped on.
     pub(crate) fn focus_agent(&mut self, session: SessionId) {
         if !self.agent_buffers.contains_key(&session)
             && (self.evicted_agents.contains(&session)
@@ -673,6 +674,14 @@ impl App {
                     .map(|message| kage_core::protocol::TimelineItem::Message(Arc::clone(message)))
                     .collect();
                 crate::events::populate_from_history(&mut buf, &timeline, &durations);
+                if let Some(error) = self
+                    .agents
+                    .get(session)
+                    .filter(|node| node.state == AgentState::Failed)
+                    .and_then(|node| node.error.clone())
+                {
+                    buf.push_custom("kage:error", error, false);
+                }
                 buf.trim_scrollback();
             }
             self.annotate_edits(&buffer);

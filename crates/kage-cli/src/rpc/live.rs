@@ -77,7 +77,7 @@ pub(super) struct SubagentSeed {
     pub(super) tool_call_id: String,
     /// The state to announce: running, paused, or where it ended.
     pub(super) state: SubagentState,
-    /// Why a paused agent paused.
+    /// Why a paused agent paused, or why a failed one failed.
     pub(super) reason: Option<String>,
     /// Swarm batch membership, when a `swarm` call started it.
     pub(super) swarm: Option<SwarmMember>,
@@ -784,8 +784,8 @@ impl Live {
             .under(attached)
             .into_iter()
             .map(|(_, node)| {
-                let reason = self.paused.get(&node.session).cloned();
-                let state = if reason.is_some() {
+                let paused = self.paused.get(&node.session).cloned();
+                let state = if paused.is_some() {
                     SubagentState::Paused
                 } else if self.running.contains(&node.session) {
                     SubagentState::Running
@@ -804,7 +804,11 @@ impl Live {
                     description: node.description.clone(),
                     tool_call_id: node.tool_call_id.to_string(),
                     state,
-                    reason,
+                    reason: paused.or_else(|| {
+                        node.error
+                            .clone()
+                            .filter(|_| state == SubagentState::Failed)
+                    }),
                     swarm: node.swarm.clone(),
                     usage: super::bridge::agent_usage(node),
                     model: super::bridge::agent_model(node),

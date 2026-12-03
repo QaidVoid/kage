@@ -528,9 +528,6 @@ impl Dialogs {
     ) {
         let session = store.active_session();
         let preview = session.and_then(|session| rewind_preview(store, session, prompt));
-        let title = session
-            .and_then(|session| session.title.clone())
-            .unwrap_or_else(|| "untitled session".to_owned());
         if let Some(preview) = &preview {
             let quote = egui::Frame::NONE
                 .fill(palette.surface)
@@ -682,9 +679,9 @@ impl Dialogs {
         }
         ui.add(
             egui::Label::new(
-                egui::RichText::new(format!(
-                    "The current state stays as \"{title} (before rewind)\", and this message goes back in the composer."
-                ))
+                egui::RichText::new(
+                    "This message and everything after it leave the conversation, and the message goes back in the composer.",
+                )
                 .size(13.0)
                     .family(crate::theme::prose_family(ui.ctx()))
                 .color(palette.muted),

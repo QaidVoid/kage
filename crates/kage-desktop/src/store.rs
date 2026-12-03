@@ -26,7 +26,7 @@ use kage_client::{
 use crate::gate::{self, Report};
 use crate::modes::{PLAN_MODE, active_mode};
 use crate::prefs::Prefs;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::timing::{SessionTimes, Timings};
 use crate::transport::{Link, State};
@@ -80,22 +80,6 @@ impl Note {
             undo_archive: None,
         }
     }
-}
-
-/// What a fork the user asked for does once its copy is made.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ForkPlan {
-    /// Open the copy.
-    Fork,
-    /// Open the copy in place of the source: the copy takes the
-    /// source's title, the source keeps the old state under a "(before
-    /// rewind)" title, and the rewound prompt goes back to the composer.
-    Rewind {
-        /// The source's title, which the copy takes.
-        title: Option<String>,
-        /// The prompt the rewind discarded.
-        prompt: String,
-    },
 }
 
 /// The tool whose open ask is the plan mode review.
@@ -262,10 +246,10 @@ pub struct Store {
     registry_installs: HashMap<u64, Option<RegistryInstall>>,
     /// The user themes on the engine's machine, once listed.
     themes: Vec<kage_client::wire::UserTheme>,
-    /// Forks waiting for their copy, by source session.
-    forking: HashMap<String, ForkPlan>,
+    /// Sources of the forks waiting for their copy.
+    forking: HashSet<String>,
     /// Copies waiting to open, with their source, by copy.
-    forked: HashMap<String, (String, ForkPlan)>,
+    forked: HashMap<String, String>,
     /// Messages for the user the shell toasts.
     notes: Vec<Note>,
     /// Commands waiting for the shell.
@@ -324,7 +308,7 @@ impl Store {
             registry_installs: HashMap::new(),
             themes: Vec::new(),
             models: None,
-            forking: HashMap::new(),
+            forking: HashSet::new(),
             forked: HashMap::new(),
             notes: Vec::new(),
             commands: Vec::new(),
@@ -712,6 +696,7 @@ impl Store {
             }
             match change {
                 Change::Forked { from, to } => self.open_fork(from, to),
+                Change::Undone { prompt, .. } => self.settle_rewind(prompt),
                 Change::Config { request, config } => {
                     self.config = Some(config.clone());
                     if let Some(outcome) = self.writes.get_mut(request) {
@@ -1175,17 +1160,16 @@ impl Store {
             }
         };
         let id = session.id.clone();
-        self.forking.insert(id.clone(), ForkPlan::Fork);
+        self.forking.insert(id.clone());
         self.client.fork_session(&id, before, None);
         true
     }
 
     /// Rewinds the active session to just before the prompt at item
-    /// `prompt`: a copy without it and what followed opens in the
-    /// session's place, the session stays as it was under a "(before
-    /// rewind)" title, and the prompt text comes back to the composer.
-    /// Refused while a run is in flight. Reports whether a request went
-    /// out.
+    /// `prompt`: the prompt and what followed leave the conversation,
+    /// and the prompt text comes back to the composer once the engine
+    /// answers. Refused while a run is in flight. Reports whether a
+    /// request went out.
     pub fn rewind(&mut self, prompt: usize) -> bool {
         if self.refuse_external() {
             return false;
@@ -1200,20 +1184,15 @@ impl Store {
             return false;
         };
         let id = session.id.clone();
-        let plan = ForkPlan::Rewind {
-            title: session.title.clone(),
-            prompt: before.text.clone().unwrap_or_default(),
-        };
-        self.forking.insert(id.clone(), plan);
-        self.client.fork_session(&id, Some(before), None);
+        self.client.rewind_session(&id, Some(before), None);
         true
     }
 
     /// Opens the copy a fork made, refreshing the directory so it nests
     /// under its source.
     fn open_fork(&mut self, from: &str, to: &str) {
-        let plan = self.forking.remove(from).unwrap_or(ForkPlan::Fork);
-        self.forked.insert(to.to_owned(), (from.to_owned(), plan));
+        self.forking.remove(from);
+        self.forked.insert(to.to_owned(), from.to_owned());
         self.client.list_sessions(None, None);
         let cwd = self
             .state()
@@ -1226,7 +1205,7 @@ impl Store {
         self.active = Some(to.to_owned());
     }
 
-    /// Carries out the rest of a fork's plan once its copy opened.
+    /// Announces a fork once its copy opened.
     fn settle_fork(&mut self, id: &str) {
         if !self
             .state()
@@ -1235,28 +1214,28 @@ impl Store {
         {
             return;
         }
-        let Some((from, plan)) = self.forked.remove(id) else {
+        let Some(from) = self.forked.remove(id) else {
             return;
         };
         let source = self.display_title(&from);
-        match plan {
-            ForkPlan::Fork => self.notes.push(Note::new(
-                NoticeTone::Success,
-                format!("Forked \"{source}\""),
-            )),
-            ForkPlan::Rewind { title, prompt } => {
-                let kept = format!("{} (before rewind)", title.as_deref().unwrap_or(&source));
-                if let Some(title) = &title {
-                    self.client.rename_session(id, title);
-                }
-                self.client.rename_session(&from, &kept);
-                self.returned_prompt = Some(prompt);
-                self.notes.push(Note::new(
-                    NoticeTone::Success,
-                    format!("Rewound; the old state is \"{kept}\""),
-                ));
-            }
-        }
+        self.notes.push(Note::new(
+            NoticeTone::Success,
+            format!("Forked \"{source}\""),
+        ));
+    }
+
+    /// Puts the prompt a rewind dropped back into the composer.
+    fn settle_rewind(&mut self, prompt: &[kage_client::wire::ContentBlock]) {
+        let text: Vec<&str> = prompt
+            .iter()
+            .filter_map(|block| match block {
+                kage_client::wire::ContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        self.returned_prompt = Some(text.join("\n"));
+        self.notes
+            .push(Note::new(NoticeTone::Success, "Rewound".to_owned()));
     }
 
     /// Names the active session. Blank titles are ignored. Reports
@@ -3557,7 +3536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rewind_opens_the_copy_under_the_old_title_and_returns_the_prompt() {
+    fn a_rewind_drops_the_prompt_in_place_and_returns_it() {
         let mut store = three_prompts();
         let last = store
             .active_session()
@@ -3568,31 +3547,18 @@ mod tests {
             .unwrap();
 
         assert!(store.rewind(last));
-        let frames = store.take_outgoing();
-        let (_, _, params) = requests(frames.clone()).remove(0);
+        let (id, method, params) = requests(store.take_outgoing()).remove(0);
+        assert_eq!(method, "_kage/session/rewind");
+        assert_eq!(params["sessionId"], "s1");
         assert_eq!(
             params["before"],
             serde_json::json!({"text": "again", "occurrence": 1})
         );
-        let sent = land_fork(&mut store, frames, "s2");
-        let renames: Vec<(String, String)> = sent
-            .iter()
-            .filter(|(_, method, _)| method == "_kage/session/rename")
-            .map(|(_, _, params)| {
-                (
-                    params["sessionId"].as_str().unwrap().to_owned(),
-                    params["title"].as_str().unwrap().to_owned(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            renames,
-            [
-                ("s2".to_owned(), "Parser".to_owned()),
-                ("s1".to_owned(), "Parser (before rewind)".to_owned())
-            ]
-        );
-        assert_eq!(store.active_id(), Some("s2"));
+        store.absorb(Frame::Success {
+            id,
+            result: serde_json::json!({"prompt": [{"type": "text", "text": "again"}]}),
+        });
+        assert_eq!(store.active_id(), Some("s1"), "no copy opens");
         assert_eq!(store.take_returned_prompt().as_deref(), Some("again"));
     }
 

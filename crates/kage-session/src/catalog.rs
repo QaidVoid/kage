@@ -208,6 +208,12 @@ impl Catalog {
         Self::open_at(&path).ok()
     }
 
+    /// Whether `dir` holds a catalog, this build's or the one
+    /// [`Self::open`] seeds it from.
+    pub(crate) fn exists_in(dir: &Path) -> bool {
+        dir.join(CATALOG_FILE).exists() || dir.join(SHARED_CATALOG_FILE).exists()
+    }
+
     /// Opens the catalog of `dir` only if one exists, never creating it.
     pub(crate) fn open_existing(dir: &Path) -> Option<Self> {
         let path = dir.join(CATALOG_FILE);
@@ -640,9 +646,6 @@ fn from_nanos(nanos: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_nanos(u64::try_from(nanos).unwrap_or_default())
 }
 
-/// Creates the empty catalog file readable by the owner only, before
-/// `SQLite` opens it: the catalog quotes prompts. `SQLite` gives the `-wal`
-/// and `-shm` files it creates later the same permissions.
 /// Copies the [`SHARED_CATALOG_FILE`] of `dir` to `path`, so moving to a
 /// file of its own costs no rescan. Only a catalog of a schema this build
 /// migrates from is copied. The copy is written beside `path` and linked
@@ -671,16 +674,20 @@ fn seed_from_shared(dir: &Path, path: &Path) {
     seed.push(format!(".seed-{}", std::process::id()));
     let seed = PathBuf::from(seed);
     let _ = std::fs::remove_file(&seed);
+    create_private(&seed);
     let Some(target) = seed.to_str() else {
+        let _ = std::fs::remove_file(&seed);
         return;
     };
     if source.execute("VACUUM INTO ?1", [target]).is_ok() {
-        restrict(&seed);
         let _ = std::fs::hard_link(&seed, path);
     }
     let _ = std::fs::remove_file(&seed);
 }
 
+/// Creates the empty catalog file readable by the owner only, before
+/// `SQLite` opens it: the catalog quotes prompts. `SQLite` gives the `-wal`
+/// and `-shm` files it creates later the same permissions.
 fn create_private(path: &Path) {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

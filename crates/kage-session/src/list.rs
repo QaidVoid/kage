@@ -249,9 +249,6 @@ impl SessionCache {
         let mut imported = false;
         if !self.loaded {
             self.catalog = crate::catalog::Catalog::open(dir)?;
-            if let Some(catalog) = &self.catalog {
-                catalog.wait_briefly();
-            }
             self.loaded = true;
             match self.catalog.as_ref().map(crate::catalog::Catalog::rows) {
                 Some(Ok(rows)) => self.by_path = rows,
@@ -265,6 +262,9 @@ impl SessionCache {
                 imported = true;
                 changed.extend(self.by_path.keys().cloned());
             }
+        }
+        if let Some(catalog) = &self.catalog {
+            catalog.wait_briefly();
         }
         let mut summaries = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -294,8 +294,8 @@ impl SessionCache {
     /// catalog. A catalog found corrupt is rebuilt with every row this
     /// cache holds. Any other failure, such as another process holding
     /// the write lock past [`crate::catalog::Catalog::wait_briefly`], only
-    /// costs the next process a rescan of those files. The legacy index goes once the rows `imported` from it are
-    /// stored.
+    /// costs the next process a rescan of those files. The legacy index
+    /// goes once the rows `imported` from it are stored.
     fn store(&mut self, dir: &Path, changed: &[PathBuf], removed: &[PathBuf], imported: bool) {
         let Some(catalog) = self.catalog.as_mut() else {
             return;
@@ -381,7 +381,7 @@ pub(crate) fn relocate_index(dir: &Path, moved: &[(PathBuf, PathBuf)]) {
         return;
     }
     // A catalog means the legacy index was imported, or never will be.
-    if dir.join(crate::catalog::CATALOG_FILE).exists() {
+    if crate::catalog::Catalog::exists_in(dir) {
         if let Ok(Some(mut catalog)) = crate::catalog::Catalog::open(dir) {
             let _ = catalog.relocate(moved);
         }
@@ -866,6 +866,41 @@ mod tests {
                 "an older build wiping its file leaves ours whole"
             );
             std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_before_the_first_listing_carries_rows_seeded_from_older_builds() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let a = write_session(dir.path(), "a.jsonl", "ask one");
+        list(dir.path()).unwrap();
+        let ours = dir.path().join(crate::CATALOG_FILE);
+        rusqlite::Connection::open(&ours)
+            .unwrap()
+            .execute(
+                "VACUUM INTO ?1",
+                [dir.path().join(".catalog.db").to_str().unwrap()],
+            )
+            .unwrap();
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = ours.clone().into_os_string();
+            name.push(suffix);
+            let _ = std::fs::remove_file(name);
+        }
+        let moved = dir.path().join("b.jsonl");
+        std::fs::rename(&a, &moved).unwrap();
+        relocate_index(dir.path(), &[(a, moved.clone())]);
+
+        std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::File::open(&moved).is_err();
+        let listed = list(dir.path()).unwrap();
+        std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if unreadable {
+            assert_eq!(listed.len(), 1, "the moved row answers without a rescan");
+            assert_eq!(listed[0].path, moved);
         }
     }
 

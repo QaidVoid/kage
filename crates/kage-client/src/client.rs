@@ -341,17 +341,28 @@ impl Client {
     /// the agent identity and the capabilities every later command
     /// checks, steering among them. Initializing again starts a new
     /// connection: every session, transcript and pending request from
-    /// the previous one is discarded first. The request id counter
-    /// keeps counting, so an id the previous connection used is never
-    /// handed out again and a late answer cannot land on a new request.
+    /// the previous one is discarded first, except what only this
+    /// client holds and never sent: each session's draft and its held
+    /// prompts. The request id counter keeps counting, so an id the
+    /// previous connection used is never handed out again and a late
+    /// answer cannot land on a new request.
     pub fn initialize(
         &mut self,
         client_capabilities: ClientCapabilities,
         client_info: Option<Implementation>,
     ) -> u64 {
         let next_id = self.next_id;
+        let unsent: Vec<_> = std::mem::take(&mut self.state.sessions)
+            .into_values()
+            .filter(|session| session.draft.is_some() || !session.queue.is_empty())
+            .collect();
         *self = Self::default();
         self.next_id = next_id;
+        for held in unsent {
+            let session = self.session_mut(&held.id);
+            session.draft = held.draft;
+            session.queue = held.queue;
+        }
         self.request(
             "initialize",
             params(&InitializeRequest {

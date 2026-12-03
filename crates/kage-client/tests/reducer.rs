@@ -368,6 +368,34 @@ fn reinitializing_discards_the_previous_connection_state() {
     assert_eq!(method, "initialize");
 }
 
+/// A reconnect keeps what the user typed but never sent: a session's
+/// draft and the prompts it held back, without the old transcript.
+#[test]
+fn reinitializing_keeps_unsent_drafts_and_held_prompts() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "old"}}),
+    ));
+    client.set_draft("s1", "half a thought");
+    assert!(matches!(
+        client.prompt("s1", vec![ContentBlock::text("now")]),
+        PromptOutcome::Sent { .. }
+    ));
+    assert_eq!(
+        client.prompt("s1", vec![ContentBlock::text("later")]),
+        PromptOutcome::Queued
+    );
+    client.initialize(ClientCapabilities::default(), None);
+    let session = client
+        .state()
+        .session("s1")
+        .expect("the draft keeps the session");
+    assert_eq!(session.draft.as_deref(), Some("half a thought"));
+    assert_eq!(session.queue.len(), 1);
+    assert!(session.items.is_empty(), "the transcript is gone");
+}
+
 /// A request the old connection left pending does not answer after a
 /// reinitialize, so it cannot recreate the session it belonged to.
 #[test]

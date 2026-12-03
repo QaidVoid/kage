@@ -835,6 +835,19 @@ fn subagents_stream_and_ask_on_their_own_sessions() {
     let last_child = updates.iter().rposition(|p| p["sessionId"] == child);
     assert!(last_child < Some(terminal), "{updates:#?}");
     let own: Vec<_> = updates.iter().filter(|p| p["sessionId"] == child).collect();
+    let position = |kind: &str| {
+        own.iter()
+            .position(|p| p["update"]["sessionUpdate"] == kind)
+    };
+    let asked = position("user_message_chunk").expect("the child shows its task");
+    assert!(Some(asked) < position("tool_call"), "{own:#?}");
+    let task = own[asked];
+    assert!(
+        task["update"]["content"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("list")),
+        "{task}"
+    );
     assert!(
         own.iter()
             .any(|p| p["update"]["toolCallId"] == "call_child")

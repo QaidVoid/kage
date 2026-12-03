@@ -1377,14 +1377,19 @@ impl Bridge {
     /// Shows the user message a run opened with to the attached clients
     /// that did not send it, so their reply does not arrive without its
     /// question. The client that owns the run sees only the agent
-    /// reports and messages the engine added, which it never sent.
+    /// reports and messages the engine added, which it never sent. An
+    /// agent's run its parent started has no owner, so every client
+    /// sees the task it was given.
     fn echo(&self, session: SessionId, client_id: &str, message: &Message) {
         if message.role != Role::User {
             return;
         }
-        let ours = lock(&self.live)
-            .owner_of(session)
-            .is_none_or(|owner| owner == self.connection);
+        let owner = lock(&self.live).owner_of(session);
+        let ours = if self.tree.get(session).is_some() {
+            owner == Some(self.connection)
+        } else {
+            owner.is_none_or(|owner| owner == self.connection)
+        };
         for block in &message.content {
             let block = match block {
                 Content::Text { text } if ours => match agent_part(text) {

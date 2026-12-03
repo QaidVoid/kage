@@ -618,8 +618,8 @@ in chunks marked `>>` for sent and `<<` for received with their size
 and the time since the connection opened. Bodies are written as sent,
 so a body kage compresses with zstd stays compressed.
 
-The dump holds your API keys and tokens in plain text, so share it with
-care. On Unix the files are readable by you alone. A client that sets
+The dump holds your API keys and tokens in plain text, and through a
+proxy also the proxy's user name and password, so share it with care. On Unix the files are readable by you alone. A client that sets
 `KAGE_HTTP_DUMP` runs a private engine instead of the shared host,
 because the host could not see the variable.
 

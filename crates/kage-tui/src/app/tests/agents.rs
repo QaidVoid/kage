@@ -689,6 +689,21 @@ fn focused_app() -> (
     (app, rx, events, child)
 }
 
+#[test]
+fn a_queued_skill_in_an_agent_view_is_refused_before_it_is_sent() {
+    let (mut app, rx, _events, _child) = focused_app();
+    app.set_skills(vec![kage_core::skills::Skill {
+        name: "plain".into(),
+        description: "fixture".into(),
+        body: "just do the thing".into(),
+        disable_model_invocation: false,
+        path: std::path::PathBuf::from("/skills/fixture"),
+    }]);
+    let _ = app.handle_submit("/plain now".into(), true);
+    assert!(rx_idle(&rx), "nothing reaches the engine");
+    assert_eq!(app.input.text(), "/plain now", "the prompt stays to edit");
+}
+
 fn type_text(app: &mut App, text: &str) {
     for c in text.chars() {
         app.handle_key(key(c));

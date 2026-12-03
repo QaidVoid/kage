@@ -37,7 +37,7 @@ impl App {
         let queue = self.prompt_queue(&text, queue);
         if self.focus.is_some() && queue {
             self.input.splice(0, 0, &text);
-            self.notify("subagents accept live steering only; queued prompts are not supported");
+            self.notify(super::actions::SUBAGENT_QUEUE_REFUSAL);
             return None;
         }
         let images = self.input.take_attached();

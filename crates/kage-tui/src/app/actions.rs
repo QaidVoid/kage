@@ -132,6 +132,9 @@ impl App {
                 prompt.push_str(rest);
             }
             let queue = self.prompt_queue(&prompt, queue);
+            if self.focus.is_some() && queue {
+                return CommandResult::ValidationError(SUBAGENT_QUEUE_REFUSAL.to_owned());
+            }
             self.send_prompt(prompt, Vec::new(), queue, self.focus);
             return CommandResult::Done(None);
         }
@@ -1090,6 +1093,11 @@ fn set_os_clipboard(text: String) {
 
 /// Width of the `/usage` context bar in cells. Fixed: the panel is
 /// static transcript text with no layout pass to measure against.
+/// Why a queued prompt to a subagent is refused before it is sent: the
+/// engine takes only live steering for a subagent.
+pub(super) const SUBAGENT_QUEUE_REFUSAL: &str =
+    "subagents accept live steering only; queued prompts are not supported";
+
 const USAGE_BAR_WIDTH: usize = 20;
 
 use crate::usage::compact_tokens;

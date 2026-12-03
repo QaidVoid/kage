@@ -13,9 +13,10 @@
 //! [`LoopError::Compaction`](kage_core::LoopError::Compaction). An
 //! automatic compaction warns and lets the run continue, except for a
 //! blank summary, which ends the run; a forced or overflow-recovery one
-//! propagates the error to its caller. A summary that ends on any stop
-//! reason other than
-//! [`StopReason::EndTurn`](kage_core::StopReason::EndTurn) is rejected.
+//! propagates the error to its caller. The summarizer asks for the
+//! model's own output ceiling, fitted to the window like a normal turn.
+//! A summary that still hits it is kept with a note saying it was cut
+//! off, so a long session never gets stuck unable to compact.
 //!
 //! The synthetic message is a handoff brief: the model's summary of the
 //! work, the user's own messages from the summarized region preserved
@@ -37,7 +38,6 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use kage_core::environment::Environment;
 use kage_core::{CancelFlag, Content, LoopError, LoopEvent, Message, MessageId, Role};
 use kage_provider::{Provider, ProviderEvent, StreamRequest};
 
@@ -232,8 +232,7 @@ fn run_compaction<F: FnMut(LoopEvent)>(
             &prep.model,
             &prompt,
             &prep.instruction,
-            &cx.workdir,
-            &cx.env,
+            cx,
             cancel,
         )
         .map_err(|kind| CompactionFailure::Recoverable(wrap_compaction_error(kind)))?
@@ -582,14 +581,13 @@ fn summarize_with_retry(
     model: &str,
     prompt: &str,
     instruction: &str,
-    workdir: &std::path::Path,
-    env: &Environment,
+    cx: &AgentContext,
     cancel: &CancelFlag,
 ) -> Result<String, LoopError> {
     let mut shrunk: Option<String> = None;
     for attempt in 0..SUMMARIZE_ATTEMPTS {
         let current = shrunk.as_deref().unwrap_or(prompt);
-        match summarize(provider, model, current, instruction, workdir, env, cancel) {
+        match summarize(provider, model, current, instruction, cx, cancel) {
             Ok(text) => return Ok(text),
             Err(err) => {
                 if attempt + 1 == SUMMARIZE_ATTEMPTS {
@@ -656,17 +654,42 @@ fn shrink_transcript_prompt(prompt: &str, instruction: &str) -> Option<String> {
     ))
 }
 
+/// Output budget for a summarizer call on `model`: the session model's
+/// ceiling, lowered so the prompt plus the reply fits the window.
+/// `None` leaves the provider default, for a model whose ceiling is
+/// unknown or a summarizer a hook moved to another model.
+fn summary_output_ceiling(
+    cx: &AgentContext,
+    model: &str,
+    prompt: &str,
+    instruction: &str,
+) -> Option<u32> {
+    let ceiling = cx.max_output_tokens.filter(|_| model == cx.model)?;
+    if cx.context_window == 0 {
+        return Some(ceiling);
+    }
+    let input = estimate_tokens(prompt).saturating_add(estimate_tokens(instruction));
+    let room = cx
+        .context_window
+        .saturating_sub(input)
+        .saturating_sub(estimate_margin(cx.context_window));
+    Some(
+        u32::try_from(room)
+            .unwrap_or(u32::MAX)
+            .clamp(MIN_REPLY_TOKENS.min(ceiling), ceiling),
+    )
+}
+
 /// One summarizer model call: the framed transcript as the single user
 /// message, the instruction as the system prompt. The request carries
-/// `workdir` and `env` like a normal turn, since the ACP client
-/// launches the model subprocess with them.
+/// the context's `workdir` and `env` like a normal turn, since the ACP
+/// client launches the model subprocess with them.
 fn summarize(
     provider: &dyn Provider,
     model: &str,
     prompt: &str,
     instruction: &str,
-    workdir: &std::path::Path,
-    env: &Environment,
+    cx: &AgentContext,
     cancel: &CancelFlag,
 ) -> Result<String, LoopError> {
     let payload = vec![Arc::new(Message::new(
@@ -678,8 +701,9 @@ fn summarize(
     ))];
     let mut req = StreamRequest::new(model, payload);
     req.system = Some(instruction.to_owned());
-    req.workdir = Some(workdir.to_path_buf());
-    req.env = env.clone();
+    req.max_output_tokens = summary_output_ceiling(cx, model, prompt, instruction);
+    req.workdir = Some(cx.workdir.clone());
+    req.env = cx.env.clone();
     let stream = provider
         .stream(req, cancel)
         .map_err(|e| LoopError::Provider {
@@ -697,12 +721,10 @@ fn summarize(
         match event {
             ProviderEvent::TextDelta { delta } => text.push_str(&delta),
             ProviderEvent::MessageEnd { stop_reason, .. } => {
-                if stop_reason == kage_core::StopReason::EndTurn {
-                    return Ok(text);
+                if stop_reason == kage_core::StopReason::MaxTokens && !text.trim().is_empty() {
+                    text.push_str(TRUNCATED_SUMMARY_NOTE);
                 }
-                return Err(LoopError::Provider {
-                    message: summary_stop_error(stop_reason),
-                });
+                return Ok(text);
             }
             _ => {}
         }
@@ -712,15 +734,10 @@ fn summarize(
     })
 }
 
-/// Why a summarizer stream that ended early cannot be used as a summary.
-fn summary_stop_error(stop_reason: kage_core::StopReason) -> String {
-    match stop_reason {
-        kage_core::StopReason::MaxTokens => {
-            "the summarizer hit its output limit before finishing".to_owned()
-        }
-        other => format!("the summarizer stopped before finishing ({other:?})"),
-    }
-}
+/// Appended to a summary the output limit cut off, so the next context
+/// knows the brief may be missing its end.
+const TRUNCATED_SUMMARY_NOTE: &str =
+    "\n\n[this summary was cut off at the output limit; the latest work may be missing from it]";
 
 #[cfg(test)]
 mod tests {
@@ -1342,10 +1359,12 @@ mod tests {
         );
     }
 
-    /// A summary cut off by the output limit is not a summary: history
-    /// stays intact and the automatic path names the reason.
+    /// The summarizer asks for the model's own output ceiling, fitted to
+    /// the window, instead of the provider's small default. A summary
+    /// that still hits it is kept with a note, so the session compacts
+    /// instead of failing on every attempt.
     #[test]
-    fn max_tokens_summary_leaves_history_intact() {
+    fn a_truncated_summary_compacts_with_a_note_and_asks_for_the_model_ceiling() {
         let provider = MockProvider::replaying(vec![
             Ok(ProviderEvent::TextDelta {
                 delta: "partial".into(),
@@ -1363,30 +1382,20 @@ mod tests {
         };
         let mut cx = loaded_context(150_000, 10);
         cx.context_window = 200_000;
+        cx.max_output_tokens = Some(64_000);
 
-        let mut events = Vec::new();
-        let ran = maybe_compact(&mut cx, cfg, &provider, &cancel, &mut hooks, &mut |ev| {
-            events.push(ev);
-        })
-        .unwrap();
-        assert!(!ran, "a truncated summary must not compact");
-        assert_eq!(provider.call_count(), 1, "no retry for a truncated summary");
-        assert_eq!(cx.history.len(), 10, "history must stay intact");
-        assert!(
-            matches!(&cx.history[0].content[0], Content::Text { text } if text == "turn 0"),
-            "no turn may be replaced by the truncated summary"
+        let ran = maybe_compact(&mut cx, cfg, &provider, &cancel, &mut hooks, &mut |_| {}).unwrap();
+        assert!(ran, "a truncated summary still compacts");
+        assert_eq!(
+            provider.last_request().unwrap().max_output_tokens,
+            Some(64_000)
         );
         assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, LoopEvent::Compaction { .. }))
+            matches!(&cx.history[0].content[0], Content::Text { text }
+                if text.contains("partial") && text.contains("cut off at the output limit")),
+            "{:?}",
+            cx.history[0]
         );
-        assert!(events.iter().any(|e| matches!(
-            e,
-            LoopEvent::Error {
-                kind: LoopError::Compaction { message }
-            } if message.contains("output limit")
-        )));
     }
 
     /// A non-finite threshold cannot turn the fraction comparison into

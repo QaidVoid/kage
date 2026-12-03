@@ -1081,7 +1081,7 @@ fn undo_skips_engine_notes_and_keeps_the_permission_mode() {
 }
 
 #[test]
-fn undo_and_rewind_navigate_the_branch_tree() {
+fn the_prompt_list_leaves_out_what_an_undo_dropped() {
     fn text(prompt: &kage_core::protocol::PastPrompt) -> &str {
         match &prompt.prompt[0] {
             Content::Text { text } => text,
@@ -1092,7 +1092,6 @@ fn undo_and_rewind_navigate_the_branch_tree() {
     let h = harness(MockProvider::replaying(text_turn("reply")));
     let (id, path) = recorded_exchanges(&h, dir.path(), 2);
 
-    // Undo the last exchange and re-prompt on the new branch.
     h.engine.send(Command::to(id, CommandKind::Undo));
     wait_for(&h.events, |e| {
         matches!(e.event, Event::Host(HostEvent::Undone { .. }))
@@ -1100,9 +1099,6 @@ fn undo_and_rewind_navigate_the_branch_tree() {
     prompt(&h.engine, id, "redo", Delivery::Steer);
     until_runs_end(&h.events, 1);
 
-    // The tree: round 0 -> round 1 on the original thread, redo
-    // branching off round 0 after the undo. Depth-first, the active
-    // head comes last, and only the head is active.
     h.engine.send(Command::to(id, CommandKind::ListPrompts));
     let rows = wait_for(&h.events, |e| {
         matches!(e.event, Event::Host(HostEvent::PromptList { .. }))
@@ -1115,71 +1111,25 @@ fn undo_and_rewind_navigate_the_branch_tree() {
         })
         .expect("the prompt list");
     let texts: Vec<&str> = prompts.iter().map(text).collect();
-    assert_eq!(texts, ["round 0", "round 1", "redo"]);
-    let depths: Vec<u32> = prompts.iter().map(|p| p.depth).collect();
-    assert_eq!(
-        depths,
-        [0, 0, 1],
-        "the original thread is flat, redo branched once"
-    );
-    let actives: Vec<bool> = prompts.iter().map(|p| p.active).collect();
-    assert_eq!(
-        actives,
-        [false, false, true],
-        "only the head prompt is active"
-    );
+    assert_eq!(texts, ["round 0", "redo"], "the undone round 1 is gone");
 
-    // Rewind to the original second prompt: it stays, and the session
-    // continues from it on the original branch.
-    let round1 = prompts[1].at.clone();
+    let round0 = prompts[0].at.clone();
     h.engine
-        .send(Command::to(id, CommandKind::Rewind { at: round1 }));
+        .send(Command::to(id, CommandKind::Rewind { at: round0 }));
     let seen = wait_for(&h.events, |e| {
         matches!(e.event, Event::Host(HostEvent::Undone { .. }))
     });
-    let undone = seen
-        .iter()
-        .find_map(|e| match &e.event {
-            Event::Host(HostEvent::Undone { prompt }) => Some(prompt.clone()),
-            _ => None,
-        })
-        .expect("rewind answers with Undone");
-    assert!(
-        undone.is_none(),
-        "the picked prompt is not moved to the editor"
-    );
-    assert_eq!(
-        kage_session::replay(&path).unwrap().history.len(),
-        4,
-        "the session continues from round 1's reply"
-    );
-
-    // The kept prompt stays reachable for undo: it drops it back into
-    // the editor.
-    h.engine.send(Command::to(id, CommandKind::Undo));
-    let seen = wait_for(&h.events, |e| {
-        matches!(e.event, Event::Host(HostEvent::Undone { .. }))
+    let undone = seen.iter().find_map(|e| match &e.event {
+        Event::Host(HostEvent::Undone { prompt }) => prompt.clone(),
+        _ => None,
     });
-    let undone = seen
-        .iter()
-        .rev()
-        .find_map(|e| match &e.event {
-            Event::Host(HostEvent::Undone { prompt }) => Some(prompt.clone()),
-            _ => None,
-        })
-        .expect("undo answers with Undone");
-    let undone = undone.expect("undo returns the kept prompt");
     assert_eq!(
-        undone.first(),
+        undone.as_deref().and_then(<[Content]>::first),
         Some(&Content::Text {
-            text: "round 1".into()
+            text: "round 0".into()
         })
     );
-    assert_eq!(
-        kage_session::replay(&path).unwrap().history.len(),
-        2,
-        "the session continues from round 0's reply"
-    );
+    assert!(kage_session::replay(&path).unwrap().history.is_empty());
 }
 
 #[test]
@@ -1313,7 +1263,7 @@ fn user_prompt_ids(path: &std::path::Path) -> Vec<EntryId> {
 }
 
 #[test]
-fn rewind_keeps_the_picked_prompt_and_drops_the_rest() {
+fn rewind_drops_the_picked_prompt_and_hands_it_back() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(MockProvider::replaying(text_turn("reply")));
     let (id, path) = recorded_exchanges(&h, dir.path(), 3);
@@ -1347,13 +1297,8 @@ fn rewind_keeps_the_picked_prompt_and_drops_the_rest() {
         })
         .expect("rewind reloads the session");
     assert_eq!(changed, path, "rewind keeps the same file");
-    // The picked prompt's full turn stays: the prompt and its reply.
-    assert_eq!(messages, 4, "the picked turn is kept whole");
-    assert_eq!(
-        kage_session::replay(&path).unwrap().history.len(),
-        4,
-        "the session continues from the turn's reply"
-    );
+    assert_eq!(messages, 2, "only round 0's turn stays");
+    assert_eq!(kage_session::replay(&path).unwrap().history.len(), 2);
     let tree = kage_session::SessionTree::read(&path).unwrap();
     assert_eq!(
         tree.walk()
@@ -1361,18 +1306,18 @@ fn rewind_keeps_the_picked_prompt_and_drops_the_rest() {
             .filter(|entry| matches!(entry.entry, kage_session::SessionEntry::Message(_)))
             .count(),
         6,
-        "the abandoned branch's messages stay in the file"
+        "the dropped messages stay in the file behind the marker"
     );
-    let undone = seen
-        .iter()
-        .find_map(|e| match &e.event {
-            Event::Host(HostEvent::Undone { prompt }) => Some(prompt.clone()),
-            _ => None,
-        })
-        .expect("rewind answers with Undone");
-    assert!(
-        undone.is_none(),
-        "the picked turn stays in the conversation, not the editor"
+    let undone = seen.iter().find_map(|e| match &e.event {
+        Event::Host(HostEvent::Undone { prompt }) => prompt.clone(),
+        _ => None,
+    });
+    assert_eq!(
+        undone.as_deref().and_then(<[Content]>::first),
+        Some(&Content::Text {
+            text: "round 1".into()
+        }),
+        "the picked prompt goes back to the editor"
     );
 }
 

@@ -8720,7 +8720,7 @@ fn as_kage_client(c: &Connection) {
 }
 
 #[test]
-fn prompts_list_the_branch_tree_and_rewind_continues_from_one() {
+fn prompts_list_the_conversation_and_rewind_drops_one() {
     let dir = tempfile::tempdir().unwrap();
     let sessions = dir.path();
     let source = two_turns(sessions);
@@ -8740,23 +8740,35 @@ fn prompts_list_the_branch_tree_and_rewind_continues_from_one() {
     let prompts = listed["prompts"].as_array().unwrap();
     assert_eq!(prompts.len(), 2);
     assert_eq!(prompts[0]["prompt"][0]["text"], "first");
-    assert_eq!(prompts[1]["active"], true);
 
-    let at = prompts[0]["at"].as_str().unwrap();
-    let rewind = |at: &str| {
-        h.client.request(
-            "_kage/session/rewind",
-            serde_json::json!({"sessionId": source, "at": at}),
-        )
+    let rewind = |target: serde_json::Value| {
+        let mut params = serde_json::json!({"sessionId": source});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(target.as_object().unwrap().clone());
+        h.client.request("_kage/session/rewind", params)
     };
-    assert_eq!(rewind(at).unwrap(), serde_json::json!({}));
+    let at = prompts[1]["at"].as_str().unwrap();
+    let dropped = rewind(serde_json::json!({"at": at})).unwrap();
+    assert_eq!(dropped["prompt"], prompts[1]["prompt"]);
     let seen = drain_quiet(&c2.inbox, &source);
     assert!(
         seen.iter()
             .any(|u| u["update"]["sessionUpdate"] == "_kage/session_replaced")
     );
     assert_eq!(user_texts(&seen), ["first"]);
-    assert!(rewind("zzzz").is_err(), "an unknown prompt is refused");
+
+    let dropped = rewind(serde_json::json!({"before": {"text": "first"}})).unwrap();
+    assert_eq!(dropped["prompt"][0]["text"], "first");
+    assert!(
+        rewind(serde_json::json!({"at": "zzzz"})).is_err(),
+        "an unknown prompt is refused"
+    );
+    assert!(
+        rewind(serde_json::json!({})).is_err(),
+        "a rewind names its prompt"
+    );
 }
 
 #[test]

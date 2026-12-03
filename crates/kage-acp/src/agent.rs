@@ -666,15 +666,16 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::method_not_found("_kage/session/undo"))
     }
 
-    /// Continue the session from the end of a past prompt's turn
-    /// (`_kage/session/rewind`). Every client showing the session gets
-    /// `_kage/session_replaced`. The default rejects.
+    /// Drop a past prompt of the conversation and what followed it
+    /// (`_kage/session/rewind`), answering with the dropped prompt.
+    /// Every client showing the session gets `_kage/session_replaced`.
+    /// The default rejects.
     ///
     /// # Errors
     ///
     /// Returns an [`RpcError`] if the session is unknown, running, or has
     /// no such prompt.
-    fn session_rewind(&self, _req: SessionRewindRequest) -> Result<serde_json::Value, RpcError> {
+    fn session_rewind(&self, _req: SessionRewindRequest) -> Result<SessionUndoResponse, RpcError> {
         Err(RpcError::method_not_found("_kage/session/rewind"))
     }
 
@@ -1642,7 +1643,9 @@ fn handle_session_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/rewind" => match parse::<SessionRewindRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.session_rewind(req)),
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.session_rewind(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/session/prompts" => match parse::<SessionRequest>(params) {

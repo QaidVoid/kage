@@ -109,9 +109,10 @@ pub enum Change {
         /// The copy.
         to: String,
     },
-    /// A `_kage/session/undo` answer arrived: the session's last prompt
-    /// and everything after it are gone. The conversation as it now
-    /// stands arrives as the session's replacement updates.
+    /// A `_kage/session/undo` or `_kage/session/rewind` answer arrived:
+    /// the dropped prompt and everything after it are gone. The
+    /// conversation as it now stands arrives as the session's
+    /// replacement updates.
     Undone {
         /// The session that was undone.
         session_id: String,
@@ -136,16 +137,8 @@ pub enum Change {
     Prompts {
         /// The session asked about.
         session_id: String,
-        /// Every prompt of the session's branch tree, depth-first,
-        /// oldest first.
+        /// Every prompt of the conversation, oldest first.
         prompts: Vec<PastPrompt>,
-    },
-    /// A `_kage/session/rewind` answer arrived: the session continues
-    /// from the end of the picked prompt's turn. The conversation as it
-    /// now stands arrives as the session's replacement updates.
-    Rewound {
-        /// The session that was rewound.
-        session_id: String,
     },
     /// A `_kage/session/delete` answer arrived: the recorded session is
     /// gone.
@@ -284,7 +277,6 @@ impl Change {
             | Self::Undone { session_id, .. }
             | Self::Prompts { session_id, .. }
             | Self::HistoryPage { session_id, .. }
-            | Self::Rewound { session_id }
             | Self::Deleted { session_id } => Some(session_id),
             Self::Forked { from, .. } => Some(from),
             Self::MediaRead { session, .. } => Some(session),

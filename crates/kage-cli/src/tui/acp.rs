@@ -2757,7 +2757,6 @@ impl Pump {
                 cursor,
             } => self.land_history_page(request, &session_id, &updates, cursor),
             change @ (Change::Undone { .. }
-            | Change::Rewound { .. }
             | Change::Prompts { .. }
             | Change::Forked { .. }
             | Change::Deleted { .. }) => self.session_op_answered(change),
@@ -3925,7 +3924,9 @@ impl Pump {
             }
             RunRequest::LoadHistory { session } => self.load_history(session),
             RunRequest::Rewind { at } => {
-                self.store.client().rewind_session(&self.wire, &at);
+                self.store
+                    .client()
+                    .rewind_session(&self.wire, None, Some(at));
             }
             RunRequest::Image { action, path, .. } => self.request_media(true, action, path),
             RunRequest::Media { action, path, .. } => self.request_media(false, action, path),
@@ -4745,9 +4746,6 @@ impl Pump {
                     );
                 }
             }
-            Change::Rewound { session_id } if session_id == self.wire => {
-                self.publish(HostEvent::Undone { prompt: None });
-            }
             Change::Prompts {
                 session_id,
                 prompts,
@@ -4757,8 +4755,6 @@ impl Pump {
                     .map(|prompt| kage_core::protocol::PastPrompt {
                         at: prompt.at,
                         prompt: content_of(&prompt.prompt),
-                        depth: prompt.depth,
-                        active: prompt.active,
                     })
                     .collect();
                 self.publish(HostEvent::PromptList { prompts });
@@ -11362,13 +11358,13 @@ kage.on('resources_discover', function() return { skills = { '/fixture/skills' }
         );
         pump.absorb(Frame::Success {
             id: request_id(&frames, "_kage/session/rewind"),
-            result: serde_json::json!({}),
+            result: serde_json::json!({"prompt": [{"type": "text", "text": "first"}]}),
         });
-        assert!(
-            host_events(&app)
-                .iter()
-                .any(|event| matches!(event, HostEvent::Undone { prompt: None }))
-        );
+        assert!(host_events(&app).iter().any(|event| matches!(
+            event,
+            HostEvent::Undone { prompt: Some(prompt) }
+                if prompt == &[Content::Text { text: "first".to_owned() }]
+        )));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11403,8 +11399,8 @@ kage.on('resources_discover', function() return { skills = { '/fixture/skills' }
         pump.absorb(Frame::Success {
             id: request_id(&frames, "_kage/session/prompts"),
             result: serde_json::json!({"prompts": [
-                {"at": "01aa", "prompt": [{"type": "text", "text": "first"}], "depth": 0, "active": false},
-                {"at": "01bb", "prompt": [{"type": "text", "text": "again"}], "depth": 1, "active": true},
+                {"at": "01aa", "prompt": [{"type": "text", "text": "first"}]},
+                {"at": "01bb", "prompt": [{"type": "text", "text": "again"}]},
             ]}),
         });
         let listed = host_events(&app).into_iter().find_map(|event| match event {
@@ -11414,8 +11410,6 @@ kage.on('resources_discover', function() return { skills = { '/fixture/skills' }
         let listed = listed.expect("the picker opens");
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[1].at, "01bb");
-        assert_eq!(listed[1].depth, 1);
-        assert!(listed[1].active);
         assert_eq!(
             listed[0].prompt,
             [Content::Text {

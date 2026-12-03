@@ -1325,15 +1325,22 @@ impl Client {
         )
     }
 
-    /// Continues `session_id` from the end of the turn of the prompt
-    /// `at` names, an `at` from [`Change::Prompts`]. The answer arrives
-    /// as [`Change::Rewound`].
-    pub fn rewind_session(&mut self, session_id: &str, at: &str) -> u64 {
+    /// Drops the prompt of `session_id` that `before` names, else the
+    /// one whose entry id starts with `at` (an `at` from
+    /// [`Change::Prompts`]), and everything after it. The dropped
+    /// prompt arrives as [`Change::Undone`].
+    pub fn rewind_session(
+        &mut self,
+        session_id: &str,
+        before: Option<PromptRef>,
+        at: Option<String>,
+    ) -> u64 {
         self.request(
             "_kage/session/rewind",
             params(&SessionRewindRequest {
                 session_id: session_id.to_owned(),
-                at: at.to_owned(),
+                at,
+                before,
             }),
             Pending::Rewind {
                 session_id: session_id.to_owned(),
@@ -2906,7 +2913,7 @@ fn session_op_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 }],
             }
         }
-        Pending::Undo { session_id } => {
+        Pending::Undo { session_id } | Pending::Rewind { session_id } => {
             match answer::<SessionUndoResponse>(id, result, "_kage/session/undo result") {
                 Err(failed) => failed,
                 Ok(undone) => vec![Change::Undone {
@@ -2935,7 +2942,6 @@ fn session_op_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 }],
             }
         }
-        Pending::Rewind { session_id } => vec![Change::Rewound { session_id }],
         Pending::Fork { session_id } => {
             match answer::<SessionForkResponse>(id, result, "_kage/session/fork result") {
                 Err(failed) => failed,

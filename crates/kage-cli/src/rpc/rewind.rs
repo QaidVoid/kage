@@ -34,17 +34,33 @@ impl CliAcpAgent {
         })
     }
 
-    /// Continues the session from the end of the turn of the prompt
-    /// `req.at` names.
-    pub(super) fn rewind(&self, req: SessionRewindRequest) -> Result<serde_json::Value, RpcError> {
+    /// Drops the prompt `req.before` or `req.at` names and what followed
+    /// it, answering with the dropped prompt.
+    pub(super) fn rewind(
+        &self,
+        req: SessionRewindRequest,
+    ) -> Result<SessionUndoResponse, RpcError> {
         let id = self.engine_id(&req.session_id)?;
-        self.ask_engine(id, CommandKind::Rewind { at: req.at }, |event| {
-            matches!(event, HostEvent::Undone { .. }).then_some(())
+        let at = match (req.before, req.at) {
+            (Some(before), _) => {
+                let path = self.recorded_path(&id.to_string())?;
+                super::sessions::prompt_entry(&path, &before)?.to_string()
+            }
+            (None, Some(at)) => at,
+            (None, None) => {
+                return Err(RpcError::new(-32602, "name a prompt with `at` or `before`"));
+            }
+        };
+        let prompt = self.ask_engine(id, CommandKind::Rewind { at }, |event| match event {
+            HostEvent::Undone { prompt } => Some(prompt.clone().unwrap_or_default()),
+            _ => None,
         })?;
-        Ok(serde_json::json!({}))
+        Ok(SessionUndoResponse {
+            prompt: blocks(&prompt),
+        })
     }
 
-    /// Every prompt of the session's branch tree, oldest first.
+    /// Every prompt of the conversation, oldest first.
     pub(super) fn prompts(&self, client_id: &str) -> Result<SessionPromptsResponse, RpcError> {
         let id = self.engine_id(client_id)?;
         let prompts = self.ask_engine(id, CommandKind::ListPrompts, |event| match event {
@@ -57,8 +73,6 @@ impl CliAcpAgent {
                 .map(|prompt| PastPrompt {
                     at: prompt.at,
                     prompt: blocks(&prompt.prompt),
-                    depth: prompt.depth,
-                    active: prompt.active,
                 })
                 .collect(),
         })

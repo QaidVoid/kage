@@ -421,18 +421,38 @@ fn require_native_backend(path: &Path) -> Result<(), RpcError> {
     }
 }
 
-/// The entry a fork of `path` copies through, on the branch the
-/// conversation is on: the one just before the prompt `before` names,
-/// or the branch's tip when `before` is absent. Prompts of abandoned
-/// branches are not counted, as a client shows only the live one, and
-/// an undone session's last line is a branch marker no fork can copy
-/// through.
+/// The entry a fork of `path` copies through, in the conversation: the
+/// one just before the prompt `before` names, or the conversation's
+/// tip when `before` is absent. An undone session's last line is a
+/// branch marker no fork can copy through.
 fn fork_point(path: &Path, before: Option<&PromptRef>) -> Result<EntryId, RpcError> {
     let tree =
         kage_session::SessionTree::read(path).map_err(|e| RpcError::internal(e.to_string()))?;
     let Some(before) = before else {
         return Ok(tree.head());
     };
+    let prompt = prompt_in(&tree, before)?;
+    tree.parent(prompt)
+        .ok_or_else(|| RpcError::internal("the prompt has no entry before it"))
+}
+
+/// The entry of the prompt `before` names in the conversation of the
+/// recorded session at `path`.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read or the conversation has no such
+/// prompt.
+pub(super) fn prompt_entry(path: &Path, before: &PromptRef) -> Result<EntryId, RpcError> {
+    let tree =
+        kage_session::SessionTree::read(path).map_err(|e| RpcError::internal(e.to_string()))?;
+    prompt_in(&tree, before)
+}
+
+/// The entry of the prompt `before` names among the ancestry of
+/// `tree`'s head. The turns an undo or rewind dropped are not counted,
+/// as a client shows only the conversation.
+fn prompt_in(tree: &kage_session::SessionTree, before: &PromptRef) -> Result<EntryId, RpcError> {
     let mut seen = 0;
     for entry in tree.ancestry(tree.head()) {
         if let SessionEntry::Message(m) = entry
@@ -440,9 +460,7 @@ fn fork_point(path: &Path, before: Option<&PromptRef>) -> Result<EntryId, RpcErr
             && prompt_text(&m.message) == before.text.as_deref()
         {
             if seen == before.occurrence {
-                return tree
-                    .parent(entry.id())
-                    .ok_or_else(|| RpcError::internal("the prompt has no entry before it"));
+                return Ok(entry.id());
             }
             seen += 1;
         }

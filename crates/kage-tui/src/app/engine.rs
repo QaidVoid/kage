@@ -60,18 +60,14 @@ impl App {
             return;
         }
         if let Event::Host(HostEvent::Undone { prompt }) = &envelope.event {
-            if let Some(prompt) = prompt {
-                self.restore_prompt_into_editor(prompt.clone());
-                self.toast(
-                    NoticeLevel::Info,
-                    "rewound: the prompt is back in the editor".into(),
-                );
-            } else {
-                self.toast(
-                    NoticeLevel::Info,
-                    "rewound: continuing after the picked prompt".into(),
-                );
-            }
+            let note = match prompt {
+                Some(prompt) => {
+                    self.restore_prompt_into_editor(prompt.clone());
+                    "rewound: the prompt is back in the editor"
+                }
+                None => "rewound",
+            };
+            self.toast(NoticeLevel::Info, note.into());
             return;
         }
         if let Event::Host(HostEvent::PromptList { prompts }) = &envelope.event {

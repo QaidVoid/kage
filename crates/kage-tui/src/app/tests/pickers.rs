@@ -601,27 +601,13 @@ fn the_session_action_menu_disables_open_in_new_agent() {
     }
 }
 
-/// A rewindable prompt with entry id `at` and one text block, on the
-/// original thread.
+/// A rewindable prompt with entry id `at` and one text block.
 fn past_prompt(at: &str, text: &str) -> kage_core::protocol::PastPrompt {
-    branch_prompt(at, text, 0, false)
-}
-
-/// A rewindable prompt on a branch: `depth` prompts above it, and
-/// whether it is the active head.
-fn branch_prompt(
-    at: &str,
-    text: &str,
-    depth: u32,
-    active: bool,
-) -> kage_core::protocol::PastPrompt {
     kage_core::protocol::PastPrompt {
         at: at.to_owned(),
         prompt: vec![kage_core::Content::Text {
             text: text.to_owned(),
         }],
-        depth,
-        active,
     }
 }
 
@@ -635,12 +621,7 @@ fn the_rewind_picker_lists_oldest_first_and_starts_on_the_newest() {
             kage_core::protocol::HostEvent::PromptList {
                 prompts: vec![
                     past_prompt("11111111111111111111111111", "round 0"),
-                    branch_prompt(
-                        "22222222222222222222222222",
-                        "round 1\nmore detail",
-                        0,
-                        true,
-                    ),
+                    past_prompt("22222222222222222222222222", "round 1\nmore detail"),
                 ],
             }
             .into(),
@@ -661,7 +642,18 @@ fn the_rewind_picker_lists_oldest_first_and_starts_on_the_newest() {
             .any(|r| r.contains("round 1") && !r.contains("more detail")),
         "{rows:?}"
     );
-    // The selection starts on the active head, so enter rewinds there.
+    // Each row names what picking it drops.
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("round 0") && r.ends_with("drops 2 prompts")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("round 1") && r.ends_with("drops 1 prompt")),
+        "{rows:?}"
+    );
+    // The selection starts on the newest prompt, so enter drops it.
     app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(!app.ivy_open());
     assert!(
@@ -678,34 +670,19 @@ fn the_rewind_picker_lists_oldest_first_and_starts_on_the_newest() {
 }
 
 #[test]
-fn reopening_the_rewind_picker_starts_on_the_new_active_head() {
+fn reopening_the_rewind_picker_starts_on_the_newest_prompt() {
     let (mut app, rx, events) = app_with_events();
-    let list = |active: &str| kage_core::protocol::HostEvent::PromptList {
-        prompts: [
-            "11111111111111111111111111",
-            "22222222222222222222222222",
-            "33333333333333333333333333",
-        ]
-        .into_iter()
-        .filter(|at| active == "33333333333333333333333333" || *at != "33333333333333333333333333")
-        .map(|at| branch_prompt(at, &format!("round {}", &at[..1]), 0, at == active))
-        .collect(),
+    let list = |count: usize| kage_core::protocol::HostEvent::PromptList {
+        prompts: (1..=count)
+            .map(|n| past_prompt(&format!("{n}").repeat(26), &format!("round {n}")))
+            .collect(),
     };
-    feed(
-        &mut app,
-        &events,
-        vec![list("22222222222222222222222222").into()],
-    );
+    feed(&mut app, &events, vec![list(2).into()]);
     app.dispatch_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    app.dispatch_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
     app.dispatch_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!app.ivy_open());
 
-    feed(
-        &mut app,
-        &events,
-        vec![list("33333333333333333333333333").into()],
-    );
+    feed(&mut app, &events, vec![list(3).into()]);
     app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     let confirm = rendered(&mut app, 100, 30);
     assert!(
@@ -714,62 +691,7 @@ fn reopening_the_rewind_picker_starts_on_the_new_active_head() {
     );
     app.dispatch_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
     match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
-        RunRequest::Rewind { at } => assert_eq!(at, "33333333333333333333333333"),
-        other => panic!("expected Rewind, got {other:?}"),
-    }
-}
-
-#[test]
-fn the_rewind_picker_indents_branches_and_badges_the_active_head() {
-    let (mut app, rx, events) = app_with_events();
-    feed(
-        &mut app,
-        &events,
-        vec![
-            kage_core::protocol::HostEvent::PromptList {
-                prompts: vec![
-                    branch_prompt("11111111111111111111111111", "round 0", 0, true),
-                    branch_prompt("22222222222222222222222222", "round 1", 1, false),
-                    branch_prompt("33333333333333333333333333", "redo", 1, false),
-                ],
-            }
-            .into(),
-        ],
-    );
-    assert_eq!(app.ivy_surface, Some(IvySurface::Rewind));
-    let rows = rendered(&mut app, 80, 30);
-    // Depth-first order: a branch's descendants before its next
-    // sibling.
-    let round0 = rows.iter().position(|r| r.contains("round 0"));
-    let round1 = rows.iter().position(|r| r.contains("round 1"));
-    let redo = rows.iter().position(|r| r.contains("redo"));
-    assert!(
-        round0.is_some_and(|a| round1.is_some_and(|b| redo.is_some_and(|c| a < b && b < c))),
-        "depth-first order: {rows:?}"
-    );
-    // Branch rows sit one indent under their fork point.
-    assert!(
-        rows.iter().any(|r| r.contains("  round 1")),
-        "branch rows indent two spaces per level: {rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|r| r.contains("  round 0")),
-        "top-level rows do not indent: {rows:?}"
-    );
-    // The active head carries the badge and starts selected.
-    assert!(
-        rows.iter()
-            .any(|r| r.contains('*') && r.contains("round 0")),
-        "the active head is badged: {rows:?}"
-    );
-    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    assert!(
-        app.plugin_overlay.is_some(),
-        "rewind asks before dropping turns"
-    );
-    app.dispatch_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-    match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
-        RunRequest::Rewind { at } => assert_eq!(at, "11111111111111111111111111"),
+        RunRequest::Rewind { at } => assert_eq!(at, "3".repeat(26)),
         other => panic!("expected Rewind, got {other:?}"),
     }
 }
@@ -779,11 +701,9 @@ fn a_long_rewind_list_opens_scrolled_to_the_newest() {
     let (mut app, _rx, events) = app_with_events();
     let prompts: Vec<_> = (0..30)
         .map(|i| {
-            branch_prompt(
+            past_prompt(
                 &format!("{i:026}"),
                 &format!("turn {i} of the long session"),
-                0,
-                i == 29,
             )
         })
         .collect();
@@ -1169,7 +1089,7 @@ fn reopening_the_rewind_picker_restores_the_selection() {
     let (mut app, _rx, events) = app_with_events();
     let prompts = vec![
         past_prompt("11111111111111111111111111", "round 0"),
-        branch_prompt("22222222222222222222222222", "round 1", 0, true),
+        past_prompt("22222222222222222222222222", "round 1"),
         past_prompt("33333333333333333333333333", "round 2"),
     ];
     feed(
@@ -1184,7 +1104,7 @@ fn reopening_the_rewind_picker_restores_the_selection() {
     );
     app.dispatch_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
     let selected = app.ivy_selected_value();
-    assert_eq!(selected.as_deref(), Some("11111111111111111111111111"));
+    assert_eq!(selected.as_deref(), Some("22222222222222222222222222"));
     app.dispatch_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!app.ivy_open());
     feed(

@@ -19,95 +19,39 @@ fn find_last_entry(path: &std::path::Path) -> Result<Option<EntryId>, kage_sessi
     Ok((tree.head() != tree.root()).then_some(tree.head()))
 }
 
-/// One user prompt in a session's branch tree that a rewind can target.
+/// One user prompt of the conversation that an undo or a rewind can
+/// drop.
 struct PromptEntry {
     /// The prompt's own message entry.
     at: EntryId,
     /// The entry the conversation continues from to drop the prompt
-    /// and everything after it: the prompt's tree parent.
+    /// and everything after it: the prompt's parent.
     cut: EntryId,
-    /// The last entry of the prompt's turn: the prompt, its reply and
-    /// the state recorded before the next prompt. The entry a rewind
-    /// keeps the conversation at.
-    turn_end: EntryId,
     /// The prompt's content.
     content: Vec<Content>,
-    /// How many branch edges sit above the prompt, for the picker's
-    /// indentation.
-    depth: u32,
-    /// Whether the prompt is the head the conversation would continue
-    /// from.
-    active: bool,
 }
 
-/// Every prompt the user typed in the branch tree of `path`,
-/// depth-first: a branch's descendants before its next sibling,
-/// siblings in file order, so the list reads oldest first with the
-/// active head last. The user messages the engine adds, such as shell
-/// runs and mode notes, are not prompts: they belong to the turn
-/// before them.
-/// Depth counts the branch edges above a prompt, so every prompt on
-/// the original thread sits at `0` and a re-prompted branch indents
-/// one level under the thread it forked from. `active` marks exactly
-/// one row: the head prompt the conversation would continue from.
-fn prompt_tree(tree: &SessionTree) -> Vec<PromptEntry> {
-    let mut head = None;
+/// Every prompt the user typed in the conversation of `tree`, oldest
+/// first: the ancestry of its head, so the turns an earlier undo or
+/// rewind dropped are left out. The user messages the engine adds,
+/// such as shell runs and mode notes, are not prompts: they belong to
+/// the turn before them.
+fn conversation_prompts(tree: &SessionTree) -> Vec<PromptEntry> {
+    let mut found = Vec::new();
     let mut cursor = tree.head();
-    loop {
-        if matches!(
-            tree.entry(cursor),
-            Some(kage_session::SessionEntry::Message(m)) if crate::title::typed_prompt(&m.message)
-        ) {
-            head = Some(cursor);
-            break;
+    while let Some(parent) = tree.parent(cursor) {
+        if let Some(kage_session::SessionEntry::Message(m)) = tree.entry(cursor)
+            && crate::title::typed_prompt(&m.message)
+        {
+            found.push(PromptEntry {
+                at: cursor,
+                cut: parent,
+                content: m.message.content.clone(),
+            });
         }
-        let Some(parent) = tree.parent(cursor) else {
-            break;
-        };
         cursor = parent;
     }
-    // The natural child of a node: the entry that directly follows it
-    // in the file with no branch marker between. A turn runs along
-    // natural edges and ends at the next prompt.
-    let mut natural: std::collections::HashMap<EntryId, EntryId> = std::collections::HashMap::new();
-    for (node, _) in tree.iter() {
-        if !node.branched {
-            natural.insert(node.parent, node.id);
-        }
-    }
-    let is_prompt = |id: EntryId| matches!(tree.entry(id), Some(kage_session::SessionEntry::Message(m)) if crate::title::typed_prompt(&m.message));
-    let mut found = Vec::new();
-    for step in tree.walk() {
-        let kage_session::SessionEntry::Message(message) = step.entry else {
-            continue;
-        };
-        if !crate::title::typed_prompt(&message.message) {
-            continue;
-        }
-        let mut depth = 0u32;
-        let mut cursor = step.node.id;
-        while let Some(parent) = tree.parent(cursor) {
-            if tree.branched(cursor) {
-                depth += 1;
-            }
-            cursor = parent;
-        }
-        let mut turn_end = step.node.id;
-        while let Some(&child) = natural.get(&turn_end) {
-            if is_prompt(child) {
-                break;
-            }
-            turn_end = child;
-        }
-        found.push(PromptEntry {
-            at: step.node.id,
-            cut: step.node.parent,
-            turn_end,
-            content: message.message.content.clone(),
-            depth,
-            active: Some(step.node.id) == head,
-        });
-    }
+    found.reverse();
     found
 }
 
@@ -642,10 +586,8 @@ impl super::Dispatcher {
         }
     }
 
-    /// Drop the last user prompt and everything after it: branch the
-    /// session in place, continuing from the entry before that
-    /// prompt. The removed prompt goes back to the client in
-    /// [`HostEvent::Undone`] so it can offer it for a retry.
+    /// Drop the last user prompt and everything after it, the
+    /// [`Self::rewind`] of the newest prompt.
     pub(super) fn undo(&mut self, id: SessionId) {
         if self.refuse_for_agent(id, "undo") || !self.ensure_tree_idle(id, "undo") {
             return;
@@ -661,9 +603,9 @@ impl super::Dispatcher {
                 return;
             }
         };
-        match prompt_tree(&tree).into_iter().find(|prompt| prompt.active) {
+        match conversation_prompts(&tree).pop() {
             Some(prompt) => {
-                self.rewind_to(id, "undo", tree, prompt.cut, Some(prompt.content));
+                self.rewind_to(id, "undo", tree, prompt.cut, prompt.content);
             }
             None => {
                 self.error(id, "undo: nothing to undo".to_owned());
@@ -671,11 +613,9 @@ impl super::Dispatcher {
         }
     }
 
-    /// Branch the session in place to the end of the turn of the user
-    /// prompt with entry id `at`, the [`CommandKind::Rewind`] half of
-    /// [`Self::undo`]. Any prompt on any branch of the session is a
-    /// target. The picked prompt and its reply stay; what follows the
-    /// turn is abandoned.
+    /// Drop the user prompt with entry id `at`, or an id prefix, and
+    /// everything after it. Only a prompt of the conversation is a
+    /// target.
     pub(super) fn rewind(&mut self, id: SessionId, at: &str) {
         if self.refuse_for_agent(id, "rewind") || !self.ensure_tree_idle(id, "rewind") {
             return;
@@ -691,14 +631,13 @@ impl super::Dispatcher {
                 return;
             }
         };
-        let prompts = prompt_tree(&tree);
-        let matches: Vec<&PromptEntry> = prompts
-            .iter()
+        let mut matches: Vec<PromptEntry> = conversation_prompts(&tree)
+            .into_iter()
             .filter(|prompt| prompt.at.to_string().starts_with(at))
             .collect();
-        let prompt = match matches.as_slice() {
-            [one] => *one,
-            [] => {
+        let prompt = match matches.len() {
+            1 => matches.remove(0),
+            0 => {
                 self.error(id, format!("rewind: no user prompt matches `{at}`"));
                 return;
             }
@@ -707,17 +646,17 @@ impl super::Dispatcher {
                 return;
             }
         };
-        let turn_end = prompt.turn_end;
-        self.rewind_to(id, "rewind", tree, turn_end, None);
+        self.rewind_to(id, "rewind", tree, prompt.cut, prompt.content);
     }
 
     /// Shared tail of [`Self::undo`] and [`Self::rewind`]: append a
     /// branch marker that continues the session from `at`, reload the
     /// session in place from `tree`, the file as read before the marker
-    /// with the marker applied, and for [`Self::undo`]
-    /// hand the dropped `prompt` back to the client for the editor.
-    /// The session keeps its id and its file; the abandoned entries
-    /// stay in the file as an abandoned branch.
+    /// with the marker applied, and hand the dropped `prompt` back to
+    /// the client for the editor. The session keeps its id and its
+    /// file. The dropped entries stay in the file behind the marker,
+    /// but neither the conversation, its cost nor a prompt list counts
+    /// them again.
     #[expect(
         clippy::too_many_lines,
         reason = "one linear reload: marker append, replay, then the same state reseat applies"
@@ -728,7 +667,7 @@ impl super::Dispatcher {
         what: &str,
         mut tree: SessionTree,
         at: EntryId,
-        prompt: Option<Vec<Content>>,
+        prompt: Vec<Content>,
     ) {
         let Some(path) = self.sessions[&id].path.clone() else {
             self.error(id, format!("{what}: the session is not recorded"));
@@ -854,11 +793,16 @@ impl super::Dispatcher {
         if let Some(note) = fallback {
             self.info(id, note);
         }
-        self.bus.publish(id, HostEvent::Undone { prompt });
+        self.bus.publish(
+            id,
+            HostEvent::Undone {
+                prompt: Some(prompt),
+            },
+        );
     }
 
-    /// Answer [`CommandKind::ListPrompts`] with every user prompt the
-    /// session's branch tree holds, oldest first.
+    /// Answer [`CommandKind::ListPrompts`] with every user prompt of
+    /// the conversation, oldest first.
     pub(super) fn list_prompts(&mut self, id: SessionId) {
         if self.refuse_for_agent(id, "rewind") {
             return;
@@ -869,13 +813,11 @@ impl super::Dispatcher {
         };
         match SessionTree::read(&src) {
             Ok(tree) => {
-                let prompts = prompt_tree(&tree)
+                let prompts = conversation_prompts(&tree)
                     .into_iter()
                     .map(|prompt| PastPrompt {
                         at: prompt.at.to_string(),
                         prompt: prompt.content,
-                        depth: prompt.depth,
-                        active: prompt.active,
                     })
                     .collect();
                 self.bus.publish(id, HostEvent::PromptList { prompts });

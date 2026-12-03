@@ -1670,7 +1670,7 @@ impl Agent for CliAcpAgent {
         self.undo(&req.session_id)
     }
 
-    fn session_rewind(&self, req: SessionRewindRequest) -> Result<serde_json::Value, RpcError> {
+    fn session_rewind(&self, req: SessionRewindRequest) -> Result<SessionUndoResponse, RpcError> {
         self.rewind(req)
     }
 

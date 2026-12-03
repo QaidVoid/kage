@@ -635,32 +635,27 @@ impl App {
     }
 
     /// Paint the rewind picker on the engine's prompt list: the
-    /// branch tree oldest first, branches indented one level per
-    /// rewind they were re-prompted through, the active head badged
-    /// and selected. Reopening on the same head restores the row the
-    /// user left; a new head starts fresh on it. Picking one keeps that prompt's full turn, its
-    /// reply included, and abandons what follows; the session
-    /// continues from the turn's end.
+    /// conversation's prompts oldest first, each naming how many prompts
+    /// picking it drops, opened on the newest. Reopening on the same
+    /// conversation restores the row the user left. Picking one drops
+    /// that prompt and everything after it, and puts the prompt back
+    /// into the editor.
     pub(crate) fn show_rewind_picker(&mut self, prompts: Vec<kage_core::protocol::PastPrompt>) {
         if prompts.is_empty() {
             self.notify("nothing to rewind");
             return;
         }
-        let mut selected = prompts.last().map(|prompt| prompt.at.clone());
+        let count = prompts.len();
+        let newest = prompts.last().map(|prompt| prompt.at.clone());
         let items: Vec<PickItem> = prompts
             .into_iter()
-            .map(|prompt| {
-                if prompt.active {
-                    selected = Some(prompt.at.clone());
-                }
-                let indent = "  ".repeat(prompt.depth as usize);
-                let width = REWIND_LABEL_WIDTH.saturating_sub(indent.len());
-                let mut item = crate::picker::PickItem::simple(prompt.at)
-                    .with_label(format!("{indent}{}", rewind_label(&prompt.prompt, width)));
-                if prompt.active {
-                    item = item.with_badge('*');
-                }
-                item
+            .enumerate()
+            .map(|(index, prompt)| {
+                let dropped = count - index;
+                let noun = if dropped == 1 { "prompt" } else { "prompts" };
+                crate::picker::PickItem::simple(prompt.at)
+                    .with_label(rewind_label(&prompt.prompt, REWIND_LABEL_WIDTH))
+                    .with_right(format!("drops {dropped} {noun}"))
             })
             .collect();
         let previous = self
@@ -669,16 +664,16 @@ impl App {
             .filter(|_| self.ivy_surface == Some(IvySurface::Rewind))
             .and_then(|panel| panel.selected_candidate())
             .map(candidate_value);
-        if self.rewind_head != selected {
+        if self.rewind_head != newest {
             self.ivy_surface = None;
         }
-        self.rewind_head.clone_from(&selected);
+        self.rewind_head.clone_from(&newest);
         let reused = self.open_ivy_surface(
             IvySurface::Rewind,
-            "rewind to prompt \u{b7} enter keeps the turn and drops what follows",
+            "rewind \u{b7} enter drops the prompt and what follows, and puts it back in the editor",
             from_pick_items(CandidateKind::Rewind, items),
         );
-        let target = if reused { previous } else { selected };
+        let target = if reused { previous } else { newest };
         if let (Some(target), Some(panel)) = (target, self.ivy.as_mut()) {
             panel.select_matching(|candidate| candidate_value(candidate) == target);
         }

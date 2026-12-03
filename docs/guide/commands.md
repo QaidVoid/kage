@@ -65,8 +65,8 @@ The table lists every built-in command.
 | `/media save [file]`      | Write the newest image or audio clip the model or a tool produced into the working directory (defaults to `generated/<date>-<time>.<ext>`). An existing file is never replaced: the name gets `-2`, `-3`, and so on |
 | `/tree`                   | Browse the session fork forest (resume, fork, delete). Agent sessions sit under their parent with an `agent: ` label. |
 | `/clone`                  | Duplicate the session to a new id and continue in the clone |
-| `/undo` | Drop the last exchange: the session branches in place, continuing from just before its last prompt, and the removed prompt goes back into the editor to edit and resend. Earlier turns stay in the file as an abandoned branch, so `/rewind` can still reach them. Refused while a run is in flight |
-| `/rewind` | Open the rewind picker: one row per prompt the session's branch tree holds, oldest first, branches indented one level per rewind, opened on the active head. Picking one keeps that prompt and abandons its reply and everything after it; the session continues from the pick. Same rules as `/undo` |
+| `/undo` | Drop the last exchange: the conversation continues from just before its last prompt, and the removed prompt goes back into the editor to edit and resend. Refused while a run is in flight |
+| `/rewind` | Open the rewind picker: one row per prompt of the conversation, oldest first, each naming how many prompts picking it drops, opened on the newest. Picking one drops that prompt and everything after it, and puts the prompt back into the editor. A dropped turn is gone from the conversation, its cost and later rewinds. Same rules as `/undo` |
 | `/keybindings` / `/keys`  | List active key mappings per mode with their owners |
 | `/attach [path]` / `/img` | Attach a png, jpeg, gif or webp image to the next prompt: a file `path`, or the OS clipboard image when no path is given. A notification warns when the model does not accept images. To include a text file, mention it as `@path` in the prompt instead |
 | `/mouse [on\|off\|toggle]` | Control terminal mouse capture                |

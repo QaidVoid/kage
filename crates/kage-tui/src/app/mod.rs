@@ -199,10 +199,9 @@ pub enum RunRequest {
     /// [`kage_core::protocol::HostEvent::PromptList`], which opens the
     /// rewind picker.
     ListPrompts,
-    /// Rewind to a picked prompt: the worker branches the session in
-    /// place to just before it, on any branch, and the prompt comes
-    /// back in [`kage_core::protocol::HostEvent::Undone`] for the
-    /// editor.
+    /// Drop a picked prompt and everything after it: the conversation
+    /// continues from just before it, and the prompt comes back in
+    /// [`kage_core::protocol::HostEvent::Undone`] for the editor.
     Rewind {
         /// Entry id of the picked prompt.
         at: String,
@@ -752,10 +751,10 @@ pub struct App {
     ivy: Option<IvyPanel>,
     /// Which surface the band is showing.
     ivy_surface: Option<IvySurface>,
-    /// The active head the rewind picker last opened on. A reopen on
-    /// the same head restores the row the user was on; a new head
-    /// starts on it, so Enter never rewinds a row picked for an older
-    /// history.
+    /// The newest prompt the rewind picker last opened on. A reopen on
+    /// the same conversation restores the row the user was on; a
+    /// changed one starts on its newest prompt, so Enter never drops a
+    /// row picked for an older conversation.
     rewind_head: Option<String>,
     /// Scope of the open session picker: `false` (default) shows only
     /// this directory's sessions; `true` shows all. Toggled in-picker

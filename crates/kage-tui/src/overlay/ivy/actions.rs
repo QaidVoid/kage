@@ -60,7 +60,7 @@ pub enum Action {
     StopAgent = 24,
     /// Copy the candidate agent id.
     CopyAgentId = 25,
-    /// Rewind to the candidate entry.
+    /// Drop the candidate prompt and everything after it.
     RewindEntry = 26,
     /// Show the candidate entry preview.
     ShowEntry = 27,
@@ -139,7 +139,7 @@ impl Action {
             Self::InsertCommand => "Insert command text",
             Self::OpenAgent => "Open agent session",
             Self::StopAgent => "Stop agent",
-            Self::RewindEntry => "Rewind to entry",
+            Self::RewindEntry => "Rewind before prompt",
             Self::ShowEntry => "Show entry preview",
             Self::StopAllAgents => "Stop every live agent",
         }

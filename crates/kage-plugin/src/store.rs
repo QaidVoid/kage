@@ -28,11 +28,12 @@ type StoreMap = BTreeMap<String, serde_json::Value>;
 const BASE_ERR: &str =
     "kage.store is available only to a loaded plugin when the host configures a store directory";
 
-/// How long a write waits for another process's lock. The wait blocks
-/// the Lua owner thread and the instruction watchdog cannot interrupt
-/// it, so it is kept short: a holder that never lets go raises instead
-/// of stalling every other plugin call.
-const LOCK_WAIT: Duration = Duration::from_millis(100);
+/// How long a write waits for another process's lock. A holder keeps it
+/// across a load, an encode and an fsync, which can take a while on a
+/// real disk. The wait blocks the Lua owner thread and the instruction
+/// watchdog cannot interrupt it, so it stays bounded: a holder that never
+/// lets go raises instead of stalling every other plugin call for long.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// How often a waiting write retries [`std::fs::File::try_lock`].
 const LOCK_POLL: Duration = Duration::from_millis(10);
@@ -344,7 +345,7 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("busy"), "{error}");
         assert!(
-            start.elapsed() < Duration::from_millis(500),
+            start.elapsed() < LOCK_WAIT + Duration::from_secs(1),
             "the write waited {:?}",
             start.elapsed()
         );

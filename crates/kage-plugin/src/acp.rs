@@ -138,7 +138,9 @@ fn add_agent_fn(
         let mut map = agents
             .lock()
             .map_err(|_| mlua::Error::external("plugin acp agents map poisoned"))?;
-        if !capabilities::is_trusted(owner.as_deref()) && map.contains_key(&launch.name) {
+        let theirs = map.contains_key(&launch.name)
+            && lock(&owners).get(&launch.name).map(String::as_str) != owner.as_deref();
+        if !capabilities::is_trusted(owner.as_deref()) && theirs {
             let existing = lock(&owners)
                 .get(&launch.name)
                 .cloned()

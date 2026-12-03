@@ -128,7 +128,9 @@ fn add_server_fn(
         let mut map = servers
             .lock()
             .map_err(|_| mlua::Error::external("plugin mcp servers map poisoned"))?;
-        if !crate::capabilities::is_trusted(owner.as_deref()) && map.contains_key(&launch.name) {
+        let theirs = map.contains_key(&launch.name)
+            && lock(&owners).get(&launch.name).map(String::as_str) != owner.as_deref();
+        if !crate::capabilities::is_trusted(owner.as_deref()) && theirs {
             let existing = lock(&owners)
                 .get(&launch.name)
                 .cloned()

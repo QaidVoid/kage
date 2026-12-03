@@ -707,6 +707,26 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_may_declare_its_own_server_and_agent_again() {
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("a.lua"),
+            "kage.request_capabilities({'exec'}) \
+             kage.mcp.add_server({ name = 'own', command = 'old' }) \
+             kage.mcp.add_server({ name = 'own', command = 'new' }) \
+             kage.acp.add_agent({ name = 'own', command = 'old' }) \
+             kage.acp.add_agent({ name = 'own', command = 'new' })",
+        )
+        .unwrap();
+        let caps = BTreeMap::from([("a".to_owned(), vec!["exec".to_owned()])]);
+        let rt = PluginRuntime::builder().capabilities(caps).build().unwrap();
+        let report = load_dir(dir.path(), &rt).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(rt.registered_mcp_servers().len(), 1);
+        assert_eq!(rt.registered_acp_agents().len(), 1);
+    }
+
+    #[test]
     fn duplicate_acp_declarations_fail_the_second_plugin() {
         let dir = tempdir().unwrap();
         for name in ["a", "b"] {

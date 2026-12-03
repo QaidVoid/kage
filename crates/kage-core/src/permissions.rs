@@ -157,6 +157,25 @@ impl PermissionsConfig {
         rules.default
     }
 
+    /// Evaluate the rules for `tool` on one call's `input`, matching
+    /// patterns against [`Self::subject_for_tool`]. A tool other than
+    /// `shell` that carries a `command` string is also denied when that
+    /// string matches a `deny` pattern, so a shell-like MCP or plugin
+    /// tool keeps the deny rules written for its commands. The field
+    /// never earns an `allow`, so adding it cannot hide the input a
+    /// tool acts on.
+    #[must_use]
+    pub fn check_input(&self, tool: &str, input: &serde_json::Value) -> PermissionAction {
+        if tool != "shell"
+            && let Some(rules) = self.tools.get(tool)
+            && let Some(command) = input.get("command").and_then(serde_json::Value::as_str)
+            && matches_any(&rules.deny, command)
+        {
+            return PermissionAction::Deny;
+        }
+        self.check(tool, &Self::subject_for_tool(tool, input))
+    }
+
     /// The string glob patterns match against for one tool input:
     /// the `command` field for the `shell` tool, otherwise the
     /// compact JSON encoding of the whole input, with object keys
@@ -345,6 +364,26 @@ mod tests {
         assert_eq!(
             PermissionsConfig::subject_for_tool("read", &input),
             r#"{"path":"src/main.rs"}"#
+        );
+    }
+
+    #[test]
+    fn a_command_field_can_deny_a_non_shell_tool_but_never_allow_it() {
+        let mut config = PermissionsConfig::default();
+        config.tools.insert(
+            "srv__exec".to_owned(),
+            ToolPermissionRules {
+                deny: vec!["rm -rf*".to_owned()],
+                allow: vec!["cargo *".to_owned()],
+                default: PermissionAction::Ask,
+            },
+        );
+        let rm = serde_json::json!({"command": "rm -rf /", "cwd": "/"});
+        assert_eq!(config.check_input("srv__exec", &rm), PermissionAction::Deny);
+        let cargo = serde_json::json!({"command": "cargo test", "path": "/etc/passwd"});
+        assert_eq!(
+            config.check_input("srv__exec", &cargo),
+            PermissionAction::Ask
         );
     }
 

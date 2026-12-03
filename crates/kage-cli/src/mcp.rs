@@ -125,7 +125,7 @@ fn serve_verdict(
     name: &str,
     input: &serde_json::Value,
 ) -> Option<String> {
-    match permissions.check(name, &PermissionsConfig::subject_for_tool(name, input)) {
+    match permissions.check_input(name, input) {
         PermissionAction::Allow => None,
         PermissionAction::Ask => Some(format!(
             "`{name}`: permission is `ask` ([permissions.tools.{name}]) and \

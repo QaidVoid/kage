@@ -389,27 +389,22 @@ impl PermissionGate {
         }
     }
 
-    /// What the configured rules say about `name` on `subject`.
-    fn configured_action(
-        &self,
-        name: &str,
-        subject: &str,
-        input: &serde_json::Value,
-    ) -> (PermissionAction, Rule) {
+    /// What the configured rules say about a call of `name` on `input`.
+    fn configured_action(&self, name: &str, input: &serde_json::Value) -> (PermissionAction, Rule) {
         let rules = lock(&self.rules);
         if name == kage_mcp::RESOURCE_TOOL {
             let server = Self::resource_server(input);
             let Some(tool_action) = rules
                 .tools
                 .contains_key(name)
-                .then(|| rules.check(name, subject))
+                .then(|| rules.check_input(name, input))
             else {
                 return (rules.mcp_action(&server), Rule::Mcp(server));
             };
             return Self::resource_verdict(tool_action, rules.mcp_action(&server), server);
         }
         if rules.tools.contains_key(name) {
-            (rules.check(name, subject), Rule::Tool)
+            (rules.check_input(name, input), Rule::Tool)
         } else if let Some(server) = self.mcp_server_of_call(name, input) {
             (rules.mcp_action(&server), Rule::Mcp(server))
         } else {
@@ -582,7 +577,7 @@ impl Hooks for PermissionGate {
             .mode()
             .filter(|mode| !(*mode == PermissionAction::Deny && reads));
         let subject = PermissionsConfig::subject_for_tool(name, input);
-        let configured = self.configured_action(name, &subject, input);
+        let configured = self.configured_action(name, input);
         let denied = mode == Some(PermissionAction::Deny) || configured.0 == PermissionAction::Deny;
         // A question is the user's own say; there is nothing to approve
         // first, unless a rule denies the tool.

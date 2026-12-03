@@ -1262,8 +1262,8 @@ fn load_model_cache() {
 
 /// Entry point for `kage rpc`: a relay to the shared host, or a private
 /// engine when asked for one, when a flag configures the engine, when
-/// the client's `KAGE_*` configuration overrides cannot reach the
-/// host, or when the shared host cannot be used.
+/// the client's `KAGE_*` configuration overrides or `KAGE_HTTP_DUMP`
+/// cannot reach the host, or when the shared host cannot be used.
 fn run_rpc(args: &RpcArgs) -> ExitCode {
     let private = args.standalone
         || args.yolo
@@ -1272,6 +1272,7 @@ fn run_rpc(args: &RpcArgs) -> ExitCode {
         || args.system_file.is_some()
         || std::env::var("KAGE_STANDALONE")
             .is_ok_and(|value| !matches!(value.trim(), "" | "0" | "false" | "no" | "off"))
+        || kage_provider::dump::active()
         || kage_core::config::Config::env_overrides_active(
             &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
         )

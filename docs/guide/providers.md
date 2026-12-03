@@ -599,6 +599,30 @@ The built-in `openai` provider follows the `openai` rule with
 `<base>/responses`. API keys travel in request headers (`x-api-key`,
 `Authorization`, `x-goog-api-key`), never in the URL.
 
+## dumping requests
+
+To see exactly what kage sends a provider, point `KAGE_HTTP_DUMP` at a
+directory:
+
+```sh
+KAGE_HTTP_DUMP=~/kage-dump kage
+```
+
+Every connection a provider request opens writes one `.log` file
+there. Each file starts with the TLS handshake decoded: the cipher
+suites, extensions, groups, key shares, signature algorithms and ALPN
+kage offered, its JA3 string, and the version and cipher suite the
+server chose, each with its raw hex. The rest of the file is every byte
+of the HTTP exchange as it travels inside TLS, request and response,
+in chunks marked `>>` for sent and `<<` for received with their size
+and the time since the connection opened. Bodies are written as sent,
+so a body kage compresses with zstd stays compressed.
+
+The dump holds your API keys and tokens in plain text, so share it with
+care. On Unix the files are readable by you alone. A client that sets
+`KAGE_HTTP_DUMP` runs a private engine instead of the shared host,
+because the host could not see the variable.
+
 ## listing providers
 
 `kage providers` lists every provider id this kage knows, built-in or

@@ -5230,9 +5230,9 @@ fn plugin_dialog(ask: &DialogAsk, reply: mpsc::Sender<Option<Value>>) -> Option<
 
 /// Which agent the TUI drives: the shared host of this user, or a
 /// private host in this process when `--standalone`, `[host] share =
-/// false`, a client configuration override, a host of another version,
-/// a host that cannot be started, or a platform without the socket
-/// rules the shared one out.
+/// false`, a client configuration override, `KAGE_HTTP_DUMP`, a host
+/// of another version, a host that cannot be started, or a platform
+/// without the socket rules the shared one out.
 fn choose_upstream(standalone: bool, workdir: &Path) -> Upstream {
     #[cfg(not(unix))]
     {
@@ -5243,6 +5243,7 @@ fn choose_upstream(standalone: bool, workdir: &Path) -> Upstream {
     {
         if standalone
             || !crate::user_host_config().share
+            || kage_provider::dump::active()
             || kage_core::config::Config::env_overrides_active(workdir)
         {
             return Upstream::Private;

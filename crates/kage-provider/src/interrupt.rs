@@ -31,10 +31,12 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::dump;
 use kage_core::sync::lock;
 use ureq::ProxyProtocol;
 use ureq::unversioned::transport::{
@@ -111,11 +113,26 @@ impl KillRegistry {
 #[derive(Debug)]
 pub(crate) struct InterruptibleConnector {
     registry: Arc<KillRegistry>,
+    /// Where each connection is dumped, from [`dump::dir`].
+    dump: Option<PathBuf>,
 }
 
 impl InterruptibleConnector {
     pub(crate) fn new(registry: Arc<KillRegistry>) -> Self {
-        Self { registry }
+        Self {
+            registry,
+            dump: dump::dir().map(Path::to_path_buf),
+        }
+    }
+
+    /// A connector that dumps each connection into `dir`, whatever the
+    /// environment says.
+    #[cfg(test)]
+    pub(crate) fn dumping_to(registry: Arc<KillRegistry>, dir: PathBuf) -> Self {
+        Self {
+            registry,
+            dump: Some(dir),
+        }
     }
 
     /// Dial one target (or proxy) address and register the socket.
@@ -217,18 +234,29 @@ impl Connector<()> for InterruptibleConnector {
         // `run_connector`, so the tunneled socket is registered; without
         // one it reports "nothing to do" and we dial the target directly.
         let proxy = ConnectProxyConnector::default();
-        let tcp: Box<dyn Transport> = match proxy.connect(details, None::<()>)? {
+        let mut tcp: Box<dyn Transport> = match proxy.connect(details, None::<()>)? {
             Some(Either::B(tunneled)) => tunneled,
             _ => Box::new(self.dial(details)?),
         };
+        let log = self
+            .dump
+            .as_deref()
+            .and_then(|dir| dump::Log::open(dir, &details.uri.to_string()));
+        if let Some(log) = &log {
+            tcp = dump::tap_handshake(tcp, log);
+        }
 
         // TLS stays ureq's: its rustls connector wraps whatever
         // transport it is given, ours included.
         let tls = RustlsConnector::default();
-        Ok(Some(match tls.connect(details, Some(tcp))? {
+        let transport: Box<dyn Transport> = match tls.connect(details, Some(tcp))? {
             Some(Either::A(tcp)) => Box::new(tcp),
             Some(Either::B(tls)) => Box::new(tls),
             None => return Err(Error::ConnectionFailed),
+        };
+        Ok(Some(match &log {
+            Some(log) => dump::tap_payload(transport, log),
+            None => transport,
         }))
     }
 }

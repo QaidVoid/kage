@@ -164,6 +164,8 @@ instance lock.
   would be wrong; such a client runs an engine of its own, which reads
   them. Variables that name no configuration key, such as
   `KAGE_STANDALONE` or `KAGE_HOST_IDLE_SECS`, do not count;
+- `KAGE_HTTP_DUMP` is set, so the engine that sends the requests is the
+  one that dumps them (see [dumping requests](./providers#dumping-requests));
 - the running host is another kage version. It prints a notice and
   uses a private engine until the old host goes idle and exits, so the
   next client starts one of its own version;

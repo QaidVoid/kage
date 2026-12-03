@@ -11,6 +11,7 @@ pub mod bearer;
 pub mod cancelable;
 pub mod catalog;
 pub mod compat;
+pub mod dump;
 pub mod error;
 pub mod event;
 pub mod gemini;

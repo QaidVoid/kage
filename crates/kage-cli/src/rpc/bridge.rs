@@ -1897,6 +1897,7 @@ pub(super) fn usage_update(usage: &Usage) -> Option<SessionUpdate> {
         cache_read: usage.total.cache_read,
         cache_write: usage.total.cache_write,
         cost_status: wire_cost_status(usage.cost_status),
+        context_estimated: usage.context_estimated,
     };
     Some(SessionUpdate::UsageUpdate(UsageUpdate {
         used: usage.context_used,

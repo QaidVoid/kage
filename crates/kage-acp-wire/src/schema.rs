@@ -2780,6 +2780,10 @@ pub struct UsageTokens {
     /// Pricing quality of the session's cumulative monetary amount.
     #[serde(default, skip_serializing_if = "CostStatus::is_recorded")]
     pub cost_status: CostStatus,
+    /// Whether `used` is a compaction's estimate, waiting for the next
+    /// turn's reported usage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context_estimated: bool,
 }
 
 /// A monetary amount.
@@ -4387,6 +4391,7 @@ mod tests {
                         cache_read: 7,
                         cache_write: 1,
                         cost_status: CostStatus::default(),
+                        context_estimated: false,
                     }),
                 }),
             }),

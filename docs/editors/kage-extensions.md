@@ -164,7 +164,13 @@ Standard `usage_update` messages carry cumulative token totals under
 `incomplete`; omission means `recorded`. Estimated totals use current prices
 for legacy usage or a cache rate the model does not price, while incomplete
 totals omit some unpriced usage. A known free amount can be present as zero.
-Do not display missing pricing as free.
+Do not display missing pricing as free. `contextEstimated: true` marks
+`used` as a compaction's estimate, which the next turn's reported usage
+replaces.
+
+A failed subagent's terminal `subagent_update` carries the error it
+stopped on as `reason`, as it does when a session loads or a client
+attaches.
 
 A `subagent_update` may also carry `model`, the child's
 `provider/model`, and `usage`: `{ input, output, cacheRead,

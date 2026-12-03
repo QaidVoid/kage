@@ -3685,7 +3685,7 @@ impl Pump {
             } else {
                 Self::cost_status_of(usage.cost_status())
             },
-            context_estimated: false,
+            context_estimated: tokens.context_estimated,
         }
     }
 
@@ -5660,6 +5660,16 @@ mod tests {
             Pump::usage_of(&kage_client::Usage::default()).cost_status,
             kage_core::CostStatus::Recorded
         );
+        let estimated = kage_client::Usage {
+            used: 40,
+            size: 200,
+            tokens: Some(UsageTokens {
+                context_estimated: true,
+                ..UsageTokens::default()
+            }),
+            ..kage_client::Usage::default()
+        };
+        assert!(Pump::usage_of(&estimated).context_estimated);
         let tokens: UsageTokens = serde_json::from_value(serde_json::json!({
             "input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0
         }))

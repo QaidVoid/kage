@@ -5042,6 +5042,23 @@ fn usage_updates_carry_tokens_and_known_zero_costs() {
 }
 
 #[test]
+fn a_usage_update_marks_a_compactions_estimated_context() {
+    let usage = Usage {
+        context_used: 40,
+        context_window: 200,
+        context_estimated: true,
+        ..Usage::default()
+    };
+    let Some(SessionUpdate::UsageUpdate(update)) = usage_update(&usage) else {
+        panic!("no usage_update");
+    };
+    let tokens = update.meta.and_then(|meta| meta.kage).unwrap();
+    assert!(tokens.context_estimated);
+    let wire = serde_json::to_value(tokens).unwrap();
+    assert_eq!(wire["contextEstimated"], true, "{wire}");
+}
+
+#[test]
 fn usage_updates_distinguish_recorded_estimated_and_incomplete_costs() {
     for (status, expected) in [
         (

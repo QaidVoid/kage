@@ -360,7 +360,8 @@ impl App {
     /// act on the hidden buffer (the context menu is the exception:
     /// it is mouse-driven and stays live). The inline band owns only
     /// its own rect: a click there selects a candidate, and any other
-    /// mouse event inside it is consumed. Otherwise scroll moves the
+    /// mouse event inside it is consumed, except the rest of a
+    /// selection drag that started in the transcript. Otherwise scroll moves the
     /// buffer (and closes any context menu so it cannot hang in
     /// mid-air); a right press opens the context menu; a left press
     /// either feeds the open menu or starts the normal selection
@@ -390,6 +391,7 @@ impl App {
             return;
         }
         if self.context_menu.is_none()
+            && self.mouse_drag_anchor.is_none()
             && self.ivy_open()
             && self.ivy_area.width > 0
             && self

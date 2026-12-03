@@ -286,6 +286,59 @@ fn a_drag_release_toasts_the_copied_characters() {
 }
 
 #[test]
+fn a_drag_released_over_the_picker_band_still_copies() {
+    use ratatui::crossterm::event::{MouseButton, MouseEvent};
+
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer.clone(), tx);
+    app.set_toasts(crate::toast::shared_toasts());
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+    app.set_workdir(dir.path().to_path_buf());
+    {
+        let mut buf = buffer.lock().unwrap();
+        for i in 0..40 {
+            buf.append_assistant_delta(&format!("reply {i}"));
+            buf.finish_streaming();
+        }
+    }
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    app.open_ivy_file_picker();
+    app.render_into(&mut terminal).unwrap();
+    assert!(app.ivy_area.height > 0, "the band is on screen");
+    let area_y = buffer.lock().unwrap().last_area_y();
+    let in_band = |kind| MouseEvent {
+        kind,
+        column: 10,
+        row: app.ivy_area.y + 1,
+        modifiers: KeyModifiers::NONE,
+    };
+    let press = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 2,
+        row: area_y,
+        modifiers: KeyModifiers::NONE,
+    };
+    let drag = in_band(MouseEventKind::Drag(MouseButton::Left));
+    let release = in_band(MouseEventKind::Up(MouseButton::Left));
+
+    app.handle_mouse_event(press);
+    app.render_into(&mut terminal).unwrap();
+    app.handle_mouse_event(drag);
+    app.render_into(&mut terminal).unwrap();
+    app.handle_mouse_event(release);
+    assert!(app.screen_selection.is_none(), "the selection was taken");
+    assert!(
+        app.live_toasts()
+            .iter()
+            .any(|t| t.text.starts_with("copied ")),
+        "{:?}",
+        app.live_toasts()
+    );
+}
+
+#[test]
 fn modal_open_reflects_every_modal_field() {
     // One toggled field per arm of `App::modal_open`; extend both
     // together when a modal field joins the App.

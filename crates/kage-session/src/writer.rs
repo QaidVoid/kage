@@ -189,7 +189,10 @@ impl SessionWriter {
 
     /// Append entries in order with one flush and fsync for the batch.
     ///
-    /// Large message media are externalized as with [`Self::append`]. The
+    /// Large message media are externalized as with [`Self::append`]. An
+    /// entry whose line would exceed [`crate::MAX_ENTRY_BYTES`] is recorded
+    /// with its longest strings cut to fit, each ending in a note of how
+    /// much was dropped, so readers can still load the session. The
     /// writer retains its exclusive lock throughout. A failed append can
     /// leave a partial batch; annotations must precede their usage targets
     /// so an interrupted batch cannot create a standalone charge.
@@ -203,10 +206,7 @@ impl SessionWriter {
             .map(entry_version)
             .max()
             .unwrap_or(self.version);
-        self.upgrade_version(needed)?;
-        self.inner
-            .seek(SeekFrom::End(0))
-            .map_err(|err| self.write_err(err))?;
+        let mut lines = Vec::with_capacity(entries.len());
         for entry in entries {
             let stored = match entry {
                 SessionEntry::Message(message) => BlobStore::beside(&self.path)
@@ -220,11 +220,13 @@ impl SessionWriter {
                     }),
                 _ => None,
             };
-            let entry = stored.as_ref().unwrap_or(entry);
-            let line = serde_json::to_vec(entry).map_err(|err| SessionError::Encode {
-                path: self.path.clone(),
-                source: err,
-            })?;
+            lines.push(self.encode_line(stored.as_ref().unwrap_or(entry))?);
+        }
+        self.upgrade_version(needed)?;
+        self.inner
+            .seek(SeekFrom::End(0))
+            .map_err(|err| self.write_err(err))?;
+        for line in lines {
             self.inner
                 .write_all(&line)
                 .map_err(|err| self.write_err(err))?;
@@ -268,6 +270,43 @@ impl SessionWriter {
             .sync_all()
             .map_err(|err| self.io_err(err))?;
         Ok(())
+    }
+
+    /// Encodes `entry` as a line that fits [`crate::MAX_ENTRY_BYTES`] with
+    /// its newline, cutting its longest strings when it would not.
+    fn encode_line(&self, entry: &SessionEntry) -> Result<Vec<u8>, SessionError> {
+        let encode_err = |source| SessionError::Encode {
+            path: self.path.clone(),
+            source,
+        };
+        let line = serde_json::to_vec(entry).map_err(encode_err)?;
+        if fits_line(&line) {
+            return Ok(line);
+        }
+        let size = line.len();
+        let mut value = serde_json::to_value(entry).map_err(encode_err)?;
+        let mut excess = size + 1 - line_limit();
+        loop {
+            let mut freed = 0;
+            while freed < excess {
+                let longest = longest_string(&value);
+                if longest <= CUT_NOTE_MAX {
+                    return Err(SessionError::EntryTooLarge {
+                        path: self.path.clone(),
+                        offset: self.inner.get_ref().metadata().map_or(0, |meta| meta.len()),
+                        size: u64::try_from(size).unwrap_or(u64::MAX),
+                        limit: crate::MAX_ENTRY_BYTES,
+                    });
+                }
+                freed += cut_first_string(&mut value, longest, excess - freed + CUT_NOTE_MAX)
+                    .expect("a string of the longest length exists");
+            }
+            let line = serde_json::to_vec(&value).map_err(encode_err)?;
+            if fits_line(&line) {
+                return Ok(line);
+            }
+            excess = line.len() + 1 - line_limit();
+        }
     }
 
     /// Path of the file this writer is appending to.
@@ -879,6 +918,59 @@ pub fn is_locked(path: &Path) -> bool {
     }
 }
 
+/// [`crate::MAX_ENTRY_BYTES`] as a length.
+fn line_limit() -> usize {
+    usize::try_from(crate::MAX_ENTRY_BYTES).unwrap_or(usize::MAX)
+}
+
+/// The most bytes [`cut_note`] adds to a string, as JSON.
+const CUT_NOTE_MAX: usize = 64;
+
+/// Whether `line` fits [`crate::MAX_ENTRY_BYTES`] once its newline is added.
+fn fits_line(line: &[u8]) -> bool {
+    line.len() < line_limit()
+}
+
+/// The note that ends a string cut by `dropped` bytes.
+fn cut_note(dropped: usize) -> String {
+    format!(" [kage: {dropped} bytes cut to fit the session file]")
+}
+
+/// Byte length of the longest string in `value`.
+fn longest_string(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::String(text) => text.len(),
+        serde_json::Value::Array(items) => items.iter().map(longest_string).max().unwrap_or(0),
+        serde_json::Value::Object(map) => map.values().map(longest_string).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Cuts at least `drop` bytes off the first string of `len` bytes in
+/// `value`, at a character boundary, and ends it with [`cut_note`].
+/// Returns how many bytes shorter the string became, or `None` when no
+/// string has that length.
+fn cut_first_string(value: &mut serde_json::Value, len: usize, drop: usize) -> Option<usize> {
+    match value {
+        serde_json::Value::String(text) if text.len() == len => {
+            let mut keep = len.saturating_sub(drop);
+            while !text.is_char_boundary(keep) {
+                keep -= 1;
+            }
+            text.truncate(keep);
+            text.push_str(&cut_note(len - keep));
+            Some(len - text.len())
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .find_map(|item| cut_first_string(item, len, drop)),
+        serde_json::Value::Object(map) => map
+            .values_mut()
+            .find_map(|item| cut_first_string(item, len, drop)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1297,6 +1389,86 @@ mod tests {
             .unwrap();
         drop(writer);
         assert!(std::fs::read_to_string(path).unwrap().contains("after"));
+    }
+
+    fn user_entry(content: Vec<Content>) -> SessionEntry {
+        SessionEntry::Message(MessageEntry {
+            id: EntryId::new(),
+            ts: Utc::now(),
+            message: Arc::new(Message::new(Role::User, content, None)),
+            usage: None,
+        })
+    }
+
+    fn texts(path: &Path) -> Vec<String> {
+        crate::resume::replay(path)
+            .unwrap()
+            .history
+            .iter()
+            .flat_map(|message| message.content.clone())
+            .filter_map(|content| match content {
+                Content::Text { text } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_entry_over_the_line_limit_is_recorded_cut_and_the_session_still_loads() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut writer = SessionWriter::create(&path, fresh_header()).unwrap();
+        let huge = "\u{e9}".repeat(usize::try_from(crate::MAX_ENTRY_BYTES).unwrap() / 2 + 7);
+        writer
+            .append_many(&[
+                user_entry(vec![Content::Text { text: huge }]),
+                user_entry(vec![Content::Text {
+                    text: "after".into(),
+                }]),
+            ])
+            .unwrap();
+        drop(writer);
+
+        let texts = texts(&path);
+        assert_eq!(texts.len(), 2);
+        assert!(texts[0].starts_with("\u{e9}\u{e9}"));
+        assert!(
+            texts[0].ends_with("cut to fit the session file]"),
+            "{}",
+            &texts[0][texts[0].len() - 80..]
+        );
+        assert_eq!(texts[1], "after");
+        assert!(SessionWriter::open(&path).is_ok());
+    }
+
+    #[test]
+    fn an_entry_too_large_to_cut_is_refused_before_anything_is_written() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut writer = SessionWriter::create(&path, fresh_header()).unwrap();
+        let blocks = usize::try_from(crate::MAX_ENTRY_BYTES).unwrap() / 40;
+        let many = (0..blocks)
+            .map(|_| Content::Text {
+                text: "x".repeat(40),
+            })
+            .collect();
+        let refused = writer.append_many(&[
+            user_entry(vec![Content::Text {
+                text: "before".into(),
+            }]),
+            user_entry(many),
+        ]);
+        assert!(
+            matches!(refused, Err(SessionError::EntryTooLarge { .. })),
+            "{refused:?}"
+        );
+        writer
+            .append(&user_entry(vec![Content::Text {
+                text: "next".into(),
+            }]))
+            .unwrap();
+        drop(writer);
+        assert_eq!(texts(&path), vec!["next".to_owned()]);
     }
 
     #[test]

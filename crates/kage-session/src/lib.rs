@@ -33,7 +33,8 @@ pub mod writer;
 ///
 /// A line holds one JSON entry. Media of [`blobs::INLINE_MAX`] bytes or
 /// more is stored beside the session, so a real entry stays far below
-/// this. A longer line is corrupt or hostile, and a reader returns
+/// this, and the writer cuts the longest strings of one that would not.
+/// A longer line is corrupt or hostile, and a reader returns
 /// [`SessionError::EntryTooLarge`] rather than buffering it.
 pub const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
 

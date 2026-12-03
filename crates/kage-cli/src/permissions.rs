@@ -37,6 +37,10 @@ use kage_core::{CancelFlag, Risk, ToolCallId, ToolOutput};
 use kage_loop::Hooks;
 use kage_plugin::{LogLevel, SharedHostLog, default_host_log};
 
+/// The `[permissions.mcp]` key that applies to every server, which a
+/// resource listing naming no server is judged by.
+const ANY_SERVER: &str = "*";
+
 /// A tool call waiting for an interactive decision.
 pub(crate) struct PermissionPrompt {
     pub call_id: ToolCallId,
@@ -278,12 +282,12 @@ impl PermissionGate {
     }
 
     /// The server the resource tool call acts on: its `server`
-    /// argument, or `*` when the call only lists servers.
+    /// argument, or [`ANY_SERVER`] when the call only lists servers.
     fn resource_server(input: &serde_json::Value) -> String {
         input
             .get("server")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("*")
+            .unwrap_or(ANY_SERVER)
             .to_owned()
     }
 
@@ -419,9 +423,11 @@ impl PermissionGate {
     /// mode or plan prompt has no configured rule of its own, so it
     /// follows whichever configured rule would ask after it ends; the
     /// resource tool always uses its server. A review prompt never
-    /// grants.
+    /// grants. A listing that names no server is judged by the
+    /// [`ANY_SERVER`] rule but grants only the resource tool, so one
+    /// approval never reaches the tools of every server.
     fn grant_server(&self, tool: &str, input: &serde_json::Value, rule: &Rule) -> Option<String> {
-        match rule {
+        let server = match rule {
             Rule::Mcp(server) => Some(server.clone()),
             Rule::Tool | Rule::Review => None,
             Rule::Mode | Rule::Plan => {
@@ -433,7 +439,8 @@ impl PermissionGate {
                     self.mcp_server_of_call(tool, input)
                 }
             }
-        }
+        };
+        server.filter(|server| server != ANY_SERVER)
     }
 
     /// The scope an allow answer covers, as the rule that asked names
@@ -467,7 +474,7 @@ impl PermissionGate {
         }
         if let Some(server) = self.mcp_server_of_call(tool, input) {
             let allowed = lock(&self.session_allowed_servers);
-            return allowed.contains(&server) || allowed.contains("*");
+            return allowed.contains(&server);
         }
         false
     }
@@ -1739,7 +1746,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_allow_on_a_resource_list_covers_every_server() {
+    fn a_session_allow_on_a_resource_list_covers_resources_but_not_server_tools() {
         let (ask_tx, ask_rx) = channel_asker();
         let gate = github_gate(PermissionsConfig::default()).with_asker(ask_tx);
         let handle = std::thread::spawn(move || {
@@ -1752,11 +1759,18 @@ mod tests {
             gate
         });
         let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(ask.grant, PermissionGrant::Server("*".to_owned()));
+        assert_eq!(ask.grant, PermissionGrant::Tool);
         ask.reply.send(PermissionDecision::AllowSession).unwrap();
-        let mut gate = handle.join().unwrap();
-        assert!(call_resource(&mut gate, "github").is_none());
-        assert!(call(&mut gate, "github__create_issue").is_none());
+        let gate = handle.join().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut gate = gate;
+            assert!(call_resource(&mut gate, "github").is_none());
+            call(&mut gate, "github__create_issue")
+        });
+        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(ask.tool, "github__create_issue");
+        ask.reply.send(PermissionDecision::Deny).unwrap();
+        assert!(handle.join().unwrap().is_some());
     }
 
     #[test]
@@ -1952,8 +1966,8 @@ mod tests {
                 "mcp_resource",
                 &serde_json::json!({})
             ),
-            PermissionGrant::Server("*".to_owned()),
-            "a resource call naming no server covers all of them"
+            PermissionGrant::Tool,
+            "a resource call naming no server covers only the resource tool"
         );
     }
 

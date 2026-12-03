@@ -105,7 +105,9 @@ refuses, an allow from either runs the call, and otherwise it asks.
 So `[permissions.mcp] github = "deny"` blocks reads of that server
 even when the tool has an entry, an unlisted server asks, and print
 mode refuses it. A session or always-allow answer covers that server,
-not the whole tool.
+not the whole tool. A call that names no server only lists what every
+server offers. It is judged by the `"*"` entry, and approving it
+allows `mcp_resource` itself, never the tools of any server.
 
 Resource mentions and MCP prompt commands you type never ask. They
 are part of your prompt, not tool calls.

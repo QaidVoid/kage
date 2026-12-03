@@ -524,10 +524,6 @@ impl ApprovalPanel {
         }
         let tool = &self.tool;
         let (session_label, always_label) = match &self.grant {
-            PermissionGrant::Server(server) if server == "*" => (
-                "Yes, and allow every MCP server for the rest of this session".to_owned(),
-                "Yes, and always allow every MCP server (saved to config.toml)".to_owned(),
-            ),
             PermissionGrant::Server(server) => (
                 format!("Yes, and allow all {server} tools for the rest of this session"),
                 format!("Yes, and always allow all {server} tools (saved to config.toml)"),
@@ -725,23 +721,6 @@ mod tests {
         );
         assert!(
             text.contains("3. Yes, and always allow all github tools (saved to config.toml)"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_resource_call_without_a_server_labels_every_server() {
-        let at = Instant::now();
-        let panel = ApprovalPanel::new("mcp_resource", &json!({}), None, at)
-            .with_grant(&PermissionGrant::Server("*".to_owned()));
-        let rows = rows(&panel, 100, 0);
-        let text = rows.join("\n");
-        assert!(
-            text.contains("2. Yes, and allow every MCP server for the rest of this session"),
-            "{text}"
-        );
-        assert!(
-            text.contains("3. Yes, and always allow every MCP server (saved to config.toml)"),
             "{text}"
         );
     }

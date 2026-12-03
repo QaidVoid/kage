@@ -336,27 +336,11 @@ mod tests {
             let events: Vec<_> = provider
                 .stream(format!("{}data: [DONE]", provider.start()))
                 .collect();
-            if matches!(provider, Provider::Responses) {
-                assert!(
-                    events.iter().any(|event| matches!(
-                        event,
-                        Err(ProviderError::Decode(message)) if message.contains("without usage")
-                    )),
-                    "{provider:?}: {events:?}"
-                );
-                assert!(
-                    !events
-                        .iter()
-                        .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
-                    "{provider:?}: {events:?}"
-                );
-            } else {
-                assert!(events.iter().all(Result::is_ok), "{provider:?}: {events:?}");
-                assert!(matches!(
-                    events.last(),
-                    Some(Ok(ProviderEvent::MessageEnd { .. }))
-                ));
-            }
+            assert!(events.iter().all(Result::is_ok), "{provider:?}: {events:?}");
+            assert!(matches!(
+                events.last(),
+                Some(Ok(ProviderEvent::MessageEnd { .. }))
+            ));
         }
     }
 

@@ -589,11 +589,7 @@ impl ResponsesStream {
             // A DONE-only stream invents no turn, matching the Chat
             // Completions provider.
             if self.started {
-                if self.usage.is_some() {
-                    self.emit_message_end();
-                } else {
-                    self.reject_missing_usage();
-                }
+                self.emit_message_end();
             }
             self.done = true;
             return;
@@ -890,15 +886,6 @@ impl ResponsesStream {
         }
     }
 
-    fn reject_missing_usage(&mut self) {
-        if self.reject_unfinished_tool_calls() {
-            return;
-        }
-        self.pending.push_back(Err(ProviderError::Decode(
-            "responses stream completed without usage".to_owned(),
-        )));
-    }
-
     fn emit_message_end(&mut self) {
         if self.reject_unfinished_tool_calls() {
             return;
@@ -965,7 +952,7 @@ impl crate::sse::SseStreamCore for ResponsesStream {
     }
     fn on_eof(&mut self) {
         if self.awaiting_usage {
-            self.reject_missing_usage();
+            self.emit_message_end();
         } else {
             self.close_open_tool_calls();
             self.pre_add.clear();
@@ -1410,8 +1397,11 @@ mod tests {
         assert_eq!(usage.output, 3);
     }
 
+    /// Gateways such as `LiteLLM` and vLLM may complete a response
+    /// without a usage object. The turn still ends, with zero usage,
+    /// rather than failing after its answer streamed.
     #[test]
-    fn completed_without_usage_never_emits_zero_usage() {
+    fn completed_without_usage_still_ends_the_turn() {
         let completed = [
             r#"{"type":"response.completed","response":{}}"#,
             r#"{"type":"response.completed","response":{"usage":{}}}"#,
@@ -1421,22 +1411,15 @@ mod tests {
                 let bytes = format!(
                     "data: {{\"type\":\"response.created\"}}\n\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}}\n\ndata: {completed}\n\n{tail}"
                 );
-                let events: Vec<_> = ResponsesStream::new(
+                let events = collect_ok(ResponsesStream::new(
                     Box::new(std::io::Cursor::new(bytes.into_bytes())),
                     CancelFlag::new(),
-                )
-                .collect();
+                ));
                 assert!(
-                    !events
-                        .iter()
-                        .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
-                    "{completed}: {tail}: {events:?}"
-                );
-                assert!(
-                    events.iter().any(|event| matches!(
-                        event,
-                        Err(ProviderError::Decode(message)) if message.contains("without usage")
-                    )),
+                    matches!(
+                        events.last(),
+                        Some(ProviderEvent::MessageEnd { usage, .. }) if *usage == kage_core::TokenUsage::default()
+                    ),
                     "{completed}: {tail}: {events:?}"
                 );
             }
@@ -1444,20 +1427,11 @@ mod tests {
     }
 
     #[test]
-    fn done_without_usage_never_emits_zero_usage() {
+    fn done_without_usage_still_ends_the_turn() {
         let bytes: &[u8] = b"data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\ndata: [DONE]\n\n";
-        let events: Vec<_> = stream_from_bytes(bytes).collect();
+        let events = collect_ok(stream_from_bytes(bytes));
         assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, Ok(ProviderEvent::MessageEnd { .. }))),
-            "{events:?}"
-        );
-        assert!(
-            events.iter().any(|event| matches!(
-                event,
-                Err(ProviderError::Decode(message)) if message.contains("without usage")
-            )),
+            matches!(events.last(), Some(ProviderEvent::MessageEnd { .. })),
             "{events:?}"
         );
     }

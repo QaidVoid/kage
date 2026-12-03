@@ -678,6 +678,48 @@ fn the_rewind_picker_lists_oldest_first_and_starts_on_the_newest() {
 }
 
 #[test]
+fn reopening_the_rewind_picker_starts_on_the_new_active_head() {
+    let (mut app, rx, events) = app_with_events();
+    let list = |active: &str| kage_core::protocol::HostEvent::PromptList {
+        prompts: [
+            "11111111111111111111111111",
+            "22222222222222222222222222",
+            "33333333333333333333333333",
+        ]
+        .into_iter()
+        .filter(|at| active == "33333333333333333333333333" || *at != "33333333333333333333333333")
+        .map(|at| branch_prompt(at, &format!("round {}", &at[..1]), 0, at == active))
+        .collect(),
+    };
+    feed(
+        &mut app,
+        &events,
+        vec![list("22222222222222222222222222").into()],
+    );
+    app.dispatch_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
+    app.dispatch_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.ivy_open());
+
+    feed(
+        &mut app,
+        &events,
+        vec![list("33333333333333333333333333").into()],
+    );
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let confirm = rendered(&mut app, 100, 30);
+    assert!(
+        confirm.iter().any(|row| row.contains("round 3")),
+        "the confirmation names the target: {confirm:?}"
+    );
+    app.dispatch_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+    match rx.recv_timeout(Duration::from_millis(100)).unwrap() {
+        RunRequest::Rewind { at } => assert_eq!(at, "33333333333333333333333333"),
+        other => panic!("expected Rewind, got {other:?}"),
+    }
+}
+
+#[test]
 fn the_rewind_picker_indents_branches_and_badges_the_active_head() {
     let (mut app, rx, events) = app_with_events();
     feed(

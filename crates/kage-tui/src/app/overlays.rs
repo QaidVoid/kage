@@ -638,7 +638,8 @@ impl App {
     /// Paint the rewind picker on the engine's prompt list: the
     /// branch tree oldest first, branches indented one level per
     /// rewind they were re-prompted through, the active head badged
-    /// and selected. Picking one keeps that prompt's full turn, its
+    /// and selected. Reopening on the same head restores the row the
+    /// user left; a new head starts fresh on it. Picking one keeps that prompt's full turn, its
     /// reply included, and abandons what follows; the session
     /// continues from the turn's end.
     pub(crate) fn show_rewind_picker(&mut self, prompts: Vec<kage_core::protocol::PastPrompt>) {
@@ -663,13 +664,24 @@ impl App {
                 item
             })
             .collect();
+        let previous = self
+            .ivy
+            .as_ref()
+            .filter(|_| self.ivy_surface == Some(IvySurface::Rewind))
+            .and_then(|panel| panel.selected_candidate())
+            .map(candidate_value);
+        if self.rewind_head != selected {
+            self.ivy_surface = None;
+        }
+        self.rewind_head.clone_from(&selected);
         let reused = self.open_ivy_surface(
             IvySurface::Rewind,
             "rewind to prompt \u{b7} enter keeps the turn and drops what follows",
             from_pick_items(CandidateKind::Rewind, items),
         );
-        if !reused && let (Some(active), Some(panel)) = (selected, self.ivy.as_mut()) {
-            panel.select_matching(|candidate| candidate_value(candidate) == active);
+        let target = if reused { previous } else { selected };
+        if let (Some(target), Some(panel)) = (target, self.ivy.as_mut()) {
+            panel.select_matching(|candidate| candidate_value(candidate) == target);
         }
     }
 

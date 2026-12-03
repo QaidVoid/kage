@@ -747,6 +747,11 @@ pub struct App {
     ivy: Option<IvyPanel>,
     /// Which surface the band is showing.
     ivy_surface: Option<IvySurface>,
+    /// The active head the rewind picker last opened on. A reopen on
+    /// the same head restores the row the user was on; a new head
+    /// starts on it, so Enter never rewinds a row picked for an older
+    /// history.
+    rewind_head: Option<String>,
     /// Scope of the open session picker: `false` (default) shows only
     /// this directory's sessions; `true` shows all. Toggled in-picker
     /// with `Ctrl+A`.

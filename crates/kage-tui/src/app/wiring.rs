@@ -24,6 +24,7 @@ impl App {
             model_choices: Vec::new(),
             ivy: None,
             ivy_surface: None,
+            rewind_head: None,
             session_scope_all: false,
             settings_overlay: None,
             session_tree: None,

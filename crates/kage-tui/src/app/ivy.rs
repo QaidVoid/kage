@@ -195,10 +195,15 @@ impl App {
     fn run_ivy_action(&mut self, action: IvyAction, candidate: Candidate) {
         if action.is_destructive() {
             self.close_ivy();
+            let question = format!(
+                "Run {} on `{}`? This cannot be undone.",
+                action.label(),
+                candidate.label.trim()
+            );
             self.pending_ivy_action = Some((action, candidate));
             self.plugin_overlay = Some(Box::new(crate::overlay::ConfirmOverlay::new(
                 "confirm action",
-                format!("Run {}? This cannot be undone.", action.label()),
+                question,
             )));
             return;
         }

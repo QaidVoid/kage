@@ -5923,6 +5923,40 @@ fn a_second_connection_attaches_to_an_open_session() {
 }
 
 #[test]
+fn a_late_connection_hears_the_usage_spent_so_far() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let session = record(dir.path(), &cwd, "mock/m", 0, &[]);
+    let h = serve(
+        vec![text_turn_with_usage("first", 120), text_turn("title")],
+        dir.path(),
+        dir.path(),
+    );
+    let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+    h.client.request("session/resume", params.clone()).unwrap();
+    assert_eq!(prompt(&h.client, &session, "hi")["stopReason"], "end_turn");
+    let spent = |update: &serde_json::Value| {
+        update["update"]["sessionUpdate"] == "usage_update"
+            && update["update"]["_meta"]["kage"]["input"].as_u64() > Some(0)
+    };
+    let seen = Mutex::new(Vec::new());
+    until(|| {
+        let mut seen = seen.lock().unwrap();
+        seen.extend(drain(&h.inbox));
+        seen.iter().any(spent)
+    });
+    let seen = seen.into_inner().unwrap();
+    let after_turn = &seen.iter().rfind(|update| spent(update)).unwrap()["update"];
+
+    let c2 = h.connect();
+    c2.client.request("session/load", params).unwrap();
+    let heard = updates_until(&c2.inbox, &session, "usage_update");
+    let heard = &heard.last().unwrap()["update"];
+    assert_eq!(heard["_meta"], after_turn["_meta"]);
+    assert_eq!(heard["used"], after_turn["used"]);
+}
+
+#[test]
 fn a_no_record_load_leaves_the_recording_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().display().to_string();
@@ -6391,7 +6425,10 @@ fn an_ask_opened_before_attach_is_re_asked_of_a_late_connection() {
     c2.client.request("session/load", h.resume.clone()).unwrap();
     let mut updates = Vec::new();
     let (ask_2, params) = until_ask(&c2.inbox, &mut updates);
-    assert_eq!(update_kinds(&updates), ["user_message_chunk"]);
+    assert_eq!(
+        update_kinds(&updates),
+        ["user_message_chunk", "usage_update"]
+    );
     assert_eq!(params["sessionId"], h.session);
     assert_eq!(params["toolCall"]["toolCallId"], "call_1");
     assert_eq!(params["toolCall"]["status"], "pending");

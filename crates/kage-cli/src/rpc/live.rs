@@ -24,7 +24,7 @@ use kage_acp::acp::{
 use kage_acp::agent::{PromptContext, send_update};
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, AgentNode, AgentState, AgentTree, Command, CommandKind, Envelope,
-    Event, HostEvent, NoticeLevel, RequestId, RunOutcome, SwarmMember,
+    Event, HostEvent, NoticeLevel, RequestId, RunOutcome, SwarmMember, Usage,
 };
 use kage_core::sync::lock;
 use kage_core::{LoopError, LoopEvent, MessageId, SessionId, ToolCallId};
@@ -60,6 +60,10 @@ pub(super) struct Snapshot {
     /// The user shell commands running in the attached session, each
     /// with the tail of its output so far.
     pub(super) shells: Vec<(String, String)>,
+    /// The attached session's latest usage totals, once it reported any.
+    pub(super) usage: Option<Usage>,
+    /// What every agent under the attached session has spent.
+    pub(super) agents_usage: Usage,
 }
 
 /// One subagent an attaching client hears of.
@@ -230,6 +234,9 @@ pub(super) struct Live {
     flight: HashMap<SessionId, Flight>,
     asks: HashMap<RequestId, OpenAsk>,
     titles: HashMap<SessionId, String>,
+    /// Each client session's latest usage totals, for a client that
+    /// attaches between the turns that report them.
+    usage: HashMap<SessionId, Usage>,
     tree: AgentTree,
     /// The `agent` calls behind the tree, per root client session, so
     /// an attaching bridge folds a tree of its own.
@@ -334,6 +341,7 @@ impl Live {
             flight: HashMap::new(),
             asks: HashMap::new(),
             titles: HashMap::new(),
+            usage: HashMap::new(),
             tree: AgentTree::default(),
             spawns: HashMap::new(),
             running: HashSet::new(),
@@ -555,6 +563,9 @@ impl Live {
             }
             HostEvent::TitleChanged { title } => {
                 self.titles.insert(session, title.clone());
+            }
+            HostEvent::UsageUpdated { usage } if !is_agent => {
+                self.usage.insert(session, *usage);
             }
             HostEvent::Notice {
                 level: NoticeLevel::Warning,
@@ -810,6 +821,8 @@ impl Live {
             subagents,
             spawns: self.spawns.get(&attached).cloned().unwrap_or_default(),
             shells: self.shells.get(&attached).cloned().unwrap_or_default(),
+            usage: self.usage.get(&attached).copied(),
+            agents_usage: self.tree.usage_under(attached),
         }
     }
 
@@ -821,6 +834,7 @@ impl Live {
         if fresh {
             self.flight.remove(&id);
             self.titles.remove(&id);
+            self.usage.remove(&id);
             self.owners.remove(&id);
             self.working.remove(&id);
             self.runs.remove(&id);
@@ -1053,6 +1067,15 @@ impl CliAcpAgent {
             }
         }
         let subagents = self.subagents.load(Ordering::SeqCst);
+        if let Some(ctx) = ctx
+            && let Some(update) = snap
+                .usage
+                .map(|usage| attached_usage(usage, snap.agents_usage, subagents))
+                .as_ref()
+                .and_then(super::bridge::usage_update)
+        {
+            let _ = ctx.update(update);
+        }
         let running = if subagents {
             self.announce_subagents(id, client, &snap.subagents)
         } else {
@@ -1236,6 +1259,18 @@ impl CliAcpAgent {
         }
         running
     }
+}
+
+/// The usage an attaching client hears for a session with `usage` of
+/// its own and `agents` spent under it. A client that tracks subagents
+/// hears of their spend with each of them, while one that does not gets
+/// it folded in, as the bridge reports it during a turn.
+fn attached_usage(mut usage: Usage, agents: Usage, tracks_subagents: bool) -> Usage {
+    if !tracks_subagents {
+        usage.cost += agents.cost;
+        usage.cost_status = usage.cost_status.merge(agents.cost_status);
+    }
+    usage
 }
 
 #[cfg(test)]

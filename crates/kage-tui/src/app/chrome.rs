@@ -210,9 +210,6 @@ impl App {
         if let Some(overlay) = self.plugin_overlay.as_deref() {
             return Some(overlay.footer_hint().to_owned());
         }
-        if let Some(overlay) = &self.agents_overlay {
-            return Some(overlay.footer_hint().to_owned());
-        }
         if let Some(panel) = &self.approval_panel {
             return Some(panel.hint());
         }
@@ -550,9 +547,11 @@ impl App {
             .map_or(0, |root| self.agents.under(root).len())
     }
 
-    /// The agents overlay's rows: the main session, then every agent
-    /// under it in tree order, live or finished.
-    pub(crate) fn agents_overlay_rows(&self) -> Vec<crate::overlay::AgentsRow> {
+    /// The agents list's rows: the main session, then every agent under
+    /// it in tree order, live or finished. The main row counts the main
+    /// session alone, so the rows add up to the footer's totals in the
+    /// main view.
+    pub(crate) fn agents_list_rows(&self) -> Vec<crate::overlay::AgentsRow> {
         use crate::overlay::{AgentsRow, AgentsRowState};
         use kage_core::protocol::AgentState;
         let Some(main) = self.active_session else {
@@ -579,13 +578,21 @@ impl App {
                 AgentsRowState::Idle
             },
             activity: String::new(),
+            error: None,
+            model: usage.model.clone(),
             elapsed_ms: self
                 .run_started
                 .filter(|_| running)
                 .map(|t| ms(t.elapsed())),
-            tokens: usage.total_tokens(),
+            usage: kage_core::TokenUsage {
+                input: usage.input_tokens,
+                output: usage.output_tokens,
+                cache_read: usage.cache_read_tokens,
+                cache_write: usage.cache_write_tokens,
+            },
             cost: usage.total_cost,
             cost_status: usage.cost_status,
+            tool_calls: None,
         }];
         rows.extend(self.agents.under(main).into_iter().map(|(depth, node)| {
             let state = match node.state {
@@ -610,10 +617,16 @@ impl App {
                 item: swarm_item(node),
                 state,
                 activity,
+                error: node
+                    .error
+                    .clone()
+                    .filter(|_| state == AgentsRowState::Failed),
+                model: node.model.clone(),
                 elapsed_ms: node.elapsed().map(ms),
-                tokens: node.usage.total.input + node.usage.total.output,
+                usage: node.usage.total,
                 cost: node.usage.cost,
                 cost_status: node.usage.cost_status,
+                tool_calls: Some(node.tool_calls),
             }
         }));
         rows

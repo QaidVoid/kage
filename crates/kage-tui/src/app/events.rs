@@ -346,7 +346,6 @@ impl App {
                 .is_some_and(|panel| panel.is_open() && panel.menu().is_some())
             || self.settings_overlay.is_some()
             || self.session_tree.is_some()
-            || self.agents_overlay.is_some()
             || self.cmdline.is_some()
             || self.search_line.is_some()
             || self.help_overlay.is_some()
@@ -373,16 +372,6 @@ impl App {
         if self.modal_open() {
             self.toast_mouse_down = None;
             self.mouse_drag_anchor = None;
-        }
-        // The agents overlay scrolls with the wheel; nothing else under
-        // it sees the mouse.
-        if let Some(overlay) = self.agents_overlay.as_mut() {
-            match mouse.kind {
-                MouseEventKind::ScrollUp => overlay.wheel(false),
-                MouseEventKind::ScrollDown => overlay.wheel(true),
-                _ => {}
-            }
-            return;
         }
         if self.context_menu.is_none() && self.modal_open() {
             return;

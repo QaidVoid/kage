@@ -220,7 +220,7 @@ copy a session (new, resume, fork, clone) are refused for an agent.
 `AgentTree` in `kage_core::protocol` folds envelopes into one node per
 agent with its parent, state, usage, tool count, latest tool and open
 approvals. The TUI builds its cards, pinned list, drill-in views,
-breadcrumb and agents overlay from it, and routes each agent's loop
+breadcrumb and agents list from it, and routes each agent's loop
 events into that agent's own buffer. The ACP adapter uses it to find
 an agent's parent session, and for editors without subagent support,
 the client session at the root of the agent's branch.

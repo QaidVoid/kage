@@ -30,7 +30,6 @@ impl App {
             session_tree: None,
             help_overlay: None,
             notifications_overlay: None,
-            agents_overlay: None,
             todo_list_overlay: None,
             session_tree_source: None,
             session_lister: None,
@@ -145,7 +144,7 @@ impl App {
     }
 
     /// Hand the App the loader that reads a finished agent's stored
-    /// transcript, so the agents overlay can open the agents of a
+    /// transcript, so the agents list can open the agents of a
     /// resumed session.
     pub fn set_agent_loader(&mut self, loader: AgentLoader) {
         self.agent_loader = Some(loader);

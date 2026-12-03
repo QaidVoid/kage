@@ -95,8 +95,8 @@ Only the main session starts background agents. Print mode offers no
 `background` parameter, since its process ends with its run.
 
 Background agents outlive the run that started them. `esc` on the
-main run leaves them running, and they stop when you stop them (`x` or
-`X` in the agents overlay), when the session closes, or when kage
+main run leaves them running, and they stop when you stop them from
+the [agents list](#the-agents-list), when the session closes, or when kage
 quits. Starting a new session, resuming another one or cloning waits
 until they end, as for any running agent.
 
@@ -558,7 +558,7 @@ row stays after the main run ends.
 ```
 
 While agents are queued or running and the prompt is empty, the
-footer names the key that opens the agents overlay, `ctrl+t for
+footer names the key that opens the agents list, `ctrl+t for
 agents` by default, in place of `tab for after the run`, also while the main
 session is idle. Quitting then says how many agents it stops, such as
 `ctrl+c again to quit and stop 2 agents`. When every agent has
@@ -567,7 +567,7 @@ finished, the pinned list gives way to one summary row, such as
 
 ### opening an agent
 
-Click a pinned row, or pick an agent in the agents overlay, to open
+Click a pinned row, or pick an agent in the agents list, to open
 it. The whole view then shows that agent: its transcript, its working
 row, its pinned agents and the input. The header shows a breadcrumb
 with the path to the agent, its task, state, time, tokens and tool
@@ -601,38 +601,43 @@ Ask the main session instead, or start a new agent. Going back
 restores the main view at the scroll position you left.
 Quitting with `ctrl+c` twice only works from the main view.
 
-### the agents overlay
+### the agents list
 
-`ctrl+t` or `/agents` opens a list of every agent of the session,
-live or finished, as a tree under the main session. The top border
-counts the agents per state and totals their tokens and cost.
+`ctrl+t` or `/agents` opens a list of every agent of the session in the
+band above the prompt, live or finished, as a tree under the main
+session. Each row shows the agent's state, name and task, then its
+model, run time, tokens and cost. The status line counts the agents per
+state and totals the tokens and cost of every row. In the main view
+that total matches the footer, which counts the main session and every
+agent under it.
 
 ```text
-+- agents -------------------------------------- 3 running . 1 waiting . 2 done . 71k tok . $0.21 -+
-|   kage        fix the router and map the exports                      running    4m 02s  14k tok |
-| > / explore   map exports under src/components   Searched "export "                 41s  22k tok |
-|   / explore   map exports under src/routes       Read src/routes/i..                18s   9k tok |
-|   ! general   refactor the provider crate        waiting for approval            2m 10s  31k tok |
-|     / test    run the provider tests             Ran cargo test                      4s   3k tok |
-|   * general   check the router tests             done                            1m 05s  12k tok |
-|   o explore   find dead code                     stopped                            12s   2k tok |
-+- enter to open . x to stop . X to stop all . esc to close ---------------------------------------+
+>
+-------------------------------------------------------------------------------------------
+>   kage  fix the router and map the exports    anthropic:claude-sonnet   4m 02s . in 14k out 2k . $0.08
+  / explore  map exports under src/components   anthropic:claude-haiku       41s . in 22k out 3k . $0.02
+  !   test  run the provider tests              anthropic:claude-haiku        4s . in 3k out 400
+  * general  check the router tests             anthropic:claude-sonnet   1m 05s . in 12k out 1k . $0.05
+  x explore  find dead code                     anthropic:claude-haiku       12s . in 2k out 300
+2/5 . M-o actions . agents . 1 running . 1 waiting . 1 done . 1 failed . in 53k out 6.7k . $0.15
 ```
+
+Type to filter the rows by name or task. On a wide terminal the
+preview beside the list shows the selected agent's details: the task in
+full, its state or the error it failed on, its model, run time, tokens,
+cache use, cost, tool calls and session id. `ctrl+s` hides or shows it.
 
 | Key | Effect |
 | --- | --- |
-| `up` / `down`, `k` / `j` | Move the selection |
-| `home` / `end` | Jump to the first / last row |
+| `up` / `down`, `ctrl+p` / `ctrl+n` | Move the selection |
 | `enter` | Open the selected agent. On the `kage` row, return to the main view. |
-| `x` | Stop the selected agent and the agents under it. Only live agents stop. |
-| `X` | Stop every live agent of the session |
-| `esc` | Close the overlay |
+| `alt+o` | Open the row's actions: open, stop the agent and the agents under it, stop every live agent, or copy its session id. Stopping asks first, and only live agents stop. |
+| `esc` | Close the list |
 
-As over any overlay, `ctrl+c` interrupts the run of the session on
-screen and leaves the overlay open. With no run in flight, `ctrl+c`
-closes it. With no agent in the session yet, `ctrl+t` shows `no agents
-in this session yet`. The overlay also opens over an approval panel,
-and keys it does not use still answer the panel.
+The rows stay live while the list is open. With no agent in the session
+yet, `ctrl+t` shows `no agents in this session yet`. The list also opens
+over an approval panel and takes the keys until it closes, so you can
+look before you answer.
 
 ### approvals from agents
 
@@ -647,15 +652,16 @@ agent, not to the main session.
 - `esc` or `ctrl+c` on an empty prompt in the main view interrupts the
   main run, which stops every agent under it except background
   agents.
-- `X` in the agents overlay stops every live agent.
-- `ctrl+c` in an agent view, or `x` in the agents overlay, stops that
-  agent and the agents under it. Its parent keeps running and reads
+- `Stop every live agent` in the agents list's actions stops every
+  live agent.
+- `ctrl+c` in an agent view, or `Stop agent` in the agents list's
+  actions, stops that agent and the agents under it. Its parent keeps running and reads
   the partial reply as a cancelled result.
 - Stopping a queued agent ends it before it starts.
 
 Starting a new session, resuming another one or cloning the session
 waits until no agent runs. Until then kage refuses with a warning
-such as `new session: stop or wait for the agents first`. Afterwards the agents overlay starts empty.
+such as `new session: stop or wait for the agents first`. Afterwards the agents list starts empty.
 
 ## sessions on disk
 

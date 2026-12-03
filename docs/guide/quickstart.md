@@ -110,7 +110,7 @@ or running a test suite, kage can start agents: separate sessions that
 each work on one task and reply with the result. Several agents run
 at the same time. Each shows as a live `Agent` row, the working row
 counts them, and a list above the input keeps the running ones in
-view. Click a row in that list, or pick one in the agents overlay
+view. Click a row in that list, or pick one in the agents list
 (`ctrl+t`), to open that agent, read its transcript and steer it.
 `esc` on an empty prompt comes back. Interrupting the
 main run stops its agents too. See [agents](/guide/agents), including

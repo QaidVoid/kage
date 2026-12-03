@@ -148,7 +148,7 @@ pub(crate) fn pinned_summary_painted(agents: &[AgentRow], total: usize) -> bool 
 
 /// The terminal row of the finished-agents summary row inside the
 /// pinned `area`, when one is painted there. A click on it opens the
-/// agents overlay.
+/// agents list.
 pub(crate) fn pinned_summary_hit(agents: &[AgentRow], total: usize, area: Rect) -> Option<u16> {
     (pinned_summary_painted(agents, total) && area.height > 0)
         .then(|| area.bottom().saturating_sub(1))

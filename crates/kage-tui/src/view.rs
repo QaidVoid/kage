@@ -116,7 +116,7 @@ pub struct StatusCtx<'a> {
     /// included. While none is live, the pinned list's summary row
     /// names them and the key that lists them.
     pub agents_total: usize,
-    /// Key that opens the agents overlay, named in the pinned list's
+    /// Key that opens the agents list, named in the pinned list's
     /// `+N more` row.
     pub agents_key: Option<&'a str>,
     /// The agent on screen, for the `breadcrumb` component. `None` in

@@ -64,6 +64,8 @@ pub enum Action {
     RewindEntry = 26,
     /// Show the candidate entry preview.
     ShowEntry = 27,
+    /// Stop every live agent of the session.
+    StopAllAgents = 28,
 }
 
 impl Action {
@@ -104,6 +106,7 @@ impl Action {
             25 => Self::CopyAgentId,
             26 => Self::RewindEntry,
             27 => Self::ShowEntry,
+            28 => Self::StopAllAgents,
             _ => return None,
         })
     }
@@ -138,6 +141,7 @@ impl Action {
             Self::StopAgent => "Stop agent",
             Self::RewindEntry => "Rewind to entry",
             Self::ShowEntry => "Show entry preview",
+            Self::StopAllAgents => "Stop every live agent",
         }
     }
 
@@ -147,7 +151,7 @@ impl Action {
     pub fn is_destructive(self) -> bool {
         matches!(
             self,
-            Self::DeleteSession | Self::StopAgent | Self::RewindEntry
+            Self::DeleteSession | Self::StopAgent | Self::StopAllAgents | Self::RewindEntry
         )
     }
 }
@@ -214,6 +218,7 @@ pub fn actions_for(kind: CandidateKind) -> Vec<ActionSpec> {
         CandidateKind::Command => &[(Action::InsertCommand, "Insert command text")],
         CandidateKind::Agent => &[
             (Action::StopAgent, "Stop agent"),
+            (Action::StopAllAgents, "Stop every live agent"),
             (Action::CopyAgentId, "Copy id"),
         ],
         CandidateKind::Rewind => &[(Action::ShowEntry, "Show entry preview")],
@@ -392,6 +397,7 @@ mod tests {
             Action::CopyAgentId,
             Action::RewindEntry,
             Action::ShowEntry,
+            Action::StopAllAgents,
         ];
         for action in actions {
             assert_eq!(Action::from_id(action.id().0), Some(action));
@@ -429,6 +435,7 @@ mod tests {
     fn destructive_actions_are_marked() {
         assert!(Action::DeleteSession.is_destructive());
         assert!(Action::StopAgent.is_destructive());
+        assert!(Action::StopAllAgents.is_destructive());
         assert!(Action::RewindEntry.is_destructive());
         assert!(!Action::Accept.is_destructive());
         assert!(!Action::CopyPath.is_destructive());

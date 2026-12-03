@@ -25,6 +25,7 @@ impl App {
             IvySurface::Mode => CandidateKind::Mode,
             IvySurface::Permission => CandidateKind::Permission,
             IvySurface::File => CandidateKind::File,
+            IvySurface::Agents => CandidateKind::Agent,
         };
         self.open_ivy_surface(surface, "busy", from_pick_items(kind, items));
     }

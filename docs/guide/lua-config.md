@@ -242,7 +242,7 @@ mapping in `i` or `g` would catch it while you type.
 `QueuePrompt`, `SteerNow`, `RecallPrompt`, `OpenAgents`, and the function
 `scroll(n)`.
 
-`OpenAgents` opens the [agents overlay](/guide/agents#the-agents-overlay).
+`OpenAgents` opens the [agents list](/guide/agents#the-agents-list).
 `_defaults.lua` maps it to `<C-t>` in mode `g`.
 
 `QueuePrompt` sends the draft to run after the current run ends. While

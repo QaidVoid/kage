@@ -381,10 +381,6 @@ fn modal_open_reflects_every_modal_field() {
     assert!(app.modal_open());
     app.help_overlay = None;
 
-    app.agents_overlay = Some(crate::overlay::AgentsOverlay::new(Vec::new(), None));
-    assert!(app.modal_open());
-    app.agents_overlay = None;
-
     app.todo_list_overlay = Some(crate::overlay::TodoListOverlay::new(
         &crate::view::todo::TodoStrip::default(),
     ));

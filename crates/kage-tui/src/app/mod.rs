@@ -391,6 +391,11 @@ pub(crate) enum IvySurface {
     /// `/permission` on an engine session: the payload names the
     /// allow/ask/deny/default override to send.
     Permission,
+    /// The agents list (`Ctrl+T`, `/agents`): the payload is the
+    /// session id of the main session or of an agent under it. It may
+    /// open over an approval panel, and its rows are rebuilt from
+    /// [`App::agents`] every frame.
+    Agents,
 }
 
 /// A blocking plugin dialog the worker handed to the App to run.
@@ -767,10 +772,6 @@ pub struct App {
     help_overlay: Option<crate::overlay::HelpOverlay>,
     /// Session-local notification history, independent of the active conversation.
     notifications_overlay: Option<crate::overlay::NotificationsOverlay>,
-    /// Open agents overlay (`Ctrl+T`, `/agents`), a modal sibling of
-    /// the inline band. Its rows are rebuilt from [`Self::agents`]
-    /// every frame.
-    agents_overlay: Option<crate::overlay::AgentsOverlay>,
     /// Open todo-list viewer (`/todo_list`), a scroll-only modal
     /// sibling of the help reference. Its rows are rebuilt from the
     /// transcript's latest `todo_list` write every frame.
@@ -1135,7 +1136,7 @@ pub struct App {
     pinned_hits: Vec<(u16, kage_core::SessionId)>,
     /// The screen row of the pinned list's summary row, painted while
     /// no agent is live but finished ones remain, so a click on it
-    /// opens the agents overlay.
+    /// opens the agents list.
     pinned_summary_hit: Option<u16>,
     /// The screen rectangle of the inline completion band painted last
     /// frame, so a click there selects a candidate instead of reaching

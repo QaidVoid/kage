@@ -25,7 +25,7 @@ switch modes or panes.
 | `ctrl+end`       | Snap to the bottom, re-arm auto-follow      |
 | `ctrl+p`         | Open the model picker                       |
 | `ctrl+s`         | Open the session picker                     |
-| `ctrl+t`         | Open the agents overlay                     |
+| `ctrl+t`         | Open the agents list                     |
 | `ctrl+f`         | Search the conversation (Insert mode or modeless) |
 | `f3`             | Open the message jump picker (type to filter, `enter` jumps) |
 | `f4`             | Open the file picker (type to filter, `enter` inserts the path) |
@@ -210,12 +210,12 @@ sends your text to that agent.
 
 These keys drive [agents](/guide/agents#agents-in-the-tui). Click a
 row of the pinned agent list above the input, or pick one in the
-agents overlay, to open that agent. The whole view then shows it,
+agents list, to open that agent. The whole view then shows it,
 with a breadcrumb in the header.
 
 | Key | Where | Effect |
 | --- | --- | --- |
-| `ctrl+t` | anywhere | Open the agents overlay (also `/agents`) |
+| `ctrl+t` | anywhere | Open the agents list (also `/agents`) |
 | `enter` | agent view | Steer the running agent; a finished agent is read-only |
 | `tab` | agent view | Queue the prompt until the agent's run ends |
 | `esc` | agent view, empty prompt | Go back one level, to the parent agent or the main view |
@@ -510,7 +510,7 @@ These action names work after `action:`:
 | overlays   | `OpenIvyPicker`        | open the file picker              |
 | overlays   | `OpenJumpPicker`       | open the message jump picker      |
 | overlays   | `OpenHelp`             | open the keyboard reference       |
-| overlays   | `OpenAgents`           | open the agents overlay           |
+| overlays   | `OpenAgents`           | open the agents list           |
 | folds      | `ToggleFold`           | toggle the focused block's fold   |
 | folds      | `UnfoldAll`            | open every fold                   |
 | folds      | `FoldAll`              | close every fold                  |

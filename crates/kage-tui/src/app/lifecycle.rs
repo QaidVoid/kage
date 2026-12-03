@@ -422,12 +422,7 @@ impl App {
                 Some(key) => format!("Describe what to plan ({key} leaves plan mode)"),
                 None => "Describe what to plan".to_owned(),
             });
-        if self.agents_overlay.is_some() {
-            let rows = self.agents_overlay_rows();
-            if let Some(overlay) = self.agents_overlay.as_mut() {
-                overlay.set_rows(rows);
-            }
-        }
+        self.refresh_agents_list();
         if self.todo_list_overlay.is_some() {
             let strip = crate::view::todo::from_blocks(buffer.blocks());
             if let Some(overlay) = self.todo_list_overlay.as_mut() {
@@ -507,18 +502,17 @@ impl App {
             && !self.ivy_open()
             && self.settings_overlay.is_none()
             && self.session_tree.is_none()
-            && self.agents_overlay.is_none()
             && self.todo_list_overlay.is_none()
             && self.approval_panel.is_none()
             && self.help_overlay.is_none()
             && self.notifications_overlay.is_none()
             && self.plugin_overlay.is_none();
+        let agents_band = self.ivy_surface == Some(IvySurface::Agents);
         let ivy = self.ivy.as_mut();
         let settings_overlay = self.settings_overlay.as_mut();
         let session_tree = self.session_tree.as_mut();
         let help_overlay = self.help_overlay.as_mut();
         let notifications_overlay = self.notifications_overlay.as_mut();
-        let agents_overlay = self.agents_overlay.as_mut();
         let todo_list_overlay = self.todo_list_overlay.as_mut();
         let plugin_overlay = self.plugin_overlay.as_mut();
         let approval = self
@@ -551,8 +545,8 @@ impl App {
                 } else if read_only {
                     heights.input = 0;
                 }
-                let show_band =
-                    approval.is_none() && ivy.as_ref().is_some_and(|panel| panel.is_open());
+                let show_band = (approval.is_none() || agents_band)
+                    && ivy.as_ref().is_some_and(|panel| panel.is_open());
                 if show_band {
                     heights.ivy = IvyPanel::band_height(area);
                     heights.ivy = crate::layout::clamp_ivy_height(area, heights);
@@ -605,9 +599,6 @@ impl App {
                 if let Some(tree) = session_tree {
                     tree.render(frame, above_input);
                 }
-                if let Some(agents) = agents_overlay {
-                    agents.render(frame, above_input);
-                }
                 if let Some(todos) = todo_list_overlay {
                     crate::overlay::widget::paint_modal(frame, todos, above_input);
                 }
@@ -645,7 +636,7 @@ impl App {
             .map(|(row, agent)| (row, agent.session))
             .collect();
         // The summary row is the pinned area's last one, and a click on
-        // it opens the agents overlay.
+        // it opens the agents list.
         self.pinned_summary_hit = view::pinned_summary_hit(&agent_rows, agents_total, pinned_area);
         Ok(())
     }

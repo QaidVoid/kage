@@ -162,10 +162,10 @@ impl App {
             self.escalation = None;
         }
 
-        // The agents overlay may open over an approval panel. It takes
-        // its own keys and hands the rest to the panel.
-        if self.agents_overlay.is_some() {
-            return self.dispatch_agents_key(key);
+        // The agents list may open over an approval panel. It takes
+        // every key until it closes.
+        if self.ivy_surface == Some(IvySurface::Agents) && self.ivy_open() {
+            return self.dispatch_ivy_key(key);
         }
 
         // An approval panel outranks the plugin hooks below: the worker

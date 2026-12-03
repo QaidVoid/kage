@@ -505,7 +505,7 @@ pub const ACTIONS: &[ActionDef] = &[
     ),
     action(
         "OpenAgents",
-        "Open the agents overlay: every agent of the session.",
+        "Open the agents list: every agent of the session.",
     ),
 ];
 

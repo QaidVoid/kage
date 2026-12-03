@@ -35,7 +35,7 @@ pub mod settings;
 pub mod todo_list;
 pub mod widget;
 
-pub use agents::{AgentsOverlay, AgentsRow, AgentsRowState};
+pub use agents::{AgentsRow, AgentsRowState};
 pub use approval::{ApprovalOutcome, ApprovalPanel};
 pub use completion::{
     CompletionAction, InputCompletion, file_completions, file_entries, prefix_before_cursor,

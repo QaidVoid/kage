@@ -150,7 +150,7 @@ selected:
 after the panel opens are dropped, so typing meant for the prompt
 cannot answer it. When several calls wait, the title shows `1 of 3`,
 and the panels come one after another. `ctrl+c` interrupts the run,
-which refuses the call, and `ctrl+t` opens the agents overlay so you
+which refuses the call, and `ctrl+t` opens the agents list so you
 can look before you answer. The tool's row in the conversation reads
 `waiting` until you answer, then runs or reads `denied`.
 

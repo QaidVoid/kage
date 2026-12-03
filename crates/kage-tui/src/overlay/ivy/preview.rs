@@ -165,6 +165,13 @@ impl PreviewLoader {
         self.state = PreviewState::Loading;
     }
 
+    /// Show literal `text` at once, dropping any read in flight. Text
+    /// needs no read.
+    pub fn show_text(&mut self, text: &str) {
+        self.cancel();
+        self.state = PreviewState::Ready(preview_text(text, self.limit));
+    }
+
     /// Drop the current request and its result.
     pub fn cancel(&mut self) {
         self.generation = self.generation.wrapping_add(1);

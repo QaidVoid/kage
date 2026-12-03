@@ -307,10 +307,14 @@ impl IvyPanel {
         self.preview_due.filter(|_| self.preview_active())
     }
 
-    /// Replace the rows, keeping the query and the selection where
-    /// possible. Marks follow each row's payload, since a rebuilt list
-    /// may number its rows differently.
+    /// Replace the rows, keeping the query. The selection and the marks
+    /// follow each row's payload, since a rebuilt list may number and
+    /// order its rows differently.
     pub fn set_candidates(&mut self, candidates: Vec<Candidate>) {
+        let selected = self
+            .visible
+            .get(self.selected)
+            .map(|candidate| candidate.payload.clone());
         let marked: HashSet<CandidatePayload> = self
             .all
             .iter()
@@ -328,7 +332,7 @@ impl IvyPanel {
             self.multi_select = false;
             self.marked.clear();
         }
-        self.refresh();
+        self.refresh_keeping(selected);
     }
 
     /// Advance preview loading by `now`. Returns whether the visible
@@ -349,6 +353,12 @@ impl IvyPanel {
     }
 
     fn refresh(&mut self) {
+        self.refresh_keeping(None);
+    }
+
+    /// Rebuild the shown rows from the query, then select the row
+    /// carrying `payload` when it is still shown.
+    fn refresh_keeping(&mut self, payload: Option<CandidatePayload>) {
         let mut scored: Vec<(Candidate, i32)> = self
             .all
             .iter()
@@ -366,6 +376,13 @@ impl IvyPanel {
             scored.truncate(cap);
         }
         self.visible = scored.into_iter().map(|(candidate, _)| candidate).collect();
+        if let Some(index) = payload.and_then(|payload| {
+            self.visible
+                .iter()
+                .position(|candidate| candidate.payload == payload)
+        }) {
+            self.selected = index;
+        }
         if self.selected >= self.visible.len() {
             self.selected = self.visible.len().saturating_sub(1);
         }
@@ -392,7 +409,7 @@ impl IvyPanel {
         candidates.iter().any(|candidate| {
             matches!(
                 candidate.kind,
-                CandidateKind::ExactFile | CandidateKind::File
+                CandidateKind::ExactFile | CandidateKind::File | CandidateKind::Agent
             ) && candidate.preview.is_some()
         })
     }
@@ -406,9 +423,21 @@ impl IvyPanel {
         })
     }
 
+    /// Start the delay before the selected row's preview loads. A row
+    /// whose own text preview changed, as a live row's does, shows the
+    /// new text at once instead.
     fn schedule_preview(&mut self) {
         let key = self.selected_key();
         if key == self.preview_key {
+            return;
+        }
+        if let (Some((id, PreviewSpec::Text(text))), Some((shown, _))) = (&key, &self.preview_key)
+            && id == shown
+            && self.preview_active()
+        {
+            self.preview.show_text(text);
+            self.preview_due = None;
+            self.preview_key = key;
             return;
         }
         self.preview.cancel();
@@ -1036,10 +1065,11 @@ impl IvyPanel {
                 .x
                 .saturating_add(u16::try_from(prefix.width()).unwrap_or(2));
             if let Some(badge) = candidate.badge {
-                let badge_style = if badge == '*' {
-                    Style::default().fg(theme.success_fg)
-                } else {
-                    muted_style
+                let badge_style = match badge {
+                    '*' => Style::default().fg(theme.success_fg),
+                    '!' => Style::default().fg(theme.warning_fg),
+                    '\u{2717}' => Style::default().fg(theme.tool_error_fg),
+                    _ => muted_style,
                 };
                 buf.set_string(x, row, format!("{badge} "), badge_style);
                 x = x.saturating_add(2);
@@ -1384,6 +1414,9 @@ impl OverlayWidget for IvyPanel {
             }
             Some(CandidateKind::Command) => {
                 "type to filter \u{b7} enter to run \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Agent) => {
+                "type to filter \u{b7} enter to open \u{b7} esc to dismiss"
             }
             _ => "type to filter \u{b7} enter to insert \u{b7} esc to dismiss",
         }
@@ -1955,6 +1988,35 @@ mod tests {
             IvyOutcome::Action { action, .. } => assert_eq!(action, Action::ResumeSession),
             other => panic!("expected an action, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_selection_on_its_row_when_rows_move() {
+        let mut panel = IvyPanel::new("agents", vec![candidate(0, "alpha"), candidate(1, "bravo")])
+            .with_preserve_order(true);
+        panel.select_index(1);
+        panel.set_candidates(vec![
+            candidate(0, "new"),
+            candidate(1, "alpha"),
+            candidate(2, "bravo"),
+        ]);
+        assert_eq!(
+            panel.selected_candidate().map(|c| c.label.as_str()),
+            Some("bravo")
+        );
+    }
+
+    #[test]
+    fn a_rows_new_preview_text_shows_at_once() {
+        let mut panel = IvyPanel::new("files", vec![preview_candidate(0, "alpha", "first")]);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+        panel.set_candidates(vec![preview_candidate(0, "alpha", "second")]);
+        match panel.preview_state() {
+            PreviewState::Ready(preview) => assert_eq!(preview.lines, ["second"]),
+            other => panic!("expected the new text at once, got {other:?}"),
+        }
+        assert_eq!(panel.preview_deadline(), None);
     }
 
     #[test]

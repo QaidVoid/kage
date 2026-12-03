@@ -200,7 +200,6 @@ impl App {
             || self.context_menu.is_some()
             || self.settings_overlay.is_some()
             || self.session_tree.is_some()
-            || self.agents_overlay.is_some()
         {
             return;
         }
@@ -891,15 +890,46 @@ impl App {
         None
     }
 
-    /// Open the agents overlay over the main session's agents, with the
-    /// agent on screen selected. A session without agents only says so.
+    /// Open the agents list in the band over the main session's
+    /// agents, with the session on screen selected. A session without
+    /// agents only says so.
     pub(crate) fn open_agents(&mut self) {
-        let rows = self.agents_overlay_rows();
-        if rows.len() < 2 {
+        let rows = self.agents_list_rows();
+        let Some(main) = self.active_session.filter(|_| rows.len() > 1) else {
             self.push_info("no agents in this session yet");
             return;
+        };
+        let summary = crate::overlay::agents::summary(&rows);
+        let candidates = crate::overlay::agents::candidates(&rows, main);
+        self.open_ivy_surface(IvySurface::Agents, &summary, candidates);
+        let shown = CandidatePayload::Text(self.focus.unwrap_or(main).to_string());
+        if let Some(panel) = self.ivy.as_mut() {
+            panel.select_matching(|candidate| candidate.payload == shown);
         }
-        self.agents_overlay = Some(crate::overlay::AgentsOverlay::new(rows, self.focus));
+    }
+
+    /// Rebuild the open agents list from the tree, so states, times and
+    /// usage stay live. An open action menu keeps the rows it was
+    /// opened on.
+    pub(crate) fn refresh_agents_list(&mut self) {
+        let Some(main) = self.active_session else {
+            return;
+        };
+        let open = self.ivy_surface == Some(IvySurface::Agents)
+            && self
+                .ivy
+                .as_ref()
+                .is_some_and(|panel| panel.is_open() && panel.menu().is_none());
+        if !open {
+            return;
+        }
+        let rows = self.agents_list_rows();
+        let summary = crate::overlay::agents::summary(&rows);
+        let candidates = crate::overlay::agents::candidates(&rows, main);
+        if let Some(panel) = self.ivy.as_mut() {
+            panel.set_source(summary);
+            panel.set_candidates(candidates);
+        }
     }
 
     /// Open the todo-list viewer over the transcript's latest
@@ -926,56 +956,6 @@ impl App {
             }
             crate::overlay::OverlayAction::Stay | crate::overlay::OverlayAction::PropagateKey => {}
         }
-    }
-
-    /// Drive the agents overlay. Enter closes it on the selected
-    /// session's view, `x` stops the selected agent and `X` every live
-    /// agent, keeping it open.
-    /// Keys it does not use reach an approval panel under it.
-    pub(crate) fn dispatch_agents_key(
-        &mut self,
-        key: ratatui::crossterm::event::KeyEvent,
-    ) -> Option<AppExit> {
-        let overlay = self.agents_overlay.as_mut()?;
-        match crate::overlay::OverlayWidget::handle_key(overlay, key) {
-            OverlayAction::Stay => {}
-            OverlayAction::PropagateKey => {
-                if self.approval_panel.is_some() {
-                    return self.dispatch_permission_key(key);
-                }
-            }
-            OverlayAction::Close => self.agents_overlay = None,
-            OverlayAction::Resolve(action) => {
-                let session = overlay.selected();
-                match action.as_str() {
-                    Some("open") => {
-                        self.agents_overlay = None;
-                        match session {
-                            Some(session) => self.focus_agent(session),
-                            None => self.set_focus(None),
-                        }
-                    }
-                    Some("stop") => {
-                        let _ = self.send_request(RunRequest::Cancel { session });
-                    }
-                    Some("stop-all") => {
-                        let live: Vec<_> = self
-                            .agents_overlay_rows()
-                            .into_iter()
-                            .filter(|row| row.state.is_live())
-                            .filter_map(|row| row.session)
-                            .collect();
-                        for session in live {
-                            let _ = self.send_request(RunRequest::Cancel {
-                                session: Some(session),
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        None
     }
 
     /// Drive the active plugin dialog overlay (`kage.ui.*`), or the

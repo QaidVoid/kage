@@ -982,7 +982,7 @@ fn a_conversation_selection_drag_continues_across_the_card() {
 }
 
 #[test]
-fn an_agents_modal_cancels_a_card_press_before_the_next_gesture() {
+fn a_modal_cancels_a_card_press_before_the_next_gesture() {
     let (mut app, _rx, events) = app_with_events();
     spawn_agent(&mut app, &events, "agent-call", "explore");
     app.notify("floating card");
@@ -994,8 +994,8 @@ fn an_agents_modal_cancels_a_card_press_before_the_next_gesture() {
         hit.area.as_position(),
     );
     assert_eq!(app.toast_mouse_down, Some(hit.toast_id));
-    app.handle_key(ctrl('t'));
-    assert!(app.agents_overlay.is_some());
+    app.open_help();
+    assert!(app.modal_open());
     let _rows = rendered(&mut app, 80, 24);
     assert!(app.toast_hit.is_none());
     mouse_at(

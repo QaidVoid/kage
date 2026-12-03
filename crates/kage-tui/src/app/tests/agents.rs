@@ -1,5 +1,5 @@
 //! Agent sessions: their buffers, cards, pinned rows, focused views, the
-//! agents overlay and resumed agents.
+//! agents list and resumed agents.
 
 use super::*;
 
@@ -1191,12 +1191,17 @@ fn agents_app() -> (
     (app, rx, events, [general, test, explore])
 }
 
+/// Whether the agents list is open in the band.
+fn agents_list_open(app: &App) -> bool {
+    app.ivy_surface == Some(IvySurface::Agents) && app.ivy_open()
+}
+
 #[test]
-fn agents_overlay_rows_list_the_main_session_then_the_tree() {
+fn agents_list_rows_list_the_main_session_then_the_tree() {
     use crate::overlay::AgentsRowState;
     let (app, _rx, _events, [general, test, explore]) = agents_app();
     let rows: Vec<_> = app
-        .agents_overlay_rows()
+        .agents_list_rows()
         .into_iter()
         .map(|r| (r.session, r.depth, r.name, r.state))
         .collect();
@@ -1217,20 +1222,19 @@ fn agents_overlay_rows_list_the_main_session_then_the_tree() {
 }
 
 #[test]
-fn enter_in_the_agents_overlay_opens_an_agent_or_the_main_view() {
+fn enter_in_the_agents_list_opens_an_agent_or_the_main_view() {
     let (mut app, _rx, _events, [_, _, explore]) = agents_app();
     app.handle_key(ctrl('t'));
-    assert!(app.agents_overlay.is_some());
+    assert!(agents_list_open(&app));
     for _ in 0..3 {
         app.handle_key(code(KeyCode::Down));
     }
     app.handle_key(code(KeyCode::Enter));
-    assert!(app.agents_overlay.is_none());
+    assert!(!agents_list_open(&app));
     assert_eq!(app.focus, Some(explore), "a finished agent opens too");
 
     app.handle_key(ctrl('t'));
-    let overlay = app.agents_overlay.as_ref().unwrap();
-    assert_eq!(overlay.selected(), Some(explore));
+    assert_eq!(app.ivy_selected_value(), Some(explore.to_string()));
     app.handle_key(code(KeyCode::Home));
     app.handle_key(code(KeyCode::Enter));
     assert_eq!(app.focus, None);
@@ -1238,32 +1242,70 @@ fn enter_in_the_agents_overlay_opens_an_agent_or_the_main_view() {
 }
 
 #[test]
-fn x_in_the_agents_overlay_stops_the_selected_agent_and_esc_closes() {
-    let (mut app, rx, _events, [general, _, _]) = agents_app();
+fn the_agents_list_stops_the_selected_agent_once_confirmed() {
+    let (mut app, rx, _events, [general, _, explore]) = agents_app();
     app.handle_key(ctrl('t'));
-    app.handle_key(key('j'));
-    app.handle_key(key('x'));
+    app.handle_key(code(KeyCode::Down));
+    app.handle_key(alt('o'));
+    app.handle_key(code(KeyCode::Down));
+    app.handle_key(code(KeyCode::Enter));
+    assert!(rx_idle(&rx), "stopping asks first");
+    app.handle_key(key('y'));
     assert_eq!(
         rx.try_recv(),
         Ok(RunRequest::Cancel {
             session: Some(general)
         })
     );
-    assert!(app.agents_overlay.is_some(), "stopping keeps the list open");
-    app.handle_key(code(KeyCode::Esc));
-    assert!(app.agents_overlay.is_none());
     assert_eq!(app.focus, None);
-    assert!(rx_idle(&rx));
+
+    app.handle_key(ctrl('t'));
+    let finished = explore.to_string();
+    assert!(
+        app.ivy
+            .as_mut()
+            .unwrap()
+            .select_matching(|candidate| crate::app::ivy::candidate_value(candidate) == finished)
+    );
+    app.handle_key(alt('o'));
+    app.handle_key(code(KeyCode::Down));
+    app.handle_key(code(KeyCode::Enter));
+    app.handle_key(key('y'));
+    assert!(rx_idle(&rx), "a finished agent offers no stop");
 }
 
 #[test]
-fn slash_agents_opens_the_overlay_and_help_lists_its_key() {
+fn the_agents_list_stops_every_live_agent_once_confirmed() {
+    let (mut app, rx, _events, [general, test, _]) = agents_app();
+    app.handle_key(ctrl('t'));
+    app.handle_key(alt('o'));
+    app.handle_key(code(KeyCode::Down));
+    app.handle_key(code(KeyCode::Down));
+    app.handle_key(code(KeyCode::Enter));
+    assert!(rx_idle(&rx), "stopping asks first");
+    app.handle_key(key('y'));
+    let stopped: Vec<_> = rx.try_iter().collect();
+    assert_eq!(
+        stopped,
+        [
+            RunRequest::Cancel {
+                session: Some(general)
+            },
+            RunRequest::Cancel {
+                session: Some(test)
+            },
+        ]
+    );
+}
+
+#[test]
+fn slash_agents_opens_the_agents_list_and_help_lists_its_key() {
     let (mut app, _rx, _events, _) = agents_app();
     let registry: Vec<&CommandSpec> = BUILTIN_COMMANDS.iter().collect();
     let result = app.run_command_validated("agents", &registry);
     assert!(matches!(result, CommandResult::Done(None)), "{result:?}");
-    assert!(app.agents_overlay.is_some());
-    app.agents_overlay = None;
+    assert!(agents_list_open(&app));
+    app.close_ivy();
 
     app.open_help();
     let rows = app.help_overlay.as_ref().unwrap().mapped_rows();
@@ -1271,52 +1313,59 @@ fn slash_agents_opens_the_overlay_and_help_lists_its_key() {
 }
 
 #[test]
-fn a_session_without_agents_opens_no_overlay() {
+fn a_session_without_agents_opens_no_agents_list() {
     let (mut app, _rx, events) = app_with_events();
     feed(&mut app, &events, vec![text_delta("hi")]);
     app.handle_key(ctrl('t'));
-    assert!(app.agents_overlay.is_none());
+    assert!(!agents_list_open(&app));
 }
 
 #[test]
-fn the_agents_overlay_fits_80_by_24_and_stays_live() {
+fn the_agents_list_fits_80_by_24_and_stays_live() {
+    use kage_core::protocol::{HostEvent, Usage};
     let (mut app, _rx, events, [general, _, _]) = agents_app();
     app.handle_key(ctrl('t'));
     let rows = rendered(&mut app, 80, 24);
-    let top = rows.iter().position(|r| r.contains(" agents ")).unwrap();
-    assert!(rows[top].contains("2 running \u{b7} 1 done"), "{rows:#?}");
-    assert!(rows[top + 1].contains("> kage"), "{rows:#?}");
-    assert!(rows[top + 1].contains("idle"), "{rows:#?}");
-    assert!(rows[top + 2].contains("general task"), "{rows:#?}");
-    assert!(rows[top + 3].contains("test "), "{rows:#?}");
-    assert!(rows[top + 4].contains("\u{2022}   explore"), "{rows:#?}");
-    assert!(rows[top + 4].contains("done"), "{rows:#?}");
-    assert!(rows[top + 5].contains("enter to open"), "{rows:#?}");
+    let row = |rows: &[String], text: &str| {
+        rows.iter()
+            .find(|r| r.contains(text))
+            .cloned()
+            .unwrap_or_else(|| panic!("no row with {text}: {rows:#?}"))
+    };
+    assert!(row(&rows, "M-o actions").ends_with("agents \u{b7} 2 running \u{b7} 1 done"));
+    assert!(row(&rows, "main session").starts_with(">   kage"));
+    row(&rows, "  test  run the provider tests");
+    assert!(row(&rows, "explore  explore task").starts_with("  * explore"));
+    row(&rows, "enter to open");
 
+    let usage = Usage {
+        total: kage_core::event::TokenUsage {
+            input: 1_200,
+            output: 300,
+            ..kage_core::event::TokenUsage::default()
+        },
+        cost: 0.05,
+        ..Usage::default()
+    };
     send_to(
         &mut app,
         &events,
         general,
-        vec![shell_start("c1"), permission_request("c1", 5)],
+        vec![
+            HostEvent::UsageUpdated { usage }.into(),
+            shell_start("c1"),
+            permission_request("c1", 5),
+        ],
     );
-    let rows = rendered(&mut app, 80, 24);
+    let rows = rendered(&mut app, 120, 40);
+    let waiting = row(&rows, "general  general task");
+    assert!(waiting.starts_with("  ! general"), "{waiting}");
     assert!(
-        rows.iter().any(|r| r.contains("waiting for approval")),
-        "{rows:#?}"
+        waiting.contains("in 1.2k out 300 \u{b7} $0.05"),
+        "{waiting}"
     );
-    assert!(
-        !rows.iter().any(|r| r.contains("Run this command?")),
-        "the approval panel waits for the overlay to close: {rows:#?}"
-    );
-
-    app.agents_overlay = None;
-    assert!(app.drain_engine_events());
-    let rows = rendered(&mut app, 80, 24);
-    assert!(
-        rows.iter()
-            .any(|r| r.contains("general: general task \u{b7} Run this command?")),
-        "the approval panel shows once the overlay closes: {rows:#?}"
-    );
+    assert!(row(&rows, "M-o actions").contains("1 running \u{b7} 1 waiting \u{b7} 1 done"));
+    row(&rows, "Run this command?");
 }
 
 #[test]
@@ -1432,7 +1481,7 @@ fn finished_agents_leave_a_summary_row_whose_click_opens_the_list() {
         .position(|r| r.contains("1 agent \u{b7} ctrl+t for agents"))
         .expect("summary row missing");
     app.mouse_down(u16::try_from(summary).unwrap(), 10);
-    assert!(app.agents_overlay.is_some(), "the click opens the list");
+    assert!(agents_list_open(&app), "the click opens the list");
 }
 
 #[test]
@@ -1542,7 +1591,7 @@ fn an_agent_stopped_while_queued_times_no_card() {
     // The call row times the tool call itself; the child that never
     // ran contributes no time to any card.
     let row = app
-        .agents_overlay_rows()
+        .agents_list_rows()
         .into_iter()
         .find(|r| r.session == Some(child))
         .unwrap();
@@ -1619,7 +1668,7 @@ fn the_working_row_counts_only_the_agents_directly_under_the_view() {
 }
 
 #[test]
-fn ctrl_t_opens_the_agents_overlay_over_an_approval_that_keeps_its_keys() {
+fn ctrl_t_opens_the_agents_list_over_an_approval_that_answers_once_it_closes() {
     let (mut app, rx, events, [general, _, _]) = agents_app();
     send_to(
         &mut app,
@@ -1629,12 +1678,23 @@ fn ctrl_t_opens_the_agents_overlay_over_an_approval_that_keeps_its_keys() {
     );
     assert!(app.approval_panel.is_some());
     app.handle_key(ctrl('t'));
-    assert!(app.agents_overlay.is_some());
+    assert!(agents_list_open(&app));
     app.handle_key(code(KeyCode::Down));
-    assert_eq!(
-        app.agents_overlay.as_ref().unwrap().selected(),
-        Some(general)
+    assert_eq!(app.ivy_selected_value(), Some(general.to_string()));
+    app.handle_key(key('y'));
+    assert!(resolutions(&rx).is_empty(), "the list takes the keys");
+    let rows = rendered(&mut app, 100, 30);
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("agents \u{b7} 1 running \u{b7} 1 waiting")),
+        "{rows:#?}"
     );
+    assert!(
+        rows.iter().any(|r| r.contains("Run this command?")),
+        "the approval shows under the list: {rows:#?}"
+    );
+    app.handle_key(code(KeyCode::Esc));
+    assert!(!agents_list_open(&app));
     // dispatch_key reads the clock itself, so the guard has to elapse
     // in real time here.
     std::thread::sleep(crate::overlay::approval::TYPE_AHEAD_GUARD);
@@ -1646,7 +1706,6 @@ fn ctrl_t_opens_the_agents_overlay_over_an_approval_that_keeps_its_keys() {
             decision: PermissionDecision::AllowOnce,
         }]
     );
-    assert!(app.agents_overlay.is_some(), "the overlay stays open");
 }
 
 #[test]
@@ -1658,7 +1717,7 @@ fn the_main_row_names_the_first_prompt_until_a_title_arrives() {
         vec![user_message("fix the router\nplease")],
     );
     spawn_agent(&mut app, &events, "a1", "explore");
-    assert_eq!(app.agents_overlay_rows()[0].title, "fix the router");
+    assert_eq!(app.agents_list_rows()[0].title, "fix the router");
 }
 
 /// A resumed main session whose history holds one finished `explore`
@@ -1729,7 +1788,7 @@ fn resumed_app() -> (
 fn a_resumed_session_lists_its_agents_and_opens_them_read_only() {
     use crate::overlay::AgentsRowState;
     let (mut app, rx, _events, child) = resumed_app();
-    let rows = app.agents_overlay_rows();
+    let rows = app.agents_list_rows();
     assert_eq!(rows.len(), 2, "{rows:#?}");
     assert_eq!(rows[1].session, Some(child));
     assert_eq!(rows[1].state, AgentsRowState::Done);
@@ -1822,14 +1881,14 @@ fn a_resume_lists_agents_at_every_depth_with_their_recorded_stats() {
             .into(),
         ],
     );
-    let rows = app.agents_overlay_rows();
+    let rows = app.agents_list_rows();
     let deep = rows
         .iter()
         .find(|row| row.session == Some(grandchild))
         .expect("the agent the child started is listed");
     assert_eq!(deep.depth, 2);
     assert_eq!(deep.title, "map the tests");
-    assert_eq!(deep.tokens, 1_500);
+    assert_eq!(deep.usage.input + deep.usage.output, 1_500);
     assert_eq!(deep.elapsed_ms, Some(4_000));
 }
 
@@ -1899,38 +1958,12 @@ fn a_resume_lists_the_agents_its_compactions_summarized() {
             .into(),
         ],
     );
-    let rows = app.agents_overlay_rows();
+    let rows = app.agents_list_rows();
     let listed = |session| rows.iter().any(|row| row.session == Some(session));
     assert!(listed(child), "the root's compacted agent is listed");
     assert!(
         listed(grandchild),
         "and the one the child's compaction summarized"
-    );
-}
-
-#[test]
-fn the_wheel_moves_the_agents_overlay_and_not_the_transcript() {
-    use ratatui::crossterm::event::{MouseEvent, MouseEventKind};
-    let (mut app, _rx, _events, [_, _, explore]) = agents_app();
-    app.set_scroll(2);
-    app.handle_key(ctrl('t'));
-    let wheel = |kind| MouseEvent {
-        kind,
-        column: 5,
-        row: 5,
-        modifiers: KeyModifiers::NONE,
-    };
-    app.handle_mouse_event(wheel(MouseEventKind::ScrollDown));
-    assert_eq!(
-        app.agents_overlay.as_ref().unwrap().selected(),
-        Some(explore)
-    );
-    app.handle_mouse_event(wheel(MouseEventKind::ScrollUp));
-    assert_eq!(app.agents_overlay.as_ref().unwrap().selected(), None);
-    assert_eq!(
-        lock(&app.buffer).scroll(),
-        Some(2),
-        "the transcript stays put"
     );
 }
 
@@ -1988,9 +2021,25 @@ fn the_footer_counts_the_agents_under_the_viewed_session() {
         viewed.current_context, 20,
         "the context stays the agent's own"
     );
-    let rows = app.agents_overlay_rows();
-    assert_eq!(rows[0].tokens, 100, "the main row shows the main session");
+    let rows = app.agents_list_rows();
+    assert_eq!(
+        rows[0].usage.input, 100,
+        "the main row shows the main session"
+    );
     assert!((rows[0].cost - 1.0).abs() < 1e-9);
+
+    app.set_focus(None);
+    let footer = app.session_usage_snapshot().unwrap();
+    let footer = format!(
+        "{} \u{b7} {}",
+        crate::usage::tokens_label(footer.input_tokens, footer.output_tokens),
+        crate::usage::cost_label(footer.total_cost, footer.cost_status).unwrap()
+    );
+    let summary = crate::overlay::agents::summary(&rows);
+    assert!(
+        summary.ends_with(&footer),
+        "the list adds up to the footer: {summary} vs {footer}"
+    );
 }
 
 /// Run the main session's background `agent` call `call`, which ends
@@ -2147,26 +2196,6 @@ fn a_message_from_the_parent_is_a_row_in_the_agent_view() {
             if kind == "kage:mail" && text == "< message from kage: also run the doc tests"),
         "{last:?}"
     );
-}
-
-#[test]
-fn shift_x_in_the_agents_overlay_stops_every_live_agent() {
-    let (mut app, rx, _events, [general, test, _]) = agents_app();
-    app.handle_key(ctrl('t'));
-    app.handle_key(key('X'));
-    let stopped: Vec<_> = rx.try_iter().collect();
-    assert_eq!(
-        stopped,
-        [
-            RunRequest::Cancel {
-                session: Some(general)
-            },
-            RunRequest::Cancel {
-                session: Some(test)
-            },
-        ]
-    );
-    assert!(app.agents_overlay.is_some());
 }
 
 /// A stored transcript with one user prompt, as the loader reads it.
@@ -2690,7 +2719,7 @@ fn usage_updates_preserve_cost_quality_in_focused_and_aggregate_views() {
     let total = app.session_usage_snapshot().unwrap();
     assert!((total.total_cost - 1.5).abs() < f64::EPSILON);
     assert_eq!(total.cost_status, CostStatus::Incomplete);
-    let rows = app.agents_overlay_rows();
+    let rows = app.agents_list_rows();
     assert_eq!(rows[0].cost_status, CostStatus::Estimated);
     assert_eq!(rows[1].cost_status, CostStatus::Recorded);
     assert_eq!(rows[2].cost_status, CostStatus::Incomplete);

@@ -324,6 +324,33 @@ impl App {
                 }
                 self.insert_ivy_text(&value);
             }
+            IvyAction::OpenAgent => {
+                self.close_ivy();
+                match self.listed_session(&value) {
+                    Some(session) if Some(session) == self.active_session => self.set_focus(None),
+                    Some(session) => self.focus_agent(session),
+                    None => self.notify("the agent is no longer listed"),
+                }
+            }
+            IvyAction::StopAgent => {
+                if let Some(session) = self.listed_session(&value) {
+                    let session = (Some(session) != self.active_session).then_some(session);
+                    let _ = self.send_request(RunRequest::Cancel { session });
+                }
+            }
+            IvyAction::StopAllAgents => {
+                let live: Vec<_> = self
+                    .agents_list_rows()
+                    .into_iter()
+                    .filter(|row| row.state.is_live())
+                    .filter_map(|row| row.session)
+                    .collect();
+                for session in live {
+                    let _ = self.send_request(RunRequest::Cancel {
+                        session: Some(session),
+                    });
+                }
+            }
             IvyAction::ShowMcpStatus
             | IvyAction::ShowModel
             | IvyAction::ShowMode
@@ -335,8 +362,23 @@ impl App {
                     .unwrap_or_else(|| candidate.label.clone());
                 self.notify(detail);
             }
-            _ => self.notify(format!("{} is not available here", action.label())),
         }
+    }
+}
+
+impl App {
+    /// The session an agents-list row names by its id: the main session
+    /// or an agent under it.
+    fn listed_session(&self, id: &str) -> Option<kage_core::SessionId> {
+        let main = self.active_session?;
+        if main.to_string() == id {
+            return Some(main);
+        }
+        self.agents
+            .under(main)
+            .into_iter()
+            .map(|(_, node)| node.session)
+            .find(|session| session.to_string() == id)
     }
 }
 

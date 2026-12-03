@@ -511,7 +511,7 @@ are not mappings. Shadow them with `"<Nop>"` instead.
 
 **Since API 2.** Built-in actions to use as an rhs, such as
 `kage.action.OpenModelPicker` or `kage.action.FoldAll`.
-`kage.action.OpenAgents` opens the agents overlay, mapped to `<C-t>`
+`kage.action.OpenAgents` opens the agents list, mapped to `<C-t>`
 by default. `kage.action.scroll(n)` scrolls by `n` lines. See
 [lua config](/guide/lua-config#rhs) for the full list.
 

@@ -136,7 +136,7 @@ else lists under `commandcode`. Models are addressed as
 `commandcode/gpt-6-astra` or `commandcode-claude/claude-sonnet-5-5`.
 
 Command Code is subscription-based, so its models carry no per-token
-pricing: the footer and the agents overlay show no dollar amount for
+pricing: the footer and the agents list show no dollar amount for
 them. The model list is rebuilt on a schedule from Command Code's
 published model list (which models exist, their names, context
 windows and wire placement) and the official `command-code` CLI
@@ -385,7 +385,7 @@ since kage has no catalog entry for it:
   input rate and cache writes at the output rate. Every price must be
   a finite number and not negative, or kage refuses to start. A model
   without `cost` has no known price. Its cost counts as zero, so the
-  footer and the agents overlay show no dollar amount for it.
+  footer and the agents list show no dollar amount for it.
 
 A model with neither `reasoning` nor `efforts` sends a level you pick
 unchanged, and no level while thinking is automatic.

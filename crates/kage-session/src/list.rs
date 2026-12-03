@@ -249,6 +249,9 @@ impl SessionCache {
         let mut imported = false;
         if !self.loaded {
             self.catalog = crate::catalog::Catalog::open(dir)?;
+            if let Some(catalog) = &self.catalog {
+                catalog.wait_briefly();
+            }
             self.loaded = true;
             match self.catalog.as_ref().map(crate::catalog::Catalog::rows) {
                 Some(Ok(rows)) => self.by_path = rows,
@@ -289,8 +292,9 @@ impl SessionCache {
 
     /// Writes the rows of `changed` and drops those of `removed` in the
     /// catalog. A catalog found corrupt is rebuilt with every row this
-    /// cache holds. Any other failure only costs the next process a
-    /// rescan. The legacy index goes once the rows `imported` from it are
+    /// cache holds. Any other failure, such as another process holding
+    /// the write lock past [`crate::catalog::Catalog::wait_briefly`], only
+    /// costs the next process a rescan of those files. The legacy index goes once the rows `imported` from it are
     /// stored.
     fn store(&mut self, dir: &Path, changed: &[PathBuf], removed: &[PathBuf], imported: bool) {
         let Some(catalog) = self.catalog.as_mut() else {
@@ -863,6 +867,31 @@ mod tests {
             );
             std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+    }
+
+    #[test]
+    fn a_listing_does_not_wait_on_another_process_writing_the_catalog() {
+        let dir = tempdir().unwrap();
+        let a = write_session(dir.path(), "a.jsonl", "ask one");
+        write_session(dir.path(), "b.jsonl", "ask two");
+        list(dir.path()).unwrap();
+        let writer = rusqlite::Connection::open(dir.path().join(crate::CATALOG_FILE)).unwrap();
+        writer
+            .execute_batch("BEGIN IMMEDIATE; DELETE FROM scan;")
+            .unwrap();
+        let mut file = std::fs::OpenOptions::new().append(true).open(&a).unwrap();
+        std::io::Write::write_all(&mut file, b"\n").unwrap();
+        drop(file);
+
+        let started = std::time::Instant::now();
+        assert_eq!(list(dir.path()).unwrap().len(), 2);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the listing waited {:?} for the lock",
+            started.elapsed()
+        );
+        writer.execute_batch("COMMIT").unwrap();
+        assert_eq!(list(dir.path()).unwrap().len(), 2);
     }
 
     #[test]

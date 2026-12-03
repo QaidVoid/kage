@@ -25,6 +25,10 @@ use crate::list::SessionSummary;
 /// extension keep it out of every scan for session files.
 pub const CATALOG_FILE: &str = ".session-catalog.db";
 
+/// How long a listing waits for another process's write to finish
+/// before it skips storing its rows (see [`Catalog::wait_briefly`]).
+const LISTING_WAIT: Duration = Duration::from_millis(50);
+
 /// The catalog file of kage 0.7.0 and the builds before this one. Those
 /// builds drop every row of a catalog whose schema is not theirs, so a
 /// shared host still running one would wipe this build's catalog and cost
@@ -308,6 +312,14 @@ impl Catalog {
             out.insert(PathBuf::from(path), (size, mtime.map(from_nanos), summary));
         }
         Ok(out)
+    }
+
+    /// Makes this connection give up after [`LISTING_WAIT`] when another
+    /// process holds the write lock, instead of the usual five seconds. A
+    /// listing writes rows only to spare the next process a rescan of the
+    /// files that changed, which is not worth stalling a picker for.
+    pub(crate) fn wait_briefly(&self) {
+        let _ = self.conn.busy_timeout(LISTING_WAIT);
     }
 
     /// Stores the rows of `changed` and drops those of `removed`, in one

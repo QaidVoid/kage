@@ -1726,6 +1726,23 @@ fn typing_after_submit_is_still_undoable() {
 }
 
 #[test]
+fn swapping_the_draft_leaves_visual_so_an_operator_cannot_cut_the_new_one() {
+    let mut state = InputState::new();
+    state.paste("old view");
+    state.handle_key(key(KeyCode::Esc));
+    state.handle_key(key(KeyCode::Char('0')));
+    state.handle_key(key(KeyCode::Char('v')));
+    assert_eq!(state.mode(), Mode::Visual);
+
+    let mut other = Draft::new();
+    other.text = "keep me".into();
+    let _ = state.swap_draft(other);
+    assert_eq!(state.mode(), Mode::Normal);
+    state.handle_key(key(KeyCode::Char('d')));
+    assert_eq!(state.text(), "keep me");
+}
+
+#[test]
 fn swap_draft_moves_the_register_and_kill_ring_with_the_view() {
     let mut a = InputState::new();
     let mut b = InputState::new();

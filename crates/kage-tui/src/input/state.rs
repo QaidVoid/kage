@@ -177,8 +177,8 @@ impl InputState {
     }
 
     /// Put `draft` in the editor and return the draft it held. A
-    /// pending command, an input selection and history browsing start
-    /// over. The whole per-view [`Draft`] swaps as one unit, so no
+    /// pending command, an input selection (Visual mode included) and
+    /// history browsing start over. The whole per-view [`Draft`] swaps as one unit, so no
     /// field can be forgotten on a new addition.
     pub(crate) fn swap_draft(&mut self, draft: Draft) -> Draft {
         self.pending = None;
@@ -186,7 +186,7 @@ impl InputState {
         self.pending_count = None;
         self.pending_op_count = None;
         self.pending_replace = None;
-        self.visual_anchor = None;
+        self.drop_input_visual();
         self.reset_history_navigation();
         std::mem::replace(&mut self.content, draft)
     }

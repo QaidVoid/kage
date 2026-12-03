@@ -367,7 +367,8 @@ impl App {
             | HostEvent::CompactionEnded
             | HostEvent::TitleChanged { .. }
             | HostEvent::AgentSpawned { .. }
-            | HostEvent::AgentPaused { .. } => {}
+            | HostEvent::AgentPaused { .. }
+            | HostEvent::RunTime { .. } => {}
         }
     }
 
@@ -576,7 +577,7 @@ impl App {
                 self.set_card_phase(session, ToolPhase::Queued);
                 true
             }
-            HostEvent::UsageUpdated { .. } => true,
+            HostEvent::UsageUpdated { .. } | HostEvent::RunTime { .. } => true,
             // Handled before this dispatch, in `apply_envelope`.
             HostEvent::PromptWithdrawn { .. }
             | HostEvent::Undone { .. }

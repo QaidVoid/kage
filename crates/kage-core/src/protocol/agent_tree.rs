@@ -162,6 +162,12 @@ impl AgentTree {
             }
             Event::Host(HostEvent::StateChanged { state }) => node.model.clone_from(&state.model),
             Event::Host(HostEvent::UsageUpdated { usage }) => node.usage = *usage,
+            Event::Host(HostEvent::RunTime { ms }) => {
+                node.took = Some(Duration::from_millis(*ms));
+                if node.started.is_some() {
+                    node.started = Some(Instant::now());
+                }
+            }
             Event::Host(HostEvent::PermissionRequested { .. }) => node.waiting += 1,
             Event::Host(HostEvent::PermissionResolved { .. }) => {
                 node.waiting = node.waiting.saturating_sub(1);
@@ -544,6 +550,31 @@ mod tests {
         let node = tree.get(child).unwrap();
         assert_eq!(node.tool_calls, 1);
         assert_eq!(node.last_tool.as_ref().unwrap().1["path"], "src/lib.rs");
+    }
+
+    #[test]
+    fn a_reported_run_time_replaces_the_clients_own_count() {
+        let mut tree = AgentTree::default();
+        let root = SessionId::new();
+        let child = spawn(&mut tree, root, "explore");
+        tree.apply(&envelope(child, HostEvent::RunStarted));
+        tree.apply(&envelope(child, HostEvent::RunTime { ms: 60_000 }));
+        let running = tree.get(child).unwrap().elapsed().unwrap();
+        assert!(running >= Duration::from_secs(60), "{running:?}");
+        assert!(running < Duration::from_secs(61), "{running:?}");
+
+        let finished = spawn(&mut tree, root, "general");
+        tree.apply(&envelope(finished, HostEvent::RunTime { ms: 4_200 }));
+        tree.apply(&envelope(
+            finished,
+            HostEvent::RunEnded {
+                outcome: RunOutcome::Completed,
+            },
+        ));
+        assert_eq!(
+            tree.get(finished).unwrap().elapsed(),
+            Some(Duration::from_millis(4_200))
+        );
     }
 
     #[test]

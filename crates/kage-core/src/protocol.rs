@@ -168,6 +168,14 @@ pub enum HostEvent {
         /// Current usage totals.
         usage: Usage,
     },
+    /// How long the session's runs have taken so far, the run in flight
+    /// included, as the host that runs it measured. Sent where the host
+    /// is another process, so its clock stands in for the client's.
+    /// Durable.
+    RunTime {
+        /// Milliseconds spent running.
+        ms: u64,
+    },
     /// A tool call needs an interactive decision. Answer with
     /// [`CommandKind::ResolvePermission`]. Durable.
     PermissionRequested {
@@ -1214,6 +1222,7 @@ mod tests {
                     mode_value: None,
                 },
             },
+            HostEvent::RunTime { ms: 4_200 },
             HostEvent::UsageUpdated {
                 usage: Usage {
                     total: TokenUsage {

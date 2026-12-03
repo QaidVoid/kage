@@ -2900,21 +2900,23 @@ impl Pump {
         }
     }
 
-    /// Refreshes a child's model, usage and transcript. Its parent
-    /// announces the run lifetime independently of provider turns.
+    /// Refreshes a child's model, usage, run time and transcript. Its
+    /// parent announces the run lifetime independently of provider
+    /// turns, and reports the child's totals and run time with every
+    /// change, live, restored or attached alike. The child's own
+    /// `usage_update`s add its context fill while it streams.
     fn child_sync(&mut self, wire: &str) {
         let Some(track) = self.children.get(wire) else {
             return;
         };
         let (app, working) = (track.app, track.running);
-        // A child has no config options of its own; its parent's
-        // `subagent_update` names the model it runs.
-        let listed = self
+        let (listed, reported) = self
             .store
             .state()
             .session(&track.parent)
             .and_then(|parent| parent.agents.get(wire))
-            .and_then(|agent| agent.model.clone());
+            .map(|agent| (agent.model.clone(), agent.usage.clone()))
+            .unwrap_or_default();
         let snapshot = self.store.state().session(wire).map(|session| {
             (
                 session
@@ -2941,12 +2943,21 @@ impl Pump {
                 },
             );
         }
-        self.publish_on(
-            app,
-            HostEvent::UsageUpdated {
-                usage: Self::usage_of(&usage),
-            },
-        );
+        let mut usage = Self::usage_of(&usage);
+        if let Some(reported) = &reported {
+            usage.total = kage_core::TokenUsage {
+                input: reported.input,
+                output: reported.output,
+                cache_read: reported.cache_read,
+                cache_write: reported.cache_write,
+            };
+            usage.cost = reported.cost;
+            usage.cost_status = Self::cost_status_of(reported.cost_status);
+        }
+        self.publish_on(app, HostEvent::UsageUpdated { usage });
+        if let Some(ms) = reported.and_then(|reported| reported.run_ms) {
+            self.publish_on(app, HostEvent::RunTime { ms });
+        }
         self.child_transcript(wire);
     }
 
@@ -3096,7 +3107,7 @@ impl Pump {
             );
             let track = self.children.get_mut(wire).expect("mapped above");
             let app = track.app;
-            let starting = !track.running && (!terminal || !track.ended);
+            let starting = !track.running && !terminal;
             let restarting = starting && track.ended;
             if starting {
                 track.running = true;
@@ -3663,21 +3674,27 @@ impl Pump {
             context_used: usage.used,
             context_window: usage.size,
             cost: usage.cost.as_ref().map_or(0.0, |cost| cost.amount),
-            cost_status: match usage.cost_status() {
-                _ if usage.cost.is_none()
-                    && (usage.used > 0
-                        || tokens.input > 0
-                        || tokens.output > 0
-                        || tokens.cache_read > 0
-                        || tokens.cache_write > 0) =>
-                {
-                    kage_core::CostStatus::Incomplete
-                }
-                kage_client::wire::CostStatus::Recorded => kage_core::CostStatus::Recorded,
-                kage_client::wire::CostStatus::Estimated => kage_core::CostStatus::Estimated,
-                kage_client::wire::CostStatus::Incomplete => kage_core::CostStatus::Incomplete,
+            cost_status: if usage.cost.is_none()
+                && (usage.used > 0
+                    || tokens.input > 0
+                    || tokens.output > 0
+                    || tokens.cache_read > 0
+                    || tokens.cache_write > 0)
+            {
+                kage_core::CostStatus::Incomplete
+            } else {
+                Self::cost_status_of(usage.cost_status())
             },
             context_estimated: false,
+        }
+    }
+
+    /// The App's cost status for a wire one.
+    fn cost_status_of(status: kage_client::wire::CostStatus) -> kage_core::CostStatus {
+        match status {
+            kage_client::wire::CostStatus::Recorded => kage_core::CostStatus::Recorded,
+            kage_client::wire::CostStatus::Estimated => kage_core::CostStatus::Estimated,
+            kage_client::wire::CostStatus::Incomplete => kage_core::CostStatus::Incomplete,
         }
     }
 
@@ -8093,6 +8110,65 @@ mod tests {
     }
 
     #[test]
+    fn a_restored_agent_takes_the_totals_and_run_time_its_parent_reports() {
+        let (mut pump, app, _dialogs, _feed, dir) = test_pump();
+        let child = announced_child(
+            &mut pump,
+            &app,
+            &serde_json::json!({
+                "state": "completed",
+                "model": "mock/m",
+                "usage": {
+                    "input": 120,
+                    "output": 30,
+                    "cacheRead": 400,
+                    "cost": 0.5,
+                    "costStatus": "estimated",
+                    "runMs": 4200
+                }
+            }),
+        );
+        let events: Vec<_> = app
+            .try_iter()
+            .filter(|envelope| envelope.session == child)
+            .map(|envelope| envelope.event)
+            .collect();
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                kage_core::protocol::Event::Host(HostEvent::RunStarted)
+            )),
+            "a finished agent never reads as running: {events:?}"
+        );
+        let usage = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                kage_core::protocol::Event::Host(HostEvent::UsageUpdated { usage }) => Some(*usage),
+                _ => None,
+            })
+            .expect("the reported totals reach the agent");
+        assert_eq!(
+            (
+                usage.total.input,
+                usage.total.output,
+                usage.total.cache_read
+            ),
+            (120, 30, 400)
+        );
+        assert!((usage.cost - 0.5).abs() < 1e-9);
+        assert_eq!(usage.cost_status, kage_core::CostStatus::Estimated);
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                kage_core::protocol::Event::Host(HostEvent::RunTime { ms: 4200 })
+            )),
+            "{events:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_agent_announced_finished_replays_and_settles() {
         let (mut pump, app, _dialogs, _feed, dir) = test_pump();
         // The child's whole turn arrives before its announcement, as
@@ -8121,7 +8197,6 @@ mod tests {
         assert_eq!(
             agent_events(&app, child),
             [
-                "runstart",
                 "start:ls",
                 "end:main.rs\nlib.rs",
                 "text:Listed both.",

@@ -2914,7 +2914,7 @@ fn session_op_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
             }
         }
         Pending::Undo { session_id } | Pending::Rewind { session_id } => {
-            match answer::<SessionUndoResponse>(id, result, "_kage/session/undo result") {
+            match answer::<SessionUndoResponse>(id, result, "_kage/session/undo or rewind result") {
                 Err(failed) => failed,
                 Ok(undone) => vec![Change::Undone {
                     session_id,

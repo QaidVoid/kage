@@ -4725,8 +4725,8 @@ impl Pump {
     }
 
     /// Answers the App's undo, rewind, prompt list, fork and delete as
-    /// the engine path did. A rewind or prompt list about a session the
-    /// App left is dropped, but the prompt an undo removed there still
+    /// the engine path did. A prompt list about a session the App left
+    /// is dropped, but the prompt an undo or rewind removed there still
     /// goes back to the editor: it is the user's text.
     fn session_op_answered(&mut self, change: Change) {
         match change {

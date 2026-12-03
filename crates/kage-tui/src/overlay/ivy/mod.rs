@@ -175,9 +175,11 @@ impl IvyPanel {
     /// Makes the list keyed: plain keys act instead of filtering. `j`
     /// and `k` move, and an action's [`Action::key`] runs it on the
     /// selected row. `/` starts filtering, and `esc` then clears the
-    /// filter and returns to the keys.
+    /// filter and returns to the keys. A filter already running stays.
     pub fn set_keyed(&mut self) {
-        self.typing = Typing::Keys;
+        if self.typing == Typing::Filter {
+            self.typing = Typing::Keys;
+        }
     }
 
     /// Whether typed keys go to the filter: always, unless the list is

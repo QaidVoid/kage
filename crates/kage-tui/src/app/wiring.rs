@@ -245,9 +245,8 @@ impl App {
     /// host has not registered one. While an agent is on screen, its
     /// own model, thinking level and usage stand in for the main
     /// session's, so the statusline describes the conversation being
-    /// viewed. Tokens and
-    /// cost also count every agent under the viewed session; the
-    /// context fill stays its own.
+    /// viewed. Tokens and cost also count every agent under the viewed
+    /// session; the context fill stays its own.
     pub(crate) fn session_usage_snapshot(&self) -> Option<crate::usage::SessionUsage> {
         let mut usage = self.main_usage()?;
         if let Some(node) = self.focus.and_then(|session| self.agents.get(session)) {

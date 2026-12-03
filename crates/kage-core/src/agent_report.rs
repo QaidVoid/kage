@@ -8,8 +8,8 @@
 //!
 //! ```text
 //! <agent name="general" session="01K6..." state="completed" model="anthropic/claude"
-//!   thinking="high" tools="3" in="1200" out="300" cache_read="0" cache_write="0"
-//!   cost="0.0120" ctx="4000" win="200000" run_ms="4200">
+//!   tools="3" in="1200" out="300" cache_read="0" cache_write="0"
+//!   cost="0.0120" ctx="4000" win="200000" thinking="high" run_ms="4200">
 //! the reply
 //! </agent>
 //! ```

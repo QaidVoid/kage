@@ -815,6 +815,56 @@ mod tests {
             .unwrap()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_catalog_of_older_builds_seeds_ours_once_and_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let a = write_session(dir.path(), "a.jsonl", "ask one");
+        write_session(dir.path(), "b.jsonl", "ask two");
+        list(dir.path()).unwrap();
+        let ours = dir.path().join(crate::CATALOG_FILE);
+        let shared = dir.path().join(".catalog.db");
+        let seeded = rusqlite::Connection::open(&ours).unwrap();
+        seeded
+            .execute("VACUUM INTO ?1", [shared.to_str().unwrap()])
+            .unwrap();
+        drop(seeded);
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = ours.clone().into_os_string();
+            name.push(suffix);
+            let _ = std::fs::remove_file(name);
+        }
+
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::File::open(&a).is_err();
+        assert_eq!(
+            list(dir.path()).unwrap().len(),
+            2,
+            "the seeded rows answer without reading the files"
+        );
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(ours.exists(), "this build keeps a catalog of its own");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.contains(".seed-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        std::fs::remove_file(&shared).unwrap();
+        if unreadable {
+            std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
+            assert_eq!(
+                SessionCache::default().list(dir.path()).unwrap().len(),
+                2,
+                "an older build wiping its file leaves ours whole"
+            );
+            std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
     #[test]
     fn the_catalog_carries_summaries_across_caches_and_drops_deleted_files() {
         let dir = tempdir().unwrap();

@@ -2,6 +2,10 @@
 //! `SQLite` database beside the sessions ([`CATALOG_FILE`]) and keyed by each
 //! file's length and mtime.
 //!
+//! Older builds kept the catalog in another file and wiped any catalog of a
+//! schema not their own, so this build seeds its own file from theirs once
+//! and leaves theirs alone.
+//!
 //! Everything in it is derived from the session files. A corrupt or
 //! other-version catalog is rebuilt from them, and one that cannot be
 //! opened at all only costs a rescan. Several kage processes share it:
@@ -19,7 +23,14 @@ use crate::list::SessionSummary;
 
 /// The catalog database in a sessions directory. The leading dot and the
 /// extension keep it out of every scan for session files.
-pub const CATALOG_FILE: &str = ".catalog.db";
+pub const CATALOG_FILE: &str = ".session-catalog.db";
+
+/// The catalog file of kage 0.7.0 and the builds before this one. Those
+/// builds drop every row of a catalog whose schema is not theirs, so a
+/// shared host still running one would wipe this build's catalog and cost
+/// it a rescan of every session file. This build keeps a file of its own
+/// and only seeds it from this one, once.
+const SHARED_CATALOG_FILE: &str = ".catalog.db";
 
 /// The schema this build writes. An older catalog is migrated forward
 /// one step at a time; a newer one is refused. Bump it when the table
@@ -157,6 +168,9 @@ impl Catalog {
     /// being rebuilt.
     pub(crate) fn open(dir: &Path) -> Result<Option<Self>, SessionError> {
         let path = dir.join(CATALOG_FILE);
+        if !path.exists() {
+            seed_from_shared(dir, &path);
+        }
         match Self::open_at(&path) {
             Ok(catalog) => Ok(Some(catalog)),
             Err(OpenError::Newer(found)) => Err(SessionError::CatalogVersion {
@@ -617,6 +631,44 @@ fn from_nanos(nanos: i64) -> SystemTime {
 /// Creates the empty catalog file readable by the owner only, before
 /// `SQLite` opens it: the catalog quotes prompts. `SQLite` gives the `-wal`
 /// and `-shm` files it creates later the same permissions.
+/// Copies the [`SHARED_CATALOG_FILE`] of `dir` to `path`, so moving to a
+/// file of its own costs no rescan. Only a catalog of a schema this build
+/// migrates from is copied. The copy is written beside `path` and linked
+/// into place, so two processes seeding at once cannot clobber each
+/// other's catalog. A failed copy leaves nothing behind and only costs
+/// that rescan.
+fn seed_from_shared(dir: &Path, path: &Path) {
+    let shared = dir.join(SHARED_CATALOG_FILE);
+    if !shared.exists() {
+        return;
+    }
+    let Ok(source) = Connection::open_with_flags(
+        &shared,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return;
+    };
+    let _ = source.busy_timeout(Duration::from_secs(5));
+    let version = source
+        .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
+        .unwrap_or_default();
+    if !(2..=SCHEMA_VERSION).contains(&version) {
+        return;
+    }
+    let mut seed = path.to_path_buf().into_os_string();
+    seed.push(format!(".seed-{}", std::process::id()));
+    let seed = PathBuf::from(seed);
+    let _ = std::fs::remove_file(&seed);
+    let Some(target) = seed.to_str() else {
+        return;
+    };
+    if source.execute("VACUUM INTO ?1", [target]).is_ok() {
+        restrict(&seed);
+        let _ = std::fs::hard_link(&seed, path);
+    }
+    let _ = std::fs::remove_file(&seed);
+}
+
 fn create_private(path: &Path) {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

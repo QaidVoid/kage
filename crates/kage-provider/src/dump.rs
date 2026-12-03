@@ -10,7 +10,9 @@
 //! and time since the connection opened. Bodies are written as sent,
 //! so a zstd-compressed request body stays compressed.
 //!
-//! The dump holds credentials such as `Authorization` headers verbatim.
+//! The dump holds credentials such as `Authorization` headers verbatim,
+//! and through a proxy also the proxy URL with any user and password in
+//! it and the `Proxy-Authorization` header.
 //! Files are created readable by the owner alone on Unix.
 //!
 //! With the variable unset, a connection pays one check of a cached
@@ -577,6 +579,7 @@ mod tests {
 
     fn agent(dir: &Path) -> ureq::Agent {
         let config = ureq::Agent::config_builder()
+            .proxy(None)
             .timeout_global(Some(Duration::from_secs(5)))
             .http_status_as_error(false)
             .build();

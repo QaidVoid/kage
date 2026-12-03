@@ -3075,6 +3075,91 @@ fn a_new_session_lists_model_thinking_and_mode() {
     );
 }
 
+/// A provider that declares models with their thinking, like a custom
+/// provider from config.
+#[derive(Debug)]
+struct Declared {
+    mock: kage_provider::testing::MockProvider,
+    models: Vec<kage_provider::ProviderModel>,
+}
+
+impl kage_provider::Provider for Declared {
+    fn metadata(&self) -> &kage_provider::ProviderMetadata {
+        self.mock.metadata()
+    }
+
+    fn stream(
+        &self,
+        req: kage_provider::StreamRequest,
+        cancel: &kage_core::CancelFlag,
+    ) -> Result<kage_provider::EventStream, kage_provider::ProviderError> {
+        self.mock.stream(req, cancel)
+    }
+
+    fn models(&self) -> Vec<kage_provider::ProviderModel> {
+        self.models.clone()
+    }
+}
+
+#[test]
+fn switching_the_model_offers_the_new_models_thinking_levels() {
+    use kage_core::{Effort, Efforts, Reasoning};
+    let model = |id: &str, efforts: &[Effort]| kage_provider::ProviderModel {
+        id: id.into(),
+        reasoning: Reasoning::Effort {
+            efforts: Efforts::of(efforts),
+            toggle: false,
+        },
+        ..kage_provider::ProviderModel::default()
+    };
+    let registry = ProviderRegistry::new().with(std::sync::Arc::new(Declared {
+        mock: kage_provider::testing::MockProvider::replaying(Vec::new()),
+        models: vec![
+            model("max", &[Effort::Max]),
+            model("medium", &[Effort::Medium]),
+        ],
+    }));
+    let mut settings = Settings {
+        model: "mock/max".into(),
+        thinking: None,
+        levels: vec![ThinkingLevel::Max],
+        mode: None,
+        plan: false,
+        swarm: false,
+        goal: None,
+    };
+    settings.apply(&[], &registry, "thinking", "max").unwrap();
+    assert_eq!(
+        settings
+            .apply(&[], &registry, "model", "mock/medium")
+            .unwrap(),
+        [
+            CommandKind::SetModel {
+                model: "mock/medium".into()
+            },
+            CommandKind::SetThinking { level: None },
+        ],
+        "a level the new model refuses goes back to auto"
+    );
+    assert_eq!(settings.levels, [ThinkingLevel::Medium]);
+    assert_eq!(settings.thinking, None);
+    let offered: Vec<String> = config_options(&[], &settings)[1]
+        .options
+        .iter()
+        .map(|o| o.value.clone())
+        .collect();
+    assert_eq!(offered, ["default", "medium"]);
+    assert!(settings.apply(&[], &registry, "thinking", "max").is_err());
+    assert_eq!(
+        settings
+            .apply(&[], &registry, "thinking", "medium")
+            .unwrap(),
+        [CommandKind::SetThinking {
+            level: Some(ThinkingLevel::Medium)
+        }]
+    );
+}
+
 #[test]
 fn the_thinking_option_offers_default_and_the_model_levels() {
     use ThinkingLevel::{High, Low};

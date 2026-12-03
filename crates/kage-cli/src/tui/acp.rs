@@ -3623,10 +3623,12 @@ impl Pump {
             Vec::new()
         };
         let input = crate::runtime_env::input_for(&self.registry, &model);
+        let thinking_effective =
+            crate::runtime_env::reasoning_for(&self.registry, &model).resolve(thinking);
         SessionState {
             model,
             thinking,
-            thinking_effective: thinking,
+            thinking_effective,
             thinking_levels,
             input,
             permission_mode,

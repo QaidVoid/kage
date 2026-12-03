@@ -148,7 +148,9 @@ impl Settings {
     }
 
     /// Sets option `id` to `value` and returns the engine commands that
-    /// make the same change, in order. `models` are the models the
+    /// make the same change, in order. A new model brings the thinking
+    /// levels it accepts, and a chosen level it refuses goes back to
+    /// auto, which sends the nearest one it takes. `models` are the models the
     /// client may pick and `registry` the providers in effect: a model
     /// the list does not name yet is still accepted when `registry`
     /// can run it, so a list that lags the providers never refuses a
@@ -181,9 +183,17 @@ impl Settings {
                     ));
                 }
                 value.clone_into(&mut self.model);
-                Ok(vec![CommandKind::SetModel {
+                self.levels = crate::runtime_env::reasoning_for(registry, value).levels();
+                let mut commands = vec![CommandKind::SetModel {
                     model: value.to_owned(),
-                }])
+                }];
+                let refused =
+                    |level: &ThinkingLevel| !self.levels.is_empty() && !self.levels.contains(level);
+                if self.thinking.as_ref().is_some_and(refused) {
+                    self.thinking = None;
+                    commands.push(CommandKind::SetThinking { level: None });
+                }
+                Ok(commands)
             }
             "thinking" => {
                 let level = if value == AUTO_THINKING {

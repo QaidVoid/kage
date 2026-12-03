@@ -62,13 +62,34 @@ pub struct PermissionsConfig {
     /// the wildcard. Servers matching neither ask.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp: BTreeMap<String, PermissionAction>,
+    /// Directories outside the working directory that `write` and
+    /// `edit` change without asking, as absolute or `~` paths. Secret
+    /// files inside them stay refused like anywhere else.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra_dirs: Vec<String>,
 }
 
 impl PermissionsConfig {
-    /// Whether the table carries no tool or MCP rules.
+    /// Whether the table carries no tool or MCP rules and no extra
+    /// directories.
     #[must_use]
     pub fn is_default(&self) -> bool {
-        self.tools.is_empty() && self.mcp.is_empty()
+        self.tools.is_empty() && self.mcp.is_empty() && self.extra_dirs.is_empty()
+    }
+
+    /// The [`Self::extra_dirs`] that exist, `~` expanded and resolved
+    /// through symlinks, so a write is compared against where each
+    /// directory really is. A directory that does not exist is skipped.
+    #[must_use]
+    pub fn extra_roots(&self) -> Vec<std::path::PathBuf> {
+        self.extra_dirs
+            .iter()
+            .filter_map(|dir| {
+                crate::fsutil::expand_tilde(std::path::Path::new(dir))
+                    .canonicalize()
+                    .ok()
+            })
+            .collect()
     }
 
     /// The action for a tool of MCP server `server` that has no
@@ -84,12 +105,20 @@ impl PermissionsConfig {
 
     /// Reject structurally broken configuration so `kage` refuses to
     /// start on rules it would silently misapply: empty tool names
-    /// and server names, and empty or uncompilable glob patterns.
+    /// and server names, empty or uncompilable glob patterns, and extra
+    /// directories that are not absolute or `~` paths.
     ///
     /// # Errors
     ///
     /// A [`crate::error::Error`] describing the first problem found.
     pub fn validate(&self) -> Result<(), crate::error::Error> {
+        for dir in &self.extra_dirs {
+            if !crate::fsutil::expand_tilde(std::path::Path::new(dir)).is_absolute() {
+                return Err(config_error(format!(
+                    "[permissions] extra_dirs entry `{dir}` must be an absolute or `~` path"
+                )));
+            }
+        }
         if self.mcp.contains_key("") {
             return Err(config_error(
                 "[permissions.mcp] keys must be non-empty server names".to_owned(),
@@ -259,6 +288,7 @@ mod tests {
             )]
             .into_iter()
             .collect(),
+            ..PermissionsConfig::default()
         }
     }
 
@@ -312,6 +342,16 @@ mod tests {
         let cfg = rules(PermissionAction::Deny, &[], &[]);
         assert_eq!(cfg.check("shell", "echo hi"), PermissionAction::Deny);
         assert_eq!(cfg.check("write", "{}"), PermissionAction::Allow);
+    }
+
+    #[test]
+    fn extra_dirs_must_be_absolute_or_home_paths() {
+        let relative: PermissionsConfig = toml::from_str("extra_dirs = [\"notes\"]").unwrap();
+        assert!(relative.validate().is_err());
+        let fine: PermissionsConfig =
+            toml::from_str("extra_dirs = [\"~/notes\", \"/srv/shared\"]").unwrap();
+        assert!(fine.validate().is_ok());
+        assert!(!fine.is_default());
     }
 
     #[test]

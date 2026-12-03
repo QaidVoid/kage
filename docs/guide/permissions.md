@@ -237,6 +237,18 @@ an absolute or `~` path:
   one that only adds `deny` patterns, does not, and neither do `allow`
   patterns, since they match the whole call input and not just the
   path. Print mode and `kage mcp serve` cannot ask, so they refuse it.
+- A `write` or `edit` inside a directory listed in `extra_dirs` runs
+  without asking, as one inside the working directory would:
+
+  ```toml
+  [permissions]
+  extra_dirs = ["~/notes", "/srv/shared"]
+  ```
+
+  Entries are absolute or `~` paths, and kage refuses to start on a
+  relative one. A directory that does not exist is skipped. Tool rules
+  still apply there, and a project can only set `extra_dirs` once you
+  trust it.
 
 Files that hold secrets are refused wherever they are: `.env` and
 `.env.*` (but not `.env.example`, `.env.sample` or `.env.template`),

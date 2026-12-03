@@ -192,6 +192,7 @@ budget = 0
 [permissions]
 # tool permission rules. built-in tools are allowed unless configured
 # and MCP tools ask. see the permissions guide for the full reference.
+# extra_dirs = ["~/notes"]   # write and edit here without asking
 # [permissions.tools.shell]
 # default = "ask"
 # allow = ["git *"]

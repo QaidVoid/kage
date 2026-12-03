@@ -645,11 +645,10 @@ impl Hooks for PermissionGate {
         let (action, rule) = if action == PermissionAction::Allow
             && mode.is_none()
             && !lock(&self.rules).allows_by_default(name)
-            && self
-                .workdir
-                .as_deref()
-                .is_some_and(|workdir| writes_outside(workdir, name, input))
-        {
+            && self.workdir.as_deref().is_some_and(|workdir| {
+                let extra = lock(&self.rules).extra_roots();
+                writes_outside(workdir, &extra, name, input)
+            }) {
             (PermissionAction::Ask, Rule::Outside)
         } else {
             (action, rule)
@@ -704,10 +703,16 @@ enum Rule {
 /// Tools that write the file their `path` input names.
 const FILE_WRITERS: &[&str] = &["write", "edit"];
 
-/// Whether the call of `name` writes a file outside `workdir`. A path
-/// the tool would refuse anyway, such as a relative one leaving the
-/// workdir, does not count.
-pub(crate) fn writes_outside(workdir: &Path, name: &str, input: &serde_json::Value) -> bool {
+/// Whether the call of `name` writes a file outside `workdir` and every
+/// directory of `extra`, which are canonical. A path the tool would
+/// refuse anyway, such as a relative one leaving the workdir, does not
+/// count.
+pub(crate) fn writes_outside(
+    workdir: &Path,
+    extra: &[PathBuf],
+    name: &str,
+    input: &serde_json::Value,
+) -> bool {
     if !FILE_WRITERS.contains(&name) {
         return false;
     }
@@ -720,8 +725,9 @@ pub(crate) fn writes_outside(workdir: &Path, name: &str, input: &serde_json::Val
     let Ok(root) = workdir.canonicalize() else {
         return false;
     };
-    kage_tools::resolve_reachable(workdir, Path::new(path))
-        .is_ok_and(|target| !target.starts_with(root))
+    kage_tools::resolve_reachable(workdir, Path::new(path)).is_ok_and(|target| {
+        !target.starts_with(&root) && !extra.iter().any(|dir| target.starts_with(dir))
+    })
 }
 
 /// The refusal of a write tool while plan mode is on.
@@ -782,8 +788,9 @@ fn non_interactive_output(tool: &str, rule: &Rule) -> ToolOutput {
         ),
         Rule::Outside => format!(
             "`{tool}` outside the working directory asks and this mode is non-interactive; \
-             allow the tool with `default = \"allow\"` under [permissions.tools.{tool}], \
-             run with --yolo, or run the interactive TUI"
+             add the directory to [permissions] extra_dirs, allow the tool with \
+             `default = \"allow\"` under [permissions.tools.{tool}], run with --yolo, or run \
+             the interactive TUI"
         ),
         Rule::Mode | Rule::Tool => format!(
             "permission is `ask` ([permissions.tools.{tool}]) and this mode is non-interactive; \
@@ -840,6 +847,7 @@ mod tests {
             )]
             .into_iter()
             .collect(),
+            ..PermissionsConfig::default()
         }
     }
 
@@ -1088,6 +1096,28 @@ mod tests {
         gate.set_mode(Some(PermissionAction::Allow));
         let away = serde_json::json!({ "path": outside.path().join("a.txt"), "old_str": "a", "new_str": "b" });
         assert!(gate.before_tool_call(&id, "edit", &away).is_none());
+    }
+
+    #[test]
+    fn a_write_inside_an_extra_dir_runs_unasked_and_elsewhere_still_asks() {
+        let workdir = tempfile::tempdir().unwrap();
+        let extra = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let rules = PermissionsConfig {
+            extra_dirs: vec![extra.path().display().to_string()],
+            ..PermissionsConfig::default()
+        };
+        let mut gate = PermissionGate::new(rules).with_workdir(Some(workdir.path().to_owned()));
+        let id = kage_core::ToolCallId::new("call");
+        let inside = serde_json::json!({ "path": extra.path().join("notes/a.md"), "content": "x" });
+        assert!(gate.before_tool_call(&id, "write", &inside).is_none());
+        let away = serde_json::json!({ "path": elsewhere.path().join("a.md"), "content": "x" });
+        let refused = gate.before_tool_call(&id, "write", &away).unwrap();
+        assert!(
+            refused.text.contains("outside the working directory"),
+            "{}",
+            refused.text
+        );
     }
 
     #[cfg(unix)]

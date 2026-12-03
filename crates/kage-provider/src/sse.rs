@@ -20,7 +20,10 @@ use kage_core::CancelFlag;
 
 use crate::{ProviderError, ProviderEvent};
 
-const MAX_SSE_BYTES: u64 = 8 * 1024 * 1024;
+/// Largest SSE frame a provider stream reads. Image models send a whole
+/// base64 image in one frame, and a 4K PNG from Gemini or an `OpenAI`
+/// image call runs past 30 MiB encoded, so the cap leaves room for that.
+const MAX_SSE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One decoded SSE frame: the `event:` name (empty when the provider
 /// sends only `data:` lines) and the joined `data:` payload.

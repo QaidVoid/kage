@@ -8,6 +8,7 @@
 //! rows as the agents move, so states and times stay live.
 
 use kage_core::{CostStatus, SessionId, ThinkingLevel, TokenUsage};
+use unicode_width::UnicodeWidthStr;
 
 use crate::overlay::ivy::{
     Action, Candidate, CandidateId, CandidateKind, CandidatePayload, PreviewSpec, actions_for,
@@ -16,6 +17,10 @@ use crate::usage::{cost_label, format_tokens, tokens_label};
 
 /// Extra indent per level below the main session's own agents.
 const INDENT: &str = "  ";
+
+/// Spaces between the columns of a row's name and task, its stats, and
+/// the preview's keys and values.
+const GAP: &str = "  ";
 
 /// Where a row's session is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,59 +138,102 @@ impl AgentsRow {
         }
     }
 
-    /// The run time, tokens and cost the row shows on its right.
-    fn stats(&self) -> String {
-        let mut parts = Vec::new();
-        parts.extend(self.elapsed_ms.map(crate::view::tool_view::format_seconds));
-        if self.usage.input + self.usage.output > 0 {
-            parts.push(tokens_label(self.usage.input, self.usage.output));
-        }
-        parts.extend(cost_label(self.cost, self.cost_status));
-        parts.join(" \u{b7} ")
+    /// The run time, input and output tokens and cost the row shows on
+    /// its right, each a label and a value. A fact the row lacks is
+    /// `None`.
+    fn stats(&self) -> [(&'static str, Option<String>); 4] {
+        let used = self.usage.input + self.usage.output > 0;
+        [
+            (
+                "",
+                self.elapsed_ms.map(crate::view::tool_view::format_seconds),
+            ),
+            ("in ", used.then(|| format_tokens(self.usage.input))),
+            ("out ", used.then(|| format_tokens(self.usage.output))),
+            ("", cost_label(self.cost, self.cost_status)),
+        ]
     }
 
-    /// The preview's text: the task in full, then one line per fact.
+    /// The preview's text: the task in full, then one line per fact
+    /// with the values in one column.
     fn details(&self) -> String {
-        let mut lines = vec![self.title.clone()];
-        if !self.item.is_empty() {
-            lines.push(format!("item: {}", self.item));
-        }
-        lines.push(String::new());
         let state = match (&self.error, self.state) {
             (Some(error), AgentsRowState::Failed) => format!("failed: {error}"),
             _ => self.doing().to_owned(),
         };
-        lines.push(format!("state: {state}"));
+        let mut facts = Vec::new();
+        if !self.item.is_empty() {
+            facts.push(("item", self.item.clone()));
+        }
+        facts.push(("state", state));
         if !self.model.is_empty() {
-            lines.push(format!("model: {}", self.model));
+            facts.push(("model", self.model.clone()));
         }
         if let Some(thinking) = self.thinking {
-            lines.push(format!("thinking: {}", thinking.label()));
+            facts.push(("thinking", thinking.label().to_owned()));
         }
         if let Some(ms) = self.elapsed_ms {
-            lines.push(format!(
-                "run time: {}",
-                crate::view::tool_view::format_seconds(ms)
-            ));
+            facts.push(("run time", crate::view::tool_view::format_seconds(ms)));
         }
-        lines.push(format!(
-            "tokens: {}",
-            tokens_label(self.usage.input, self.usage.output)
-        ));
+        facts.push(("tokens", tokens_label(self.usage.input, self.usage.output)));
         if self.usage.cache_read + self.usage.cache_write > 0 {
-            lines.push(format!(
-                "cache: read {} write {}",
-                format_tokens(self.usage.cache_read),
-                format_tokens(self.usage.cache_write)
+            facts.push((
+                "cache",
+                format!(
+                    "read {} write {}",
+                    format_tokens(self.usage.cache_read),
+                    format_tokens(self.usage.cache_write)
+                ),
             ));
         }
-        lines.extend(cost_label(self.cost, self.cost_status).map(|cost| format!("cost: {cost}")));
+        facts.extend(cost_label(self.cost, self.cost_status).map(|cost| ("cost", cost)));
         if let Some(calls) = self.tool_calls {
-            lines.push(format!("tool calls: {calls}"));
+            facts.push(("tool calls", calls.to_string()));
         }
-        lines.extend(self.session.map(|session| format!("session: {session}")));
+        facts.extend(self.session.map(|session| ("session", session.to_string())));
+        let key_width = facts.iter().map(|(key, _)| key.len()).max().unwrap_or(0);
+        let mut lines = vec![self.title.clone(), String::new()];
+        lines.extend(
+            facts
+                .iter()
+                .map(|(key, value)| format!("{key:<key_width$}{GAP}{value}")),
+        );
         lines.join("\n")
     }
+}
+
+/// `text` padded with spaces to `width` columns.
+fn pad(text: &str, width: usize) -> String {
+    format!("{text}{}", " ".repeat(width.saturating_sub(text.width())))
+}
+
+/// Every row's stats as one right-hand text, each fact right-aligned in
+/// a column as wide as its widest value and a fact no row has left
+/// out, so the facts line up down the list.
+fn stats_columns(rows: &[AgentsRow]) -> Vec<String> {
+    let stats: Vec<_> = rows.iter().map(AgentsRow::stats).collect();
+    let widths: [usize; 4] = std::array::from_fn(|column| {
+        stats
+            .iter()
+            .filter_map(|facts| facts[column].1.as_deref().map(str::len))
+            .max()
+            .unwrap_or(0)
+    });
+    stats
+        .iter()
+        .map(|facts| {
+            facts
+                .iter()
+                .zip(widths)
+                .filter(|(_, width)| *width > 0)
+                .map(|((label, value), width)| match value {
+                    Some(value) => format!("{label}{value:>width$}"),
+                    None => " ".repeat(label.len() + width),
+                })
+                .collect::<Vec<_>>()
+                .join(GAP)
+        })
+        .collect()
 }
 
 /// The band's candidates for `rows`, the first being the main session
@@ -197,10 +245,16 @@ pub fn candidates(rows: &[AgentsRow], main: SessionId) -> Vec<Candidate> {
     let any_live = rows
         .iter()
         .any(|row| row.session.is_some() && row.state.is_live());
+    let names: Vec<String> = rows
+        .iter()
+        .map(|row| format!("{}{}", INDENT.repeat(row.depth.saturating_sub(1)), row.name))
+        .collect();
+    let name_width = names.iter().map(|name| name.width()).max().unwrap_or(0);
     rows.iter()
+        .zip(names)
+        .zip(stats_columns(rows))
         .enumerate()
-        .map(|(index, row)| {
-            let indent = INDENT.repeat(row.depth.saturating_sub(1));
+        .map(|(index, ((row, name), stats))| {
             let mut actions = actions_for(CandidateKind::Agent);
             for action in &mut actions {
                 if action.id == Action::StopAgent.id() {
@@ -212,9 +266,9 @@ pub fn candidates(rows: &[AgentsRow], main: SessionId) -> Vec<Candidate> {
             Candidate {
                 id: CandidateId(u64::try_from(index).unwrap_or(u64::MAX)),
                 kind: CandidateKind::Agent,
-                label: format!("{indent}{}  {}", row.name, row.task()),
+                label: format!("{}{GAP}{}", pad(&name, name_width), row.task()),
                 detail: row.model_label(),
-                right: Some(row.stats()),
+                right: Some(stats),
                 group: None,
                 badge: Some(row.state.badge()),
                 preview: Some(PreviewSpec::Text(row.details())),
@@ -316,19 +370,19 @@ mod tests {
             shown,
             [
                 (
-                    "kage  kage task",
+                    "kage      kage task",
                     Some("anthropic:claude"),
-                    Some("4s \u{b7} in 1k out 200 \u{b7} $0.10")
+                    Some("4s  in 1k  out 200  $0.10")
                 ),
                 (
-                    "explore  explore task",
+                    "explore   explore task",
                     Some("anthropic:claude \u{b7} high"),
-                    Some("4s \u{b7} in 1k out 200 \u{b7} $0.10")
+                    Some("4s  in 1k  out 200  $0.10")
                 ),
                 (
                     "  review  review task",
                     Some("anthropic:claude"),
-                    Some("4s \u{b7} in 1k out 200 \u{b7} $0.10")
+                    Some("4s  in 1k  out 200  $0.10")
                 ),
             ]
         );
@@ -336,6 +390,33 @@ mod tests {
         assert_eq!(
             listed[2].payload,
             CandidatePayload::Text(grandchild.to_string())
+        );
+    }
+
+    #[test]
+    fn stats_line_up_in_columns_and_leave_a_missing_fact_blank() {
+        let mut rows = [
+            row(None, 0, "kage", AgentsRowState::Idle),
+            row(Some(SessionId::new()), 1, "a", AgentsRowState::Done),
+            row(Some(SessionId::new()), 1, "b", AgentsRowState::Queued),
+        ];
+        rows[0].elapsed_ms = Some(242_000);
+        rows[0].usage.input = 14_000;
+        rows[1].cost = 0.0;
+        rows[2].elapsed_ms = None;
+        rows[2].usage = TokenUsage::default();
+        rows[2].cost = 0.0;
+        let right: Vec<_> = candidates(&rows, SessionId::new())
+            .into_iter()
+            .map(|candidate| candidate.right.unwrap_or_default())
+            .collect();
+        assert_eq!(
+            right,
+            [
+                "4m 02s  in 14k  out 200  $0.10",
+                "    4s  in  1k  out 200       ",
+                "                              ",
+            ]
         );
     }
 
@@ -366,14 +447,19 @@ mod tests {
         let Some(PreviewSpec::Text(text)) = &listed[0].preview else {
             panic!("an agent row previews its details");
         };
-        assert!(
-            text.contains("state: failed: the key was refused"),
+        let facts: Vec<_> = text.lines().skip(2).collect();
+        assert_eq!(
+            facts[..4],
+            [
+                "state       failed: the key was refused",
+                "model       anthropic:claude",
+                "thinking    medium",
+                "run time    4s",
+            ],
             "{text}"
         );
-        assert!(text.contains("model: anthropic:claude"), "{text}");
-        assert!(text.contains("thinking: medium"), "{text}");
-        assert!(text.contains("cache: read 5k write 0"), "{text}");
-        assert!(text.contains("tool calls: 3"), "{text}");
+        assert!(facts.contains(&"cache       read 5k write 0"), "{text}");
+        assert!(facts.contains(&"tool calls  3"), "{text}");
     }
 
     #[test]

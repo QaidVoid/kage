@@ -1341,7 +1341,7 @@ fn the_agents_list_fits_80_by_24_and_stays_live() {
     };
     assert!(row(&rows, "M-o actions").ends_with("agents \u{b7} 2 running \u{b7} 1 done"));
     assert!(row(&rows, "main session").starts_with(">   kage"));
-    row(&rows, "  test  run the provider tests");
+    row(&rows, "  test   run the provider tests");
     assert!(row(&rows, "explore  explore task").starts_with("  * explore"));
     row(&rows, "enter to open");
 
@@ -1367,10 +1367,7 @@ fn the_agents_list_fits_80_by_24_and_stays_live() {
     let rows = rendered(&mut app, 120, 40);
     let waiting = row(&rows, "general  general task");
     assert!(waiting.starts_with("  ! general"), "{waiting}");
-    assert!(
-        waiting.contains("in 1.2k out 300 \u{b7} $0.05"),
-        "{waiting}"
-    );
+    assert!(waiting.contains("in 1.2k  out 300  $0.05"), "{waiting}");
     assert!(row(&rows, "M-o actions").contains("1 running \u{b7} 1 waiting \u{b7} 1 done"));
     row(&rows, "Run this command?");
 }
@@ -1489,6 +1486,11 @@ fn finished_agents_leave_a_summary_row_whose_click_opens_the_list() {
         .expect("summary row missing");
     app.mouse_down(u16::try_from(summary).unwrap(), 10);
     assert!(agents_list_open(&app), "the click opens the list");
+    let rows = rendered(&mut app, 80, 24);
+    assert!(
+        rows.iter().all(|r| !r.contains("1 agent \u{b7}")),
+        "the open list replaces the summary row: {rows:#?}"
+    );
 }
 
 #[test]

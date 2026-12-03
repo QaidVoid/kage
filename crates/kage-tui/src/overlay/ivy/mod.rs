@@ -61,6 +61,25 @@ const PREVIEW_MIN_LIST_WIDTH: u16 = 40;
 /// Narrowest preview column.
 const PREVIEW_MIN_WIDTH_PANE: u16 = 35;
 
+/// Columns between the candidate list and the preview: a space, the
+/// divider and a space.
+const PREVIEW_GAP: u16 = 3;
+
+/// Columns the selection or mark prefix takes before every candidate.
+const PREFIX_WIDTH: usize = 2;
+
+/// Columns between a candidate's label, detail and right-hand text.
+const COLUMN_GAP: usize = 2;
+
+/// How one page of candidates shares the list's width, so every row's
+/// detail starts in the same column.
+struct Columns {
+    /// Columns for the badge and the label, up to the detail.
+    lead: usize,
+    /// Columns for the detail.
+    detail: usize,
+}
+
 /// One painted row in the candidate list.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum ListRow {
@@ -952,18 +971,19 @@ impl IvyPanel {
         } else {
             area.width * 45 / 100
         };
-        let preview_width = wanted
-            .max(PREVIEW_MIN_WIDTH_PANE)
-            .min(area.width.saturating_sub(PREVIEW_MIN_LIST_WIDTH + 1));
+        let preview_width = wanted.max(PREVIEW_MIN_WIDTH_PANE).min(
+            area.width
+                .saturating_sub(PREVIEW_MIN_LIST_WIDTH + PREVIEW_GAP),
+        );
         if preview_width < PREVIEW_MIN_WIDTH_PANE {
             return None;
         }
-        let list_width = area.width.saturating_sub(preview_width + 1);
+        let list_width = area.width.saturating_sub(preview_width + PREVIEW_GAP);
         if list_width < PREVIEW_MIN_LIST_WIDTH {
             return None;
         }
         Some(Rect::new(
-            area.x + list_width + 1,
+            area.x + list_width + PREVIEW_GAP,
             area.y + 2,
             preview_width,
             area.height.saturating_sub(2),
@@ -997,6 +1017,36 @@ impl IvyPanel {
         status
     }
 
+    /// The columns `page` lays out with in `list_width`: the detail
+    /// column starts after the widest badge and label on the page and
+    /// is as wide as its widest detail, capped at a third of the list,
+    /// and the right-hand texts keep the width of the widest one.
+    fn columns(&self, page: &[ListRow], list_width: usize) -> Columns {
+        let candidates = page.iter().filter_map(|entry| match entry {
+            ListRow::Candidate(offset) => Some(&self.visible[*offset]),
+            ListRow::Header(_) => None,
+        });
+        let (mut lead, mut detail, mut right) = (0, 0, 0);
+        for candidate in candidates {
+            let badge = candidate.badge.map_or(0, |_| 2);
+            lead = lead.max(badge + candidate.label.width());
+            detail = detail.max(
+                candidate
+                    .detail
+                    .as_deref()
+                    .map_or(0, UnicodeWidthStr::width),
+            );
+            right = right.max(candidate.right.as_deref().map_or(0, UnicodeWidthStr::width));
+        }
+        let detail = detail.min(list_width / 3);
+        let reserved = |width: usize| if width > 0 { width + COLUMN_GAP } else { 0 };
+        let room = list_width.saturating_sub(PREFIX_WIDTH + reserved(detail) + reserved(right));
+        Columns {
+            lead: lead.min(room).max(1),
+            detail,
+        }
+    }
+
     #[expect(clippy::too_many_arguments, reason = "the pane geometry and the theme")]
     fn render_list(
         &self,
@@ -1014,7 +1064,10 @@ impl IvyPanel {
             .add_modifier(Modifier::BOLD);
         let plain_style = Style::default().fg(theme.overlay_fg);
         let muted_style = Style::default().fg(theme.muted_fg);
-        for (position, entry) in self.page(list_rows).iter().enumerate() {
+        let page = self.page(list_rows);
+        let columns = self.columns(&page, list_width);
+        let column = |offset: usize| area.x.saturating_add(u16::try_from(offset).unwrap_or(0));
+        for (position, entry) in page.iter().enumerate() {
             let row = list_start.saturating_add(u16::try_from(position).unwrap_or(0));
             if row >= status_row {
                 break;
@@ -1043,37 +1096,33 @@ impl IvyPanel {
             } else {
                 plain_style
             };
+            let quiet = if selected {
+                muted_style.bg(theme.overlay_selected_bg)
+            } else {
+                muted_style
+            };
+            if selected {
+                buf.set_string(area.x, row, " ".repeat(list_width), selected_style);
+            }
             buf.set_string(area.x, row, prefix, style);
-            let badge_width = candidate.badge.map_or(0, |_| 2);
-            let right_text = candidate.right.as_deref().filter(|text| !text.is_empty());
-            let right_width = right_text.map_or(0, UnicodeWidthStr::width);
-            let right_gap = if right_width > 0 { 2 } else { 0 };
-            let detail_text = candidate.detail.as_deref().filter(|text| !text.is_empty());
-            let detail_width = detail_text
-                .map_or(0, UnicodeWidthStr::width)
-                .min(list_width / 3);
-            let detail_gap = if detail_width > 0 { 2 } else { 0 };
-            let fixed =
-                prefix.width() + badge_width + right_width + right_gap + detail_width + detail_gap;
-            let label_width = list_width.saturating_sub(fixed).max(1);
+            let mut x = column(PREFIX_WIDTH);
+            let mut label_width = columns.lead;
+            if let Some(badge) = candidate.badge {
+                let badge_style = match badge {
+                    '*' => quiet.fg(theme.success_fg),
+                    '!' => quiet.fg(theme.warning_fg),
+                    '\u{2717}' => quiet.fg(theme.tool_error_fg),
+                    _ => quiet,
+                };
+                buf.set_string(x, row, format!("{badge} "), badge_style);
+                x = x.saturating_add(2);
+                label_width = label_width.saturating_sub(2);
+            }
             let matched = score(&self.query, &candidate.label, Scheme::Path);
             let ranges = matched
                 .as_ref()
                 .map(|matched| highlight_ranges(&candidate.label, &matched.indices))
                 .unwrap_or_default();
-            let mut x = area
-                .x
-                .saturating_add(u16::try_from(prefix.width()).unwrap_or(2));
-            if let Some(badge) = candidate.badge {
-                let badge_style = match badge {
-                    '*' => Style::default().fg(theme.success_fg),
-                    '!' => Style::default().fg(theme.warning_fg),
-                    '\u{2717}' => Style::default().fg(theme.tool_error_fg),
-                    _ => muted_style,
-                };
-                buf.set_string(x, row, format!("{badge} "), badge_style);
-                x = x.saturating_add(2);
-            }
             let mut used = 0_usize;
             for (start, grapheme) in candidate.label.grapheme_indices(true) {
                 let grapheme_width = grapheme.width();
@@ -1091,20 +1140,36 @@ impl IvyPanel {
                 x = x.saturating_add(u16::try_from(grapheme_width).unwrap_or(1));
                 used += grapheme_width;
             }
-            if let Some(detail) = detail_text {
-                let detail = truncate_to_width(detail, detail_width, "");
-                buf.set_string(x, row, "  ", muted_style);
-                x = x.saturating_add(2);
-                buf.set_string(x, row, &detail, muted_style);
+            let detail_start = PREFIX_WIDTH + columns.lead + COLUMN_GAP;
+            if let Some(detail) = candidate.detail.as_deref().filter(|text| !text.is_empty()) {
+                let detail = truncate_to_width(detail, columns.detail, "");
+                buf.set_string(column(detail_start), row, &detail, quiet);
+                x = column(detail_start + detail.width());
             }
-            if let Some(right) = right_text {
-                let right_start = area.x.saturating_add(
-                    u16::try_from(list_width.saturating_sub(right_width)).unwrap_or(0),
-                );
+            if let Some(right) = candidate.right.as_deref().filter(|text| !text.is_empty()) {
+                let right_start = column(list_width.saturating_sub(right.width()));
                 if right_start >= x {
-                    buf.set_string(right_start, row, right, muted_style);
+                    buf.set_string(right_start, row, right, quiet);
                 }
             }
+        }
+    }
+
+    /// Paints the divider between the list and `preview`, joining the
+    /// rule on `separator_row` when the band draws one.
+    fn render_divider(
+        preview: Rect,
+        separator_row: Option<u16>,
+        buf: &mut Buffer,
+        theme: &crate::theme::Theme,
+    ) {
+        let x = preview.x.saturating_sub(PREVIEW_GAP - 1);
+        let style = Style::default().fg(theme.muted_fg);
+        for row in preview.y..preview.bottom() {
+            buf.set_string(x, row, "\u{2502}", style);
+        }
+        if let Some(row) = separator_row {
+            buf.set_string(x, row, "\u{252c}", style);
         }
     }
 
@@ -1333,7 +1398,7 @@ impl OverlayWidget for IvyPanel {
         }
         let preview_area = self.preview_area(area, ctx.viewport);
         let list_width = preview_area.map_or(area.width, |preview| {
-            preview.x.saturating_sub(area.x).saturating_sub(1)
+            preview.x.saturating_sub(area.x).saturating_sub(PREVIEW_GAP)
         });
         self.render_list(
             area,
@@ -1345,6 +1410,8 @@ impl OverlayWidget for IvyPanel {
             theme,
         );
         if let Some(preview) = preview_area {
+            let separator_row = separator.then(|| area.y.saturating_add(1));
+            Self::render_divider(preview, separator_row, buf, theme);
             self.render_preview(preview, buf, theme);
         }
         if area.height >= 2 {
@@ -2029,6 +2096,61 @@ mod tests {
         assert!(
             (0..40).any(|y| row(&buffer, y, 120).contains("preview-body")),
             "preview not painted"
+        );
+    }
+
+    #[test]
+    fn a_divider_parts_the_list_from_the_preview() {
+        let candidates = vec![preview_candidate(0, "alpha", "preview-body")];
+        let mut panel = IvyPanel::new("files", candidates);
+        panel.preview_tick(Instant::now() + PREVIEW_DELAY);
+        wait_for_preview(&mut panel);
+        let buffer = render(&mut panel, 120, 40);
+        let body = (0..40)
+            .find(|&y| row(&buffer, y, 120).contains("preview-body"))
+            .expect("preview painted");
+        let cells: Vec<&str> = (0..120).map(|x| buffer[(x, body)].symbol()).collect();
+        let at = (0..cells.len())
+            .find(|&x| cells[x..].concat().starts_with("preview-body"))
+            .unwrap();
+        assert_eq!(cells[at - 3..at], [" ", "\u{2502}", " "]);
+    }
+
+    #[test]
+    fn details_line_up_in_one_column() {
+        let mut short = candidate(0, "a");
+        short.detail = Some("first".to_owned());
+        short.right = Some("1s".to_owned());
+        let mut long = candidate(1, "a much longer label");
+        long.detail = Some("second".to_owned());
+        long.right = Some("10m 4s".to_owned());
+        let mut panel = IvyPanel::new("files", vec![short, long]);
+        let buffer = render(&mut panel, 80, 24);
+        let column = |text: &str| {
+            (0..24)
+                .find_map(|y| row(&buffer, y, 80).find(text))
+                .expect("detail painted")
+        };
+        assert!(column("first") > "> a".len());
+        assert_eq!(column("first"), column("second"));
+    }
+
+    #[test]
+    fn the_selection_fills_its_whole_row() {
+        let mut first = candidate(0, "alpha");
+        first.right = Some("4s".to_owned());
+        let mut second = candidate(1, "beta");
+        second.right = Some("12s".to_owned());
+        let mut panel = IvyPanel::new("files", vec![first, second]);
+        let buffer = render(&mut panel, 80, 24);
+        let theme = Theme::default();
+        let selected = (0..24)
+            .find(|&y| row(&buffer, y, 80).starts_with("> "))
+            .expect("selected row painted");
+        assert!(
+            (0..80).all(|x| buffer[(x, selected)].bg == theme.overlay_selected_bg),
+            "{:?}",
+            row(&buffer, selected, 80)
         );
     }
 

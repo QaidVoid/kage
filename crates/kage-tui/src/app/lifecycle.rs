@@ -415,7 +415,8 @@ impl App {
         let model_id = self.model_id(session_usage.as_ref());
         let model_label = self.model_label(model_id.as_deref());
         let start_keys = self.start_keys();
-        let agents_key = self.key_label("OpenAgents");
+        let agents_listed = self.ivy_surface == Some(IvySurface::Agents) && self.ivy_open();
+        let agents_key = self.key_label("OpenAgents").filter(|_| !agents_listed);
         let plan_placeholder = self
             .plan_mode()
             .then(|| match self.key_label("TogglePlanMode") {
@@ -446,7 +447,11 @@ impl App {
         // input's rows to the transcript.
         let read_only = self.focused_read_only();
         let placeholder = self.agent_placeholder().or(plan_placeholder);
-        let agents_total = self.agents_under_view();
+        let agents_total = if agents_listed {
+            0
+        } else {
+            self.agents_under_view()
+        };
         let (unread_notifications, unread_errors) =
             self.toasts.as_ref().map_or((0, false), |handle| {
                 let state = lock(handle);

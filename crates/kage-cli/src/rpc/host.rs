@@ -67,6 +67,8 @@ pub(crate) type SpecBuilder = Box<
 pub(super) struct Open {
     /// What the session's config options last showed.
     pub(super) settings: Settings,
+    /// Whether the session records to its file.
+    pub(super) recorded: bool,
 }
 
 /// How long one native write may wait for a slow client.
@@ -652,7 +654,8 @@ impl Host {
         let mut instances = lock(&self.instances);
         instances.insert(spec.id, instance);
         lock(&self.live).attach(spec.id, true, connection);
-        lock(&self.open).insert(spec.id, Open { settings });
+        let recorded = spec.recorder.is_some();
+        lock(&self.open).insert(spec.id, Open { settings, recorded });
         lock(&self.workdirs).insert(spec.id, spec.cx.workdir.clone());
         let renames = spec
             .plugins
@@ -767,6 +770,15 @@ impl Host {
             return None;
         }
         lock(&self.open).get(&id).map(|open| open.settings.clone())
+    }
+
+    /// Whether the open session `id` records to its file, or `None` when
+    /// the host does not run it or is closing it.
+    pub(super) fn records(&self, id: SessionId) -> Option<bool> {
+        if lock(&self.live).is_closing(id) {
+            return None;
+        }
+        lock(&self.open).get(&id).map(|open| open.recorded)
     }
 
     /// Counts a connection's attachment to `id`. A fresh open follows

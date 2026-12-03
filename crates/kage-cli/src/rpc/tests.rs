@@ -5971,6 +5971,70 @@ fn a_no_record_load_refuses_a_session_that_is_already_open() {
 }
 
 #[test]
+fn an_unrecorded_session_takes_unrecorded_loads_and_refuses_recorded_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let session = record(dir.path(), &cwd, "mock/m", 0, &[]);
+    let h = serve(vec![text_turn("opened")], dir.path(), dir.path());
+    let c2 = h.connect();
+    let unrecorded = serde_json::json!({
+        "sessionId": session.clone(),
+        "cwd": cwd.clone(),
+        "mcpServers": [],
+        "_meta": { "kage": { "noRecord": true } },
+    });
+    h.client
+        .request("session/load", unrecorded.clone())
+        .unwrap();
+    c2.client.request("session/load", unrecorded).unwrap();
+    let hosted = h.host.engine.hosted_sessions();
+    assert_eq!(
+        hosted
+            .iter()
+            .filter(|(id, _)| id.to_string() == session)
+            .count(),
+        1,
+        "{hosted:?}"
+    );
+
+    let recorded = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+    let error = h
+        .connect()
+        .client
+        .request("session/load", recorded)
+        .unwrap_err();
+    assert_eq!(error.code, -32602);
+    assert!(
+        error.message.contains("without recording"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_no_record_load_refuses_a_session_another_kage_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let session = record(dir.path(), &cwd, "mock/m", 0, &[]);
+    let file = dir.path().join(format!("{session}.jsonl"));
+    let _other = kage_session::SessionWriter::open(&file).unwrap();
+    let h = serve(vec![text_turn("hi")], dir.path(), dir.path());
+    let params = serde_json::json!({
+        "sessionId": session,
+        "cwd": cwd,
+        "mcpServers": [],
+        "_meta": { "kage": { "noRecord": true } },
+    });
+    let error = h.client.request("session/load", params).unwrap_err();
+    assert!(error.message.contains("locked"), "{}", error.message);
+    let hosted = h.host.engine.hosted_sessions();
+    assert!(
+        hosted.iter().all(|(id, _)| id.to_string() != session),
+        "{hosted:?}"
+    );
+}
+
+#[test]
 fn a_connection_that_ends_leaves_its_run_running() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().display().to_string();
@@ -6138,7 +6202,7 @@ struct PausedHarness {
     id: SessionId,
     session: String,
     /// The `session/load` and `session/resume` params for the standing
-    /// session.
+    /// session, which the harness hosts unrecorded.
     resume: serde_json::Value,
 }
 
@@ -6203,7 +6267,12 @@ fn serve_paused(
         release,
         id,
         session: id.to_string(),
-        resume: serde_json::json!({"sessionId": id.to_string(), "cwd": cwd, "mcpServers": []}),
+        resume: serde_json::json!({
+            "sessionId": id.to_string(),
+            "cwd": cwd,
+            "mcpServers": [],
+            "_meta": { "kage": { "noRecord": true } },
+        }),
     }
 }
 

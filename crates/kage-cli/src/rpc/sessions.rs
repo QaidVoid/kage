@@ -103,15 +103,7 @@ impl super::CliAcpAgent {
         let id = crate::engine::session_id_of(&path).ok_or_else(|| {
             RpcError::internal(format!("bad session file name {}", path.display()))
         })?;
-        if settings.no_record
-            && (lock(&self.ids).by_engine.contains_key(&id)
-                || self.host.open_settings(id).is_some())
-        {
-            return Err(RpcError::new(
-                -32602,
-                "cannot stop recording a session that is already open; quit it first",
-            ));
-        }
+        self.check_recording(id, settings.no_record)?;
         if lock(&self.ids).by_engine.contains_key(&id) {
             if replay_file && let Some(ctx) = ctx {
                 let replay = replay_native(&path)?;
@@ -141,17 +133,10 @@ impl super::CliAcpAgent {
             return self.attach_live(id, client_id, &path, &settings, replay_file, ctx);
         }
         let live = || self.host.open_settings(id).is_some();
-        let (writer, replay) = if settings.no_record {
-            if live() {
-                return Err(RpcError::new(
-                    -32602,
-                    "cannot stop recording a session that is already open; quit it first",
-                ));
-            }
-            (None, replay_native(&path)?)
-        } else if let Some((writer, replay)) = Self::open_hosted(&path, live)? {
-            (Some(writer), replay)
+        let (writer, replay) = if let Some((writer, replay)) = Self::open_hosted(&path, live)? {
+            ((!settings.no_record).then_some(writer), replay)
         } else {
+            self.check_recording(id, settings.no_record)?;
             let settings = self
                 .host
                 .open_settings(id)
@@ -225,11 +210,29 @@ impl super::CliAcpAgent {
         Ok(self.open(&providers, client_id.to_owned(), spec, runtime))
     }
 
+    /// Refuses to join session `id`, which the host runs, when it records
+    /// and the client asked for no recording, or the other way round.
+    fn check_recording(&self, id: SessionId, no_record: bool) -> Result<(), RpcError> {
+        match self.host.records(id) {
+            Some(true) if no_record => Err(RpcError::new(
+                -32602,
+                "cannot stop recording a session that is already open; quit it first",
+            )),
+            Some(false) if !no_record => Err(RpcError::new(
+                -32602,
+                "this session is open without recording; open it with --no-record or quit it first",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Opens a recorded session for hosting, waiting out the window
     /// between the engine taking the close command and dropping the
     /// writer: a load that lands there finds the file still locked by
     /// this very process. A session locked by a real second kage
-    /// stays locked and the error surfaces after the wait.
+    /// stays locked and the error surfaces after the wait. An
+    /// unrecorded load goes through the same check and then drops the
+    /// writer, so it never hosts a session another kage records.
     fn open_hosted(
         path: &Path,
         live: impl Fn() -> bool,

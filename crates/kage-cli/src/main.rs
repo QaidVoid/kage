@@ -198,7 +198,8 @@ pub(crate) enum Command {
     },
     /// Full-text search recorded sessions.
     Search {
-        /// Terms or quoted phrases; every term must match.
+        /// Words or quoted phrases; every one must match. A word also
+        /// matches longer words it starts, and a phrase matches exactly.
         query: String,
     },
     /// Manage saved provider API credentials.

@@ -265,6 +265,10 @@ fn append_text(text: &mut String, part: &str) {
     text.push_str(part);
 }
 
+/// The FTS5 match expression for a user query. Every word and quoted
+/// phrase must match. A bare word matches as a prefix, so `migration`
+/// finds `migrations`, while a quoted phrase matches exactly. Search
+/// syntax such as `*` or `NEAR` is taken literally.
 fn parse_query(query: &str) -> Result<String, SessionError> {
     let invalid = |reason| SessionError::InvalidQuery {
         query: query.to_owned(),
@@ -313,7 +317,7 @@ fn parse_query(query: &str) -> Result<String, SessionError> {
                 term.push(c);
                 chars.next();
             }
-            terms.push(escape_token(&term));
+            terms.push(format!("{} *", escape_token(&term)));
         }
     }
     if terms.is_empty() {
@@ -433,6 +437,14 @@ mod tests {
         let hits = search(dir.path(), "migration", 100).unwrap();
         assert_eq!(hits.len(), 1);
         assert!(hits[0].line.contains("migration about"));
+    }
+
+    #[test]
+    fn a_word_matches_as_a_prefix_but_a_phrase_matches_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        write_session(&dir.path().join("a.jsonl"), "add the migrations table");
+        assert_eq!(search(dir.path(), "migration", 10).unwrap().len(), 1);
+        assert!(search(dir.path(), "\"migration\"", 10).unwrap().is_empty());
     }
 
     #[test]

@@ -1635,15 +1635,8 @@ impl Client {
             return Vec::new();
         };
         let session_id = request.session_id;
-        if self.closed.contains(&session_id) {
-            self.outgoing.push(Frame::Success {
-                id,
-                result: serde_json::to_value(RequestPermissionResult {
-                    outcome: PermissionOutcome::Cancelled,
-                    meta: None,
-                })
-                .unwrap_or(Value::Null),
-            });
+        if self.closed.contains(&session_id) && !self.latest_open.contains_key(&session_id) {
+            self.cancel_ask(id);
             return Vec::new();
         }
         let session = self.session_mut(&session_id);
@@ -2207,7 +2200,11 @@ impl Client {
                             self.latest_open.remove(&gone_id);
                         }
                         self.closed.insert(gone_id.clone());
-                        self.state.sessions.remove(&gone_id);
+                        if let Some(session) = self.state.sessions.remove(&gone_id) {
+                            for ask in session.permissions {
+                                self.cancel_ask(ask.request_id);
+                            }
+                        }
                         changes.extend(opened_changes(&gone_id));
                     }
                 } else {
@@ -2467,6 +2464,19 @@ impl Client {
     /// `sessions`, so an answer issued before the close `before`
     /// cannot mutate state the close removed. A reopen sent after the
     /// close is kept, so its answer may bring the session back.
+    /// Answers the permission ask `id` as cancelled, for a session this
+    /// connection closed, so the agent stops waiting on it.
+    fn cancel_ask(&mut self, id: RequestId) {
+        self.outgoing.push(Frame::Success {
+            id,
+            result: serde_json::to_value(RequestPermissionResult {
+                outcome: PermissionOutcome::Cancelled,
+                meta: None,
+            })
+            .unwrap_or(Value::Null),
+        });
+    }
+
     fn forget_sessions(&mut self, sessions: &[String], before: u64) {
         let gone = |session: &str| sessions.iter().any(|closed| closed == session);
         self.pending

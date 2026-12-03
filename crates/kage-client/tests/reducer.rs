@@ -968,6 +968,80 @@ fn reopening_before_the_close_answers_keeps_the_session() {
     );
 }
 
+fn ask(id: u64) -> Frame {
+    Frame::Request {
+        id: n(id),
+        method: "session/request_permission".into(),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "call-1"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+        }),
+    }
+}
+
+/// A reattach raises the session's open asks again before the open
+/// answers, and those must reach the user, not be cancelled as asks of
+/// the closed session.
+#[test]
+fn an_ask_replayed_before_the_reopen_answers_is_kept() {
+    for close_answers_first in [true, false] {
+        let mut client = opened();
+        let close = client.close_session("s1");
+        let close_answer = Frame::Success {
+            id: n(close),
+            result: json!({}),
+        };
+        if close_answers_first {
+            client.handle(close_answer.clone());
+        }
+        let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+        if !close_answers_first {
+            client.handle(close_answer);
+        }
+        let _ = client.take_outgoing();
+        client.handle(ask(99));
+        assert!(client.take_outgoing().is_empty(), "the ask was answered");
+        client.handle(Frame::Success {
+            id: n(open),
+            result: json!({}),
+        });
+        let session = client.state().session("s1").expect("reopened");
+        assert_eq!(session.permissions.len(), 1);
+    }
+}
+
+/// When the reopen fails, an ask parked on it is cancelled instead of
+/// left for the agent to wait on.
+#[test]
+fn a_failed_reopen_cancels_the_asks_parked_on_it() {
+    let mut client = opened();
+    let close = client.close_session("s1");
+    client.handle(Frame::Success {
+        id: n(close),
+        result: json!({}),
+    });
+    let (open, _) = client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(ask(99));
+    let _ = client.take_outgoing();
+    client.handle(Frame::Failure {
+        id: n(open),
+        error: kage_client::RpcError {
+            code: -32000,
+            message: "gone".into(),
+            data: None,
+        },
+    });
+    let answers = client.take_outgoing();
+    assert!(
+        answers.iter().any(|frame| matches!(
+            frame,
+            Frame::Success { id, result } if *id == n(99) && result["outcome"]["outcome"] == "cancelled"
+        )),
+        "{answers:#?}"
+    );
+}
+
 #[test]
 fn a_reopen_keeps_the_replay_streamed_before_its_answer() {
     let mut client = opened();

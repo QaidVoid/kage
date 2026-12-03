@@ -145,6 +145,18 @@ impl Action {
         }
     }
 
+    /// The key that runs the action on the selected row of a keyed
+    /// list, see [`super::IvyPanel::set_keyed`].
+    #[must_use]
+    pub fn key(self) -> Option<char> {
+        match self {
+            Self::StopAgent => Some('x'),
+            Self::StopAllAgents => Some('X'),
+            Self::CopyAgentId => Some('y'),
+            _ => None,
+        }
+    }
+
     /// Whether running the action changes durable state and must be
     /// confirmed first.
     #[must_use]
@@ -160,7 +172,7 @@ fn spec(action: Action, label: &str) -> ActionSpec {
     ActionSpec {
         id: action.id(),
         label: label.to_owned(),
-        key: None,
+        key: action.key(),
         enabled: true,
     }
 }

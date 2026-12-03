@@ -899,6 +899,7 @@ impl App {
         self.open_ivy_surface(IvySurface::Agents, &summary, candidates);
         let shown = CandidatePayload::Text(self.focus.unwrap_or(main).to_string());
         if let Some(panel) = self.ivy.as_mut() {
+            panel.set_keyed();
             panel.select_matching(|candidate| candidate.payload == shown);
         }
     }

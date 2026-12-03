@@ -612,18 +612,19 @@ that total matches the footer, which counts the main session and every
 agent under it.
 
 ```text
->
+> / to filter
 --------------------------------------------------------------------------------------------------------------
 >   kage     fix the router and map the exports  anthropic:claude-sonnet        4m 02s  in 14k  out  2k  $0.08
   / explore  map exports under src/components    anthropic:claude-haiku . high     41s  in 22k  out  3k  $0.02
   !   test   run the provider tests              anthropic:claude-haiku             4s  in  3k  out 400
   * general  check the router tests              anthropic:claude-sonnet        1m 05s  in 12k  out  1k  $0.05
   x explore  find dead code                      anthropic:claude-haiku            12s  in  2k  out 300
-2/5 . M-o actions . agents . 1 running . 1 waiting . 1 done . 1 failed . in 53k out 6.7k . $0.15
+1/5 . agents . 1 running . 1 waiting . 1 done . 1 failed . in 53k out 6.7k . $0.15
 ```
 
-Type to filter the rows by name or task. On a wide terminal the
-preview to the right of a divider shows the selected agent's details: the task in
+Keys act on the selected row rather than filter. `/` starts a filter
+by name or task, and `esc` clears it and returns to the keys. On a
+wide terminal the preview to the right of a divider shows the selected agent's details: the task in
 full, its state or the error it failed on, its model, thinking level,
 run time, tokens, cache use, cost, tool calls and session id. `ctrl+s` hides or shows it.
 While the list is open, the summary row of finished agents below it
@@ -631,10 +632,16 @@ gives way to the list.
 
 | Key | Effect |
 | --- | --- |
-| `up` / `down`, `ctrl+p` / `ctrl+n` | Move the selection |
+| `j` / `k`, `up` / `down`, `ctrl+p` / `ctrl+n` | Move the selection |
 | `enter` | Open the selected agent. On the `kage` row, return to the main view. |
-| `alt+o` | Open the row's actions: open, stop the agent and the agents under it, stop every live agent, or copy its session id. Stopping asks first, and only live agents stop. |
-| `esc` | Close the list |
+| `x` | Stop the selected agent and the agents under it |
+| `X` | Stop every live agent |
+| `y` | Copy the selected agent's session id |
+| `/` | Filter the rows by name or task |
+| `alt+o` | Open the row's actions, the same as the keys above |
+| `esc` | Clear the filter, else close the list |
+
+Stopping asks first, and only live agents stop.
 
 The rows stay live while the list is open. With no agent in the session
 yet, `ctrl+t` shows `no agents in this session yet`. The list also opens

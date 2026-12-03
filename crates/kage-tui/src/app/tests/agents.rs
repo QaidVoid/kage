@@ -1249,6 +1249,55 @@ fn enter_in_the_agents_list_opens_an_agent_or_the_main_view() {
 }
 
 #[test]
+fn x_stops_the_selected_agent_and_slash_filters_instead() {
+    let (mut app, rx, _events, [general, _, explore]) = agents_app();
+    app.handle_key(ctrl('t'));
+    app.handle_key(key('j'));
+    assert_eq!(app.ivy_selected_value(), Some(general.to_string()));
+    app.handle_key(key('x'));
+    assert!(rx_idle(&rx), "stopping asks first");
+    app.handle_key(key('y'));
+    assert_eq!(
+        rx.try_recv(),
+        Ok(RunRequest::Cancel {
+            session: Some(general)
+        })
+    );
+
+    app.handle_key(ctrl('t'));
+    let finished = explore.to_string();
+    assert!(
+        app.ivy
+            .as_mut()
+            .unwrap()
+            .select_matching(|candidate| crate::app::ivy::candidate_value(candidate) == finished)
+    );
+    app.handle_key(key('x'));
+    assert!(
+        app.plugin_overlay.is_none(),
+        "a finished agent offers no stop"
+    );
+    let rows = rendered(&mut app, 100, 30);
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("Stop agent is not available here")),
+        "{rows:#?}"
+    );
+
+    app.handle_key(key('/'));
+    for c in "explore".chars() {
+        app.handle_key(key(c));
+    }
+    assert_eq!(app.ivy.as_ref().unwrap().query(), "explore");
+    assert!(app.plugin_overlay.is_none(), "a filter takes the letters");
+    app.handle_key(code(KeyCode::Esc));
+    assert!(agents_list_open(&app), "esc leaves the filter first");
+    assert_eq!(app.ivy.as_ref().unwrap().query(), "");
+    app.handle_key(code(KeyCode::Esc));
+    assert!(!agents_list_open(&app));
+}
+
+#[test]
 fn the_agents_list_stops_the_selected_agent_once_confirmed() {
     let (mut app, rx, _events, [general, _, explore]) = agents_app();
     app.handle_key(ctrl('t'));
@@ -1339,7 +1388,8 @@ fn the_agents_list_fits_80_by_24_and_stays_live() {
             .cloned()
             .unwrap_or_else(|| panic!("no row with {text}: {rows:#?}"))
     };
-    assert!(row(&rows, "M-o actions").ends_with("agents \u{b7} 2 running \u{b7} 1 done"));
+    assert!(row(&rows, "1/4 \u{b7} agents").ends_with("agents \u{b7} 2 running \u{b7} 1 done"));
+    row(&rows, "x stop \u{b7} X stop all");
     assert!(row(&rows, "main session").starts_with(">   kage"));
     row(&rows, "  test   run the provider tests");
     assert!(row(&rows, "explore  explore task").starts_with("  * explore"));
@@ -1368,7 +1418,9 @@ fn the_agents_list_fits_80_by_24_and_stays_live() {
     let waiting = row(&rows, "general  general task");
     assert!(waiting.starts_with("  ! general"), "{waiting}");
     assert!(waiting.contains("in 1.2k  out 300  $0.05"), "{waiting}");
-    assert!(row(&rows, "M-o actions").contains("1 running \u{b7} 1 waiting \u{b7} 1 done"));
+    assert!(
+        row(&rows, "\u{b7} agents \u{b7}").contains("1 running \u{b7} 1 waiting \u{b7} 1 done")
+    );
     row(&rows, "Run this command?");
 }
 
@@ -1690,7 +1742,7 @@ fn ctrl_t_opens_the_agents_list_over_an_approval_that_answers_once_it_closes() {
     assert!(agents_list_open(&app));
     app.handle_key(code(KeyCode::Down));
     assert_eq!(app.ivy_selected_value(), Some(general.to_string()));
-    app.handle_key(key('y'));
+    app.handle_key(key('n'));
     assert!(resolutions(&rx).is_empty(), "the list takes the keys");
     let rows = rendered(&mut app, 100, 30);
     assert!(

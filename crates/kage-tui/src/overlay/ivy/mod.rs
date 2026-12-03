@@ -71,6 +71,17 @@ const PREFIX_WIDTH: usize = 2;
 /// Columns between a candidate's label, detail and right-hand text.
 const COLUMN_GAP: usize = 2;
 
+/// Where typed keys go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Typing {
+    /// Every key goes to the filter.
+    Filter,
+    /// Plain keys act on the selected row; `/` starts a filter.
+    Keys,
+    /// A keyed list whose `/` started a filter; `esc` ends it.
+    KeyedFilter,
+}
+
 /// How one page of candidates shares the list's width, so every row's
 /// detail starts in the same column.
 struct Columns {
@@ -128,6 +139,7 @@ pub struct IvyPanel {
     preview_key: Option<(CandidateId, PreviewSpec)>,
     preview_due: Option<Instant>,
     hint: Option<String>,
+    typing: Typing,
 }
 
 impl IvyPanel {
@@ -154,9 +166,24 @@ impl IvyPanel {
             preview_key: None,
             preview_due: None,
             hint: None,
+            typing: Typing::Filter,
         };
         panel.refresh();
         panel
+    }
+
+    /// Makes the list keyed: plain keys act instead of filtering. `j`
+    /// and `k` move, and an action's [`Action::key`] runs it on the
+    /// selected row. `/` starts filtering, and `esc` then clears the
+    /// filter and returns to the keys.
+    pub fn set_keyed(&mut self) {
+        self.typing = Typing::Keys;
+    }
+
+    /// Whether typed keys go to the filter: always, unless the list is
+    /// keyed and no `/` started a filter.
+    fn takes_text(&self) -> bool {
+        self.typing != Typing::Keys
     }
 
     /// Enable or disable multi-select for this panel.
@@ -756,6 +783,51 @@ impl IvyPanel {
             .is_some_and(|candidate| actions_for_candidate(candidate).len() > 1)
     }
 
+    /// The outcome of running `spec` on `candidate`: accepting it for
+    /// the default action, else handing the action to the host.
+    fn run_spec(&mut self, spec: &ActionSpec, candidate: Candidate) -> IvyOutcome {
+        match Action::from_id(spec.id.0) {
+            Some(Action::Accept) => self.accept_current(),
+            Some(action) => IvyOutcome::Action {
+                action,
+                candidate: Box::new(candidate),
+            },
+            None => IvyOutcome::Stay,
+        }
+    }
+
+    /// A plain key on a keyed list that is not filtering: `/` starts a
+    /// filter, `j` and `k` move, and an action key runs that action on
+    /// the selected row. `None` leaves the key to the usual handling.
+    fn handle_list_key(&mut self, key: KeyEvent) -> Option<IvyOutcome> {
+        let KeyCode::Char(character) = key.code else {
+            return None;
+        };
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        match character {
+            '/' => self.typing = Typing::KeyedFilter,
+            'j' => self.move_next(),
+            'k' => self.move_previous(),
+            _ => {
+                let candidate = self.visible.get(self.selected)?.clone();
+                let spec = actions_for_candidate(&candidate)
+                    .into_iter()
+                    .find(|spec| spec.key == Some(character))?;
+                if !spec.enabled {
+                    self.hint = Some(format!("{} is not available here", spec.label));
+                    return Some(IvyOutcome::Stay);
+                }
+                return Some(self.run_spec(&spec, candidate));
+            }
+        }
+        Some(IvyOutcome::Stay)
+    }
+
     fn handle_menu_key(&mut self, key: KeyEvent) -> IvyOutcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(key.code, KeyCode::Char('c')) {
@@ -781,16 +853,9 @@ impl IvyPanel {
                 if !spec.enabled {
                     return IvyOutcome::Stay;
                 }
-                let Some(action) = Action::from_id(spec.id.0) else {
-                    return IvyOutcome::Stay;
-                };
-                let candidate = Box::new(menu.candidate().clone());
+                let candidate = menu.candidate().clone();
                 self.close_menu();
-                if action == Action::Accept {
-                    self.accept_current()
-                } else {
-                    IvyOutcome::Action { action, candidate }
-                }
+                self.run_spec(&spec, candidate)
             }
             KeyCode::Up => {
                 if let Some(menu) = self.menu.as_mut() {
@@ -842,9 +907,19 @@ impl IvyPanel {
             return self.handle_menu_key(key);
         }
         self.hint = None;
+        if !self.takes_text()
+            && let Some(outcome) = self.handle_list_key(key)
+        {
+            return outcome;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
+            KeyCode::Esc if self.typing == Typing::KeyedFilter => {
+                self.typing = Typing::Keys;
+                self.clear_query();
+                IvyOutcome::Stay
+            }
             KeyCode::Esc => IvyOutcome::Close,
             KeyCode::Char('c') if ctrl => IvyOutcome::Close,
             KeyCode::Char('g') if ctrl => {
@@ -946,6 +1021,7 @@ impl IvyPanel {
                 self.delete_before_cursor();
                 IvyOutcome::Stay
             }
+            KeyCode::Char(_) if !self.takes_text() => IvyOutcome::Stay,
             KeyCode::Char(character) if !ctrl && !alt => {
                 let mut text = String::new();
                 text.push(character);
@@ -1007,7 +1083,7 @@ impl IvyPanel {
             status.push_str(" \u{b7} ");
             status.push_str(hint);
         }
-        if self.has_secondary() {
+        if self.has_secondary() && self.typing == Typing::Filter {
             status.push_str(" \u{b7} M-o actions");
         }
         if !self.source.is_empty() {
@@ -1363,16 +1439,20 @@ impl OverlayWidget for IvyPanel {
         buf.set_string(area.x, query_row, PROMPT, prompt_style);
         let query_width = width.saturating_sub(PROMPT.width());
         let query_start = usize::from(area.x) + PROMPT.width();
-        let shown = truncate_to_width(&self.query, query_width, "");
+        let (shown, shown_style) = if self.takes_text() {
+            (self.query.as_str(), prompt_style)
+        } else {
+            ("/ to filter", Style::default().fg(theme.muted_fg))
+        };
         buf.set_string(
             u16::try_from(query_start).unwrap_or(u16::MAX),
             query_row,
-            &shown,
-            prompt_style,
+            truncate_to_width(shown, query_width, ""),
+            shown_style,
         );
         let cursor_width = self.query[..self.cursor].width().min(query_width);
         let cursor_x = query_start.saturating_add(cursor_width);
-        if cursor_x < usize::from(area.x) + width {
+        if self.takes_text() && cursor_x < usize::from(area.x) + width {
             let cursor_x = u16::try_from(cursor_x).unwrap_or(u16::MAX);
             buf[(cursor_x, query_row)]
                 .set_symbol(" ")
@@ -1481,6 +1561,12 @@ impl OverlayWidget for IvyPanel {
             }
             Some(CandidateKind::Command) => {
                 "type to filter \u{b7} enter to run \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Agent) if !self.takes_text() => {
+                "x stop \u{b7} X stop all \u{b7} y copy id \u{b7} / filter \u{b7} enter to open \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Agent) if self.typing == Typing::KeyedFilter => {
+                "type to filter \u{b7} enter to open \u{b7} esc to stop filtering"
             }
             Some(CandidateKind::Agent) => {
                 "type to filter \u{b7} enter to open \u{b7} esc to dismiss"

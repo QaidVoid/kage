@@ -7906,7 +7906,15 @@ fn an_interrupted_swarm_gets_its_members_back_from_their_files() {
             }),
         })
     };
-    let reply = message(Role::Assistant, vec![text("done")], None);
+    let reply = message(
+        Role::Assistant,
+        vec![text("done")],
+        Some(TokenUsage {
+            input: 700,
+            output: 30,
+            ..TokenUsage::default()
+        }),
+    );
     let busy = message(
         Role::Assistant,
         vec![Content::ToolCall {
@@ -7931,6 +7939,19 @@ fn an_interrupted_swarm_gets_its_members_back_from_their_files() {
         &dir.path().join(format!("{root}.jsonl")),
         root,
         &history.into_iter().map(Arc::new).collect::<Vec<_>>(),
+        &kage_provider::ProviderRegistry::new(),
+    );
+    let usage = |index: u32| {
+        members
+            .iter()
+            .find(|m| m.swarm.as_ref().unwrap().index == index)
+            .and_then(|m| m.usage.clone())
+            .unwrap()
+    };
+    assert_eq!((usage(0).input, usage(0).output), (700, 30));
+    assert!(
+        members.iter().all(|m| m.model.as_deref() == Some("mock/m")),
+        "{members:?}"
     );
     let states: Vec<_> = members
         .iter()
@@ -8006,10 +8027,15 @@ fn an_interrupted_agent_is_found_by_its_own_marker() {
         vec![call("call_a"), call("call_f")],
         None,
     ))];
-    let mut found: Vec<_> = super::sessions::orphaned_agents(&root_path, root, &history)
-        .into_iter()
-        .map(|m| (m.tool_call_id.unwrap_or_default(), m.subagent_session_id))
-        .collect();
+    let mut found: Vec<_> = super::sessions::orphaned_agents(
+        &root_path,
+        root,
+        &history,
+        &kage_provider::ProviderRegistry::new(),
+    )
+    .into_iter()
+    .map(|m| (m.tool_call_id.unwrap_or_default(), m.subagent_session_id))
+    .collect();
     found.sort();
     assert_eq!(
         found,
@@ -8050,10 +8076,15 @@ fn an_interrupted_agent_is_found_in_its_agents_directory_only() {
         vec![call("call_a"), call("call_b")],
         None,
     ))];
-    let found: Vec<_> = super::sessions::orphaned_agents(&root_path, root, &history)
-        .into_iter()
-        .map(|m| m.subagent_session_id)
-        .collect();
+    let found: Vec<_> = super::sessions::orphaned_agents(
+        &root_path,
+        root,
+        &history,
+        &kage_provider::ProviderRegistry::new(),
+    )
+    .into_iter()
+    .map(|m| m.subagent_session_id)
+    .collect();
     assert_eq!(
         found,
         [nested],

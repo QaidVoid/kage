@@ -584,6 +584,9 @@ struct Session {
     /// A model switched to during a run, recorded at the next run start.
     model_changed: bool,
     usage: Usage,
+    /// Time spent in this host's runs of the session, summed across
+    /// runs, as an agent's report records it.
+    run_time: Duration,
     cancel: CancelFlag,
     steering: Steering,
     /// Reports and messages from agents, read at the next turn
@@ -895,6 +898,7 @@ impl Dispatcher {
                 thinking_changed: false,
                 model_changed: false,
                 usage,
+                run_time: Duration::ZERO,
                 cancel,
                 steering: Arc::default(),
                 inbox: Arc::default(),
@@ -1703,6 +1707,8 @@ impl Dispatcher {
         };
         session.limit = session.limit.or(limit);
         session.note = note;
+        session.run_time += run_time;
+        let run_time = session.run_time;
         append_history(
             &self.bus,
             id,

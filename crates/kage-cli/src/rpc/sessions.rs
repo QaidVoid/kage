@@ -156,7 +156,7 @@ impl super::CliAcpAgent {
                 let _ = ctx.update(update);
             }
             self.announce_restored(&path, id, &replay, ctx);
-            for update in orphaned_agents(&path, id, &replay.history) {
+            for update in orphaned_agents(&path, id, &replay.history, &providers.registry) {
                 let _ = ctx.update(SessionUpdate::SubagentUpdate(update));
             }
             if let Some(title) = replay.title {
@@ -787,16 +787,49 @@ pub(super) fn interrupted_calls(history: &[Arc<Message>]) -> Vec<SessionUpdate> 
         .collect()
 }
 
+/// What an agent's own file at `path` holds of it: whether its last
+/// word is a reply, its model, its usage priced with `registry` where
+/// no cost was recorded, and how many tool calls it made. An unreadable
+/// file holds nothing.
+fn agent_file_stats(
+    path: &Path,
+    registry: &kage_provider::ProviderRegistry,
+) -> (bool, String, kage_core::protocol::Usage, u32) {
+    let Ok(replay) = kage_session::replay(path) else {
+        return (
+            false,
+            String::new(),
+            kage_core::protocol::Usage::default(),
+            0,
+        );
+    };
+    let calls = replay
+        .history
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter(|block| matches!(block, Content::ToolCall { .. }))
+        .count();
+    (
+        replied(&replay.history),
+        kage_core::canonical_model(&replay.model),
+        crate::engine::usage_from_replay(&replay, registry),
+        u32::try_from(calls).unwrap_or(u32::MAX),
+    )
+}
+
 /// The agents that the `agent` and `swarm` calls `history` never got a
 /// result for started, found in `dir` by the `kage:agent` marker each
 /// agent's file starts with. A run cut off mid-swarm leaves no result
 /// to restore them from, yet the members that finished hold their
 /// replies; each reads as completed when its last word is a reply
-/// without calls, and as failed otherwise.
+/// without calls, and as failed otherwise. Its model, usage and tool
+/// calls come from its own file, priced with `registry` where the file
+/// recorded no cost.
 pub(super) fn orphaned_agents(
     root_path: &Path,
     root: SessionId,
     history: &[Arc<Message>],
+    registry: &kage_provider::ProviderRegistry,
 ) -> Vec<SubagentUpdate> {
     let answered: HashSet<String> = history
         .iter()
@@ -865,7 +898,7 @@ pub(super) fn orphaned_agents(
                 index: number("index"),
                 total: number("total"),
             });
-            let finished = kage_session::replay(&path).is_ok_and(|replay| replied(&replay.history));
+            let (finished, model, usage, tool_calls) = agent_file_stats(&path, registry);
             Some(AgentNode {
                 session,
                 parent: root,
@@ -878,9 +911,9 @@ pub(super) fn orphaned_agents(
                 } else {
                     AgentState::Failed
                 },
-                model: String::new(),
-                usage: kage_core::protocol::Usage::default(),
-                tool_calls: 0,
+                model,
+                usage,
+                tool_calls,
                 last_tool: None,
                 waiting: 0,
                 started: None,

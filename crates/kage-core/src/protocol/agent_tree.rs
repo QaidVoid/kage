@@ -193,7 +193,9 @@ impl AgentTree {
     /// `<swarm>` element. Usage, tool counts and run time come from
     /// the wrapper's recorded stats; without a recorded time, an
     /// `agent` call falls back to the gap between the call and its
-    /// result. Sessions already known are skipped.
+    /// result. An agent run again under a later call takes that call's
+    /// result, which holds its totals so far. Sessions known live are
+    /// skipped.
     pub fn restore<'a>(
         &mut self,
         parent: SessionId,
@@ -235,7 +237,7 @@ impl AgentTree {
                                 None if !swarm => (message.ts - called).to_std().ok(),
                                 None => None,
                             };
-                            self.insert(AgentNode {
+                            self.restore_node(AgentNode {
                                 session: agent.session,
                                 parent,
                                 tool_call_id: call_id.clone(),
@@ -269,6 +271,20 @@ impl AgentTree {
                     }
                     _ => {}
                 }
+            }
+        }
+    }
+
+    /// Adds a restored `node`, or replaces an earlier restored result of
+    /// the same agent with it.
+    fn restore_node(&mut self, node: AgentNode) {
+        match self.index.get(&node.session) {
+            Some(&i) if self.nodes[i].restored && self.nodes[i].parent == node.parent => {
+                self.nodes[i] = node;
+            }
+            Some(_) => {}
+            None => {
+                self.insert(node);
             }
         }
     }
@@ -799,6 +815,54 @@ mod tests {
         assert_eq!(node.usage.context_used, 248_000);
         assert_eq!(node.usage.context_window, 1_000_000);
         assert_eq!(node.took, Some(Duration::from_millis(4_200)));
+    }
+
+    #[test]
+    fn an_agent_run_again_restores_with_its_latest_result() {
+        let parent = SessionId::new();
+        let child = SessionId::new();
+        let call = |id: &str| {
+            Message::new(
+                crate::Role::Assistant,
+                vec![Content::ToolCall {
+                    id: ToolCallId(id.into()),
+                    name: "agent".into(),
+                    input: serde_json::json!({ "agent": "explore", "description": id }),
+                }],
+                None,
+            )
+        };
+        let result = |id: &str, state: &str, input: u64, run_ms: u64| {
+            Message::new(
+                crate::Role::ToolResult,
+                vec![Content::ToolResultBlock {
+                    call_id: ToolCallId(id.into()),
+                    output: format!(
+                        "<agent name=\"explore\" session=\"{child}\" state=\"{state}\" \
+                         model=\"anthropic:claude\" tools=\"1\" in=\"{input}\" out=\"1\" \
+                         run_ms=\"{run_ms}\">\nreply\n</agent>"
+                    ),
+                    is_error: false,
+                }],
+                None,
+            )
+        };
+        let mut tree = AgentTree::default();
+        tree.restore(
+            parent,
+            [
+                &call("first"),
+                &result("first", "failed", 100, 1_000),
+                &call("again"),
+                &result("again", "completed", 300, 2_500),
+            ],
+        );
+        let node = tree.get(child).unwrap();
+        assert_eq!(node.state, AgentState::Done);
+        assert_eq!(node.usage.total.input, 300);
+        assert_eq!(node.took, Some(Duration::from_millis(2_500)));
+        assert_eq!(node.description, "again");
+        assert_eq!(tree.under(parent).len(), 1);
     }
 
     #[test]

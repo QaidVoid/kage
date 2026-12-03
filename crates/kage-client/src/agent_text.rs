@@ -10,6 +10,8 @@
 //! </agent>
 //! ```
 
+use kage_core::agent_report::{unescape, unescape_body};
+
 /// One element of agent text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentText {
@@ -73,7 +75,7 @@ pub fn split(text: &str) -> Option<(&str, Vec<AgentText>)> {
             .strip_prefix(tag)?
             .strip_suffix('>')?;
         let attr = |key: &str| attr(attrs, key);
-        let body = unescape(body);
+        let body = unescape_body(body);
         parts.push(if tag == "agent" {
             AgentText::Report(Report {
                 name: unescape(&attr("name")?),
@@ -146,24 +148,6 @@ fn attr(attrs: &str, key: &str) -> Option<String> {
     let start = padded.find(&needle)? + needle.len();
     let value = &padded[start..];
     Some(value[..value.find('"')?].to_owned())
-}
-
-/// Undo the escaping the engine writes in an attribute or body.
-fn unescape(value: &str) -> String {
-    legacy_unescape(value)
-        .replace("\\\\", "\\")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&amp;", "&")
-}
-
-/// Undo the backslash escaping an older engine wrote around a closing
-/// tag, so a stored report still reads back its body.
-fn legacy_unescape(value: &str) -> String {
-    value
-        .replace("<\\/agent", "</agent")
-        .replace("<\\/message", "</message")
 }
 
 #[cfg(test)]

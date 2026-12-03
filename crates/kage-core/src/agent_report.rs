@@ -173,7 +173,7 @@ impl AgentReport {
                 let _ = write!(text, " run_ms=\"{run_ms}\"");
             }
         }
-        let _ = write!(text, ">\n{}\n</agent>", escape(&self.body));
+        let _ = write!(text, ">\n{}\n</agent>", escape_body(&self.body));
         text
     }
 
@@ -185,7 +185,7 @@ impl AgentReport {
         let mut report = Self::header(header)?;
         let body = rest.strip_suffix("</agent>")?;
         let body = body.strip_suffix('\n').unwrap_or(body);
-        report.body = unescape(body);
+        report.body = unescape_body(body);
         Some(report)
     }
 
@@ -297,7 +297,7 @@ impl AgentMail {
             "<message from=\"{}\" session=\"{}\">\n{}\n</message>",
             escape(&self.from),
             self.session,
-            escape(&self.body)
+            escape_body(&self.body)
         )
     }
 
@@ -313,7 +313,7 @@ impl AgentMail {
         Some(Self {
             from: unescape(attr_value(attrs, "from")?),
             session: SessionId(session),
-            body: unescape(body),
+            body: unescape_body(body),
         })
     }
 }
@@ -416,35 +416,55 @@ pub(crate) fn attr_value<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
     Some(&attrs[from..from + end])
 }
 
-/// Escape text for an element attribute or body so it cannot forge
-/// another attribute or element. Backslashes go first, then `&`, so
-/// the entities the later replacements produce are not escaped twice.
+/// Escape an attribute value so it cannot end the attribute or forge
+/// another one.
 fn escape(value: &str) -> String {
     value
-        .replace('\\', "\\\\")
         .replace('&', "&amp;")
         .replace('"', "&quot;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
-/// Undo [`escape`], including the backslash escaping an older build
-/// wrote.
-fn unescape(value: &str) -> String {
-    legacy_unescape(value)
-        .replace("\\\\", "\\")
+/// Undo [`escape`] on an attribute value.
+#[must_use]
+pub fn unescape(value: &str) -> String {
+    value
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&amp;", "&")
 }
 
-/// Undo the backslash escaping an older build wrote around a closing
-/// tag, so a stored report still reads back its body.
-fn legacy_unescape(value: &str) -> String {
-    value
-        .replace("<\\/agent", "</agent")
-        .replace("<\\/message", "</message")
+/// Element tags a body must not open or close.
+const TAGS: [&str; 2] = ["agent", "message"];
+
+/// Escape a report or mail body so it cannot open or close an
+/// `<agent>` or `<message>` element: a backslash goes after the `<` of
+/// each such tag, and backslashes are doubled so the step reverses
+/// exactly, as stored sessions expect. The parent model reads the body,
+/// so other markup such as `<`, `>` and `&` in code is left alone.
+fn escape_body(body: &str) -> String {
+    let mut text = body.replace('\\', "\\\\");
+    for tag in TAGS {
+        text = text
+            .replace(&format!("</{tag}"), &format!("<\\/{tag}"))
+            .replace(&format!("<{tag}"), &format!("<\\{tag}"));
+    }
+    text
+}
+
+/// Undo [`escape_body`]. Bodies stored before opening tags were escaped
+/// read the same way.
+#[must_use]
+pub fn unescape_body(body: &str) -> String {
+    let mut text = body.to_owned();
+    for tag in TAGS {
+        text = text
+            .replace(&format!("<\\/{tag}"), &format!("</{tag}"))
+            .replace(&format!("<\\{tag}"), &format!("<{tag}"));
+    }
+    text.replace("\\\\", "\\")
 }
 
 #[cfg(test)]
@@ -574,6 +594,15 @@ mod tests {
             AgentReport::parse(&text).unwrap().body,
             "before </agent> after"
         );
+    }
+
+    #[test]
+    fn code_in_a_body_reaches_the_parent_model_unchanged() {
+        let mut report = finished(ReportState::Completed);
+        report.body = "fn f(v: Vec<String>) -> bool { a && b > c }".into();
+        let text = report.to_text();
+        assert!(text.contains(&report.body), "{text}");
+        assert_eq!(AgentReport::parse(&text), Some(report));
     }
 
     #[test]

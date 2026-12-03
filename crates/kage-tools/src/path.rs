@@ -102,12 +102,16 @@ pub fn resolve_under(workdir: &Path, candidate: &Path) -> Result<PathBuf, ToolEr
 /// On Linux the open goes through `openat2` with `RESOLVE_BENEATH` and
 /// `RESOLVE_NO_MAGICLINKS`, so replacing an ancestor with a symlink to
 /// an outside directory after resolution makes the open fail instead of
-/// reading the outside file. Other platforms fall back to an ordinary
-/// open of the resolved path.
+/// reading the outside file. Other platforms, and kernels or seccomp
+/// filters that refuse `openat2`, fall back to an ordinary open of the
+/// resolved path.
 pub(crate) fn open_confined(workdir: &Path, path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(target_os = "linux")]
     {
-        anchored::open_read(workdir, path)
+        match anchored::open_read(workdir, path) {
+            Err(err) if anchored::unsupported(&err) => std::fs::File::open(path),
+            opened => opened,
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -122,7 +126,8 @@ pub(crate) fn open_confined(workdir: &Path, path: &Path) -> std::io::Result<std:
 /// On Linux the parent directory is opened with `openat2` beneath the
 /// root, and the temporary file is created and renamed through that
 /// handle. A swapped ancestor therefore cannot redirect the write
-/// outside the root. Other platforms fall back to [`atomic_write`].
+/// outside the root. Other platforms, and kernels or seccomp filters
+/// that refuse `openat2`, fall back to [`atomic_write`].
 ///
 /// [`atomic_write`]: kage_core::fsutil::atomic_write
 pub(crate) fn atomic_write_confined(
@@ -133,7 +138,12 @@ pub(crate) fn atomic_write_confined(
     let path = kage_core::fsutil::resolve_symlinks(path)?;
     #[cfg(target_os = "linux")]
     {
-        anchored::atomic_write(workdir, &path, content)
+        match anchored::atomic_write(workdir, &path, content) {
+            Err(err) if anchored::unsupported(&err) => {
+                kage_core::fsutil::atomic_write(&path, content)
+            }
+            written => written,
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -155,6 +165,17 @@ mod anchored {
 
     fn invalid(message: String) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidInput, message)
+    }
+
+    /// Whether `err` may mean `openat2` itself is unavailable: `ENOSYS`
+    /// on kernels before 5.6, or `EPERM` from a seccomp filter that
+    /// does not know the call. A real `EPERM` later in a write only
+    /// repeats an atomic replace, which then fails the same way.
+    pub(super) fn unsupported(err: &io::Error) -> bool {
+        matches!(
+            err.raw_os_error(),
+            Some(code) if code == nix::libc::ENOSYS || code == nix::libc::EPERM
+        )
     }
 
     fn beneath() -> ResolveFlag {

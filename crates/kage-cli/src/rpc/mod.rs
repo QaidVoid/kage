@@ -62,6 +62,7 @@ mod ui;
 #[cfg(unix)]
 #[allow(dead_code)]
 mod unix_stdio;
+mod usage;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::BufReader;
@@ -84,9 +85,10 @@ use kage_acp::acp::{
     RunPhase, RunUpdate, SessionBackground, SessionCapabilities, SessionConfigOption,
     SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
     SessionHistoryResponse, SessionOpt, SessionPromptsResponse, SessionRenameRequest,
-    SessionRequest, SessionRewindRequest, SessionUndoResponse, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, ShellRequest, StopReason, Supported, SwarmResumeRequest,
-    SwarmResumeResponse, ThemesRequest, ThemesResult, WithdrawRequest,
+    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUsageResponse,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest, StopReason,
+    Supported, SwarmResumeRequest, SwarmResumeResponse, ThemesRequest, ThemesResult,
+    WithdrawRequest,
 };
 use kage_acp::acp::{UiAttachRequest, UiCommandRequest, UiKeymapRequest, UiOutput, UiSnapshot};
 use kage_acp::agent::{Agent, AgentPeer, OpenReceipt, OpenResult, PromptContext};
@@ -1676,6 +1678,10 @@ impl Agent for CliAcpAgent {
 
     fn session_prompts(&self, req: SessionRequest) -> Result<SessionPromptsResponse, RpcError> {
         self.prompts(&req.session_id)
+    }
+
+    fn session_usage(&self, req: SessionRequest) -> Result<SessionUsageResponse, RpcError> {
+        self.usage(&req.session_id)
     }
 
     fn session_history(

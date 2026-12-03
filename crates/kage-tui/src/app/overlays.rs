@@ -928,6 +928,73 @@ impl App {
         }
     }
 
+    /// Open the `/usage` band over the main session and its agents, and
+    /// ask the host for the session's report, which fills in the time,
+    /// tools, edits and per-model rows once it arrives.
+    pub(crate) fn open_usage(&mut self) {
+        self.usage_report = None;
+        let (summary, candidates) = self.usage_rows();
+        self.open_ivy_surface(IvySurface::Usage, &summary, candidates);
+        if let Some(panel) = self.ivy.as_mut() {
+            panel.set_keyed();
+        }
+        if self.active_session.is_some() {
+            let _ = self.send_request(RunRequest::SessionUsage);
+        }
+    }
+
+    /// Rebuild the open `/usage` band, so the live numbers and a report
+    /// that arrived show.
+    pub(crate) fn refresh_usage_list(&mut self) {
+        let open = self.ivy_surface == Some(IvySurface::Usage)
+            && self.ivy.as_ref().is_some_and(IvyPanel::is_open);
+        if !open {
+            return;
+        }
+        let (summary, candidates) = self.usage_rows();
+        if let Some(panel) = self.ivy.as_mut() {
+            panel.set_source(summary);
+            panel.set_candidates(candidates);
+        }
+    }
+
+    /// The `/usage` band's status and rows, from the main session's
+    /// live numbers, its agents and the host's report.
+    fn usage_rows(&self) -> (String, Vec<crate::overlay::ivy::Candidate>) {
+        let session = self.main_usage().unwrap_or_default();
+        let agents: Vec<crate::overlay::usage::AgentUsage> = self
+            .active_session
+            .map(|main| {
+                self.agents
+                    .under(main)
+                    .into_iter()
+                    .map(|(_, node)| crate::overlay::usage::AgentUsage {
+                        name: node.agent.clone(),
+                        model: node.model.clone(),
+                        tokens: node.usage.total,
+                        cost: node.usage.cost,
+                        cost_status: node.usage.cost_status,
+                        tool_calls: node.tool_calls,
+                        run_ms: node
+                            .took
+                            .or_else(|| node.started.map(|started| started.elapsed()))
+                            .map(|took| u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let view = crate::overlay::usage::UsageView {
+            session: &session,
+            agents: &agents,
+            report: self.usage_report.as_deref(),
+            now: chrono::Utc::now(),
+        };
+        (
+            crate::overlay::usage::summary(&view),
+            crate::overlay::usage::candidates(&view),
+        )
+    }
+
     /// Open the todo-list viewer over the transcript's latest
     /// `todo_list` write. A session that never tracked a plan only
     /// says so.

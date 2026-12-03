@@ -61,7 +61,7 @@ use kage_tools::ToolRegistry;
 use self::swarm_tool::SwarmInfo;
 
 pub(crate) use bus::{Subscriber, SubscriptionId, answering};
-pub(crate) use cost::usage_from_replay;
+pub(crate) use cost::{models_from_replay, usage_from_replay};
 pub(crate) use media_tool::WithMediaTools;
 pub(crate) use recorder::Recorder;
 pub(crate) use sessions::render_session_markdown;

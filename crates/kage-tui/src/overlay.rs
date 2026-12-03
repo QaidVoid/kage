@@ -33,6 +33,7 @@ pub mod question;
 pub mod session_tree;
 pub mod settings;
 pub mod todo_list;
+pub mod usage;
 pub mod widget;
 
 pub use agents::{AgentsRow, AgentsRowState};

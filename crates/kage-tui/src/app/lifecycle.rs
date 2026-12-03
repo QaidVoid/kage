@@ -424,6 +424,7 @@ impl App {
                 None => "Describe what to plan".to_owned(),
             });
         self.refresh_agents_list();
+        self.refresh_usage_list();
         if self.todo_list_overlay.is_some() {
             let strip = crate::view::todo::from_blocks(buffer.blocks());
             if let Some(overlay) = self.todo_list_overlay.as_mut() {

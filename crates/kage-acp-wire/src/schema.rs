@@ -1262,6 +1262,75 @@ pub struct SessionPromptsResponse {
     pub prompts: Vec<PastPrompt>,
 }
 
+/// `_kage/session/usage` result: what a recorded session spent and did,
+/// rebuilt from its file. Its agents count in their own sessions.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUsageResponse {
+    /// Tokens and cost per model, by the model each request ran.
+    pub models: Vec<ModelUsage>,
+    /// Prompts the user sent.
+    pub prompts: u32,
+    /// Tool calls per tool, most called first.
+    pub tools: Vec<ToolCalls>,
+    /// Times the conversation was compacted.
+    pub compactions: u32,
+    /// Milliseconds spent waiting on models.
+    pub model_ms: u64,
+    /// Milliseconds the session was busy, on models or in tools,
+    /// leaving out the pauses before the user's prompts.
+    pub busy_ms: u64,
+    /// When the session started, in RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// Lines changed per file by successful `edit` and `write` calls,
+    /// most changed first. A `write` counts its lines as added.
+    pub edits: Vec<FileEdit>,
+}
+
+/// One model's tokens and cost in a [`SessionUsageResponse`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUsage {
+    /// The provider-qualified model id.
+    pub model: String,
+    /// Prompt tokens, cache reads aside.
+    pub input: u64,
+    /// Completion tokens.
+    pub output: u64,
+    /// Prompt tokens read from the provider's cache.
+    pub cache_read: u64,
+    /// Prompt tokens written to the provider's cache.
+    pub cache_write: u64,
+    /// Spend in USD, where the model is priced.
+    pub cost: f64,
+    /// Pricing quality of `cost`.
+    #[serde(default, skip_serializing_if = "CostStatus::is_recorded")]
+    pub cost_status: CostStatus,
+}
+
+/// How often one tool was called, in a [`SessionUsageResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCalls {
+    /// The tool's name.
+    pub tool: String,
+    /// Calls made to it.
+    pub calls: u32,
+}
+
+/// The lines one file gained and lost, in a [`SessionUsageResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEdit {
+    /// The file as the calls named it.
+    pub path: String,
+    /// Lines added.
+    pub added: u64,
+    /// Lines removed.
+    pub removed: u64,
+}
+
 /// `_kage/session/history` params: one page of a recorded session's
 /// transcript, read backwards from `cursor` or from the end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

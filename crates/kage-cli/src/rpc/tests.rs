@@ -8772,6 +8772,104 @@ fn prompts_list_the_conversation_and_rewind_drops_one() {
 }
 
 #[test]
+fn usage_reports_models_tools_and_the_lines_successful_edits_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path();
+    let call = |id: &str, name: &str, input: serde_json::Value| Content::ToolCall {
+        id: ToolCallId::new(id),
+        name: name.into(),
+        input,
+    };
+    let result = |id: &str, is_error: bool| Content::ToolResultBlock {
+        call_id: ToolCallId::new(id),
+        output: String::new(),
+        is_error,
+    };
+    let tokens = |input| {
+        Some(TokenUsage {
+            input,
+            output: 1,
+            ..TokenUsage::default()
+        })
+    };
+    let source = record(
+        sessions,
+        &sessions.display().to_string(),
+        "mock/m",
+        1,
+        &[
+            message(Role::User, vec![text("fix it")], None),
+            message(
+                Role::Assistant,
+                vec![call(
+                    "e1",
+                    "edit",
+                    serde_json::json!({"path": "a.rs", "old_str": "a\n", "new_str": "b\nc\n"}),
+                )],
+                tokens(10),
+            ),
+            message(Role::ToolResult, vec![result("e1", false)], None),
+            message(
+                Role::Assistant,
+                vec![
+                    call(
+                        "w1",
+                        "write",
+                        serde_json::json!({"path": "b.rs", "content": "x\n"}),
+                    ),
+                    call(
+                        "e2",
+                        "edit",
+                        serde_json::json!({"path": "a.rs", "old_str": "zz", "new_str": "q"}),
+                    ),
+                ],
+                tokens(20),
+            ),
+            message(
+                Role::ToolResult,
+                vec![result("w1", false), result("e2", true)],
+                None,
+            ),
+            message(Role::Assistant, vec![text("done")], tokens(30)),
+        ],
+    );
+    let h = serve(Vec::new(), sessions, sessions);
+    let usage = h
+        .client
+        .request(
+            "_kage/session/usage",
+            serde_json::json!({"sessionId": source}),
+        )
+        .unwrap();
+    assert_eq!(usage["prompts"], 1);
+    assert_eq!(usage["compactions"], 0);
+    assert_eq!(
+        usage["tools"],
+        serde_json::json!([{"tool": "edit", "calls": 2}, {"tool": "write", "calls": 1}])
+    );
+    assert_eq!(
+        usage["edits"],
+        serde_json::json!([
+            {"path": "a.rs", "added": 2, "removed": 1},
+            {"path": "b.rs", "added": 1, "removed": 0},
+        ]),
+        "a failed edit changes nothing"
+    );
+    assert_eq!(usage["models"][0]["model"], "mock/m");
+    assert_eq!(usage["models"][0]["input"], 60);
+    assert_eq!(usage["models"][0]["output"], 3);
+    assert!(usage["startedAt"].is_string());
+    assert!(
+        h.client
+            .request(
+                "_kage/session/usage",
+                serde_json::json!({"sessionId": "zzzz"})
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn delete_refuses_an_open_session_and_removes_a_closed_one() {
     let dir = tempfile::tempdir().unwrap();
     let sessions = dir.path();

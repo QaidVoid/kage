@@ -199,6 +199,10 @@ pub enum RunRequest {
     /// [`kage_core::protocol::HostEvent::PromptList`], which opens the
     /// rewind picker.
     ListPrompts,
+    /// Ask what the main session spent and did, answered by
+    /// [`kage_core::protocol::HostEvent::UsageReport`]. A host that
+    /// cannot answer leaves it unanswered.
+    SessionUsage,
     /// Drop a picked prompt and everything after it: the conversation
     /// continues from just before it, and the prompt comes back in
     /// [`kage_core::protocol::HostEvent::Undone`] for the editor.
@@ -395,6 +399,9 @@ pub(crate) enum IvySurface {
     /// open over an approval panel, and its rows are rebuilt from
     /// [`App::agents`] every frame.
     Agents,
+    /// `/usage`: the payload names a fact or `model:<id>`. Its rows are
+    /// rebuilt every frame, with the host's report once it arrives.
+    Usage,
 }
 
 /// A blocking plugin dialog the worker handed to the App to run.
@@ -775,6 +782,8 @@ pub struct App {
     /// sibling of the help reference. Its rows are rebuilt from the
     /// transcript's latest `todo_list` write every frame.
     todo_list_overlay: Option<crate::overlay::TodoListOverlay>,
+    /// The host's usage report for the open `/usage` band.
+    usage_report: Option<Box<kage_core::protocol::UsageReport>>,
     /// Open right-click context menu, if any. A light modal layer:
     /// while present it owns the keyboard and intercepts mouse clicks
     /// (a click on a row runs its action, a click off it dismisses).

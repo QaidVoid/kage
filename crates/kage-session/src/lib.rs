@@ -51,7 +51,8 @@ pub use fork::{Snapshot, fork, fork_as, resolve_entry_prefix, snapshot};
 pub use list::{SessionCache, SessionSummary, is_agent_session, list};
 pub use reader::{HistoryPage, SessionReader};
 pub use resume::{
-    ReplayAccounting, ReplayResult, ReplayUsage, find_by_prefix, find_last, replay, replay_tree,
+    ModelAccounting, ReplayAccounting, ReplayResult, ReplayTimes, ReplayUsage, find_by_prefix,
+    find_last, replay, replay_tree,
 };
 pub use search::{DEFAULT_SEARCH_LIMIT, SearchHit, SearchResults, search, search_page};
 pub use tree::{SessionTree, TreeNode, TreeWalk};

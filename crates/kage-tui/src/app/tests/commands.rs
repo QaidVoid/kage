@@ -115,59 +115,119 @@ fn events_command_lists_known_hooks_by_kind() {
     assert!(rendered.contains("predicate:"), "{rendered}");
 }
 
-#[test]
-fn usage_command_renders_totals_cache_and_context_bar() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer.clone(), tx);
-    let usage = crate::usage::shared_session_usage();
-    app.set_session_usage(usage.clone());
-    {
-        let mut u = lock(&usage);
-        u.model = "p:m".to_owned();
-        u.input_tokens = 650_200_000;
-        u.output_tokens = 1_800_000;
-        u.cache_read_tokens = 12_400_000;
-        u.cache_write_tokens = 3_100_000;
-        u.current_context = 190_000;
-        u.context_window = 250_000;
-        u.total_cost = 1.23;
-    }
-    app.push_usage();
-    let buf = buffer.lock().unwrap();
-    let rendered = match buf.blocks().last().map(Arc::as_ref) {
-        Some(crate::buffer::Block::Custom { text, .. }) => text.clone(),
-        other => panic!("expected a custom block, got {other:?}"),
-    };
-    assert!(rendered.contains("Session usage"), "{rendered}");
-    assert!(rendered.contains("p:m"), "{rendered}");
-    assert!(rendered.contains("input 650M"), "{rendered}");
-    assert!(rendered.contains("output 1.8M"), "{rendered}");
-    assert!(rendered.contains("cache read 12.4M"), "{rendered}");
-    assert!(rendered.contains("cache write 3.1M"), "{rendered}");
-    assert!(rendered.contains("total 652M"), "{rendered}");
-    assert!(rendered.contains("($1.23)"), "{rendered}");
-    assert!(rendered.contains("Context window"), "{rendered}");
-    assert!(rendered.contains("76%"), "{rendered}");
-    assert!(rendered.contains("(190k / 250k)"), "{rendered}");
-    let bar = "\u{2588}".repeat(15) + &"\u{2591}".repeat(5);
-    assert!(rendered.contains(&bar), "{rendered}");
+/// The rendered row of `rows` that holds `text`.
+fn usage_row<'a>(rows: &'a [String], text: &str) -> &'a str {
+    rows.iter()
+        .find(|row| row.contains(text))
+        .unwrap_or_else(|| panic!("no row with {text:?} in {rows:#?}"))
 }
 
 #[test]
-fn usage_command_without_window_shows_no_cost_for_nothing_spent() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer.clone(), tx);
-    app.push_usage();
-    let buf = buffer.lock().unwrap();
-    let rendered = match buf.blocks().last().map(Arc::as_ref) {
-        Some(crate::buffer::Block::Custom { text, .. }) => text.clone(),
-        other => panic!("expected a custom block, got {other:?}"),
+fn usage_opens_a_band_and_fills_in_the_hosts_report() {
+    use kage_core::protocol::{FileEdit, HostEvent, ModelUsage, UsageReport};
+    let (mut app, rx, events) = app_with_events();
+    feed(&mut app, &events, vec![HostEvent::RunStarted.into()]);
+    {
+        let mut usage = lock(app.session_usage.as_ref().unwrap());
+        usage.model = "p:m".to_owned();
+        usage.input_tokens = 1_200;
+        usage.output_tokens = 300;
+        usage.current_context = 190_000;
+        usage.context_window = 250_000;
+        usage.total_cost = 1.23;
+    }
+    let registry: Vec<&CommandSpec> = BUILTIN_COMMANDS.iter().collect();
+    app.run_command_validated("usage", &registry);
+    assert_eq!(rx.try_recv(), Ok(RunRequest::SessionUsage));
+    let rows = rendered(&mut app, 120, 40);
+    let bar = "\u{2588}".repeat(12) + &"\u{2591}".repeat(4);
+    let context = usage_row(&rows, "context");
+    assert!(
+        context.contains(&format!("{bar}  76%  190k of 250k")),
+        "{context}"
+    );
+    assert!(usage_row(&rows, "cost  ").contains("$1.23"));
+    assert!(usage_row(&rows, "p/m").contains("in 1.2k"));
+    assert!(
+        !rows.iter().any(|row| row.contains("busy")),
+        "the time waits for the report: {rows:#?}"
+    );
+    usage_row(&rows, "usage \u{b7} in 1.2k out 300 \u{b7} $1.23");
+
+    let tokens = |input| kage_core::TokenUsage {
+        input,
+        ..kage_core::TokenUsage::default()
     };
-    assert!(rendered.contains("input 0"), "{rendered}");
-    assert!(rendered.contains("(unknown window)"), "{rendered}");
-    assert!(!rendered.contains('$'), "{rendered}");
+    let report = UsageReport {
+        models: vec![
+            ModelUsage {
+                model: "q/n".into(),
+                tokens: tokens(200),
+                cost: 0.23,
+                ..ModelUsage::default()
+            },
+            ModelUsage {
+                model: "p/m".into(),
+                tokens: tokens(1_000),
+                cost: 1.0,
+                ..ModelUsage::default()
+            },
+        ],
+        prompts: 3,
+        tools: vec![("read".into(), 9), ("edit".into(), 4)],
+        busy_ms: 754_000,
+        model_ms: 511_000,
+        edits: vec![FileEdit {
+            path: "src/a.rs".into(),
+            added: 12,
+            removed: 3,
+        }],
+        ..UsageReport::default()
+    };
+    feed(
+        &mut app,
+        &events,
+        vec![HostEvent::UsageReport(Box::new(report)).into()],
+    );
+    let rows = rendered(&mut app, 120, 40);
+    assert!(usage_row(&rows, "time").contains("12m 34s busy, 8m 31s on models"));
+    assert!(usage_row(&rows, "tools").contains("13 calls over 3 prompts"));
+    assert!(usage_row(&rows, "edits").contains("+12 -3 across 1 file"));
+    let models: Vec<&String> = rows
+        .iter()
+        .filter(|row| row.contains("p/m") || row.contains("q/n"))
+        .collect();
+    assert!(
+        models[0].contains("p/m") && models[1].contains("q/n"),
+        "the costliest model first: {models:#?}"
+    );
+    assert!(usage_row(&rows, "q/n").contains("$0.23"));
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+    assert!(app.ivy_open(), "a plain key does not close the band");
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.ivy_open());
+}
+
+#[test]
+fn usage_qualifies_the_cost_and_says_when_nothing_was_spent() {
+    use kage_core::CostStatus;
+    for (total_cost, cost_status, expected) in [
+        (1.25, CostStatus::Estimated, "~$1.25"),
+        (1.25, CostStatus::Incomplete, "$1.25 (partial)"),
+        (0.0, CostStatus::Incomplete, "nothing spent"),
+        (0.0, CostStatus::Recorded, "nothing spent"),
+    ] {
+        let (mut app, _rx, _events) = app_with_events();
+        {
+            let mut usage = lock(app.session_usage.as_ref().unwrap());
+            usage.total_cost = total_cost;
+            usage.cost_status = cost_status;
+        }
+        app.open_usage();
+        let rows = rendered(&mut app, 120, 40);
+        assert!(usage_row(&rows, "cost  ").contains(expected), "{rows:#?}");
+    }
 }
 
 #[test]
@@ -1089,37 +1149,4 @@ fn rewind_command_requests_the_prompt_list() {
         "expected Done(None), got {result:?}"
     );
     assert_eq!(rx.try_recv(), Ok(RunRequest::ListPrompts));
-}
-
-#[test]
-fn usage_details_qualify_cost_and_leave_out_no_cost() {
-    use kage_core::CostStatus;
-    for (total_cost, cost_status, expected) in [
-        (1.25, CostStatus::Estimated, Some("(~$1.25)")),
-        (1.25, CostStatus::Incomplete, Some("($1.25 (partial))")),
-        (0.0, CostStatus::Incomplete, None),
-        (0.0, CostStatus::Recorded, None),
-    ] {
-        let buffer = shared_buffer();
-        let (tx, _rx) = mpsc::channel();
-        let mut app = app_with_defaults(buffer.clone(), tx);
-        let usage = crate::usage::shared_session_usage();
-        {
-            let mut usage = lock(&usage);
-            usage.total_cost = total_cost;
-            usage.cost_status = cost_status;
-        }
-        app.set_session_usage(usage);
-        app.push_usage();
-        let buffer = lock(&buffer);
-        let Some(crate::buffer::Block::Custom { text, .. }) =
-            buffer.blocks().last().map(Arc::as_ref)
-        else {
-            panic!("expected usage details");
-        };
-        match expected {
-            Some(expected) => assert!(text.contains(expected), "{text}"),
-            None => assert!(!text.contains('$') && !text.contains("cost"), "{text}"),
-        }
-    }
 }

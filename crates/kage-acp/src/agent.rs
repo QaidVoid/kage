@@ -44,7 +44,7 @@ use crate::acp::{
     ResumeSessionRequest, ResumeSessionResponse, SessionExportResponse, SessionForkRequest,
     SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse, SessionNotification,
     SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
-    SessionUndoResponse, SessionUpdate, SetSessionConfigOptionRequest,
+    SessionUndoResponse, SessionUpdate, SessionUsageResponse, SetSessionConfigOptionRequest,
     SetSessionConfigOptionResponse, ShellRequest, SwarmResumeRequest, SwarmResumeResponse,
     ThemesRequest, ThemesResult, ToolCallUpdate, WithdrawRequest,
 };
@@ -687,6 +687,16 @@ pub trait Agent: Send + Sync + 'static {
     /// Returns an [`RpcError`] if the session is unknown.
     fn session_prompts(&self, _req: SessionRequest) -> Result<SessionPromptsResponse, RpcError> {
         Err(RpcError::method_not_found("_kage/session/prompts"))
+    }
+
+    /// What a recorded session spent and did (`_kage/session/usage`).
+    /// The default rejects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`RpcError`] if the session is unknown or unrecorded.
+    fn session_usage(&self, _req: SessionRequest) -> Result<SessionUsageResponse, RpcError> {
+        Err(RpcError::method_not_found("_kage/session/usage"))
     }
 
     /// One page of a recorded session's transcript
@@ -1651,6 +1661,12 @@ fn handle_session_request<A: Agent>(
         "_kage/session/prompts" => match parse::<SessionRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| {
                 a.session_prompts(req).and_then(encode)
+            }),
+            Err(e) => return parse_failed(peer, &id, e),
+        },
+        "_kage/session/usage" => match parse::<SessionRequest>(params) {
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.session_usage(req).and_then(encode)
             }),
             Err(e) => return parse_failed(peer, &id, e),
         },

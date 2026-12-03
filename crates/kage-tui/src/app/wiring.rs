@@ -31,6 +31,7 @@ impl App {
             help_overlay: None,
             notifications_overlay: None,
             todo_list_overlay: None,
+            usage_report: None,
             session_tree_source: None,
             session_lister: None,
             sessions_warmed: None,

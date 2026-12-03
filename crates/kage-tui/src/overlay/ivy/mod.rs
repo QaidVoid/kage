@@ -457,7 +457,10 @@ impl IvyPanel {
         candidates.iter().any(|candidate| {
             matches!(
                 candidate.kind,
-                CandidateKind::ExactFile | CandidateKind::File | CandidateKind::Agent
+                CandidateKind::ExactFile
+                    | CandidateKind::File
+                    | CandidateKind::Agent
+                    | CandidateKind::Usage
             ) && candidate.preview.is_some()
         })
     }
@@ -1573,6 +1576,10 @@ impl OverlayWidget for IvyPanel {
             Some(CandidateKind::Agent) => {
                 "type to filter \u{b7} enter to open \u{b7} esc to dismiss"
             }
+            Some(CandidateKind::Usage) if !self.takes_text() => {
+                "j/k to move \u{b7} / filter \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::Usage) => "type to filter \u{b7} esc to stop filtering",
             _ => "type to filter \u{b7} enter to insert \u{b7} esc to dismiss",
         }
     }

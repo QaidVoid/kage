@@ -107,6 +107,14 @@ impl WriteTool {
     }
 }
 
+/// The path a write call with `input` names and its lines, all counted
+/// as added, see [`super::file_change`].
+pub(super) fn line_change(input: &serde_json::Value) -> Option<(String, super::LineChange)> {
+    let input = WriteInput::deserialize(input).ok()?;
+    let added = super::edit::count_lines(&input.content);
+    Some((input.path, super::LineChange { added, removed: 0 }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

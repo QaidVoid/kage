@@ -354,6 +354,56 @@ pub enum HostEvent {
         /// The prompts, oldest first.
         prompts: Vec<PastPrompt>,
     },
+    /// What the session spent and did, as its record holds it. Never
+    /// recorded. Live.
+    UsageReport(Box<UsageReport>),
+}
+
+/// What a session spent and did, rebuilt from its record. Its agents
+/// count in their own sessions.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageReport {
+    /// Tokens and cost per model, by the model each request ran.
+    pub models: Vec<ModelUsage>,
+    /// Prompts the user sent.
+    pub prompts: u32,
+    /// Calls per tool name, most called first.
+    pub tools: Vec<(String, u32)>,
+    /// Times the conversation was compacted.
+    pub compactions: u32,
+    /// Milliseconds spent waiting on models.
+    pub model_ms: u64,
+    /// Milliseconds the session was busy, on models or in tools,
+    /// leaving out the pauses before the user's prompts.
+    pub busy_ms: u64,
+    /// When the session started.
+    pub started: Option<chrono::DateTime<chrono::Utc>>,
+    /// Lines changed per file by successful edits, most changed first.
+    pub edits: Vec<FileEdit>,
+}
+
+/// One model's tokens and cost.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelUsage {
+    /// The provider-qualified model id.
+    pub model: String,
+    /// The tokens the model used.
+    pub tokens: crate::TokenUsage,
+    /// Spend in USD, where the model is priced.
+    pub cost: f64,
+    /// Pricing quality of `cost`.
+    pub cost_status: crate::CostStatus,
+}
+
+/// The lines one file gained and lost.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEdit {
+    /// The file as the edits named it.
+    pub path: String,
+    /// Lines added.
+    pub added: u64,
+    /// Lines removed.
+    pub removed: u64,
 }
 
 /// One past user prompt a client may rewind to, as reported by

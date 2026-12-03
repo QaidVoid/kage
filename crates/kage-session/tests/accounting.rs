@@ -441,3 +441,89 @@ fn unrelated_custom_entries_keep_a_pending_annotation() {
     assert_eq!(result.accounting.cost_status, CostStatus::Recorded);
     assert!(result.accounting.legacy_usage.is_empty());
 }
+
+#[test]
+fn each_model_keeps_the_usage_and_cost_its_attempts_recorded() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("split.jsonl");
+    let saved = accepted(2);
+    let unknown = rejected(5);
+    write(
+        &path,
+        header("anthropic:old"),
+        &[
+            annotation(&saved, Some(0.25)),
+            saved,
+            accepted(3),
+            switch("openai/new"),
+            annotation(&unknown, None),
+            unknown,
+            accepted(1),
+        ],
+    );
+    let models = replay(&path).unwrap().accounting.models;
+    assert_eq!(
+        models.keys().collect::<Vec<_>>(),
+        ["anthropic/old", "openai/new", "saved/model"]
+    );
+    assert_eq!(
+        models["saved/model"].usage,
+        TokenUsage {
+            input: 7,
+            output: 14,
+            cache_read: 21,
+            cache_write: 28,
+        }
+    );
+    assert_amount(models["saved/model"].cost, 0.25);
+    assert_eq!(models["saved/model"].cost_status, CostStatus::Incomplete);
+    assert_eq!(models["anthropic/old"].usage, usage(3));
+    assert_eq!(models["anthropic/old"].cost_status, CostStatus::Estimated);
+    assert_eq!(models["openai/new"].usage, usage(1));
+    assert_amount(models["openai/new"].cost, 0.0);
+}
+
+fn at(seconds: i64, entry: SessionEntry) -> SessionEntry {
+    let ts = chrono::DateTime::from_timestamp(1_800_000_000 + seconds, 0).unwrap();
+    match entry {
+        SessionEntry::Message(mut m) => {
+            m.ts = ts;
+            SessionEntry::Message(m)
+        }
+        SessionEntry::Compaction(mut c) => {
+            c.ts = ts;
+            SessionEntry::Compaction(c)
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn time_counts_model_waits_and_tools_but_not_the_users_pauses() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("times.jsonl");
+    let compaction = SessionEntry::Compaction(Compaction {
+        id: EntryId::new(),
+        ts: Utc::now(),
+        summary: "earlier".into(),
+        summarized: 1,
+        kept: 1,
+        before: None,
+    });
+    write(
+        &path,
+        header("anthropic:old"),
+        &[
+            at(0, message(Role::User, None)),
+            at(4, message(Role::Assistant, None)),
+            at(10, message(Role::ToolResult, None)),
+            at(13, message(Role::Assistant, None)),
+            at(600, message(Role::User, None)),
+            at(602, compaction),
+            at(607, message(Role::Assistant, None)),
+        ],
+    );
+    let times = replay(&path).unwrap().times;
+    assert_eq!(times.model_ms, (4 + 3 + 2 + 5) * 1000);
+    assert_eq!(times.busy_ms, (4 + 6 + 3 + 2 + 5) * 1000);
+}

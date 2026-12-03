@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::frame::{RequestId, RpcError};
 use kage_acp_wire::{
     ContentBlock, FsResult, ModelProvider, OptionEntry, PastPrompt, SessionUpdate,
+    SessionUsageResponse,
 };
 
 /// The scopes and one-shot answers a handled frame produced.
@@ -139,6 +140,13 @@ pub enum Change {
         session_id: String,
         /// Every prompt of the conversation, oldest first.
         prompts: Vec<PastPrompt>,
+    },
+    /// A `_kage/session/usage` answer arrived.
+    Usage {
+        /// The session asked about.
+        session_id: String,
+        /// What the session spent and did.
+        report: Box<SessionUsageResponse>,
     },
     /// A `_kage/session/delete` answer arrived: the recorded session is
     /// gone.
@@ -276,6 +284,7 @@ impl Change {
             | Self::PromptWithdrawn { session_id, .. }
             | Self::Undone { session_id, .. }
             | Self::Prompts { session_id, .. }
+            | Self::Usage { session_id, .. }
             | Self::HistoryPage { session_id, .. }
             | Self::Deleted { session_id } => Some(session_id),
             Self::Forked { from, .. } => Some(from),

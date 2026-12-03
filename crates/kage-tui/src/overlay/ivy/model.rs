@@ -46,6 +46,8 @@ pub enum CandidateKind {
     Agent,
     /// A point in the session history.
     Rewind,
+    /// A fact or a model of the usage band.
+    Usage,
 }
 
 impl CandidateKind {
@@ -67,6 +69,7 @@ impl CandidateKind {
             Self::Jump => 8,
             Self::Agent => 9,
             Self::Rewind => 10,
+            Self::Usage => 11,
         }
     }
 }

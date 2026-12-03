@@ -496,10 +496,10 @@ The footer, `/usage`, and desktop cost labels distinguish:
 - `$1.20 (partial)`: a subtotal with some usage unpriced.
 - `cost unknown`: usage exists but no dollar subtotal is known.
 
-The terminal UI leaves the cost out when nothing was spent or no dollar
-subtotal is known, as for a model without prices. Its footer, agents list
-and `/usage` show tokens the same way, as `in 12.3k out 4.5k`, where `in`
-counts the input the cache did not serve.
+The terminal UI's footer and agents list leave the cost out when nothing
+was spent or no dollar subtotal is known, as for a model without prices,
+and `/usage` says `nothing spent`. They show tokens the same way, as
+`in 12.3k out 4.5k`, where `in` counts the input the cache did not serve.
 
 Cost follows the selected branch through resume, clone, fork, and rewind.
 Compaction does not erase earlier charges. An agent's inherited conversation

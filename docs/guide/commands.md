@@ -39,7 +39,7 @@ The table lists every built-in command.
 | ------------------------- | ----------------------------------------------- |
 | `/model [id]`             | Switch the active model (`provider/model`). Without an id, open the model picker. |
 | `/ivy`                    | Open the file picker: type to filter, `enter` inserts the selected path into the prompt |
-| `/usage` | Show the session's token usage (input, output, cache, cost) and a context window bar as a block in the conversation |
+| `/usage` | Open a panel above the input with what the session and its agents spent and did: the context window, the cost, the time on models and in tools, tool calls, the lines edits changed, and tokens and cost per model. Each row's details show beside it on a wide terminal. `j`/`k` move, `/` filters and `esc` closes. |
 | `/new`                    | Start a fresh empty session, keeping the current model |
 | `/compact`                | Run a compaction pass right now                 |
 | `/agents`                 | Open the agents list: every agent of the session, live or finished (see [agents](/guide/agents#the-agents-list)) |

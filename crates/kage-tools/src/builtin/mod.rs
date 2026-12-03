@@ -29,6 +29,38 @@ use kage_core::config::{ShellConfig, ToolsConfig};
 use crate::ToolRegistry;
 use crate::registry::ToolOverrides;
 
+/// The lines a file gained and lost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineChange {
+    /// Lines written that were not there before.
+    pub added: u64,
+    /// Lines that were there and are gone.
+    pub removed: u64,
+}
+
+impl LineChange {
+    /// Adds `other`'s lines to these.
+    pub fn add(&mut self, other: Self) {
+        self.added = self.added.saturating_add(other.added);
+        self.removed = self.removed.saturating_add(other.removed);
+    }
+}
+
+/// The file a successful call of the builtin `tool` with `input`
+/// changed, as the call names it, and the lines it changed there.
+/// `None` for a tool that changes no file and for input the tool
+/// refuses. The count comes from the call alone: a `replace_all`
+/// change counts once, and a `write` counts every line it wrote as
+/// added, even over an existing file.
+#[must_use]
+pub fn file_change(tool: &str, input: &serde_json::Value) -> Option<(String, LineChange)> {
+    match tool {
+        "edit" => edit::line_change(input),
+        "write" => write::line_change(input),
+        _ => None,
+    }
+}
+
 /// The error a text-reading tool returns for bytes that are not UTF-8.
 /// `read` and `web_fetch` share it so a binary payload fails the same
 /// way whether it came from disk or the network.
@@ -496,5 +528,43 @@ mod tests {
                 spec.schema
             );
         }
+    }
+
+    #[test]
+    fn a_change_counts_the_lines_an_edit_or_write_call_changes() {
+        let lines = |added, removed| LineChange { added, removed };
+        let edit = serde_json::json!({
+            "path": "a.rs",
+            "old_str": "one\ntwo\nthree\n",
+            "new_str": "one\n2\nthree\nfour\n",
+        });
+        assert_eq!(
+            file_change("edit", &edit),
+            Some(("a.rs".into(), lines(2, 1)))
+        );
+        let changes = serde_json::json!({
+            "path": "b.rs",
+            "changes": [
+                {"range": {"start": 3, "end": 5}, "text": "x\n"},
+                {"old_str": "a", "new_str": "b"},
+            ],
+        });
+        assert_eq!(
+            file_change("edit", &changes),
+            Some(("b.rs".into(), lines(2, 4)))
+        );
+        let write = serde_json::json!({"path": "c.rs", "content": "a\nb\nc", "overwrite": true});
+        assert_eq!(
+            file_change("write", &write),
+            Some(("c.rs".into(), lines(3, 0)))
+        );
+        assert_eq!(
+            file_change("read", &serde_json::json!({"path": "a.rs"})),
+            None
+        );
+        assert_eq!(
+            file_change("edit", &serde_json::json!({"old_str": "a"})),
+            None
+        );
     }
 }

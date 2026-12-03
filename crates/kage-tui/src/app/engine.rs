@@ -74,6 +74,10 @@ impl App {
             self.show_rewind_picker(prompts.clone());
             return;
         }
+        if let Event::Host(HostEvent::UsageReport(report)) = &envelope.event {
+            self.usage_report = Some(report.clone());
+            return;
+        }
         if let Event::Host(HostEvent::SessionAdopted) = &envelope.event {
             self.session_adopted(envelope.session);
             return;
@@ -358,6 +362,7 @@ impl App {
             HostEvent::PromptWithdrawn { .. }
             | HostEvent::Undone { .. }
             | HostEvent::PromptList { .. }
+            | HostEvent::UsageReport(_)
             | HostEvent::SessionAdopted
             | HostEvent::OpenFailed
             | HostEvent::CompactionEnded
@@ -578,6 +583,7 @@ impl App {
             HostEvent::PromptWithdrawn { .. }
             | HostEvent::Undone { .. }
             | HostEvent::PromptList { .. }
+            | HostEvent::UsageReport(_)
             | HostEvent::StateChanged { .. }
             | HostEvent::TitleChanged { .. }
             | HostEvent::SessionChanged { .. }

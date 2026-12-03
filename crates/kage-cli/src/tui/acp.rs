@@ -766,6 +766,7 @@ fn needs_session(request: &RunRequest) -> bool {
                 | RunRequest::RunShell(_)
                 | RunRequest::UndoSession
                 | RunRequest::ListPrompts
+                | RunRequest::SessionUsage
                 | RunRequest::Rewind { .. }
                 | RunRequest::ForkSession { .. }
                 | RunRequest::RestartMcp(_)
@@ -1539,6 +1540,9 @@ struct Pump {
     /// Older-history requests in flight, by request id, so a failure
     /// releases the session's load claim without a notice.
     history_requests: HashMap<u64, String>,
+    /// The usage report request in flight. Its failure goes unshown:
+    /// the App already shows what it knows without the report.
+    usage_request: Option<u64>,
     /// The main session's latest answered prompts, newest last: a steer
     /// a stop hands back can arrive after its own answer.
     answered: Vec<(String, Vec<ContentBlock>)>,
@@ -2665,6 +2669,13 @@ impl Pump {
             self.store.abort_history_load(&session, request);
             return;
         }
+        if self
+            .usage_request
+            .take_if(|usage| *usage == request)
+            .is_some()
+        {
+            return;
+        }
         let media = self.pending_media.remove(&request).is_some();
         let recall = self.recalls.remove(&request).is_some();
         let text = format!("kage agent: {}", error.message);
@@ -2672,6 +2683,19 @@ impl Pump {
             self.toast(NoticeLevel::Error, text);
         } else {
             self.conversation_notice(NoticeLevel::Error, text);
+        }
+    }
+
+    /// Hands the App the usage report it asked for about the open
+    /// session.
+    fn usage_answered(
+        &mut self,
+        session_id: &str,
+        report: kage_client::wire::SessionUsageResponse,
+    ) {
+        self.usage_request = None;
+        if session_id == self.wire {
+            self.publish(HostEvent::UsageReport(Box::new(usage_report(report))));
         }
     }
 
@@ -2760,6 +2784,7 @@ impl Pump {
             | Change::Prompts { .. }
             | Change::Forked { .. }
             | Change::Deleted { .. }) => self.session_op_answered(change),
+            Change::Usage { session_id, report } => self.usage_answered(&session_id, *report),
             Change::Agents { id } => self.agents_moved(&id),
             Change::Config { .. }
             | Change::Connection
@@ -3921,6 +3946,9 @@ impl Pump {
             }
             RunRequest::ListPrompts => {
                 self.store.client().session_prompts(&self.wire);
+            }
+            RunRequest::SessionUsage => {
+                self.usage_request = Some(self.store.client().session_usage(&self.wire));
             }
             RunRequest::LoadHistory { session } => self.load_history(session),
             RunRequest::Rewind { at } => {
@@ -5138,6 +5166,51 @@ fn recorded_id(path: &Path) -> Option<String> {
 
 /// The wire blocks of a prompt as the App's messages: text and the
 /// media it can draw.
+/// The App's usage report for a wire one.
+fn usage_report(
+    report: kage_client::wire::SessionUsageResponse,
+) -> kage_core::protocol::UsageReport {
+    kage_core::protocol::UsageReport {
+        models: report
+            .models
+            .into_iter()
+            .map(|row| kage_core::protocol::ModelUsage {
+                model: row.model,
+                tokens: kage_core::TokenUsage {
+                    input: row.input,
+                    output: row.output,
+                    cache_read: row.cache_read,
+                    cache_write: row.cache_write,
+                },
+                cost: row.cost,
+                cost_status: Pump::cost_status_of(row.cost_status),
+            })
+            .collect(),
+        prompts: report.prompts,
+        tools: report
+            .tools
+            .into_iter()
+            .map(|tool| (tool.tool, tool.calls))
+            .collect(),
+        compactions: report.compactions,
+        model_ms: report.model_ms,
+        busy_ms: report.busy_ms,
+        started: report
+            .started_at
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
+            .map(|at| at.with_timezone(&chrono::Utc)),
+        edits: report
+            .edits
+            .into_iter()
+            .map(|edit| kage_core::protocol::FileEdit {
+                path: edit.path,
+                added: edit.added,
+                removed: edit.removed,
+            })
+            .collect(),
+    }
+}
+
 fn content_of(blocks: &[ContentBlock]) -> Vec<Content> {
     blocks
         .iter()
@@ -5504,6 +5577,7 @@ pub(crate) fn run(
         recorder,
         prompts: HashMap::new(),
         history_requests: HashMap::new(),
+        usage_request: None,
         answered: Vec::new(),
         held: Vec::new(),
         recalls: HashMap::new(),
@@ -6297,6 +6371,7 @@ mod tests {
             recorder,
             prompts: HashMap::new(),
             history_requests: HashMap::new(),
+            usage_request: None,
             answered: Vec::new(),
             held: Vec::new(),
             recalls: HashMap::new(),
@@ -11415,6 +11490,56 @@ kage.on('resources_discover', function() return { skills = { '/fixture/skills' }
             [Content::Text {
                 text: "first".to_owned()
             }]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_usage_report_reaches_the_app_and_an_old_host_fails_quietly() {
+        let (mut pump, app, _dialogs, _feed, dir) = test_pump();
+        pump.handle(RunRequest::SessionUsage);
+        let frames = pump.store.take_outgoing();
+        pump.absorb(Frame::Success {
+            id: request_id(&frames, "_kage/session/usage"),
+            result: serde_json::json!({
+                "models": [{"model": "p/m", "input": 5, "output": 2, "cacheRead": 0,
+                    "cacheWrite": 0, "cost": 0.5, "costStatus": "estimated"}],
+                "prompts": 2,
+                "tools": [{"tool": "edit", "calls": 3}],
+                "compactions": 1,
+                "modelMs": 4000,
+                "busyMs": 9000,
+                "startedAt": "2026-09-25T10:00:00Z",
+                "edits": [{"path": "a.rs", "added": 4, "removed": 1}],
+            }),
+        });
+        let report = host_events(&app).into_iter().find_map(|event| match event {
+            HostEvent::UsageReport(report) => Some(report),
+            _ => None,
+        });
+        let report = report.expect("the report reaches the App");
+        assert_eq!(report.models[0].tokens.input, 5);
+        assert_eq!(
+            report.models[0].cost_status,
+            kage_core::CostStatus::Estimated
+        );
+        assert_eq!(report.tools, [("edit".to_owned(), 3)]);
+        assert_eq!(report.busy_ms, 9000);
+        assert_eq!(
+            report.started.map(|at| at.to_rfc3339()),
+            Some("2026-09-25T10:00:00+00:00".to_owned())
+        );
+        assert_eq!(report.edits[0].added, 4);
+
+        pump.handle(RunRequest::SessionUsage);
+        let frames = pump.store.take_outgoing();
+        pump.absorb(Frame::Failure {
+            id: request_id(&frames, "_kage/session/usage"),
+            error: RpcError::new(-32601, "method not found".to_owned()),
+        });
+        assert!(
+            host_events(&app).is_empty(),
+            "a host without the report says nothing"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -12,7 +12,7 @@ pub mod schema;
 pub mod ssrf;
 pub mod tool;
 
-pub use builtin::{builtin_registry, configured_registry};
+pub use builtin::{LineChange, builtin_registry, configured_registry, file_change};
 pub use error::ToolError;
 pub use path::{is_sensitive, resolve, resolve_reachable, resolve_under};
 pub use registry::{ToolOverrides, ToolRegistry};

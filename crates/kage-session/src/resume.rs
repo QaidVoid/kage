@@ -56,6 +56,9 @@ pub struct ReplayResult {
     /// Billable usage and saved dollar estimates belonging to this session.
     /// Forked agents exclude the context inherited before their own marker.
     pub accounting: ReplayAccounting,
+    /// Time the session spent working, rebuilt from entry timestamps.
+    /// Forked agents exclude the context inherited before their own marker.
+    pub times: ReplayTimes,
     /// Wire identifier of the most recent
     /// [`SessionEntry::ThinkingLevelChange`], or `None` if the session
     /// never recorded one. The host parses it back into a
@@ -106,28 +109,93 @@ pub struct ReplayAccounting {
     pub cost_status: CostStatus,
     /// Usage without a cost annotation, keyed by canonical historical model.
     pub legacy_usage: BTreeMap<String, TokenUsage>,
+    /// The same accounting split by the canonical model each attempt
+    /// ran. Legacy usage of a model is in its row's `usage` but not its
+    /// `cost`, and marks the row [`CostStatus::Estimated`].
+    pub models: BTreeMap<String, ModelAccounting>,
+}
+
+/// Billable usage and saved dollar estimates of one model.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModelAccounting {
+    /// Charged tokens the model used.
+    pub usage: TokenUsage,
+    /// Subtotal of saved known USD estimates, without legacy estimates.
+    pub cost: f64,
+    /// Quality of the subtotal and any legacy usage awaiting estimation.
+    pub cost_status: CostStatus,
+}
+
+impl ModelAccounting {
+    /// Adds one attempt: its `usage`, and its saved `cost`, where `None`
+    /// is legacy usage without one.
+    fn record(&mut self, usage: Option<TokenUsage>, cost: Option<&crate::UsageCost>) {
+        match usage {
+            Some(usage) => add_usage(&mut self.usage, usage),
+            None => self.cost_status = CostStatus::Incomplete,
+        }
+        match cost.map(|cost| cost.amount) {
+            Some(Some(amount)) => self.cost += amount,
+            Some(None) => self.cost_status = CostStatus::Incomplete,
+            None if usage.is_some() => {
+                self.cost_status = self.cost_status.merge(CostStatus::Estimated);
+            }
+            None => {}
+        }
+    }
 }
 
 impl ReplayAccounting {
-    fn record(&mut self, usage: Option<TokenUsage>, cost: Option<crate::UsageCost>, model: &str) {
-        if let Some(usage) = usage {
-            add_usage(&mut self.usage, usage);
-        } else {
-            self.cost_status = CostStatus::Incomplete;
+    fn record(&mut self, usage: Option<TokenUsage>, cost: Option<&crate::UsageCost>, model: &str) {
+        let model = cost.map_or_else(
+            || model.to_owned(),
+            |cost| kage_core::canonical_model(&cost.model),
+        );
+        let mut total = ModelAccounting {
+            usage: self.usage,
+            cost: self.cost,
+            cost_status: self.cost_status,
+        };
+        total.record(usage, cost);
+        (self.usage, self.cost, self.cost_status) = (total.usage, total.cost, total.cost_status);
+        self.models
+            .entry(model.clone())
+            .or_default()
+            .record(usage, cost);
+        if cost.is_none()
+            && let Some(usage) = usage
+        {
+            add_usage(self.legacy_usage.entry(model).or_default(), usage);
         }
-        match cost {
-            Some(cost) => match cost.amount {
-                Some(amount) => self.cost += amount,
-                None => self.cost_status = CostStatus::Incomplete,
-            },
-            None => {
-                if let Some(usage) = usage {
-                    add_usage(
-                        self.legacy_usage.entry(model.to_owned()).or_default(),
-                        usage,
-                    );
-                    self.cost_status = self.cost_status.merge(CostStatus::Estimated);
-                }
+    }
+}
+
+/// Time a session spent working, rebuilt from the timestamps of its
+/// messages and compactions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplayTimes {
+    /// Milliseconds spent waiting on models: from each message or
+    /// compaction to the reply or compaction that followed it.
+    pub model_ms: u64,
+    /// Milliseconds the session was busy: every gap between messages
+    /// and compactions except the wait for the user's next prompt.
+    pub busy_ms: u64,
+}
+
+impl ReplayTimes {
+    /// Counts the gap from the previous step, at `last`, to one at
+    /// `at`, then moves `last` to `at`. The gap before a user's prompt
+    /// is idle, and the gap before a reply or a compaction is a wait on
+    /// a model.
+    fn step(&mut self, last: &mut Option<DateTime<Utc>>, at: DateTime<Utc>, role: Option<Role>) {
+        if let Some(previous) = last.replace(at)
+            && role != Some(Role::User)
+        {
+            let gap = u64::try_from(at.signed_duration_since(previous).num_milliseconds())
+                .unwrap_or_default();
+            self.busy_ms = self.busy_ms.saturating_add(gap);
+            if matches!(role, None | Some(Role::Assistant)) {
+                self.model_ms = self.model_ms.saturating_add(gap);
             }
         }
     }
@@ -280,6 +348,8 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
     let mut call_starts: HashMap<String, DateTime<Utc>> = HashMap::new();
     let mut tool_durations: HashMap<String, u64> = HashMap::new();
     let mut usage_total = ReplayUsage::default();
+    let mut times = ReplayTimes::default();
+    let mut last_step: Option<DateTime<Utc>> = None;
     let mut timeline: Vec<TimelineItem> = Vec::new();
     // Index into `timeline` of the newest compaction card still missing
     // its `after` count. The first usage recorded after the compaction
@@ -312,8 +382,9 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
         match entry {
             SessionEntry::Header(_) | SessionEntry::Branch(_) | SessionEntry::Label(_) => {}
             SessionEntry::Message(m) => {
+                times.step(&mut last_step, m.ts, Some(m.message.role));
                 if m.message.role == Role::Assistant || m.usage.is_some() {
-                    accounting.record(m.usage, cost, &accounting_model);
+                    accounting.record(m.usage, cost.as_ref(), &accounting_model);
                 }
                 if let Some(u) = m.usage {
                     usage_total.add(u);
@@ -338,6 +409,7 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
                 );
             }
             SessionEntry::Compaction(c) => {
+                times.step(&mut last_step, c.ts, None);
                 compacted_agents.extend(
                     apply_compaction(&mut history, &c)
                         .into_iter()
@@ -370,6 +442,7 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
                     && c.data.get("parent").and_then(serde_json::Value::as_str) == parent.as_deref()
                 {
                     accounting = ReplayAccounting::default();
+                    times = ReplayTimes::default();
                     accounting_model = kage_core::canonical_model(&header.model);
                     own_marker_seen = true;
                 }
@@ -380,7 +453,7 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
                     })?;
                 if let Some(rejected) = rejected {
                     usage_total.add(rejected.usage);
-                    accounting.record(Some(rejected.usage), cost, &accounting_model);
+                    accounting.record(Some(rejected.usage), cost.as_ref(), &accounting_model);
                 }
                 read_mode(&c, &mut swarm_mode, &mut plan_mode);
             }
@@ -394,6 +467,7 @@ pub fn replay_tree(path: &Path, tree: SessionTree) -> Result<ReplayResult, Sessi
         tool_durations,
         usage_total,
         accounting,
+        times,
         thinking_level,
         title,
         swarm_mode,

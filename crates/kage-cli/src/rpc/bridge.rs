@@ -1917,7 +1917,7 @@ pub(super) fn usage_update(usage: &Usage) -> Option<SessionUpdate> {
     }))
 }
 
-fn wire_cost_status(status: kage_core::CostStatus) -> kage_acp::acp::CostStatus {
+pub(super) fn wire_cost_status(status: kage_core::CostStatus) -> kage_acp::acp::CostStatus {
     match status {
         kage_core::CostStatus::Recorded => kage_acp::acp::CostStatus::Recorded,
         kage_core::CostStatus::Estimated => kage_acp::acp::CostStatus::Estimated,

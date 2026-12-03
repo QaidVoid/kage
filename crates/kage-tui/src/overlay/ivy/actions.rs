@@ -188,7 +188,7 @@ fn disabled_spec(action: Action, label: &str) -> ActionSpec {
 #[must_use]
 pub fn default_action(kind: CandidateKind) -> Action {
     match kind {
-        CandidateKind::ExactFile | CandidateKind::File => Action::Accept,
+        CandidateKind::ExactFile | CandidateKind::File | CandidateKind::Usage => Action::Accept,
         CandidateKind::Session => Action::ResumeSession,
         CandidateKind::Jump => Action::FocusJump,
         CandidateKind::Mcp => Action::RestartMcp,
@@ -234,6 +234,7 @@ pub fn actions_for(kind: CandidateKind) -> Vec<ActionSpec> {
             (Action::CopyAgentId, "Copy id"),
         ],
         CandidateKind::Rewind => &[(Action::ShowEntry, "Show entry preview")],
+        CandidateKind::Usage => &[],
     };
     actions.extend(secondary.iter().map(|(action, label)| {
         if kind == CandidateKind::Session && *action == Action::OpenAgent {

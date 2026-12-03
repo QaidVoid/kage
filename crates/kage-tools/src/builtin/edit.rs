@@ -227,6 +227,46 @@ impl EditTool {
     }
 }
 
+/// The path an edit call with `input` names and the lines its changes
+/// replace, see [`super::file_change`].
+pub(super) fn line_change(input: &serde_json::Value) -> Option<(String, super::LineChange)> {
+    let input = EditInput::deserialize(input).ok()?;
+    let mut lines = super::LineChange::default();
+    if let (Some(old), Some(new)) = (&input.old_str, &input.new_str) {
+        lines.add(changed_lines(old, new));
+    }
+    for change in input.changes.iter().flatten() {
+        lines.add(match change {
+            EditChange::Substring {
+                old_str, new_str, ..
+            } => changed_lines(old_str, new_str),
+            EditChange::LineRange { range, text } => super::LineChange {
+                added: count_lines(text),
+                removed: u64::from(range.end.saturating_sub(range.start)) + 1,
+            },
+        });
+    }
+    Some((input.path, lines))
+}
+
+/// The lines `new` adds and removes from `old`, by a line diff.
+fn changed_lines(old: &str, new: &str) -> super::LineChange {
+    let mut lines = super::LineChange::default();
+    for change in TextDiff::from_lines(old, new).iter_all_changes() {
+        match change.tag() {
+            similar::ChangeTag::Insert => lines.added += 1,
+            similar::ChangeTag::Delete => lines.removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    lines
+}
+
+/// How many lines `text` holds, counting a last line without a newline.
+pub(super) fn count_lines(text: &str) -> u64 {
+    u64::try_from(text.lines().count()).unwrap_or(u64::MAX)
+}
+
 /// The line ending a file is written with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Eol {

@@ -1,9 +1,9 @@
 //! Restore billable accounting without repricing saved cost estimates.
 
 use kage_core::protocol::Usage;
-use kage_core::{CostStatus, TokenCost};
+use kage_core::{CostStatus, TokenCost, TokenUsage};
 use kage_provider::ProviderRegistry;
-use kage_session::ReplayResult;
+use kage_session::{ModelAccounting, ReplayResult};
 
 /// Restore saved costs and estimate only legacy usage from its recorded model.
 /// Missing historical providers or prices leave the total explicitly incomplete.
@@ -17,26 +17,53 @@ pub(crate) fn usage_from_replay(replay: &ReplayResult, registry: &ProviderRegist
         ..Usage::default()
     };
     for (model, tokens) in &accounting.legacy_usage {
-        let price = registry.resolve(model).ok().and_then(|resolved| {
-            kage_provider::model_cost(resolved.provider.as_ref(), &resolved.model)
-        });
-        if let Some(price) = price {
-            let cost = TokenCost::from_usage(
-                tokens,
-                price.input,
-                price.output,
-                price.cache_read,
-                price.cache_write,
-            );
-            if cost.total.is_finite() && cost.total >= 0.0 {
-                usage.cost += cost.total;
+        match legacy_cost(model, tokens, registry) {
+            Some(cost) => {
+                usage.cost += cost;
                 usage.cost_status = usage.cost_status.merge(CostStatus::Estimated);
-                continue;
             }
+            None => usage.cost_status = CostStatus::Incomplete,
         }
-        usage.cost_status = CostStatus::Incomplete;
     }
     usage
+}
+
+/// Each model's accounting in `replay`, its legacy usage priced as
+/// [`usage_from_replay`] prices it.
+pub(crate) fn models_from_replay(
+    replay: &ReplayResult,
+    registry: &ProviderRegistry,
+) -> Vec<(String, ModelAccounting)> {
+    let accounting = &replay.accounting;
+    accounting
+        .models
+        .iter()
+        .map(|(model, row)| {
+            let mut row = *row;
+            if let Some(tokens) = accounting.legacy_usage.get(model) {
+                match legacy_cost(model, tokens, registry) {
+                    Some(cost) => row.cost += cost,
+                    None => row.cost_status = CostStatus::Incomplete,
+                }
+            }
+            (model.clone(), row)
+        })
+        .collect()
+}
+
+/// `tokens` of `model` at its current prices, or `None` when the model
+/// or its prices are unknown.
+fn legacy_cost(model: &str, tokens: &TokenUsage, registry: &ProviderRegistry) -> Option<f64> {
+    let resolved = registry.resolve(model).ok()?;
+    let price = kage_provider::model_cost(resolved.provider.as_ref(), &resolved.model)?;
+    let cost = TokenCost::from_usage(
+        tokens,
+        price.input,
+        price.output,
+        price.cache_read,
+        price.cache_write,
+    );
+    (cost.total.is_finite() && cost.total >= 0.0).then_some(cost.total)
 }
 
 #[cfg(test)]

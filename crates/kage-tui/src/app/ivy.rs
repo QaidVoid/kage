@@ -164,6 +164,10 @@ impl App {
     }
 
     fn accept_ivy(&mut self, candidates: &[Candidate]) {
+        if self.ivy_surface == Some(IvySurface::Usage) {
+            self.close_ivy();
+            return;
+        }
         if self.ivy_surface == Some(IvySurface::Session) {
             self.close_ivy();
             if let Some(candidate) = candidates.first() {

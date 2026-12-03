@@ -22,7 +22,7 @@ use kage_acp_wire::{
     RequestPermissionRequest, RequestPermissionResult, ResumeSessionRequest, SelectedOption,
     SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
     SessionHistoryResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
-    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
+    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
     SetSessionConfigOptionRequest, ShellRequest, SubagentState, SubagentUpdate, SwarmResumeRequest,
     UiCommandRequest, UiDialogRequest, UiKeymapRequest, UiSnapshot, UiUpdate,
 };
@@ -163,6 +163,9 @@ enum Pending {
     Prompts {
         session_id: String,
     },
+    Usage {
+        session_id: String,
+    },
     History {
         session_id: String,
     },
@@ -275,6 +278,7 @@ fn pending_session(pending: &Pending) -> Option<&str> {
         | Pending::Fork { session_id }
         | Pending::Undo { session_id }
         | Pending::Prompts { session_id }
+        | Pending::Usage { session_id }
         | Pending::History { session_id }
         | Pending::Rewind { session_id }
         | Pending::Delete { session_id }
@@ -1308,6 +1312,20 @@ impl Client {
         )
     }
 
+    /// Asks what the recorded session `session_id` spent and did. The
+    /// report arrives as [`Change::Usage`].
+    pub fn session_usage(&mut self, session_id: &str) -> u64 {
+        self.request(
+            "_kage/session/usage",
+            params(&SessionRequest {
+                session_id: session_id.to_owned(),
+            }),
+            Pending::Usage {
+                session_id: session_id.to_owned(),
+            },
+        )
+    }
+
     /// Asks for one older page of `session_id`'s transcript, ending
     /// before `cursor` or at the tail when `cursor` is `None`. The page
     /// arrives as [`Change::HistoryPage`].
@@ -1873,6 +1891,7 @@ impl Client {
             pending @ (Pending::Started
             | Pending::Undo { .. }
             | Pending::Prompts { .. }
+            | Pending::Usage { .. }
             | Pending::History { .. }
             | Pending::Rewind { .. }
             | Pending::Fork { .. }
@@ -2928,6 +2947,15 @@ fn session_op_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 Ok(listed) => vec![Change::Prompts {
                     session_id,
                     prompts: listed.prompts,
+                }],
+            }
+        }
+        Pending::Usage { session_id } => {
+            match answer::<SessionUsageResponse>(id, result, "_kage/session/usage result") {
+                Err(failed) => failed,
+                Ok(report) => vec![Change::Usage {
+                    session_id,
+                    report: Box::new(report),
                 }],
             }
         }

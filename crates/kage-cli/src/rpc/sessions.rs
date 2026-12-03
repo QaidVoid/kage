@@ -403,7 +403,7 @@ fn external_backend_error() -> RpcError {
     )
 }
 
-fn replay_native(path: &Path) -> Result<ReplayResult, RpcError> {
+pub(super) fn replay_native(path: &Path) -> Result<ReplayResult, RpcError> {
     let replay = kage_session::replay(path).map_err(|e| RpcError::internal(e.to_string()))?;
     if replay.header.backend.is_some() {
         return Err(external_backend_error());
@@ -670,7 +670,7 @@ pub(super) fn windowed_updates(timeline: &[TimelineItem], limit: u32) -> Vec<Ses
 
 /// Whether `message` starts a run: a user message with words, an image
 /// or audio.
-fn opens_run(message: &Message) -> bool {
+pub(super) fn opens_run(message: &Message) -> bool {
     message.role == Role::User
         && message.content.iter().any(|block| {
             matches!(

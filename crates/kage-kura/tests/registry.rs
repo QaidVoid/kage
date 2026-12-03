@@ -751,6 +751,32 @@ fn an_index_with_a_duplicate_release_version_is_refused() {
     assert!(err.to_string().contains("more than once"), "{err}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_removal_keeps_the_lock_record() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fake = Fake::default();
+    let release = web(&fake, "0.1.0", 'a', None);
+    let index = index(vec![("web", vec![release.clone()])]);
+    let plugins = tempfile::tempdir().unwrap();
+    registry(&fake, None)
+        .install(plugins.path(), &index, "web", &release, false)
+        .unwrap();
+    let package = plugins.path().join("web");
+    std::fs::set_permissions(&package, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let removed = kage_kura::remove(plugins.path(), "web");
+    std::fs::set_permissions(&package, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if removed.is_ok() {
+        return;
+    }
+    let lock = Lock::load(plugins.path()).unwrap();
+    assert!(
+        lock.plugins.contains_key("web"),
+        "a package still on disk keeps its record"
+    );
+}
+
 #[test]
 fn removing_a_package_clears_a_lock_record_whose_files_are_gone() {
     let fake = Fake::default();

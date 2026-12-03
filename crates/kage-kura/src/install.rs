@@ -374,7 +374,6 @@ pub fn remove(plugins_dir: &Path, name: &str) -> Result<bool, Error> {
         return Ok(false);
     }
     let _dir_lock = DirLock::acquire(plugins_dir)?;
-    Lock::forget(plugins_dir, name)?;
     let io =
         |path: &Path, err: std::io::Error| Error::Io(format!("remove {}: {err}", path.display()));
     let script = plugins_dir.join(format!("{name}.lua"));
@@ -398,6 +397,7 @@ pub fn remove(plugins_dir: &Path, name: &str) -> Result<bool, Error> {
         }
         found = true;
     }
+    Lock::forget(plugins_dir, name)?;
     Ok(found)
 }
 

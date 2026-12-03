@@ -60,7 +60,8 @@ impl fmt::Display for EntryId {
 ///
 /// The `Header` variant must appear exactly once, on the first line. All
 /// other variants may appear any number of times in any order. The reader
-/// preserves order on disk and the writer never rewrites prior lines.
+/// preserves order on disk and the writer never rewrites prior lines,
+/// except to raise the header's version digits in place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionEntry {

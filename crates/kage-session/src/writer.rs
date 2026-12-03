@@ -23,7 +23,8 @@
 //!
 //! A failed write or flush may leave part of a line on disk, so the writer
 //! refuses every later append until the file is reopened. Appending an entry
-//! that needs a newer format raises the header's version first.
+//! that needs a newer format first raises the header's version in place,
+//! overwriting only its digits.
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -349,6 +350,11 @@ impl SessionWriter {
             .unwrap_or(self.version)
     }
 
+    /// Raises the header's format version to `needed`, capped at
+    /// [`FORMAT_VERSION`], by overwriting only its digits. No other byte
+    /// of the file moves, so a crash cannot cost the entries after the
+    /// header. Versions of different widths are refused rather than
+    /// shifting the file.
     fn upgrade_version(&mut self, needed: u32) -> Result<(), SessionError> {
         if needed <= self.version {
             return Ok(());
@@ -379,54 +385,52 @@ impl SessionWriter {
         if first.is_empty() {
             return Err(SessionError::Empty { path });
         }
-        let Ok(SessionEntry::Header(mut header)) = serde_json::from_slice::<SessionEntry>(&first)
+        let Ok(SessionEntry::Header(header)) = serde_json::from_slice::<SessionEntry>(&first)
         else {
             return Err(SessionError::MissingHeader { path });
         };
-        header.version = version;
-        let mut line = serde_json::to_vec(&SessionEntry::Header(header)).map_err(|source| {
-            SessionError::Encode {
-                path: path.clone(),
-                source,
-            }
-        })?;
-        if line.len() < first.len() {
-            line.resize(first.len() - 1, b' ');
-            line.push(b'\n');
-            file.seek(SeekFrom::Start(0)).map_err(io)?;
-            if let Err(source) = file.write_all(&line) {
-                self.poisoned = true;
-                return Err(io(source));
-            }
-        } else {
-            let mut rest = Vec::new();
-            let offset = u64::try_from(first.len()).unwrap_or(u64::MAX);
-            file.seek(SeekFrom::Start(offset)).map_err(io)?;
-            file.read_to_end(&mut rest).map_err(io)?;
-            file.seek(SeekFrom::Start(0)).map_err(io)?;
-            if let Err(source) = file.write_all(&line) {
-                self.poisoned = true;
-                return Err(io(source));
-            }
-            if let Err(source) = file.write_all(b"\n") {
-                self.poisoned = true;
-                return Err(io(source));
-            }
-            if let Err(source) = file.write_all(&rest) {
-                self.poisoned = true;
-                return Err(io(source));
-            }
-            let len = u64::try_from(line.len() + 1 + rest.len()).unwrap_or(u64::MAX);
-            if let Err(source) = file.set_len(len) {
-                self.poisoned = true;
-                return Err(io(source));
-            }
+        let digits = version_digits(&first)
+            .filter(|digits| first[digits.clone()] == *header.version.to_string().as_bytes())
+            .ok_or_else(|| SessionError::MissingHeader { path: path.clone() })?;
+        let raised = version.to_string();
+        if raised.len() != digits.len() {
+            return Err(io(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                format!(
+                    "raising the header from format {} to {version} would move every entry",
+                    header.version
+                ),
+            )));
+        }
+        file.seek(SeekFrom::Start(
+            u64::try_from(digits.start).unwrap_or(u64::MAX),
+        ))
+        .map_err(io)?;
+        if let Err(source) = file.write_all(raised.as_bytes()) {
+            self.poisoned = true;
+            return Err(io(source));
         }
         file.sync_all().map_err(io)?;
         file.seek(SeekFrom::End(0)).map_err(io)?;
         self.version = version;
         Ok(())
     }
+}
+
+/// The bytes of the version number in a header line, after its
+/// `"version":` key. A JSON string escapes its quotes, so the key cannot
+/// match text inside a string value.
+fn version_digits(line: &[u8]) -> Option<std::ops::Range<usize>> {
+    const KEY: &[u8] = b"\"version\":";
+    let mut start = line.windows(KEY.len()).position(|window| window == KEY)? + KEY.len();
+    while line.get(start).is_some_and(u8::is_ascii_whitespace) {
+        start += 1;
+    }
+    let len = line[start..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    (len > 0).then_some(start..start + len)
 }
 
 fn entry_version(entry: &SessionEntry) -> u32 {
@@ -2368,6 +2372,36 @@ mod tests {
         drop(writer);
 
         assert_eq!(written_header(&path).version, 3);
+    }
+
+    #[test]
+    fn raising_the_version_rewrites_only_its_digits() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("old.jsonl");
+        let header = Header {
+            version: 1,
+            system_prompt: "say \"version\":7 back".into(),
+            ..fresh_header()
+        };
+        let line = serde_json::to_string(&SessionEntry::Header(header)).unwrap();
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let mut writer = SessionWriter::open(&path).unwrap();
+        writer
+            .append(&SessionEntry::Branch(crate::entry::BranchEntry {
+                id: EntryId::new(),
+                ts: Utc::now(),
+                at: EntryId::new(),
+            }))
+            .unwrap();
+        drop(writer);
+
+        let written = std::fs::read_to_string(&path).unwrap();
+        let (first, _) = written.split_once('\n').unwrap();
+        assert_eq!(first, line.replacen("\"version\":1", "\"version\":2", 1));
+        assert_eq!(
+            written_header(&path).system_prompt,
+            "say \"version\":7 back"
+        );
     }
 
     #[test]

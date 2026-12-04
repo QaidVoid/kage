@@ -4,15 +4,18 @@ use std::rc::Rc;
 
 use smudge::core::input::{Handled, Key};
 use smudge::prelude::*;
-use smudge::text::TextInputExt;
+use smudge::text::{TextAreaExt, TextDocument, text_area_document};
 
 use super::bridge::AppState;
 
-/// Builds the composer: a text field and a Send button.
+/// Builds the composer: a growing text area and a Send button.
 ///
-/// Send prompts the active session with the current text, clears the field
-/// and refreshes the transcript. Control+Enter in the field sends the same
-/// way, so the shortcut works without moving the pointer.
+/// The area shares a revisioned [`TextDocument`] with the state, so a long
+/// prompt is not copied in full on each keystroke. Send prompts the active
+/// session with the current text, clears the document and refreshes the
+/// transcript. Control+Enter sends the same way, so the shortcut works
+/// without moving the pointer. A plain Enter inserts a line break, which the
+/// area handles before a parent could see it.
 #[must_use]
 pub fn composer(state: &AppState) -> impl IntoElement {
     let text = state.composer_text.clone();
@@ -26,7 +29,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         let rows = rows.clone();
         let store = Rc::clone(&store);
         move || {
-            let prompt = text.get();
+            let prompt = text.get().to_string();
             if prompt.trim().is_empty() {
                 return;
             }
@@ -36,12 +39,12 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 lines.set(super::bridge::transcript_lines_from_store(&store));
                 rows.set(super::bridge::transcript_rows_from_store(&store));
             }
-            text.set(String::new());
+            text.set(TextDocument::default());
         }
     });
 
     let input_send = Rc::clone(&send);
-    let input = text_input(text.clone()).on_key_first(move |event| {
+    let input = text_area_document(text.clone()).on_key_first(move |event| {
         if event.pressed
             && event.key == Key::Enter
             && event.modifiers.control

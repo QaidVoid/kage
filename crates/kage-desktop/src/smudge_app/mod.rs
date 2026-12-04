@@ -14,10 +14,17 @@
 pub mod bridge;
 pub mod composer;
 pub mod controls;
+pub mod detail;
+pub mod find;
+pub mod fonts;
+pub mod images;
+pub mod overlays;
+pub mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
 pub mod transcript;
+pub mod vim;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,7 +35,9 @@ use smudge::core::channel::channel;
 use smudge::prelude::*;
 
 use crate::store::{Command, Store};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::transport::stdio::{Config as StdioConfig, StdioTransport};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::transport::ws::WsTransport;
 use crate::transport::{Event, Link, State, Transport};
 
@@ -76,17 +85,32 @@ impl Options {
     fn transport(&self, saved: Option<&str>) -> Box<dyn Transport> {
         match &self.wire {
             Wire::Stdio => {
-                let config = match self.rpc_bin.as_deref() {
-                    Some(program) => StdioConfig {
-                        program: program.to_owned(),
-                        args: vec!["rpc".to_owned()],
-                    },
-                    None => StdioConfig::engine(saved),
-                };
-                Box::new(StdioTransport::new(config))
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let config = match self.rpc_bin.as_deref() {
+                        Some(program) => StdioConfig {
+                            program: program.to_owned(),
+                            args: vec!["rpc".to_owned()],
+                        },
+                        None => StdioConfig::engine(saved),
+                    };
+                    Box::new(StdioTransport::new(config))
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = saved;
+                    Box::new(crate::transport::replay::ReplayTransport::new())
+                }
             }
             Wire::WebSocket { url, token } => {
-                Box::new(WsTransport::new(url.clone(), token.clone()))
+                #[cfg(target_arch = "wasm32")]
+                {
+                    crate::web::transport(url.clone(), token.clone())
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    Box::new(WsTransport::new(url.clone(), token.clone()))
+                }
             }
             Wire::Replay => Box::new(crate::transport::replay::ReplayTransport::new()),
         }
@@ -156,13 +180,24 @@ impl Options {
     fn link(&self, saved: Option<&str>) -> Link {
         match &self.wire {
             Wire::Stdio => {
-                let program = self
-                    .rpc_bin
-                    .clone()
-                    .unwrap_or_else(|| crate::transport::stdio::engine_program(saved));
-                Link {
-                    name: "kage rpc",
-                    detail: program,
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let program = self
+                        .rpc_bin
+                        .clone()
+                        .unwrap_or_else(|| crate::transport::stdio::engine_program(saved));
+                    Link {
+                        name: "kage rpc",
+                        detail: program,
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = saved;
+                    Link {
+                        name: "kage rpc",
+                        detail: String::new(),
+                    }
                 }
             }
             Wire::WebSocket { url, .. } => Link::serve(url),
@@ -311,6 +346,21 @@ struct Launch {
 /// forwards each event into the smudge channel, whose handler applies it to
 /// the signals and the store.
 fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
+    // Fonts and syntax colors are installed under this build's owner, so
+    // every view mounted below reads them at mount. A failed registration is
+    // visible in the log instead of silently falling back to bundled faces.
+    let ui_family = match fonts::register_kage_fonts() {
+        Ok(fonts) => fonts.ui.unwrap_or_else(|| "Inter".to_owned()),
+        Err(error) => {
+            eprintln!("kage-desktop: could not register the bundled fonts: {error}");
+            "Inter".to_owned()
+        }
+    };
+    match theme::code_theme() {
+        Ok(theme) => smudge::markdown::provide_code_theme(theme),
+        Err(error) => eprintln!("kage-desktop: could not build the code theme: {error}"),
+    }
+
     let apply = Rc::clone(&state);
     let sender = channel(move |event: Event| apply.apply_event(&event));
     *state.sender.borrow_mut() = Some(sender.clone());
@@ -322,6 +372,7 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
     let (events, incoming) = async_channel::unbounded::<Event>();
     transport.start(events);
     let forwarder = sender.clone();
+    #[cfg(not(target_arch = "wasm32"))]
     std::thread::Builder::new()
         .name("kage-events".to_owned())
         .spawn(move || {
@@ -332,6 +383,14 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
             }
         })
         .expect("the event pump thread starts");
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move {
+        while let Ok(event) = incoming.recv().await {
+            if forwarder.send(event).is_err() {
+                break;
+            }
+        }
+    });
 
     let store = Rc::clone(&state.store);
     let transport = Rc::new(RefCell::new(transport));
@@ -340,6 +399,11 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
     *state.transport.borrow_mut() = Some(transport);
 
     let _ = launch.cwd;
+    provide_text_style(TextStyle {
+        family: smudge::text::FontFamily::named(&ui_family).into_owned(),
+        line_height: 1.618,
+        ..TextStyle::default()
+    });
     panel().child(root_view(&state))
 }
 
@@ -419,7 +483,11 @@ fn configure(app: &mut App, state: &AppState, options: &Options) {
             let data = store.borrow();
             let state = data.state();
             let sessions = state.sessions.len();
-            let items: usize = state.sessions.values().map(|session| session.items.len()).sum();
+            let items: usize = state
+                .sessions
+                .values()
+                .map(|session| session.items.len())
+                .sum();
             println!(
                 "smoke: connect={} sessions={sessions} items={items} streamed={streamed}",
                 data.connect().label()

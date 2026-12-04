@@ -1,15 +1,15 @@
 //! Headless checks for the smudge app bridge: events, titles, shortcuts and
 //! the theme. None of these need a window or a reactive runtime.
 
+use kage_client::Frame;
 use kage_desktop::smudge_app::bridge::{
     apply_event_to_store, command_for_shortcut, session_titles_from_store, shortcut_for_event,
     snapshot_from_event, transcript_lines_from_store,
 };
-use kage_desktop::smudge_app::{parse_args, run_commands};
 use kage_desktop::smudge_app::theme::{SURFACE_KAGE, theme_for};
+use kage_desktop::smudge_app::{parse_args, run_commands};
 use kage_desktop::store::Store;
 use kage_desktop::transport::{Event, State};
-use kage_client::Frame;
 use smudge::core::input::{Key, KeyEvent, Modifiers};
 use smudge::core::theme::{ColorToken, Theme};
 use std::time::Duration;

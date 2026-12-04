@@ -29,8 +29,14 @@ required-features = ["native-bin"]
 # Smudge on the main branch.
 smudge = { git = "https://github.com/QaidVoid/smudge", branch = "main", features = [
     "markdown",
+    "syntax-highlighting",
     "image-svg",
+    "image-jpeg",
+    "image-gif",
+    "image-webp",
+    "image-ico",
     "serde",
+    "system-fonts",
 ] }
 base64.workspace = true
 hex.workspace = true
@@ -52,6 +58,11 @@ toml = "1"
 # The native executable; the browser build never links a binary.
 default = ["native-bin"]
 native-bin = []
+
+[dev-dependencies]
+# Headless PNG snapshots of smudge frames use the same CPU renderer the
+# window uses. Keep it on the same git source as smudge itself.
+smudge-cpu = { git = "https://github.com/QaidVoid/smudge", branch = "main" }
 
 [build-dependencies]
 # The Windows executable icon embed, gated by `build.rs` to the
@@ -86,3 +97,35 @@ log = "0.4"
 # Reads the desktop's light or dark preference from the settings
 # portal, which winit does not report on Linux.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# `rand` reaches for `getrandom`, which needs the `wasm_js` feature to
+# draw from the browser's crypto. Declared here so the feature
+# unifies across the whole wasm graph.
+getrandom = { version = "0.4.3", features = ["wasm_js"] }
+# Exact versions so the wasm-bindgen CLI the CI installs (0.2.129) stays
+# in sync with the crate. The old manifest pinned the same set.
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+# `Date.now`, the browser clock behind `clock::unix_seconds`, and the
+# `Reflect` reads of the boot handoff.
+js-sys = "=0.3.106"
+web-sys = { version = "=0.3.106", features = [
+    "BinaryType",
+    "CssStyleDeclaration",
+    "Document",
+    "Element",
+    "HtmlAudioElement",
+    "HtmlCanvasElement",
+    "HtmlMediaElement",
+    "Location",
+    "MessageEvent",
+    "Node",
+    "Request",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "Storage",
+    "WebSocket",
+    "Window",
+] }

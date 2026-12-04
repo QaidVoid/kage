@@ -1,0 +1,92 @@
+//! Headless checks for kage's smudge theme and fonts.
+//!
+//! The text system is installed as bundled-only before any tree is built, so
+//! the tests do not depend on the fonts on the machine running them.
+
+use kage_desktop::smudge_app::fonts::{KageFonts, register_kage_fonts};
+use kage_desktop::smudge_app::theme::{CODE_TOKENS, code_theme, theme_for};
+use smudge::prelude::{ColorToken, Owner, TextSystem};
+
+/// Installs a bundled-only system and makes a fresh owner current, as a
+/// frame's build does. Returning the owner keeps the context alive.
+fn setup() -> Owner {
+    TextSystem::bundled_only().install();
+    let owner = Owner::new();
+    owner.set();
+    owner
+}
+
+#[test]
+fn code_theme_rules_build_without_error() {
+    let theme = code_theme();
+    assert!(theme.is_ok(), "every kage scope selector parses: {theme:?}");
+}
+
+#[test]
+fn both_themes_define_every_code_token() {
+    for dark in [true, false] {
+        let theme = theme_for(dark);
+        for token in CODE_TOKENS {
+            assert!(
+                theme.colors.contains_key(token.0),
+                "{:?} must be defined in the {} theme",
+                token,
+                if dark { "dark" } else { "light" }
+            );
+            assert!(
+                theme.color(token).is_opaque(),
+                "{:?} must have an opaque color",
+                token
+            );
+        }
+        for built_in in [
+            ColorToken::CODE_KEYWORD,
+            ColorToken::CODE_STRING,
+            ColorToken::CODE_COMMENT,
+            ColorToken::CODE_FUNCTION,
+            ColorToken::CODE_TYPE,
+            ColorToken::CODE_NUMBER,
+        ] {
+            assert!(
+                theme.color(built_in).is_opaque(),
+                "the built-in code token {built_in:?} keeps its value"
+            );
+        }
+    }
+}
+
+#[test]
+fn dark_and_light_code_tokens_differ() {
+    let light = theme_for(false);
+    let dark = theme_for(true);
+    for token in CODE_TOKENS {
+        assert_ne!(
+            light.color(token),
+            dark.color(token),
+            "{token:?} follows the desktop scheme"
+        );
+    }
+}
+
+#[test]
+fn fonts_register_and_report_their_family_names() {
+    let _owner = setup();
+    let fonts = register_kage_fonts();
+    assert!(fonts.is_ok(), "all 15 embedded faces register: {fonts:?}");
+    let KageFonts { ui, display, mono } = fonts.expect("the font files are readable");
+    assert!(
+        ui.as_deref().is_some_and(|name| name.contains("Inter")),
+        "{ui:?}"
+    );
+    assert!(
+        display
+            .as_deref()
+            .is_some_and(|name| name.contains("Schibsted")),
+        "{display:?}"
+    );
+    assert!(
+        mono.as_deref()
+            .is_some_and(|name| name.contains("JetBrains")),
+        "{mono:?}"
+    );
+}

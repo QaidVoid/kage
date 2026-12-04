@@ -3,6 +3,7 @@
 use smudge::prelude::*;
 
 use super::bridge::AppState;
+use super::settings::settings_modal as full_settings_modal;
 
 /// The names of the five workbench tabs, in order.
 pub const TABS: [&str; 5] = ["Changes", "Files", "Agents", "Terminal", "Fetched"];
@@ -40,31 +41,11 @@ pub fn workbench(state: &AppState) -> impl IntoElement {
         }))
 }
 
-/// Builds the settings modal with its two sections and a close button.
+/// Builds the settings dialog, with all ten sections in its nav column.
 ///
-/// The dialog reads the settings-open signal. Closing writes `false` to it,
-/// which unmounts the dialog on the next frame.
+/// The dialog itself lives in [`super::settings`]; this re-export keeps the
+/// shell's import unchanged.
 #[must_use]
 pub fn settings_modal(state: &AppState) -> impl IntoElement {
-    let open = state.settings_open.clone();
-    let close = open.clone();
-    modal(
-        open,
-        move || {
-            let close = close.clone();
-            column()
-                .padding(px(20.0))
-                .gap(Size {
-                    width: 0.0,
-                    height: 12.0,
-                })
-                .background(ColorToken::SURFACE)
-                .child(label("Settings").weight(FontWeight::BOLD))
-                .child(label("General").weight(FontWeight::SEMI_BOLD))
-                .child(label("Theme and interface preferences."))
-                .child(label("Agent and Sessions").weight(FontWeight::SEMI_BOLD))
-                .child(label("Agent and session preferences."))
-                .child(button("Close").on_press(move || close.set(false)))
-        },
-    )
+    full_settings_modal(state)
 }

@@ -26,9 +26,6 @@ use kage_client::Frame;
 
 use super::{Backoff, Event, EventSender, Link, State, Transport};
 
-/// The prefix of the subprotocol entry kage's own client sends.
-const TOKEN_SUBPROTOCOL_PREFIX: &str = "kage.";
-
 /// What the dial loop shares across links.
 struct Inner {
     events: Option<EventSender>,
@@ -117,7 +114,7 @@ impl Dialer {
             return;
         }
         Self::report_borrowed(self, State::Connecting);
-        let entry = format!("{TOKEN_SUBPROTOCOL_PREFIX}{token}", token = self.token);
+        let entry = crate::web::token_subprotocol(&self.token);
         let socket = match WebSocket::new_with_str(&self.url, &entry) {
             Ok(socket) => socket,
             Err(_) => {

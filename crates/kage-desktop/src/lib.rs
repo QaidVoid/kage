@@ -35,6 +35,8 @@ pub mod timing;
 pub mod transport;
 #[allow(dead_code)]
 pub mod update;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 // The vim layer's key router is carried but unreferenced for now, and
 // CI denies dead code.
 #[allow(dead_code)]

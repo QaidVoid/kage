@@ -118,22 +118,3 @@ unsafe_code = "forbid"
 codegen-units = 1
 lto = true
 strip = true
-
-# Unoptimized egui, epaint and syntect miss a 120 Hz frame budget on a
-# long kage-desktop transcript, so a debug run animated in visible
-# steps. These build optimized once; everything else stays quick to
-# rebuild.
-[profile.dev.package.egui]
-opt-level = 2
-
-[profile.dev.package.epaint]
-opt-level = 2
-
-[profile.dev.package.emath]
-opt-level = 2
-
-[profile.dev.package.syntect]
-opt-level = 2
-
-[profile.dev.package.fancy-regex]
-opt-level = 2

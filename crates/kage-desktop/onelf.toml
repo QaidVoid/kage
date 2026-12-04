@@ -16,7 +16,7 @@ homepage = "https://github.com/QaidVoid/kage"
 level = 22
 block-size = 262144
 
-# egui draws through glow, so the slimmed Mesa GL stack rides along and
+# The window draws through glow, so the slimmed Mesa GL stack rides along and
 # the bundle draws on a host with none, such as Alpine. onelf's launch
 # resolver weighs each bundled library against the host's copy and takes
 # the newer.

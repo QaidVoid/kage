@@ -7,12 +7,11 @@
 //! shell, which owns the transport. Views read the store and call its
 //! command methods; they never see frames.
 //!
-//! With egui the shell drains the store once per frame, so every
-//! take-style accessor ([`Store::take_commands`],
-//! [`Store::take_outgoing`], [`Store::take_notes`]) drains without
-//! a notify and without re-queuing: a mutation that queues frames
-//! leaves them on the client until the next drain, which the shell
-//! performs on every frame.
+//! The shell drains the store once per frame, so every take-style
+//! accessor ([`Store::take_commands`], [`Store::take_outgoing`],
+//! [`Store::take_notes`]) drains without a notify and without
+//! re-queuing: a mutation that queues frames leaves them on the client
+//! until the next drain, which the shell performs on every frame.
 
 use kage_client::wire::{
     ContentBlock, FsListResult, FsOp, FsReadResult, NoticeTone, PermissionOption,
@@ -1118,6 +1117,24 @@ impl Store {
         }
     }
 
+    /// The image and audio chunks a tool call carries, as
+    /// `(mime, base64 data)` pairs.
+    fn tool_media(call: &kage_client::ToolCallItem) -> Vec<(&str, &str)> {
+        call.content
+            .iter()
+            .filter_map(|content| match content {
+                kage_client::wire::ToolCallContent::Content(chunk) => match &chunk.content {
+                    kage_client::wire::ContentBlock::Image(blob)
+                    | kage_client::wire::ContentBlock::Audio(blob) => {
+                        Some((blob.mime_type.as_str(), blob.data.as_str()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The type and base64 bytes of the `nth` image or clip of item
     /// `ix` of session `id`: a model's media item, or a tool call's.
     fn media_at(&self, id: &str, ix: usize, nth: usize) -> Option<(String, String)> {
@@ -1126,7 +1143,7 @@ impl Store {
                 Some((mime.clone(), data.clone()))
             }
             kage_client::TranscriptItem::ToolCall(call) => {
-                let (mime, data) = *crate::ui::transcript::media_rows::tool_media(call).get(nth)?;
+                let (mime, data) = *Self::tool_media(call).get(nth)?;
                 Some((mime.to_owned(), data.to_owned()))
             }
             _ => None,
@@ -1529,16 +1546,6 @@ impl Store {
     pub fn set_system_theme(&mut self, dark: bool, name: Option<&str>) -> u64 {
         let key = if dark { "theme_dark" } else { "theme_light" };
         self.config_set(&["ui", key], name.map(serde_json::Value::from))
-    }
-
-    /// The theme catalog: the engine's user themes and its System picks.
-    #[must_use]
-    pub fn theme_catalog(&self) -> crate::themes::Catalog {
-        crate::themes::Catalog {
-            user: self.themes.clone(),
-            dark: self.system_theme(true).map(str::to_owned),
-            light: self.system_theme(false).map(str::to_owned),
-        }
     }
 
     /// The config options the composer shows for `id`: the active

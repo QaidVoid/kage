@@ -1342,6 +1342,7 @@ fn child_spec(
         mcp: None,
         interactive: parent.interactive,
         title: false,
+        has_title: false,
         agents: Some(setup.clone()),
         shell: parent.shell.clone(),
     };

@@ -111,6 +111,7 @@ fn test_host(scripts: Vec<Script>, workdir: &Path) -> Arc<Host> {
                     mcp: None,
                     interactive: true,
                     title: false,
+                    has_title: false,
                     shell: None,
                     agents: None,
                 },

@@ -142,6 +142,7 @@ pub(crate) fn run_resume(
         json,
         flags.yolo,
         plan,
+        replay.title.is_some(),
     );
     if let Err(err) = state::record_last_model(&model) {
         eprintln!("kage: {err}");

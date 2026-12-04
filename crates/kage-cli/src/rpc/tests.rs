@@ -22,7 +22,7 @@ use kage_core::{
 use kage_jsonrpc::{Inbound, Peer};
 use kage_loop::{AgentContext, LoopConfig};
 use kage_provider::testing::MockProvider;
-use kage_provider::{ProviderError, ProviderEvent, ProviderRegistry};
+use kage_provider::{ProviderError, ProviderEvent, ProviderRegistry, StreamRequest};
 use kage_session::{
     EntryId, FORMAT_VERSION, Header, MessageEntry, SessionEntry, SessionError, SessionWriter,
 };
@@ -178,6 +178,25 @@ fn serve(scripts: Vec<Script>, workdir: &Path, sessions: &Path) -> Harness {
     serve_with(scripts, workdir, sessions, false, Modalities::default())
 }
 
+/// [`serve`] whose first prompt also generates a title from `titles`,
+/// one script per title call, no matter how the calls interleave with
+/// the run's own.
+fn serve_titled(
+    scripts: Vec<Script>,
+    titles: Vec<Script>,
+    workdir: &Path,
+    sessions: &Path,
+) -> Harness {
+    serve_titled_with(
+        scripts,
+        titles,
+        workdir,
+        sessions,
+        false,
+        Modalities::default(),
+    )
+}
+
 /// [`serve`], where every session also has the MCP server of
 /// [`mcp_connection`] as `srv` when `mcp` is set. Servers a client
 /// passes are spawned, and the tools of every server ask. `input` is
@@ -191,6 +210,29 @@ fn serve_with(
 ) -> Harness {
     serve_inner(
         scripts,
+        Vec::new(),
+        workdir,
+        sessions,
+        mcp,
+        input,
+        default_agents(),
+        false,
+    )
+}
+
+/// [`serve_titled`], where every session also has the MCP server of
+/// [`mcp_connection`] as `srv` when `mcp` is set.
+fn serve_titled_with(
+    scripts: Vec<Script>,
+    titles: Vec<Script>,
+    workdir: &Path,
+    sessions: &Path,
+    mcp: bool,
+    input: Modalities,
+) -> Harness {
+    serve_inner(
+        scripts,
+        titles,
         workdir,
         sessions,
         mcp,
@@ -209,8 +251,21 @@ fn serve_agents(
     sessions: &Path,
     agents: AgentSetup,
 ) -> Harness {
+    serve_agents_titled(scripts, Vec::new(), workdir, sessions, agents)
+}
+
+/// [`serve_agents`] whose first prompt also generates a title from
+/// `titles`, on the title queue, so the calls never take a run script.
+fn serve_agents_titled(
+    scripts: Vec<Script>,
+    titles: Vec<Script>,
+    workdir: &Path,
+    sessions: &Path,
+    agents: AgentSetup,
+) -> Harness {
     serve_inner(
         scripts,
+        titles,
         workdir,
         sessions,
         false,
@@ -220,8 +275,10 @@ fn serve_agents(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "a flat test fixture")]
 fn serve_inner(
     scripts: Vec<Script>,
+    titles: Vec<Script>,
     workdir: &Path,
     sessions: &Path,
     mcp: bool,
@@ -229,14 +286,20 @@ fn serve_inner(
     agents: AgentSetup,
     record: bool,
 ) -> Harness {
-    let mock = MockProvider::sequence(scripts);
+    // Title calls route to their own queue, so a session that still
+    // lacks a recorded title can ask for one beside the run without
+    // stealing the run's next script. An empty queue answers nothing
+    // and the engine falls back to a heuristic title.
+    let kick = !titles.is_empty();
+    let mock = MockProvider::routed(title_route(), titles, scripts);
     let provider = Listed {
         mock: mock.clone(),
         input,
     };
-    serve_on(
+    serve_on_titled(
         Arc::new(provider),
         mock,
+        kick,
         workdir,
         sessions,
         mcp,
@@ -245,10 +308,33 @@ fn serve_inner(
     )
 }
 
+/// Matches the title call's request, so a routed mock can give title
+/// calls their own scripts.
+fn title_route() -> impl Fn(&StreamRequest) -> bool + Send + Sync {
+    |req: &StreamRequest| req.system.as_deref() == Some(crate::title::TITLE_SYSTEM)
+}
+
 /// [`serve_inner`] on `provider`, with `mock` kept for the harness.
 fn serve_on(
     provider: Arc<dyn kage_provider::Provider>,
     mock: MockProvider,
+    workdir: &Path,
+    sessions: &Path,
+    mcp: bool,
+    agents: AgentSetup,
+    record: bool,
+) -> Harness {
+    serve_on_titled(
+        provider, mock, false, workdir, sessions, mcp, agents, record,
+    )
+}
+
+/// [`serve_on`] whose sessions generate titles.
+#[expect(clippy::too_many_arguments, reason = "a flat test fixture")]
+fn serve_on_titled(
+    provider: Arc<dyn kage_provider::Provider>,
+    mock: MockProvider,
+    titled: bool,
     workdir: &Path,
     sessions: &Path,
     mcp: bool,
@@ -262,6 +348,7 @@ fn serve_on(
         mcp,
         agents,
         PermissionAction::Allow,
+        titled,
     );
     serve_on_host(mock, host, SessionId::new(), sessions, record)
 }
@@ -331,12 +418,13 @@ fn serve_on_host(
 }
 
 /// A host on `provider` whose sessions run in `workdir`, ask before
-/// `ls` calls and generate a title.
+/// `ls` calls and generate a title when `titled` is set.
 fn test_host(
     provider: Arc<dyn kage_provider::Provider>,
     workdir: PathBuf,
     sessions: PathBuf,
     mcp: bool,
+    titled: bool,
 ) -> Arc<Host> {
     test_host_agents(
         provider,
@@ -345,6 +433,7 @@ fn test_host(
         mcp,
         default_agents(),
         PermissionAction::Allow,
+        titled,
     )
 }
 
@@ -374,12 +463,16 @@ fn test_host_agents(
     mcp: bool,
     agents: AgentSetup,
     fallback: PermissionAction,
+    titled: bool,
 ) -> Arc<Host> {
-    test_host_with_plugins(provider, workdir, sessions, mcp, agents, fallback, None)
+    test_host_with_plugins(
+        provider, workdir, sessions, mcp, agents, fallback, None, titled,
+    )
 }
 
 /// [`test_host_agents`] whose sessions run with `runtime` as their
 /// plugins, so a session-bound UI attach has a runtime to pin to.
+#[expect(clippy::too_many_arguments, reason = "a flat test fixture")]
 fn test_host_with_plugins(
     provider: Arc<dyn kage_provider::Provider>,
     workdir: PathBuf,
@@ -388,6 +481,7 @@ fn test_host_with_plugins(
     agents: AgentSetup,
     fallback: PermissionAction,
     runtime: Option<Arc<kage_plugin::PluginRuntime>>,
+    titled: bool,
 ) -> Arc<Host> {
     let registry = Arc::new(ProviderRegistry::new().with(provider));
     let agents = Arc::new(agents);
@@ -439,6 +533,7 @@ fn test_host_with_plugins(
                     mcp,
                     interactive: true,
                     title: true,
+                    has_title: !titled,
                     shell: None,
                     agents: Some((*agents).clone()),
                 },
@@ -678,6 +773,7 @@ fn a_client_asking_for_tui_rules_runs_unconfigured_tools() {
             false,
             default_agents(),
             PermissionAction::Ask,
+            false,
         );
         let (srv_r, cli_w) = std::io::pipe().unwrap();
         let (cli_r, srv_w) = std::io::pipe().unwrap();
@@ -1700,17 +1796,17 @@ fn a_failed_swarm_member_resumes_from_the_wire() {
     let dir = tempfile::tempdir().unwrap();
     // The open session is recorded, so it has swarm children to resume.
     // Member b fails on an auth error, which no requeue retries. The
-    // parent's title call follows its first turn; waiting for it keeps
-    // it from consuming b's resumed script.
-    let h = serve_agents(
+    // parent's title call runs on the title queue, so it never takes a
+    // run script.
+    let h = serve_agents_titled(
         vec![
             tool_turn("call_s", "swarm", swarm_input(&["a", "b"])),
             text_turn("a done"),
             vec![Err(ProviderError::Auth("boom".into()))],
             text_turn("parent done"),
-            text_turn("Parent title"),
             text_turn("b resumed"),
         ],
+        vec![text_turn("Parent title")],
         dir.path(),
         dir.path(),
         AgentSetup {
@@ -1844,10 +1940,9 @@ fn the_goal_option_sets_and_clears_the_goal() {
 #[test]
 fn a_set_goal_is_sent_to_the_agent_checked_each_turn_and_clearing_stops_the_checks() {
     let dir = tempfile::tempdir().unwrap();
-    let h = serve(
+    let h = serve_titled(
         vec![
             text_turn("hello"),  // the "first" turn
-            text_turn("T1"),     // its title call
             text_turn("on it"),  // the turn the goal set starts
             text_turn("YES"),    // the check after it: met
             text_turn("again"),  // the "go" turn
@@ -1856,6 +1951,7 @@ fn a_set_goal_is_sent_to_the_agent_checked_each_turn_and_clearing_stops_the_chec
             text_turn("YES"),    // the check after it: met again
             text_turn("done"),   // the "last" turn
         ],
+        vec![text_turn("T1")], // the "first" turn's title call
         dir.path(),
         dir.path(),
     );
@@ -2242,11 +2338,10 @@ fn a_rejected_plan_ends_the_turn_like_a_denial() {
 
     let response = prompt_end.recv_timeout(WAIT).unwrap().unwrap();
     assert_eq!(response["stopReason"], "end_turn");
-    until(|| h.mock.call_count() >= 2);
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
         h.mock.call_count(),
-        2,
+        1,
         "a rejected plan must not resume the run"
     );
     let late = drain(&h.inbox);
@@ -2291,9 +2386,9 @@ fn a_revised_plan_delivers_the_text_to_the_model() {
 
     let response = prompt_end.recv_timeout(WAIT).unwrap().unwrap();
     assert_eq!(response["stopReason"], "end_turn");
-    until(|| h.mock.call_count() >= 3);
+    until(|| h.mock.call_count() >= 2);
     let requests = h.mock.requests();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 2);
     assert!(
         requests.iter().any(|request| request
             .messages
@@ -2329,6 +2424,16 @@ fn message(role: Role, content: Vec<Content>, usage: Option<TokenUsage>) -> Sess
         ts: chrono::Utc::now(),
         message: Arc::new(Message::new(role, content, None)),
         usage,
+    })
+}
+
+/// A recorded title entry, so a resumed fixture counts as titled and
+/// its first run kicks no title call.
+fn titled(title: &str) -> SessionEntry {
+    SessionEntry::Title(kage_session::SessionTitle {
+        id: EntryId::new(),
+        ts: chrono::Utc::now(),
+        title: title.to_owned(),
     })
 }
 
@@ -3050,10 +3155,21 @@ fn session_resume_skips_the_replay_and_continues_the_history() {
         .map(|p| p["update"]["content"]["text"].clone())
         .collect();
     assert_eq!(chunks, ["sure"]);
-    let texts: Vec<String> = h
+    // The run's request carries the recorded history; the title call
+    // the resumed session now makes lands whenever it lands.
+    let run = h
         .mock
-        .last_request()
-        .unwrap()
+        .requests()
+        .into_iter()
+        .find(|req| {
+            req.messages
+                .last()
+                .map(|m| crate::cli_loop_run::first_user_text(m))
+                .as_deref()
+                == Some("next")
+        })
+        .expect("the resumed run reaches the provider");
+    let texts: Vec<String> = run
         .messages
         .iter()
         .map(|m| crate::cli_loop_run::first_user_text(m))
@@ -3570,8 +3686,9 @@ fn a_turn_reports_usage_and_a_generated_title() {
             usage: usage(100, 20),
         }),
     ];
-    let h = serve(
-        vec![turn, text_turn("Greeting title")],
+    let h = serve_titled(
+        vec![turn],
+        vec![text_turn("Greeting title")],
         dir.path(),
         dir.path(),
     );
@@ -3581,6 +3698,15 @@ fn a_turn_reports_usage_and_a_generated_title() {
         "end_turn"
     );
     let updates = updates_until(&h.inbox, &h.session, "session_info_update");
+    // The title call runs beside the run, so its info update may beat
+    // the run's usage update.
+    let mut updates = updates;
+    if !updates
+        .iter()
+        .any(|p| p["update"]["sessionUpdate"] == "usage_update" && p["update"]["used"] == 120)
+    {
+        updates.extend(updates_until(&h.inbox, &h.session, "usage_update"));
+    }
     let usage = updates
         .iter()
         .map(|p| &p["update"])
@@ -3588,7 +3714,11 @@ fn a_turn_reports_usage_and_a_generated_title() {
         .expect("usage_update after the turn");
     assert_eq!(usage["size"], WINDOW);
     assert!(usage.get("cost").is_none());
-    let info = &updates.last().unwrap()["update"];
+    let info = updates
+        .iter()
+        .map(|p| &p["update"])
+        .find(|u| u["sessionUpdate"] == "session_info_update")
+        .expect("session_info_update with the title");
     assert_eq!(info["title"], "Greeting title");
 }
 
@@ -3949,6 +4079,7 @@ fn two_queued_prompts_are_each_answered_by_their_own_run() {
         dir.path().to_path_buf(),
         dir.path().to_path_buf(),
         false,
+        false,
     );
     let h = serve_on_host(
         MockProvider::sequence(Vec::new()),
@@ -4050,7 +4181,6 @@ fn a_withdrawn_queued_prompt_does_not_hold_the_next_answer() {
     let cancelled = queued.recv_timeout(WAIT).unwrap().unwrap();
     assert_eq!(cancelled["stopReason"], "cancelled");
     first.recv_timeout(WAIT).unwrap().unwrap();
-    until(|| lock(&h.paused.requests).len() >= 2);
     let third = prompt_async(&h.client, &h.session, "third");
     let response = third.recv_timeout(WAIT).unwrap();
     assert!(response.is_ok(), "{response:?}");
@@ -4893,9 +5023,16 @@ fn a_tool_of_an_editor_server_asks_and_sees_its_env() {
 
     let response = prompt_end.recv_timeout(WAIT).unwrap().unwrap();
     assert_eq!(response["stopReason"], "end_turn");
-    let requests = h.mock.requests();
-    assert!(requests[0].tools.iter().any(|t| t.name == "ed__show"));
-    let results: Vec<_> = requests[1]
+    // The resumed session's title call may land first; keep the run's
+    // own calls in order.
+    let runs: Vec<_> = h
+        .mock
+        .requests()
+        .into_iter()
+        .filter(|req| req.system.is_none())
+        .collect();
+    assert!(runs[0].tools.iter().any(|t| t.name == "ed__show"));
+    let results: Vec<_> = runs[1]
         .messages
         .iter()
         .flat_map(|m| &m.content)
@@ -4924,6 +5061,7 @@ fn a_new_session_is_answered_before_its_updates_as_the_input_ends() {
         dir.path().to_path_buf(),
         dir.path().to_path_buf(),
         true,
+        false,
     );
     std::thread::spawn(move || host.serve(BufReader::new(srv_r), srv_w).unwrap());
 
@@ -5802,7 +5940,7 @@ fn a_prompt_from_another_client_is_refused_while_a_run_is_out() {
     allow(&h.client, &ask_1);
     let response = prompt_end.recv_timeout(WAIT).unwrap().unwrap();
     assert_eq!(response["stopReason"], "end_turn");
-    until(|| h.mock.call_count() >= 3);
+    until(|| h.mock.call_count() >= 2);
 
     assert_eq!(
         prompt(&c2.client, &session, "again")["stopReason"],
@@ -5862,7 +6000,6 @@ fn the_non_owner_sees_the_prompt_and_the_owner_does_not() {
     });
     let response = h.client.request("session/prompt", params).unwrap();
     assert_eq!(response["stopReason"], "end_turn");
-    until(|| h.mock.call_count() >= 3);
 
     let other = drain(&c2.inbox);
     let echoed: Vec<_> = other
@@ -5887,11 +6024,7 @@ fn the_owner_sees_an_agent_burst_with_prose_between_reports() {
          body\n</agent>",
         "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAW"
     );
-    let h = serve(
-        vec![text_turn("reply"), text_turn("title")],
-        dir.path(),
-        dir.path(),
-    );
+    let h = serve(vec![text_turn("reply")], dir.path(), dir.path());
     let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
     h.client.request("session/resume", params).unwrap();
 
@@ -5901,7 +6034,6 @@ fn the_owner_sees_an_agent_burst_with_prose_between_reports() {
     });
     let response = h.client.request("session/prompt", params).unwrap();
     assert_eq!(response["stopReason"], "end_turn");
-    until(|| h.mock.call_count() >= 2);
 
     let echoed: Vec<String> = drain(&h.inbox)
         .iter()
@@ -6003,12 +6135,7 @@ fn the_meta_no_record_flag_reaches_the_settings() {
 fn two_connections_prompt_their_own_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(
-        vec![
-            text_turn("one"),
-            text_turn("one title"),
-            text_turn("two"),
-            text_turn("two title"),
-        ],
+        vec![text_turn("one"), text_turn("two")],
         dir.path(),
         dir.path(),
     );
@@ -6021,9 +6148,7 @@ fn two_connections_prompt_their_own_sessions() {
     assert_ne!(mine, theirs);
 
     assert_eq!(prompt(&h.client, &mine, "hi")["stopReason"], "end_turn");
-    until(|| h.mock.call_count() >= 2);
     assert_eq!(prompt(&c2.client, &theirs, "hi")["stopReason"], "end_turn");
-    until(|| h.mock.call_count() >= 4);
     assert_eq!(chunk_texts(&drain(&h.inbox)), ["one"]);
     assert_eq!(chunk_texts(&drain(&c2.inbox)), ["two"]);
 }
@@ -6398,7 +6523,10 @@ fn serve_paused(
         &cwd,
         "mock/m",
         0,
-        &[message(Role::User, vec![text("hello")], None)],
+        &[
+            titled("Recorded"),
+            message(Role::User, vec![text("hello")], None),
+        ],
     );
     let (release, gate) = mpsc::channel();
     let paused = Arc::new(Paused::new(head, tail, rest, gate));
@@ -6406,6 +6534,7 @@ fn serve_paused(
         paused.clone(),
         workdir.to_path_buf(),
         sessions.to_path_buf(),
+        false,
         false,
     );
     let standing = Arc::clone(&host);
@@ -6566,7 +6695,7 @@ fn an_ask_opened_before_attach_is_re_asked_of_a_late_connection() {
     let (ask_2, params) = until_ask(&c2.inbox, &mut updates);
     assert_eq!(
         update_kinds(&updates),
-        ["user_message_chunk", "usage_update"]
+        ["user_message_chunk", "session_info_update", "usage_update"]
     );
     assert_eq!(params["sessionId"], h.session);
     assert_eq!(params["toolCall"]["toolCallId"], "call_1");
@@ -7810,6 +7939,7 @@ fn a_kage_client_session_wakes_for_a_background_result() {
         false,
         default_agents(),
         PermissionAction::Allow,
+        false,
     );
     let (srv_r, cli_w) = std::io::pipe().unwrap();
     let (cli_r, srv_w) = std::io::pipe().unwrap();
@@ -7907,6 +8037,7 @@ fn a_plain_client_that_asks_to_wake_hears_every_run_begin_and_end() {
         false,
         default_agents(),
         PermissionAction::Allow,
+        false,
     );
     let (srv_r, cli_w) = std::io::pipe().unwrap();
     let (cli_r, srv_w) = std::io::pipe().unwrap();
@@ -8942,6 +9073,7 @@ fn a_stale_close_report_spares_a_relaunched_session() {
         dir.path().to_path_buf(),
         dir.path().to_path_buf(),
         false,
+        false,
     );
     let id = SessionId::new();
     let launch = |host: &Host| {
@@ -9010,6 +9142,7 @@ fn a_launch_installs_only_after_a_report_is_consumed() {
         Arc::new(provider),
         dir.path().to_path_buf(),
         dir.path().to_path_buf(),
+        false,
         false,
     );
     let id = SessionId::new();
@@ -9132,6 +9265,7 @@ fn a_plugin_renamed_tool_renders_as_the_real_one() {
         default_agents(),
         PermissionAction::Allow,
         Some(runtime),
+        false,
     );
     let h = serve_on_host(mock, host, SessionId::new(), dir.path(), false);
     initialize(&h.client);
@@ -9174,6 +9308,7 @@ fn a_session_bound_attach_pins_its_runtime() {
         default_agents(),
         PermissionAction::Allow,
         Some(Arc::clone(&runtime)),
+        false,
     );
     let h = serve_on_host(mock, host, SessionId::new(), dir.path(), false);
     let cwd = dir.path().display().to_string();
@@ -9955,6 +10090,7 @@ fn default_spec() -> SessionSpec {
         mcp: None,
         interactive: true,
         title: true,
+        has_title: false,
         agents: Some(AgentSetup::from_options(
             AgentDefs::default(),
             &kage_core::options::OptionStore::default(),
@@ -10175,6 +10311,7 @@ fn external_race_fixture() -> (
         Arc::new(Listed::of(mock)),
         dir.path().to_path_buf(),
         dir.path().to_path_buf(),
+        false,
         false,
     );
     let peer = || {
@@ -10639,6 +10776,7 @@ for line in sys.stdin:
         dir.path().into(),
         dir.path().into(),
         false,
+        false,
     );
     let (peer, _, _) = kage_jsonrpc::connect(std::io::empty(), std::io::sink());
     let owner = CliAcpAgent::new(Arc::clone(&host), peer.into());
@@ -11009,6 +11147,7 @@ fn a_native_close_waits_for_a_resume_dispatched_before_it() {
         dir.path().to_path_buf(),
         dir.path().to_path_buf(),
         false,
+        false,
     );
     let (peer, _, _) = kage_jsonrpc::connect(std::io::empty(), std::io::sink());
     let agent = Arc::new(CliAcpAgent::new(Arc::clone(&host), peer.into()));
@@ -11293,6 +11432,7 @@ fn enabled_external_host(dir: &Path) -> Arc<Host> {
         dir.to_path_buf(),
         dir.to_path_buf(),
         false,
+        false,
     )
 }
 
@@ -11488,6 +11628,7 @@ fn native_serving_accepts_lines_as_large_as_the_generic_transport() {
         Arc::new(Listed::of(MockProvider::sequence(vec![]))),
         dir.path().to_path_buf(),
         dir.path().to_path_buf(),
+        false,
         false,
     );
     let mut client = NativeClient::serve(&host);

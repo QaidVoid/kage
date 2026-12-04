@@ -1504,6 +1504,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
         cli.json,
         cli.yolo,
         false,
+        false,
     );
     if let Err(err) = state::record_last_model(&model) {
         eprintln!("kage: {err}");
@@ -1649,6 +1650,7 @@ pub(crate) fn print_session_table<W: Write>(out: &mut W, summaries: &[SessionSum
         let title = s
             .title
             .as_deref()
+            .or(s.first_user_prompt.as_deref())
             .or(s.last_user_prompt.as_deref())
             .map_or_else(
                 || "(untitled session)".to_owned(),
@@ -1834,7 +1836,8 @@ mod tests {
             cwd: PathBuf::from("/p"),
             model: "mock:m".to_owned(),
             parent_session: None,
-            last_user_prompt: prompt.map(str::to_owned),
+            last_user_prompt: None,
+            first_user_prompt: prompt.map(str::to_owned),
             title: title.map(str::to_owned),
             agent: None,
             external_agent: None,

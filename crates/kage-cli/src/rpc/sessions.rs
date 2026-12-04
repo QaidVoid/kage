@@ -145,6 +145,7 @@ impl super::CliAcpAgent {
         };
         let providers = self.host.providers();
         let initial_usage = crate::engine::usage_from_replay(&replay, &providers.registry);
+        let replay_has_title = replay.title.is_some();
         if replay_file && let Some(ctx) = ctx {
             // Nothing runs this session, so a call the file never closed
             // ended with the engine that made it.
@@ -187,6 +188,9 @@ impl super::CliAcpAgent {
             self.hosted_plugins(id, meta)?,
             &settings,
         )?;
+        // A session resumed without a recorded title gets one on its
+        // next completed run.
+        spec.has_title = replay_has_title;
         spec.initial_usage = Some(initial_usage);
         spec.cx.history = replay.history;
         spec.cx.budget = TokenBudget {

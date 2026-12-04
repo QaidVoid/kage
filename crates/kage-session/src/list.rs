@@ -169,6 +169,11 @@ pub struct SessionSummary {
     pub parent_session: Option<SessionId>,
     /// Text of the most recent user message, if any.
     pub last_user_prompt: Option<String>,
+    /// Text of the first user message, from the head probe. The label
+    /// a picker falls back to when no title was ever generated: stable
+    /// for the session's life, unlike [`Self::last_user_prompt`].
+    #[serde(default)]
+    pub first_user_prompt: Option<String>,
     /// Generated session title, from the last `Title` entry on the
     /// file's active branch. `None` for pre-title sessions; callers fall
     /// back to [`Self::last_user_prompt`] for a label.
@@ -424,12 +429,13 @@ fn summarize_from(path: &Path, before: Option<(u64, Option<String>)>) -> Option<
     let mut buf = Vec::new();
     let mut consumed = 0u64;
 
-    // Head pass: the header and an early title.
-    // Titles are appended when generated, so for a long session the
-    // only one usually sits right after the first exchange.
+    // Head pass: the header, the first user prompt, and an early
+    // title. Titles are appended when generated, so for a long session
+    // the only one usually sits right after the first exchange.
     let mut header = None;
     let mut head_title = None;
     let mut head_branch = false;
+    let mut first_user_prompt = None;
     while consumed < HEAD_PROBE {
         let Ok(n) = read_line_capped(&mut file, &mut buf) else {
             break;
@@ -456,6 +462,17 @@ fn summarize_from(path: &Path, before: Option<(u64, Option<String>)>) -> Option<
                 }
             }
             Some(b"branch") => head_branch = true,
+            // Message lines decode only until the first user prompt is
+            // in hand; the rest of the probe reads tags alone.
+            Some(b"message") if first_user_prompt.is_none() => {
+                if let Ok(SessionEntry::Message(m)) = serde_json::from_slice(line)
+                    && m.message.role == kage_core::Role::User
+                    && typed_prompt(&m.message)
+                {
+                    first_user_prompt = first_text(&m.message)
+                        .map(|text| text.chars().take(PROMPT_CHARS).collect());
+                }
+            }
             _ => {}
         }
     }
@@ -488,6 +505,7 @@ fn summarize_from(path: &Path, before: Option<(u64, Option<String>)>) -> Option<
         path.to_path_buf(),
         updated_at,
         last_user_prompt,
+        first_user_prompt,
         title,
         agent,
     ))
@@ -678,11 +696,43 @@ fn first_text(message: &kage_core::Message) -> Option<String> {
     None
 }
 
+/// Whether a user message is a prompt someone typed, not one the
+/// engine delivered: a mode or goal note, an agent report, a recorded
+/// shell run or a compaction summary. Mirrors what the title generator
+/// reads, so an untitled session's label is its first real prompt.
+fn typed_prompt(message: &kage_core::Message) -> bool {
+    let Some(text) = first_text(message) else {
+        return false;
+    };
+    if text.starts_with("<agent ")
+        || text.starts_with(kage_core::message::COMPACTION_SUMMARY_PREFIX)
+    {
+        return false;
+    }
+    kage_core::message::ShellRun::parse(&text).is_none() && !engine_note(&text)
+}
+
+/// Whether `text` opens with one of the bracketed tags the engine
+/// hands the model as user messages.
+fn engine_note(text: &str) -> bool {
+    const TAGS: [&str; 6] = [
+        "[plan mode on]",
+        "[plan mode off]",
+        "[swarm mode on]",
+        "[swarm mode off]",
+        "[swarm resume]",
+        "[goal]",
+    ];
+    let text = text.trim_start();
+    TAGS.iter().any(|tag| text.starts_with(tag))
+}
+
 fn summary_from_header(
     header: Header,
     path: PathBuf,
     updated_at: DateTime<Utc>,
     last_user_prompt: Option<String>,
+    first_user_prompt: Option<String>,
     title: Option<String>,
     agent: Option<String>,
 ) -> SessionSummary {
@@ -698,6 +748,7 @@ fn summary_from_header(
         model: header.model,
         parent_session: header.parent_session,
         last_user_prompt,
+        first_user_prompt,
         title,
         agent,
         external_agent,
@@ -770,6 +821,32 @@ mod tests {
         let dir = tempdir().unwrap();
         let summaries = list(dir.path()).unwrap();
         assert!(summaries.is_empty());
+    }
+
+    #[test]
+    fn the_first_prompt_label_skips_engine_notes_shell_runs_and_reports() {
+        let dir = tempdir().unwrap();
+        let path = write_session(
+            dir.path(),
+            "a.jsonl",
+            "[plan mode on] Plan before anything.",
+        );
+        let line = |entry: &SessionEntry| format!("{}\n", serde_json::to_string(entry).unwrap());
+        let shell_run = "[shell] ran `ls` in the session working directory; exit code 0:\nfile";
+        append_raw(&path, &line(&message(Role::User, text(shell_run))));
+        append_raw(
+            &path,
+            &line(&message(
+                Role::User,
+                text("<agent name=\"a\" session=\"s\" state=\"completed\">\nbody\n</agent>"),
+            )),
+        );
+        append_raw(&path, &line(&message(Role::User, text("the real ask"))));
+
+        let mut cache = SessionCache::default();
+        let listed = cache.list(dir.path()).unwrap();
+        assert_eq!(listed[0].first_user_prompt.as_deref(), Some("the real ask"));
+        assert_eq!(listed[0].last_user_prompt.as_deref(), Some("the real ask"));
     }
 
     #[test]
@@ -1548,7 +1625,8 @@ mod tests {
             panic!("no header");
         };
         let mut updated_at = header.ts;
-        let (mut last_user_prompt, mut title, mut agent) = (None, None, None);
+        let (mut last_user_prompt, mut first_user_prompt, mut title, mut agent) =
+            (None, None, None, None);
         for entry in entries {
             updated_at = entry.ts();
             match entry {
@@ -1556,6 +1634,9 @@ mod tests {
                     agent = Some(c.data["agent"].as_str().unwrap_or_default().to_owned());
                 }
                 SessionEntry::Message(m) if m.message.role == Role::User => {
+                    if first_user_prompt.is_none() {
+                        first_user_prompt = first_text(&m.message);
+                    }
                     last_user_prompt = first_text(&m.message);
                 }
                 SessionEntry::Title(t) => title = Some(t.title),
@@ -1567,6 +1648,7 @@ mod tests {
             path.to_path_buf(),
             updated_at,
             last_user_prompt,
+            first_user_prompt,
             title,
             agent,
         )

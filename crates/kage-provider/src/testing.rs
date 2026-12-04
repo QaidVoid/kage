@@ -31,6 +31,26 @@ pub struct MockProvider {
 enum ReplayMode {
     Constant(Vec<Result<ProviderEvent, ProviderError>>),
     Sequence(Vec<Vec<Result<ProviderEvent, ProviderError>>>),
+    /// Requests matching `route` consume `routed` scripts; every other
+    /// request consumes `scripts`. Two order-protected queues, so a
+    /// side-channel call interleaves with the main one without
+    /// stealing its script.
+    Routed(
+        RouteFn,
+        Vec<Vec<Result<ProviderEvent, ProviderError>>>,
+        Vec<Vec<Result<ProviderEvent, ProviderError>>>,
+    ),
+}
+
+/// Route predicate of [`ReplayMode::Routed`]. Wrapped in a newtype so
+/// the mode stays `Debug`.
+#[derive(Clone)]
+struct RouteFn(Arc<dyn Fn(&StreamRequest) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for RouteFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RouteFn(..)")
+    }
 }
 
 impl MockProvider {
@@ -46,6 +66,23 @@ impl MockProvider {
     #[must_use]
     pub fn sequence(scripts: Vec<Vec<Result<ProviderEvent, ProviderError>>>) -> Self {
         Self::with_mode(ReplayMode::Sequence(scripts))
+    }
+
+    /// Construct a mock whose requests split by `route`: matching
+    /// requests consume `routed` scripts in order, the rest consume
+    /// `scripts` in order. An exhausted queue yields an empty iterator,
+    /// like [`MockProvider::sequence`].
+    #[must_use]
+    pub fn routed(
+        route: impl Fn(&StreamRequest) -> bool + Send + Sync + 'static,
+        routed: Vec<Vec<Result<ProviderEvent, ProviderError>>>,
+        scripts: Vec<Vec<Result<ProviderEvent, ProviderError>>>,
+    ) -> Self {
+        Self::with_mode(ReplayMode::Routed(
+            RouteFn(Arc::new(route)),
+            routed,
+            scripts,
+        ))
     }
 
     fn with_mode(mode: ReplayMode) -> Self {
@@ -99,7 +136,6 @@ impl Provider for MockProvider {
         req: StreamRequest,
         _cancel: &CancelFlag,
     ) -> Result<EventStream, ProviderError> {
-        lock(&self.requests).push(req);
         let events: Vec<Result<ProviderEvent, ProviderError>> = {
             let mut mode = lock(&self.mode);
             match &mut *mode {
@@ -111,8 +147,17 @@ impl Provider for MockProvider {
                         scripts.remove(0)
                     }
                 }
+                ReplayMode::Routed(route, routed, scripts) => {
+                    let scripts = if route.0(&req) { routed } else { scripts };
+                    if scripts.is_empty() {
+                        Vec::new()
+                    } else {
+                        scripts.remove(0)
+                    }
+                }
             }
         };
+        lock(&self.requests).push(req);
         Ok(Box::new(events.into_iter()))
     }
 }

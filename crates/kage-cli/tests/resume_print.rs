@@ -283,7 +283,14 @@ fn print_resume_keeps_an_explicit_automatic_thinking_level() {
 
 #[test]
 fn print_resume_without_session_leaves_the_recording_unchanged() {
-    let env = Env::new(vec![text_turn("one"), text_turn("two")]);
+    // Each resume spends two connections: its run, then the title it
+    // asks for afterwards.
+    let env = Env::new(vec![
+        text_turn("one"),
+        text_turn("titled one"),
+        text_turn("two"),
+        text_turn("titled two"),
+    ]);
     let (quiet, quiet_path) = env.session(&[]);
     let (recorded, recorded_path) = env.session(&[]);
     let before = std::fs::read(&quiet_path).unwrap();

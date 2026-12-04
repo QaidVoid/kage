@@ -1053,6 +1053,7 @@ fn session_spec(
         mcp: Some(mcp),
         interactive: true,
         title: true,
+        has_title: false,
         agents: Some(agents),
         shell: config.shell.program.clone(),
     };
@@ -1305,6 +1306,7 @@ mod tests {
                     mcp: None,
                     interactive: true,
                     title: true,
+                    has_title: false,
                     agents: None,
                     shell: None,
                 },

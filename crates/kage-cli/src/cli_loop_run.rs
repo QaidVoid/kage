@@ -29,6 +29,7 @@ fn checked_config(workdir: &std::path::Path) -> Result<kage_core::config::Config
 /// session only, while JSON mode prints the envelopes of its agents too.
 #[expect(
     clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
     reason = "print-mode run state is built inline; each argument is separate"
 )]
 pub(crate) fn execute_print_run(
@@ -44,6 +45,7 @@ pub(crate) fn execute_print_run(
     json_mode: bool,
     yolo: bool,
     plan: bool,
+    has_title: bool,
 ) -> ExitCode {
     use kage_core::protocol::{Command, CommandKind, Delivery, Event, HostEvent, RunOutcome};
 
@@ -114,7 +116,10 @@ pub(crate) fn execute_print_run(
         },
         mcp,
         interactive: false,
-        title: false,
+        // A fresh run has no recorded title; `kage resume -p` passes
+        // whether its replay already carries one.
+        title: true,
+        has_title,
         agents: Some(agents),
         shell: layered.shell.program.clone(),
     });

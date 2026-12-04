@@ -1,12 +1,17 @@
 //! Generate a short session title from the first exchange.
 //!
-//! After a brand-new session's first assistant response, the worker
-//! asks the active model for a terse title (a single tiny streaming
-//! call, same shape the compaction summarizer uses) and persists it
-//! as a [`kage_session::SessionEntry::Title`]. Any failure - provider
-//! error, cancellation, empty/garbage reply - falls back to a free
-//! heuristic derived from the first user message, so a session always
-//! gets a usable title and the picker never has to show a raw prompt.
+//! The engine asks the active model for a terse title (a single tiny
+//! streaming call, same shape the compaction summarizer uses) at the
+//! start of each run until one records, so it is usually ready by the
+//! time the first reply finishes; a headless run, which exits right
+//! after, asks inline at the end. The title persists as a
+//! [`kage_session::SessionEntry::Title`]. A session that ends up
+//! without one - a cancelled first run, a recording from before the
+//! feature - retries on each later run, resumed or not. Any failure -
+//! provider error, cancellation, empty/garbage reply - falls back to a
+//! free heuristic derived from the first user message, so a session
+//! always gets a usable title and the picker never has to show a raw
+//! prompt.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -21,7 +26,7 @@ const MAX_TITLE_CHARS: usize = 60;
 
 /// System instruction for the title call. Deliberately strict so the
 /// reply needs little cleanup.
-const TITLE_SYSTEM: &str = "You write terse conversation titles. Reply with ONLY the title: \
+pub(crate) const TITLE_SYSTEM: &str = "You write terse conversation titles. Reply with ONLY the title: \
  at most 6 words, no quotes, no trailing punctuation, no preamble.";
 
 /// Whether `message` is a prompt the user typed, rather than a user

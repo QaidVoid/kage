@@ -125,8 +125,12 @@ pub(crate) struct SessionSpec {
     /// Program user `!` commands and the shell tool run with, from
     /// `[shell] program`. `None` uses the platform default.
     pub shell: Option<String>,
-    /// Generate and record a title after the first completed exchange.
+    /// Generate and record a title for the session's first exchange,
+    /// until one is recorded.
     pub title: bool,
+    /// The recording already carries a title entry, so generation would
+    /// only duplicate it. A resumed session without one retries here.
+    pub has_title: bool,
     /// Agent definitions and limits. `None` means no `agent` tool.
     pub agents: Option<AgentSetup>,
 }
@@ -789,6 +793,9 @@ impl Dispatcher {
                 },
                 Input::Title { session, title } => {
                     if self.sessions.get(&session).is_some_and(|s| s.title) {
+                        if let Some(s) = self.sessions.get_mut(&session) {
+                            s.title_pending = false;
+                        }
                         self.record_title(session, title);
                     }
                 }
@@ -859,6 +866,7 @@ impl Dispatcher {
             mcp,
             interactive,
             title,
+            has_title,
             agents,
             shell,
         } = spec;
@@ -882,7 +890,7 @@ impl Dispatcher {
         let plugin_session = self
             .registration_runtime(plugins.as_ref(), link.as_ref())
             .map(|runtime| PluginSession::new(&runtime, id, &env));
-        let title_pending = title && !has_reply(&cx);
+        let title_pending = title && !has_title;
         let starting_mcp = mcp
             .as_ref()
             .is_some_and(|m| m.starting_names().next().is_some());
@@ -1500,9 +1508,53 @@ impl Dispatcher {
             .publish(id, HostEvent::PromptWithdrawn { delivery, content });
     }
 
+    /// Fire title generation at run start for an interactive session
+    /// that still lacks a recorded title. `title_pending` stays set
+    /// until a title records, so a failed attempt retries on the next
+    /// run.
+    fn kick_title(&mut self, id: SessionId, prompt: &Message) {
+        let (user, reply, workdir, env, model) = {
+            let Some(session) = self.sessions.get(&id) else {
+                return;
+            };
+            if !session.title_pending || !session.interactive {
+                return;
+            }
+            let Some(idle) = session.idle.as_ref() else {
+                return;
+            };
+            let user = if idle.cx.history.is_empty() {
+                crate::cli_loop_run::first_user_text(prompt)
+            } else {
+                crate::title::source_text(&idle.cx.history)
+            };
+            if user.trim().is_empty() {
+                return;
+            }
+            let reply = idle
+                .cx
+                .history
+                .iter()
+                .find(|m| m.role == Role::Assistant)
+                .map(|m| crate::cli_loop_run::first_user_text(m))
+                .unwrap_or_default();
+            (
+                user,
+                reply,
+                idle.cx.workdir.clone(),
+                idle.cx.env.clone(),
+                session.state.model.clone(),
+            )
+        };
+        self.generate_title(id, &user, &reply, &workdir, &env, &model);
+    }
+
     fn start_run(&mut self, id: SessionId, work: Work) {
         if self.over_budget(id) {
             return;
+        }
+        if let Work::Prompt(prompt) = &work {
+            self.kick_title(id, prompt);
         }
         let question = self.question_tool(id);
         let root = self.root_of(id);
@@ -1722,10 +1774,9 @@ impl Dispatcher {
             recorder.as_mut(),
             session.pending_entries.drain(..),
         );
-        if outcome == RunOutcome::Completed && session.title_pending {
+        if !session.interactive && session.title_pending {
             session.title_pending = false;
-            let model = session.state.model.clone();
-            self.generate_title(id, &cx, &model);
+            self.headless_title(id, &cx);
         }
         if let Some(goal) = goal {
             let model = self.sessions[&id].state.model.clone();
@@ -2099,8 +2150,75 @@ impl Dispatcher {
         }
     }
 
-    /// Ask the model for a short title for the session's first exchange,
-    /// off the dispatcher thread.
+    /// Title a headless session from its finished history: the process
+    /// exits after this run, so the ask happens inline at [`Self::finish`].
+    fn headless_title(&mut self, id: SessionId, cx: &AgentContext) {
+        let model = self.sessions[&id].state.model.clone();
+        let user = crate::title::source_text(&cx.history);
+        let reply = cx
+            .history
+            .iter()
+            .find(|m| m.role == Role::Assistant)
+            .map(|m| crate::cli_loop_run::first_user_text(m))
+            .unwrap_or_default();
+        self.generate_title(id, &user, &reply, &cx.workdir, &cx.env, &model);
+    }
+
+    /// Ask the model for a short title for the session's first
+    /// exchange. Interactive sessions ask off the dispatcher thread, at
+    /// run start so the title is ready before the run finishes; a
+    /// headless run exits right after this one, so its title is asked
+    /// for inline, before the process shuts down.
+    fn generate_title(
+        &mut self,
+        id: SessionId,
+        user: &str,
+        reply: &str,
+        workdir: &Path,
+        env: &Environment,
+        model: &str,
+    ) {
+        let Ok(resolved) = self.registry.resolve(model) else {
+            return;
+        };
+        let user = user.to_string();
+        let reply = reply.to_string();
+        let workdir = workdir.to_path_buf();
+        let env = env.clone();
+        if self.sessions.get(&id).is_some_and(|s| !s.interactive) {
+            let title = kage_plugin::Invocation::session(id).scope(|| {
+                crate::title::generate(
+                    resolved.provider.as_ref(),
+                    &resolved.model,
+                    &user,
+                    &reply,
+                    &workdir,
+                    &env,
+                    &CancelFlag::new(),
+                )
+            });
+            self.record_title(id, title);
+            return;
+        }
+        let provider = Arc::clone(resolved.provider);
+        let bare_model = resolved.model;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let title = kage_plugin::Invocation::session(id).scope(|| {
+                crate::title::generate(
+                    provider.as_ref(),
+                    &bare_model,
+                    &user,
+                    &reply,
+                    &workdir,
+                    &env,
+                    &CancelFlag::new(),
+                )
+            });
+            let _ = tx.send(Input::Title { session: id, title });
+        });
+    }
+
     /// Ask the model, off the run thread, whether the work since the
     /// user's last prompt met the session's goal; the verdict comes
     /// back as [`Input::GoalChecked`].
@@ -2132,38 +2250,6 @@ impl Dispatcher {
                 goal,
                 verdict,
             });
-        });
-    }
-
-    fn generate_title(&self, id: SessionId, cx: &AgentContext, model: &str) {
-        let Ok(resolved) = self.registry.resolve(model) else {
-            return;
-        };
-        let provider = Arc::clone(resolved.provider);
-        let bare_model = resolved.model;
-        let user = crate::title::source_text(&cx.history);
-        let reply = cx
-            .history
-            .iter()
-            .find(|m| m.role == Role::Assistant)
-            .map(|m| crate::cli_loop_run::first_user_text(m))
-            .unwrap_or_default();
-        let workdir = cx.workdir.clone();
-        let env = cx.env.clone();
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let title = kage_plugin::Invocation::session(id).scope(|| {
-                crate::title::generate(
-                    provider.as_ref(),
-                    &bare_model,
-                    &user,
-                    &reply,
-                    &workdir,
-                    &env,
-                    &CancelFlag::new(),
-                )
-            });
-            let _ = tx.send(Input::Title { session: id, title });
         });
     }
 }
@@ -2409,11 +2495,6 @@ fn usage_of(cx: &AgentContext) -> Usage {
         cost_status: kage_core::CostStatus::default(),
         context_estimated: false,
     }
-}
-
-/// Whether the conversation already has an assistant reply.
-fn has_reply(cx: &AgentContext) -> bool {
-    cx.history.iter().any(|m| m.role == Role::Assistant)
 }
 
 /// Keeps a session's environment registered with its plugin runtime, so

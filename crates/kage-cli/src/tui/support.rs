@@ -267,13 +267,15 @@ pub(crate) fn list_session_nodes(
 }
 
 /// The session picker row's label: just the title, cleaned to one
-/// line. Prefers the generated title; falls back to the first line
-/// of the last user prompt for sessions written before titles
-/// existed. The picker right-aligns the time and truncates this to
-/// fit, so no padding is baked in here.
+/// line. Prefers the generated title; falls back to the session's
+/// first typed prompt (stable for the session's life, and what the
+/// title is generated from), then to the last prompt for sessions
+/// whose head holds no user message. The picker right-aligns the time
+/// and truncates this to fit, so no padding is baked in here.
 pub(crate) fn format_session_label(s: &SessionSummary) -> String {
     s.title
         .as_deref()
+        .or(s.first_user_prompt.as_deref())
         .or(s.last_user_prompt.as_deref())
         .map_or_else(
             || "(untitled session)".to_owned(),

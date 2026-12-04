@@ -206,6 +206,7 @@ impl Harness {
             mcp: None,
             interactive: true,
             title: false,
+            has_title: false,
             agents: None,
             shell: None,
         }
@@ -239,6 +240,40 @@ fn until_runs_end(events: &Receiver<Envelope>, count: usize) -> Vec<Envelope> {
             ended += 1;
         }
         seen.push(envelope);
+    }
+    seen
+}
+
+/// Collect envelopes until `count` runs have ended, freeing gated tool
+/// calls as they appear: the title call runs beside the run, so no test
+/// may assume which provider call consumes which script slot.
+fn pump_runs_end(h: &Harness, events: &Receiver<Envelope>, count: usize) -> Vec<Envelope> {
+    let mut seen = Vec::new();
+    let mut ended = 0;
+    let mut freed = Instant::now();
+    let deadline = Instant::now() + WAIT;
+    while ended < count {
+        assert!(
+            Instant::now() <= deadline,
+            "engine stalled; {ended} of {count} runs ended"
+        );
+        match events.recv_timeout(Duration::from_millis(20)) {
+            Ok(envelope) => {
+                if matches!(envelope.event, Event::Host(HostEvent::RunEnded { .. })) {
+                    ended += 1;
+                }
+                seen.push(envelope);
+                continue;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("engine hung up")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if freed.elapsed() >= Duration::from_millis(50) {
+            h.release.send(()).ok();
+            freed = Instant::now();
+        }
     }
     seen
 }
@@ -1491,6 +1526,7 @@ fn clone_and_resume_keep_the_title() {
     wait_for(&h.events, |e| {
         matches!(e.event, Event::Host(HostEvent::TitleChanged { .. }))
     });
+    until_runs_end(&h.events, 1);
 
     h.engine.send(Command::to(id, CommandKind::Clone));
     let seen = wait_for(&h.events, is_session_changed);
@@ -2120,6 +2156,7 @@ fn first_exchange_records_a_title() {
         mcp: None,
         interactive: true,
         title: true,
+        has_title: false,
         agents: None,
         shell: None,
     });
@@ -2136,8 +2173,131 @@ fn first_exchange_records_a_title() {
     assert!(file.contains("\"type\":\"title\""), "{file}");
 }
 
-/// The engine's title call reaches the provider with the session's
-/// workdir and environment, which the ACP client's subprocess uses.
+/// A session resumed from a recording that carries no title gets one
+/// after its next completed run, from the first exchange its history
+/// still holds.
+#[test]
+fn a_resumed_session_without_a_title_generates_one_on_the_next_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let id = SessionId::new();
+    let (recorder, path) = recorder_in(dir.path(), id);
+    let mut cx = AgentContext::new("m", "").with_workdir(std::env::temp_dir());
+    cx.history.push(Arc::new(Message::new(
+        kage_core::Role::User,
+        vec![Content::Text {
+            text: "fix the parser".into(),
+        }],
+        None,
+    )));
+    cx.history.push(Arc::new(Message::new(
+        kage_core::Role::Assistant,
+        vec![Content::Text {
+            text: "here is the patch".into(),
+        }],
+        None,
+    )));
+    h.engine.open(SessionSpec {
+        id,
+        recorder: Some(recorder),
+        cx,
+        title: true,
+        has_title: false,
+        ..h.spec(id)
+    });
+    prompt(&h.engine, id, "go on", Delivery::Steer);
+    let seen = wait_for(&h.events, |e| {
+        matches!(e.event, Event::Host(HostEvent::TitleChanged { .. }))
+    });
+    let Event::Host(HostEvent::TitleChanged { title }) = &seen.last().unwrap().event else {
+        unreachable!()
+    };
+    assert_eq!(title, "hello");
+    h.engine.shutdown();
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(file.contains("\"type\":\"title\""), "{file}");
+}
+
+/// A session whose recording already carries a title never asks the
+/// model for another.
+#[test]
+fn a_resumed_session_with_a_recorded_title_does_not_generate_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockProvider::replaying(text_turn("hello"));
+    let h = harness(mock.clone());
+    let id = SessionId::new();
+    let (recorder, path) = recorder_in(dir.path(), id);
+    let mut cx = AgentContext::new("m", "").with_workdir(std::env::temp_dir());
+    cx.history.push(Arc::new(Message::new(
+        kage_core::Role::User,
+        vec![Content::Text {
+            text: "fix the parser".into(),
+        }],
+        None,
+    )));
+    cx.history.push(Arc::new(Message::new(
+        kage_core::Role::Assistant,
+        vec![Content::Text {
+            text: "here is the patch".into(),
+        }],
+        None,
+    )));
+    h.engine.open(SessionSpec {
+        id,
+        recorder: Some(recorder),
+        cx,
+        title: true,
+        has_title: true,
+        ..h.spec(id)
+    });
+    prompt(&h.engine, id, "go on", Delivery::Steer);
+    until_runs_end(&h.events, 1);
+    h.engine.shutdown();
+    assert!(
+        mock.requests().len() == 1,
+        "only the prompt ran: {:?}",
+        mock.requests().len()
+    );
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(!file.contains("\"type\":\"title\""), "{file}");
+}
+
+/// A headless run exits after its only run, so its title is asked for
+/// inline: it is recorded before the run-end event reports the run
+/// done, and shutdown cannot race it out of the file.
+#[test]
+fn a_headless_run_records_its_title_before_the_run_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let id = SessionId::new();
+    let (recorder, path) = recorder_in(dir.path(), id);
+    h.engine.open(SessionSpec {
+        id,
+        recorder: Some(recorder),
+        interactive: false,
+        title: true,
+        has_title: false,
+        ..h.spec(id)
+    });
+    prompt(&h.engine, id, "hi", Delivery::Steer);
+    let events = until_runs_end(&h.events, 1);
+    h.engine.shutdown();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.event, Event::Host(HostEvent::TitleChanged { .. }))),
+        "the title landed before the run ended: {:?}",
+        events
+            .iter()
+            .filter_map(|e| match &e.event {
+                Event::Host(h) => Some(format!("{h:?}")),
+                Event::Loop(_) => None,
+            })
+            .collect::<Vec<_>>()
+    );
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(file.contains("\"type\":\"title\""), "{file}");
+}
 #[test]
 fn the_title_call_carries_the_sessions_workdir_and_env() {
     let mock = MockProvider::sequence(vec![text_turn("hello"), text_turn("tiny")]);
@@ -2154,8 +2314,11 @@ fn the_title_call_carries_the_sessions_workdir_and_env() {
         matches!(e.event, Event::Host(HostEvent::TitleChanged { .. }))
     });
     h.engine.shutdown();
-    let requests = mock.requests();
-    let req = requests.last().unwrap();
+    let req = mock
+        .requests()
+        .into_iter()
+        .find(|req| req.system.as_deref() == Some(crate::title::TITLE_SYSTEM))
+        .expect("title request recorded");
     assert_eq!(req.workdir.as_deref(), Some(workdir.as_path()));
     assert_eq!(
         req.env.var("CLIENT").as_deref(),
@@ -2230,8 +2393,10 @@ fn a_named_session_keeps_its_name_over_a_generated_title() {
     assert_eq!(file.matches("\"type\":\"title\"").count(), 1, "{file}");
 }
 
+/// A title generated while a run is active is written to the session
+/// file when the run hands the recorder back.
 #[test]
-fn a_title_that_arrives_during_the_next_run_is_recorded_when_it_ends() {
+fn a_title_that_arrives_while_a_run_is_active_is_recorded_when_it_ends() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(MockProvider::sequence(vec![
         tool_turn("gate"),
@@ -2249,12 +2414,7 @@ fn a_title_that_arrives_during_the_next_run_is_recorded_when_it_ends() {
     });
     prompt(&h.engine, id, "hi", Delivery::Queue);
     prompt(&h.engine, id, "again", Delivery::Queue);
-    h.release.send(()).unwrap();
-    wait_for(&h.events, |e| {
-        matches!(e.event, Event::Host(HostEvent::TitleChanged { .. }))
-    });
-    h.release.send(()).unwrap();
-    until_runs_end(&h.events, 1);
+    pump_runs_end(&h, &h.events, 2);
     h.engine.shutdown();
     let file = std::fs::read_to_string(&path).unwrap();
     assert!(file.contains("\"type\":\"title\""), "{file}");
@@ -2296,6 +2456,7 @@ fn plugin_turn_end_entries_land_in_the_session_file() {
         interactive: true,
         shell: None,
         title: false,
+        has_title: false,
         agents: None,
     });
     prompt(&h.engine, id, "hi", Delivery::Steer);

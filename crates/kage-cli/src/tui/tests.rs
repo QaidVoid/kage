@@ -100,7 +100,8 @@ fn summary(title: Option<&str>, prompt: Option<&str>) -> SessionSummary {
         cwd: PathBuf::from("/work"),
         model: "anthropic:claude".into(),
         parent_session: None,
-        last_user_prompt: prompt.map(str::to_owned),
+        last_user_prompt: None,
+        first_user_prompt: prompt.map(str::to_owned),
         title: title.map(str::to_owned),
         agent: None,
         external_agent: None,
@@ -123,7 +124,7 @@ fn relative_day_labels_today_yesterday_then_date() {
 }
 
 #[test]
-fn label_prefers_title_then_prompt_then_placeholder() {
+fn label_prefers_title_then_first_prompt_then_placeholder() {
     let with_title = format_session_label(&summary(
         Some("Refactor auth"),
         Some("please refactor auth now"),
@@ -140,6 +141,15 @@ fn label_prefers_title_then_prompt_then_placeholder() {
         "label is just the title; date is the section header and \
              time is the picker's right column, neither baked in"
     );
+}
+
+#[test]
+fn the_label_falls_back_to_the_first_prompt_before_the_last() {
+    let mut s = summary(None, Some("where it started"));
+    s.last_user_prompt = Some("where it wandered".to_owned());
+    let label = format_session_label(&s);
+    assert!(label.contains("where it started"), "{label}");
+    assert!(!label.contains("wandered"), "{label}");
 }
 
 #[test]

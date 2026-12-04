@@ -40,7 +40,7 @@ const SHARED_CATALOG_FILE: &str = ".catalog.db";
 /// one step at a time; a newer one is refused. Bump it when the table
 /// changes or when [`SessionSummary`] changes in a way old rows should
 /// not be read as.
-pub(crate) const SCHEMA_VERSION: i32 = 5;
+pub(crate) const SCHEMA_VERSION: i32 = 6;
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS session (
@@ -101,6 +101,9 @@ const MIGRATIONS: &[&str] = &[
         role UNINDEXED,
         tokenize = 'unicode61'
     );",
+    // The summaries gained first_user_prompt, so old rows are read
+    // again from their files.
+    "DELETE FROM session;",
 ];
 
 const _: () = assert!(MIGRATIONS.len() == (SCHEMA_VERSION - 1) as usize);
@@ -720,7 +723,11 @@ fn restrict(path: &Path) {
 mod tests {
     use super::*;
 
-    const OLD_SCHEMA: &str = "
+    /// The tables a catalog of `version` had, oldest shape first: the
+    /// scan and search tables arrived with version 5.
+    fn old_schema(version: i32) -> &'static str {
+        if version >= 5 {
+            "
         CREATE TABLE session (
             path TEXT PRIMARY KEY,
             id TEXT NOT NULL,
@@ -732,12 +739,46 @@ mod tests {
             summary TEXT NOT NULL
         );
         CREATE INDEX session_id ON session (id);
-    ";
+        CREATE TABLE scan (
+            path TEXT PRIMARY KEY,
+            byte_offset INTEGER NOT NULL,
+            mtime INTEGER
+        );
+        CREATE VIRTUAL TABLE session_text USING fts5(
+            title,
+            agent,
+            body,
+            session_id UNINDEXED,
+            entry_id UNINDEXED,
+            file_path UNINDEXED,
+            line_no UNINDEXED,
+            byte_offset UNINDEXED,
+            stamp UNINDEXED,
+            role UNINDEXED,
+            tokenize = 'unicode61'
+        );
+        "
+        } else {
+            "
+        CREATE TABLE session (
+            path TEXT PRIMARY KEY,
+            id TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            mtime INTEGER,
+            cwd TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            agent TEXT,
+            summary TEXT NOT NULL
+        );
+        CREATE INDEX session_id ON session (id);
+        "
+        }
+    }
 
     fn old_catalog(dir: &Path, version: i32) {
         let path = dir.join(CATALOG_FILE);
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(OLD_SCHEMA).unwrap();
+        conn.execute_batch(old_schema(version)).unwrap();
         conn.pragma_update(None, "user_version", version).unwrap();
         conn.execute(
             "INSERT INTO session

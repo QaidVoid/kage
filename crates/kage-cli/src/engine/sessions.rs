@@ -739,7 +739,7 @@ impl super::Dispatcher {
             super::fit_to_model(&mut session.state, &self.registry);
             session.thinking_changed = false;
             session.model_changed = false;
-            session.title_pending = session.title && !super::has_reply(&cx);
+            session.title_pending = session.title && replay.title.is_none();
             session.pending_history.clear();
             session.queued.clear();
             kage_core::sync::lock(&session.inbox).clear();
@@ -914,7 +914,7 @@ impl super::Dispatcher {
         super::fit_to_model(&mut session.state, &self.registry);
         session.thinking_changed = false;
         session.model_changed = false;
-        session.title_pending = session.title && !super::has_reply(&cx);
+        session.title_pending = session.title && title.is_none();
         session.pending_history.clear();
         session.queued.clear();
         kage_core::sync::lock(&session.inbox).clear();

@@ -32,25 +32,42 @@ use crate::store::{EXIT_PLAN_TOOL, PlanChoice, Store, plan_review};
 
 use super::bridge::{TranscriptRow, transcript_lines_from_store, transcript_rows_from_store};
 
-/// The chevron a fold control shows: down when open, right when closed.
-fn fold_icon(open: bool) -> impl IntoElement {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    let name = if open {
+/// The icon name of a fold chevron: down when open, right when closed.
+#[must_use]
+pub fn fold_icon_name(open: bool) -> &'static str {
+    if open {
         "chevron-down"
     } else {
         "chevron-right"
-    };
-    let source: Rc<RefCell<Option<smudge::image::ImageSource>>> = Rc::new(RefCell::new(None));
-    let make = {
-        let source = Rc::clone(&source);
+    }
+}
+
+/// A flat, borderless 14x14 fold chevron, centered in its box.
+///
+/// The egui todo row is a plain row with a subtle chevron at its left, so
+/// the control has no button chrome, no padding and no background. Pressing
+/// it still toggles the row through the handler the caller adds.
+fn fold_icon(open: impl Fn() -> bool + 'static) -> impl IntoElement {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    // One source per state, loaded on first use. The image binding reads
+    // `open`, so a fold toggle flips the chevron without a remount.
+    let sources: Rc<
+        RefCell<(
+            Option<smudge::image::ImageSource>,
+            Option<smudge::image::ImageSource>,
+        )>,
+    > = Rc::new(RefCell::new((None, None)));
+    let source = {
+        let sources = Rc::clone(&sources);
         move || {
-            let mut slot = source.borrow_mut();
-            let image_source = slot
-                .get_or_insert_with(|| super::brand::icon_image(name))
-                .clone();
-            image(move || image_source.image()).tint(ColorToken::TEXT_MUTED)
+            let is_open = open();
+            let name = fold_icon_name(is_open);
+            let mut slot = sources.borrow_mut();
+            let held = if is_open { &mut slot.0 } else { &mut slot.1 };
+            held.get_or_insert_with(|| super::brand::icon_image(name))
+                .image()
         }
     };
     row()
@@ -58,7 +75,7 @@ fn fold_icon(open: bool) -> impl IntoElement {
         .height(px(14.0))
         .align_items(Align::Center)
         .justify_content(Justify::Center)
-        .child(make())
+        .child(image(source).tint(ColorToken::TEXT_MUTED))
 }
 
 /// The height a diff view gets before it scrolls inside itself.
@@ -679,7 +696,7 @@ fn plan_card(
             row()
                 .gap(ROW_GAP)
                 .align_items(Align::Center)
-                .child(button("").child(fold_icon(open())).on_press(move || {
+                .child(button("").child(fold_icon(open.clone())).on_press(move || {
                     cursor.set(Some(index));
                     fold.update(|state| state.toggle(index));
                 }))
@@ -828,7 +845,8 @@ fn plan_state_label(pending: bool, decision: Option<PlanChoice>) -> String {
     }
 }
 
-/// A todo row: the count in the head, the entries while open.
+/// A todo row: a flat chevron, the verb and the muted count in one plain
+/// row, with the entries shown while open.
 fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
     let done = todos
         .iter()
@@ -838,25 +856,46 @@ fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
     let fold_open = view.fold.clone();
     let cursor = view.cursor.clone();
     let open = move || fold_open.get().is_open(index);
+    // The egui row places a 14px chevron with a small gap before the verb:
+    // [chevron] Updated todos 1/3. No button chrome and no extra padding.
     let mut card = column().gap(CARD_GAP).child(
         row()
-            .gap(ROW_GAP)
+            .gap(Size {
+                width: 4.0,
+                height: 0.0,
+            })
             .align_items(Align::Center)
+            .child({
+                let toggle = fold.clone();
+                let fold_cursor = cursor.clone();
+                panel()
+                    .width(px(14.0))
+                    .height(px(14.0))
+                    .align_items(Align::Center)
+                    .justify_content(Justify::Center)
+                    .focusable()
+                    .accessible_label("Toggle todos")
+                    .child(fold_icon(open.clone()))
+                    .on_press(move || {
+                        fold_cursor.set(Some(index));
+                        toggle.update(|state| state.toggle(index));
+                    })
+            })
+            .child(label("Updated todos"))
             .child(
-                button(move || {
-                    if open() {
-                        "v".to_owned()
-                    } else {
-                        ">".to_owned()
-                    }
-                })
-                .on_press(move || {
-                    cursor.set(Some(index));
-                    fold.update(|state| state.toggle(index));
-                }),
-            )
-            .child(label("Updated todos").weight(FontWeight::SEMI_BOLD))
-            .child(label(format!("{done}/{}", todos.len())).text_color(ColorToken::TEXT_MUTED)),
+                panel()
+                    .padding_xy(Size {
+                        width: 6.0,
+                        height: 2.0,
+                    })
+                    .corner_radius(6.0)
+                    .background(ColorToken::SURFACE_HOVER)
+                    .child(
+                        label(format!("{done}/{}", todos.len()))
+                            .text_size(11.0)
+                            .text_color(ColorToken::TEXT_MUTED),
+                    ),
+            ),
     );
     let fold_list = view.fold.clone();
     let entries = todos.to_vec();
@@ -1063,7 +1102,7 @@ fn diff_row(view: &DetailState, index: usize, call: &ToolCallItem) -> Option<Any
             row()
                 .gap(ROW_GAP)
                 .align_items(Align::Center)
-                .child(button("").child(fold_icon(open())).on_press(move || {
+                .child(button("").child(fold_icon(open.clone())).on_press(move || {
                     cursor.set(Some(index));
                     fold.update(|state| state.toggle(index));
                 }))

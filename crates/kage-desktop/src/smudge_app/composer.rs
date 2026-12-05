@@ -1,4 +1,8 @@
 //! The prompt composer below the transcript.
+//!
+//! The toolbar is one 32px-tall row: the plus button and the mode pill on
+//! the left, the context ring, the model pill and the send circle on the
+//! right. Each pill opens a popover from [`super::pickers`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,7 +16,7 @@ use smudge::text::{TextAreaExt, TextDocument, text_area_document};
 use super::brand;
 use super::bridge::AppState;
 use super::detail::{TodoState, todos_of_call, todos_of_plan};
-use crate::store::Store;
+use super::pickers::{PICKER_MODE, PICKER_MODEL, PICKER_PLUS, toggle_picker};
 
 /// The text the composer shows while it is empty.
 pub const COMPOSER_PLACEHOLDER: &str = "Ask kage anything, @ to mention, / for commands";
@@ -26,23 +30,55 @@ pub const COMPOSER_MAX_WIDTH: f32 = 768.0;
 /// The low-opacity accent border around the input box.
 pub const COMPOSER_BORDER: Color = Color::rgba(242, 166, 90, 110);
 
-/// A 14px Lucide icon tinted with a theme token, held in a fixed box.
-fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
+/// The toolbar's height, the send circle's diameter.
+pub const SEND_D: f32 = 32.0;
+/// The side of the round plus and send buttons.
+pub const SQUARE_BTN: f32 = 28.0;
+/// The gap between the toolbar's pills.
+pub const TOOLBAR_GAP: f32 = 8.0;
+
+/// A Lucide icon tinted with a theme token, held in a fixed square box.
+fn icon(name: &'static str, tint: ColorToken, side: f32) -> impl IntoElement {
     let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
     let make = {
         let source = Rc::clone(&source);
         move || {
             let mut slot = source.borrow_mut();
             let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
-            image(move || image_source.image()).tint(tint)
+            image(move || image_source.image())
+                .tint(tint)
+                .width(px(side))
+                .height(px(side))
         }
     };
     row()
-        .width(px(14.0))
-        .height(px(14.0))
+        .width(px(side))
+        .height(px(side))
         .align_items(Align::Center)
         .justify_content(Justify::Center)
         .child(make())
+}
+
+/// A small round pill, centered vertically, with a hairline border.
+fn pill(child: impl IntoElement, accessible: &'static str) -> Element<Panel> {
+    panel()
+        .row()
+        .height(px(28.0))
+        .gap(Size {
+            width: 6.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .padding_xy(Size {
+            width: 8.0,
+            height: 0.0,
+        })
+        .background(ColorToken::SURFACE_HOVER)
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .corner_radius(14.0)
+        .accessible_label(accessible)
+        .child(child)
 }
 
 /// Builds the composer: a progress chip, the bordered prompt box with its
@@ -105,20 +141,26 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     };
     let progress_when = progress_text.clone();
 
+    // The toolbar's labels read the store on each refresh, like the progress
+    // chip, so a permission or model change shows without a rebuild.
     let mode_store = Rc::clone(&store);
     let mode_rows = rows.clone();
-    let dropdown_text = move || {
+    let mode_text = move || {
         let _ = mode_rows.get();
-        mode_display(&mode_store.borrow())
+        let data = mode_store.borrow();
+        super::pickers::mode_pill_label(
+            data.composer_option("mode").as_ref(),
+            data.permission_mode().as_deref(),
+        )
     };
-    let name_store = Rc::clone(&store);
-    let name_rows = rows.clone();
-    let model_name_text = move || {
-        let _ = name_rows.get();
-        let name = model_display(&name_store.borrow());
-        model_name_label(name.as_deref())
+    let model_store = Rc::clone(&store);
+    let model_rows = rows.clone();
+    let model_text = move || {
+        let _ = model_rows.get();
+        let data = model_store.borrow();
+        let catalog = data.models();
+        super::pickers::model_pill_label(data.composer_option("model").as_ref(), catalog)
     };
-
     let cost_store = Rc::clone(&store);
     let cost_rows = rows.clone();
     let cost_text = move || {
@@ -130,7 +172,125 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         cost_gauge_label(fill)
     };
 
+    let picker = state.picker_open.clone();
+    let query = state.picker_query.clone();
+
+    // Each pill toggles its own picker by writing one shared signal, so a
+    // second pill switches the menu rather than stacking two of them.
+    let plus_picker = picker.clone();
+    let plus_query = query.clone();
+    let plus_toggle = move || {
+        let next = toggle_picker(plus_picker.get(), PICKER_PLUS);
+        plus_picker.set(next);
+        plus_query.set(String::new());
+    };
+    let mode_picker = picker.clone();
+    let mode_query = query.clone();
+    let mode_toggle = move || {
+        let next = toggle_picker(mode_picker.get(), PICKER_MODE);
+        mode_picker.set(next);
+        mode_query.set(String::new());
+    };
+    let model_picker = picker.clone();
+    let model_query = query.clone();
+    let model_toggle = move || {
+        let next = toggle_picker(model_picker.get(), PICKER_MODEL);
+        model_picker.set(next);
+        model_query.set(String::new());
+    };
+
     let button_send = Rc::clone(&send);
+    let toolbar = row()
+        .width(pct(100.0))
+        .height(px(SEND_D))
+        .gap(Size {
+            width: TOOLBAR_GAP,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .child(
+            panel()
+                .width(px(SQUARE_BTN))
+                .height(px(SQUARE_BTN))
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .background(ColorToken::SURFACE_HOVER)
+                .corner_radius(14.0)
+                .focusable()
+                .accessible_label("Attach")
+                .child(icon("plus", ColorToken::TEXT, 16.0))
+                .on_press(plus_toggle.clone()),
+        )
+        .child(
+            panel()
+                .row()
+                .height(px(28.0))
+                .gap(Size {
+                    width: 6.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .padding_xy(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .background(ColorToken::SURFACE_HOVER)
+                .border(1.0)
+                .border_color(ColorToken::BORDER)
+                .corner_radius(14.0)
+                .focusable()
+                .accessible_label("Permission mode")
+                .child(icon("shield-check", ColorToken::ACCENT, 14.0))
+                .child(label(mode_text))
+                .child(icon("chevron-down", ColorToken::TEXT_MUTED, 12.0))
+                .on_press(mode_toggle.clone()),
+        )
+        .child(spacer().grow(1.0))
+        .child(
+            panel()
+                .row()
+                .height(px(28.0))
+                .gap(Size {
+                    width: 4.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .accessible_label("Context")
+                .child(icon("circle", ColorToken::ACCENT, 14.0))
+                .child(
+                    label(cost_text)
+                        .text_size(12.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                ),
+        )
+        .child(
+            pill(
+                row()
+                    .gap(Size {
+                        width: 4.0,
+                        height: 0.0,
+                    })
+                    .align_items(Align::Center)
+                    .child(label(model_text).text_size(12.0))
+                    .child(icon("chevron-down", ColorToken::TEXT_MUTED, 12.0)),
+                "Model",
+            )
+            .on_press(model_toggle.clone())
+            .focusable(),
+        )
+        .child(
+            panel()
+                .width(px(SQUARE_BTN))
+                .height(px(SQUARE_BTN))
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .background(ColorToken::SURFACE_HOVER)
+                .corner_radius(14.0)
+                .focusable()
+                .accessible_label("Send")
+                .child(icon("arrow-up", ColorToken::TEXT, 14.0))
+                .on_press(move || button_send()),
+        );
 
     column()
         .width(pct(100.0))
@@ -169,7 +329,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                                 .border(1.0)
                                 .border_color(ColorToken::BORDER)
                                 .corner_radius(12.0)
-                                .child(icon("list-todo", ColorToken::ACCENT))
+                                .child(icon("list-todo", ColorToken::ACCENT, 14.0))
                                 .child(
                                     label(move || progress_text().unwrap_or_default())
                                         .text_size(12.0),
@@ -191,71 +351,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         .border_color(COMPOSER_BORDER)
                         .corner_radius(10.0)
                         .child(input)
-                        .child(
-                            row()
-                                .width(pct(100.0))
-                                .gap(Size {
-                                    width: 8.0,
-                                    height: 0.0,
-                                })
-                                .align_items(Align::Center)
-                                .child(
-                                    button("+")
-                                        .size(Size {
-                                            width: 28.0,
-                                            height: 28.0,
-                                        })
-                                        .corner_radius(14.0)
-                                        .accessible_label("Attach"),
-                                )
-                                .child(
-                                    row()
-                                        .gap(Size {
-                                            width: 4.0,
-                                            height: 0.0,
-                                        })
-                                        .align_items(Align::Center)
-                                        .child(icon("shield-check", ColorToken::ACCENT))
-                                        .child(
-                                            button(move || dropdown_text())
-                                                .corner_radius(8.0)
-                                                .accessible_label("Model"),
-                                        )
-                                        .child(icon("chevron-down", ColorToken::TEXT_MUTED)),
-                                )
-                                .child(spacer().grow(1.0))
-                                .child(
-                                    row()
-                                        .gap(Size {
-                                            width: 4.0,
-                                            height: 0.0,
-                                        })
-                                        .align_items(Align::Center)
-                                        .child(icon("circle", ColorToken::TEXT_MUTED))
-                                        .child(
-                                            label(move || cost_text())
-                                                .text_size(12.0)
-                                                .text_color(ColorToken::TEXT_MUTED),
-                                        ),
-                                )
-                                .child(
-                                    label(move || model_name_text())
-                                        .text_size(12.0)
-                                        .text_color(ColorToken::TEXT_MUTED),
-                                )
-                                // A muted circular arrow, not the bright primary button.
-                                .child(
-                                    button("")
-                                        .size(Size {
-                                            width: 28.0,
-                                            height: 28.0,
-                                        })
-                                        .corner_radius(14.0)
-                                        .child(icon("arrow-up", ColorToken::TEXT_MUTED))
-                                        .accessible_label("Send")
-                                        .on_press(move || button_send()),
-                                ),
-                        ),
+                        .child(toolbar),
                 )
                 .child(
                     label(COMPOSER_HINT)
@@ -263,6 +359,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         .text_color(ColorToken::TEXT_MUTED),
                 ),
         )
+        .child(super::pickers::picker_overlays(state))
 }
 
 /// The text of the progress chip, or none when the session has nothing to
@@ -288,22 +385,6 @@ pub fn mode_dropdown_label(current: Option<&str>) -> String {
         .to_owned()
 }
 
-/// The active permission mode's display name from the store.
-fn mode_display(store: &Store) -> String {
-    let Some(option) = store.composer_option("mode") else {
-        return mode_dropdown_label(None);
-    };
-    let active = option
-        .options
-        .iter()
-        .find(|choice| choice.value == option.current_value)
-        .map_or_else(
-            || option.current_value.clone(),
-            |choice| choice.name.clone(),
-        );
-    mode_dropdown_label(Some(&active))
-}
-
 /// The model name beside the gauge, empty when the store names none.
 #[must_use]
 pub fn model_name_label(current: Option<&str>) -> String {
@@ -323,21 +404,6 @@ pub fn cost_gauge_label(fill: f64) -> String {
         fill.clamp(0.0, 1.0)
     };
     format!("{:.0}%", fill * 100.0)
-}
-
-/// The display name of the model option the composer holds.
-fn model_display(store: &Store) -> Option<String> {
-    let option = store.composer_option("model")?;
-    let name = option
-        .options
-        .iter()
-        .find(|choice| choice.value == option.current_value)
-        .map_or_else(
-            || option.current_value.clone(),
-            |choice| choice.name.clone(),
-        );
-    let name = name.trim().to_owned();
-    (!name.is_empty()).then_some(name)
 }
 
 /// The newest todo progress of `session`.

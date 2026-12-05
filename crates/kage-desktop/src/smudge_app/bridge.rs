@@ -183,6 +183,11 @@ pub struct AppState {
     /// The composer's draft, shared as a revisioned document so a long
     /// prompt does not copy its whole text on every keystroke.
     pub composer_text: RwSignal<smudge::text::TextDocument>,
+    /// Which composer picker popover shows: none, the plus menu, the
+    /// permission mode list or the model list.
+    pub picker_open: RwSignal<Option<&'static str>>,
+    /// The query shared by the mode and model picker search fields.
+    pub picker_query: RwSignal<String>,
     /// Whether the find bar shows.
     pub find_open: RwSignal<bool>,
     /// Whether the chrome's search panel shows. The Search action sets this
@@ -331,6 +336,8 @@ impl AppState {
             session_titles: RwSignal::new(Vec::new()),
             selected_session: RwSignal::new(0),
             composer_text: RwSignal::new(smudge::text::TextDocument::default()),
+            picker_open: RwSignal::new(None),
+            picker_query: RwSignal::new(String::new()),
             find_open: RwSignal::new(false),
             search_open: RwSignal::new(false),
             session_menu_open: RwSignal::new(false),

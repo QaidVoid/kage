@@ -14,10 +14,12 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use kage_plugin::{HostLog, LogLevel, SharedHostLog};
 
 use crate::rpc::{MAX_ENVIRONMENT_BYTES, environment_vars};
 use crate::shared_host::{SOCKET, read_record};
@@ -134,6 +136,30 @@ fn log_file() -> io::Result<fs::File> {
         .append(true)
         .mode(0o600)
         .open(path)
+}
+
+/// Diagnostic lines from a TUI process, appended to the host log so
+/// `kage host logs` shows them after the TUI has exited.
+struct DiagLog;
+
+impl HostLog for DiagLog {
+    fn notify(&mut self, message: &str) {
+        self.log(LogLevel::Info, message);
+    }
+
+    fn log(&mut self, _level: LogLevel, message: &str) {
+        let Ok(mut file) = log_file() else {
+            return;
+        };
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S %:z");
+        let _ = writeln!(file, "[{stamp}] tui: {message}");
+    }
+}
+
+/// A sink appending to the host log, for the TUI's own diagnostics.
+#[must_use]
+pub(crate) fn diag_log() -> SharedHostLog {
+    Arc::new(Mutex::new(Box::new(DiagLog) as Box<dyn HostLog + Send>))
 }
 
 fn wait_for_socket(dir: &Path, mut started: Option<&mut Child>) -> Result<UnixStream, Unavailable> {

@@ -154,6 +154,7 @@ impl Frontend {
 
     fn into_app(self) -> App {
         let mut app = App::new(self.buffer.clone(), self.requests);
+        app.set_host_log(crate::host_client::diag_log());
         app.set_model_choices(self.model_choices);
         app.set_model_choices_source(self.model_updates);
         app.set_history(crate::history::load(&notification_host_log(

@@ -92,6 +92,13 @@ impl App {
         self.status_session_id = Some(session.to_string().chars().take(8).collect());
         if let Some(buffer) = self.adopted_buffer.take() {
             self.root_buffer = buffer;
+        } else if let Some(log) = &self.host_log {
+            lock(log).log(
+                kage_plugin::LogLevel::Warn,
+                &format!(
+                    "session {session} adopted with no buffer handed; keeping the transcript on screen"
+                ),
+            );
         }
         self.buffer = Arc::clone(&self.root_buffer);
         self.draw_snapshot = None;
@@ -337,6 +344,36 @@ mod tests {
             event: kage_core::protocol::HostEvent::CompactionEnded.into(),
         });
         assert!(app.compacting.is_none());
+    }
+
+    /// An adoption with no buffer handed keeps the transcript on
+    /// screen and logs once; with a buffer handed it logs nothing.
+    #[test]
+    fn an_adoption_without_a_buffer_is_logged() {
+        struct Log(Arc<Mutex<Vec<String>>>);
+        impl kage_plugin::HostLog for Log {
+            fn notify(&mut self, _message: &str) {}
+
+            fn log(&mut self, _level: kage_plugin::LogLevel, message: &str) {
+                self.0.lock().unwrap().push(message.to_owned());
+            }
+        }
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let mut app = App::new(crate::events::shared_buffer(), std::sync::mpsc::channel().0);
+        app.set_host_log(Arc::new(Mutex::new(
+            Box::new(Log(Arc::clone(&recorded))) as Box<dyn kage_plugin::HostLog + Send>
+        )));
+        let adopted = |session| kage_core::protocol::Envelope {
+            session,
+            seq: 0,
+            event: kage_core::protocol::HostEvent::SessionAdopted.into(),
+        };
+        app.apply_envelope(adopted(kage_core::SessionId::new()));
+        assert_eq!(lock(&recorded).len(), 1);
+
+        app.adopted_buffer = Some(crate::events::shared_buffer());
+        app.apply_envelope(adopted(kage_core::SessionId::new()));
+        assert_eq!(lock(&recorded).len(), 1);
     }
 
     /// Events the session left published before the switch still land

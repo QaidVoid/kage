@@ -14,7 +14,7 @@
 //! it into the shapes the command registry and the key router
 //! consume.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use kage_client::wire::{
     CompactionPhase, ContentBlock, HISTORY_NOTICE_KIND, MessagePhase, NoticeTone,
@@ -50,12 +50,19 @@ struct HistoryState {
 
 /// The TUI's mirror of one ACP connection: the client's state, plus
 /// the buffer each session folds into.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Store {
     client: Client,
     notifications: SharedToasts,
     buffers: BTreeMap<String, SharedBuffer>,
     history: BTreeMap<String, HistoryState>,
+    /// Where diagnostics are logged, when the host wired one. The
+    /// branches that would otherwise drop output silently name
+    /// themselves here.
+    host_log: Option<kage_plugin::SharedHostLog>,
+    /// Session ids whose missing buffer was logged, so a subagent's
+    /// updates, which fold nowhere by design, warn once each.
+    no_buffer_warned: HashSet<String>,
     /// The keymap the attached `_kage/ui` builds into. Kept between
     /// rebuilds so its generation keeps rising and readers that cache
     /// on it notice each new snapshot.
@@ -75,14 +82,21 @@ impl Store {
         self.notifications = notifications;
     }
 
+    /// Point diagnostics at a host log sink. Without one, a session
+    /// update that folds nowhere stays silent.
+    pub fn set_host_log(&mut self, host_log: kage_plugin::SharedHostLog) {
+        self.host_log = Some(host_log);
+    }
+
     /// Handles one incoming frame: the client mirrors the agent into
     /// its state, and a `session/update` folds into its session's
     /// buffer, which a replaced session gets fresh. Only a session
     /// shown through [`Self::shared_buffer`] or [`Self::reset_session`]
     /// has a buffer; the updates of any other, such as a subagent whose
-    /// view the App builds itself, fold nowhere. Transient notices only
-    /// enter shared notifications and leave client state untouched.
-    /// Reports what moved.
+    /// view the App builds itself, fold nowhere, and the first update
+    /// of each such session is logged to the host log, when one is
+    /// wired. Transient notices only enter shared notifications and
+    /// leave client state untouched. Reports what moved.
     pub fn absorb(&mut self, frame: Frame) -> Vec<Change> {
         if let Frame::Notification { method, params } = &frame
             && method == "session/update"
@@ -110,6 +124,18 @@ impl Store {
                 self.seed_history_cursor(&note.session_id, cursor, info.history_end);
             }
             if !self.buffers.contains_key(&note.session_id) {
+                if self.no_buffer_warned.insert(note.session_id.clone())
+                    && let Some(log) = &self.host_log
+                {
+                    lock(log).log(
+                        kage_plugin::LogLevel::Warn,
+                        &format!(
+                            "session {} has no buffer; {} update folded nowhere",
+                            note.session_id,
+                            update_kind(&note.update)
+                        ),
+                    );
+                }
                 return self.client.handle(frame);
             }
             if matches!(note.update, SessionUpdate::SessionReplaced(_)) {
@@ -720,6 +746,19 @@ fn plugin_arg(arg: &UiCommandArg) -> OwnedArgSpec {
     }
 }
 
+/// The `sessionUpdate` tag of `update`, for diagnostics.
+fn update_kind(update: &SessionUpdate) -> String {
+    serde_json::to_value(update)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("sessionUpdate")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -727,6 +766,58 @@ mod tests {
     use kage_client::{PermissionDecision, RequestId};
     use kage_core::keymap::RhsData;
     use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    /// A sink recording its log lines, for the diagnostics tests.
+    #[derive(Clone, Default)]
+    struct RecordingLog(Arc<Mutex<Vec<String>>>);
+
+    impl kage_plugin::HostLog for RecordingLog {
+        fn notify(&mut self, _message: &str) {}
+
+        fn log(&mut self, _level: kage_plugin::LogLevel, message: &str) {
+            self.0.lock().unwrap().push(message.to_owned());
+        }
+    }
+
+    /// A store with its diagnostics pointed at a recorded log.
+    fn store_with_log() -> (Store, Arc<Mutex<Vec<String>>>) {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let log = RecordingLog(Arc::clone(&recorded));
+        let mut store = Store::new();
+        store.set_host_log(Arc::new(Mutex::new(
+            Box::new(log) as Box<dyn kage_plugin::HostLog + Send>
+        )));
+        (store, recorded)
+    }
+
+    /// A session whose buffer the store never took has its updates
+    /// logged once, naming the session and the update kind.
+    #[test]
+    fn an_update_without_a_buffer_is_logged_once() {
+        let (mut store, recorded) = store_with_log();
+        let text = json!({"content": {"type": "text", "text": "hi"}});
+        store.absorb(update("agent-1", "agent_message_chunk", &text));
+        store.absorb(update("agent-1", "agent_thought_chunk", &text));
+        let lines = lock(&recorded);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("agent-1"));
+        assert!(lines[0].contains("agent_message_chunk"));
+    }
+
+    /// A shown session folds its updates and logs nothing.
+    #[test]
+    fn a_shown_session_logs_nothing() {
+        let (mut store, recorded) = store_with_log();
+        store.shared_buffer("s1");
+        store.absorb(update(
+            "s1",
+            "agent_message_chunk",
+            &json!({"content": {"type": "text", "text": "hi"}}),
+        ));
+        assert!(lock(&recorded).is_empty());
+        assert_eq!(lock(&store.shared_buffer("s1")).blocks().len(), 1);
+    }
 
     /// A store showing `session`, as the pump shows the session on
     /// screen.

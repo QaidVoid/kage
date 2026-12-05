@@ -1156,6 +1156,9 @@ pub struct App {
     /// The ACP connection's feed, drained each loop pass for what its
     /// pump thread cannot apply itself. `None` on the engine path.
     acp_feed: Option<std::sync::Arc<dyn acp::AcpFeed>>,
+    /// Where diagnostics are logged, when the host wired one. An
+    /// adoption whose buffer never arrived names itself here.
+    host_log: Option<kage_plugin::SharedHostLog>,
 }
 
 mod acp;

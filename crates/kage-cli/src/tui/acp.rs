@@ -3269,6 +3269,10 @@ impl Pump {
             .as_ref()
             .is_some_and(|handed| Arc::ptr_eq(handed, &buffer));
         if !same {
+            lock(&crate::host_client::diag_log()).log(
+                kage_plugin::LogLevel::Warn,
+                &format!("handed buffer for session {} to the app", self.wire),
+            );
             self.handed = Some(Arc::clone(&buffer));
             self.feed.send_buffer(buffer);
             self.publish(HostEvent::SessionAdopted);
@@ -5486,6 +5490,7 @@ pub(crate) fn run(
     let main_view = Arc::new(Mutex::new(app_session));
     let mut store = Store::new();
     store.set_notifications(toasts.clone());
+    store.set_host_log(crate::host_client::diag_log());
     let (frames_tx, frames_rx) = crossbeam_channel::unbounded();
     let upstream = match upstream {
         Upstream::Decide { standalone } => choose_upstream(standalone, &workdir),

@@ -133,6 +133,7 @@ impl App {
             ivy_area: ratatui::layout::Rect::default(),
             escalation: None,
             acp_feed: None,
+            host_log: None,
         }
     }
 
@@ -199,6 +200,12 @@ impl App {
         self.toast_hit = None;
         self.toast_mouse_down = None;
         self.toasts = Some(toasts);
+    }
+
+    /// Point diagnostics at a host log sink. Without one, a session
+    /// adopted with no buffer handed stays silent.
+    pub fn set_host_log(&mut self, host_log: kage_plugin::SharedHostLog) {
+        self.host_log = Some(host_log);
     }
 
     /// Snapshot the current card and waiting acknowledgements for one frame.

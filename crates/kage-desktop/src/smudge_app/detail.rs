@@ -42,6 +42,30 @@ pub fn fold_icon_name(open: bool) -> &'static str {
     }
 }
 
+/// The `Updated todos` row's icon: a small list glyph, as egui draws it.
+fn todo_icon(_open: impl Fn() -> bool + 'static) -> impl IntoElement {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let source: Rc<RefCell<Option<smudge::image::ImageSource>>> = Rc::new(RefCell::new(None));
+    let make = {
+        let source = Rc::clone(&source);
+        move || {
+            let mut slot = source.borrow_mut();
+            let image_source = slot
+                .get_or_insert_with(|| super::brand::icon_image("list-todo"))
+                .clone();
+            image(move || image_source.image()).tint(ColorToken::TEXT_MUTED)
+        }
+    };
+    row()
+        .width(px(14.0))
+        .height(px(14.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
+}
+
 /// A flat, borderless 14x14 fold chevron, centered in its box.
 ///
 /// The egui todo row is a plain row with a subtle chevron at its left, so
@@ -876,7 +900,7 @@ fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
                     .justify_content(Justify::Center)
                     .focusable()
                     .accessible_label("Toggle todos")
-                    .child(fold_icon(open.clone()))
+                    .child(todo_icon(open.clone()))
                     .on_press(move || {
                         fold_cursor.set(Some(index));
                         toggle.update(|state| state.toggle(index));

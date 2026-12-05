@@ -386,29 +386,54 @@ fn user_bubble(text: String, steered: bool) -> AnyElement {
 /// The title a tool card shows: the verb and the thing it acted on.
 #[must_use]
 pub fn tool_card_title(call: &ToolCallItem) -> String {
+    let (verb, target) = tool_title_parts(call);
+    if target.is_empty() {
+        verb
+    } else {
+        format!("{verb} {target}")
+    }
+}
+
+/// The verb and target of a tool row, so the verb can use the paragraph's
+/// regular weight and the target a muted color, as the egui shell does.
+#[must_use]
+pub fn tool_title_parts(call: &ToolCallItem) -> (String, String) {
     let title = call.title.trim();
     let target = tool_target(call);
-    let with_target = |verb: &str| {
-        if target.is_empty() {
-            verb.to_owned()
-        } else {
-            format!("{verb} {target}")
-        }
+    let verb = match title {
+        "read" => "Read",
+        "edit" => "Edited",
+        "write" => "Wrote",
+        "shell" => "Ran",
+        "grep" | "find" => "Searched",
+        "ls" => "Listed",
+        "web_search" => return ("Searched the web".to_owned(), String::new()),
+        "web_fetch" => "Fetched",
+        "todo_list" => return ("Updated todos".to_owned(), String::new()),
+        "ask_user_question" => return ("Asked a question".to_owned(), String::new()),
+        "" => return ("Tool call".to_owned(), String::new()),
+        other => return (capitalize(other), target),
     };
-    match title {
-        "read" => with_target("Read"),
-        "edit" => with_target("Edited"),
-        "write" => with_target("Wrote"),
-        "shell" => with_target("Ran"),
-        "grep" | "find" => with_target("Searched"),
-        "ls" => with_target("Listed"),
-        "web_search" => "Searched the web".to_owned(),
-        "web_fetch" => with_target("Fetched"),
-        "todo_list" => "Updated todos".to_owned(),
-        "ask_user_question" => "Asked a question".to_owned(),
-        "" => "Tool call".to_owned(),
-        other => with_target(&capitalize(other)),
+    (verb.to_owned(), target)
+}
+
+/// The tool row's title: a regular-weight verb followed by a muted target.
+fn tool_title_view(call: &ToolCallItem) -> Element<smudge::text::RichText> {
+    use smudge::text::{Span, SpanStyle};
+    use std::rc::Rc;
+
+    let (verb, target) = tool_title_parts(call);
+    let mut spans = vec![Span::new(verb, SpanStyle::default())];
+    if !target.is_empty() {
+        spans.push(Span::new(
+            format!(" {target}"),
+            SpanStyle {
+                color: Some(ColorToken::TEXT_MUTED.into()),
+                ..SpanStyle::default()
+            },
+        ));
     }
+    rich_text(Rc::from(spans.into_boxed_slice()))
 }
 
 /// The one-line subtitle under a tool card's title, when the call has one.
@@ -527,7 +552,6 @@ pub fn tool_icon_name(title: &str) -> &'static str {
 /// chips at the right. No card border; the surface appears only on hover,
 /// as in the egui baseline.
 fn tool_card(call: &ToolCallItem, took: Option<Duration>) -> AnyElement {
-    let title = tool_card_title(call);
     let subtitle = tool_card_subtitle(call);
     let mut head = row()
         .width(pct(100.0))
@@ -540,7 +564,7 @@ fn tool_card(call: &ToolCallItem, took: Option<Duration>) -> AnyElement {
             tool_icon_name(&call.title),
             ColorToken::TEXT_MUTED,
         ))
-        .child(label(title).weight(FontWeight::SEMI_BOLD));
+        .child(tool_title_view(call));
     if !subtitle.is_empty() {
         head = head.child(label(subtitle).text_color(ColorToken::TEXT_MUTED));
     }

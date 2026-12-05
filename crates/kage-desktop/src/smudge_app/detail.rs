@@ -138,6 +138,53 @@ impl DetailState {
             cursor: RwSignal::new(None),
         }
     }
+
+    /// Creates the signals with `cursor` shared with the shell's modeline.
+    ///
+    /// The vim cursor and the detail rail must name the same row, so the
+    /// app owns one cursor signal and hands it to both readers.
+    #[must_use]
+    pub fn with_cursor(cursor: RwSignal<Option<usize>>) -> Self {
+        Self {
+            cursor,
+            ..Self::new()
+        }
+    }
+
+    /// The row the cursor rail marks.
+    #[must_use]
+    pub fn cursor(&self) -> Option<usize> {
+        self.cursor.get()
+    }
+
+    /// Puts the cursor on `row`, or on no row.
+    pub fn set_cursor(&self, row: Option<usize>) {
+        self.cursor.set(row);
+    }
+
+    /// Opens or closes the row under the cursor, when it sits on one.
+    pub fn toggle_fold_at_cursor(&self) {
+        let Some(row) = self.cursor.get() else {
+            return;
+        };
+        self.fold.update(|state| state.toggle(row));
+    }
+
+    /// Opens every row.
+    pub fn open_all_folds(&self) {
+        self.fold.update(FoldState::unfold_all);
+    }
+
+    /// Closes every row.
+    pub fn close_all_folds(&self) {
+        self.fold.update(FoldState::fold_all);
+    }
+
+    /// Whether the row at `row` is open.
+    #[must_use]
+    pub fn is_fold_open(&self, row: usize) -> bool {
+        self.fold.get().is_open(row)
+    }
 }
 
 impl Default for DetailState {

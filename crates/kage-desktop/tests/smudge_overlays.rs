@@ -1,16 +1,19 @@
 //! Headless checks for the overlay and navigation layer: find matching and
-//! counting, the vim state machine and modeline, the toast stack and the gate
-//! banner. None of these need a window or a reactive owner.
+//! counting, the vim state machine and modeline, the toast host mapping and
+//! the gate banner. The toast host tests build a headless app, but none of
+//! them need a window.
 
 use kage_desktop::gate::{Capability, Report};
 use kage_desktop::smudge_app::find;
 use kage_desktop::smudge_app::overlays::{
-    GateBanner, NoticeTone, TOAST_MAX, TOAST_TTL, ToastStack, expired, gate_banner_text,
+    GateBanner, NoticeTone, TOAST_LIMIT, TOAST_PLACEMENT, gate_banner_text,
 };
 use kage_desktop::smudge_app::vim::{self, Command, Mode, Modeline, Outcome, Vim};
+use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::geometry::{Color, Rect, Size};
 use smudge::core::input::{Key, KeyEvent, Modifiers};
-use std::time::Duration;
-use web_time::Instant;
+use smudge::prelude::TextSystem;
+use smudge::widgets::{Toast, ToastKind, Toasts, column, toast_host_at};
 
 /// One key press with no modifiers.
 fn press(key: Key) -> KeyEvent {
@@ -177,22 +180,97 @@ fn the_modeline_joins_the_fields_that_are_set() {
     );
 }
 
-#[test]
-fn the_toast_stack_caps_at_five_and_drops_the_oldest() {
-    let mut stack = ToastStack::new();
-    let now = Instant::now();
-    for index in 0..6 {
-        stack.push(NoticeTone::Info, format!("t{index}"), now);
+/// A headless app holding `toasts` in the shell's toast corner.
+fn toast_app(toasts: Toasts) -> App {
+    TextSystem::bundled_only().install();
+    let host = toasts.clone();
+    App::new(
+        AppConfig {
+            viewport: Size::new(400.0, 300.0),
+            scale: 1.0,
+            clear_color: Color::rgb(15, 14, 19),
+            repaint: RepaintMode::Damage,
+        },
+        move || column().child(toast_host_at(&host, TOAST_PLACEMENT)),
+    )
+}
+
+/// Runs enough frames for the toast host to lay out what it shows.
+fn settle(app: &mut App) {
+    for _ in 0..4 {
+        app.frame();
     }
-    assert_eq!(stack.len(), TOAST_MAX);
-    assert_eq!(stack.texts(), vec!["t1", "t2", "t3", "t4", "t5"]);
+}
+
+/// The messages of the toasts that show.
+fn shown(app: &App) -> Vec<String> {
+    app.semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.value)
+        .filter(|value| value.starts_with("toast "))
+        .collect()
+}
+
+/// The bounds of the node labeled or valued `text`.
+fn bounds_of(app: &App, text: &str) -> Rect {
+    app.semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some(text) || node.label.as_deref() == Some(text))
+        .unwrap_or_else(|| panic!("{text} shows"))
+        .bounds
 }
 
 #[test]
-fn a_toast_expires_at_its_ttl() {
-    let now = Instant::now();
-    assert!(!expired(now, now + TOAST_TTL - Duration::from_millis(1)));
-    assert!(expired(now, now + TOAST_TTL));
+fn the_toast_host_shows_five_and_closes_the_oldest() {
+    let toasts = Toasts::with_limit(TOAST_LIMIT);
+    let mut app = toast_app(toasts.clone());
+    for index in 0..7 {
+        toasts.show(format!("toast {index}"));
+    }
+    settle(&mut app);
+    let mut messages = shown(&app);
+    messages.sort();
+    assert_eq!(
+        messages,
+        ["toast 2", "toast 3", "toast 4", "toast 5", "toast 6"]
+    );
+}
+
+#[test]
+fn each_notice_tone_maps_to_its_toast_kind() {
+    assert_eq!(NoticeTone::Success.toast_kind(), ToastKind::Success);
+    assert_eq!(NoticeTone::Info.toast_kind(), ToastKind::Info);
+    assert_eq!(NoticeTone::Warning.toast_kind(), ToastKind::Warning);
+    assert_eq!(NoticeTone::Error.toast_kind(), ToastKind::Error);
+}
+
+#[test]
+fn a_toast_action_shows_its_label() {
+    let toasts = Toasts::with_limit(TOAST_LIMIT);
+    let mut app = toast_app(toasts.clone());
+    toasts.show_toast(
+        Toast::new("toast failed")
+            .kind(ToastKind::Error)
+            .action("Retry", || {}),
+    );
+    settle(&mut app);
+    assert_eq!(shown(&app), ["toast failed"]);
+    let retry = bounds_of(&app, "Retry");
+    assert!(retry.width() > 0.0 && retry.height() > 0.0);
+}
+
+#[test]
+fn the_host_stacks_newest_toasts_at_the_top_right() {
+    let toasts = Toasts::with_limit(TOAST_LIMIT);
+    let mut app = toast_app(toasts.clone());
+    toasts.show("toast old");
+    toasts.show("toast new");
+    settle(&mut app);
+    let old = bounds_of(&app, "toast old");
+    let new = bounds_of(&app, "toast new");
+    assert!(new.y1 <= old.y0, "the newest above: {new:?} {old:?}");
+    assert!(new.x0 > 200.0 && new.y0 < 50.0, "at the top right: {new:?}");
+    assert!(old.x0 > 200.0, "on the right: {old:?}");
 }
 
 #[test]

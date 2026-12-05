@@ -8,28 +8,29 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use smudge::core::element::{Layer, Placement};
+use smudge::core::element::Placement;
 use smudge::core::input::Handled;
-use smudge::core::timer;
 use smudge::prelude::*;
+use smudge::widgets::{Toast, toast_host_at};
 use web_time::Instant;
 
 use crate::gate::Report;
 use crate::smudge_app::bridge::{AppState, project_name_from};
 use crate::smudge_app::find;
+use crate::smudge_app::settings;
 use crate::smudge_app::vim;
 use crate::transport::State;
 
-/// How long a toast stays before it closes.
-pub const TOAST_TTL: Duration = Duration::from_secs(4);
+/// The most toasts the shell shows at once. A newer toast closes the oldest.
+pub const TOAST_LIMIT: usize = 5;
 
-/// The most toasts shown at once. A push past this drops the oldest.
-pub const TOAST_MAX: usize = 5;
+/// Where the shell stacks its toasts.
+pub const TOAST_PLACEMENT: Placement = Placement::TopRight;
 
 /// How long the boot splash takes to fade out.
 pub const FADE: Duration = Duration::from_millis(300);
 
-/// What a toast reports, which decides its color.
+/// What a notice reports, which decides the kind of toast that shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeTone {
     /// Something worked.
@@ -43,125 +44,16 @@ pub enum NoticeTone {
 }
 
 impl NoticeTone {
-    /// The border and text color.
+    /// The library toast kind that draws this tone's colors.
     #[must_use]
-    pub fn color(self) -> ColorToken {
+    pub fn toast_kind(self) -> ToastKind {
         match self {
-            Self::Success => ColorToken::SUCCESS,
-            Self::Info => ColorToken::INFO,
-            Self::Warning => ColorToken::WARNING,
-            Self::Error => ColorToken::ERROR,
+            Self::Success => ToastKind::Success,
+            Self::Info => ToastKind::Info,
+            Self::Warning => ToastKind::Warning,
+            Self::Error => ToastKind::Error,
         }
     }
-
-    /// The background color.
-    #[must_use]
-    pub fn surface(self) -> ColorToken {
-        match self {
-            Self::Success => ColorToken::SUCCESS_SURFACE,
-            Self::Info => ColorToken::INFO_SURFACE,
-            Self::Warning => ColorToken::WARNING_SURFACE,
-            Self::Error => ColorToken::ERROR_SURFACE,
-        }
-    }
-}
-
-/// One notice in the stack.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Toast {
-    /// Stable identity, so the view can key the row.
-    pub id: u64,
-    /// What it reports.
-    pub tone: NoticeTone,
-    /// The line shown.
-    pub text: String,
-    /// When it was pushed.
-    pub at: Instant,
-}
-
-/// The notices the shell shows, oldest first.
-#[derive(Debug, Clone, Default)]
-pub struct ToastStack {
-    items: Vec<Toast>,
-    next: u64,
-}
-
-impl ToastStack {
-    /// An empty stack.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Pushes one notice and returns its id. Past [`TOAST_MAX`] the oldest
-    /// notice drops, so the cap holds whatever the caller does.
-    pub fn push(&mut self, tone: NoticeTone, text: impl Into<String>, now: Instant) -> u64 {
-        self.next += 1;
-        let id = self.next;
-        self.items.push(Toast {
-            id,
-            tone,
-            text: text.into(),
-            at: now,
-        });
-        while self.items.len() > TOAST_MAX {
-            self.items.remove(0);
-        }
-        id
-    }
-
-    /// Removes the notice `id`, if it is still showing.
-    pub fn remove(&mut self, id: u64) {
-        self.items.retain(|toast| toast.id != id);
-    }
-
-    /// Removes every notice older than [`TOAST_TTL`].
-    pub fn expire(&mut self, now: Instant) {
-        self.items.retain(|toast| !expired(toast.at, now));
-    }
-
-    /// The notices showing, oldest first.
-    #[must_use]
-    pub fn snapshot(&self) -> Vec<Toast> {
-        self.items.clone()
-    }
-
-    /// How many notices are showing.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    /// Whether no notice is showing.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
-    /// The text of every notice, oldest first.
-    #[must_use]
-    pub fn texts(&self) -> Vec<String> {
-        self.items.iter().map(|toast| toast.text.clone()).collect()
-    }
-}
-
-/// Whether a notice pushed at `at` has outlived its time at `now`.
-#[must_use]
-pub fn expired(at: Instant, now: Instant) -> bool {
-    now.duration_since(at) >= TOAST_TTL
-}
-
-/// Pushes a toast and schedules its removal.
-///
-/// The app's clock runs the removal through [`timer::after`]. The view
-/// also expires the stack on every build, so a missed timer cannot leave a
-/// stale notice on screen.
-pub fn push_toast(toasts: &RwSignal<ToastStack>, tone: NoticeTone, text: impl Into<String>) {
-    let id = toasts.update(|stack| stack.push(tone, text, timer::now()));
-    let handle = toasts.clone();
-    timer::after(TOAST_TTL, move || {
-        handle.update(|stack| stack.remove(id));
-    });
 }
 
 /// The gate banner's own state, kept beside the report the store holds.
@@ -293,6 +185,61 @@ pub const INSTALL_COMMANDS: [&str; 2] = [
 /// The release page the setup screen points at.
 pub const RELEASE_URL: &str = "https://github.com/QaidVoid/kage/releases/latest";
 
+/// The `:` commands the help page lists, with what each one does.
+pub const VIM_COMMANDS: [(&str, &str); 12] = [
+    (
+        ":q",
+        "Close the active session and return to the welcome pane",
+    ),
+    (":help", "Show this page"),
+    (":new", "Open the welcome pane for a new session"),
+    (":settings", "Open the settings dialog"),
+    (":theme <name>", "Switch the theme"),
+    (":model <name>", "Pick a model"),
+    (":swarm on|off", "Turn swarm mode on or off"),
+    (":plan on|off", "Enter or leave plan mode"),
+    (":goal <text>", "Set the goal; :goal clears it"),
+    (":compact", "Summarize older turns now"),
+    (":noh", "Clear the find highlight"),
+    (":vim on|off", "Turn vim mode on or off"),
+];
+
+/// The help page's lines: the shortcut table, the vim keys and the `:`
+/// commands, read from the same tables the settings dialog shows.
+///
+/// The overlay renders these as text, and a headless test can check the
+/// page without building a window.
+#[must_use]
+pub fn help_lines() -> Vec<String> {
+    let mut lines = vec!["Shortcuts".to_owned()];
+    for row in &settings::SHORTCUTS {
+        lines.push(format!("{}  {}", row.keys, row.label));
+    }
+    lines.push(String::new());
+    lines.push("Vim keys".to_owned());
+    for row in &settings::VIM_SHORTCUTS {
+        lines.push(format!("{}  {}", row.keys, row.label));
+    }
+    lines.push(String::new());
+    lines.push("Vim commands".to_owned());
+    for (command, description) in VIM_COMMANDS {
+        lines.push(format!("{command}  {description}"));
+    }
+    lines
+}
+
+/// Joins a folder name onto the folder that holds it.
+///
+/// The separator follows the base: a base with a backslash is a Windows
+/// path, everything else uses a slash. A trailing separator on the base is
+/// dropped first so a listing's own path and a typed one agree.
+#[must_use]
+pub fn join_folder(base: &str, name: &str) -> String {
+    let base = base.trim_end_matches(['/', '\\']);
+    let separator = if base.contains('\\') { '\\' } else { '/' };
+    format!("{base}{separator}{name}")
+}
+
 /// The find bar, with its counter and its next and previous buttons.
 #[must_use]
 pub fn find_bar(state: &AppState) -> Element<Slot> {
@@ -387,50 +334,10 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
     )
 }
 
-/// The toast layer: smudge's own host plus the stack this shell owns.
+/// The toast layer: smudge's own host in the top right corner.
 #[must_use]
-pub fn toast_stack(state: &AppState) -> Element<Panel> {
-    let open = state.toast_layer_open.clone();
-    let stack = state.toasts.clone();
-    panel()
-        .absolute()
-        .width(px(0.0))
-        .height(px(0.0))
-        .child(toast_host(&state.native_toasts))
-        .overlay_in(Layer::Toast, open, Placement::BottomRight, move || {
-            let shown = stack.clone();
-            let remove = stack.clone();
-            for_each(
-                move || shown.with(ToastStack::snapshot),
-                |toast: &Toast| toast.id,
-                move |toast| {
-                    let remove = remove.clone();
-                    let id = toast.id;
-                    row()
-                        .padding(px(12.0))
-                        .gap(Size {
-                            width: 12.0,
-                            height: 0.0,
-                        })
-                        .background(toast.tone.surface())
-                        .border(1.0)
-                        .border_color(toast.tone.color())
-                        .corner_radius(RadiusToken::MEDIUM)
-                        .margin(px(8.0))
-                        .child(label(toast.text).grow(1.0))
-                        .child(button("x").on_press(move || {
-                            remove.update(|stack| stack.remove(id));
-                        }))
-                },
-            )
-            .column()
-            .align_items(Align::End)
-            .gap(Size {
-                width: 0.0,
-                height: 8.0,
-            })
-            .margin(px(16.0))
-        })
+pub fn toast_host(state: &AppState) -> Element<Panel> {
+    toast_host_at(&state.toasts, TOAST_PLACEMENT)
 }
 
 /// The boot splash, over everything until the engine answers.
@@ -470,6 +377,10 @@ pub fn welcome_pane(state: &AppState) -> Element<Slot> {
     let composer = state.composer_text.clone();
     let store = Rc::clone(&state.store);
     let store_for_project = Rc::clone(&state.store);
+    let picker_open = state.folder_browser_open.clone();
+    let picker_path = state.folder_browser_path.clone();
+    let picker_listing = state.folder_browser_listing.clone();
+    let picker_asked = state.folder_browser_asked.clone();
 
     let when = open.clone();
     show(
@@ -481,6 +392,10 @@ pub fn welcome_pane(state: &AppState) -> Element<Slot> {
             let composer = composer.clone();
             let store = Rc::clone(&store);
             let store_for_project = Rc::clone(&store_for_project);
+            let picker_open = picker_open.clone();
+            let picker_path = picker_path.clone();
+            let picker_listing = picker_listing.clone();
+            let picker_asked = picker_asked.clone();
 
             let toggle = {
                 let project_open = project_open.clone();
@@ -494,6 +409,31 @@ pub fn welcome_pane(state: &AppState) -> Element<Slot> {
                     project.set(project_name_from(Some(&dir)));
                     store_for_project.borrow_mut().set_project(Some(dir));
                     project_open.set(false);
+                }
+            };
+            let browse = {
+                let store = Rc::clone(&store_for_project);
+                #[cfg(not(target_arch = "wasm32"))]
+                let project = project.clone();
+                #[cfg(target_arch = "wasm32")]
+                let _ = &project;
+                let picker_open = picker_open.clone();
+                let picker_path = picker_path.clone();
+                let picker_listing = picker_listing.clone();
+                let picker_asked = picker_asked.clone();
+                move || {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(picked) = crate::smudge_app::images::pick_folder() {
+                        project.set(project_name_from(Some(&picked)));
+                        store.borrow_mut().set_project(Some(picked));
+                        return;
+                    }
+                    let start = store.borrow().session_dir().map(str::to_owned);
+                    picker_path.set(start.clone().unwrap_or_default());
+                    picker_listing.set(None);
+                    let id = store.borrow_mut().ask_folders(start.as_deref());
+                    picker_asked.set(Some(id));
+                    picker_open.set(true);
                 }
             };
             let menu = {
@@ -571,7 +511,8 @@ pub fn welcome_pane(state: &AppState) -> Element<Slot> {
                             height: 0.0,
                         })
                         .child(button(move || project.get()).on_press(toggle))
-                        .child(show(move || project_open.get(), menu)),
+                        .child(show(move || project_open.get(), menu))
+                        .child(button("Browse...").on_press(browse)),
                 )
                 .child(cards())
         },
@@ -604,16 +545,17 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                         .borrow_mut()
                         .update_prefs(|prefs| prefs.kage_path = Some(value.clone()));
                     crate::prefs::save(store.borrow().prefs());
-                    push_toast(&toasts, NoticeTone::Success, "Engine path saved.");
+                    toasts.show_toast(
+                        Toast::new("Engine path saved.").kind(NoticeTone::Success.toast_kind()),
+                    );
                 }
             };
             let check_again = {
                 let toasts = toasts.clone();
                 move || {
-                    push_toast(
-                        &toasts,
-                        NoticeTone::Info,
-                        "Restart kage-desktop after changing the engine path.",
+                    toasts.show_toast(
+                        Toast::new("Restart kage-desktop after changing the engine path.")
+                            .kind(NoticeTone::Info.toast_kind()),
                     );
                 }
             };
@@ -822,4 +764,252 @@ pub fn dialog<E: IntoElement + 'static>(
             .child(body())
     })
     .fade(Spring::SMOOTH)
+}
+
+/// The help page, opened by `:help`.
+///
+/// It shows the same shortcut and vim tables the settings dialog reads,
+/// plus the `:` commands, so the page cannot drift from the bindings.
+#[must_use]
+pub fn help_overlay(state: &AppState) -> impl IntoElement {
+    let open = state.help_open.clone();
+    let close = open.clone();
+    modal(open, move || {
+        let close = close.clone();
+        let mut lines = column().gap(Size {
+            width: 0.0,
+            height: 2.0,
+        });
+        for line in help_lines() {
+            let color = if line.is_empty() {
+                ColorToken::TEXT_MUTED
+            } else {
+                ColorToken::TEXT
+            };
+            lines = lines.child(label(line).text_color(color));
+        }
+        column()
+            .width(px(560.0))
+            .max_width(pct(92.0))
+            .max_height(pct(88.0))
+            .padding(px(20.0))
+            .gap(Size {
+                width: 0.0,
+                height: 12.0,
+            })
+            .background(ColorToken::SURFACE)
+            .border(1.0)
+            .border_color(ColorToken::BORDER)
+            .corner_radius(RadiusToken::LARGE)
+            .child(
+                row()
+                    .align_items(Align::Center)
+                    .child(label("Help").text_size(18.0).weight(FontWeight::BOLD))
+                    .child(spacer().grow(1.0))
+                    .child(button("Close").on_press(move || close.set(false))),
+            )
+            .child(separator())
+            .child(scroll(lines).grow(1.0))
+    })
+}
+
+/// The in-app folder browser, the fallback when the platform dialog
+/// answers nothing.
+///
+/// It reads the folders of one directory through `store.ask_folders` and
+/// `store.folders`, walks home and up, and opens the typed path as the next
+/// session's project. The rows are plain buttons, so the same view works
+/// without a native dialog.
+#[must_use]
+pub fn folder_browser(state: &AppState) -> impl IntoElement {
+    let open = state.folder_browser_open.clone();
+    let close = open.clone();
+    let path = state.folder_browser_path.clone();
+    let listing = state.folder_browser_listing.clone();
+    let asked = state.folder_browser_asked.clone();
+    let store = Rc::clone(&state.store);
+    let project = state.project_name.clone();
+    let projects = state.projects.clone();
+
+    modal(open, move || {
+        let close = close.clone();
+        let path = path.clone();
+        let listing = listing.clone();
+        let asked = asked.clone();
+        let store = Rc::clone(&store);
+        let project = project.clone();
+        let projects = projects.clone();
+
+        let browse: Rc<dyn Fn(Option<String>)> = {
+            let store = Rc::clone(&store);
+            let listing = listing.clone();
+            let path = path.clone();
+            let asked = asked.clone();
+            Rc::new(move |target: Option<String>| {
+                listing.set(None);
+                if let Some(target) = &target {
+                    path.set(target.clone());
+                }
+                let id = store.borrow_mut().ask_folders(target.as_deref());
+                asked.set(Some(id));
+            })
+        };
+        let go: Rc<dyn Fn()> = {
+            let browse = Rc::clone(&browse);
+            let path = path.clone();
+            Rc::new(move || browse(Some(path.get())))
+        };
+        let open_folder: Rc<dyn Fn()> = {
+            let store = Rc::clone(&store);
+            let path = path.clone();
+            let project = project.clone();
+            let projects = projects.clone();
+            let close = close.clone();
+            Rc::new(move || {
+                let value = path.get();
+                if value.trim().is_empty() {
+                    return;
+                }
+                store.borrow_mut().set_project(Some(value.clone()));
+                project.set(project_name_from(Some(&value)));
+                projects.set(store.borrow().projects());
+                close.set(false);
+            })
+        };
+        let home: Rc<dyn Fn()> = {
+            let browse = Rc::clone(&browse);
+            let listing = listing.clone();
+            Rc::new(move || {
+                if let Some(Ok(listing)) = listing.get()
+                    && let Some(home) = listing.home
+                {
+                    browse(Some(home));
+                }
+            })
+        };
+        let up: Rc<dyn Fn()> = {
+            let browse = Rc::clone(&browse);
+            let listing = listing.clone();
+            Rc::new(move || {
+                if let Some(Ok(listing)) = listing.get()
+                    && let Some(parent) = listing.parent
+                {
+                    browse(Some(parent));
+                }
+            })
+        };
+
+        let go_key = Rc::clone(&go);
+        let path_input = text_input(path.clone()).grow(1.0).on_key_first(
+            move |event: &smudge::core::input::KeyEvent| {
+                if event.pressed && event.key == smudge::core::input::Key::Enter {
+                    go_key();
+                    Handled::Yes
+                } else {
+                    Handled::No
+                }
+            },
+        );
+
+        let waiting = listing.clone();
+        let error = listing.clone();
+        let empty = listing.clone();
+        let truncated = listing.clone();
+        let row_listing = listing.clone();
+        let key_listing = listing.clone();
+        let row_browse = Rc::clone(&browse);
+        let folders = for_each(
+            move || match key_listing.get() {
+                Some(Ok(listing)) => listing.folders,
+                _ => Vec::new(),
+            },
+            |name| name.clone(),
+            move |name| {
+                let browse = Rc::clone(&row_browse);
+                let listing = row_listing.clone();
+                let name_for_press = name.clone();
+                button(name).on_press(move || {
+                    if let Some(Ok(listing)) = listing.get() {
+                        browse(Some(join_folder(&listing.path, &name_for_press)));
+                    }
+                })
+            },
+        )
+        .column()
+        .gap(Size {
+            width: 0.0,
+            height: 2.0,
+        });
+
+        let home_press = Rc::clone(&home);
+        let up_press = Rc::clone(&up);
+        let go_press = Rc::clone(&go);
+        let open_press = Rc::clone(&open_folder);
+        let close_press = close.clone();
+        column()
+            .width(px(520.0))
+            .max_width(pct(92.0))
+            .max_height(pct(88.0))
+            .padding(px(20.0))
+            .gap(Size {
+                width: 0.0,
+                height: 10.0,
+            })
+            .background(ColorToken::SURFACE)
+            .border(1.0)
+            .border_color(ColorToken::BORDER)
+            .corner_radius(RadiusToken::LARGE)
+            .child(
+                row()
+                    .align_items(Align::Center)
+                    .child(
+                        label("Open folder")
+                            .text_size(18.0)
+                            .weight(FontWeight::BOLD),
+                    )
+                    .child(spacer().grow(1.0))
+                    .child(button("Cancel").on_press(move || close_press.set(false))),
+            )
+            .child(
+                label("A folder on the machine kage runs on. The next session opens there.")
+                    .text_color(ColorToken::TEXT_MUTED),
+            )
+            .child(
+                row()
+                    .gap(Size {
+                        width: 6.0,
+                        height: 0.0,
+                    })
+                    .align_items(Align::Center)
+                    .child(button("Home").on_press(move || home_press()))
+                    .child(button("Up").on_press(move || up_press()))
+                    .child(path_input)
+                    .child(button("Go").on_press(move || go_press()))
+                    .child(button("Open").primary().on_press(move || open_press())),
+            )
+            .child(show(
+                move || waiting.get().is_none(),
+                || label("Listing...").text_color(ColorToken::TEXT_MUTED),
+            ))
+            .child(for_each(
+                move || match error.get() {
+                    Some(Err(why)) => vec![why],
+                    _ => Vec::new(),
+                },
+                |why| why.clone(),
+                |why| label(why).text_color(ColorToken::ERROR),
+            ))
+            .child(show(
+                move || matches!(empty.get(), Some(Ok(listing)) if listing.folders.is_empty()),
+                || label("No folders inside.").text_color(ColorToken::TEXT_MUTED),
+            ))
+            .child(scroll(folders).height(px(260.0)))
+            .child(show(
+                move || matches!(truncated.get(), Some(Ok(listing)) if listing.truncated),
+                || {
+                    label("More folders than shown; type a path to go further.")
+                        .text_color(ColorToken::TEXT_MUTED)
+                },
+            ))
+    })
 }

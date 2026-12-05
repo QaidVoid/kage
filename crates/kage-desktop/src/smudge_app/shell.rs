@@ -49,6 +49,7 @@ pub fn shell(state: &AppState) -> impl IntoElement {
     let vim_command = state.vim_command.clone();
     let vim_command_open = state.vim_command_open.clone();
     let connect = state.connect.clone();
+    let help_open = state.help_open.clone();
     let find_open = state.find_panel_open.clone();
     let find_text = state.find_query.clone();
     let legacy_text = state.find_text.clone();
@@ -70,6 +71,11 @@ pub fn shell(state: &AppState) -> impl IntoElement {
         let settings_open = shortcuts.settings_open.get();
         if event.pressed && event.key == Key::Escape && settings_open {
             shortcuts.run("close");
+            return Handled::Yes;
+        }
+
+        if event.pressed && event.key == Key::Escape && help_open.get() {
+            help_open.set(false);
             return Handled::Yes;
         }
 
@@ -110,6 +116,7 @@ pub fn shell(state: &AppState) -> impl IntoElement {
         .child(overlays::find_bar(state))
         .child(
             split(Direction::Row, transcript(state), workbench(state))
+                .ratio(state.workbench_ratio.clone())
                 .min_first(360.0)
                 .min_second(240.0)
                 .grow(1.0),
@@ -151,6 +158,7 @@ pub fn shell(state: &AppState) -> impl IntoElement {
         .child(overlays::gate_banner(state))
         .child(
             split(Direction::Row, sidebar(state), conversation)
+                .ratio(state.sidebar_ratio.clone())
                 .min_first(200.0)
                 .min_second(600.0)
                 .grow(1.0),
@@ -158,7 +166,9 @@ pub fn shell(state: &AppState) -> impl IntoElement {
         .child(overlays::command_line(state))
         .child(overlays::vim_modeline(state))
         .child(overlays::setup_screen(state))
-        .child(overlays::toast_stack(state))
+        .child(overlays::help_overlay(state))
+        .child(overlays::folder_browser(state))
+        .child(overlays::toast_host(state))
         .child(overlays::splash_overlay(state))
         .child(settings_modal(state))
 }

@@ -6,8 +6,9 @@
 //! The flags pick the transport, as the deleted `launch.rs` did: stdio over
 //! `kage rpc` by default, `kage serve` over WebSocket with `--ws` and
 //! `--token`, or the embedded recording with `--replay`. The state is created
-//! once outside the build closure and moved into it, so every signal the
-//! views bind to lives under the app's owner. A transport writes [`Event`]s
+//! inside the build closure, so every signal and toast handle the views bind
+//! to lives under the app's owner. A handle to the state is kept for the
+//! configure step, which runs after the build. A transport writes [`Event`]s
 //! into an async channel; a pump thread forwards them into a smudge channel,
 //! whose handler applies them to the signals and the store on the next frame.
 
@@ -25,8 +26,9 @@ pub mod sidebar;
 pub mod theme;
 pub mod transcript;
 pub mod vim;
+pub mod workbench;
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use kage_client::unquote_and_trim;
@@ -298,17 +300,20 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
     let cwd = std::env::current_dir()
         .map(|dir| dir.to_string_lossy().into_owned())
         .unwrap_or_else(|_| ".".to_owned());
-    let state = Rc::new(AppState::new(
-        Store::new(&cwd, options.replay()).with_link(options.link(prefs.kage_path.as_deref())),
-    ));
-    let build_state = Rc::clone(&state);
-    let configure_state = Rc::clone(&state);
+    let saved_engine = prefs.kage_path.clone();
+    let store = Store::new(&cwd, options.replay()).with_link(options.link(saved_engine.as_deref()));
     let tick_options = options.clone();
     let launch = Launch {
         options,
         cwd,
-        saved_engine: prefs.kage_path.clone(),
+        saved_engine,
     };
+    // The build closure creates the state under the window's owner and
+    // leaves a handle here. The configure step runs after the build and
+    // reads the same state.
+    let held: Rc<OnceCell<Rc<AppState>>> = Rc::new(OnceCell::new());
+    let build_held = Rc::clone(&held);
+    let configure_held = Rc::clone(&held);
 
     smudge::window::run_with(
         smudge::window::WindowOptions {
@@ -324,8 +329,17 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
             clear_color: Color::rgb(15, 14, 19),
             ..smudge::window::WindowOptions::default()
         },
-        move || build(build_state, launch),
-        move |app| configure(app, &configure_state, &tick_options),
+        move || {
+            let state = Rc::new(AppState::new(store));
+            let _ = build_held.set(Rc::clone(&state));
+            build(state, launch)
+        },
+        move |app| {
+            let state = configure_held
+                .get()
+                .expect("the window builds before it configures");
+            configure(app, state, &tick_options);
+        },
     )
 }
 

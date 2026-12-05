@@ -44,17 +44,21 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     });
 
     let input_send = Rc::clone(&send);
-    let input = text_area_document(text.clone()).on_key_first(move |event| {
-        if event.pressed
-            && event.key == Key::Enter
-            && event.modifiers.control
-            && !event.modifiers.shift
-        {
-            input_send();
-            return Handled::Yes;
-        }
-        Handled::No
-    });
+    let input = text_area_document(text.clone())
+        // The vim `i` and `a` keys request this destination, so the field
+        // takes the keyboard without the user reaching for the pointer.
+        .focus_target(&state.composer_focus)
+        .on_key_first(move |event| {
+            if event.pressed
+                && event.key == Key::Enter
+                && event.modifiers.control
+                && !event.modifiers.shift
+            {
+                input_send();
+                return Handled::Yes;
+            }
+            Handled::No
+        });
 
     let button_send = Rc::clone(&send);
     row()
@@ -65,4 +69,13 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         .align_items(Align::Center)
         .child(input.grow(1.0))
         .child(button("Send").on_press(move || button_send()))
+}
+
+/// The focus destination the vim `i` and `a` keys request.
+///
+/// The composer attaches it to its text area, so a caller that needs the
+/// handle does not have to reach into the state.
+#[must_use]
+pub fn focus_target(state: &AppState) -> smudge::core::element::FocusTarget {
+    state.composer_focus.clone()
 }

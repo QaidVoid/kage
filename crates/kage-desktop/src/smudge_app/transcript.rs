@@ -16,7 +16,7 @@ use smudge::markdown::{MarkdownOptions, markdown_blocks};
 use smudge::prelude::*;
 
 use super::bridge::{AppState, TranscriptRow};
-use super::detail::{self, DetailState, FoldState};
+use super::detail::{self, FoldState};
 use super::images;
 
 /// The width an image in the transcript is shown at, in logical pixels.
@@ -43,7 +43,9 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
     // view lives. The source's state signal wakes the image binding when the
     // worker delivers the pixels, so a row does not reload on every frame.
     let sources = Rc::new(RefCell::new(HashMap::<String, ImageSource>::new()));
-    let detail = DetailState::new();
+    // The detail rows and the vim cursor rail read the app's one state, so
+    // a vim outcome changes this view instead of a copy rebuilt per frame.
+    let detail = state.detail.clone();
     let fold = detail.fold.clone();
     let fold_label = detail.fold.clone();
     let find_typing = detail.typing.clone();
@@ -150,7 +152,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                         let detail = detail.clone();
                         let matches = find_matches.clone();
                         let current = find_current.clone();
-                        move |(index, row)| {
+                        move |(index, item)| {
                             let matches = matches.get();
                             let current = current.get();
                             let tint = if super::find::is_current(&matches, current, index) {
@@ -180,7 +182,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                 height: 6.0,
                             });
                             if !media_only {
-                                body = body.child(match row {
+                                body = body.child(match item {
                                     TranscriptRow::Plain(text) => panel().child(label(text)),
                                     TranscriptRow::Markdown(source) => panel().child(
                                         markdown_blocks(&source, MarkdownOptions::default()),
@@ -190,7 +192,27 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                             for (mime, data) in media {
                                 body = body.child(media_view(mime, data, &sources));
                             }
-                            tinted(tint, body.into_any())
+                            // Detail rows carry their own rail; a plain row
+                            // gets one here so the vim cursor marks it too.
+                            let cursor = detail.cursor.clone();
+                            let marked = row()
+                                .gap(Size {
+                                    width: 4.0,
+                                    height: 0.0,
+                                })
+                                .align_items(Align::Start)
+                                .child(
+                                    label(move || {
+                                        if cursor.get() == Some(index) {
+                                            "\u{258c}".to_owned()
+                                        } else {
+                                            " ".to_owned()
+                                        }
+                                    })
+                                    .text_color(ColorToken::ACCENT),
+                                )
+                                .child(body);
+                            tinted(tint, marked.into_any())
                         }
                     },
                 )

@@ -7,19 +7,45 @@
 //! handlers, so no view keeps a borrow across a frame.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use smudge::core::channel::UiSender;
+use smudge::core::element::FocusTarget;
 use smudge::core::input::{Key, KeyEvent, Modifiers};
 use smudge::markdown::MarkdownSource;
 use smudge::prelude::*;
+use smudge::widgets::{Toast, Toasts};
 
 use crate::gate::Report;
+use crate::smudge_app::detail::DetailState;
 use crate::smudge_app::find;
-use crate::smudge_app::overlays::{self, GateBanner, NoticeTone, Splash, ToastStack};
+use crate::smudge_app::overlays::{FADE, GateBanner, NoticeTone, Splash, TOAST_LIMIT};
 use crate::smudge_app::vim::{self, Command, Outcome, Vim};
-use crate::store::Store;
+use crate::store::{FoldersRead, Store};
 use crate::transport::{Event, State, Transport};
+
+/// The share the sidebar starts with, in `0.0 .. 1.0`. Smudge's split
+/// holds this against its own minimum, so the pane cannot vanish.
+pub const DEFAULT_SIDEBAR_RATIO: f32 = 0.22;
+/// The share the transcript starts with in its split with the workbench.
+pub const DEFAULT_WORKBENCH_RATIO: f32 = 0.72;
+
+/// Holds `value` between the first pane's minimum share and the share
+/// that leaves `total` for the second pane.
+///
+/// `min_first` is the first pane's smallest share; the upper bound leaves
+/// room for the divider and for whatever `total` asks the second pane to
+/// keep. A degenerate total returns the lower bound.
+#[must_use]
+pub fn clamp_ratio(value: f32, min_first: f32, total: f32) -> f32 {
+    let lower = min_first.clamp(0.0, 1.0);
+    let upper = (1.0 - total).clamp(lower, 1.0);
+    if value.is_nan() {
+        return lower;
+    }
+    value.clamp(lower, upper)
+}
 
 /// The part of a transport event a status line shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +202,16 @@ pub struct AppState {
     pub stream_lines: RwSignal<Vec<String>>,
     /// The index of the open workbench tab.
     pub workbench_tab: RwSignal<usize>,
+    /// The first pane's share of the sidebar's split.
+    pub sidebar_ratio: RwSignal<f32>,
+    /// The first pane's share of the transcript/workbench split.
+    pub workbench_ratio: RwSignal<f32>,
+    /// Call ids whose diff row is folded open.
+    pub workbench_folds: RwSignal<HashSet<String>>,
+    /// The call id of the selected change row.
+    pub workbench_selected: RwSignal<Option<String>>,
+    /// The session whose workdir listing was already asked for.
+    pub workbench_listing_asked: RwSignal<Option<String>>,
     /// Whether the settings dialog shows.
     pub settings_open: RwSignal<bool>,
     /// The index of the settings section showing in the dialog's nav.
@@ -204,12 +240,8 @@ pub struct AppState {
     pub gate_banner: RwSignal<GateBanner>,
     /// The boot splash's stage.
     pub splash: RwSignal<Splash>,
-    /// The toast stack this shell draws.
-    pub toasts: RwSignal<ToastStack>,
-    /// Smudge's own toast host, kept for widgets that show through it.
-    pub native_toasts: smudge::widgets::Toasts,
-    /// A signal that stays true, for overlays that must stay mounted.
-    pub toast_layer_open: RwSignal<bool>,
+    /// The toast handle the shell shows notices through.
+    pub toasts: Toasts,
     /// The id of the active session, or none at the welcome pane.
     pub active_session: RwSignal<Option<String>>,
     /// Whether the welcome pane covers the conversation.
@@ -232,6 +264,24 @@ pub struct AppState {
     pub vim_command: RwSignal<String>,
     /// The vim state machine the root key router drives.
     pub vim: Rc<RefCell<Vim>>,
+    /// The detail rows' folds and the rail the vim cursor marks.
+    ///
+    /// The app owns this so a vim outcome changes the transcript the
+    /// detail rows already draw, instead of a copy that is rebuilt each
+    /// frame.
+    pub detail: DetailState,
+    /// The destination the composer attaches, so `i` and `a` can focus it.
+    pub composer_focus: FocusTarget,
+    /// Whether the help page shows.
+    pub help_open: RwSignal<bool>,
+    /// Whether the in-app folder browser shows.
+    pub folder_browser_open: RwSignal<bool>,
+    /// The folder the browser is listing.
+    pub folder_browser_path: RwSignal<String>,
+    /// The answer to the browser's listing ask.
+    pub folder_browser_listing: RwSignal<Option<FoldersRead>>,
+    /// The listing ask in flight, until it answers.
+    pub folder_browser_asked: RwSignal<Option<u64>>,
     /// The engine path the setup screen edits.
     pub setup_path: RwSignal<String>,
     /// The store behind the views.
@@ -260,6 +310,7 @@ impl AppState {
         let welcome_open = active_session.is_none();
         let project_name = project_name_from(store.session_dir());
         let projects = store.projects();
+        let vim_cursor = RwSignal::new(None);
         Self {
             row: RwSignal::new(String::new()),
             connection: RwSignal::new(String::new()),
@@ -276,6 +327,11 @@ impl AppState {
             transcript_rows: RwSignal::new(Vec::new()),
             stream_lines: RwSignal::new(Vec::new()),
             workbench_tab: RwSignal::new(0),
+            sidebar_ratio: RwSignal::new(DEFAULT_SIDEBAR_RATIO),
+            workbench_ratio: RwSignal::new(DEFAULT_WORKBENCH_RATIO),
+            workbench_folds: RwSignal::new(HashSet::new()),
+            workbench_selected: RwSignal::new(None),
+            workbench_listing_asked: RwSignal::new(None),
             settings_open: RwSignal::new(false),
             settings_section: RwSignal::new(0),
             engine_options: RwSignal::new(Vec::new()),
@@ -294,9 +350,7 @@ impl AppState {
                 GateBanner::new()
             }),
             splash: RwSignal::new(Splash::Showing),
-            toasts: RwSignal::new(ToastStack::new()),
-            native_toasts: smudge::widgets::Toasts::new(),
-            toast_layer_open: RwSignal::new(true),
+            toasts: Toasts::with_limit(TOAST_LIMIT),
             active_session: RwSignal::new(active_session),
             welcome_open: RwSignal::new(welcome_open),
             welcome_project_open: RwSignal::new(false),
@@ -304,10 +358,17 @@ impl AppState {
             projects: RwSignal::new(projects),
             vim_enabled: RwSignal::new(vim_on),
             vim_mode: RwSignal::new(vim::Mode::Normal),
-            vim_cursor: RwSignal::new(None),
+            vim_cursor: vim_cursor.clone(),
             vim_command_open: RwSignal::new(false),
             vim_command: RwSignal::new(String::new()),
             vim: Rc::new(RefCell::new(Vim::new())),
+            detail: DetailState::with_cursor(vim_cursor),
+            composer_focus: FocusTarget::default(),
+            help_open: RwSignal::new(false),
+            folder_browser_open: RwSignal::new(false),
+            folder_browser_path: RwSignal::new(String::new()),
+            folder_browser_listing: RwSignal::new(None),
+            folder_browser_asked: RwSignal::new(None),
             setup_path: RwSignal::new(engine_path),
             store: Rc::new(RefCell::new(store)),
             sender: Rc::new(RefCell::new(None)),
@@ -516,6 +577,7 @@ impl AppState {
     pub fn refresh_all(&self) {
         self.refresh();
         self.refresh_settings();
+        self.poll_folder_browser();
     }
 
     /// Refreshes the sidebar and transcript from the store. Called after a
@@ -546,14 +608,78 @@ impl AppState {
             self.splash.set(next);
             if matches!(next, Splash::Fading(_)) {
                 let splash = self.splash.clone();
-                smudge::core::timer::after(overlays::FADE, move || splash.set(Splash::Gone));
+                smudge::core::timer::after(FADE, move || splash.set(Splash::Gone));
             }
         }
     }
 
-    /// Pushes one toast onto the shell's stack.
-    pub fn push_toast(&self, tone: NoticeTone, text: impl Into<String>) {
-        overlays::push_toast(&self.toasts, tone, text);
+    /// Opens the in-app folder browser at `start`, or at the session's own
+    /// folder when the caller names none.
+    pub fn open_folder_browser(&self, start: Option<String>) {
+        let start = start.or_else(|| self.store.borrow().session_dir().map(str::to_owned));
+        self.folder_browser_path
+            .set(start.clone().unwrap_or_default());
+        self.folder_browser_listing.set(None);
+        let id = self.store.borrow_mut().ask_folders(start.as_deref());
+        self.folder_browser_asked.set(Some(id));
+        self.folder_browser_open.set(true);
+    }
+
+    /// Asks the engine for the folders inside `path`; `None` lists the
+    /// home folder.
+    pub fn browse_folder(&self, path: Option<String>) {
+        self.folder_browser_listing.set(None);
+        if let Some(path) = &path {
+            self.folder_browser_path.set(path.clone());
+        }
+        let id = self.store.borrow_mut().ask_folders(path.as_deref());
+        self.folder_browser_asked.set(Some(id));
+        self.folder_browser_open.set(true);
+    }
+
+    /// Records the browser's listing answer once it arrives.
+    ///
+    /// Called from [`AppState::refresh_all`], which runs after each event,
+    /// so an answer that landed in the store reaches the signals.
+    pub fn poll_folder_browser(&self) {
+        let Some(id) = self.folder_browser_asked.get() else {
+            return;
+        };
+        let Some(read) = self.store.borrow().folders(id).cloned() else {
+            return;
+        };
+        self.folder_browser_asked.set(None);
+        if let Ok(listing) = &read {
+            self.folder_browser_path.set(listing.path.clone());
+        }
+        self.folder_browser_listing.set(Some(read));
+    }
+
+    /// Opens the browser's current path as the next session's project.
+    pub fn open_browser_folder(&self) {
+        let path = self.folder_browser_path.get();
+        if path.trim().is_empty() {
+            return;
+        }
+        self.store.borrow_mut().set_project(Some(path.clone()));
+        self.project_name.set(project_name_from(Some(&path)));
+        self.projects.set(self.store.borrow().projects());
+        self.folder_browser_open.set(false);
+    }
+
+    /// Opens the platform's folder dialog, and the in-app browser when it
+    /// answers nothing.
+    ///
+    /// `rfd` reports a cancel and a picker that could not open as the same
+    /// `None`, so both fall back to the browser rather than leaving the
+    /// user with no way to choose a folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pick_folder(&self) -> Option<String> {
+        let picked = crate::smudge_app::images::pick_folder();
+        if picked.is_none() {
+            self.open_folder_browser(None);
+        }
+        picked
     }
 }
 
@@ -789,6 +915,36 @@ pub struct SettingsState {
     pub config_ready: RwSignal<bool>,
 }
 
+/// The signal handles a workbench body needs, owned so a body can be
+/// built inside a `show` closure that lives for the whole app.
+#[derive(Clone)]
+pub struct WorkbenchHandles {
+    /// The store behind every pane.
+    pub store: Rc<RefCell<Store>>,
+    /// The index of the open tab.
+    pub tab: RwSignal<usize>,
+    /// Call ids whose diff row is folded open.
+    pub folds: RwSignal<HashSet<String>>,
+    /// The call id of the selected change row.
+    pub selected: RwSignal<Option<String>>,
+    /// The session whose workdir listing was already asked for.
+    pub listing_asked: RwSignal<Option<String>>,
+    /// The titles of the sessions in the sidebar.
+    pub session_titles: RwSignal<Vec<String>>,
+    /// The lines of the active transcript.
+    pub transcript_lines: RwSignal<Vec<String>>,
+    /// The rows of the active transcript.
+    pub transcript_rows: RwSignal<Vec<TranscriptRow>>,
+    /// The id of the active session.
+    pub active_session: RwSignal<Option<String>>,
+    /// Whether the welcome pane covers the conversation.
+    pub welcome_open: RwSignal<bool>,
+    /// Whether the in-app folder browser should show.
+    pub folder_browser_open: RwSignal<bool>,
+    /// The in-app folder browser's current path.
+    pub folder_browser_path: RwSignal<String>,
+}
+
 /// The signal handles a root key handler needs, owned so the handler can
 /// live for the whole app.
 #[derive(Clone)]
@@ -840,6 +996,25 @@ impl AppState {
         }
     }
 
+    /// The handles the workbench panes need.
+    #[must_use]
+    pub fn workbench_handles(&self) -> WorkbenchHandles {
+        WorkbenchHandles {
+            store: Rc::clone(&self.store),
+            tab: self.workbench_tab.clone(),
+            folds: self.workbench_folds.clone(),
+            selected: self.workbench_selected.clone(),
+            listing_asked: self.workbench_listing_asked.clone(),
+            session_titles: self.session_titles.clone(),
+            transcript_lines: self.transcript_lines.clone(),
+            transcript_rows: self.transcript_rows.clone(),
+            active_session: self.active_session.clone(),
+            welcome_open: self.welcome_open.clone(),
+            folder_browser_open: self.folder_browser_open.clone(),
+            folder_browser_path: self.folder_browser_path.clone(),
+        }
+    }
+
     /// The handles the vim router needs.
     #[must_use]
     pub fn vim_handles(&self) -> VimHandles {
@@ -862,6 +1037,9 @@ impl AppState {
             settings_open: self.settings_open.clone(),
             welcome_open: self.welcome_open.clone(),
             active_session: self.active_session.clone(),
+            detail: self.detail.clone(),
+            composer_focus: self.composer_focus.clone(),
+            help_open: self.help_open.clone(),
             toasts: self.toasts.clone(),
         }
     }
@@ -967,15 +1145,56 @@ pub struct VimHandles {
     pub welcome_open: RwSignal<bool>,
     /// The active session id.
     pub active_session: RwSignal<Option<String>>,
-    /// The toast stack, for commands with no other place to report.
-    pub toasts: RwSignal<ToastStack>,
+    /// The detail rows' folds and the rail the vim cursor marks.
+    pub detail: DetailState,
+    /// The destination `i` and `a` move the keyboard focus into.
+    pub composer_focus: FocusTarget,
+    /// Whether the help page shows.
+    pub help_open: RwSignal<bool>,
+    /// The toast handle, for commands with no other place to report.
+    pub toasts: Toasts,
+}
+
+/// What a `:` command asks of the shell beyond the transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellRequest {
+    /// Close the active session and return to the welcome pane.
+    CloseSession,
+    /// Open the help page.
+    Help,
+    /// The command is handled elsewhere, or does nothing.
+    None,
+}
+
+/// The shell request a parsed command carries.
+#[must_use]
+pub fn shell_request(command: &Command) -> ShellRequest {
+    match command {
+        Command::Quit => ShellRequest::CloseSession,
+        Command::Help => ShellRequest::Help,
+        _ => ShellRequest::None,
+    }
 }
 
 impl VimHandles {
     /// Applies one outcome from the vim state machine.
     pub fn apply(&self, outcome: Outcome) {
+        match vim::fold_action(&outcome) {
+            vim::FoldAction::Toggle => self.detail.toggle_fold_at_cursor(),
+            vim::FoldAction::OpenAll => self.detail.open_all_folds(),
+            vim::FoldAction::CloseAll => self.detail.close_all_folds(),
+            vim::FoldAction::None => {}
+        }
+        match vim::focus_request(&outcome) {
+            vim::FocusRequest::Composer => self.composer_focus.request_focus(None),
+            vim::FocusRequest::Clear => smudge::core::element::clear_focus(),
+            vim::FocusRequest::None => {}
+        }
         match outcome {
-            Outcome::Cursor(row) => self.vim_cursor.set(row),
+            Outcome::Cursor(row) => {
+                self.vim_cursor.set(row);
+                self.detail.set_cursor(row);
+            }
             Outcome::ToggleFold | Outcome::OpenAll | Outcome::CloseAll | Outcome::Consumed => {}
             Outcome::Insert => self.vim_mode.set(vim::Mode::Insert),
             Outcome::LeaveInsert => self.vim_mode.set(vim::Mode::Normal),
@@ -1017,6 +1236,17 @@ impl VimHandles {
 
     /// Runs one `:` command.
     fn run(&self, command: Command) {
+        match shell_request(&command) {
+            ShellRequest::CloseSession => {
+                self.close_session();
+                return;
+            }
+            ShellRequest::Help => {
+                self.help_open.set(true);
+                return;
+            }
+            ShellRequest::None => {}
+        }
         match command {
             Command::Theme(Some(choice)) => {
                 let mut store = self.store.borrow_mut();
@@ -1076,10 +1306,7 @@ impl VimHandles {
                 self.find_matches.set(Vec::new());
                 self.find_current.set(0);
             }
-            Command::Quit => self.note("the workbench has no close control in this shell yet"),
-            Command::Help => {
-                self.note("Ctrl+F finds, :settings opens settings, :q closes the session");
-            }
+            Command::Quit | Command::Help => {}
             Command::Vim(on) => {
                 self.vim_enabled.set(on);
                 let mut store = self.store.borrow_mut();
@@ -1096,8 +1323,24 @@ impl VimHandles {
         }
     }
 
-    /// Pushes a warning toast with `text`.
+    /// Closes the active session through the store and shows the welcome
+    /// pane. `:q` uses this; it reports nothing through a toast.
+    fn close_session(&self) {
+        self.store.borrow_mut().close_active();
+        self.welcome_open.set(true);
+        self.active_session.set(None);
+        self.detail.set_cursor(None);
+        self.session_titles
+            .set(session_titles_from_store(&self.store.borrow()));
+        self.transcript_lines
+            .set(transcript_lines_from_store(&self.store.borrow()));
+        self.transcript_rows
+            .set(transcript_rows_from_store(&self.store.borrow()));
+    }
+
+    /// Shows a warning toast with `text`.
     fn note(&self, text: &str) {
-        overlays::push_toast(&self.toasts, NoticeTone::Warning, text);
+        self.toasts
+            .show_toast(Toast::new(text).kind(NoticeTone::Warning.toast_kind()));
     }
 }

@@ -49,6 +49,59 @@ pub enum Outcome {
     Escape,
 }
 
+/// What an outcome asks of the transcript's fold state.
+///
+/// The state machine names the fold move; the shell applies it to the
+/// shared [`super::detail::DetailState`] so a vim key and a row's own fold
+/// button change the same rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoldAction {
+    /// Open or close the row under the cursor.
+    Toggle,
+    /// Open every row.
+    OpenAll,
+    /// Close every row.
+    CloseAll,
+    /// Leave the folds as they are.
+    None,
+}
+
+/// The fold action an outcome carries.
+#[must_use]
+pub fn fold_action(outcome: &Outcome) -> FoldAction {
+    match outcome {
+        Outcome::ToggleFold => FoldAction::Toggle,
+        Outcome::OpenAll => FoldAction::OpenAll,
+        Outcome::CloseAll => FoldAction::CloseAll,
+        _ => FoldAction::None,
+    }
+}
+
+/// What an outcome asks of the keyboard focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusRequest {
+    /// Move the focus into the composer.
+    Composer,
+    /// Clear the focus so the next key starts at the root.
+    Clear,
+    /// Leave the focus where it is.
+    None,
+}
+
+/// The focus request an outcome carries.
+///
+/// `i` and `a` enter insert mode and name the composer; Escape leaves
+/// insert mode and releases the focus so normal-mode keys reach the root
+/// router again.
+#[must_use]
+pub fn focus_request(outcome: &Outcome) -> FocusRequest {
+    match outcome {
+        Outcome::Insert => FocusRequest::Composer,
+        Outcome::LeaveInsert => FocusRequest::Clear,
+        _ => FocusRequest::None,
+    }
+}
+
 /// The prefix the next normal-mode key completes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pending {

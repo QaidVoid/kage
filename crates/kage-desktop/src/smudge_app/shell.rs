@@ -33,19 +33,39 @@ fn conversation(state: &Rc<AppState>, with_workbench: bool) -> impl IntoElement 
                 move || search_panel(app.as_ref()).into_any(),
             )
         });
-    if with_workbench {
-        body = body.child(
-            split(Direction::Row, transcript(state), workbench(state))
-                .ratio(state.workbench_ratio.clone())
-                .min_first(360.0)
-                .min_second(240.0)
-                .grow(1.0),
-        );
-    } else {
-        body = body.child(transcript(state));
-    }
-    body.child(composer(state))
-        .child(overlays::welcome_pane(state))
+    let welcome = state.welcome_open.clone();
+    let show_chat = welcome.clone();
+
+    let chat_app = Rc::clone(state);
+    body = body.child(
+        show(
+            move || !show_chat.get(),
+            move || {
+                if with_workbench {
+                    split(Direction::Row, transcript(&chat_app), workbench(&chat_app))
+                        .ratio(chat_app.workbench_ratio.clone())
+                        .min_first(360.0)
+                        .min_second(240.0)
+                        .grow(1.0)
+                        .into_any()
+                } else {
+                    transcript(&chat_app).into_any()
+                }
+            },
+        )
+        .grow(1.0),
+    );
+    let composer_app = Rc::clone(state);
+    body = body.child(show(
+        move || !welcome.get(),
+        move || composer(&composer_app).into_any(),
+    ));
+    let welcome_app = Rc::clone(state);
+    body.child(
+        overlays::welcome_pane(&welcome_app)
+            .grow(1.0)
+            .justify_content(Justify::Center),
+    )
 }
 
 /// Builds the whole window: a top bar, the split panes and the modal layer.
@@ -154,6 +174,8 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
         .width(pct(100.0))
         .height(pct(100.0))
         .background(ColorToken::SURFACE)
+        .focusable()
+        .autofocus()
         .on_key_capture(capture)
         .child({
             let (side_open, bench_open) = (sidebar_open.clone(), workbench_open.clone());

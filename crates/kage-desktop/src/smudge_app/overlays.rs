@@ -319,11 +319,10 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
                 .background(ColorToken::SURFACE)
                 .border(1.0)
                 .border_color(ColorToken::BORDER)
-                .child(label("Find").text_color(ColorToken::TEXT_MUTED))
                 .child(
                     text_input(text)
                         .placeholder(find::FIND_LABEL)
-                        .grow(1.0)
+                        .width(px(180.0))
                         .on_key_first(enter),
                 )
                 .child(label(counter).text_color(ColorToken::TEXT_MUTED))

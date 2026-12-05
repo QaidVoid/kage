@@ -1,21 +1,20 @@
 //! Composer pickers built from smudge widgets.
 //!
-//! The old egui toolbar opened three popovers over its pills: the plus menu,
-//! the permission mode list and the model list. Each held a search field and
-//! a highlighted row. This module keeps the same vocabulary in pure helpers,
-//! so a headless test can check the rows, and mounts each popover as a smudge
-//! `overlay` on the pill that opens it.
-//!
-//! The store is borrowed only in a handler or when an overlay rebuilds. No
-//! borrow survives a frame.
+//! The three popovers over the composer's pills mirror the egui pickers: a
+//! plus menu with attach and mode rows, a permission mode list with policy
+//! dots and a tool grid, and a model list with a thinking foot. Each keeps a
+//! search field and a highlighted row. The rows come from pure helpers, so
+//! a headless test can pin their labels without a window. The store is
+//! borrowed only in a handler or when an overlay rebuilds, so no borrow
+//! survives a frame.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use kage_client::wire::{ModelProvider, SessionConfigOption, SessionConfigSelectOption};
-use smudge::core::element::{Layer, Placement};
+use smudge::core::element::{Layer, Placement, Value};
 use smudge::prelude::*;
-use smudge::widgets::{Toast, checkbox};
+use smudge::widgets::Toast;
 
 use super::brand;
 use super::bridge::AppState;
@@ -29,14 +28,26 @@ pub const PICKER_MODE: &str = "mode";
 /// The name of the model picker.
 pub const PICKER_MODEL: &str = "model";
 
-/// The width of a picker's surface.
-const PICKER_W: f32 = 360.0;
-/// The height of a picker's scrolling list.
+/// The mode picker's surface width, as the reference card draws it.
+const MODE_W: f32 = 430.0;
+/// The model picker's surface width.
+const MODEL_W: f32 = 400.0;
+/// The plus menu's surface width.
+const PLUS_W: f32 = 450.0;
+/// A picker's scrolling list height.
 const PICKER_LIST_H: f32 = 320.0;
-/// The header and footer a search field adds around the list.
-const PICKER_CHROME_H: f32 = 110.0;
+/// The mode list only holds four rows, so its scroll is shorter.
+const MODE_LIST_H: f32 = 216.0;
+/// The search row's height.
+const SEARCH_H: f32 = 40.0;
+/// A permission mode row's height.
+const MODE_ROW_H: f32 = 48.0;
+/// A model or plus row's height.
+const LIST_ROW_H: f32 = 44.0;
+/// The side padding a row keeps from its card edge.
+const ROW_PAD: f32 = 9.0;
 
-/// One row of the plus menu: its icon, label and description.
+/// One row of the plus menu: its icon, label, description and key cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttachmentRow {
     /// The Lucide icon name.
@@ -45,47 +56,92 @@ pub struct AttachmentRow {
     pub label: &'static str,
     /// The one-line description under the label.
     pub description: &'static str,
+    /// The key cap at the row's right end, empty when the row has none.
+    pub keycap: &'static str,
 }
 
-/// The rows the plus popover draws, in the order the egui menu drew them.
+/// The rows the plus popover draws under the ATTACH header.
 #[must_use]
-pub fn attachment_rows(has_swarm: bool) -> Vec<AttachmentRow> {
-    let mut rows = vec![
+pub fn attachment_rows() -> Vec<AttachmentRow> {
+    vec![
         AttachmentRow {
-            icon: "plus",
-            label: "Attach file",
+            icon: "paperclip",
+            label: "Files",
             description: "Upload files or images",
+            keycap: "drop",
         },
         AttachmentRow {
             icon: "at-sign",
             label: "Mention",
             description: "Project files from the session workdir",
+            keycap: "@",
         },
         AttachmentRow {
             icon: "slash",
             label: "Commands",
             description: "The commands the agent sent",
+            keycap: "/",
+        },
+    ]
+}
+
+/// The rows the plus popover draws under the MODES header.
+///
+/// `goal_set` names whether a goal is set, `plan_on` and `swarm_on` the two
+/// toggles. `swarm_known` is false when the agent sent no swarm option: the
+/// row still shows, with no key cap and a description that says why.
+#[must_use]
+pub fn plus_mode_rows(
+    goal_set: bool,
+    plan_on: bool,
+    swarm_on: bool,
+    swarm_known: bool,
+) -> Vec<AttachmentRow> {
+    let onoff = |on: bool| if on { "on" } else { "off" };
+    vec![
+        AttachmentRow {
+            icon: "target",
+            label: "Goal",
+            description: "Set a goal to keep pursuing",
+            keycap: if goal_set { "set" } else { "none" },
         },
         AttachmentRow {
             icon: "pen-line",
-            label: "Plan mode",
-            description: "Turn plan mode on or off",
+            label: "Plan",
+            description: if plan_on {
+                "Turn plan mode off"
+            } else {
+                "Turn plan mode on"
+            },
+            keycap: onoff(plan_on),
         },
-    ];
-    if has_swarm {
-        rows.push(AttachmentRow {
+        AttachmentRow {
             icon: "waypoints",
-            label: "Swarm mode",
-            description: "Turn swarm mode on or off",
-        });
-    }
-    rows
+            label: "Swarm",
+            description: if swarm_known {
+                if swarm_on {
+                    "Turn swarm mode off"
+                } else {
+                    "Turn swarm mode on"
+                }
+            } else {
+                "The agent sent no swarm option"
+            },
+            keycap: if swarm_known { onoff(swarm_on) } else { "" },
+        },
+    ]
 }
 
-/// The labels of the plus menu, for the test that pins their order.
+/// The labels of the plus menu's attach rows, in the order they draw.
 #[must_use]
-pub fn attachment_labels(has_swarm: bool) -> Vec<&'static str> {
-    attachment_rows(has_swarm)
+pub fn attachment_labels() -> Vec<&'static str> {
+    attachment_rows().iter().map(|row| row.label).collect()
+}
+
+/// The labels of the plus menu's mode rows, in the order they draw.
+#[must_use]
+pub fn plus_mode_labels() -> Vec<&'static str> {
+    plus_mode_rows(false, false, false, false)
         .iter()
         .map(|row| row.label)
         .collect()
@@ -141,6 +197,82 @@ pub fn mode_rows(
 pub fn mode_value_at(rows: &[SessionConfigSelectOption], index: usize) -> Option<&str> {
     rows.get(index).map(|row| row.value.as_str())
 }
+
+/// The Lucide icon name a permission mode's row leads with.
+#[must_use]
+pub fn mode_icon_name(mode: &str) -> &'static str {
+    if mode.contains("allow") {
+        "shield-check"
+    } else if mode.contains("deny") || mode.contains("read") {
+        "eye"
+    } else if mode.contains("ask") {
+        "hand"
+    } else if mode.contains("plan") {
+        "pen-line"
+    } else {
+        "shield"
+    }
+}
+
+/// The theme token a permission mode's icon, name and status dots paint in.
+#[must_use]
+pub fn mode_token(mode: &str) -> ColorToken {
+    if mode.contains("allow") {
+        ColorToken::SUCCESS
+    } else if mode.contains("deny") || mode.contains("read") {
+        ColorToken::ERROR
+    } else if mode.contains("ask") || mode.contains("plan") {
+        ColorToken::WARNING
+    } else {
+        ColorToken::SUCCESS
+    }
+}
+
+/// One kind of tool call and the six dots' verdict words, in the order the
+/// reference grid draws them. The tuple is the uppercase column header, the
+/// small verdict word and the word's theme token.
+#[must_use]
+pub fn policy_grid(mode: &str) -> Vec<(&'static str, &'static str, ColorToken)> {
+    let words: [&str; 6] = match mode {
+        "default" => ["runs", "runs", "your rules", "runs", "runs", "asks first"],
+        "ask" => [
+            "asks first",
+            "asks first",
+            "asks first",
+            "asks first",
+            "asks first",
+            "asks first",
+        ],
+        "allow" => ["runs", "runs", "runs", "runs", "runs", "runs"],
+        "deny" => ["runs", "refused", "refused", "runs", "refused", "refused"],
+        _ => return Vec::new(),
+    };
+    let tint = |word: &str| match word {
+        "refused" => ColorToken::ERROR,
+        "runs" => ColorToken::SUCCESS,
+        _ => ColorToken::WARNING,
+    };
+    [
+        "RUNS AND SEARCH",
+        "EDITS AND WRITES",
+        "SHELL COMMANDS",
+        "WEB FETCH",
+        "AGENTS AND SWARMS",
+        "MCP TOOLS",
+    ]
+    .into_iter()
+    .zip(words)
+    .map(|(kind, word)| (kind, word, tint(word)))
+    .collect()
+}
+
+/// The note under the policy grid, shared by every mode.
+pub const POLICY_NOTE: &str =
+    "Rules in config.toml still apply on top, and a configured deny refuses in every mode.";
+
+/// The note under the thinking level, shared by every model list.
+pub const CACHE_NOTE: &str =
+    "Switching the model or thinking level mid-session invalidates the prompt cache.";
 
 /// One model row: the value to set and the label shown in the picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +358,40 @@ pub fn model_rows(
         .collect()
 }
 
+/// The two-letter provider tile a row leads with, from its display name.
+#[must_use]
+pub fn provider_tile(provider: &str) -> String {
+    provider
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
+}
+
+/// The short id a model row prints under its name: the part after the
+/// provider prefix, so `zai-coding-plan/glm-4.7` reads `glm-4.7`.
+#[must_use]
+pub fn model_short_id(id: &str) -> &str {
+    id.rsplit(['/', ':']).next().unwrap_or(id)
+}
+
+/// A thinking level's segment label: the engine's `default` reads `Auto`,
+/// `xhigh` reads `XHigh`, else the option's name capitalized.
+#[must_use]
+pub fn level_label(value: &SessionConfigSelectOption) -> String {
+    match value.value.as_str() {
+        "default" => "Auto".to_owned(),
+        "xhigh" => "XHigh".to_owned(),
+        _ => {
+            let mut chars = value.name.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        }
+    }
+}
+
 /// The star toggle's accessible label, which names the model and its state.
 #[must_use]
 pub fn star_label(name: &str, starred: bool) -> String {
@@ -253,62 +419,64 @@ pub fn toggle_picker(current: Option<&'static str>, next: &'static str) -> Optio
     }
 }
 
-/// A small muted icon in a fixed box, like the toolbar's chevrons.
-fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
+/// The Lucide icon in a `side`-pixel square, tinted with a theme token.
+fn icon(name: &'static str, tint: ColorToken, side: f32) -> impl IntoElement {
     let source: Rc<RefCell<Option<smudge::image::ImageSource>>> = Rc::new(RefCell::new(None));
     let make = {
         let source = Rc::clone(&source);
         move || {
             let mut slot = source.borrow_mut();
             let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
-            image(move || image_source.image()).tint(tint)
+            image(move || image_source.image())
+                .tint(tint)
+                .width(px(side))
+                .height(px(side))
         }
     };
     row()
-        .width(px(14.0))
-        .height(px(14.0))
+        .width(px(side))
+        .height(px(side))
         .align_items(Align::Center)
         .justify_content(Justify::Center)
         .child(make())
 }
 
+/// An icon inside a filled circle, like the reference row's glyph tile.
+fn icon_circle(name: &'static str, tint: ColorToken, side: f32) -> Element<Panel> {
+    panel()
+        .width(px(side))
+        .height(px(side))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .background(ColorToken::SURFACE_HOVER)
+        .corner_radius(side / 2.0)
+        .child(icon(name, tint, side * 0.55))
+}
+
 /// The surface every popover draws on: a raised panel with a hairline
 /// border, like the egui card the pickers used.
-fn card(width: f32, height: f32, accessible: &'static str) -> Element<Panel> {
+fn card(width: f32, accessible: &'static str) -> Element<Panel> {
     panel()
         .column()
         .width(px(width))
-        .max_height(px(height))
-        .padding(px(8.0))
+        .max_height(px(680.0))
+        .padding(px(5.0))
         .background(ColorToken::SURFACE)
         .border(1.0)
         .border_color(ColorToken::BORDER)
-        .corner_radius(8.0)
+        .corner_radius(12.0)
         .accessible_label(accessible)
 }
 
 /// The search field's hint, shared by the mode and model pickers.
-fn search_field(query: RwSignal<String>, hint: &'static str) -> Element<smudge::text::TextInput> {
-    text_input(query)
-        .placeholder(hint)
-        .height(px(28.0))
-        .corner_radius(6.0)
-        .background(ColorToken::SURFACE_HOVER)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .padding_xy(Size {
-            width: 8.0,
-            height: 0.0,
-        })
-        .autofocus()
-}
-
-/// One clickable row of a picker, highlighted when `active`.
-fn picker_row<E: IntoElement + 'static>(active: bool, child: E) -> Element<Panel> {
-    panel()
-        .row()
+fn search_field_with_tail(
+    query: RwSignal<String>,
+    hint: &'static str,
+    tail: impl IntoElement,
+) -> Element<Panel> {
+    row()
         .width(pct(100.0))
-        .min_height(px(32.0))
+        .height(px(SEARCH_H))
         .gap(Size {
             width: 8.0,
             height: 0.0,
@@ -316,16 +484,120 @@ fn picker_row<E: IntoElement + 'static>(active: bool, child: E) -> Element<Panel
         .align_items(Align::Center)
         .padding_xy(Size {
             width: 8.0,
-            height: 4.0,
+            height: 0.0,
         })
-        .corner_radius(6.0)
+        .child(icon("search", ColorToken::TEXT_MUTED, 14.0))
+        .child(
+            text_input(query)
+                .placeholder(hint)
+                .grow(1.0)
+                .height(px(28.0))
+                .background(ColorToken::SURFACE_HOVER)
+                .corner_radius(6.0)
+                .autofocus(),
+        )
+        .child(tail)
+}
+
+/// The search field's hint, shared by the mode and model pickers.
+fn search_field(query: RwSignal<String>, hint: &'static str) -> Element<Panel> {
+    search_field_with_tail(query, hint, row())
+}
+
+/// A small key cap, as the search row and plus rows draw it.
+fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
+    panel()
+        .padding_xy(Size {
+            width: 6.0,
+            height: 2.0,
+        })
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .corner_radius(5.0)
+        .child(
+            label(text)
+                .text_size(10.0)
+                .text_color(ColorToken::TEXT_MUTED),
+        )
+}
+
+/// A small muted section header, in uppercase.
+fn section_label(text: impl Into<Value<String>>) -> Element<smudge::text::Label> {
+    label(text)
+        .text_size(10.0)
+        .weight(FontWeight::SEMI_BOLD)
+        .text_color(ColorToken::TEXT_MUTED)
+}
+
+/// One icon-and-text list row: a circular glyph, a bold label over its
+/// muted description, and a trailing element (key cap, star or dots).
+fn list_row(
+    icon_name: &'static str,
+    tint: ColorToken,
+    label_text: impl Into<Value<String>>,
+    description: impl Into<Value<String>>,
+    active: bool,
+    height: f32,
+    tail: impl IntoElement,
+) -> Element<Panel> {
+    panel()
+        .row()
+        .width(pct(100.0))
+        .height(px(height))
+        .gap(Size {
+            width: 10.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .padding_xy(Size {
+            width: ROW_PAD,
+            height: 0.0,
+        })
         .background(if active {
             ColorToken::SURFACE_HOVER
         } else {
             ColorToken::SURFACE
         })
         .hover(|style| style.background(ColorToken::SURFACE_HOVER))
-        .child(child)
+        .corner_radius(7.0)
+        .child(icon_circle(icon_name, tint, 26.0))
+        .child(
+            column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 2.0,
+                })
+                .child(
+                    label(label_text)
+                        .weight(FontWeight::SEMI_BOLD)
+                        .text_size(12.0),
+                )
+                .child(
+                    label(description)
+                        .text_size(10.5)
+                        .text_color(ColorToken::TEXT_MUTED),
+                ),
+        )
+        .child(spacer().grow(1.0))
+        .child(tail)
+}
+
+/// The six small policy dots a permission mode row carries.
+fn policy_dots(mode: &str) -> Element<Panel> {
+    let mut dots = row().gap(Size {
+        width: 3.0,
+        height: 0.0,
+    });
+    for (_, _, tint) in policy_grid(mode) {
+        dots = dots.child(
+            panel()
+                .width(px(7.0))
+                .height(px(7.0))
+                .background(tint)
+                .corner_radius(2.0),
+        );
+    }
+    dots
 }
 
 /// The plus popover: attach, mention, commands and the mode toggles.
@@ -339,23 +611,23 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     let has_swarm = store.borrow().composer_option("swarm").is_some();
     let plan_on = store.borrow().plan_on();
     let swarm_on = store.borrow().swarm_on();
+    let goal_set = store
+        .borrow()
+        .composer_option("goal")
+        .is_some_and(|option| !option.current_value.trim().is_empty());
 
     let mut list = column()
         .gap(Size {
             width: 0.0,
-            height: 2.0,
+            height: 4.0,
         })
-        .child(
-            label("ATTACH")
-                .text_size(10.0)
-                .text_color(ColorToken::TEXT_MUTED),
-        );
-    for item in attachment_rows(has_swarm) {
-        let detail = item.description.to_owned();
+        .width(pct(100.0))
+        .child(section_label("ATTACH"));
+    for item in attachment_rows() {
         let item_store = Rc::clone(&store);
         let item_toasts = toasts.clone();
         let item_close = close.clone();
-        let note = if item.label == "Attach file" {
+        let note = if item.label == "Files" {
             "File attachments are not wired to this store"
         } else if item.label == "Mention" {
             "Type @ in the composer to mention a file"
@@ -365,32 +637,19 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         list = list.child(
             button("")
                 .width(pct(100.0))
-                .height(px(44.0))
-                .align_items(Align::Start)
+                .height(px(LIST_ROW_H))
+                .padding(px(0.0))
                 .accessible_label(item.label)
-                .corner_radius(6.0)
-                .child(
-                    row()
-                        .gap(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
-                        .align_items(Align::Center)
-                        .child(icon(item.icon, ColorToken::TEXT_MUTED))
-                        .child(
-                            column()
-                                .gap(Size {
-                                    width: 0.0,
-                                    height: 2.0,
-                                })
-                                .child(label(item.label))
-                                .child(
-                                    label(detail)
-                                        .text_size(11.0)
-                                        .text_color(ColorToken::TEXT_MUTED),
-                                ),
-                        ),
-                )
+                .corner_radius(7.0)
+                .child(list_row(
+                    item.icon,
+                    ColorToken::TEXT_MUTED,
+                    item.label,
+                    item.description,
+                    false,
+                    LIST_ROW_H,
+                    keycap(item.keycap),
+                ))
                 .on_press(move || {
                     let _ = &item_store;
                     item_toasts.show_toast(
@@ -400,46 +659,63 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 }),
         );
     }
-    list = list.child(
-        label("MODES")
-            .text_size(10.0)
-            .text_color(ColorToken::TEXT_MUTED),
-    );
+    list = list.child(section_label("MODES"));
 
-    let plan_store = Rc::clone(&store);
-    let plan_close = close.clone();
-    list = list.child(
-        checkbox(toggle_label("Plan mode", plan_on), RwSignal::new(plan_on)).on_press(move || {
-            let mut store = plan_store.borrow_mut();
-            if store.plan_on() {
-                store.exit_plan();
-            } else {
-                store.enter_plan();
-            }
-            plan_close.set(true);
-        }),
-    );
-    if has_swarm {
-        let swarm_store = Rc::clone(&store);
-        let swarm_close = close.clone();
+    for item in plus_mode_rows(goal_set, plan_on, swarm_on, has_swarm) {
+        let store = Rc::clone(&store);
+        let toasts = toasts.clone();
+        let close = close.clone();
+        let label = item.label;
         list = list.child(
-            checkbox(
-                toggle_label("Swarm mode", swarm_on),
-                RwSignal::new(swarm_on),
-            )
-            .on_press(move || {
-                let value = if swarm_store.borrow().swarm_on() {
-                    "off"
-                } else {
-                    "on"
-                };
-                swarm_store.borrow_mut().set_option("swarm", value);
-                swarm_close.set(true);
-            }),
+            button("")
+                .width(pct(100.0))
+                .height(px(LIST_ROW_H))
+                .padding(px(0.0))
+                .accessible_label(label)
+                .corner_radius(7.0)
+                .child(list_row(
+                    item.icon,
+                    ColorToken::TEXT_MUTED,
+                    item.label,
+                    item.description,
+                    false,
+                    LIST_ROW_H,
+                    if item.keycap.is_empty() {
+                        row().into_any()
+                    } else {
+                        keycap(item.keycap).into_any()
+                    },
+                ))
+                .on_press(move || {
+                    match label {
+                        "Goal" => toasts.show_toast(
+                            Toast::new("Type :goal in the composer to set a goal")
+                                .kind(super::overlays::NoticeTone::Info.toast_kind()),
+                        ),
+                        "Plan" => {
+                            let mut store = store.borrow_mut();
+                            if store.plan_on() {
+                                store.exit_plan();
+                            } else {
+                                store.enter_plan();
+                            }
+                        }
+                        "Swarm" => {
+                            let value = if store.borrow().swarm_on() {
+                                "off"
+                            } else {
+                                "on"
+                            };
+                            store.borrow_mut().set_option("swarm", value);
+                        }
+                        _ => {}
+                    }
+                    close.set(true);
+                }),
         );
     }
 
-    card(320.0, 420.0, "Attach").child(scroll(list).height(px(360.0)))
+    card(PLUS_W, "Attach").child(list)
 }
 
 /// The permission mode picker: a search field over the advertised modes,
@@ -449,9 +725,11 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     let query = state.picker_query.clone();
     let options = store.borrow().composer_option("mode");
     let active = store.borrow().permission_mode().unwrap_or_default();
+    let grid_mode = active.clone();
 
     // `for_each` keeps the list live: typing in the search field recomputes
-    // the rows without rebuilding the field or losing its focus.
+    // the rows without rebuilding the field or losing its focus. The list
+    // is a column of full-width rows, so they stack vertically.
     let items_query = query.clone();
     let items_options = options.clone();
     let picked_store = Rc::clone(&store);
@@ -467,42 +745,83 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         |choice| choice.value.clone(),
         move |choice| {
             let value = choice.value.clone();
-            let label_text = choice.name.clone();
+            let name = choice.name.clone();
+            let description = choice.description.clone().unwrap_or_default();
             let is_active = value == active;
+            let tint = mode_token(&value);
             let picked = Rc::clone(&picked_store);
             let picked_close = picked_close.clone();
-            picker_row(
-                is_active,
-                row()
-                    .gap(Size {
-                        width: 8.0,
-                        height: 0.0,
-                    })
-                    .align_items(Align::Center)
-                    .child(icon("shield-check", ColorToken::ACCENT))
-                    .child(label(label_text.clone()).grow(1.0))
-                    .child(show(
-                        move || is_active,
-                        || icon("check", ColorToken::ACCENT),
-                    )),
-            )
-            .focusable()
-            .accessible_label(label_text)
-            .on_press(move || {
-                picked.borrow_mut().set_permission(&value);
-                picked_close.set(true);
-            })
+            let icon_name = mode_icon_name(&value);
+            let dots_mode = value.clone();
+            button("")
+                .width(pct(100.0))
+                .height(px(MODE_ROW_H))
+                .padding(px(0.0))
+                .accessible_label(name.clone())
+                .corner_radius(7.0)
+                .child(list_row(
+                    icon_name,
+                    tint,
+                    name.clone(),
+                    description,
+                    is_active,
+                    MODE_ROW_H,
+                    row()
+                        .gap(Size {
+                            width: 10.0,
+                            height: 0.0,
+                        })
+                        .align_items(Align::Center)
+                        .child(policy_dots(&dots_mode))
+                        .child(show(
+                            move || is_active,
+                            || icon("check", ColorToken::ACCENT, 14.0),
+                        )),
+                ))
+                .on_press(move || {
+                    picked.borrow_mut().set_permission(&value);
+                    picked_close.set(true);
+                })
         },
     )
     .column()
     .width(pct(100.0));
 
-    card(PICKER_W, PICKER_LIST_H + PICKER_CHROME_H, "Permission mode")
+    // The policy grid describes the active mode in three columns of two
+    // rows. The words share the mode's verdict table with the dots.
+    let mut grid = grid([Track::Fr(1.0), Track::Fr(1.0), Track::Fr(1.0)])
+        .width(pct(100.0))
+        .gap(Size {
+            width: 6.0,
+            height: 4.0,
+        });
+    for (kind, word, tint) in policy_grid(&grid_mode) {
+        grid = grid.child(
+            column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 1.0,
+                })
+                .child(
+                    label(kind)
+                        .text_size(9.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                )
+                .child(label(word).text_size(10.5).text_color(tint)),
+        );
+    }
+
+    card(MODE_W, "Permission mode")
         .gap(Size {
             width: 0.0,
-            height: 8.0,
+            height: 4.0,
         })
-        .child(search_field(query.clone(), "Permission mode"))
+        .child(search_field_with_tail(
+            query.clone(),
+            "Permission mode",
+            keycap("Shift Tab"),
+        ))
+        .child(separator())
         .child(
             scroll(
                 column()
@@ -527,12 +846,30 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                         || label("no modes match").text_color(ColorToken::TEXT_MUTED),
                     )),
             )
-            .height(px(PICKER_LIST_H)),
+            .height(px(MODE_LIST_H)),
+        )
+        .child(separator())
+        .child(
+            column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 6.0,
+                })
+                .padding_xy(Size {
+                    width: 12.0,
+                    height: 0.0,
+                })
+                .child(grid)
+                .child(
+                    label(POLICY_NOTE)
+                        .text_size(10.5)
+                        .text_color(ColorToken::TEXT_MUTED),
+                ),
         )
 }
 
 /// The model picker: the option's values plus the catalog, with a search
-/// field, a star toggle per row and a click that sets the model.
+/// field, a provider tile, a star toggle per row and a thinking foot.
 pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElement {
     let store = Rc::clone(&state.store);
     let query = state.picker_query.clone();
@@ -549,108 +886,259 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         .as_ref()
         .map(|option| option.current_value.clone())
         .unwrap_or_default();
-    // The list follows the search field: `for_each` recomputes the rows as
-    // the query changes, keeping the field's focus and caret intact.
+    let thinking = store.borrow().composer_option("thinking");
+    let level = thinking
+        .as_ref()
+        .map(|option| option.current_value.clone())
+        .unwrap_or_default();
+
+    // The list follows the search field, and each row is keyed by its id,
+    // so typing neither rebuilds the field nor loses its focus.
     let items_query = query.clone();
     let items_option = option.clone();
     let items_catalog = catalog.clone();
     let items_starred = starred.clone();
+    let choose_store = Rc::clone(&store);
+    let rows_store = Rc::clone(&store);
+    let rows_close = close.clone();
     let list = for_each(
         move || {
             let needle = picker_query(&items_query.get());
-            model_rows(
+            let rows = model_rows(
                 items_option.as_ref(),
                 items_catalog.as_deref(),
                 &items_starred,
                 &needle,
-            )
+            );
+            let mut seen = std::collections::HashSet::new();
+            rows.into_iter()
+                .map(|row| {
+                    let header = seen.insert(row.provider.clone());
+                    (row, header)
+                })
+                .collect::<Vec<_>>()
         },
-        |choice| choice.id.clone(),
-        move |choice| {
+        |(row, _)| row.id.clone(),
+        move |(choice, header)| {
             let id = choice.id.clone();
             let name = choice.name.clone();
+            let short_id = model_short_id(&id).to_owned();
+            let tile = provider_tile(&choice.provider);
+            let provider_header = choice.provider.to_uppercase();
             let is_current = id == current;
             let is_starred = starred.iter().any(|star| star == &id);
-            let star_store = Rc::clone(&store);
+            let star_store = Rc::clone(&rows_store);
             let star_id = id.clone();
-            let choose_store = Rc::clone(&store);
-            let choose_close = close.clone();
+            let choose_store = Rc::clone(&choose_store);
+            let choose_close = rows_close.clone();
             let star_name = star_label(&name, is_starred);
-            picker_row(
-                is_current,
-                row()
-                    .gap(Size {
-                        width: 8.0,
-                        height: 0.0,
-                    })
-                    .align_items(Align::Center)
-                    .child(
-                        label(
-                            choice
-                                .provider
-                                .chars()
-                                .take(2)
-                                .collect::<String>()
-                                .to_uppercase(),
-                        )
-                        .text_size(10.0)
-                        .text_color(ColorToken::TEXT_MUTED),
-                    )
-                    .child(
-                        column()
-                            .gap(Size {
-                                width: 0.0,
-                                height: 2.0,
-                            })
-                            .child(label(name.clone()))
-                            .child(
-                                label(choice.provider.clone())
-                                    .text_size(11.0)
-                                    .text_color(ColorToken::TEXT_MUTED),
-                            ),
-                    )
-                    .child(spacer().grow(1.0))
-                    .child(show(
-                        move || is_current,
-                        || icon("check", ColorToken::ACCENT),
-                    )),
-            )
-            .child(
-                button("")
-                    .width(px(20.0))
-                    .height(px(20.0))
-                    .corner_radius(4.0)
-                    .accessible_label(star_name)
-                    .child(icon(
-                        if is_starred { "star-fill" } else { "star" },
-                        if is_starred {
-                            ColorToken::WARNING
+            let row = button("")
+                .width(pct(100.0))
+                .height(px(LIST_ROW_H))
+                .padding(px(0.0))
+                .accessible_label(name.clone())
+                .corner_radius(7.0)
+                .child(
+                    panel()
+                        .row()
+                        .width(pct(100.0))
+                        .height(px(LIST_ROW_H))
+                        .gap(Size {
+                            width: 10.0,
+                            height: 0.0,
+                        })
+                        .align_items(Align::Center)
+                        .padding_xy(Size {
+                            width: ROW_PAD,
+                            height: 0.0,
+                        })
+                        .background(if is_current {
+                            ColorToken::SURFACE_HOVER
                         } else {
-                            ColorToken::TEXT_MUTED
-                        },
-                    ))
-                    .on_press(move || star_store.borrow_mut().toggle_star(&star_id)),
-            )
-            .focusable()
-            .accessible_label(name)
-            .on_press(move || {
-                choose_store
-                    .borrow_mut()
-                    .set_engine_option("model", serde_json::Value::String(id.clone()));
-                choose_close.set(true);
-            })
+                            ColorToken::SURFACE
+                        })
+                        .hover(|style| style.background(ColorToken::SURFACE_HOVER))
+                        .corner_radius(7.0)
+                        .child(
+                            panel()
+                                .width(px(26.0))
+                                .height(px(26.0))
+                                .align_items(Align::Center)
+                                .justify_content(Justify::Center)
+                                .background(ColorToken::SURFACE_HOVER)
+                                .corner_radius(6.0)
+                                .child(
+                                    label(tile)
+                                        .text_size(10.0)
+                                        .weight(FontWeight::SEMI_BOLD)
+                                        .text_color(ColorToken::TEXT_MUTED),
+                                ),
+                        )
+                        .child(
+                            column()
+                                .gap(Size {
+                                    width: 0.0,
+                                    height: 2.0,
+                                })
+                                .child(
+                                    row()
+                                        .gap(Size {
+                                            width: 5.0,
+                                            height: 0.0,
+                                        })
+                                        .align_items(Align::Center)
+                                        .child(
+                                            label(name.clone())
+                                                .weight(FontWeight::SEMI_BOLD)
+                                                .text_size(12.0),
+                                        )
+                                        .child(show(
+                                            move || is_current,
+                                            || icon("check", ColorToken::ACCENT, 12.0),
+                                        )),
+                                )
+                                .child(
+                                    label(short_id)
+                                        .text_size(10.5)
+                                        .text_color(ColorToken::TEXT_MUTED),
+                                ),
+                        )
+                        .child(spacer().grow(1.0))
+                        .child(
+                            button("")
+                                .width(px(20.0))
+                                .height(px(20.0))
+                                .padding(px(0.0))
+                                .corner_radius(4.0)
+                                .accessible_label(star_name)
+                                .child(icon(
+                                    if is_starred { "star-fill" } else { "star" },
+                                    if is_starred {
+                                        ColorToken::WARNING
+                                    } else {
+                                        ColorToken::TEXT_MUTED
+                                    },
+                                    14.0,
+                                ))
+                                .on_press(move || star_store.borrow_mut().toggle_star(&star_id)),
+                        ),
+                )
+                .on_press(move || {
+                    choose_store.borrow_mut().set_option("model", &id);
+                    choose_close.set(true);
+                });
+            column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 2.0,
+                })
+                .width(pct(100.0))
+                .child(show(
+                    move || header,
+                    move || section_label(provider_header.clone()),
+                ))
+                .child(row)
         },
     )
     .column()
     .width(pct(100.0));
 
-    card(PICKER_W, PICKER_LIST_H + PICKER_CHROME_H, "Models")
+    // The thinking foot: two side-by-side segments, a note and a button.
+    let thinking_store = Rc::clone(&store);
+    let think_close = close.clone();
+    let mut think_row = row().width(pct(100.0)).gap(Size {
+        width: 6.0,
+        height: 0.0,
+    });
+    if let Some(option) = &thinking {
+        for choice in &option.options {
+            let value = choice.value.clone();
+            let on = value == level;
+            let label_text = level_label(choice);
+            let store = Rc::clone(&thinking_store);
+            let close = think_close.clone();
+            let value_for_press = value.clone();
+            think_row = think_row.child(
+                button("")
+                    .grow(1.0)
+                    .height(px(28.0))
+                    .padding(px(0.0))
+                    .background(if on {
+                        ColorToken::SURFACE_HOVER
+                    } else {
+                        ColorToken::SURFACE
+                    })
+                    .corner_radius(6.0)
+                    .accessible_label(label_text.clone())
+                    .child(
+                        label(label_text)
+                            .weight(if on {
+                                FontWeight::SEMI_BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_size(11.0),
+                    )
+                    .on_press(move || {
+                        store.borrow_mut().set_option("thinking", &value_for_press);
+                        close.set(true);
+                    }),
+            );
+        }
+    }
+    let manage_close = close.clone();
+    let manage = button("")
+        .height(px(28.0))
+        .align_self(Align::Start)
+        .gap(Size {
+            width: 6.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .background(ColorToken::SURFACE_HOVER)
+        .corner_radius(6.0)
+        .accessible_label("Manage providers")
+        .child(icon("settings", ColorToken::TEXT_MUTED, 14.0))
+        .child(label("Manage providers").text_size(11.0))
+        .on_press(move || manage_close.set(true));
+
+    card(MODEL_W, "Models")
         .gap(Size {
             width: 0.0,
-            height: 8.0,
+            height: 4.0,
         })
         .child(search_field(query, "Search models..."))
-        .child(scroll(column().width(pct(100.0)).child(list)).height(px(PICKER_LIST_H)))
+        .child(separator())
+        .child(scroll(list).height(px(PICKER_LIST_H)))
+        .child(separator())
+        .child(
+            column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 6.0,
+                })
+                .padding_xy(Size {
+                    width: 10.0,
+                    height: 0.0,
+                })
+                .child(
+                    row()
+                        .gap(Size {
+                            width: 6.0,
+                            height: 0.0,
+                        })
+                        .align_items(Align::Center)
+                        .child(icon("lightbulb", ColorToken::TEXT_MUTED, 14.0))
+                        .child(label("Thinking level").text_size(11.0)),
+                )
+                .child(think_row)
+                .child(
+                    label(CACHE_NOTE)
+                        .text_size(10.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                )
+                .child(manage),
+        )
 }
 
 /// The owned handles an overlay builder needs, cloned out of [`AppState`]
@@ -684,8 +1172,6 @@ impl PickerState {
 ///
 /// Each popover opens when [`AppState::picker_open`] names it, closes on
 /// Escape and on a press outside, and clears the shared query as it opens.
-/// They are mounted on a zero-sized node because their pills own the toggle
-/// signal and the popover does not need a separate anchor of its own.
 #[must_use]
 pub fn picker_overlays(state: &AppState) -> AnyElement {
     let handles = PickerState::of(state);

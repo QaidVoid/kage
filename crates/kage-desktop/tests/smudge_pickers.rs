@@ -1,18 +1,21 @@
 //! Pure checks for the composer pickers and the fold control.
 //!
 //! The helpers here name the rows a picker shows, the way a query narrows
-//! them, and the signals that decide which popover is open. None of these
-//! need a window or a live reactive runtime.
+//! them, and the labels, key caps and policy words the polished pickers
+//! draw. None of these need a window or a live reactive runtime.
 
 use kage_client::wire::{
     ModelEntry, ModelProvider, SessionConfigKind, SessionConfigOption, SessionConfigSelectOption,
 };
 use kage_desktop::smudge_app::detail::fold_icon_name;
 use kage_desktop::smudge_app::pickers::{
-    PICKER_MODE, PICKER_MODEL, PICKER_PLUS, attachment_labels, attachment_rows, mode_pill_label,
-    mode_rows, mode_value_at, model_pill_label, model_rows, picker_query, star_label,
-    step_highlight, toggle_label, toggle_picker,
+    CACHE_NOTE, PICKER_MODE, PICKER_MODEL, PICKER_PLUS, POLICY_NOTE, attachment_labels,
+    attachment_rows, level_label, mode_icon_name, mode_pill_label, mode_rows, mode_token,
+    mode_value_at, model_pill_label, model_rows, model_short_id, picker_query, plus_mode_labels,
+    plus_mode_rows, policy_grid, provider_tile, star_label, step_highlight, toggle_label,
+    toggle_picker,
 };
+use smudge::core::theme::ColorToken;
 
 /// One select option with `value` and `name`, no description.
 fn choice(value: &str, name: &str) -> SessionConfigSelectOption {
@@ -131,26 +134,86 @@ fn starred_models_lead_the_model_rows_while_the_query_is_empty() {
 }
 
 #[test]
-fn attachment_row_labels_keep_the_egui_order() {
-    assert_eq!(
-        attachment_labels(true),
-        [
-            "Attach file",
-            "Mention",
-            "Commands",
-            "Plan mode",
-            "Swarm mode",
-        ]
-    );
-    assert_eq!(
-        attachment_labels(false),
-        ["Attach file", "Mention", "Commands", "Plan mode"]
-    );
-    let rows = attachment_rows(false);
-    assert_eq!(rows[0].icon, "plus");
+fn plus_attach_rows_have_the_new_labels_and_keycaps() {
+    assert_eq!(attachment_labels(), ["Files", "Mention", "Commands"]);
+    let rows = attachment_rows();
+    assert_eq!(rows[0].icon, "paperclip");
+    assert_eq!(rows[0].keycap, "drop");
     assert_eq!(rows[1].icon, "at-sign");
+    assert_eq!(rows[1].keycap, "@");
     assert_eq!(rows[2].icon, "slash");
-    assert_eq!(rows[3].icon, "pen-line");
+    assert_eq!(rows[2].keycap, "/");
+}
+
+#[test]
+fn plus_mode_rows_have_the_new_labels_and_descriptions() {
+    assert_eq!(plus_mode_labels(), ["Goal", "Plan", "Swarm"]);
+    let rows = plus_mode_rows(false, false, false, false);
+    assert_eq!(rows[0].icon, "target");
+    assert_eq!(rows[0].description, "Set a goal to keep pursuing");
+    assert_eq!(rows[0].keycap, "none");
+    assert_eq!(rows[1].icon, "pen-line");
+    assert_eq!(rows[1].description, "Turn plan mode on");
+    assert_eq!(rows[1].keycap, "off");
+    assert_eq!(rows[2].icon, "waypoints");
+    assert_eq!(rows[2].description, "The agent sent no swarm option");
+    assert_eq!(rows[2].keycap, "");
+
+    let on = plus_mode_rows(true, true, true, true);
+    assert_eq!(on[0].keycap, "set");
+    assert_eq!(on[1].description, "Turn plan mode off");
+    assert_eq!(on[1].keycap, "on");
+    assert_eq!(on[2].description, "Turn swarm mode off");
+    assert_eq!(on[2].keycap, "on");
+}
+
+#[test]
+fn mode_icons_and_tokens_name_the_reference_glyphs() {
+    assert_eq!(mode_icon_name("default"), "shield");
+    assert_eq!(mode_icon_name("ask"), "hand");
+    assert_eq!(mode_icon_name("allow"), "shield-check");
+    assert_eq!(mode_icon_name("deny"), "eye");
+    assert_eq!(mode_token("default"), ColorToken::SUCCESS);
+    assert_eq!(mode_token("allow"), ColorToken::SUCCESS);
+    assert_eq!(mode_token("ask"), ColorToken::WARNING);
+    assert_eq!(mode_token("deny"), ColorToken::ERROR);
+}
+
+#[test]
+fn policy_grid_names_three_columns_of_two_with_the_reference_words() {
+    let default = policy_grid("default");
+    assert_eq!(default.len(), 6);
+    assert_eq!(default[0].0, "RUNS AND SEARCH");
+    assert_eq!(default[0].1, "runs");
+    assert_eq!(default[1].0, "EDITS AND WRITES");
+    assert_eq!(default[3].0, "WEB FETCH");
+    assert_eq!(default[5].0, "MCP TOOLS");
+    assert_eq!(default[5].1, "asks first");
+    let deny = policy_grid("deny");
+    assert_eq!(deny[1].1, "refused");
+    assert_eq!(deny[1].2, ColorToken::ERROR);
+    let allow = policy_grid("allow");
+    assert!(allow.iter().all(|(_, word, _)| *word == "runs"));
+    assert!(policy_grid("unknown").is_empty());
+    assert_eq!(
+        POLICY_NOTE,
+        "Rules in config.toml still apply on top, and a configured deny refuses in every mode."
+    );
+}
+
+#[test]
+fn model_tiles_and_short_ids_match_the_reference_rows() {
+    assert_eq!(provider_tile("Z.ai coding plan"), "ZA");
+    assert_eq!(provider_tile("zai-coding-plan"), "ZA");
+    assert_eq!(provider_tile("OpenAI"), "OP");
+    assert_eq!(model_short_id("zai-coding-plan/glm-4.7"), "glm-4.7");
+    assert_eq!(model_short_id("glm-5"), "glm-5");
+    assert_eq!(level_label(&choice("default", "auto")), "Auto");
+    assert_eq!(level_label(&choice("high", "high")), "High");
+    assert_eq!(
+        CACHE_NOTE,
+        "Switching the model or thinking level mid-session invalidates the prompt cache."
+    );
 }
 
 #[test]
@@ -189,8 +252,8 @@ fn permission_value_extraction_names_the_selected_row() {
 
 #[test]
 fn star_toggle_label_names_the_model_and_its_state() {
-    assert_eq!(star_label("GPT-5", false), "Star GPT-5");
-    assert_eq!(star_label("GPT-5", true), "Unstar GPT-5");
+    assert_eq!(star_label("GLM 4.7", false), "Star GLM 4.7");
+    assert_eq!(star_label("GLM 4.7", true), "Unstar GLM 4.7");
 }
 
 #[test]

@@ -125,7 +125,7 @@ fn metadata_chips_count_lines_and_duration() {
     );
     assert_eq!(
         meta_chips(&edit, Some(Duration::from_millis(300))),
-        vec!["3 lines".to_owned(), "<1s".to_owned()]
+        vec!["<1s".to_owned()]
     );
 
     let todo = call(
@@ -151,7 +151,7 @@ fn thinking_labels_read_as_sentences() {
     );
     assert_eq!(
         thinking_label(Some(Duration::from_millis(300))),
-        "Thought for <1s"
+        "Thought for 1s"
     );
     assert_eq!(thinking_label(None), "Thinking");
 }

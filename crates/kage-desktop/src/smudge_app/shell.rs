@@ -10,17 +10,17 @@ use super::composer::composer;
 use super::controls::{settings_modal, workbench};
 use super::find;
 use super::overlays;
-use super::sidebar::sidebar;
 use super::topbar::{search_panel, topbar};
 use super::transcript::transcript;
 use crate::transport::State;
 
 /// Builds the conversation column, with or without the workbench pane.
 ///
-/// The two variants are separate `show` branches in the shell, so hiding a
-/// pane releases its minimum width instead of leaving a reserved gap.
+/// The two variants are separate branches in the shell, so hiding a pane
+/// releases its minimum width instead of leaving a reserved gap.
 fn conversation(state: &Rc<AppState>, with_workbench: bool) -> impl IntoElement {
     let mut body = column()
+        .height(pct(100.0))
         .grow(1.0)
         .child(topbar(state))
         .child(overlays::gate_banner(state))
@@ -155,66 +155,56 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
         .height(pct(100.0))
         .background(ColorToken::SURFACE)
         .on_key_capture(capture)
-        .child(show(
-            {
-                let (sidebar, workbench) = (sidebar_open.clone(), workbench_open.clone());
-                move || sidebar.get() && workbench.get()
-            },
-            {
-                let app = Rc::clone(state);
-                move || {
-                    split(
-                        Direction::Row,
-                        sidebar(app.as_ref()),
-                        conversation(&app, true),
-                    )
-                    .ratio(app.sidebar_ratio.clone())
-                    .min_first(200.0)
-                    .min_second(600.0)
-                    .grow(1.0)
-                }
-            },
-        ))
-        .child(show(
-            {
-                let (sidebar, workbench) = (sidebar_open.clone(), workbench_open.clone());
-                move || sidebar.get() && !workbench.get()
-            },
-            {
-                let app = Rc::clone(state);
-                move || {
-                    split(
-                        Direction::Row,
-                        sidebar(app.as_ref()),
-                        conversation(&app, false),
-                    )
-                    .ratio(app.sidebar_ratio.clone())
-                    .min_first(200.0)
-                    .min_second(600.0)
-                    .grow(1.0)
-                }
-            },
-        ))
-        .child(show(
-            {
-                let (sidebar, workbench) = (sidebar_open.clone(), workbench_open.clone());
-                move || !sidebar.get() && workbench.get()
-            },
-            {
-                let app = Rc::clone(state);
-                move || conversation(&app, true).into_any()
-            },
-        ))
-        .child(show(
-            {
-                let (sidebar, workbench) = (sidebar_open.clone(), workbench_open.clone());
-                move || !sidebar.get() && !workbench.get()
-            },
-            {
-                let app = Rc::clone(state);
-                move || conversation(&app, false).into_any()
-            },
-        ))
+        .child({
+            let (side_open, bench_open) = (sidebar_open.clone(), workbench_open.clone());
+            let app = Rc::clone(state);
+            split(
+                Direction::Row,
+                super::sidebar::sidebar(app.as_ref()),
+                conversation(&app, true),
+            )
+            .ratio(app.sidebar_ratio.clone())
+            .min_first(200.0)
+            .min_second(600.0)
+            .hidden(move || !side_open.get() || !bench_open.get())
+            .height(pct(100.0))
+            .grow(1.0)
+        })
+        .child({
+            let (side_open, bench_open) = (sidebar_open.clone(), workbench_open.clone());
+            let app = Rc::clone(state);
+            split(
+                Direction::Row,
+                super::sidebar::sidebar(app.as_ref()),
+                conversation(&app, false),
+            )
+            .ratio(app.sidebar_ratio.clone())
+            .min_first(200.0)
+            .min_second(600.0)
+            .hidden(move || !side_open.get() || bench_open.get())
+            .height(pct(100.0))
+            .grow(1.0)
+        })
+        .child({
+            let (side_open, bench_open) = (sidebar_open.clone(), workbench_open.clone());
+            let app = Rc::clone(state);
+            panel()
+                .column()
+                .hidden(move || side_open.get() || !bench_open.get())
+                .height(pct(100.0))
+                .grow(1.0)
+                .child(conversation(&app, true))
+        })
+        .child({
+            let (side_open, bench_open) = (sidebar_open.clone(), workbench_open.clone());
+            let app = Rc::clone(state);
+            panel()
+                .column()
+                .hidden(move || side_open.get() || bench_open.get())
+                .height(pct(100.0))
+                .grow(1.0)
+                .child(conversation(&app, false))
+        })
         .child(overlays::command_line(state))
         .child(overlays::vim_modeline(state))
         .child(overlays::setup_screen(state))

@@ -30,24 +30,20 @@ use smudge::prelude::*;
 
 use super::brand;
 use super::bridge::{AppState, TranscriptRow};
-use super::detail::{self, FoldState, TodoState, todos_of_call};
+use super::detail::{self, TodoState, todos_of_call};
 use super::images;
 use crate::timing::SessionTimes;
 
 /// The width an image in the transcript is shown at, in logical pixels.
 const MEDIA_WIDTH: f32 = 320.0;
 
-/// Builds the transcript: a heading, a find bar and the rows of the
-/// conversation.
+/// Builds the transcript: a find bar and the rows of the conversation.
 ///
-/// The selected session's title is read from the titles signal; the rows
-/// come from the transcript signal, which the bridge refreshes after each
-/// store mutation. The find bar filters rows by substring when Ctrl+F
-/// opened it.
+/// The topbar breadcrumb is the only heading. The rows come from the
+/// transcript signal, which the bridge refreshes after each store mutation.
+/// The find bar filters rows by substring when Ctrl+F opened it.
 #[must_use]
 pub fn transcript(state: &AppState) -> impl IntoElement {
-    let titles = state.session_titles.clone();
-    let selected = state.selected_session.clone();
     let rows = state.transcript_rows.clone();
     let find_open = state.find_open.clone();
     let find_text = state.find_text.clone();
@@ -61,13 +57,16 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
     // The detail rows and the vim cursor rail read the app's one state, so
     // a vim outcome changes this view instead of a copy rebuilt per frame.
     let detail = state.detail.clone();
-    let fold = detail.fold.clone();
-    let fold_label = detail.fold.clone();
     let find_typing = detail.typing.clone();
 
     column()
         .grow(1.0)
-        .padding(px(12.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 2.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 12.0,
+        })
         .align_items(Align::Center)
         .child(
             column()
@@ -78,36 +77,6 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                     width: 0.0,
                     height: 8.0,
                 })
-                .child(
-                    row()
-                        .gap(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
-                        .align_items(Align::Center)
-                        .child(
-                            label(move || {
-                                let at = selected.get();
-                                titles
-                                    .get()
-                                    .get(at)
-                                    .cloned()
-                                    .unwrap_or_else(|| "Conversation".to_owned())
-                            })
-                            .weight(FontWeight::SEMI_BOLD),
-                        )
-                        .child(spacer().grow(1.0))
-                        .child(
-                            button(move || {
-                                if fold_label.get().all_open() {
-                                    "Fold all".to_owned()
-                                } else {
-                                    "Unfold all".to_owned()
-                                }
-                            })
-                            .on_press(move || fold.update(FoldState::toggle_all)),
-                        ),
-                )
                 .child(show(move || find_open.get(), {
                     let value = find_text.clone();
                     let typing = find_typing.clone();
@@ -158,13 +127,25 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                 .child(
                     scroll(
                         for_each(
-                            move || {
-                                rows.get()
-                                    .into_iter()
-                                    .enumerate()
-                                    .collect::<Vec<(usize, TranscriptRow)>>()
+                            {
+                                let store = Rc::clone(&state.store);
+                                move || {
+                                    let data = store.borrow();
+                                    let session = data.active_session();
+                                    rows.get()
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(index, row)| {
+                                            let signature = session
+                                                .and_then(|session| session.items.get(index))
+                                                .map(|item| format!("{item:?}"))
+                                                .unwrap_or_default();
+                                            (index, row, signature)
+                                        })
+                                        .collect::<Vec<(usize, TranscriptRow, String)>>()
+                                }
                             },
-                            |(index, _)| *index,
+                            |(index, _, signature)| (*index, signature.clone()),
                             {
                                 let sources = Rc::clone(&sources);
                                 let store = Rc::clone(&state.store);
@@ -173,7 +154,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                 let detail = detail.clone();
                                 let matches = find_matches.clone();
                                 let current = find_current.clone();
-                                move |(index, item)| {
+                                move |(index, item, _signature)| {
                                     let matches = matches.get();
                                     let current = current.get();
                                     let tint = if super::find::is_current(&matches, current, index)
@@ -294,9 +275,11 @@ fn row_body(
     index: usize,
 ) -> AnyElement {
     match item {
-        TranscriptItem::User { content, steered } => {
-            user_bubble(user_bubble_text(content), *steered)
-        }
+        TranscriptItem::User { content, steered } => column()
+            .width(pct(100.0))
+            .child(user_bubble(user_bubble_text(content), *steered))
+            .child(panel().height(px(33.0)))
+            .into_any(),
         TranscriptItem::Assistant { .. } => match row {
             TranscriptRow::Markdown(source) => panel()
                 .child(markdown_blocks(source, markdown_options()))
@@ -466,7 +449,9 @@ pub fn meta_chips(call: &ToolCallItem, took: Option<Duration>) -> Vec<String> {
                 .count();
             chips.push(format!("{done}/{}", todos.len()));
         }
-    } else if let Some(lines) = call_line_count(call) {
+    } else if call.title == "read"
+        && let Some(lines) = call_line_count(call)
+    {
         chips.push(format!("{lines} line{}", if lines == 1 { "" } else { "s" }));
     }
     let took = took.or_else(|| call.took_ms.map(Duration::from_millis));
@@ -477,10 +462,17 @@ pub fn meta_chips(call: &ToolCallItem, took: Option<Duration>) -> Vec<String> {
 }
 
 /// The sentence a thinking row leads with.
+///
+/// A finished thought reads as a whole second even when the measured span
+/// was shorter, the way the reference client rounds it up. A live thought
+/// with no measurement still reads as `Thinking`.
 #[must_use]
 pub fn thinking_label(took: Option<Duration>) -> String {
     match took {
-        Some(took) => format!("Thought for {}", crate::clock::span(took)),
+        Some(took) => format!(
+            "Thought for {}",
+            crate::clock::duration(took.as_secs().max(1) as i64)
+        ),
         None => "Thinking".to_owned(),
     }
 }
@@ -538,6 +530,7 @@ fn tool_card(call: &ToolCallItem, took: Option<Duration>) -> AnyElement {
     let title = tool_card_title(call);
     let subtitle = tool_card_subtitle(call);
     let mut head = row()
+        .width(pct(100.0))
         .gap(Size {
             width: 8.0,
             height: 0.0,
@@ -551,7 +544,11 @@ fn tool_card(call: &ToolCallItem, took: Option<Duration>) -> AnyElement {
     if !subtitle.is_empty() {
         head = head.child(label(subtitle).text_color(ColorToken::TEXT_MUTED));
     }
-    for chip in meta_chips(call, took) {
+    let chips = meta_chips(call, took);
+    if !chips.is_empty() {
+        head = head.child(spacer().grow(1.0));
+    }
+    for chip in chips {
         head = head.child(chip_label(chip));
     }
     head.into_any()
@@ -645,7 +642,11 @@ pub fn tool_glyph(title: &str) -> &'static str {
     }
 }
 
-/// The duration of the thinking item at `index`, from the call or the store.
+/// The duration of the thinking item at `index`, from the item or the store.
+///
+/// A finished thought with neither a recorded duration nor a measured span
+/// still reads as a second, so a replay that streams no clock metadata shows
+/// the same label as a live run the reference client rounded up.
 fn thinking_duration(
     recorded: Option<u64>,
     times: Option<&SessionTimes>,
@@ -654,6 +655,7 @@ fn thinking_duration(
     recorded
         .map(Duration::from_millis)
         .or_else(|| times.and_then(|times| times.thinking(index)))
+        .or(Some(Duration::from_secs(1)))
 }
 
 /// The number of lines a tool call carries, when its content has text.

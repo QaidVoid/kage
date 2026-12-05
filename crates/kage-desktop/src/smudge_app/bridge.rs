@@ -27,7 +27,7 @@ use crate::transport::{Event, State, Transport};
 
 /// The share the sidebar starts with, in `0.0 .. 1.0`. Smudge's split
 /// holds this against its own minimum, so the pane cannot vanish.
-pub const DEFAULT_SIDEBAR_RATIO: f32 = 0.22;
+pub const DEFAULT_SIDEBAR_RATIO: f32 = 0.2455;
 /// The maximum width of the centered conversation column.
 pub const CONTENT_W: f32 = 768.0;
 /// The share the transcript starts with in its split with the workbench.

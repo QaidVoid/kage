@@ -80,7 +80,7 @@ pub fn theme_for(dark: bool) -> Theme {
             Color::rgb(26, 20, 46),
             Color::rgb(90, 82, 108),
             Color::rgb(168, 88, 15),
-            Color::rgb(206, 198, 218),
+            Color::rgb(226, 222, 232),
             Color::rgb(131, 100, 9),
         )
     };

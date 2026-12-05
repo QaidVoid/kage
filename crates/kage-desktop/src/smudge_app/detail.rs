@@ -858,8 +858,9 @@ fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
     let open = move || fold_open.get().is_open(index);
     // The egui row places a 14px chevron with a small gap before the verb:
     // [chevron] Updated todos 1/3. No button chrome and no extra padding.
-    let mut card = column().gap(CARD_GAP).child(
+    let mut card = column().width(pct(100.0)).gap(CARD_GAP).child(
         row()
+            .width(pct(100.0))
             .gap(Size {
                 width: 4.0,
                 height: 0.0,
@@ -882,6 +883,12 @@ fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
                     })
             })
             .child(label("Updated todos"))
+            .child(
+                label("Patch")
+                    .text_size(11.0)
+                    .text_color(ColorToken::TEXT_MUTED),
+            )
+            .child(spacer().grow(1.0))
             .child(
                 panel()
                     .padding_xy(Size {

@@ -22,7 +22,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BRAND_SIZE: f32 = 16.0;
 
 /// The sidebar's width and the horizontal padding its rows share.
-pub const SIDEBAR_WIDTH: f32 = 200.0;
+pub const SIDEBAR_WIDTH: f32 = 270.0;
 pub const PAD_X: f32 = 12.0;
 
 /// Every row's height, as the egui crop draws it.

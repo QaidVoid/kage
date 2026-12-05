@@ -140,7 +140,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let input = text_area_document(text.clone())
         .focus_target(&state.composer_focus)
         .placeholder(COMPOSER_PLACEHOLDER)
-        .min_lines(1)
+        .min_lines(2)
         .on_key_first(move |event| {
             if event.pressed
                 && event.key == Key::Enter
@@ -381,6 +381,13 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                                 .child(
                                     label(move || progress_text().unwrap_or_default())
                                         .text_size(12.0),
+                                )
+                                .child(
+                                    panel()
+                                        .width(px(20.0))
+                                        .height(px(4.0))
+                                        .background(Color::rgb(120, 190, 130))
+                                        .corner_radius(2.0),
                                 ),
                         )
                     }

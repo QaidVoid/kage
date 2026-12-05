@@ -134,13 +134,6 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
             bottom: 0.0,
             left: 16.0,
         })
-        .border_edges(smudge::core::style::Edges {
-            top: 0.0,
-            right: 0.0,
-            bottom: 1.0,
-            left: 0.0,
-        })
-        .border_color(ColorToken::BORDER)
         .child(
             label(move || {
                 let store = store.borrow();

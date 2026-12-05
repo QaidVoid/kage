@@ -818,35 +818,26 @@ fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
     let fold_open = view.fold.clone();
     let cursor = view.cursor.clone();
     let open = move || fold_open.get().is_open(index);
-    let mut card = panel()
-        .column()
-        .gap(CARD_GAP)
-        .padding(px(8.0))
-        .background(ColorToken::SURFACE)
-        .corner_radius(6.0)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .child(
-            row()
-                .gap(ROW_GAP)
-                .align_items(Align::Center)
-                .child(
-                    button(move || {
-                        if open() {
-                            "v".to_owned()
-                        } else {
-                            ">".to_owned()
-                        }
-                    })
-                    .on_press(move || {
-                        cursor.set(Some(index));
-                        fold.update(|state| state.toggle(index));
-                    }),
-                )
-                .child(label("Updated todos").weight(FontWeight::SEMI_BOLD))
-                .child(spacer().grow(1.0))
-                .child(label(format!("{done}/{}", todos.len())).text_color(ColorToken::TEXT_MUTED)),
-        );
+    let mut card = column().gap(CARD_GAP).child(
+        row()
+            .gap(ROW_GAP)
+            .align_items(Align::Center)
+            .child(
+                button(move || {
+                    if open() {
+                        "v".to_owned()
+                    } else {
+                        ">".to_owned()
+                    }
+                })
+                .on_press(move || {
+                    cursor.set(Some(index));
+                    fold.update(|state| state.toggle(index));
+                }),
+            )
+            .child(label("Updated todos").weight(FontWeight::SEMI_BOLD))
+            .child(label(format!("{done}/{}", todos.len())).text_color(ColorToken::TEXT_MUTED)),
+    );
     let fold_list = view.fold.clone();
     let entries = todos.to_vec();
     card = card.child(show(

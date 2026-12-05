@@ -537,20 +537,10 @@ fn tool_card(call: &ToolCallItem, took: Option<Duration>) -> AnyElement {
     if !subtitle.is_empty() {
         head = head.child(label(subtitle).text_color(ColorToken::TEXT_MUTED));
     }
-    head = head.child(spacer().grow(1.0));
     for chip in meta_chips(call, took) {
         head = head.child(chip_label(chip));
     }
-    row()
-        .width(pct(100.0))
-        .padding_xy(Size {
-            width: 4.0,
-            height: 3.0,
-        })
-        .corner_radius(6.0)
-        .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-        .child(head)
-        .into_any()
+    head.into_any()
 }
 
 /// One rounded metadata chip on a tool row.

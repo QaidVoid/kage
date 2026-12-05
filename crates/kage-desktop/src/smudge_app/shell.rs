@@ -11,8 +11,37 @@ use super::controls::{settings_modal, workbench};
 use super::find;
 use super::overlays;
 use super::sidebar::sidebar;
+use super::topbar::{search_panel, topbar};
 use super::transcript::transcript;
 use crate::transport::State;
+
+/// Builds the conversation column, with or without the workbench pane.
+///
+/// The two variants are separate `show` branches in the shell, so hiding a
+/// pane releases its minimum width instead of leaving a reserved gap.
+fn conversation(state: &Rc<AppState>, with_workbench: bool) -> impl IntoElement {
+    let mut body = column().grow(1.0).child(overlays::find_bar(state)).child({
+        let search = state.search_open.clone();
+        let app = Rc::clone(state);
+        show(
+            move || search.get(),
+            move || search_panel(app.as_ref()).into_any(),
+        )
+    });
+    if with_workbench {
+        body = body.child(
+            split(Direction::Row, transcript(state), workbench(state))
+                .ratio(state.workbench_ratio.clone())
+                .min_first(360.0)
+                .min_second(240.0)
+                .grow(1.0),
+        );
+    } else {
+        body = body.child(transcript(state));
+    }
+    body.child(composer(state))
+        .child(overlays::welcome_pane(state))
+}
 
 /// Builds the whole window: a top bar, the split panes and the modal layer.
 ///
@@ -21,11 +50,7 @@ use crate::transport::State;
 /// composer its own row beneath it. Both splits hold their minimum widths so
 /// neither pane can be squeezed out of view.
 #[must_use]
-pub fn shell(state: &AppState) -> impl IntoElement {
-    let open = state.settings_open.clone();
-    let row_titles = state.session_titles.clone();
-    let selected = state.selected_session.clone();
-
+pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
     let effect_lines = state.transcript_lines.clone();
     let effect_query = state.find_query.clone();
     let effect_matches = state.find_matches.clone();
@@ -111,58 +136,75 @@ pub fn shell(state: &AppState) -> impl IntoElement {
         Handled::Yes
     };
 
-    let conversation = column()
-        .grow(1.0)
-        .child(overlays::find_bar(state))
-        .child(
-            split(Direction::Row, transcript(state), workbench(state))
-                .ratio(state.workbench_ratio.clone())
-                .min_first(360.0)
-                .min_second(240.0)
-                .grow(1.0),
-        )
-        .child(composer(state))
-        .child(overlays::welcome_pane(state));
+    let sidebar_open = state.sidebar_open.clone();
+    let workbench_open = state.workbench_open.clone();
 
     column()
         .width(pct(100.0))
         .height(pct(100.0))
         .on_key_capture(capture)
-        .child(
-            row()
-                .gap(Size {
-                    width: 12.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .padding(px(10.0))
-                .child(label("kage").weight(FontWeight::BOLD))
-                .child(
-                    label(move || {
-                        let at = selected.get();
-                        row_titles
-                            .get()
-                            .get(at)
-                            .cloned()
-                            .unwrap_or_else(|| String::new())
-                    })
-                    .text_color(ColorToken::TEXT_MUTED),
-                )
-                .child(spacer().grow(1.0))
-                .child(button("New session"))
-                .child({
-                    let open = open.clone();
-                    button("Settings").on_press(move || open.set(true))
-                }),
-        )
+        .child(topbar(state))
         .child(overlays::gate_banner(state))
-        .child(
-            split(Direction::Row, sidebar(state), conversation)
-                .ratio(state.sidebar_ratio.clone())
-                .min_first(200.0)
-                .min_second(600.0)
-                .grow(1.0),
-        )
+        .child(show(
+            {
+                let (sidebar, workbench) = (sidebar_open.clone(), workbench_open.clone());
+                move || sidebar.get() && workbench.get()
+            },
+            {
+                let app = Rc::clone(state);
+                move || {
+                    split(
+                        Direction::Row,
+                        sidebar(app.as_ref()),
+                        conversation(&app, true),
+                    )
+                    .ratio(app.sidebar_ratio.clone())
+                    .min_first(200.0)
+                    .min_second(600.0)
+                    .grow(1.0)
+                }
+            },
+        ))
+        .child(show(
+            {
+                let (sidebar, workbench) = (sidebar_open.clone(), workbench_open.clone());
+                move || sidebar.get() && !workbench.get()
+            },
+            {
+                let app = Rc::clone(state);
+                move || {
+                    split(
+                        Direction::Row,
+                        sidebar(app.as_ref()),
+                        conversation(&app, false),
+                    )
+                    .ratio(app.sidebar_ratio.clone())
+                    .min_first(200.0)
+                    .min_second(600.0)
+                    .grow(1.0)
+                }
+            },
+        ))
+        .child(show(
+            {
+                let (sidebar, workbench) = (sidebar_open.clone(), workbench_open.clone());
+                move || !sidebar.get() && workbench.get()
+            },
+            {
+                let app = Rc::clone(state);
+                move || conversation(&app, true).into_any()
+            },
+        ))
+        .child(show(
+            {
+                let (sidebar, workbench) = (sidebar_open.clone(), workbench_open.clone());
+                move || !sidebar.get() && !workbench.get()
+            },
+            {
+                let app = Rc::clone(state);
+                move || conversation(&app, false).into_any()
+            },
+        ))
         .child(overlays::command_line(state))
         .child(overlays::vim_modeline(state))
         .child(overlays::setup_screen(state))

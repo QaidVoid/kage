@@ -24,6 +24,7 @@ pub mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
+pub mod topbar;
 pub mod transcript;
 pub mod vim;
 pub mod workbench;
@@ -459,7 +460,7 @@ pub fn run_commands(store: &mut Store) {
 
 /// The root element, exposed for headless builds of the tree.
 #[must_use]
-pub fn root_view(state: &AppState) -> impl IntoElement {
+pub fn root_view(state: &Rc<AppState>) -> impl IntoElement {
     shell::shell(state)
 }
 

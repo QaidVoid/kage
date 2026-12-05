@@ -183,6 +183,18 @@ pub struct AppState {
     pub composer_text: RwSignal<smudge::text::TextDocument>,
     /// Whether the find bar shows.
     pub find_open: RwSignal<bool>,
+    /// Whether the chrome's search panel shows. The Search action sets this
+    /// beside the transcript's find bar so the keycap and the panel agree.
+    pub search_open: RwSignal<bool>,
+    /// Whether the session action menu is open. The menu widget keeps its
+    /// own open signal; this handle lets the shell close it from a shortcut.
+    pub session_menu_open: RwSignal<bool>,
+    /// Whether the sidebar pane is visible. The topbar's panel toggle sets
+    /// it, and the shell swaps the split for one without the sidebar.
+    pub sidebar_open: RwSignal<bool>,
+    /// Whether the workbench pane is visible. The topbar's panel toggle sets
+    /// it, and the shell swaps the split for one without the workbench.
+    pub workbench_open: RwSignal<bool>,
     /// The text the find bar filters by.
     pub find_text: RwSignal<String>,
     /// The query this shell's find bar searches with. Kept apart from
@@ -318,6 +330,10 @@ impl AppState {
             selected_session: RwSignal::new(0),
             composer_text: RwSignal::new(smudge::text::TextDocument::default()),
             find_open: RwSignal::new(false),
+            search_open: RwSignal::new(false),
+            session_menu_open: RwSignal::new(false),
+            sidebar_open: RwSignal::new(true),
+            workbench_open: RwSignal::new(true),
             find_text: RwSignal::new(String::new()),
             find_query: RwSignal::new(String::new()),
             find_panel_open: RwSignal::new(false),

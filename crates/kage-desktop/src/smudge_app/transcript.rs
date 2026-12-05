@@ -9,8 +9,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use base64::Engine as _;
+use kage_client::wire::{ContentBlock, NoticeTone, ToolCallContent, TurnReason};
+use kage_client::{ToolCallItem, TranscriptItem};
+use serde_json::Value;
 use smudge::image::{ImageSource, LoadState};
 use smudge::markdown::{MarkdownOptions, markdown_blocks};
 
@@ -25,8 +29,9 @@ pub(crate) fn markdown_options() -> MarkdownOptions {
 use smudge::prelude::*;
 
 use super::bridge::{AppState, TranscriptRow};
-use super::detail::{self, FoldState};
+use super::detail::{self, FoldState, TodoState, todos_of_call};
 use super::images;
+use crate::timing::SessionTimes;
 
 /// The width an image in the transcript is shown at, in logical pixels.
 const MEDIA_WIDTH: f32 = 320.0;
@@ -186,17 +191,26 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                             // base64 blob; the image below carries it, so the
                             // dump is not shown.
                             let media_only = is_media_item(&data, index);
-                            let mut body = column().gap(Size {
+                            let session = data.active_session();
+                            let times = session.and_then(|session| data.timings(&session.id));
+                            let store_item = session.and_then(|session| session.items.get(index));
+                            let mut body = column().grow(1.0).gap(Size {
                                 width: 0.0,
                                 height: 6.0,
                             });
                             if !media_only {
-                                body = body.child(match item {
-                                    TranscriptRow::Plain(text) => panel().child(label(text)),
-                                    TranscriptRow::Markdown(source) => {
-                                        panel().child(markdown_blocks(&source, markdown_options()))
-                                    }
-                                });
+                                if let Some(store_item) = store_item {
+                                    body = body.child(row_body(store_item, &item, times, index));
+                                } else {
+                                    body = body.child(match item {
+                                        TranscriptRow::Plain(text) => {
+                                            panel().child(label(text)).into_any()
+                                        }
+                                        TranscriptRow::Markdown(source) => panel()
+                                            .child(markdown_blocks(&source, markdown_options()))
+                                            .into_any(),
+                                    });
+                                }
                             }
                             for (mime, data) in media {
                                 body = body.child(media_view(mime, data, &sources));
@@ -205,6 +219,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                             // gets one here so the vim cursor marks it too.
                             let cursor = detail.cursor.clone();
                             let marked = row()
+                                .width(pct(100.0))
                                 .gap(Size {
                                     width: 4.0,
                                     height: 0.0,
@@ -249,6 +264,466 @@ fn tinted(tint: Option<ColorToken>, row: AnyElement) -> AnyElement {
         .background(color)
         .child(row)
         .into_any()
+}
+
+/// The body of one transcript item, in the shape its kind calls for.
+///
+/// A user turn is a right-aligned bubble, a tool call a compact card with
+/// its metadata chips, a thought a muted block, and a turn end the small
+/// timestamp footer the store timed. Assistant text keeps the markdown
+/// view. A media item draws nothing here because its pixels follow.
+fn row_body(
+    item: &TranscriptItem,
+    row: &TranscriptRow,
+    times: Option<&SessionTimes>,
+    index: usize,
+) -> AnyElement {
+    match item {
+        TranscriptItem::User { content, steered } => {
+            user_bubble(user_bubble_text(content), *steered)
+        }
+        TranscriptItem::Assistant { .. } => match row {
+            TranscriptRow::Markdown(source) => panel()
+                .child(markdown_blocks(source, markdown_options()))
+                .into_any(),
+            TranscriptRow::Plain(text) => label(text.clone()).into_any(),
+        },
+        TranscriptItem::Thinking { text, took_ms } => {
+            thinking_row(text, thinking_duration(*took_ms, times, index))
+        }
+        TranscriptItem::ToolCall(call) => {
+            tool_card(call, times.and_then(|times| times.tool(index)))
+        }
+        TranscriptItem::TurnEnd {
+            reason,
+            at,
+            took_ms,
+        } => {
+            // A tool-call boundary is not the end of the user's turn, so it
+            // shows nothing. The run end carries the timestamp footer.
+            if *reason == Some(TurnReason::ToolCalls) {
+                return column().into_any();
+            }
+            let end = times.and_then(|times| times.run_end(index));
+            let (at, took) = match end {
+                Some(end) => (Some(end.at), Some(end.took)),
+                None => (*at, took_ms.map(Duration::from_millis)),
+            };
+            match turn_footer_label(at, took) {
+                Some(text) => label(text)
+                    .text_size(11.0)
+                    .text_color(ColorToken::TEXT_MUTED)
+                    .into_any(),
+                None => column().into_any(),
+            }
+        }
+        TranscriptItem::Notice { tone, text } => notice_row(*tone, text),
+        TranscriptItem::Compaction {
+            kept,
+            before,
+            after,
+            summarized,
+            ..
+        } => compaction_row(*kept, *before, *after, *summarized),
+        TranscriptItem::Decision {
+            subject,
+            label,
+            allowed,
+            feedback,
+        } => decision_row(subject, label, *allowed, feedback.as_deref()),
+        TranscriptItem::Media { .. } => column().into_any(),
+        TranscriptItem::Plan { .. } => match row {
+            TranscriptRow::Markdown(source) => panel()
+                .child(markdown_blocks(source, markdown_options()))
+                .into_any(),
+            TranscriptRow::Plain(text) => label(text.clone()).into_any(),
+        },
+    }
+}
+
+/// The text of a user turn: its text blocks, one per line.
+#[must_use]
+pub fn user_bubble_text(content: &[ContentBlock]) -> String {
+    content
+        .iter()
+        .filter_map(ContentBlock::as_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The tint behind a user bubble.
+pub const USER_BUBBLE_BACKGROUND: ColorToken = ColorToken::SURFACE_HOVER;
+
+/// The side a user bubble sits on.
+#[must_use]
+pub fn user_bubble_align() -> Align {
+    Align::End
+}
+
+/// A user turn as a right-aligned rounded bubble on a tint.
+fn user_bubble(text: String, steered: bool) -> AnyElement {
+    let mut bubble = panel()
+        .max_width(pct(85.0))
+        .padding_xy(Size {
+            width: 14.0,
+            height: 9.0,
+        })
+        .background(if steered {
+            ColorToken::SURFACE
+        } else {
+            USER_BUBBLE_BACKGROUND
+        })
+        .corner_radius(12.0)
+        .child(label(text).text_color(ColorToken::TEXT));
+    if steered {
+        bubble = bubble.border(1.0).border_color(ColorToken::BORDER);
+    }
+    row()
+        .width(pct(100.0))
+        .justify_content(Justify::End)
+        .child(bubble)
+        .into_any()
+}
+
+/// The title a tool card shows: the verb and the thing it acted on.
+#[must_use]
+pub fn tool_card_title(call: &ToolCallItem) -> String {
+    let title = call.title.trim();
+    let target = tool_target(call);
+    let with_target = |verb: &str| {
+        if target.is_empty() {
+            verb.to_owned()
+        } else {
+            format!("{verb} {target}")
+        }
+    };
+    match title {
+        "read" => with_target("Read"),
+        "edit" => with_target("Edited"),
+        "write" => with_target("Wrote"),
+        "shell" => with_target("Ran"),
+        "grep" | "find" => with_target("Searched"),
+        "ls" => with_target("Listed"),
+        "web_search" => "Searched the web".to_owned(),
+        "web_fetch" => with_target("Fetched"),
+        "todo_list" => "Updated todos".to_owned(),
+        "ask_user_question" => "Asked a question".to_owned(),
+        "" => "Tool call".to_owned(),
+        other => with_target(&capitalize(other)),
+    }
+}
+
+/// The one-line subtitle under a tool card's title, when the call has one.
+#[must_use]
+pub fn tool_card_subtitle(call: &ToolCallItem) -> String {
+    if matches!(call.title.as_str(), "read" | "edit" | "write" | "todo_list") {
+        return String::new();
+    }
+    if let Some(input) = call.input.as_ref() {
+        if let Some(description) = input.get("description").and_then(Value::as_str) {
+            return truncate(description, 80);
+        }
+        if call.title == "shell"
+            && let Some(command) = input.get("command").and_then(Value::as_str)
+        {
+            return truncate(command, 80);
+        }
+    }
+    let text = call.text();
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    truncate(first, 80)
+}
+
+/// The metadata chips a tool card carries: line counts, todo progress and
+/// the measured duration.
+#[must_use]
+pub fn meta_chips(call: &ToolCallItem, took: Option<Duration>) -> Vec<String> {
+    let mut chips = Vec::new();
+    if call.title == "todo_list" {
+        if let Some(todos) = todos_of_call(call) {
+            let done = todos
+                .iter()
+                .filter(|todo| todo.state == TodoState::Done)
+                .count();
+            chips.push(format!("{done}/{}", todos.len()));
+        }
+    } else if let Some(lines) = call_line_count(call) {
+        chips.push(format!("{lines} line{}", if lines == 1 { "" } else { "s" }));
+    }
+    let took = took.or_else(|| call.took_ms.map(Duration::from_millis));
+    if let Some(took) = took {
+        chips.push(crate::clock::span(took));
+    }
+    chips
+}
+
+/// The sentence a thinking row leads with.
+#[must_use]
+pub fn thinking_label(took: Option<Duration>) -> String {
+    match took {
+        Some(took) => format!("Thought for {}", crate::clock::span(took)),
+        None => "Thinking".to_owned(),
+    }
+}
+
+/// The footer under a finished turn: the wall clock and how long it ran.
+#[must_use]
+pub fn turn_footer_label(at: Option<i64>, took: Option<Duration>) -> Option<String> {
+    let took = took?;
+    let duration = crate::clock::span(took);
+    Some(match at {
+        Some(at) => format!("{} \u{b7} {}", crate::clock::time_of_day(at), duration),
+        None => duration,
+    })
+}
+
+/// A tool call as a compact card: a glyph, the title, a subtitle and the
+/// chips read from the call's own content.
+fn tool_card(call: &ToolCallItem, took: Option<Duration>) -> AnyElement {
+    let title = tool_card_title(call);
+    let subtitle = tool_card_subtitle(call);
+    let mut head = row()
+        .gap(Size {
+            width: 8.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .child(
+            label(tool_glyph(&call.title))
+                .text_color(ColorToken::ACCENT)
+                .text_size(12.0),
+        )
+        .child(label(title).weight(FontWeight::SEMI_BOLD));
+    if !subtitle.is_empty() {
+        head = head.child(label(subtitle).text_color(ColorToken::TEXT_MUTED));
+    }
+    head = head.child(spacer().grow(1.0));
+    for chip in meta_chips(call, took) {
+        head = head.child(chip_label(chip));
+    }
+    panel()
+        .column()
+        .gap(Size {
+            width: 0.0,
+            height: 4.0,
+        })
+        .padding_xy(Size {
+            width: 10.0,
+            height: 6.0,
+        })
+        .background(ColorToken::SURFACE)
+        .corner_radius(6.0)
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .child(head)
+        .into_any()
+}
+
+/// One rounded metadata chip on a tool card.
+fn chip_label(text: String) -> Element<Panel> {
+    panel()
+        .padding_xy(Size {
+            width: 6.0,
+            height: 1.0,
+        })
+        .background(ColorToken::SURFACE_HOVER)
+        .corner_radius(9.0)
+        .child(
+            label(text)
+                .text_size(11.0)
+                .text_color(ColorToken::TEXT_MUTED),
+        )
+}
+
+/// A thought as a muted block with its glyph and measured duration.
+fn thinking_row(text: &str, took: Option<Duration>) -> AnyElement {
+    panel()
+        .column()
+        .gap(Size {
+            width: 0.0,
+            height: 4.0,
+        })
+        .padding(px(8.0))
+        .background(ColorToken::SURFACE)
+        .corner_radius(6.0)
+        .child(
+            row()
+                .gap(Size {
+                    width: 6.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .child(
+                    label("\u{25c7}")
+                        .text_color(ColorToken::TEXT_MUTED)
+                        .text_size(12.0),
+                )
+                .child(
+                    label(thinking_label(took))
+                        .text_color(ColorToken::TEXT_MUTED)
+                        .text_size(12.0),
+                ),
+        )
+        .child(label(text.to_owned()).text_color(ColorToken::TEXT_MUTED))
+        .into_any()
+}
+
+/// A notice in the tone it was sent with.
+fn notice_row(tone: NoticeTone, text: &str) -> AnyElement {
+    let color = match tone {
+        NoticeTone::Info => ColorToken::INFO,
+        NoticeTone::Warn => ColorToken::WARNING,
+        NoticeTone::Error => ColorToken::ERROR,
+        NoticeTone::Success => ColorToken::SUCCESS,
+    };
+    label(text.to_owned()).text_color(color).into_any()
+}
+
+/// A compaction as a readable summary instead of its debug form.
+fn compaction_row(
+    kept: u64,
+    before: Option<u64>,
+    after: Option<u64>,
+    summarized: Option<u64>,
+) -> AnyElement {
+    let mut text = format!("Compacted older turns, kept {kept}");
+    if let Some(summarized) = summarized {
+        text.push_str(&format!(", summarized {summarized}"));
+    }
+    if let (Some(before), Some(after)) = (before, after) {
+        text.push_str(&format!(" ({before} to {after} tokens)"));
+    }
+    label(text).text_color(ColorToken::TEXT_MUTED).into_any()
+}
+
+/// An answered permission ask as a readable line.
+fn decision_row(subject: &str, chosen: &str, allowed: bool, feedback: Option<&str>) -> AnyElement {
+    let glyph = if allowed { "\u{2713}" } else { "\u{2715}" };
+    let mut text = format!("{glyph} {subject}: {chosen}");
+    if let Some(feedback) = feedback.filter(|feedback| !feedback.trim().is_empty()) {
+        text.push_str(&format!(" ({feedback})"));
+    }
+    label(text).text_color(ColorToken::TEXT_MUTED).into_any()
+}
+
+/// The glyph a tool card leads with.
+#[must_use]
+pub fn tool_glyph(title: &str) -> &'static str {
+    match title {
+        "read" => "\u{25a4}",
+        "edit" => "\u{270e}",
+        "write" => "\u{270d}",
+        "shell" => "\u{203a}",
+        "grep" | "find" => "\u{2315}",
+        "ls" => "\u{2630}",
+        "web_search" | "web_fetch" => "\u{25ce}",
+        "todo_list" => "\u{2611}",
+        "agent" | "swarm" => "\u{2726}",
+        _ => "\u{2022}",
+    }
+}
+
+/// The duration of the thinking item at `index`, from the call or the store.
+fn thinking_duration(
+    recorded: Option<u64>,
+    times: Option<&SessionTimes>,
+    index: usize,
+) -> Option<Duration> {
+    recorded
+        .map(Duration::from_millis)
+        .or_else(|| times.and_then(|times| times.thinking(index)))
+}
+
+/// The number of lines a tool call carries, when its content has text.
+fn call_line_count(call: &ToolCallItem) -> Option<usize> {
+    let mut count = None;
+    for content in &call.content {
+        match content {
+            ToolCallContent::Diff(diff) => {
+                let lines = diff.new_text.lines().count();
+                if lines > 0 {
+                    count = Some(lines);
+                }
+            }
+            ToolCallContent::Content(chunk) => {
+                if let ContentBlock::Text(text) = &chunk.content {
+                    let lines = text.text.lines().count();
+                    if lines > 0 {
+                        count = Some(lines);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// The target a tool card title names.
+fn tool_target(call: &ToolCallItem) -> String {
+    let input = call.input.as_ref();
+    let field = |key: &str| {
+        input
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+    };
+    if let Some(path) = field("path")
+        .or_else(|| field("file_path"))
+        .or_else(|| field("filename"))
+    {
+        return basename(path);
+    }
+    if let Some(pattern) = field("pattern").or_else(|| field("query")) {
+        return truncate(pattern, 48);
+    }
+    if let Some(url) = field("url") {
+        return truncate(url, 48);
+    }
+    if let Some(command) = field("command") {
+        return truncate(command, 48);
+    }
+    if let Some(description) = field("description") {
+        return truncate(description, 48);
+    }
+    if let Some(path) = call
+        .locations
+        .as_ref()
+        .and_then(|locations| locations.first())
+        .map(|location| location.path.as_str())
+    {
+        return basename(path);
+    }
+    String::new()
+}
+
+/// The last component of a path, keeping a bare name whole.
+fn basename(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+/// `text` with its first letter capitalized.
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// `text` cut to `max` characters, with an ellipsis when it was longer.
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(3)).collect();
+    format!("{kept}...")
 }
 
 /// Whether the transcript item at `index` is a media blob rather than text.

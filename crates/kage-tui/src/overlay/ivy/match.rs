@@ -6,6 +6,7 @@
 //! aware, but it does not normalize, so a precomposed accented letter
 //! is not equal to its base letter.
 
+use std::cmp::Reverse;
 use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -75,6 +76,53 @@ pub fn sort_candidates(scored: &mut [(Candidate, i32)]) {
             .then_with(|| left.label.len().cmp(&right.label.len()))
             .then_with(|| left.id.0.cmp(&right.id.0))
     });
+}
+
+/// Sort scored candidates so the rows of one group stay contiguous.
+///
+/// Group headers render once per run of equal group names, so a plain
+/// score sort scatters a group's rows and its header repeats for each
+/// fragment. This keeps every group one block: blocks rank by their
+/// best row's score, first appearance breaks ties, and rows inside a
+/// block sort by their own score with input order for ties. Rows
+/// without a group form blocks of their own, so a mixed list keeps
+/// every group intact too.
+pub fn sort_grouped(scored: &mut Vec<(Candidate, i32)>) {
+    let mut block_of: Vec<usize> = Vec::with_capacity(scored.len());
+    let mut first_of_block: Vec<usize> = Vec::new();
+    let mut previous: Option<String> = None;
+    for (index, (candidate, _)) in scored.iter().enumerate() {
+        let group = candidate.group.clone();
+        if group.is_none() || previous.as_deref() != group.as_deref() {
+            first_of_block.push(index);
+            previous = group;
+        }
+        block_of.push(first_of_block.len() - 1);
+    }
+    let mut best: Vec<i32> = vec![i32::MIN; first_of_block.len()];
+    for ((_, score), block) in scored.iter().zip(&block_of) {
+        best[*block] = best[*block].max(*score);
+    }
+    let mut keyed: Vec<(Reverse<i32>, usize, Reverse<i32>, usize)> = scored
+        .iter()
+        .enumerate()
+        .map(|(index, (_, score))| {
+            let block = block_of[index];
+            (
+                Reverse(best[block]),
+                first_of_block[block],
+                Reverse(*score),
+                index,
+            )
+        })
+        .collect();
+    keyed.sort();
+    let mut slots: Vec<Option<(Candidate, i32)>> =
+        std::mem::take(scored).into_iter().map(Some).collect();
+    *scored = keyed
+        .into_iter()
+        .map(|(_, _, _, index)| slots[index].take().expect("each row reordered once"))
+        .collect();
 }
 
 /// Merge matched indices into byte ranges suitable for highlighting.
@@ -249,6 +297,65 @@ mod tests {
 
     fn score_of(query: &str, text: &str, scheme: Scheme) -> i32 {
         score(query, text, scheme).expect("expected a match").score
+    }
+
+    fn grouped(id: u64, label: &str, group: &str) -> Candidate {
+        let mut row = candidate(id, CandidateKind::File, label);
+        row.group = Some(group.to_owned());
+        row
+    }
+
+    #[test]
+    fn grouped_sort_keeps_each_group_one_block() {
+        // "zeta" scores highest overall but lives in the second group;
+        // the group must move as a block, not interleave.
+        let mut scored = vec![
+            (grouped(0, "alpha one", "A"), 1),
+            (grouped(1, "alpha two", "A"), 2),
+            (grouped(2, "zeta", "B"), 30),
+            (grouped(3, "beta", "B"), 3),
+        ];
+        sort_grouped(&mut scored);
+        let groups: Vec<&str> = scored
+            .iter()
+            .map(|(candidate, _)| candidate.group.as_deref().expect("grouped"))
+            .collect();
+        assert_eq!(groups, ["B", "B", "A", "A"]);
+        let labels: Vec<&str> = scored
+            .iter()
+            .map(|(candidate, _)| candidate.label.as_str())
+            .collect();
+        assert_eq!(labels, ["zeta", "beta", "alpha two", "alpha one"]);
+    }
+
+    #[test]
+    fn grouped_sort_keeps_input_order_for_tied_groups() {
+        let mut scored = vec![
+            (grouped(0, "one", "A"), 0),
+            (grouped(1, "two", "B"), 0),
+            (grouped(2, "three", "A"), 0),
+        ];
+        sort_grouped(&mut scored);
+        let labels: Vec<&str> = scored
+            .iter()
+            .map(|(candidate, _)| candidate.label.as_str())
+            .collect();
+        assert_eq!(labels, ["one", "two", "three"]);
+    }
+
+    #[test]
+    fn grouped_sort_separates_ungrouped_rows_into_their_own_blocks() {
+        let mut scored = vec![
+            (grouped(0, "kept", "G"), 0),
+            (candidate(1, CandidateKind::File, "bare"), 5),
+            (grouped(2, "kept two", "G"), 0),
+        ];
+        sort_grouped(&mut scored);
+        let labels: Vec<&str> = scored
+            .iter()
+            .map(|(candidate, _)| candidate.label.as_str())
+            .collect();
+        assert_eq!(labels, ["bare", "kept", "kept two"]);
     }
 
     #[test]

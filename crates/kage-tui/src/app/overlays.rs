@@ -340,18 +340,16 @@ impl App {
             return;
         }
         let candidates = from_pick_items(CandidateKind::Model, self.model_picker_items());
-        let reused = self.open_ivy_surface(
+        self.open_ivy_surface(
             IvySurface::Model,
             "switch model \u{b7} /login to add a provider",
             candidates,
         );
-        if !reused {
-            let active = self.canonical_session_model();
-            if let (Some(active), Some(panel)) = (active, self.ivy.as_mut()) {
-                panel.select_matching(|candidate| {
-                    kage_core::canonical_model(&candidate_value(candidate)) == active
-                });
-            }
+        let active = self.canonical_session_model();
+        if let (Some(active), Some(panel)) = (active, self.ivy.as_mut()) {
+            panel.select_matching(|candidate| {
+                kage_core::canonical_model(&candidate_value(candidate)) == active
+            });
         }
     }
 

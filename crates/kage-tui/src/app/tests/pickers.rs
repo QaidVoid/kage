@@ -1019,7 +1019,7 @@ fn the_session_picker_and_tree_mark_the_session_on_screen() {
 }
 
 #[test]
-fn reopening_the_model_picker_restores_the_selection() {
+fn reopening_the_model_picker_selects_the_active_model() {
     let mut app = defaults_app();
     app.set_status_model(Arc::new(Mutex::new("fake/a".into())));
     app.set_model_choices(vec![
@@ -1033,7 +1033,7 @@ fn reopening_the_model_picker_restores_the_selection() {
     app.dispatch_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!app.ivy_open());
     let _ = app.apply(InputAction::OpenModelPicker);
-    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/b"));
+    assert_eq!(app.ivy_selected_value().as_deref(), Some("fake/a"));
 }
 
 #[test]

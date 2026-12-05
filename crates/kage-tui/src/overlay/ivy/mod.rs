@@ -26,7 +26,7 @@ use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
 use crate::view::{UnicodeWidthStr, truncate_to_width};
 
 pub use actions::{Action, ActionMenu, actions_for, actions_for_candidate, default_action};
-pub use r#match::{Match, Scheme, highlight_ranges, score, sort_candidates};
+pub use r#match::{Match, Scheme, highlight_ranges, score, sort_candidates, sort_grouped};
 pub use model::{
     ActionId, ActionSpec, Candidate, CandidateId, CandidateKind, CandidatePayload, PreviewSpec,
     from_autocomplete_items, from_pick_items,
@@ -250,14 +250,19 @@ impl IvyPanel {
         self
     }
 
-    /// Open the panel again, keeping the query and the selection.
+    /// Open the panel again. A panel that was closed reopens with its
+    /// query, selection and scroll cleared, so a fresh open shows the
+    /// full list.
     pub fn open(&mut self) {
+        if !self.open {
+            self.clear_query();
+        }
         self.open = true;
         self.hint = None;
         self.schedule_preview();
     }
 
-    /// Close the panel without clearing the query or the selection.
+    /// Close the panel. The next open starts fresh.
     pub fn close(&mut self) {
         self.open = false;
         self.menu = None;
@@ -415,7 +420,9 @@ impl IvyPanel {
                     .map(|matched| (candidate.clone(), matched.score))
             })
             .collect();
-        if self.preserve_order {
+        if self.all.iter().any(|candidate| candidate.group.is_some()) {
+            sort_grouped(&mut scored);
+        } else if self.preserve_order {
             scored.sort_by_key(|entry| std::cmp::Reverse(entry.1));
         } else {
             sort_candidates(&mut scored);
@@ -1827,6 +1834,44 @@ mod tests {
         let buffer = render_in(&mut panel, area, viewport);
         assert_eq!(row(&buffer, 2, 80), "provider0");
         assert!(row(&buffer, 3, 80).starts_with("> model00"));
+    }
+
+    #[test]
+    fn a_query_keeps_each_group_one_header() {
+        // "ab" matches every row; the middle row scores between the two
+        // rows of group A, so a plain score sort splits A in two and its
+        // header repeats. Groups must move as blocks instead.
+        let candidates = vec![
+            grouped_candidate(0, "ab", "A"),
+            grouped_candidate(1, "axxb", "A"),
+            grouped_candidate(2, "axb", "B"),
+        ];
+        let mut panel = IvyPanel::new("models", candidates).with_preserve_order(true);
+        for character in "ab".chars() {
+            assert_eq!(
+                panel.handle_key(key(KeyCode::Char(character))),
+                IvyOutcome::Stay
+            );
+        }
+        let groups: Vec<&str> = panel
+            .visible()
+            .iter()
+            .map(|candidate| candidate.group.as_deref().expect("grouped"))
+            .collect();
+        assert_eq!(groups, ["A", "A", "B"]);
+    }
+
+    #[test]
+    fn reopening_a_closed_panel_clears_the_query() {
+        let mut panel = panel();
+        for character in "gam".chars() {
+            panel.handle_key(key(KeyCode::Char(character)));
+        }
+        assert_eq!(panel.visible().len(), 1);
+        panel.close();
+        panel.open();
+        assert_eq!(panel.query(), "");
+        assert_eq!(panel.visible().len(), 3);
     }
 
     #[test]

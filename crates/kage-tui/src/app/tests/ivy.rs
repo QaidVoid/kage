@@ -71,7 +71,7 @@ fn ivy_command_lists_files_and_enter_inserts_the_path() {
 }
 
 #[test]
-fn reopening_a_surface_after_esc_restores_its_query_and_selection() {
+fn reopening_a_surface_clears_the_query_and_selection() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = picker_app(dir.path());
     let items = || {
@@ -84,15 +84,14 @@ fn reopening_a_surface_after_esc_restores_its_query_and_selection() {
     app.open_test_surface(IvySurface::Model, items());
     app.handle_key(key('a'));
     app.handle_key(code(KeyCode::Down));
-    let selected = app.ivy.as_ref().unwrap().selected_index();
     app.handle_key(code(KeyCode::Esc));
     assert!(!app.ivy_open());
 
     app.open_test_surface(IvySurface::Model, items());
     let panel = app.ivy.as_ref().unwrap();
     assert!(app.ivy_open());
-    assert_eq!(panel.query(), "a");
-    assert_eq!(panel.selected_index(), selected);
+    assert_eq!(panel.query(), "");
+    assert_eq!(panel.selected_index(), 0);
 }
 
 #[test]
@@ -121,7 +120,7 @@ fn switching_surfaces_does_not_carry_the_query_into_the_file_picker() {
 }
 
 #[test]
-fn reopening_the_file_picker_keeps_its_own_query() {
+fn reopening_the_file_picker_clears_its_query() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "x").unwrap();
     std::fs::write(dir.path().join("b.txt"), "x").unwrap();
@@ -132,7 +131,7 @@ fn reopening_the_file_picker_keeps_its_own_query() {
     }
     app.close_ivy();
     app.open_ivy_file_picker();
-    assert_eq!(app.ivy.as_ref().unwrap().query(), "a");
+    assert_eq!(app.ivy.as_ref().unwrap().query(), "");
     let labels: Vec<String> = app
         .ivy
         .as_ref()
@@ -141,7 +140,7 @@ fn reopening_the_file_picker_keeps_its_own_query() {
         .iter()
         .map(|candidate| candidate.label.clone())
         .collect();
-    assert_eq!(labels, vec!["a.txt"]);
+    assert_eq!(labels, vec!["a.txt", "b.txt"]);
 }
 
 #[test]

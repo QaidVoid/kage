@@ -28,6 +28,7 @@ pub(crate) fn markdown_options() -> MarkdownOptions {
 }
 use smudge::prelude::*;
 
+use super::brand;
 use super::bridge::{AppState, TranscriptRow};
 use super::detail::{self, FoldState, TodoState, todos_of_call};
 use super::images;
@@ -481,8 +482,44 @@ pub fn turn_footer_label(at: Option<i64>, took: Option<Duration>) -> Option<Stri
     })
 }
 
-/// A tool call as a compact card: a glyph, the title, a subtitle and the
-/// chips read from the call's own content.
+/// A 14px Lucide icon tinted with a theme token, held in a fixed box.
+fn tool_icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
+    let source: Rc<RefCell<Option<smudge::image::ImageSource>>> = Rc::new(RefCell::new(None));
+    let make = {
+        let source = Rc::clone(&source);
+        move || {
+            let mut slot = source.borrow_mut();
+            let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
+            image(move || image_source.image()).tint(tint)
+        }
+    };
+    row()
+        .width(px(14.0))
+        .height(px(14.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
+}
+
+/// The Lucide asset that stands for one tool call.
+#[must_use]
+pub fn tool_icon_name(title: &str) -> &'static str {
+    match title {
+        "read" => "file-text",
+        "edit" | "write" => "square-pen",
+        "shell" => "square-terminal",
+        "grep" | "find" => "search",
+        "ls" => "folder",
+        "web_search" | "web_fetch" => "globe",
+        "todo_list" => "list-todo",
+        "agent" | "swarm" => "waypoints",
+        _ => "circle",
+    }
+}
+
+/// A tool call as a plain row: a small icon, the title and its metadata
+/// chips at the right. No card border; the surface appears only on hover,
+/// as in the egui baseline.
 fn tool_card(call: &ToolCallItem, took: Option<Duration>) -> AnyElement {
     let title = tool_card_title(call);
     let subtitle = tool_card_subtitle(call);
@@ -492,11 +529,10 @@ fn tool_card(call: &ToolCallItem, took: Option<Duration>) -> AnyElement {
             height: 0.0,
         })
         .align_items(Align::Center)
-        .child(
-            label(tool_glyph(&call.title))
-                .text_color(ColorToken::ACCENT)
-                .text_size(12.0),
-        )
+        .child(tool_icon(
+            tool_icon_name(&call.title),
+            ColorToken::TEXT_MUTED,
+        ))
         .child(label(title).weight(FontWeight::SEMI_BOLD));
     if !subtitle.is_empty() {
         head = head.child(label(subtitle).text_color(ColorToken::TEXT_MUTED));
@@ -505,25 +541,19 @@ fn tool_card(call: &ToolCallItem, took: Option<Duration>) -> AnyElement {
     for chip in meta_chips(call, took) {
         head = head.child(chip_label(chip));
     }
-    panel()
-        .column()
-        .gap(Size {
-            width: 0.0,
-            height: 4.0,
-        })
+    row()
+        .width(pct(100.0))
         .padding_xy(Size {
-            width: 10.0,
-            height: 6.0,
+            width: 4.0,
+            height: 3.0,
         })
-        .background(ColorToken::SURFACE)
         .corner_radius(6.0)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
+        .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
         .child(head)
         .into_any()
 }
 
-/// One rounded metadata chip on a tool card.
+/// One rounded metadata chip on a tool row.
 fn chip_label(text: String) -> Element<Panel> {
     panel()
         .padding_xy(Size {
@@ -539,36 +569,20 @@ fn chip_label(text: String) -> Element<Panel> {
         )
 }
 
-/// A thought as a muted block with its glyph and measured duration.
-fn thinking_row(text: &str, took: Option<Duration>) -> AnyElement {
-    panel()
-        .column()
+/// A thought as a single muted line with its icon and measured duration.
+fn thinking_row(_text: &str, took: Option<Duration>) -> AnyElement {
+    row()
         .gap(Size {
-            width: 0.0,
-            height: 4.0,
+            width: 6.0,
+            height: 0.0,
         })
-        .padding(px(8.0))
-        .background(ColorToken::SURFACE)
-        .corner_radius(6.0)
+        .align_items(Align::Center)
+        .child(tool_icon("lightbulb", ColorToken::TEXT_MUTED))
         .child(
-            row()
-                .gap(Size {
-                    width: 6.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .child(
-                    label("\u{25c7}")
-                        .text_color(ColorToken::TEXT_MUTED)
-                        .text_size(12.0),
-                )
-                .child(
-                    label(thinking_label(took))
-                        .text_color(ColorToken::TEXT_MUTED)
-                        .text_size(12.0),
-                ),
+            label(thinking_label(took))
+                .text_color(ColorToken::TEXT_MUTED)
+                .text_size(12.0),
         )
-        .child(label(text.to_owned()).text_color(ColorToken::TEXT_MUTED))
         .into_any()
 }
 

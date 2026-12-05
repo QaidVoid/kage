@@ -1,21 +1,24 @@
 //! The top chrome above the three-pane split.
 //!
-//! It shows a breadcrumb for the active session, an ellipsis menu of session
-//! actions and two panel toggles at the right. The breadcrumb and the menu
-//! labels are pure helpers so a headless test can check what the chrome
-//! promises without a window.
+//! It shows a small muted breadcrumb for the active session, an ellipsis menu
+//! of session actions and two panel toggles at the far right of a 48px bar.
+//! The breadcrumb and the menu labels are pure helpers so a headless test can
+//! check what the chrome promises without a window.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
+use smudge::image::ImageSource;
 use smudge::prelude::*;
 use smudge::widgets::{MenuItem, menu, menu_item, menu_separator};
 
+use super::brand;
 use super::bridge::AppState;
 
 /// The separator between the project and the session title.
 pub const CRUMB_SEPARATOR: &str = " / ";
 
-/// The ellipsis label on the session action menu.
+/// The accessible label of the session action menu's icon.
 pub const MENU_GLYPH: &str = "···";
 
 /// The project label when no session or project is known.
@@ -25,9 +28,6 @@ pub const NO_SESSION: &str = "No session";
 pub const SEARCH_PLACEHOLDER: &str = "Search sessions and transcript";
 
 /// The compact search panel opened by the sidebar's Search action.
-///
-/// It shares the transcript's find query, so typing here highlights the
-/// matches the find bar counts. Closing it clears the panel's own signal.
 #[must_use]
 pub fn search_panel(state: &AppState) -> impl IntoElement {
     let open = state.search_open.clone();
@@ -56,11 +56,17 @@ pub fn search_panel(state: &AppState) -> impl IntoElement {
         })
 }
 
-/// The sidebar toggle's glyph.
-pub const SIDEBAR_GLYPH: &str = "▤";
+/// The sidebar toggle's icon name.
+pub const SIDEBAR_GLYPH: &str = "panel-left";
 
-/// The workbench toggle's glyph.
-pub const WORKBENCH_GLYPH: &str = "▥";
+/// The workbench toggle's icon name.
+pub const WORKBENCH_GLYPH: &str = "panel-right";
+
+/// The ellipsis icon's name.
+pub const ELLIPSIS_GLYPH: &str = "ellipsis";
+
+/// The top bar's height, in logical pixels.
+pub const TOPBAR_HEIGHT: f32 = 48.0;
 
 /// The session action names, in the order the ellipsis menu shows them.
 pub const MENU_ACTIONS: [&str; 7] = [
@@ -68,9 +74,6 @@ pub const MENU_ACTIONS: [&str; 7] = [
 ];
 
 /// Formats the breadcrumb from the active session's project and title.
-///
-/// One empty half leaves the other alone; both empty fall back to
-/// [`NO_SESSION`], so the bar is never blank.
 #[must_use]
 pub fn breadcrumb(project: &str, title: &str) -> String {
     match (project.trim(), title.trim()) {
@@ -85,6 +88,25 @@ pub fn breadcrumb(project: &str, title: &str) -> String {
 #[must_use]
 pub fn project_from_cwd(cwd: Option<&str>, fallback: &str) -> String {
     super::sidebar::group_name(cwd, fallback)
+}
+
+/// A 16px Lucide icon tinted with a theme token, held in a fixed box.
+fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
+    let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
+    let make = {
+        let source = Rc::clone(&source);
+        move || {
+            let mut slot = source.borrow_mut();
+            let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
+            image(move || image_source.image()).tint(tint)
+        }
+    };
+    row()
+        .width(px(16.0))
+        .height(px(16.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
 }
 
 /// Builds the top bar. Every handler captures clones of the signals it
@@ -105,12 +127,12 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
             width: 10.0,
             height: 0.0,
         })
-        .height(px(36.0))
+        .height(px(TOPBAR_HEIGHT))
         .padding_edges(smudge::core::style::Edges {
-            top: 6.0,
-            right: 12.0,
-            bottom: 6.0,
-            left: 12.0,
+            top: 0.0,
+            right: 16.0,
+            bottom: 0.0,
+            left: 16.0,
         })
         .border_edges(smudge::core::style::Edges {
             top: 0.0,
@@ -132,7 +154,8 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
                 let _ = &titles;
                 breadcrumb(&project_from_cwd(cwd.as_deref(), &fallback), &title)
             })
-            .text_size(12.0),
+            .text_size(11.0)
+            .text_color(ColorToken::TEXT_MUTED),
         )
         .child(spacer().grow(1.0))
         .child(session_menu(state, menu_open))
@@ -149,15 +172,13 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
 }
 
 /// A compact square icon button for the panel toggles.
-fn square_button(
-    glyph: &'static str,
-    on_press: impl FnMut() + 'static,
-) -> Element<smudge::core::widget::Panel> {
+fn square_button(name: &'static str, on_press: impl FnMut() + 'static) -> impl IntoElement {
     button("")
         .width(px(24.0))
-        .height(px(22.0))
+        .height(px(24.0))
         .padding(px(0.0))
-        .child(label(glyph).text_size(11.0))
+        .child(icon(name, ColorToken::TEXT_MUTED))
+        .accessible_label(name)
         .on_press(on_press)
 }
 

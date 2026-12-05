@@ -1,24 +1,44 @@
 //! The session list on the left of the window.
 //!
-//! The layout follows the shadow-shell chrome: a brand row, two actions with
-//! visible keycaps, a `SESSIONS` section, project groups with their session
-//! rows, and a connection footer. Every row reads its data from shared
-//! signals, so a change to the store refreshes the list without a rebuild of
-//! the whole window. Pressing a session row selects it in the store, and the
-//! secondary buttons open search, settings or a new session.
+//! The layout follows the egui sidebar crop: a brand row with the real mark,
+//! two actions with keycaps, an uppercase `SESSIONS` section, project groups
+//! with folder icons and session rows, and a connection footer behind a
+//! divider. Every row reads its data from shared signals, so a change to the
+//! store refreshes the list without a rebuild of the whole window.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
+use smudge::image::ImageSource;
 use smudge::prelude::*;
 
+use super::brand;
 use super::bridge::AppState;
-use super::images;
 
 /// The brand row's version, stamped from the package Cargo manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The glyph shown until the brand icon's pixels are ready.
+/// The brand mark's edge, in logical pixels.
+pub const BRAND_SIZE: f32 = 16.0;
+
+/// The sidebar's width and the horizontal padding its rows share.
+pub const SIDEBAR_WIDTH: f32 = 200.0;
+pub const PAD_X: f32 = 12.0;
+
+/// Every row's height, as the egui crop draws it.
+pub const ROW_HEIGHT: f32 = 32.0;
+
+/// The gap between a row's leading icon and its label.
+pub const ICON_GAP: f32 = 8.0;
+
+/// The brand glyph kept as a label while the real mark's pixels load.
 pub const BRAND_GLYPH: &str = "◆";
+
+/// The list-menu glyph kept for the accessibility label of the list icon.
+pub const LIST_MENU_GLYPH: &str = "≡";
+
+/// The add glyph kept for the accessibility label of the plus icon.
+pub const ADD_GLYPH: &str = "+";
 
 /// The New session action's keycap.
 pub const NEW_KEYCAP: &str = "Ctrl+N";
@@ -28,12 +48,6 @@ pub const SEARCH_KEYCAP: &str = "Ctrl+K";
 
 /// The section header above the project groups.
 pub const SECTION_TITLE: &str = "SESSIONS";
-
-/// The glyph on the section header's trailing list-menu button.
-pub const LIST_MENU_GLYPH: &str = "≡";
-
-/// The glyph on a group's add button.
-pub const ADD_GLYPH: &str = "+";
 
 /// The footer's first line when the store names no link.
 pub const FOOTER_NAME: &str = "replay";
@@ -81,11 +95,6 @@ pub fn group_name(cwd: Option<&str>, fallback: &str) -> String {
 }
 
 /// Groups sessions by their working directory, keeping store order.
-///
-/// The store's directory order is newest first, so the first group is the
-/// most recently used project. A session with no directory joins the
-/// fallback group, which keeps every title visible before the engine answers
-/// a directory listing.
 #[must_use]
 pub fn group_sessions(
     sessions: &[(String, Option<String>, String)],
@@ -116,9 +125,6 @@ pub fn is_selected(entry: &SessionEntry, active: Option<&str>) -> bool {
 }
 
 /// The two lines the footer shows for a link.
-///
-/// An empty line falls back to the replay link, so the footer is never blank
-/// while the transport is still starting.
 #[must_use]
 pub fn footer_lines(name: &str, detail: &str) -> [String; 2] {
     let name = if name.trim().is_empty() {
@@ -151,38 +157,48 @@ fn keycap(text: &'static str) -> impl IntoElement {
         )
 }
 
-/// A compact square button for an icon-only action.
-fn icon_button(glyph: &'static str) -> Element<smudge::core::widget::Panel> {
+/// A 16px Lucide icon tinted with a theme token, held in a fixed box.
+fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
+    let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
+    let make = {
+        let source = Rc::clone(&source);
+        move || {
+            let mut slot = source.borrow_mut();
+            let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
+            image(move || image_source.image()).tint(tint)
+        }
+    };
+    row()
+        .width(px(16.0))
+        .height(px(16.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
+}
+
+/// An icon-only square button, with its icon loaded from the real asset.
+fn icon_button(name: &'static str) -> Element<smudge::core::widget::Panel> {
     button("")
         .width(px(23.0))
         .height(px(20.0))
         .padding(px(0.0))
-        .child(label(glyph).text_size(11.0))
+        .child(icon(name, ColorToken::TEXT_MUTED))
 }
 
-/// The brand mark: the bundled icon decoded through smudge's image loader,
-/// with a glyph in its place while the decoder works or when it fails.
+/// The brand mark: the bundled SVG decoded through smudge's image loader.
 fn brand_mark() -> impl IntoElement {
-    stack()
-        .width(px(16.0))
-        .height(px(16.0))
-        .child(show(
-            move || images::load_bytes(crate::assets::ICON_PNG).is_some(),
-            move || {
-                image(move || images::load_bytes(crate::assets::ICON_PNG))
-                    .width(px(16.0))
-                    .height(px(16.0))
-                    .corner_radius(RadiusToken::SMALL)
-            },
-        ))
-        .child(show(
-            move || images::load_bytes(crate::assets::ICON_PNG).is_none(),
-            move || {
-                label(BRAND_GLYPH)
-                    .text_size(11.0)
-                    .text_color(ColorToken::ACCENT)
-            },
-        ))
+    let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
+    let make = move || {
+        let mut slot = source.borrow_mut();
+        let image_source = slot.get_or_insert_with(brand::mark_image).clone();
+        image(move || image_source.image())
+    };
+    row()
+        .width(px(BRAND_SIZE))
+        .height(px(BRAND_SIZE))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
 }
 
 /// Builds the sidebar: brand, actions, grouped sessions and a connection
@@ -204,9 +220,6 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
     let footer_top = lines[0].clone();
     let footer_bottom = lines[1].clone();
 
-    // The title signal is the only reactive source: the store is read when
-    // it changes. Reading the signal inside `for_each` keeps the rows in
-    // step with every store refresh.
     let group_store = Rc::clone(&store);
     let groups = move || {
         let _ = titles.get();
@@ -228,58 +241,61 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
     };
 
     column()
-        .width(px(200.0))
-        .min_width(px(200.0))
+        .width(px(SIDEBAR_WIDTH))
+        .min_width(px(SIDEBAR_WIDTH))
         .height(pct(100.0))
         .background(ColorToken::SURFACE)
         .child(
             row()
+                .height(px(ROW_HEIGHT))
                 .align_items(Align::Center)
                 .gap(Size {
-                    width: 5.0,
+                    width: 8.0,
                     height: 0.0,
                 })
                 .padding_edges(smudge::core::style::Edges {
-                    top: 12.0,
-                    right: 8.0,
-                    bottom: 12.0,
-                    left: 12.0,
+                    top: 0.0,
+                    right: PAD_X,
+                    bottom: 0.0,
+                    left: PAD_X,
                 })
                 .child(brand_mark())
                 .child(label("kage").weight(FontWeight::BOLD).text_size(14.0))
                 .child(
                     label(VERSION)
-                        .text_size(11.0)
+                        .text_size(10.0)
                         .text_color(ColorToken::TEXT_MUTED),
                 )
                 .child(spacer().grow(1.0))
                 .child({
                     let open = sidebar_open.clone();
-                    icon_button("▢").on_press(move || open.update(|shown| *shown = !*shown))
+                    icon_button("panel-left")
+                        .width(px(16.0))
+                        .on_press(move || open.update(|shown| *shown = !*shown))
                 }),
         )
         .child(
             column()
                 .padding_edges(smudge::core::style::Edges {
                     top: 0.0,
-                    right: 8.0,
-                    bottom: 8.0,
-                    left: 8.0,
+                    right: PAD_X,
+                    bottom: 4.0,
+                    left: PAD_X,
                 })
                 .gap(Size {
                     width: 0.0,
-                    height: 4.0,
+                    height: 1.0,
                 })
                 .child({
                     let store = Rc::clone(&store);
-                    action_row("New session", NEW_KEYCAP, "✎", move || {
+                    action_row("New session", NEW_KEYCAP, "pencil", move || {
                         store.borrow_mut().new_session();
                     })
                 })
                 .child({
                     let find = find_open.clone();
                     let search = search_open.clone();
-                    action_row("Search", SEARCH_KEYCAP, "⌕", move || {
+                    action_row("Search", SEARCH_KEYCAP, "search", move || {
                         search.set(true);
                         find.set(true);
                     })
@@ -287,12 +303,13 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
         )
         .child(
             row()
+                .height(px(20.0))
                 .align_items(Align::Center)
                 .padding_edges(smudge::core::style::Edges {
-                    top: 6.0,
-                    right: 12.0,
-                    bottom: 6.0,
-                    left: 12.0,
+                    top: 0.0,
+                    right: PAD_X,
+                    bottom: 0.0,
+                    left: PAD_X,
                 })
                 .child(
                     label(SECTION_TITLE)
@@ -301,11 +318,7 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
                         .text_color(ColorToken::TEXT_MUTED),
                 )
                 .child(spacer().grow(1.0))
-                .child(
-                    label(LIST_MENU_GLYPH)
-                        .text_size(11.0)
-                        .text_color(ColorToken::TEXT_MUTED),
-                ),
+                .child(icon("list", ColorToken::TEXT_MUTED)),
         )
         .child(
             scroll(
@@ -317,22 +330,22 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
                         let active = active.clone();
                         let count = group.count();
                         let name = group.name.clone();
-                        let mut list = column().gap(Size {
-                            width: 0.0,
-                            height: 2.0,
-                        });
+                        let mut list = column();
                         list = list.child(
                             row()
+                                .height(px(ROW_HEIGHT))
                                 .align_items(Align::Center)
                                 .gap(Size {
-                                    width: 4.0,
+                                    width: ICON_GAP,
                                     height: 0.0,
                                 })
-                                .padding_xy(Size {
-                                    width: 10.0,
-                                    height: 4.0,
+                                .padding_edges(smudge::core::style::Edges {
+                                    top: 0.0,
+                                    right: PAD_X,
+                                    bottom: 0.0,
+                                    left: PAD_X,
                                 })
-                                .child(label("▸").text_size(9.0).text_color(ColorToken::TEXT_MUTED))
+                                .child(icon("folder", ColorToken::TEXT_MUTED))
                                 .child(label(name).text_size(12.0))
                                 .child(spacer().grow(1.0))
                                 .child(
@@ -342,7 +355,7 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
                                 )
                                 .child({
                                     let store = Rc::clone(&store);
-                                    icon_button(ADD_GLYPH).on_press(move || {
+                                    icon_button("plus").on_press(move || {
                                         store.borrow_mut().new_session();
                                     })
                                 }),
@@ -353,15 +366,18 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
                             list = list.child(
                                 row()
                                     .width(pct(100.0))
+                                    .height(px(ROW_HEIGHT))
                                     .padding_edges(smudge::core::style::Edges {
-                                        top: 5.0,
-                                        right: 10.0,
-                                        bottom: 5.0,
-                                        left: 20.0,
+                                        top: 0.0,
+                                        right: PAD_X,
+                                        bottom: 0.0,
+                                        left: PAD_X + ICON_GAP,
                                     })
+                                    .align_items(Align::Center)
                                     .corner_radius(RadiusToken::SMALL)
+                                    // A selected row is a subtle light surface, not an accent.
                                     .background(if selected {
-                                        ColorToken::SURFACE_SELECTED
+                                        ColorToken::SURFACE_HOVER
                                     } else {
                                         ColorToken::SURFACE
                                     })
@@ -379,11 +395,7 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
                         list
                     },
                 )
-                .column()
-                .gap(Size {
-                    width: 0.0,
-                    height: 6.0,
-                }),
+                .column(),
             )
             .grow(1.0),
         )
@@ -396,9 +408,9 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
                 })
                 .padding_edges(smudge::core::style::Edges {
                     top: 10.0,
-                    right: 8.0,
+                    right: PAD_X,
                     bottom: 10.0,
-                    left: 12.0,
+                    left: PAD_X,
                 })
                 .border_edges(smudge::core::style::Edges {
                     top: 1.0,
@@ -437,23 +449,24 @@ pub fn sidebar(state: &AppState) -> impl IntoElement {
                 .child(spacer().grow(1.0))
                 .child({
                     let open = settings_open.clone();
-                    icon_button("⚙").on_press(move || open.set(true))
+                    icon_button("settings").on_press(move || open.set(true))
                 }),
         )
 }
 
-/// An action row: a leading glyph, its label, and a keycap on the right.
+/// An action row: a leading real icon, its label, and a keycap on the right.
 fn action_row(
     text: &'static str,
     key: &'static str,
-    glyph: &'static str,
+    name: &'static str,
     on_press: impl FnMut() + 'static,
 ) -> impl IntoElement {
     panel()
         .width(pct(100.0))
+        .height(px(ROW_HEIGHT))
         .padding_xy(Size {
-            width: 8.0,
-            height: 5.0,
+            width: 0.0,
+            height: 0.0,
         })
         .corner_radius(RadiusToken::SMALL)
         .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
@@ -461,14 +474,11 @@ fn action_row(
             row()
                 .align_items(Align::Center)
                 .gap(Size {
-                    width: 8.0,
+                    width: ICON_GAP,
                     height: 0.0,
                 })
-                .child(
-                    label(glyph)
-                        .text_size(12.0)
-                        .text_color(ColorToken::TEXT_MUTED),
-                )
+                .height(px(ROW_HEIGHT))
+                .child(icon(name, ColorToken::TEXT_MUTED))
                 .child(label(text).text_size(12.0))
                 .child(spacer().grow(1.0))
                 .child(keycap(key)),

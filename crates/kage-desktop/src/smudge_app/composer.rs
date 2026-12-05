@@ -1,12 +1,15 @@
 //! The prompt composer below the transcript.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use kage_client::{Session, TranscriptItem};
 use smudge::core::input::{Handled, Key};
+use smudge::image::ImageSource;
 use smudge::prelude::*;
 use smudge::text::{TextAreaExt, TextDocument, text_area_document};
 
+use super::brand;
 use super::bridge::AppState;
 use super::detail::{TodoState, todos_of_call, todos_of_plan};
 use crate::store::Store;
@@ -17,15 +20,34 @@ pub const COMPOSER_PLACEHOLDER: &str = "Ask kage anything, @ to mention, / for c
 /// The key hints under the composer.
 pub const COMPOSER_HINT: &str = "Enter send  Shift+Enter newline";
 
+/// The composer column's maximum width, matching the egui crop's ~768px.
+pub const COMPOSER_MAX_WIDTH: f32 = 768.0;
+
+/// The low-opacity accent border around the input box.
+pub const COMPOSER_BORDER: Color = Color::rgba(242, 166, 90, 110);
+
+/// A 14px Lucide icon tinted with a theme token, held in a fixed box.
+fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
+    let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
+    let make = {
+        let source = Rc::clone(&source);
+        move || {
+            let mut slot = source.borrow_mut();
+            let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
+            image(move || image_source.image()).tint(tint)
+        }
+    };
+    row()
+        .width(px(14.0))
+        .height(px(14.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
+}
+
 /// Builds the composer: a progress chip, the bordered prompt box with its
-/// toolbar, and the key hint strip.
-///
-/// The area shares a revisioned [`TextDocument`] with the state, so a long
-/// prompt is not copied in full on each keystroke. Send prompts the active
-/// session with the current text, clears the document and refreshes the
-/// transcript. Control+Enter sends the same way, so the shortcut works
-/// without moving the pointer. A plain Enter inserts a line break, which the
-/// area handles before a parent could see it.
+/// toolbar, and the key hint strip. The column is centered in the chat pane
+/// and never wider than [`COMPOSER_MAX_WIDTH`].
 #[must_use]
 pub fn composer(state: &AppState) -> impl IntoElement {
     let text = state.composer_text.clone();
@@ -55,8 +77,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
 
     let input_send = Rc::clone(&send);
     let input = text_area_document(text.clone())
-        // The vim `i` and `a` keys request this destination, so the field
-        // takes the keyboard without the user reaching for the pointer.
         .focus_target(&state.composer_focus)
         .placeholder(COMPOSER_PLACEHOLDER)
         .min_lines(1)
@@ -73,7 +93,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         });
 
     // The progress chip reads the newest todo list, or the session plan when
-    // it has no todo call. A running turn shows even before any todo lands.
+    // it has no todo call.
     let progress_store = Rc::clone(&store);
     let progress_rows = rows.clone();
     let progress_text = move || {
@@ -85,8 +105,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     };
     let progress_when = progress_text.clone();
 
-    // The dropdown and the name beside it both read the model option the
-    // store holds for the composer, so a model switch relabels both.
     let model_store = Rc::clone(&store);
     let model_rows = rows.clone();
     let dropdown_text = move || {
@@ -102,7 +120,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         model_name_label(name.as_deref())
     };
 
-    // The gauge shows how much of the context window the turn has used.
     let cost_store = Rc::clone(&store);
     let cost_rows = rows.clone();
     let cost_text = move || {
@@ -118,112 +135,134 @@ pub fn composer(state: &AppState) -> impl IntoElement {
 
     column()
         .width(pct(100.0))
+        .align_items(Align::Center)
         .gap(Size {
             width: 0.0,
             height: 6.0,
         })
         .padding(px(12.0))
-        .child(show(move || progress_when().is_some(), {
-            let progress_text = progress_text.clone();
-            move || {
-                let progress_text = progress_text.clone();
-                row().width(pct(100.0)).child(
-                    panel()
-                        .row()
-                        .gap(Size {
-                            width: 6.0,
-                            height: 0.0,
-                        })
-                        .align_items(Align::Center)
-                        .padding_xy(Size {
-                            width: 10.0,
-                            height: 4.0,
-                        })
-                        .background(ColorToken::SURFACE)
-                        .border(1.0)
-                        .border_color(ColorToken::BORDER)
-                        .corner_radius(12.0)
-                        .child(label("\u{25d4}").text_color(ColorToken::ACCENT))
-                        .child(label(move || progress_text().unwrap_or_default()).text_size(12.0)),
-                )
-            }
-        }))
         .child(
-            panel()
-                .column()
+            column()
+                .width(pct(100.0))
+                .max_width(px(COMPOSER_MAX_WIDTH))
+                .align_items(Align::Start)
                 .gap(Size {
                     width: 0.0,
                     height: 6.0,
                 })
-                .padding(px(10.0))
-                .background(ColorToken::SURFACE)
-                .border(1.0)
-                .border_color(ColorToken::BORDER)
-                .corner_radius(10.0)
-                .child(input)
+                .child(show(move || progress_when().is_some(), {
+                    let progress_text = progress_text.clone();
+                    move || {
+                        let progress_text = progress_text.clone();
+                        row().child(
+                            panel()
+                                .row()
+                                .gap(Size {
+                                    width: 6.0,
+                                    height: 0.0,
+                                })
+                                .align_items(Align::Center)
+                                .padding_xy(Size {
+                                    width: 10.0,
+                                    height: 4.0,
+                                })
+                                .background(ColorToken::SURFACE)
+                                .border(1.0)
+                                .border_color(ColorToken::BORDER)
+                                .corner_radius(12.0)
+                                .child(icon("list-todo", ColorToken::ACCENT))
+                                .child(
+                                    label(move || progress_text().unwrap_or_default())
+                                        .text_size(12.0),
+                                ),
+                        )
+                    }
+                }))
                 .child(
-                    row()
+                    panel()
+                        .column()
                         .width(pct(100.0))
                         .gap(Size {
-                            width: 8.0,
-                            height: 0.0,
+                            width: 0.0,
+                            height: 6.0,
                         })
-                        .align_items(Align::Center)
-                        .child(
-                            button("+")
-                                .size(Size {
-                                    width: 28.0,
-                                    height: 28.0,
-                                })
-                                .corner_radius(14.0)
-                                .accessible_label("Attach"),
-                        )
-                        .child(
-                            button(move || format!("{} \u{25be}", dropdown_text()))
-                                .corner_radius(8.0)
-                                .accessible_label("Model"),
-                        )
-                        .child(spacer().grow(1.0))
+                        .padding(px(10.0))
+                        .background(ColorToken::SURFACE)
+                        .border(1.0)
+                        .border_color(COMPOSER_BORDER)
+                        .corner_radius(10.0)
+                        .child(input)
                         .child(
                             row()
+                                .width(pct(100.0))
                                 .gap(Size {
-                                    width: 4.0,
+                                    width: 8.0,
                                     height: 0.0,
                                 })
                                 .align_items(Align::Center)
                                 .child(
-                                    label("\u{25d4}")
+                                    button("+")
+                                        .size(Size {
+                                            width: 28.0,
+                                            height: 28.0,
+                                        })
+                                        .corner_radius(14.0)
+                                        .accessible_label("Attach"),
+                                )
+                                .child(
+                                    row()
+                                        .gap(Size {
+                                            width: 4.0,
+                                            height: 0.0,
+                                        })
+                                        .align_items(Align::Center)
+                                        .child(icon("shield-check", ColorToken::ACCENT))
+                                        .child(
+                                            button(move || dropdown_text())
+                                                .corner_radius(8.0)
+                                                .accessible_label("Model"),
+                                        )
+                                        .child(icon("chevron-down", ColorToken::TEXT_MUTED)),
+                                )
+                                .child(spacer().grow(1.0))
+                                .child(
+                                    row()
+                                        .gap(Size {
+                                            width: 4.0,
+                                            height: 0.0,
+                                        })
+                                        .align_items(Align::Center)
+                                        .child(icon("circle", ColorToken::TEXT_MUTED))
+                                        .child(
+                                            label(move || cost_text())
+                                                .text_size(12.0)
+                                                .text_color(ColorToken::TEXT_MUTED),
+                                        ),
+                                )
+                                .child(
+                                    label(move || model_name_text())
                                         .text_size(12.0)
                                         .text_color(ColorToken::TEXT_MUTED),
                                 )
+                                // A muted circular arrow, not the bright primary button.
                                 .child(
-                                    label(move || cost_text())
-                                        .text_size(12.0)
-                                        .text_color(ColorToken::TEXT_MUTED),
+                                    button("")
+                                        .size(Size {
+                                            width: 28.0,
+                                            height: 28.0,
+                                        })
+                                        .corner_radius(14.0)
+                                        .child(icon("arrow-up", ColorToken::TEXT_MUTED))
+                                        .accessible_label("Send")
+                                        .on_press(move || button_send()),
                                 ),
-                        )
-                        .child(
-                            label(move || model_name_text())
-                                .text_size(12.0)
-                                .text_color(ColorToken::TEXT_MUTED),
-                        )
-                        .child(
-                            button("\u{2191}")
-                                .primary()
-                                .size(Size {
-                                    width: 32.0,
-                                    height: 32.0,
-                                })
-                                .corner_radius(16.0)
-                                .accessible_label("Send")
-                                .on_press(move || button_send()),
                         ),
+                )
+                .child(
+                    label(COMPOSER_HINT)
+                        .text_size(11.0)
+                        .text_color(ColorToken::TEXT_MUTED),
                 ),
-        )
-        .child(
-            label(COMPOSER_HINT)
-                .text_size(11.0)
-                .text_color(ColorToken::TEXT_MUTED),
         )
 }
 
@@ -286,8 +325,7 @@ fn model_display(store: &Store) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// The newest todo progress of `session`: its last `todo_list` call, or its
-/// plan entries when it has no todo call.
+/// The newest todo progress of `session`.
 fn todos_from_session(session: &Session) -> Option<(usize, usize)> {
     for item in session.items.iter().rev() {
         if let TranscriptItem::ToolCall(call) = item
@@ -315,9 +353,6 @@ fn todos_from_session(session: &Session) -> Option<(usize, usize)> {
 }
 
 /// The focus destination the vim `i` and `a` keys request.
-///
-/// The composer attaches it to its text area, so a caller that needs the
-/// handle does not have to reach into the state.
 #[must_use]
 pub fn focus_target(state: &AppState) -> smudge::core::element::FocusTarget {
     state.composer_focus.clone()

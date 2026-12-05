@@ -1,0 +1,133 @@
+//! Brand marks and Lucide icons for the smudge shell.
+//!
+//! The egui app embedded the same Lucide SVGs from `assets/icons` and the
+//! nekomata mark from `assets/brand`. Smudge renders SVG bytes through
+//! [`smudge::image::load_svg_bytes`], and the decoded pixels are tinted by
+//! [`smudge::widgets::ImageExt::tint`] the way egui tinted its upload.
+//!
+//! Lucide strokes are `currentColor`. The SVG renderer resolves that to
+//! black when the document carries no `color`, so the bytes are rewritten
+//! to white once, then the theme token multiplies onto the alpha coverage.
+
+use smudge::image::ImageSource;
+
+/// The brand mark's longest side in logical pixels, as the sidebar draws it.
+pub const MARK_SIZE: f32 = 16.0;
+
+/// The longest side icons are rasterized at, in logical pixels.
+const ICON_RASTER_PX: f32 = 16.0;
+
+/// The white the strokes are set to, so a tint multiplies to the theme color.
+const TINT_BASE: &str = "#FFFFFF";
+
+/// The shadow brand mark, embedded from the egui app's asset.
+pub const MARK_SHADOW_BYTES: &[u8] = include_bytes!("../../assets/brand/kage-mark-shadow.svg");
+
+/// The white the Lucide strokes are rewritten to before tinting.
+fn tinted(bytes: &'static [u8]) -> Vec<u8> {
+    let needle = b"currentColor";
+    if !bytes.windows(needle.len()).any(|window| window == needle) {
+        return bytes.to_vec();
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(at) = rest
+        .windows(needle.len())
+        .position(|window| window == needle)
+    {
+        out.extend_from_slice(&rest[..at]);
+        out.extend_from_slice(TINT_BASE.as_bytes());
+        rest = &rest[at + needle.len()..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+/// The asset path of one icon, relative to the crate root.
+///
+/// Kept pure so a headless test can check the mapping without an app.
+#[must_use]
+pub fn icon_path(name: &str) -> &'static str {
+    match name {
+        "pencil" => "../../assets/icons/pencil.svg",
+        "square-pen" => "../../assets/icons/square-pen.svg",
+        "pen-line" => "../../assets/icons/pen-line.svg",
+        "search" => "../../assets/icons/search.svg",
+        "folder" => "../../assets/icons/folder.svg",
+        "folder-open" => "../../assets/icons/folder-open.svg",
+        "list" => "../../assets/icons/list.svg",
+        "settings" => "../../assets/icons/settings.svg",
+        "gear" => "../../assets/icons/settings.svg",
+        "plus" => "../../assets/icons/plus.svg",
+        "chevron-down" => "../../assets/icons/chevron-down.svg",
+        "arrow-up" => "../../assets/icons/arrow-up.svg",
+        "circle" => "../../assets/icons/circle.svg",
+        "help" => "../../assets/icons/circle.svg",
+        "ellipsis" => "../../assets/icons/ellipsis.svg",
+        "panel-left" => "../../assets/icons/panel-left.svg",
+        "panel-right" => "../../assets/icons/panel-right.svg",
+        "file-text" => "../../assets/icons/file-text.svg",
+        "lightbulb" => "../../assets/icons/lightbulb.svg",
+        "git-branch" => "../../assets/icons/git-branch.svg",
+        "list-todo" => "../../assets/icons/list-todo.svg",
+        "shield-check" => "../../assets/icons/shield-check.svg",
+        "globe" => "../../assets/icons/globe.svg",
+        "waypoints" => "../../assets/icons/waypoints.svg",
+        "pin" => "../../assets/icons/pin.svg",
+        "server" => "../../assets/icons/server.svg",
+        "slash" => "../../assets/icons/slash.svg",
+        "at-sign" => "../../assets/icons/at-sign.svg",
+        _ => "../../assets/icons/circle.svg",
+    }
+}
+
+/// The bytes of one icon, with its strokes set to white for tinting.
+#[must_use]
+pub fn icon_bytes(name: &str) -> Vec<u8> {
+    match name {
+        "pencil" => tinted(include_bytes!("../../assets/icons/pencil.svg")),
+        "square-pen" => tinted(include_bytes!("../../assets/icons/square-pen.svg")),
+        "pen-line" => tinted(include_bytes!("../../assets/icons/pen-line.svg")),
+        "search" => tinted(include_bytes!("../../assets/icons/search.svg")),
+        "folder" => tinted(include_bytes!("../../assets/icons/folder.svg")),
+        "folder-open" => tinted(include_bytes!("../../assets/icons/folder-open.svg")),
+        "list" => tinted(include_bytes!("../../assets/icons/list.svg")),
+        "settings" | "gear" => tinted(include_bytes!("../../assets/icons/settings.svg")),
+        "plus" => tinted(include_bytes!("../../assets/icons/plus.svg")),
+        "chevron-down" => tinted(include_bytes!("../../assets/icons/chevron-down.svg")),
+        "arrow-up" => tinted(include_bytes!("../../assets/icons/arrow-up.svg")),
+        "circle" | "help" => tinted(include_bytes!("../../assets/icons/circle.svg")),
+        "ellipsis" => tinted(include_bytes!("../../assets/icons/ellipsis.svg")),
+        "panel-left" => tinted(include_bytes!("../../assets/icons/panel-left.svg")),
+        "panel-right" => tinted(include_bytes!("../../assets/icons/panel-right.svg")),
+        "file-text" => tinted(include_bytes!("../../assets/icons/file-text.svg")),
+        "lightbulb" => tinted(include_bytes!("../../assets/icons/lightbulb.svg")),
+        "git-branch" => tinted(include_bytes!("../../assets/icons/git-branch.svg")),
+        "list-todo" => tinted(include_bytes!("../../assets/icons/list-todo.svg")),
+        "shield-check" => tinted(include_bytes!("../../assets/icons/shield-check.svg")),
+        "globe" => tinted(include_bytes!("../../assets/icons/globe.svg")),
+        "waypoints" => tinted(include_bytes!("../../assets/icons/waypoints.svg")),
+        "pin" => tinted(include_bytes!("../../assets/icons/pin.svg")),
+        "server" => tinted(include_bytes!("../../assets/icons/server.svg")),
+        "slash" => tinted(include_bytes!("../../assets/icons/slash.svg")),
+        "at-sign" => tinted(include_bytes!("../../assets/icons/at-sign.svg")),
+        _ => tinted(include_bytes!("../../assets/icons/circle.svg")),
+    }
+}
+
+/// The shadow brand mark as a loadable smudge source.
+///
+/// The SVG renderer keeps the mark's own colors; no tint is applied.
+#[must_use]
+pub fn mark_image() -> ImageSource {
+    smudge::image::load_svg_bytes(MARK_SHADOW_BYTES.to_vec(), MARK_SIZE)
+}
+
+/// One Lucide icon as a loadable smudge source.
+///
+/// Call inside a view builder or handler: the load needs a live app owner.
+/// The strokes render white, so tint the returned source with a theme token.
+#[must_use]
+pub fn icon_image(name: &str) -> ImageSource {
+    smudge::image::load_svg_bytes(icon_bytes(name), ICON_RASTER_PX)
+}

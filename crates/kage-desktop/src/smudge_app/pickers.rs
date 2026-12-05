@@ -35,7 +35,7 @@ const MODEL_W: f32 = 400.0;
 /// The plus menu's surface width.
 const PLUS_W: f32 = 450.0;
 /// A picker's scrolling list height.
-const PICKER_LIST_H: f32 = 320.0;
+const PICKER_LIST_H: f32 = 150.0;
 /// The mode list only holds four rows, so its scroll is shorter.
 const MODE_LIST_H: f32 = 216.0;
 /// The search row's height.
@@ -486,14 +486,15 @@ fn search_field_with_tail(
             width: 8.0,
             height: 0.0,
         })
+        .background(ColorToken::SURFACE_HOVER)
+        .corner_radius(6.0)
         .child(icon("search", ColorToken::TEXT_MUTED, 14.0))
         .child(
             text_input(query)
                 .placeholder(hint)
                 .grow(1.0)
                 .height(px(28.0))
-                .background(ColorToken::SURFACE_HOVER)
-                .corner_radius(6.0)
+                .background(Color::TRANSPARENT)
                 .autofocus(),
         )
         .child(tail)
@@ -635,11 +636,12 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             "Type / in the composer for commands"
         };
         list = list.child(
-            button("")
+            panel()
                 .width(pct(100.0))
                 .height(px(LIST_ROW_H))
                 .padding(px(0.0))
                 .accessible_label(item.label)
+                .focusable()
                 .corner_radius(7.0)
                 .child(list_row(
                     item.icon,
@@ -655,7 +657,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                     item_toasts.show_toast(
                         Toast::new(note).kind(super::overlays::NoticeTone::Info.toast_kind()),
                     );
-                    item_close.set(true);
+                    item_close.set(false);
                 }),
         );
     }
@@ -667,11 +669,12 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         let close = close.clone();
         let label = item.label;
         list = list.child(
-            button("")
+            panel()
                 .width(pct(100.0))
                 .height(px(LIST_ROW_H))
                 .padding(px(0.0))
                 .accessible_label(label)
+                .focusable()
                 .corner_radius(7.0)
                 .child(list_row(
                     item.icon,
@@ -710,7 +713,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                         }
                         _ => {}
                     }
-                    close.set(true);
+                    close.set(false);
                 }),
         );
     }
@@ -753,11 +756,12 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             let picked_close = picked_close.clone();
             let icon_name = mode_icon_name(&value);
             let dots_mode = value.clone();
-            button("")
+            panel()
                 .width(pct(100.0))
                 .height(px(MODE_ROW_H))
                 .padding(px(0.0))
                 .accessible_label(name.clone())
+                .focusable()
                 .corner_radius(7.0)
                 .child(list_row(
                     icon_name,
@@ -780,7 +784,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 ))
                 .on_press(move || {
                     picked.borrow_mut().set_permission(&value);
-                    picked_close.set(true);
+                    picked_close.set(false);
                 })
         },
     )
@@ -932,11 +936,12 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             let choose_store = Rc::clone(&choose_store);
             let choose_close = rows_close.clone();
             let star_name = star_label(&name, is_starred);
-            let row = button("")
+            let row = panel()
                 .width(pct(100.0))
                 .height(px(LIST_ROW_H))
                 .padding(px(0.0))
                 .accessible_label(name.clone())
+                .focusable()
                 .corner_radius(7.0)
                 .child(
                     panel()
@@ -961,12 +966,14 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                         .corner_radius(7.0)
                         .child(
                             panel()
-                                .width(px(26.0))
-                                .height(px(26.0))
+                                .width(px(24.0))
+                                .height(px(24.0))
                                 .align_items(Align::Center)
                                 .justify_content(Justify::Center)
                                 .background(ColorToken::SURFACE_HOVER)
-                                .corner_radius(6.0)
+                                .border(1.0)
+                                .border_color(ColorToken::BORDER)
+                                .corner_radius(4.0)
                                 .child(
                                     label(tile)
                                         .text_size(10.0)
@@ -1005,11 +1012,11 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                         )
                         .child(spacer().grow(1.0))
                         .child(
-                            button("")
+                            panel()
                                 .width(px(20.0))
                                 .height(px(20.0))
                                 .padding(px(0.0))
-                                .corner_radius(4.0)
+                                .background(Color::TRANSPARENT)
                                 .accessible_label(star_name)
                                 .child(icon(
                                     if is_starred { "star-fill" } else { "star" },
@@ -1025,7 +1032,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 )
                 .on_press(move || {
                     choose_store.borrow_mut().set_option("model", &id);
-                    choose_close.set(true);
+                    choose_close.set(false);
                 });
             column()
                 .gap(Size {
@@ -1081,7 +1088,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                     )
                     .on_press(move || {
                         store.borrow_mut().set_option("thinking", &value_for_press);
-                        close.set(true);
+                        close.set(false);
                     }),
             );
         }
@@ -1100,7 +1107,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         .accessible_label("Manage providers")
         .child(icon("settings", ColorToken::TEXT_MUTED, 14.0))
         .child(label("Manage providers").text_size(11.0))
-        .on_press(move || manage_close.set(true));
+        .on_press(move || manage_close.set(false));
 
     card(MODEL_W, "Models")
         .gap(Size {

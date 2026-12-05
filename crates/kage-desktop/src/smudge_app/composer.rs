@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use kage_client::{Session, TranscriptItem};
+use smudge::core::element::{Layer, Placement};
 use smudge::core::input::{Handled, Key};
 use smudge::image::ImageSource;
 use smudge::prelude::*;
@@ -16,7 +17,10 @@ use smudge::text::{TextAreaExt, TextDocument, text_area_document};
 use super::brand;
 use super::bridge::AppState;
 use super::detail::{TodoState, todos_of_call, todos_of_plan};
-use super::pickers::{PICKER_MODE, PICKER_MODEL, PICKER_PLUS, toggle_picker};
+use super::pickers::{
+    PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
+    toggle_picker,
+};
 
 /// The text the composer shows while it is empty.
 pub const COMPOSER_PLACEHOLDER: &str = "Ask kage anything, @ to mention, / for commands";
@@ -57,6 +61,27 @@ fn icon(name: &'static str, tint: ColorToken, side: f32) -> impl IntoElement {
         .align_items(Align::Center)
         .justify_content(Justify::Center)
         .child(make())
+}
+
+/// Creates a local open flag mirrored from the shared picker signal.
+///
+/// The flag lives on the pill for `overlay_in` to read. The shared
+/// `picker_open` signal stays the single source of truth: a `RenderEffect`
+/// copies it into the flag, and a press outside writes `false` back to it.
+#[must_use]
+fn open_signal_for(picker: RwSignal<Option<&'static str>>, name: &'static str) -> RwSignal<bool> {
+    let open = RwSignal::new(false);
+    let flag = open.clone();
+    let mirror = picker.clone();
+    let _ = RenderEffect::new(move || flag.set(mirror.get() == Some(name)));
+    let write = picker.clone();
+    let flag_write = open.clone();
+    let _ = RenderEffect::new(move || {
+        if !flag_write.get() && write.get() == Some(name) {
+            write.set(None);
+        }
+    });
+    open
 }
 
 /// A small round pill, centered vertically, with a hairline border.
@@ -177,27 +202,47 @@ pub fn composer(state: &AppState) -> impl IntoElement {
 
     // Each pill toggles its own picker by writing one shared signal, so a
     // second pill switches the menu rather than stacking two of them.
-    let plus_picker = picker.clone();
+    let plus_state = picker.clone();
     let plus_query = query.clone();
     let plus_toggle = move || {
-        let next = toggle_picker(plus_picker.get(), PICKER_PLUS);
-        plus_picker.set(next);
+        let next = toggle_picker(plus_state.get(), PICKER_PLUS);
+        plus_state.set(next);
         plus_query.set(String::new());
     };
-    let mode_picker = picker.clone();
+    let mode_state = picker.clone();
     let mode_query = query.clone();
     let mode_toggle = move || {
-        let next = toggle_picker(mode_picker.get(), PICKER_MODE);
-        mode_picker.set(next);
+        let next = toggle_picker(mode_state.get(), PICKER_MODE);
+        mode_state.set(next);
         mode_query.set(String::new());
     };
-    let model_picker = picker.clone();
+    let model_state = picker.clone();
     let model_query = query.clone();
     let model_toggle = move || {
-        let next = toggle_picker(model_picker.get(), PICKER_MODEL);
-        model_picker.set(next);
+        let next = toggle_picker(model_state.get(), PICKER_MODEL);
+        model_state.set(next);
         model_query.set(String::new());
     };
+
+    // The picker handles and one local open flag per pill. Each overlay
+    // hangs off its own pill, so `Above` and `AboveEnd` anchor the card to
+    // the pill rather than to a zero-sized panel at the window's root.
+    let handles = PickerState::of(state);
+
+    let plus_open = open_signal_for(picker.clone(), PICKER_PLUS);
+    let plus_close = plus_open.clone();
+    let plus_handles = handles.clone();
+    let plus_view = move || plus_picker(&plus_handles, plus_close.clone()).into_any();
+
+    let mode_open = open_signal_for(picker.clone(), PICKER_MODE);
+    let mode_close = mode_open.clone();
+    let mode_handles = handles.clone();
+    let mode_view = move || mode_picker(&mode_handles, mode_close.clone()).into_any();
+
+    let model_open = open_signal_for(picker.clone(), PICKER_MODEL);
+    let model_close = model_open.clone();
+    let model_handles = handles.clone();
+    let model_view = move || model_picker(&model_handles, model_close.clone()).into_any();
 
     let button_send = Rc::clone(&send);
     let toolbar = row()
@@ -219,7 +264,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .focusable()
                 .accessible_label("Attach")
                 .child(icon("plus", ColorToken::TEXT, 16.0))
-                .on_press(plus_toggle.clone()),
+                .on_press(plus_toggle.clone())
+                .overlay_in(Layer::Popup, plus_open, Placement::Above, plus_view),
         )
         .child(
             panel()
@@ -243,7 +289,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .child(icon("shield-check", ColorToken::ACCENT, 14.0))
                 .child(label(mode_text))
                 .child(icon("chevron-down", ColorToken::TEXT_MUTED, 12.0))
-                .on_press(mode_toggle.clone()),
+                .on_press(mode_toggle.clone())
+                .overlay_in(Layer::Popup, mode_open, Placement::Above, mode_view),
         )
         .child(spacer().grow(1.0))
         .child(
@@ -276,7 +323,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 "Model",
             )
             .on_press(model_toggle.clone())
-            .focusable(),
+            .focusable()
+            .overlay_in(Layer::Popup, model_open, Placement::AboveEnd, model_view),
         )
         .child(
             panel()
@@ -359,7 +407,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         .text_color(ColorToken::TEXT_MUTED),
                 ),
         )
-        .child(super::pickers::picker_overlays(state))
 }
 
 /// The text of the progress chip, or none when the session has nothing to

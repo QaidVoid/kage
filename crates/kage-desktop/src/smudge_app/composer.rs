@@ -105,12 +105,11 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     };
     let progress_when = progress_text.clone();
 
-    let model_store = Rc::clone(&store);
-    let model_rows = rows.clone();
+    let mode_store = Rc::clone(&store);
+    let mode_rows = rows.clone();
     let dropdown_text = move || {
-        let _ = model_rows.get();
-        let name = model_display(&model_store.borrow());
-        model_dropdown_label(name.as_deref())
+        let _ = mode_rows.get();
+        mode_display(&mode_store.borrow())
     };
     let name_store = Rc::clone(&store);
     let name_rows = rows.clone();
@@ -279,14 +278,30 @@ pub fn progress_chip_text(done: usize, total: usize, running: bool) -> Option<St
     }
 }
 
-/// The word the model dropdown shows: the current choice, or `Default`.
+/// The word the left toolbar pill shows: the active permission mode.
 #[must_use]
-pub fn model_dropdown_label(current: Option<&str>) -> String {
+pub fn mode_dropdown_label(current: Option<&str>) -> String {
     current
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or("Default")
         .to_owned()
+}
+
+/// The active permission mode's display name from the store.
+fn mode_display(store: &Store) -> String {
+    let Some(option) = store.composer_option("mode") else {
+        return mode_dropdown_label(None);
+    };
+    let active = option
+        .options
+        .iter()
+        .find(|choice| choice.value == option.current_value)
+        .map_or_else(
+            || option.current_value.clone(),
+            |choice| choice.name.clone(),
+        );
+    mode_dropdown_label(Some(&active))
 }
 
 /// The model name beside the gauge, empty when the store names none.

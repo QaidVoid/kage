@@ -32,6 +32,35 @@ use crate::store::{EXIT_PLAN_TOOL, PlanChoice, Store, plan_review};
 
 use super::bridge::{TranscriptRow, transcript_lines_from_store, transcript_rows_from_store};
 
+/// The chevron a fold control shows: down when open, right when closed.
+fn fold_icon(open: bool) -> impl IntoElement {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let name = if open {
+        "chevron-down"
+    } else {
+        "chevron-right"
+    };
+    let source: Rc<RefCell<Option<smudge::image::ImageSource>>> = Rc::new(RefCell::new(None));
+    let make = {
+        let source = Rc::clone(&source);
+        move || {
+            let mut slot = source.borrow_mut();
+            let image_source = slot
+                .get_or_insert_with(|| super::brand::icon_image(name))
+                .clone();
+            image(move || image_source.image()).tint(ColorToken::TEXT_MUTED)
+        }
+    };
+    row()
+        .width(px(14.0))
+        .height(px(14.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
+}
+
 /// The height a diff view gets before it scrolls inside itself.
 const DIFF_HEIGHT: f32 = 320.0;
 /// The height a plan document gets before it scrolls inside itself.
@@ -650,19 +679,10 @@ fn plan_card(
             row()
                 .gap(ROW_GAP)
                 .align_items(Align::Center)
-                .child(
-                    button(move || {
-                        if open() {
-                            "v".to_owned()
-                        } else {
-                            ">".to_owned()
-                        }
-                    })
-                    .on_press(move || {
-                        cursor.set(Some(index));
-                        fold.update(|state| state.toggle(index));
-                    }),
-                )
+                .child(button("").child(fold_icon(open())).on_press(move || {
+                    cursor.set(Some(index));
+                    fold.update(|state| state.toggle(index));
+                }))
                 .child(label(title).weight(FontWeight::SEMI_BOLD))
                 .child(spacer().grow(1.0))
                 .child(
@@ -1043,19 +1063,10 @@ fn diff_row(view: &DetailState, index: usize, call: &ToolCallItem) -> Option<Any
             row()
                 .gap(ROW_GAP)
                 .align_items(Align::Center)
-                .child(
-                    button(move || {
-                        if open() {
-                            "v".to_owned()
-                        } else {
-                            ">".to_owned()
-                        }
-                    })
-                    .on_press(move || {
-                        cursor.set(Some(index));
-                        fold.update(|state| state.toggle(index));
-                    }),
-                )
+                .child(button("").child(fold_icon(open())).on_press(move || {
+                    cursor.set(Some(index));
+                    fold.update(|state| state.toggle(index));
+                }))
                 .child(label(title).weight(FontWeight::SEMI_BOLD)),
         );
     let fold_body = view.fold.clone();

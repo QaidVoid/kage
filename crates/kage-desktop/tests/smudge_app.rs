@@ -152,7 +152,7 @@ fn a_key_event_maps_to_a_shortcut() {
         },
         text: None,
     };
-    assert_eq!(shortcut_for_event(&event, false), Some("new"));
+    assert_eq!(shortcut_for_event(&event, false, false), Some("new"));
 
     let escape = KeyEvent {
         key: Key::Escape,
@@ -161,8 +161,9 @@ fn a_key_event_maps_to_a_shortcut() {
         modifiers: Modifiers::default(),
         text: None,
     };
-    assert_eq!(shortcut_for_event(&escape, true), Some("close"));
-    assert_eq!(shortcut_for_event(&escape, false), None);
+    assert_eq!(shortcut_for_event(&escape, true, false), Some("close"));
+    assert_eq!(shortcut_for_event(&escape, false, true), Some("close"));
+    assert_eq!(shortcut_for_event(&escape, false, false), None);
 }
 
 #[test]

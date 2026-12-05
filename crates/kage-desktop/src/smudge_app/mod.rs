@@ -21,6 +21,7 @@ pub mod find;
 pub mod fonts;
 pub mod images;
 pub mod overlays;
+pub mod palette;
 pub mod pickers;
 pub mod settings;
 pub mod shell;

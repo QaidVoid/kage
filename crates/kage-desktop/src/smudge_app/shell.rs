@@ -10,6 +10,7 @@ use super::composer::composer;
 use super::controls::{settings_modal, workbench};
 use super::find;
 use super::overlays;
+use super::palette::palette;
 use super::topbar::{search_panel, topbar};
 use super::transcript::transcript;
 use crate::transport::State;
@@ -125,6 +126,12 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
         }
 
         let settings_open = shortcuts.settings_open.get();
+        let palette_open = shortcuts.palette_open.get();
+        if event.pressed && event.key == Key::Escape && palette_open {
+            shortcuts.run("close");
+            return Handled::Yes;
+        }
+
         if event.pressed && event.key == Key::Escape && settings_open {
             shortcuts.run("close");
             return Handled::Yes;
@@ -160,7 +167,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
             }
         }
 
-        let Some(command) = shortcut_for_event(event, settings_open) else {
+        let Some(command) = shortcut_for_event(event, settings_open, palette_open) else {
             return Handled::No;
         };
         shortcuts.run(command);
@@ -235,4 +242,5 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
         .child(overlays::toast_host(state))
         .child(overlays::splash_overlay(state))
         .child(settings_modal(state))
+        .child(palette(state))
 }

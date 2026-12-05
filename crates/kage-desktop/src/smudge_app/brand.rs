@@ -145,12 +145,22 @@ pub fn icon_bytes(name: &str) -> Vec<u8> {
     }
 }
 
+/// The shadow brand mark as a loadable smudge source at `size` logical
+/// pixels on its longest side.
+///
+/// The SVG renderer keeps the mark's own colors; no tint is applied. The
+/// welcome pane asks for a larger raster than the sidebar's [`MARK_SIZE`].
+#[must_use]
+pub fn mark_image_at(size: f32) -> ImageSource {
+    smudge::image::load_svg_bytes(MARK_SHADOW_BYTES.to_vec(), size)
+}
+
 /// The shadow brand mark as a loadable smudge source.
 ///
 /// The SVG renderer keeps the mark's own colors; no tint is applied.
 #[must_use]
 pub fn mark_image() -> ImageSource {
-    smudge::image::load_svg_bytes(MARK_SHADOW_BYTES.to_vec(), MARK_SIZE)
+    mark_image_at(MARK_SIZE)
 }
 
 /// One Lucide icon as a loadable smudge source.

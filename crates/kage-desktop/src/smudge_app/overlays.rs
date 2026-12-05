@@ -9,12 +9,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge::core::element::Placement;
-use smudge::core::input::Handled;
+use smudge::core::input::{Handled, Key};
+use smudge::core::style::Edges;
 use smudge::prelude::*;
 use smudge::widgets::{Toast, toast_host_at};
 use web_time::Instant;
 
 use crate::gate::Report;
+use crate::smudge_app::brand;
 use crate::smudge_app::bridge::{AppState, project_name_from};
 use crate::smudge_app::find;
 use crate::smudge_app::settings;
@@ -175,6 +177,33 @@ pub const SUGGESTIONS: [(&str, Option<(&str, &str)>); 4] = [
     ),
     ("Delegate a docs check to subagents", None),
 ];
+
+/// The word the welcome pane paints beside the mark.
+pub const WELCOME_WORDMARK: &str = "kage";
+
+/// The wordmark's size, as the task's target draws it.
+pub const WELCOME_WORDMARK_PX: f32 = 52.0;
+
+/// The mark's height, as the egui welcome drew it.
+pub const WELCOME_MARK_PX: f32 = 76.0;
+
+/// The key cap the welcome hint shows.
+pub const WELCOME_HINT_KEYS: &str = "Ctrl K";
+
+/// What the welcome hint says the key cap opens.
+pub const WELCOME_HINT_TEXT: &str = "commands and sessions";
+
+/// The whole welcome hint, key cap and words, for the accessible label.
+pub const WELCOME_HINT: &str = "Ctrl K commands and sessions";
+
+/// The chip a suggestion card trails, from the option it holds.
+///
+/// A `mode` option labels the chip with its value (`plan`); any other
+/// option labels it with its own id (`swarm`).
+#[must_use]
+pub fn suggestion_tag(option: Option<(&'static str, &'static str)>) -> Option<&'static str> {
+    option.map(|(id, value)| if id == "mode" { value } else { id })
+}
 
 /// The commands the setup screen offers when no engine starts.
 pub const INSTALL_COMMANDS: [&str; 2] = [
@@ -367,55 +396,53 @@ pub fn splash_overlay(state: &AppState) -> Element<Slot> {
 }
 
 /// The welcome pane, over the conversation when no session is open.
+///
+/// It mirrors the egui welcome: the mark and wordmark over a soft glow,
+/// the project pill and its menu, the hosted composer, the suggestion
+/// grid and the Ctrl K hint. The conversation column centers the pane,
+/// so the content stays in flow instead of covering the chrome.
 #[must_use]
-pub fn welcome_pane(state: &AppState) -> Element<Slot> {
+pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
+    let app = Rc::clone(state);
     let open = state.welcome_open.clone();
-    let project_open = state.welcome_project_open.clone();
-    let project = state.project_name.clone();
-    let projects = state.projects.clone();
-    let composer = state.composer_text.clone();
-    let store = Rc::clone(&state.store);
-    let store_for_project = Rc::clone(&state.store);
-    let picker_open = state.folder_browser_open.clone();
-    let picker_path = state.folder_browser_path.clone();
-    let picker_listing = state.folder_browser_listing.clone();
-    let picker_asked = state.folder_browser_asked.clone();
-
-    let when = open.clone();
     show(
-        move || when.get(),
+        move || open.get(),
         move || {
-            let project_open = project_open.clone();
-            let project = project.clone();
-            let projects = projects.clone();
-            let composer = composer.clone();
-            let store = Rc::clone(&store);
-            let store_for_project = Rc::clone(&store_for_project);
-            let picker_open = picker_open.clone();
-            let picker_path = picker_path.clone();
-            let picker_listing = picker_listing.clone();
-            let picker_asked = picker_asked.clone();
+            let project_open = app.welcome_project_open.clone();
+            let project = app.project_name.clone();
+            let projects = app.projects.clone();
+            let composer_text = app.composer_text.clone();
+            let store = Rc::clone(&app.store);
+            let picker_open = app.folder_browser_open.clone();
+            let picker_path = app.folder_browser_path.clone();
+            let picker_listing = app.folder_browser_listing.clone();
+            let picker_asked = app.folder_browser_asked.clone();
+
+            // The welcome pane is built in each of the shell's four
+            // conversation branches, and they share the app's composer
+            // focus target, so the hidden branches' composers mount last
+            // and take it. This pane's own target is mounted on the
+            // composer host below and only ever points into this branch,
+            // so a card press focuses the text area the user can see.
+            let welcome_focus = smudge::core::element::FocusTarget::default();
 
             let toggle = {
                 let project_open = project_open.clone();
                 move || project_open.update(|open| *open = !*open)
             };
             let pick = {
-                let store_for_project = Rc::clone(&store_for_project);
-                let project_open = project_open.clone();
                 let project = project.clone();
+                let project_open = project_open.clone();
+                let store = Rc::clone(&store);
                 move |dir: String| {
                     project.set(project_name_from(Some(&dir)));
-                    store_for_project.borrow_mut().set_project(Some(dir));
+                    store.borrow_mut().set_project(Some(dir));
                     project_open.set(false);
                 }
             };
             let browse = {
-                let store = Rc::clone(&store_for_project);
-                #[cfg(not(target_arch = "wasm32"))]
+                let store = Rc::clone(&store);
                 let project = project.clone();
-                #[cfg(target_arch = "wasm32")]
-                let _ = &project;
                 let picker_open = picker_open.clone();
                 let picker_path = picker_path.clone();
                 let picker_listing = picker_listing.clone();
@@ -435,89 +462,337 @@ pub fn welcome_pane(state: &AppState) -> Element<Slot> {
                     picker_open.set(true);
                 }
             };
+
+            // The hosted composer calls `Store::prompt`, which needs an
+            // active session. On the welcome pane there is none, so the
+            // welcome's own send opens the session with `open_with_prompt`
+            // and clears the draft, as the egui pane did.
+            let submit = {
+                let composer_text = composer_text.clone();
+                let store = Rc::clone(&store);
+                move || {
+                    let text = composer_text.get().to_string();
+                    if text.trim().is_empty() {
+                        return;
+                    }
+                    let mut store = store.borrow_mut();
+                    store.open_with_prompt(&text);
+                    // A refused session hands the prompt back; keep it in
+                    // the composer instead of dropping what the user typed.
+                    match store.take_returned_prompt() {
+                        Some(returned) => {
+                            composer_text.set(smudge::text::TextDocument::from(returned.as_str()));
+                        }
+                        None => {
+                            composer_text.set(smudge::text::TextDocument::default());
+                        }
+                    }
+                }
+            };
+
+            // The menu hangs under the pill: the recent projects, a
+            // divider, then the folder picker the egui pane called
+            // "Open folder".
             let menu = {
                 let projects = projects.clone();
                 let pick = pick.clone();
+                let browse = browse.clone();
+                let project_open = project_open.clone();
                 move || {
-                    let projects = projects.clone();
                     let pick = pick.clone();
-                    for_each(
-                        move || projects.get(),
-                        |dir: &String| dir.clone(),
-                        move |dir| {
-                            let pick = pick.clone();
-                            let label_text = dir.clone();
-                            button(label_text).on_press(move || pick(dir.clone()))
-                        },
-                    )
-                    .column()
-                    .gap(Size {
-                        width: 0.0,
-                        height: 4.0,
-                    })
-                    .padding(px(8.0))
-                    .background(ColorToken::SURFACE)
-                    .border(1.0)
-                    .border_color(ColorToken::BORDER)
-                    .corner_radius(RadiusToken::MEDIUM)
-                }
-            };
-            let cards = {
-                let composer = composer.clone();
-                let store = Rc::clone(&store);
-                move || {
-                    let composer = composer.clone();
-                    let store = Rc::clone(&store);
+                    let browse = browse.clone();
+                    let project_open = project_open.clone();
+                    let items = projects.clone();
                     column()
+                        .width(px(300.0))
+                        .padding(px(8.0))
                         .gap(Size {
                             width: 0.0,
-                            height: 8.0,
+                            height: 4.0,
                         })
-                        .children(SUGGESTIONS.iter().map(|(text, option)| {
-                            let composer = composer.clone();
-                            let store = Rc::clone(&store);
-                            let text = *text;
-                            let option = *option;
-                            button(text).on_press(move || {
-                                composer.set(smudge::text::TextDocument::from(text));
-                                if let Some((id, value)) = option {
-                                    store.borrow_mut().hold_option(id, value);
-                                }
-                            })
+                        .background(ColorToken::SURFACE)
+                        .border(1.0)
+                        .border_color(ColorToken::BORDER)
+                        .corner_radius(RadiusToken::MEDIUM)
+                        .child(for_each(
+                            move || items.get(),
+                            |dir: &String| dir.clone(),
+                            move |dir: String| {
+                                let pick = pick.clone();
+                                let name = project_name_from(Some(&dir));
+                                button(name).on_press(move || pick(dir.clone()))
+                            },
+                        ))
+                        .child(separator())
+                        .child(button("Browse...").on_press(move || {
+                            project_open.set(false);
+                            browse();
                         }))
                 }
             };
-            column()
-                .absolute()
-                .width(pct(100.0))
-                .height(pct(100.0))
-                .padding(px(24.0))
+
+            let pill = panel()
+                .row()
+                .height(px(28.0))
                 .gap(Size {
-                    width: 0.0,
-                    height: 16.0,
+                    width: 6.0,
+                    height: 0.0,
                 })
                 .align_items(Align::Center)
-                .justify_content(Justify::Center)
+                .padding_xy(Size {
+                    width: 10.0,
+                    height: 0.0,
+                })
+                .background(ColorToken::SURFACE)
+                .corner_radius(14.0)
+                .focusable()
+                .accessible_label("Project")
                 .child(
-                    label("What are we building?")
-                        .text_size(24.0)
-                        .weight(FontWeight::BOLD),
+                    image(brand::icon_image("folder"))
+                        .tint(ColorToken::TEXT_MUTED)
+                        .width(px(14.0))
+                        .height(px(14.0)),
+                )
+                .child(
+                    label(move || project.get())
+                        .text_size(13.0)
+                        .text_color(ColorToken::TEXT),
+                )
+                .child(
+                    image(brand::icon_image("chevron-down"))
+                        .tint(ColorToken::TEXT_MUTED)
+                        .width(px(12.0))
+                        .height(px(12.0)),
+                )
+                .on_press(toggle)
+                .overlay(project_open.clone(), Placement::Below, menu);
+
+            // The mark and wordmark over a soft rounded wash. `stack`
+            // stretches both children to the header box, so the glow sits
+            // behind the centered pair without a paint API.
+            let header = stack()
+                .width(pct(100.0))
+                .height(px(190.0))
+                .child(
+                    row()
+                        .width(pct(100.0))
+                        .height(pct(100.0))
+                        .align_items(Align::Center)
+                        .justify_content(Justify::Center)
+                        .child(
+                            panel()
+                                .width(px(560.0))
+                                .height(px(170.0))
+                                .background(ColorToken::SURFACE_HOVER)
+                                .opacity(0.12)
+                                .corner_radius(85.0),
+                        ),
                 )
                 .child(
                     row()
+                        .width(pct(100.0))
+                        .height(pct(100.0))
+                        .align_items(Align::Center)
+                        .justify_content(Justify::Center)
                         .gap(Size {
-                            width: 8.0,
+                            width: 14.0,
                             height: 0.0,
                         })
-                        .child(button(move || project.get()).on_press(toggle))
-                        .child(show(move || project_open.get(), menu))
-                        .child(button("Browse...").on_press(browse)),
+                        .child(
+                            image(brand::mark_image_at(WELCOME_MARK_PX))
+                                .width(px(WELCOME_MARK_PX))
+                                .height(px(WELCOME_MARK_PX)),
+                        )
+                        .child(
+                            label(WELCOME_WORDMARK)
+                                .text_size(WELCOME_WORDMARK_PX)
+                                .weight(FontWeight::BOLD)
+                                .text_color(ColorToken::TEXT),
+                        ),
+                );
+
+            let cards = {
+                let composer_text = composer_text.clone();
+                let welcome_focus = welcome_focus.clone();
+                let store = Rc::clone(&store);
+                let icons = ["lightbulb", "waypoints", "list-todo", "file-text"];
+                move || {
+                    let mut grid = column().width(pct(100.0)).gap(Size {
+                        width: 0.0,
+                        height: 8.0,
+                    });
+                    for (row_index, pair) in SUGGESTIONS.chunks(2).enumerate() {
+                        let mut card_row = row()
+                            .width(pct(100.0))
+                            .gap(Size {
+                                width: 8.0,
+                                height: 0.0,
+                            })
+                            .align_items(Align::Stretch);
+                        for (col_index, (text, option)) in pair.iter().enumerate() {
+                            let composer_text = composer_text.clone();
+                            let welcome_focus = welcome_focus.clone();
+                            let store = Rc::clone(&store);
+                            let text = *text;
+                            let option = *option;
+                            let tag = suggestion_tag(option);
+                            let icon = icons[row_index * 2 + col_index];
+                            let mut card = panel()
+                                .row()
+                                .grow(1.0)
+                                .min_width(px(0.0))
+                                .min_height(px(56.0))
+                                .align_items(Align::Center)
+                                .gap(Size {
+                                    width: 10.0,
+                                    height: 0.0,
+                                })
+                                .padding(px(12.0))
+                                .background(ColorToken::SURFACE)
+                                .border(1.0)
+                                .border_color(ColorToken::BORDER)
+                                .corner_radius(RadiusToken::MEDIUM)
+                                .keeps_focus()
+                                .accessible_label(text)
+                                .child(
+                                    image(brand::icon_image(icon))
+                                        .tint(ColorToken::TEXT_MUTED)
+                                        .width(px(14.0))
+                                        .height(px(14.0)),
+                                )
+                                .child(
+                                    label(text)
+                                        .grow(1.0)
+                                        .text_size(13.0)
+                                        .text_color(ColorToken::TEXT_MUTED),
+                                );
+                            if let Some(tag) = tag {
+                                card = card.child(
+                                    panel()
+                                        .padding_xy(Size {
+                                            width: 7.0,
+                                            height: 2.0,
+                                        })
+                                        .background(ColorToken::SURFACE_SELECTED)
+                                        .corner_radius(9.0)
+                                        .child(
+                                            label(tag)
+                                                .text_size(10.0)
+                                                .text_color(ColorToken::ACCENT),
+                                        ),
+                                );
+                            }
+                            card_row = card_row.child(card.on_press(move || {
+                                composer_text.set(smudge::text::TextDocument::from(text));
+                                if let Some((id, value)) = option {
+                                    store.borrow_mut().hold_option(id, value);
+                                }
+                                welcome_focus.request_focus(None);
+                            }));
+                        }
+                        grid = grid.child(card_row);
+                    }
+                    grid
+                }
+            };
+
+            let hint = row()
+                .width(pct(100.0))
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .gap(Size {
+                    width: 6.0,
+                    height: 0.0,
+                })
+                .child(
+                    panel()
+                        .padding_xy(Size {
+                            width: 6.0,
+                            height: 2.0,
+                        })
+                        .background(ColorToken::SURFACE_HOVER)
+                        .border(1.0)
+                        .border_color(ColorToken::BORDER)
+                        .corner_radius(5.0)
+                        .child(
+                            label(WELCOME_HINT_KEYS)
+                                .text_size(10.0)
+                                .text_color(ColorToken::TEXT_MUTED),
+                        ),
                 )
+                .child(
+                    label(WELCOME_HINT_TEXT)
+                        .text_size(11.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                )
+                .accessible_label(WELCOME_HINT);
+
+            let content = column()
+                .width(pct(100.0))
+                .max_width(px(760.0))
+                .gap(Size {
+                    width: 0.0,
+                    height: 14.0,
+                })
+                .child(header)
+                .child(
+                    row()
+                        .width(pct(100.0))
+                        .padding_xy(Size {
+                            width: 12.0,
+                            height: 0.0,
+                        })
+                        .child(pill),
+                )
+                .child({
+                    let key_submit = submit.clone();
+                    let picker_open = picker_open.clone();
+                    panel()
+                        .width(pct(100.0))
+                        .focus_target(&welcome_focus)
+                        .autofocus_first()
+                        .on_key_capture(move |event| {
+                            if event.pressed
+                                && event.key == Key::Enter
+                                && !event.modifiers.shift
+                                && !picker_open.get()
+                            {
+                                key_submit();
+                                return Handled::Yes;
+                            }
+                            Handled::No
+                        })
+                        .child(super::composer::composer(app.as_ref()))
+                        .child(
+                            panel()
+                                .absolute()
+                                .width(px(28.0))
+                                .height(px(28.0))
+                                .inset(Edges {
+                                    top: Length::Auto,
+                                    right: px(22.0),
+                                    bottom: px(44.0),
+                                    left: Length::Auto,
+                                })
+                                .corner_radius(14.0)
+                                .focusable()
+                                .accessible_label("Send")
+                                .on_press(submit),
+                        )
+                })
                 .child(cards())
+                .child(hint);
+
+            panel()
+                .width(pct(100.0))
+                .height(pct(100.0))
+                .padding(px(24.0))
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .child(content)
         },
     )
 }
-
 /// The setup screen, when the engine refused to start.
 #[must_use]
 pub fn setup_screen(state: &AppState) -> Element<Slot> {

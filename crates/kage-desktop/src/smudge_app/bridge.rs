@@ -233,6 +233,12 @@ pub struct AppState {
     pub workbench_listing_asked: RwSignal<Option<String>>,
     /// Whether the settings dialog shows.
     pub settings_open: RwSignal<bool>,
+    /// Whether the command palette shows.
+    pub palette_open: RwSignal<bool>,
+    /// The query the command palette filters its rows by.
+    pub palette_query: RwSignal<String>,
+    /// The index of the highlighted row in the palette.
+    pub palette_highlight: RwSignal<usize>,
     /// The index of the settings section showing in the dialog's nav.
     pub settings_section: RwSignal<usize>,
     /// The agent and session options, as the engine last answered `options/list`.
@@ -358,6 +364,9 @@ impl AppState {
             workbench_selected: RwSignal::new(None),
             workbench_listing_asked: RwSignal::new(None),
             settings_open: RwSignal::new(false),
+            palette_open: RwSignal::new(false),
+            palette_query: RwSignal::new(String::new()),
+            palette_highlight: RwSignal::new(0),
             settings_section: RwSignal::new(0),
             engine_options: RwSignal::new(Vec::new()),
             providers: RwSignal::new(Vec::new()),
@@ -865,23 +874,152 @@ fn text_of(content: &[kage_client::wire::ContentBlock]) -> String {
         .join("\n")
 }
 
+/// One app command the command palette offers.
+///
+/// The palette names what runs; the shell carries each action out against
+/// the store and the panel signals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteAction {
+    /// Show the welcome pane for a fresh session.
+    NewSession,
+    /// Turn swarm mode on or off.
+    Swarm,
+    /// Turn plan mode on or off.
+    Plan,
+    /// Set or clear the goal.
+    Goal,
+    /// Show or hide the workbench.
+    Workbench,
+    /// Show or hide the sidebar.
+    Sidebar,
+    /// Show the agents list.
+    Agents,
+    /// Show the files the session changed.
+    Changes,
+    /// Open the settings.
+    Settings,
+    /// Open the theme cards.
+    Theme,
+}
+
+/// One command palette action row: what runs, its text and its shortcut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaletteCommand {
+    /// What running the row does.
+    pub action: PaletteAction,
+    /// The text the row shows.
+    pub label: &'static str,
+    /// The row's keycap text, when it has one.
+    pub keys: Option<&'static str>,
+}
+
+/// The app commands the palette lists, in display order.
+///
+/// Session commands appear only while a session shows; the label names the
+/// state the row flips so a query can find both spellings.
+#[must_use]
+pub fn palette_commands(session: bool, plan_on: bool, swarm_on: bool) -> Vec<PaletteCommand> {
+    let mut rows = vec![PaletteCommand {
+        action: PaletteAction::NewSession,
+        label: "New session",
+        keys: Some("Ctrl+N"),
+    }];
+    if session {
+        rows.push(PaletteCommand {
+            action: PaletteAction::Swarm,
+            label: if swarm_on {
+                "Turn swarm mode off"
+            } else {
+                "Turn swarm mode on"
+            },
+            keys: None,
+        });
+        rows.push(PaletteCommand {
+            action: PaletteAction::Plan,
+            label: if plan_on {
+                "Turn plan mode off"
+            } else {
+                "Turn plan mode on"
+            },
+            keys: None,
+        });
+        rows.push(PaletteCommand {
+            action: PaletteAction::Goal,
+            label: "Set goal",
+            keys: None,
+        });
+    }
+    rows.extend([
+        PaletteCommand {
+            action: PaletteAction::Workbench,
+            label: "Toggle workbench",
+            keys: Some("Ctrl+B"),
+        },
+        PaletteCommand {
+            action: PaletteAction::Sidebar,
+            label: "Toggle sidebar",
+            keys: Some("Ctrl+\\"),
+        },
+    ]);
+    if session {
+        rows.extend([
+            PaletteCommand {
+                action: PaletteAction::Agents,
+                label: "Show agents",
+                keys: None,
+            },
+            PaletteCommand {
+                action: PaletteAction::Changes,
+                label: "Review changes",
+                keys: None,
+            },
+        ]);
+    }
+    rows.extend([
+        PaletteCommand {
+            action: PaletteAction::Settings,
+            label: "Settings",
+            keys: Some("Ctrl+,"),
+        },
+        PaletteCommand {
+            action: PaletteAction::Theme,
+            label: "Change theme",
+            keys: None,
+        },
+    ]);
+    rows
+}
+
 /// Names a pressed key the way [`command_for_shortcut`] reads it.
 ///
-/// Ctrl+N, Ctrl+F and Ctrl+, are named with the `Ctrl+` prefix on every
-/// platform; Escape has none. A key that is not one of ours returns `None`,
-/// so the helper doubles as the capture handler's filter.
+/// Ctrl+N, Ctrl+K, Ctrl+B, Ctrl+\ and Ctrl+, are named with the `Ctrl+`
+/// prefix on every platform; Escape has none. Smudge has no named
+/// backslash key, so the platform reports it as `Key::Character("\\")`.
+/// A key that is not one of ours returns `None`, so the helper doubles as
+/// the capture handler's filter.
 #[must_use]
-pub fn shortcut_for_event(event: &KeyEvent, settings_open: bool) -> Option<&'static str> {
+pub fn shortcut_for_event(
+    event: &KeyEvent,
+    settings_open: bool,
+    palette_open: bool,
+) -> Option<&'static str> {
     if !event.pressed || event.repeat {
         return None;
     }
-    let command = match (&event.key, event.modifiers) {
+    match (&event.key, event.modifiers) {
         (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("n") => {
             Some("new")
         }
         (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("f") => {
             Some("find")
         }
+        (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("k") => {
+            Some("palette")
+        }
+        (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("b") => {
+            Some("workbench")
+        }
+        (Key::Character(c), Modifiers { control: true, .. }) if c == "\\" => Some("sidebar"),
         (Key::Character(c), Modifiers { control: true, .. }) if c == "," => Some("settings"),
         (
             Key::Escape,
@@ -891,10 +1029,9 @@ pub fn shortcut_for_event(event: &KeyEvent, settings_open: bool) -> Option<&'sta
                 meta: false,
                 ..
             },
-        ) => Some("close").filter(|_| settings_open),
+        ) => Some("close").filter(|_| settings_open || palette_open),
         _ => None,
-    };
-    command
+    }
 }
 
 /// The command a shortcut key runs, or `None` when it is not one of ours.
@@ -906,6 +1043,9 @@ pub fn command_for_shortcut(key: &str, settings_open: bool) -> Option<&'static s
     match key {
         "Ctrl+N" => Some("new"),
         "Ctrl+F" => Some("find"),
+        "Ctrl+K" => Some("palette"),
+        "Ctrl+B" => Some("workbench"),
+        "Ctrl+\\" => Some("sidebar"),
         "Ctrl+," => Some("settings"),
         "Escape" if settings_open => Some("close"),
         _ => None,
@@ -996,6 +1136,16 @@ pub struct ShortcutState {
     pub find_current: RwSignal<usize>,
     /// The settings dialog's visibility.
     pub settings_open: RwSignal<bool>,
+    /// Whether the command palette shows.
+    pub palette_open: RwSignal<bool>,
+    /// The palette query, cleared when the palette opens.
+    pub palette_query: RwSignal<String>,
+    /// The palette highlight, reset when the palette opens.
+    pub palette_highlight: RwSignal<usize>,
+    /// The sidebar's visibility.
+    pub sidebar_open: RwSignal<bool>,
+    /// The workbench's visibility.
+    pub workbench_open: RwSignal<bool>,
     /// Whether the welcome pane covers the conversation.
     pub welcome_open: RwSignal<bool>,
     /// The active session id.
@@ -1084,6 +1234,11 @@ impl AppState {
             find_matches: self.find_matches.clone(),
             find_current: self.find_current.clone(),
             settings_open: self.settings_open.clone(),
+            palette_open: self.palette_open.clone(),
+            palette_query: self.palette_query.clone(),
+            palette_highlight: self.palette_highlight.clone(),
+            sidebar_open: self.sidebar_open.clone(),
+            workbench_open: self.workbench_open.clone(),
             welcome_open: self.welcome_open.clone(),
             active_session: self.active_session.clone(),
         }
@@ -1093,10 +1248,24 @@ impl AppState {
 impl ShortcutState {
     /// Runs one shortcut command.
     ///
-    /// New shows the welcome pane, Find opens the find bar, Settings opens
-    /// the dialog and Close dismisses whatever transient layer is up.
+    /// New shows the welcome pane, Find opens the find bar, Palette opens
+    /// the command list, the panel keys flip their pane, Settings opens the
+    /// dialog and Close dismisses whatever transient layer is up.
     pub fn run(&self, command: &str) {
         match command {
+            "palette" => {
+                self.palette_query.set(String::new());
+                self.palette_highlight.set(0);
+                self.palette_open.set(true);
+            }
+            "workbench" => {
+                let open = !self.workbench_open.get();
+                self.workbench_open.set(open);
+            }
+            "sidebar" => {
+                let open = !self.sidebar_open.get();
+                self.sidebar_open.set(open);
+            }
             "new" => {
                 self.store.borrow_mut().show_welcome();
                 self.welcome_open.set(true);
@@ -1118,6 +1287,7 @@ impl ShortcutState {
             "settings" => self.settings_open.set(true),
             "close" => {
                 self.settings_open.set(false);
+                self.palette_open.set(false);
                 self.find_open.set(false);
                 self.find_panel_open.set(false);
                 self.find_text.set(String::new());

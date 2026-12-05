@@ -85,6 +85,15 @@ pub fn theme_for(dark: bool) -> Theme {
         )
     };
     insert(&mut theme, ColorToken::SURFACE.0, surface);
+    insert(
+        &mut theme,
+        ColorToken::SURFACE_HOVER.0,
+        if dark {
+            Color::rgb(44, 40, 54)
+        } else {
+            Color::rgb(224, 218, 232)
+        },
+    );
     insert(&mut theme, ColorToken::TEXT.0, text);
     insert(&mut theme, ColorToken::TEXT_MUTED.0, muted);
     insert(&mut theme, ColorToken::ACCENT.0, accent);

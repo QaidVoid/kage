@@ -304,7 +304,16 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
         .map(|dir| dir.to_string_lossy().into_owned())
         .unwrap_or_else(|_| ".".to_owned());
     let saved_engine = prefs.kage_path.clone();
-    let store = Store::new(&cwd, options.replay()).with_link(options.link(saved_engine.as_deref()));
+    let dark = match &prefs.theme {
+        crate::theme::ThemeChoice::Named(name) if name == "kage-dawn" => false,
+        crate::theme::ThemeChoice::Named(name) if name == "kage-shadow" => true,
+        crate::theme::ThemeChoice::System => true,
+        crate::theme::ThemeChoice::Named(_) => true,
+    };
+    let clear_color = theme::theme_for(dark).color(ColorToken::SURFACE);
+    let store = Store::new(&cwd, options.replay())
+        .with_prefs(prefs)
+        .with_link(options.link(saved_engine.as_deref()));
     let tick_options = options.clone();
     let launch = Launch {
         options,
@@ -329,7 +338,7 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
                 width: 960.0,
                 height: 640.0,
             }),
-            clear_color: Color::rgb(15, 14, 19),
+            clear_color,
             ..smudge::window::WindowOptions::default()
         },
         move || {
@@ -472,7 +481,15 @@ pub fn root_view(state: &Rc<AppState>) -> impl IntoElement {
 /// tick only runs when the app asks for a frame; it does not keep the window
 /// awake on its own.
 fn configure(app: &mut App, state: &AppState, options: &Options) {
-    app.set_theme(theme::theme_for(true));
+    use crate::theme::ThemeChoice;
+
+    let dark = match &state.store.borrow().prefs().theme {
+        ThemeChoice::Named(name) if name == "kage-dawn" => false,
+        ThemeChoice::Named(name) if name == "kage-shadow" => true,
+        ThemeChoice::System => true,
+        ThemeChoice::Named(_) => true,
+    };
+    app.set_theme(theme::theme_for(dark));
     let pump = Rc::clone(&state.pump);
     let store = Rc::clone(&state.store);
     let stream_lines = state.stream_lines.clone();

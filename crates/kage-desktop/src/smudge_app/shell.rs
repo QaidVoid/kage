@@ -153,6 +153,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
     column()
         .width(pct(100.0))
         .height(pct(100.0))
+        .background(ColorToken::SURFACE)
         .on_key_capture(capture)
         .child(show(
             {

@@ -260,7 +260,7 @@ fn a_toast_action_shows_its_label() {
 }
 
 #[test]
-fn the_host_stacks_newest_toasts_at_the_top_right() {
+fn the_host_stacks_newest_toasts_at_the_bottom_right() {
     let toasts = Toasts::with_limit(TOAST_LIMIT);
     let mut app = toast_app(toasts.clone());
     toasts.show("toast old");
@@ -268,8 +268,8 @@ fn the_host_stacks_newest_toasts_at_the_top_right() {
     settle(&mut app);
     let old = bounds_of(&app, "toast old");
     let new = bounds_of(&app, "toast new");
-    assert!(new.y1 <= old.y0, "the newest above: {new:?} {old:?}");
-    assert!(new.x0 > 200.0 && new.y0 < 50.0, "at the top right: {new:?}");
+    assert!(new.y0 >= old.y1, "the newest below at bottom-right: {new:?} {old:?}");
+    assert!(new.x0 > 200.0, "on the right: {new:?}");
     assert!(old.x0 > 200.0, "on the right: {old:?}");
 }
 

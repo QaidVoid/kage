@@ -93,23 +93,164 @@ pub struct ChangeEntry {
     pub by: Option<String>,
 }
 
-/// Counts one diff's added and deleted lines. A diff whose old text is
-/// absent is a new file, so every line in it is an addition.
-fn diff_counts(content: &DiffContent) -> (usize, usize) {
-    let add = content
-        .new_text
-        .lines()
-        .filter(|line| !line.is_empty())
+/// The lines two texts share at their head and tail. A replacement
+/// counts only the middle, so a one-line edit is `+1 -1` rather than
+/// the whole file.
+fn common_edges(old_lines: &[&str], new_lines: &[&str]) -> (usize, usize) {
+    let head = old_lines
+        .iter()
+        .zip(new_lines.iter())
+        .take_while(|(old, new)| old == new)
         .count();
-    let del = content
-        .old_text
-        .as_ref()
-        .map_or(0, |old| old.lines().filter(|line| !line.is_empty()).count());
+    let tail = old_lines
+        .iter()
+        .rev()
+        .zip(new_lines.iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count()
+        .min(old_lines.len().saturating_sub(head))
+        .min(new_lines.len().saturating_sub(head));
+    (head, tail)
+}
+
+/// Counts one diff's added and deleted lines the way the egui workbench
+/// did: the shared head and tail stay as context, only the replacement
+/// in the middle is an addition or a deletion.
+fn diff_counts(content: &DiffContent) -> (usize, usize) {
+    let old_lines: Vec<&str> = content.old_text.as_deref().unwrap_or("").lines().collect();
+    let new_lines: Vec<&str> = content.new_text.lines().collect();
+    let (head, tail) = common_edges(&old_lines, &new_lines);
+    let add = new_lines.len().saturating_sub(head).saturating_sub(tail);
+    let del = old_lines.len().saturating_sub(head).saturating_sub(tail);
     (add, del)
+}
+
+/// Counts the added and deleted lines a tool call's raw input implies.
+/// The replay fixture records an edit as `oldText` and `newText` in
+/// `rawInput` with no `Diff` content, so this is the only place those
+/// stats exist. Each pair contributes one diff with the same path.
+fn input_counts(call: &ToolCallItem) -> (usize, usize) {
+    let Some(input) = call.input.as_ref() else {
+        return (0, 0);
+    };
+    let path = input.get("path").and_then(serde_json::Value::as_str);
+    let pairs = match input.get("changes").and_then(serde_json::Value::as_array) {
+        Some(changes) => changes
+            .iter()
+            .map(|change| {
+                (
+                    change
+                        .get("oldText")
+                        .or_else(|| change.get("old_str"))
+                        .and_then(serde_json::Value::as_str),
+                    change
+                        .get("newText")
+                        .or_else(|| change.get("new_str"))
+                        .and_then(serde_json::Value::as_str),
+                )
+            })
+            .collect::<Vec<_>>(),
+        None => vec![(
+            input
+                .get("oldText")
+                .or_else(|| input.get("old_str"))
+                .and_then(serde_json::Value::as_str),
+            input
+                .get("newText")
+                .or_else(|| input.get("new_str"))
+                .and_then(serde_json::Value::as_str),
+        )],
+    };
+    pairs
+        .into_iter()
+        .filter_map(|(old, new)| {
+            let new = new?;
+            let path = path.unwrap_or_default();
+            let (add, del) = diff_counts(&DiffContent {
+                path: path.to_owned(),
+                old_text: old.map(str::to_owned),
+                new_text: new.to_owned(),
+            });
+            Some((add, del))
+        })
+        .fold((0, 0), |(add, del), (a, d)| (add + a, del + d))
+}
+
+/// The counts a change carries: the `Diff` content when the engine
+/// reported it, else the raw edit input the replay carries, else a
+/// unified diff in the call's streamed text.
+fn call_counts(call: &ToolCallItem) -> (usize, usize) {
+    let structured = call
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            ToolCallContent::Diff(diff) => Some(diff_counts(diff)),
+            _ => None,
+        })
+        .fold((0, 0), |(add, del), (a, d)| (add + a, del + d));
+    if structured != (0, 0) {
+        return structured;
+    }
+    let input = input_counts(call);
+    if input != (0, 0) {
+        return input;
+    }
+    text_diff_counts(&call.text())
+}
+
+/// Counts a unified diff in text: `+` and `-` lines, ignoring the
+/// `---`, `+++` and `@@` framing.
+fn text_diff_counts(text: &str) -> (usize, usize) {
+    text.lines().fold((0, 0), |(add, del), line| {
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+            (add, del)
+        } else if let Some(body) = line.strip_prefix('+') {
+            if body.is_empty() {
+                (add, del)
+            } else {
+                (add + 1, del)
+            }
+        } else if let Some(body) = line.strip_prefix('-') {
+            if body.is_empty() {
+                (add, del)
+            } else {
+                (add, del + 1)
+            }
+        } else {
+            (add, del)
+        }
+    })
+}
+
+/// The header the changes pane writes over its rows.
+#[must_use]
+pub fn changes_header(count: usize) -> String {
+    format!(
+        "{} FILE{} CHANGED",
+        count,
+        if count == 1 { "" } else { "S" }
+    )
+}
+
+/// One change row's stat chips: the additions and deletions it reports.
+#[must_use]
+pub fn diff_stat_text(add: usize, del: usize) -> String {
+    let mut parts = Vec::new();
+    if add > 0 {
+        parts.push(format!("+{add}"));
+    }
+    if del > 0 {
+        parts.push(format!("-{del}"));
+    }
+    parts.join(" ")
 }
 
 /// The changed files the transcript holds: the edit, delete and move
 /// calls, in transcript order, folded onto their paths.
+///
+/// An edit call whose only diff evidence is a raw `oldText`/`newText`
+/// pair still counts: the replay fixture carries no `Diff` content, so
+/// its stats come from the input.
 #[must_use]
 pub fn change_entries(items: &[TranscriptItem]) -> Vec<ChangeEntry> {
     let mut out: Vec<ChangeEntry> = Vec::new();
@@ -123,14 +264,7 @@ pub fn change_entries(items: &[TranscriptItem]) -> Vec<ChangeEntry> {
         ) {
             continue;
         }
-        let (add, del) = call
-            .content
-            .iter()
-            .filter_map(|content| match content {
-                ToolCallContent::Diff(diff) => Some(diff_counts(diff)),
-                _ => None,
-            })
-            .fold((0, 0), |(a, d), (add, del)| (a + add, d + del));
+        let (add, del) = call_counts(call);
         let path = change_path(call);
         if let Some(entry) = out.iter_mut().find(|entry| entry.path == path) {
             entry.add += add;
@@ -139,7 +273,16 @@ pub fn change_entries(items: &[TranscriptItem]) -> Vec<ChangeEntry> {
         }
         let created = call.content.iter().any(
             |content| matches!(content, ToolCallContent::Diff(diff) if diff.old_text.is_none()),
-        );
+        ) || (call
+            .input
+            .as_ref()
+            .and_then(|input| input.get("oldText"))
+            .is_none()
+            && call
+                .input
+                .as_ref()
+                .and_then(|input| input.get("content"))
+                .is_some());
         out.push(ChangeEntry {
             call_id: call.tool_call_id.clone(),
             path,
@@ -507,7 +650,23 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
         width: 0.0,
         height: 4.0,
     });
-    list = list.child(heading(format!("{} changed, +{add} -{del}", entries.len())));
+    // The egui panel's header: the file count on the left, its line
+    // totals in small chips on the right.
+    list = list.child(
+        row()
+            .gap(Size {
+                width: 8.0,
+                height: 0.0,
+            })
+            .align_items(Align::Center)
+            .child(heading(changes_header(entries.len())))
+            .child(spacer().grow(1.0))
+            .child(
+                label(diff_stat_text(add, del))
+                    .text_color(ColorToken::TEXT_MUTED)
+                    .text_size(11.0),
+            ),
+    );
     for entry in &entries {
         let key = entry.call_id.clone();
         let fold = RwSignal::new(state.folds.get().contains(&key));
@@ -522,7 +681,9 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
             .child(label(entry.path.clone()))
             .child(spacer().grow(1.0))
             .child(
-                label(format!("+{} -{}", entry.add, entry.del)).text_color(ColorToken::TEXT_MUTED),
+                label(diff_stat_text(entry.add, entry.del))
+                    .text_color(ColorToken::TEXT_MUTED)
+                    .text_size(11.0),
             );
         if let Some(by) = &entry.by {
             title = title.child(label(by.clone()).text_color(ColorToken::TEXT_MUTED));
@@ -562,6 +723,9 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
                     .into_any(),
             },
         ));
+        // The egui pane names the selected file and offers Open file on
+        // its own bar. The store's fs_read is the same action the Files
+        // pane uses; the signal selects the row whose bar is shown.
         let selected = state.selected.clone();
         let picked = key.clone();
         card = card.child(button("Select").on_press(move || {
@@ -569,6 +733,34 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
         }));
         list = list.child(card);
     }
+    let chosen = state
+        .selected
+        .get()
+        .filter(|id| entries.iter().any(|entry| &entry.call_id == id))
+        .or_else(|| entries.first().map(|entry| entry.call_id.clone()));
+    let Some(id) = chosen else {
+        return list.into_any();
+    };
+    let Some(entry) = entries.iter().find(|entry| entry.call_id == id) else {
+        return list.into_any();
+    };
+    let path = entry.path.clone();
+    let open_store = Rc::clone(&state.store);
+    let open_path = path.clone();
+    list = list.child(
+        panel()
+            .row()
+            .gap(Size {
+                width: 8.0,
+                height: 0.0,
+            })
+            .align_items(Align::Center)
+            .child(label(path).text_color(ColorToken::TEXT))
+            .child(spacer().grow(1.0))
+            .child(button("Open file").on_press(move || {
+                open_store.borrow_mut().fs_read(&open_path);
+            })),
+    );
     list.into_any()
 }
 

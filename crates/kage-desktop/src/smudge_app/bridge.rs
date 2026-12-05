@@ -196,6 +196,16 @@ pub struct AppState {
     /// Whether the session action menu is open. The menu widget keeps its
     /// own open signal; this handle lets the shell close it from a shortcut.
     pub session_menu_open: RwSignal<bool>,
+    /// Whether the topbar's inline rename field shows.
+    pub rename_open: RwSignal<bool>,
+    /// The title the inline rename field edits.
+    pub rename_text: RwSignal<String>,
+    /// The theme System draws on a dark desktop, as an index into
+    /// [`super::settings::SYSTEM_THEME_CHOICES`].
+    pub system_dark_theme: RwSignal<usize>,
+    /// The theme System draws on a light desktop, as an index into
+    /// [`super::settings::SYSTEM_THEME_CHOICES`].
+    pub system_light_theme: RwSignal<usize>,
     /// Whether the sidebar pane is visible. The topbar's panel toggle sets
     /// it, and the shell swaps the split for one without the sidebar.
     pub sidebar_open: RwSignal<bool>,
@@ -231,6 +241,16 @@ pub struct AppState {
     pub workbench_selected: RwSignal<Option<String>>,
     /// The session whose workdir listing was already asked for.
     pub workbench_listing_asked: RwSignal<Option<String>>,
+    /// Whether the goal dialog shows.
+    pub goal_dialog_open: RwSignal<bool>,
+    /// Whether the swarm confirmation shows.
+    pub swarm_dialog_open: RwSignal<bool>,
+    /// Whether the rewind confirmation shows.
+    pub rewind_dialog_open: RwSignal<bool>,
+    /// The transcript item index the rewind confirmation asks about.
+    pub rewind_index: RwSignal<usize>,
+    /// Whether the context gauge popover shows.
+    pub gauge_open: RwSignal<bool>,
     /// Whether the settings dialog shows.
     pub settings_open: RwSignal<bool>,
     /// Whether the command palette shows.
@@ -347,6 +367,10 @@ impl AppState {
             find_open: RwSignal::new(false),
             search_open: RwSignal::new(false),
             session_menu_open: RwSignal::new(false),
+            rename_open: RwSignal::new(false),
+            rename_text: RwSignal::new(String::new()),
+            system_dark_theme: RwSignal::new(0),
+            system_light_theme: RwSignal::new(1),
             sidebar_open: RwSignal::new(true),
             workbench_open: RwSignal::new(false),
             find_text: RwSignal::new(String::new()),
@@ -363,6 +387,11 @@ impl AppState {
             workbench_folds: RwSignal::new(HashSet::new()),
             workbench_selected: RwSignal::new(None),
             workbench_listing_asked: RwSignal::new(None),
+            goal_dialog_open: RwSignal::new(false),
+            swarm_dialog_open: RwSignal::new(false),
+            rewind_dialog_open: RwSignal::new(false),
+            rewind_index: RwSignal::new(0),
+            gauge_open: RwSignal::new(false),
             settings_open: RwSignal::new(false),
             palette_open: RwSignal::new(false),
             palette_query: RwSignal::new(String::new()),
@@ -1078,6 +1107,10 @@ pub struct SettingsState {
     pub plugin_dir: RwSignal<Option<String>>,
     /// Whether the config snapshot has arrived.
     pub config_ready: RwSignal<bool>,
+    /// The theme System draws on a dark desktop.
+    pub system_dark_theme: RwSignal<usize>,
+    /// The theme System draws on a light desktop.
+    pub system_light_theme: RwSignal<usize>,
 }
 
 /// The signal handles a workbench body needs, owned so a body can be
@@ -1168,6 +1201,8 @@ impl AppState {
             plugins: self.plugins.clone(),
             plugin_dir: self.plugin_dir.clone(),
             config_ready: self.config_ready.clone(),
+            system_dark_theme: self.system_dark_theme.clone(),
+            system_light_theme: self.system_light_theme.clone(),
         }
     }
 

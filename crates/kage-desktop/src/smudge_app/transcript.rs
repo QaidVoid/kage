@@ -154,6 +154,10 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                 let detail = detail.clone();
                                 let matches = find_matches.clone();
                                 let current = find_current.clone();
+                                let action_store = Rc::clone(&state.store);
+                                let action_composer = state.composer_text.clone();
+                                let action_rewind_open = state.rewind_dialog_open.clone();
+                                let action_rewind_index = state.rewind_index.clone();
                                 move |(index, item, _signature)| {
                                     let matches = matches.get();
                                     let current = current.get();
@@ -191,8 +195,16 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                     });
                                     if !media_only {
                                         if let Some(store_item) = store_item {
-                                            body = body
-                                                .child(row_body(store_item, &item, times, index));
+                                            body = body.child(row_body(
+                                                store_item,
+                                                &item,
+                                                times,
+                                                index,
+                                                &action_store,
+                                                &action_composer,
+                                                &action_rewind_open,
+                                                &action_rewind_index,
+                                            ));
                                         } else {
                                             body = body.child(match item {
                                                 TranscriptRow::Plain(text) => {
@@ -273,13 +285,27 @@ fn row_body(
     row: &TranscriptRow,
     times: Option<&SessionTimes>,
     index: usize,
+    store: &Rc<RefCell<crate::store::Store>>,
+    composer: &RwSignal<smudge::text::TextDocument>,
+    rewind_open: &RwSignal<bool>,
+    rewind_index: &RwSignal<usize>,
 ) -> AnyElement {
     match item {
-        TranscriptItem::User { content, steered } => column()
-            .width(pct(100.0))
-            .child(user_bubble(user_bubble_text(content), *steered))
-            .child(panel().height(px(33.0)))
-            .into_any(),
+        TranscriptItem::User { content, steered } => {
+            let text = user_bubble_text(content);
+            column()
+                .width(pct(100.0))
+                .child(user_bubble(text.clone(), *steered))
+                .child(user_action_strip(
+                    &text,
+                    index,
+                    store,
+                    composer,
+                    rewind_open,
+                    rewind_index,
+                ))
+                .into_any()
+        }
         TranscriptItem::Assistant { .. } => match row {
             TranscriptRow::Markdown(source) => panel()
                 .child(markdown_blocks(source, markdown_options()))
@@ -380,6 +406,100 @@ fn user_bubble(text: String, steered: bool) -> AnyElement {
         .width(pct(100.0))
         .justify_content(Justify::End)
         .child(bubble)
+        .into_any()
+}
+
+/// The labels of the user message action strip, in the order they draw.
+#[must_use]
+pub fn user_action_labels() -> Vec<&'static str> {
+    vec!["Copy", "Edit", "Fork", "Rewind"]
+}
+
+/// One small action button in a user row's strip.
+fn action_button(label_text: &'static str, on_press: impl Fn() + 'static) -> Element<Panel> {
+    panel()
+        .height(px(18.0))
+        .padding_xy(Size {
+            width: 6.0,
+            height: 0.0,
+        })
+        .background(ColorToken::SURFACE_HOVER)
+        .corner_radius(5.0)
+        .focusable()
+        .accessible_label(label_text)
+        .child(
+            label(label_text)
+                .text_size(10.0)
+                .text_color(ColorToken::TEXT_MUTED),
+        )
+        .on_press(on_press)
+}
+
+/// The hover strip under a user bubble: Copy, Edit, Fork and Rewind.
+///
+/// The buttons are small text chips, shown while the pointer rests on the
+/// bubble so a long conversation keeps its quiet look. Copy reaches smudge's
+/// app clipboard through `clipboard::with`, which is a no-op when no app owns
+/// the running code, so the button is honest on a headless frame too.
+fn user_action_strip(
+    text: &str,
+    index: usize,
+    store: &Rc<RefCell<crate::store::Store>>,
+    composer: &RwSignal<smudge::text::TextDocument>,
+    rewind_open: &RwSignal<bool>,
+    rewind_index: &RwSignal<usize>,
+) -> AnyElement {
+    let hovered = RwSignal::new(false);
+    let copy_text = text.to_owned();
+    let edit_text = text.to_owned();
+    let edit_composer = composer.clone();
+    let fork_store = Rc::clone(store);
+    let rewind_set_index = rewind_index.clone();
+    let rewind_set_open = rewind_open.clone();
+
+    row()
+        .width(pct(100.0))
+        .height(px(18.0))
+        .justify_content(Justify::End)
+        .gap(Size {
+            width: 4.0,
+            height: 0.0,
+        })
+        .on_hover({
+            let flag = hovered.clone();
+            move |over| flag.set(over)
+        })
+        .child(show(
+            move || hovered.get(),
+            move || {
+                let value = copy_text.clone();
+                let copy = action_button("Copy", move || {
+                    let value = value.clone();
+                    smudge::core::clipboard::with(move |clipboard| clipboard.set(value));
+                });
+                let value = edit_text.clone();
+                let edit_composer = edit_composer.clone();
+                let edit = action_button("Edit", move || {
+                    edit_composer.set(smudge::text::TextDocument::from(value.as_str()));
+                });
+                let fork_store = Rc::clone(&fork_store);
+                let fork = action_button("Fork", move || {
+                    fork_store.borrow_mut().fork(Some(index));
+                });
+                let rewind_set_index = rewind_set_index.clone();
+                let rewind_set_open = rewind_set_open.clone();
+                let rewind = action_button("Rewind", move || {
+                    rewind_set_index.set(index);
+                    rewind_set_open.set(true);
+                });
+                row()
+                    .child(copy)
+                    .child(edit)
+                    .child(fork)
+                    .child(rewind)
+                    .into_any()
+            },
+        ))
         .into_any()
 }
 

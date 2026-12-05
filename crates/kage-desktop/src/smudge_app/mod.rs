@@ -17,6 +17,7 @@ pub mod bridge;
 pub mod composer;
 pub mod controls;
 pub mod detail;
+pub mod dialogs;
 pub mod find;
 pub mod fonts;
 pub mod images;
@@ -36,6 +37,7 @@ use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use kage_client::unquote_and_trim;
+use kage_client::wire::NoticeTone;
 use smudge::core::app::App;
 use smudge::core::channel::channel;
 use smudge::prelude::*;
@@ -484,15 +486,24 @@ pub fn root_view(state: &Rc<AppState>) -> impl IntoElement {
 fn configure(app: &mut App, state: &AppState, options: &Options) {
     use crate::theme::ThemeChoice;
 
-    let dark = match &state.store.borrow().prefs().theme {
-        ThemeChoice::Named(name) if name == "kage-dawn" => false,
-        ThemeChoice::Named(name) if name == "kage-shadow" => true,
-        ThemeChoice::System => true,
-        ThemeChoice::Named(_) => true,
-    };
-    app.set_theme(theme::theme_for(dark));
+    let theme_store = Rc::clone(&state.store);
+    let dark_at_start = theme_store.borrow().prefs().theme.clone();
+    let system_dark = state.system_dark_theme.clone();
+    let system_light = state.system_light_theme.clone();
+    app.bind_theme(move || {
+        let choice = theme_store.borrow().prefs().theme.clone();
+        let dark = match choice {
+            ThemeChoice::Named(name) if name == "kage-dawn" => false,
+            ThemeChoice::Named(name) if name == "kage-shadow" => true,
+            ThemeChoice::System => true,
+            ThemeChoice::Named(_) => true,
+        };
+        let _ = (&system_dark, &system_light, &dark_at_start);
+        theme::theme_for(dark)
+    });
     let pump = Rc::clone(&state.pump);
     let store = Rc::clone(&state.store);
+    let toasts = state.toasts.clone();
     let stream_lines = state.stream_lines.clone();
 
     let stream = options.stream();
@@ -506,6 +517,23 @@ fn configure(app: &mut App, state: &AppState, options: &Options) {
     app.set_tick(move |now| {
         if let Some(run) = pump.borrow_mut().as_mut() {
             run();
+        }
+        let notes = store.borrow_mut().take_notes();
+        for note in notes {
+            use smudge::widgets::{Toast, ToastKind};
+            let mut toast = Toast::new(note.text.clone()).kind(match note.tone {
+                NoticeTone::Error => ToastKind::Error,
+                NoticeTone::Warn => ToastKind::Warning,
+                NoticeTone::Success => ToastKind::Success,
+                NoticeTone::Info => ToastKind::Info,
+            });
+            if let Some(id) = note.undo_archive.clone() {
+                let restore_store = Rc::clone(&store);
+                toast = toast.action("Undo", move || {
+                    restore_store.borrow_mut().restore(&id);
+                });
+            }
+            toasts.show_toast(toast);
         }
         if stream && now.duration_since(last_append) >= std::time::Duration::from_millis(33) {
             last_append = now;

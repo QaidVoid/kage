@@ -27,7 +27,7 @@ use crate::transport::State;
 pub const TOAST_LIMIT: usize = 5;
 
 /// Where the shell stacks its toasts.
-pub const TOAST_PLACEMENT: Placement = Placement::TopRight;
+pub const TOAST_PLACEMENT: Placement = Placement::BottomRight;
 
 /// How long the boot splash takes to fade out.
 pub const FADE: Duration = Duration::from_millis(300);

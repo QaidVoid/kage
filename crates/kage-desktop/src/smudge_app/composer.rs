@@ -21,12 +21,33 @@ use super::pickers::{
     PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
     toggle_picker,
 };
+use crate::store::Store;
 
 /// The text the composer shows while it is empty.
 pub const COMPOSER_PLACEHOLDER: &str = "Ask kage anything, @ to mention, / for commands";
 
 /// The key hints under the composer.
 pub const COMPOSER_HINT: &str = "Enter send  Shift+Enter newline";
+
+/// The context gauge popover's width and height.
+pub const GAUGE_W: f32 = 400.0;
+pub const GAUGE_H: f32 = 320.0;
+
+/// The number of cells the context gauge draws.
+pub const GAUGE_CELLS: usize = 20;
+/// The cell the engine's 80 percent compaction point falls on.
+pub const COMPACT_CELL: usize = 16;
+/// The fill at which the engine compacts on its own.
+pub const COMPACT_AT: f64 = 0.8;
+
+/// The label on the gauge's compact button.
+pub const COMPACT_LABEL: &str = "Compact now";
+/// The note under the compact button.
+pub const COMPACT_NOTE: &str = "The engine compacts on its own at 80%, summarizing older turns.";
+/// The label of a chip while plan mode is on.
+pub const PLAN_CHIP: &str = "Plan";
+/// The label of a chip while swarm mode is on.
+pub const SWARM_CHIP: &str = "Swarm";
 
 /// The composer column's maximum width, matching the egui crop's ~768px.
 pub const COMPOSER_MAX_WIDTH: f32 = 768.0;
@@ -79,6 +100,24 @@ fn open_signal_for(picker: RwSignal<Option<&'static str>>, name: &'static str) -
     let _ = RenderEffect::new(move || {
         if !flag_write.get() && write.get() == Some(name) {
             write.set(None);
+        }
+    });
+    open
+}
+
+/// Mirrors a shared open signal into a local flag that closes on a press
+/// outside the overlay, the way [`open_signal_for`] does for a picker.
+#[must_use]
+fn open_signal_from(shared: RwSignal<bool>) -> RwSignal<bool> {
+    let open = RwSignal::new(false);
+    let flag = open.clone();
+    let mirror = shared.clone();
+    let _ = RenderEffect::new(move || flag.set(mirror.get()));
+    let write = shared.clone();
+    let flag_write = open.clone();
+    let _ = RenderEffect::new(move || {
+        if !flag_write.get() && write.get() {
+            write.set(false);
         }
     });
     open
@@ -197,6 +236,21 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         cost_gauge_label(fill)
     };
 
+    // The gauge hangs off its ring. A local flag mirrors the shared signal
+    // so a press outside the card closes it, as a picker's flag does.
+    let gauge_open = open_signal_from(state.gauge_open.clone());
+    let gauge_view_store = Rc::clone(&store);
+    let gauge_view_rows = rows.clone();
+    let gauge_view = move || {
+        gauge_view(
+            &gauge_view_store,
+            &gauge_view_rows,
+            COMPACT_LABEL,
+            COMPACT_NOTE,
+        )
+        .into_any()
+    };
+
     let picker = state.picker_open.clone();
     let query = state.picker_query.clone();
 
@@ -303,11 +357,22 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 })
                 .align_items(Align::Center)
                 .accessible_label("Context")
+                .focusable()
                 .child(icon("circle", ColorToken::ACCENT, 14.0))
                 .child(
                     label(cost_text)
                         .text_size(12.0)
                         .text_color(ColorToken::TEXT_MUTED),
+                )
+                .on_press({
+                    let gauge = gauge_open.clone();
+                    move || gauge.set(!gauge.get())
+                })
+                .overlay_in(
+                    Layer::Popup,
+                    gauge_open.clone(),
+                    Placement::AboveEnd,
+                    gauge_view,
                 ),
         )
         .child(
@@ -357,6 +422,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     width: 0.0,
                     height: 6.0,
                 })
+                .child(active_chips(&state, &rows))
                 .child(show(move || progress_when().is_some(), {
                     let progress_text = progress_text.clone();
                     move || {
@@ -449,6 +515,125 @@ pub fn model_name_label(current: Option<&str>) -> String {
         .to_owned()
 }
 
+/// The context fill fraction, zero when no window was reported.
+#[must_use]
+pub fn fill_fraction(used: u64, size: u64) -> f64 {
+    if size == 0 {
+        0.0
+    } else {
+        #[allow(clippy::cast_precision_loss)]
+        let used = used as f64;
+        #[allow(clippy::cast_precision_loss)]
+        let size = size as f64;
+        (used / size).clamp(0.0, 1.0)
+    }
+}
+
+/// The fill as a whole percent.
+#[must_use]
+pub fn fill_percent(used: u64, size: u64) -> i64 {
+    (fill_fraction(used, size) * 100.0).round() as i64
+}
+
+/// The twenty gauge cells and whether each is lit at `fill`.
+#[must_use]
+pub fn gauge_cells(fill: f64) -> Vec<(usize, bool)> {
+    (0..GAUGE_CELLS)
+        .map(|cell| {
+            let mid = (cell as f64 + 0.5) / GAUGE_CELLS as f64;
+            (cell, mid <= fill)
+        })
+        .collect()
+}
+
+/// Whether the fill reached the engine's compaction point.
+#[must_use]
+pub fn compacts_soon(fill: f64) -> bool {
+    fill >= COMPACT_AT
+}
+
+/// Tokens in the same short form the old shell used: 1.2k, 3.4M.
+#[must_use]
+pub fn tokens(used: u64) -> String {
+    if used >= 1_000_000 {
+        #[allow(clippy::cast_precision_loss)]
+        let amount = used as f64 / 1_000_000.0;
+        format!("{amount:.1}M")
+    } else if used >= 1_000 {
+        #[allow(clippy::cast_precision_loss)]
+        let amount = used as f64 / 1_000.0;
+        format!("{amount:.1}k")
+    } else {
+        used.to_string()
+    }
+}
+
+/// One row of gauge statistics: a label and its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GaugeStat {
+    pub label: &'static str,
+    pub value: String,
+}
+
+/// The stats the gauge shows: spent, model, turns, messages and, when the
+/// agent reported totals, the input/output/cache token counts.
+#[must_use]
+pub fn gauge_stats(
+    used: u64,
+    size: u64,
+    turns: usize,
+    messages: usize,
+    cost: Option<String>,
+    model: Option<String>,
+    totals: Option<kage_client::wire::UsageTokens>,
+) -> Vec<GaugeStat> {
+    let mut stats = vec![
+        GaugeStat {
+            label: "Spent",
+            value: cost.unwrap_or_else(|| "unknown".to_owned()),
+        },
+        GaugeStat {
+            label: "Model",
+            value: model.unwrap_or_else(|| "unknown".to_owned()),
+        },
+        GaugeStat {
+            label: "In use",
+            value: if size == 0 {
+                "unknown of unknown".to_owned()
+            } else {
+                format!("{} of {}", tokens(used), tokens(size))
+            },
+        },
+        GaugeStat {
+            label: "Turns",
+            value: turns.to_string(),
+        },
+        GaugeStat {
+            label: "Messages",
+            value: messages.to_string(),
+        },
+    ];
+    if let Some(totals) = totals {
+        stats.push(GaugeStat {
+            label: "Input",
+            value: tokens(totals.input),
+        });
+        stats.push(GaugeStat {
+            label: "Output",
+            value: tokens(totals.output),
+        });
+        stats.push(GaugeStat {
+            label: "Cache read",
+            value: tokens(totals.cache_read),
+        });
+        stats.push(GaugeStat {
+            label: "Cache write",
+            value: tokens(totals.cache_write),
+        });
+    }
+    stats
+}
+
 /// The context gauge's percentage, clamped to its window.
 #[must_use]
 pub fn cost_gauge_label(fill: f64) -> String {
@@ -485,6 +670,282 @@ fn todos_from_session(session: &Session) -> Option<(usize, usize)> {
         .filter(|todo| todo.state == TodoState::Done)
         .count();
     Some((done, todos.len()))
+}
+
+/// One active-mode chip: a small round pill that reports the mode and
+/// turns it off when pressed.
+fn mode_chip(
+    label_text: &'static str,
+    tip: &'static str,
+    off: impl Fn() + 'static,
+) -> Element<Panel> {
+    panel()
+        .row()
+        .height(px(26.0))
+        .gap(Size {
+            width: 5.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .padding_xy(Size {
+            width: 10.0,
+            height: 0.0,
+        })
+        .background(ColorToken::SURFACE_HOVER)
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .corner_radius(13.0)
+        .focusable()
+        .accessible_label(tip)
+        .child(label(label_text).text_size(11.0))
+        .on_press(off)
+}
+
+/// The compact pill: shown once the context fill reaches the engine's
+/// compaction point, so it does not sit on an empty composer.
+#[must_use]
+pub fn compact_visible(fill: f64, running: bool) -> bool {
+    !running && compacts_soon(fill)
+}
+
+/// The compact pill's label.
+#[must_use]
+pub fn compact_pill_label() -> &'static str {
+    "Compact"
+}
+
+/// The chips above the composer: a compact pill once the context is high,
+/// then Plan and Swarm while those modes are active.
+#[must_use]
+pub fn active_chips(
+    state: &AppState,
+    rows: &RwSignal<Vec<super::bridge::TranscriptRow>>,
+) -> AnyElement {
+    let store = Rc::clone(&state.store);
+    let refresh = rows.clone();
+
+    // The store has no signal for plan or swarm, so the transcript rows
+    // signal is the refresh tick: every mutation that can change a chip
+    // refreshes it, and the condition below re-reads the store on that tick.
+    let condition_store = Rc::clone(&store);
+    let condition_rows = refresh.clone();
+    let changed = move || {
+        let _ = condition_rows.get();
+        let data = condition_store.borrow();
+        let fill = data
+            .active_session()
+            .map_or(0.0, |session| session.usage.fill());
+        let running = data
+            .active_session()
+            .is_some_and(|session| session.running || session.in_turn);
+        compact_visible(fill, running) || data.plan_on() || data.swarm_on()
+    };
+    let build_store = Rc::clone(&store);
+    let build = move || {
+        let data = build_store.borrow();
+        let fill = data
+            .active_session()
+            .map_or(0.0, |session| session.usage.fill());
+        let running = data
+            .active_session()
+            .is_some_and(|session| session.running || session.in_turn);
+        let plan = data.plan_on();
+        let swarm = data.swarm_on();
+        drop(data);
+
+        let mut line = row().gap(Size {
+            width: 6.0,
+            height: 0.0,
+        });
+        if compact_visible(fill, running) {
+            let compact_store = Rc::clone(&build_store);
+            line = line.child(mode_chip(
+                compact_pill_label(),
+                "Compact the context",
+                move || {
+                    compact_store.borrow_mut().compact();
+                },
+            ));
+        }
+        if plan {
+            let plan_store = Rc::clone(&build_store);
+            line = line.child(mode_chip(PLAN_CHIP, "Turn plan mode off", move || {
+                plan_store.borrow_mut().exit_plan();
+            }));
+        }
+        if swarm {
+            let swarm_store = Rc::clone(&build_store);
+            line = line.child(mode_chip(SWARM_CHIP, "Turn swarm mode off", move || {
+                swarm_store.borrow_mut().set_option("swarm", "off");
+            }));
+        }
+        line
+    };
+    show(changed, build).into_any()
+}
+
+/// The context gauge popover: twenty usage cells, honest token and cost
+/// stats, and a Compact now button. When the agent sent no usage the cells
+/// are all dark and the stats say `unknown` instead of a fabricated zero.
+#[must_use]
+pub fn gauge_view(
+    store: &Rc<RefCell<Store>>,
+    rows: &RwSignal<Vec<super::bridge::TranscriptRow>>,
+    compact_label: &str,
+    compact_note: &str,
+) -> Element<Panel> {
+    let _ = rows.get();
+    let data = store.borrow();
+    let session = data.active_session();
+    let (used, size) = session.map_or((0, 0), |session| (session.usage.used, session.usage.size));
+    let fill = fill_fraction(used, size);
+    let hot = compacts_soon(fill);
+    let percent = fill_percent(used, size);
+    let model = session
+        .and_then(|session| {
+            session
+                .config_options
+                .iter()
+                .find(|option| option.id == "model")
+                .and_then(|option| {
+                    option
+                        .options
+                        .iter()
+                        .find(|choice| choice.value == option.current_value)
+                        .map(|choice| choice.name.clone())
+                })
+        })
+        .unwrap_or_else(|| "unknown".to_owned());
+    let cost = data
+        .active_id()
+        .and_then(|id| {
+            let currency = data
+                .tree_cost(id)
+                .map_or(String::new(), |cost| cost.currency.clone());
+            crate::cost::label(
+                data.tree_cost(id).map(|cost| cost.amount),
+                &currency,
+                2,
+                data.tree_cost_status(id),
+            )
+        })
+        .unwrap_or_else(|| "unknown".to_owned());
+    let turns = session.map_or(0, |session| {
+        session
+            .items
+            .iter()
+            .filter(|item| matches!(item, kage_client::TranscriptItem::User { .. }))
+            .count()
+    });
+    let messages = session.map_or(0, |session| {
+        session
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    kage_client::TranscriptItem::User { .. }
+                        | kage_client::TranscriptItem::Assistant { .. }
+                )
+            })
+            .count()
+    });
+    let stats = gauge_stats(
+        used,
+        size,
+        turns,
+        messages,
+        Some(cost),
+        Some(model),
+        session.and_then(|session| session.usage.tokens.clone()),
+    );
+    let tint = if hot {
+        ColorToken::WARNING
+    } else {
+        ColorToken::ACCENT
+    };
+
+    let mut cells = row().gap(Size {
+        width: 3.0,
+        height: 0.0,
+    });
+    for (index, lit) in gauge_cells(fill) {
+        let color = if lit { tint } else { ColorToken::SURFACE_HOVER };
+        cells = cells.child(
+            panel()
+                .height(px(14.0))
+                .grow(1.0)
+                .background(color)
+                .corner_radius(3.0)
+                .border(if index == COMPACT_CELL { 1.0 } else { 0.0 })
+                .border_color(ColorToken::TEXT),
+        );
+    }
+
+    let mut grid = column().gap(Size {
+        width: 0.0,
+        height: 4.0,
+    });
+    for stat in stats {
+        grid = grid.child(
+            row()
+                .child(
+                    label(stat.label)
+                        .text_size(11.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                )
+                .child(spacer().grow(1.0))
+                .child(label(stat.value).text_size(11.0)),
+        );
+    }
+    let compact_store = Rc::clone(store);
+
+    column()
+        .width(px(GAUGE_W))
+        .height(px(GAUGE_H))
+        .max_width(pct(92.0))
+        .padding(px(14.0))
+        .gap(Size {
+            width: 0.0,
+            height: 10.0,
+        })
+        .background(ColorToken::SURFACE)
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .corner_radius(12.0)
+        .accessible_label("Context")
+        .child(
+            row()
+                .child(label(format!("{percent}% used")).weight(FontWeight::SEMI_BOLD))
+                .child(spacer().grow(1.0))
+                .child(
+                    label(if size == 0 {
+                        "no usage reported".to_owned()
+                    } else {
+                        format!("{} of {}", tokens(used), tokens(size))
+                    })
+                    .text_size(11.0)
+                    .text_color(ColorToken::TEXT_MUTED),
+                ),
+        )
+        .child(cells)
+        .child(grid)
+        .child(
+            row()
+                .align_items(Align::Center)
+                .gap(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .child(button(compact_label).on_press(move || {
+                    compact_store.borrow_mut().compact();
+                }))
+                .child(
+                    label(compact_note)
+                        .text_size(10.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                ),
+        )
 }
 
 /// The focus destination the vim `i` and `a` keys request.

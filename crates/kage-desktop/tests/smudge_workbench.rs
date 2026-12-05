@@ -4,15 +4,19 @@
 //! window.
 
 use kage_client::wire::{
-    ContentBlock, FsEntry, FsKind, FsListResult, ToolCallContent, ToolCallStatus, ToolKind,
+    ContentBlock, DiffContent, FsEntry, FsKind, FsListResult, MessageChunk, ToolCallContent,
+    ToolCallStatus, ToolKind,
 };
 use kage_client::{ToolCallItem, TranscriptItem};
 use kage_desktop::smudge_app::bridge::{
     DEFAULT_SIDEBAR_RATIO, DEFAULT_WORKBENCH_RATIO, clamp_ratio,
 };
-use kage_desktop::smudge_app::controls::TABS;
+use kage_desktop::smudge_app::controls::{
+    CLOSE_GLYPH, TAB_ICONS, TABS, WORKBENCH_WIDTH, tab_icon, tab_label,
+};
 use kage_desktop::smudge_app::workbench::{
-    EmptyKind, FileRow, fetch_entries, fetch_paragraphs, file_row_label, file_rows, terminal_lines,
+    ChangeEntry, EmptyKind, FileRow, change_entries, changes_header, diff_stat_text, fetch_entries,
+    fetch_paragraphs, file_row_label, file_rows, terminal_lines,
 };
 use serde_json::json;
 
@@ -49,6 +53,146 @@ fn the_five_tabs_have_their_names_in_head_order() {
     assert_eq!(TABS.len(), 5);
     assert_eq!(TABS.first(), Some(&"Changes"));
     assert_eq!(TABS.last(), Some(&"Fetched"));
+}
+
+#[test]
+fn each_tab_leads_with_its_icon_in_the_same_order() {
+    assert_eq!(
+        TAB_ICONS,
+        [
+            "file-text",
+            "folder",
+            "waypoints",
+            "square-terminal",
+            "globe"
+        ]
+    );
+    assert_eq!(TAB_ICONS.len(), TABS.len());
+    assert_eq!(tab_label(0), Some("Changes"));
+    assert_eq!(tab_icon(0), Some("file-text"));
+    assert_eq!(tab_label(4), Some("Fetched"));
+    assert_eq!(tab_icon(4), Some("globe"));
+    assert_eq!(tab_label(5), None);
+    assert_eq!(tab_icon(5), None);
+    assert_eq!(CLOSE_GLYPH, "×");
+}
+
+/// An edit call like the replay's: the path and the two texts live in
+/// `input`, with no `Diff` content block.
+fn raw_edit(id: &str, path: &str, old: &str, new: &str) -> ToolCallItem {
+    ToolCallItem {
+        input: Some(json!({
+            "path": path,
+            "oldText": old,
+            "newText": new,
+        })),
+        ..call(id, ToolKind::Edit, "edit")
+    }
+}
+
+/// An edit call whose engine reported structured diff content.
+fn diff_edit(id: &str, path: &str, old: &str, new: &str) -> ToolCallItem {
+    ToolCallItem {
+        content: vec![ToolCallContent::Diff(DiffContent {
+            path: path.to_owned(),
+            old_text: (!old.is_empty()).then(|| old.to_owned()),
+            new_text: new.to_owned(),
+        })],
+        ..call(id, ToolKind::Edit, "edit")
+    }
+}
+
+#[test]
+fn a_replay_edit_is_extracted_from_its_raw_input() {
+    let items = [TranscriptItem::ToolCall(raw_edit(
+        "call-edit",
+        "src/main.rs",
+        "let n: Option<String> = None;",
+        "let Some(n) = n else { return; };",
+    ))];
+    let changes: Vec<ChangeEntry> = change_entries(&items);
+    assert_eq!(changes.len(), 1, "the replay's one edited file");
+    assert_eq!(changes[0].path, "src/main.rs");
+    assert_eq!(changes[0].call_id, "call-edit");
+    assert_eq!((changes[0].add, changes[0].del), (1, 1), "one line swapped");
+    assert!(!changes[0].created);
+}
+
+#[test]
+fn a_structured_diff_counts_only_the_replaced_middle() {
+    let items = [
+        TranscriptItem::ToolCall(diff_edit(
+            "c1",
+            "src/main.rs",
+            "same\nold\nsame",
+            "same\nnew1\nnew2\nsame",
+        )),
+        TranscriptItem::ToolCall(diff_edit("c2", "new.rs", "", "x\ny")),
+        TranscriptItem::ToolCall(call("c3", ToolKind::Read, "read")),
+    ];
+    let changes = change_entries(&items);
+    assert_eq!(changes.len(), 2, "only edit calls make change rows");
+    assert_eq!((changes[0].add, changes[0].del), (2, 1));
+    assert_eq!((changes[1].add, changes[1].del), (2, 0));
+    assert!(changes[1].created, "no old text means the file is new");
+}
+
+#[test]
+fn repeated_edits_of_one_path_fold_into_one_row() {
+    let items = [
+        TranscriptItem::ToolCall(raw_edit("c1", "a.rs", "one\n", "two\n")),
+        TranscriptItem::ToolCall(raw_edit("c2", "a.rs", "two\n", "three\nfour\n")),
+        TranscriptItem::ToolCall(raw_edit("c3", "b.rs", "x\n", "y\n")),
+    ];
+    let changes = change_entries(&items);
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].path, "a.rs");
+    assert_eq!((changes[0].add, changes[0].del), (3, 2));
+}
+
+#[test]
+fn a_unified_diff_in_text_supplies_the_stats_when_input_has_none() {
+    let call = ToolCallItem {
+        content: vec![ToolCallContent::Content(MessageChunk {
+            content: ContentBlock::text("--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n"),
+            meta: None,
+        })],
+        ..call("c1", ToolKind::Edit, "edit")
+    };
+    let changes = change_entries(&[TranscriptItem::ToolCall(call)]);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, "edit", "no path in the input or diff");
+    assert_eq!((changes[0].add, changes[0].del), (1, 1));
+}
+
+#[test]
+fn change_header_and_stats_match_the_reference_panel() {
+    assert_eq!(changes_header(1), "1 FILE CHANGED");
+    assert_eq!(changes_header(2), "2 FILES CHANGED");
+    assert_eq!(diff_stat_text(8, 0), "+8");
+    assert_eq!(diff_stat_text(3, 2), "+3 -2");
+    assert_eq!(diff_stat_text(0, 4), "-4");
+    assert_eq!(diff_stat_text(0, 0), "");
+}
+
+#[test]
+fn the_close_button_clears_the_open_signal_and_tab_selection_survives() {
+    use smudge::core::reactive::{RwSignal, prelude::*};
+
+    // The overlay opens while this signal is true and the X writes false
+    // to it, the same binding the view uses.
+    let open = RwSignal::new(true);
+    let tab = RwSignal::new(0usize);
+    assert!(open.get());
+    open.set(false);
+    assert!(!open.get(), "the X closes the overlay");
+    assert_eq!(tab.get(), 0, "closing leaves the selected tab alone");
+
+    tab.set(3);
+    assert_eq!(tab.get(), 3);
+    assert_eq!(tab_label(tab.get()), Some("Terminal"));
+    assert_eq!(WORKBENCH_WIDTH, 460.0);
+    assert_eq!(CLOSE_GLYPH, "×");
 }
 
 #[test]

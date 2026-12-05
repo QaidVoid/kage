@@ -73,6 +73,11 @@ pub fn icon_path(name: &str) -> &'static str {
         "file-text" => "../../assets/icons/file-text.svg",
         "lightbulb" => "../../assets/icons/lightbulb.svg",
         "git-branch" => "../../assets/icons/git-branch.svg",
+        "layers" => "../../assets/icons/layers.svg",
+        "download" => "../../assets/icons/download.svg",
+        "copy" => "../../assets/icons/copy.svg",
+        "x" => "../../assets/icons/x.svg",
+        "archive" => "../../assets/icons/archive.svg",
         "list-todo" => "../../assets/icons/list-todo.svg",
         "shield" => "../../assets/icons/shield-question-mark.svg",
         "shield-check" => "../../assets/icons/shield-check.svg",
@@ -121,6 +126,11 @@ pub fn icon_bytes(name: &str) -> Vec<u8> {
         "file-text" => tinted(include_bytes!("../../assets/icons/file-text.svg")),
         "lightbulb" => tinted(include_bytes!("../../assets/icons/lightbulb.svg")),
         "git-branch" => tinted(include_bytes!("../../assets/icons/git-branch.svg")),
+        "layers" => tinted(include_bytes!("../../assets/icons/layers.svg")),
+        "download" => tinted(include_bytes!("../../assets/icons/download.svg")),
+        "copy" => tinted(include_bytes!("../../assets/icons/copy.svg")),
+        "x" => tinted(include_bytes!("../../assets/icons/x.svg")),
+        "archive" => tinted(include_bytes!("../../assets/icons/archive.svg")),
         "list-todo" => tinted(include_bytes!("../../assets/icons/list-todo.svg")),
         "shield" => tinted(include_bytes!(
             "../../assets/icons/shield-question-mark.svg"

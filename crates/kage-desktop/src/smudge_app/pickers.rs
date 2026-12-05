@@ -665,8 +665,9 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
 
     for item in plus_mode_rows(goal_set, plan_on, swarm_on, has_swarm) {
         let store = Rc::clone(&store);
-        let toasts = toasts.clone();
         let close = close.clone();
+        let goal_open = state.goal_dialog_open.clone();
+        let swarm_open = state.swarm_dialog_open.clone();
         let label = item.label;
         list = list.child(
             panel()
@@ -691,10 +692,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 ))
                 .on_press(move || {
                     match label {
-                        "Goal" => toasts.show_toast(
-                            Toast::new("Type :goal in the composer to set a goal")
-                                .kind(super::overlays::NoticeTone::Info.toast_kind()),
-                        ),
+                        "Goal" => goal_open.set(true),
                         "Plan" => {
                             let mut store = store.borrow_mut();
                             if store.plan_on() {
@@ -704,12 +702,11 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                             }
                         }
                         "Swarm" => {
-                            let value = if store.borrow().swarm_on() {
-                                "off"
+                            if store.borrow().swarm_on() {
+                                store.borrow_mut().set_option("swarm", "off");
                             } else {
-                                "on"
-                            };
-                            store.borrow_mut().set_option("swarm", value);
+                                swarm_open.set(true);
+                            }
                         }
                         _ => {}
                     }
@@ -1160,6 +1157,10 @@ pub struct PickerState {
     pub picker_open: RwSignal<Option<&'static str>>,
     /// The shared search field value.
     pub picker_query: RwSignal<String>,
+    /// The goal dialog's visibility, opened by the Goal row.
+    pub goal_dialog_open: RwSignal<bool>,
+    /// The swarm confirmation's visibility, opened by the Swarm row.
+    pub swarm_dialog_open: RwSignal<bool>,
 }
 
 impl PickerState {
@@ -1171,6 +1172,8 @@ impl PickerState {
             toasts: state.toasts.clone(),
             picker_open: state.picker_open.clone(),
             picker_query: state.picker_query.clone(),
+            goal_dialog_open: state.goal_dialog_open.clone(),
+            swarm_dialog_open: state.swarm_dialog_open.clone(),
         }
     }
 }

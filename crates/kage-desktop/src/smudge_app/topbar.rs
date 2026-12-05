@@ -8,12 +8,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use smudge::core::element::Placement;
+use smudge::core::input::{Handled, Key};
 use smudge::image::ImageSource;
 use smudge::prelude::*;
-use smudge::widgets::{MenuItem, menu, menu_item, menu_separator};
 
 use super::brand;
 use super::bridge::AppState;
+use crate::store::Store;
 
 /// The separator between the project and the session title.
 pub const CRUMB_SEPARATOR: &str = " / ";
@@ -68,10 +70,69 @@ pub const ELLIPSIS_GLYPH: &str = "ellipsis";
 /// The top bar's height, in logical pixels.
 pub const TOPBAR_HEIGHT: f32 = 48.0;
 
-/// The session action names, in the order the ellipsis menu shows them.
+/// The seven session actions the menu carried before inline rename joined it.
+/// Kept for callers that still enumerate the older set; the menu itself draws
+/// [`SESSION_MENU_ACTIONS`].
 pub const MENU_ACTIONS: [&str; 7] = [
     "Pin", "Fork", "Compact", "Export", "CopyId", "Close", "Archive",
 ];
+
+/// The full session menu order: Rename leads, as the reference menu does.
+pub const SESSION_MENU_ACTIONS: [&str; 8] = [
+    "Rename", "Pin", "Fork", "Compact", "Export", "CopyId", "Close", "Archive",
+];
+
+/// The Lucide icon each action leads with, in the same order as
+/// [`MENU_ACTIONS`]. The names are the ones the brand module can rasterize.
+pub fn action_icon(action: &str) -> &'static str {
+    match action {
+        "Rename" => "pencil",
+        "Pin" => "pin",
+        "Fork" => "git-branch",
+        "Compact" => "layers",
+        "Export" => "download",
+        "CopyId" => "copy",
+        "Close" => "x",
+        "Archive" => "archive",
+        _ => "circle",
+    }
+}
+
+/// The row text each action shows.
+pub fn action_label(action: &'static str) -> &'static str {
+    match action {
+        "Rename" => "Rename",
+        "Pin" => "Pin",
+        "Fork" => "Fork session",
+        "Compact" => "Compact now",
+        "Export" => "Export markdown",
+        "CopyId" => "Copy session ID",
+        "Close" => "Close session",
+        "Archive" => "Archive",
+        other => other,
+    }
+}
+
+/// What a key press means while the inline rename field has focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenameOutcome {
+    /// Enter: send the new title to the store.
+    Commit,
+    /// Escape: close the field without a request.
+    Cancel,
+    /// Any other key: let the field edit its text.
+    Edit,
+}
+
+/// Maps a key to the rename field's outcome.
+#[must_use]
+pub fn rename_key(key: &Key) -> RenameOutcome {
+    match key {
+        Key::Enter => RenameOutcome::Commit,
+        Key::Escape => RenameOutcome::Cancel,
+        _ => RenameOutcome::Edit,
+    }
+}
 
 /// Formats the breadcrumb from the active session's project and title.
 #[must_use]
@@ -110,16 +171,24 @@ fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
 }
 
 /// Builds the top bar. Every handler captures clones of the signals it
-/// writes, so the menu and the toggles live for the whole app.
+/// writes, so the menu, the rename field and the toggles live for the whole
+/// app.
 #[must_use]
 pub fn topbar(state: &AppState) -> impl IntoElement {
-    let store = Rc::clone(&state.store);
-    let active = state.active_session.clone();
-    let titles = state.session_titles.clone();
-    let project = state.project_name.clone();
     let sidebar_open = state.sidebar_open.clone();
     let workbench_open = state.workbench_open.clone();
-    let menu_open = state.session_menu_open.clone();
+
+    let crumb_store = Rc::clone(&state.store);
+    let crumb_active = state.active_session.clone();
+    let crumb_titles = state.session_titles.clone();
+    let crumb_project = state.project_name.clone();
+    let crumb_open = state.rename_open.clone();
+
+    let field_open = state.rename_open.clone();
+    let field_text = state.rename_text.clone();
+    let field_store = Rc::clone(&state.store);
+    let field_commit = state.rename_open.clone();
+    let field_cancel = state.rename_open.clone();
 
     row()
         .align_items(Align::Center)
@@ -134,24 +203,73 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
             bottom: 0.0,
             left: 16.0,
         })
-        .child(
-            label(move || {
-                let store = store.borrow();
-                let fallback = project.get();
-                let id = active.get();
-                let (cwd, title) = id
-                    .as_deref()
-                    .and_then(|id| store.state().session(id))
-                    .map(|session| (session.cwd.clone(), store.display_title(&session.id)))
-                    .unwrap_or_else(|| (None, String::new()));
-                let _ = &titles;
-                breadcrumb(&project_from_cwd(cwd.as_deref(), &fallback), &title)
-            })
-            .text_size(11.0)
-            .text_color(ColorToken::TEXT_MUTED),
-        )
+        .child(show(
+            move || !crumb_open.get(),
+            move || {
+                let store = Rc::clone(&crumb_store);
+                let project = crumb_project.clone();
+                let active = crumb_active.clone();
+                let titles = crumb_titles.clone();
+                label(move || {
+                    let store = store.borrow();
+                    let fallback = project.get();
+                    let id = active.get();
+                    let (cwd, title) = id
+                        .as_deref()
+                        .and_then(|id| store.state().session(id))
+                        .map(|session| (session.cwd.clone(), store.display_title(&session.id)))
+                        .unwrap_or_else(|| (None, String::new()));
+                    let _ = &titles;
+                    breadcrumb(&project_from_cwd(cwd.as_deref(), &fallback), &title)
+                })
+                .text_size(11.0)
+                .text_color(ColorToken::TEXT_MUTED)
+                .into_any()
+            },
+        ))
+        .child(show(
+            move || field_open.get(),
+            move || {
+                let text = field_text.clone();
+                let store = Rc::clone(&field_store);
+                let commit_open = field_commit.clone();
+                let cancel_open = field_cancel.clone();
+                text_input(text.clone())
+                    .placeholder("Session title")
+                    .width(px(320.0))
+                    .height(px(28.0))
+                    .padding_xy(Size {
+                        width: 8.0,
+                        height: 0.0,
+                    })
+                    .background(ColorToken::SURFACE)
+                    .border(1.0)
+                    .border_color(ColorToken::ACCENT)
+                    .corner_radius(6.0)
+                    .autofocus()
+                    .on_key_first(move |event| {
+                        if !event.pressed {
+                            return Handled::No;
+                        }
+                        match rename_key(&event.key) {
+                            RenameOutcome::Commit => {
+                                let title = text.get();
+                                store.borrow_mut().rename(&title);
+                                commit_open.set(false);
+                                Handled::Yes
+                            }
+                            RenameOutcome::Cancel => {
+                                cancel_open.set(false);
+                                Handled::Yes
+                            }
+                            RenameOutcome::Edit => Handled::No,
+                        }
+                    })
+                    .into_any()
+            },
+        ))
         .child(spacer().grow(1.0))
-        .child(session_menu(state, menu_open))
+        .child(session_menu(state))
         .child({
             let open = sidebar_open.clone();
             square_button(SIDEBAR_GLYPH, move || open.update(|shown| *shown = !*shown))
@@ -175,21 +293,82 @@ fn square_button(name: &'static str, on_press: impl FnMut() + 'static) -> impl I
         .on_press(on_press)
 }
 
-/// The ellipsis menu's items, built from the store and the active id.
-fn menu_entries(
-    store: &Rc<std::cell::RefCell<crate::store::Store>>,
+/// One row of the session menu: its icon, its text and the action it runs.
+fn menu_row(action: &'static str, on_press: impl FnMut() + 'static) -> impl IntoElement {
+    row()
+        .width(pct(100.0))
+        .height(px(30.0))
+        .padding_xy(Size {
+            width: 10.0,
+            height: 0.0,
+        })
+        .gap(Size {
+            width: 8.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .corner_radius(RadiusToken::SMALL)
+        .hover(|p| p.background(ColorToken::SURFACE_HOVER))
+        .focusable()
+        .accessible_label(action_label(action))
+        .on_press(on_press)
+        .child(icon(action_icon(action), ColorToken::TEXT_MUTED))
+        .child(
+            label(action_label(action))
+                .text_size(13.0)
+                .text_color(ColorToken::TEXT),
+        )
+}
+
+/// Builds the session menu panel with an icon on every row.
+fn menu_panel(
+    store: &Rc<RefCell<Store>>,
     active: &RwSignal<Option<String>>,
     toasts: &smudge::widgets::Toasts,
-) -> Vec<MenuItem> {
-    let mut items = Vec::new();
-    for name in MENU_ACTIONS {
+    menu_open: &RwSignal<bool>,
+    rename_open: &RwSignal<bool>,
+    rename_text: &RwSignal<String>,
+) -> Element<Panel> {
+    let mut panel = column()
+        .width(px(210.0))
+        .padding(px(4.0))
+        .gap(Size {
+            width: 0.0,
+            height: 1.0,
+        })
+        .background(ColorToken::SURFACE)
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .corner_radius(8.0);
+    for action in SESSION_MENU_ACTIONS {
+        if action == "Close" {
+            panel = panel.child(separator());
+        }
         let store = Rc::clone(store);
         let active = active.clone();
         let toasts = toasts.clone();
-        items.push(menu_item(name, move || {
+        let menu_open = menu_open.clone();
+        let rename_open = rename_open.clone();
+        let rename_text = rename_text.clone();
+        panel = panel.child(menu_row(action, move || {
+            menu_open.set(false);
+            if action == "Rename" {
+                let title = {
+                    let store = store.borrow();
+                    let id = active.get().unwrap_or_default();
+                    if id.is_empty() {
+                        String::new()
+                    } else {
+                        store.display_title(&id)
+                    }
+                };
+                rename_text.set(title);
+                rename_open.set(true);
+                return;
+            }
             let mut store = store.borrow_mut();
             let id = active.get().unwrap_or_default();
-            match name {
+            match action {
                 "Pin" => {
                     if !id.is_empty() {
                         store.toggle_pin(&id);
@@ -226,21 +405,42 @@ fn menu_entries(
                 _ => {}
             }
         }));
-        if name == "Export" {
-            items.push(menu_separator());
-        }
     }
-    items
+    panel
 }
 
-/// Builds the ellipsis menu, using smudge's own menu overlay.
-fn session_menu(state: &AppState, menu_open: RwSignal<bool>) -> impl IntoElement {
+/// Builds the ellipsis menu as a smudge popup overlay so every row can
+/// carry an icon.
+fn session_menu(state: &AppState) -> impl IntoElement {
     let store = Rc::clone(&state.store);
     let active = state.active_session.clone();
     let toasts = state.toasts.clone();
-    // The menu's own signal keeps the overlay open; the app's handle lets a
-    // shortcut close it later.
-    let _ = menu_open;
-    let build = move || menu_entries(&store, &active, &toasts);
-    menu(MENU_GLYPH, build)
+    let menu_open = state.session_menu_open.clone();
+    let rename_open = state.rename_open.clone();
+    let rename_text = state.rename_text.clone();
+    let toggle_open = menu_open.clone();
+    let build_open = menu_open.clone();
+    let close_open = menu_open.clone();
+    panel()
+        .row()
+        .width(px(24.0))
+        .height(px(24.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .corner_radius(RadiusToken::SMALL)
+        .hover(|p| p.background(ColorToken::SURFACE_HOVER))
+        .focusable()
+        .accessible_label("Session actions")
+        .on_press(move || toggle_open.update(|open| *open = !*open))
+        .child(icon(ELLIPSIS_GLYPH, ColorToken::TEXT_MUTED))
+        .overlay(build_open, Placement::BelowEnd, move || {
+            menu_panel(
+                &store,
+                &active,
+                &toasts,
+                &close_open,
+                &rename_open,
+                &rename_text,
+            )
+        })
 }

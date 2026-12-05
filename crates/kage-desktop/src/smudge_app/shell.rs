@@ -7,7 +7,8 @@ use smudge::prelude::*;
 
 use super::bridge::{AppState, shortcut_for_event};
 use super::composer::composer;
-use super::controls::{settings_modal, workbench};
+use super::controls::{settings_modal, workbench_overlay};
+use super::dialogs;
 use super::find;
 use super::overlays;
 use super::palette::palette;
@@ -15,11 +16,9 @@ use super::topbar::{search_panel, topbar};
 use super::transcript::transcript;
 use crate::transport::State;
 
-/// Builds the conversation column, with or without the workbench pane.
-///
-/// The two variants are separate branches in the shell, so hiding a pane
-/// releases its minimum width instead of leaving a reserved gap.
-fn conversation(state: &Rc<AppState>, with_workbench: bool) -> impl IntoElement {
+/// Builds the conversation column. The workbench floats over its right
+/// edge as an overlay instead of taking a column in the split.
+fn conversation(state: &Rc<AppState>) -> impl IntoElement {
     let mut body = column()
         .height(pct(100.0))
         .grow(1.0)
@@ -41,18 +40,7 @@ fn conversation(state: &Rc<AppState>, with_workbench: bool) -> impl IntoElement 
     body = body.child(
         show(
             move || !show_chat.get(),
-            move || {
-                if with_workbench {
-                    split(Direction::Row, transcript(&chat_app), workbench(&chat_app))
-                        .ratio(chat_app.workbench_ratio.clone())
-                        .min_first(360.0)
-                        .min_second(240.0)
-                        .grow(1.0)
-                        .into_any()
-                } else {
-                    transcript(&chat_app).into_any()
-                }
-            },
+            move || transcript(&chat_app).into_any(),
         )
         .grow(1.0),
     );
@@ -69,12 +57,13 @@ fn conversation(state: &Rc<AppState>, with_workbench: bool) -> impl IntoElement 
     )
 }
 
-/// Builds the whole window: a top bar, the split panes and the modal layer.
+/// Builds the whole window: a top bar, the sidebar/conversation split,
+/// the workbench overlay and the modal layer.
 ///
-/// The outer split places the sidebar beside the conversation and the
-/// workbench. The inner split gives the transcript most of the width and the
-/// composer its own row beneath it. Both splits hold their minimum widths so
-/// neither pane can be squeezed out of view.
+/// The outer split places the sidebar beside the conversation. The
+/// workbench is an overlay anchored to the window's right edge, full
+/// height, so it covers the right part of the transcript when open and
+/// releases all its width when closed.
 #[must_use]
 pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
     let effect_lines = state.transcript_lines.clone();
@@ -175,7 +164,6 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
     };
 
     let sidebar_open = state.sidebar_open.clone();
-    let workbench_open = state.workbench_open.clone();
 
     column()
         .width(pct(100.0))
@@ -185,54 +173,29 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
         .autofocus()
         .on_key_capture(capture)
         .child({
-            let (side_open, bench_open) = (sidebar_open.clone(), workbench_open.clone());
+            let side_open = sidebar_open.clone();
             let app = Rc::clone(state);
             split(
                 Direction::Row,
                 super::sidebar::sidebar(app.as_ref()),
-                conversation(&app, true),
+                conversation(&app),
             )
             .ratio(app.sidebar_ratio.clone())
             .min_first(200.0)
             .min_second(600.0)
-            .hidden(move || !side_open.get() || !bench_open.get())
+            .hidden(move || !side_open.get())
             .height(pct(100.0))
             .grow(1.0)
         })
         .child({
-            let (side_open, bench_open) = (sidebar_open.clone(), workbench_open.clone());
-            let app = Rc::clone(state);
-            split(
-                Direction::Row,
-                super::sidebar::sidebar(app.as_ref()),
-                conversation(&app, false),
-            )
-            .ratio(app.sidebar_ratio.clone())
-            .min_first(200.0)
-            .min_second(600.0)
-            .hidden(move || !side_open.get() || bench_open.get())
-            .height(pct(100.0))
-            .grow(1.0)
-        })
-        .child({
-            let (side_open, bench_open) = (sidebar_open.clone(), workbench_open.clone());
+            let side_open = sidebar_open.clone();
             let app = Rc::clone(state);
             panel()
                 .column()
-                .hidden(move || side_open.get() || !bench_open.get())
+                .hidden(move || side_open.get())
                 .height(pct(100.0))
                 .grow(1.0)
-                .child(conversation(&app, true))
-        })
-        .child({
-            let (side_open, bench_open) = (sidebar_open.clone(), workbench_open.clone());
-            let app = Rc::clone(state);
-            panel()
-                .column()
-                .hidden(move || side_open.get() || bench_open.get())
-                .height(pct(100.0))
-                .grow(1.0)
-                .child(conversation(&app, false))
+                .child(conversation(&app))
         })
         .child(overlays::command_line(state))
         .child(overlays::vim_modeline(state))
@@ -243,4 +206,6 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
         .child(overlays::splash_overlay(state))
         .child(settings_modal(state))
         .child(palette(state))
+        .child(workbench_overlay(state))
+        .child(dialogs::dialogs(state))
 }

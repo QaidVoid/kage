@@ -19,7 +19,6 @@ use smudge::widgets::{checkbox, dropdown, switch};
 use crate::prefs::Prefs;
 use crate::store::Store;
 use crate::theme::ThemeChoice;
-use crate::themes;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::stdio::engine_program;
 
@@ -102,45 +101,199 @@ impl Section {
     }
 }
 
-/// The theme choices the General page offers: System, then the two bundled
-/// kage themes. The engine's user themes are not a smudge palette, so they
-/// are shown on the Model Providers page only when the engine names them.
+/// One theme card on the General page.
+///
+/// The colors are the preview's, not the live palette: a card shows the
+/// theme it offers even while another theme is drawing the dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeSwatch {
+    /// The stored theme name, or "system".
+    pub name: &'static str,
+    /// The label under the card.
+    pub label: &'static str,
+    /// Whether the preview is a dark surface.
+    pub dark: bool,
+    /// Whether the preview splits into a dark and a light half, as System
+    /// does.
+    pub split: bool,
+    /// The preview's main surface.
+    pub bg: Color,
+    /// The preview's sidebar strip.
+    pub sidebar: Color,
+    /// The preview's accent bar: orange for kage, blue for Kimi.
+    pub accent: Color,
+}
+
+/// The five theme cards, in the order the General page draws them.
+pub const THEME_SWATCHES: [ThemeSwatch; 5] = [
+    ThemeSwatch {
+        name: "system",
+        label: "System",
+        dark: true,
+        split: true,
+        bg: Color::rgb(23, 21, 29),
+        sidebar: Color::rgb(15, 14, 20),
+        accent: Color::rgb(242, 166, 90),
+    },
+    ThemeSwatch {
+        name: "kage-shadow",
+        label: "kage shadow",
+        dark: true,
+        split: false,
+        bg: Color::rgb(23, 21, 29),
+        sidebar: Color::rgb(15, 14, 20),
+        accent: Color::rgb(242, 166, 90),
+    },
+    ThemeSwatch {
+        name: "kage-dawn",
+        label: "kage dawn",
+        dark: false,
+        split: false,
+        bg: Color::rgb(239, 236, 243),
+        sidebar: Color::rgb(226, 222, 232),
+        accent: Color::rgb(168, 88, 15),
+    },
+    ThemeSwatch {
+        name: "kimi-dark",
+        label: "Kimi dark",
+        dark: true,
+        split: false,
+        bg: Color::rgb(18, 18, 18),
+        sidebar: Color::rgb(13, 13, 13),
+        accent: Color::rgb(26, 136, 255),
+    },
+    ThemeSwatch {
+        name: "kimi-light",
+        label: "Kimi light",
+        dark: false,
+        split: false,
+        bg: Color::rgb(255, 255, 255),
+        sidebar: Color::rgb(249, 251, 252),
+        accent: Color::rgb(23, 131, 255),
+    },
+];
+
+/// The two themes the System choice can draw on a desktop.
+pub const SYSTEM_THEME_CHOICES: [&str; 2] = ["kage shadow", "kage dawn"];
+
+/// The theme choices the General page offers, in card order.
 #[must_use]
-pub fn theme_choices() -> [String; 3] {
-    [
-        ThemeChoice::System.label(),
-        themes::label("kage-shadow"),
-        themes::label("kage-dawn"),
-    ]
+pub fn theme_choices() -> [String; 5] {
+    THEME_SWATCHES.map(|swatch| swatch.label.to_owned())
 }
 
 /// The stored names of the theme choices, in the same order.
 #[must_use]
-pub fn theme_names() -> [String; 3] {
-    [
-        String::from("system"),
-        String::from("kage-shadow"),
-        String::from("kage-dawn"),
-    ]
+pub fn theme_names() -> [String; 5] {
+    THEME_SWATCHES.map(|swatch| swatch.name.to_owned())
 }
 
-/// The selected theme's index, so a stored name maps onto the dropdown.
+/// The stored theme choice for a card or stored name.
+#[must_use]
+pub fn theme_choice_for_name(name: &str) -> ThemeChoice {
+    if name == "system" {
+        ThemeChoice::System
+    } else {
+        ThemeChoice::Named(name.to_owned())
+    }
+}
+
+/// The selected theme's index, so a stored name maps onto the cards.
 #[must_use]
 pub fn theme_index(choice: &ThemeChoice) -> usize {
     match choice {
         ThemeChoice::System => 0,
-        ThemeChoice::Named(name) if name == "kage-dawn" => 2,
-        ThemeChoice::Named(_) => 1,
+        ThemeChoice::Named(name) => THEME_SWATCHES
+            .iter()
+            .position(|swatch| swatch.name == name)
+            .unwrap_or(1),
     }
 }
 
-/// The stored theme choice for a dropdown index.
+/// The stored theme choice for a card index.
 #[must_use]
 pub fn theme_choice(index: usize) -> ThemeChoice {
-    match index.min(2) {
-        0 => ThemeChoice::System,
-        1 => ThemeChoice::Named(String::from("kage-shadow")),
-        _ => ThemeChoice::Named(String::from("kage-dawn")),
+    let swatch = THEME_SWATCHES[index.min(THEME_SWATCHES.len() - 1)];
+    theme_choice_for_name(swatch.name)
+}
+
+/// One toggle on the General page, with the description the reference
+/// shows beneath its label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeneralToggle {
+    /// The switch's label.
+    pub label: &'static str,
+    /// The muted line under it.
+    pub description: &'static str,
+}
+
+/// The General page's toggles, in reference order.
+pub const GENERAL_TOGGLES: [GeneralToggle; 7] = [
+    GeneralToggle {
+        label: "Enter sends",
+        description: "Off: Enter adds a newline and Ctrl+Enter sends",
+    },
+    GeneralToggle {
+        label: "Smooth streaming",
+        description: "Show a reply that arrives in bursts at a steady pace, a moment behind",
+    },
+    GeneralToggle {
+        label: "Turn timeline rail",
+        description: "A minimap beside the transcript with ticks for turns, edits, approvals, failures and swarms",
+    },
+    GeneralToggle {
+        label: "Context gauge",
+        description: "The context ring opens a gauge with Compact now",
+    },
+    GeneralToggle {
+        label: "Swarm constellation",
+        description: "Swarm cards draw one star per worker, lit by state",
+    },
+    GeneralToggle {
+        label: "Group sessions by project",
+        description: "Show sessions under their project folder in the sidebar",
+    },
+    GeneralToggle {
+        label: "Vim mode",
+        description: "Normal-mode motions over the transcript (j k gg G za / n), a : command line and a modeline. Esc leaves the composer.",
+    },
+];
+
+/// The description of the toggle named `label`.
+#[must_use]
+pub fn toggle_description(label: &str) -> Option<&'static str> {
+    GENERAL_TOGGLES
+        .iter()
+        .find(|toggle| toggle.label == label)
+        .map(|toggle| toggle.description)
+}
+
+/// Whether `prefs` has the toggle named `label` on.
+#[must_use]
+pub fn toggle_value(prefs: &Prefs, label: &str) -> bool {
+    match label {
+        "Enter sends" => prefs.enter_sends,
+        "Smooth streaming" => prefs.smooth_stream,
+        "Turn timeline rail" => prefs.rail,
+        "Context gauge" => prefs.fuel,
+        "Swarm constellation" => prefs.constellation,
+        "Group sessions by project" => prefs.group_by_project,
+        "Vim mode" => prefs.vim,
+        _ => false,
+    }
+}
+
+/// Writes the toggle named `label`.
+pub fn set_toggle_value(prefs: &mut Prefs, label: &str, on: bool) {
+    match label {
+        "Enter sends" => prefs.enter_sends = on,
+        "Smooth streaming" => prefs.smooth_stream = on,
+        "Turn timeline rail" => prefs.rail = on,
+        "Context gauge" => prefs.fuel = on,
+        "Swarm constellation" => prefs.constellation = on,
+        "Group sessions by project" => prefs.group_by_project = on,
+        "Vim mode" => prefs.vim = on,
+        _ => {}
     }
 }
 
@@ -353,7 +506,12 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
     let section = Section::at(index);
     let store = &handles.store;
     let content = match section {
-        Section::General => general(store).into_any(),
+        Section::General => general(
+            store,
+            &handles.system_dark_theme,
+            &handles.system_light_theme,
+        )
+        .into_any(),
         Section::Agents => agents(store, &handles.engine_options).into_any(),
         Section::Providers => providers(store, &handles.providers).into_any(),
         Section::Mcp => mcp(store, &handles.config_ready, &handles.mcp_servers).into_any(),
@@ -432,8 +590,94 @@ fn settings_row(
     )
 }
 
-/// General: theme, Enter-to-send and the app's chat toggles.
-fn general(store: &Rc<RefCell<Store>>) -> AnyElement {
+/// One half of a theme preview: a sidebar strip, the main surface and a
+/// small accent bar, as the egui card painted.
+fn swatch_half(swatch: ThemeSwatch) -> impl IntoElement {
+    row()
+        .grow(1.0)
+        .height(pct(100.0))
+        .child(
+            panel()
+                .width(px(18.0))
+                .height(pct(100.0))
+                .background(swatch.sidebar),
+        )
+        .child(
+            panel()
+                .row()
+                .grow(1.0)
+                .height(pct(100.0))
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .background(swatch.bg)
+                .child(
+                    panel()
+                        .width(px(30.0))
+                        .height(px(7.0))
+                        .background(swatch.accent)
+                        .corner_radius(3.5),
+                ),
+        )
+}
+
+/// The preview inside one theme card. System splits into the two kage
+/// surfaces; every other card shows its own surface.
+fn swatch_preview(swatch: ThemeSwatch) -> impl IntoElement {
+    let mut preview = row()
+        .width(pct(100.0))
+        .height(px(44.0))
+        .corner_radius(6.0)
+        .clip(true);
+    if swatch.split {
+        preview = preview
+            .child(swatch_half(THEME_SWATCHES[1]))
+            .child(swatch_half(THEME_SWATCHES[2]));
+    } else {
+        preview = preview.child(swatch_half(swatch));
+    }
+    preview
+}
+
+/// One theme card: a preview over its label, outlined in the accent while
+/// it is the stored choice.
+fn theme_card(swatch: ThemeSwatch, index: usize, theme: RwSignal<usize>) -> impl IntoElement {
+    let picked = theme.clone();
+    let selected = theme.clone();
+    panel()
+        .column()
+        .width(px(120.0))
+        .padding(px(6.0))
+        .gap(Size {
+            width: 0.0,
+            height: 4.0,
+        })
+        .background(ColorToken::SURFACE)
+        .border(1.5)
+        .border_color(move || {
+            ColorValue::from(if selected.get() == index {
+                ColorToken::ACCENT
+            } else {
+                ColorToken::BORDER
+            })
+        })
+        .corner_radius(8.0)
+        .focusable()
+        .accessible_label(swatch.label)
+        .on_press(move || picked.set(index))
+        .child(swatch_preview(swatch))
+        .child(
+            label(swatch.label)
+                .text_size(11.0)
+                .text_color(ColorToken::TEXT),
+        )
+}
+
+/// General: theme cards, the two System picks and the app's chat toggles.
+fn general(
+    store: &Rc<RefCell<Store>>,
+    system_dark: &RwSignal<usize>,
+    system_light: &RwSignal<usize>,
+) -> AnyElement {
     let prefs = store.borrow().prefs().clone();
     let theme = RwSignal::new(theme_index(&prefs.theme));
     let store_theme = Rc::clone(store);
@@ -443,59 +687,78 @@ fn general(store: &Rc<RefCell<Store>>) -> AnyElement {
         crate::prefs::save(store.prefs());
     });
 
+    let mut cards = row().gap(Size {
+        width: 8.0,
+        height: 0.0,
+    });
+    for (index, swatch) in THEME_SWATCHES.iter().copied().enumerate() {
+        cards = cards.child(theme_card(swatch, index, theme.clone()));
+    }
+
     let mut toggles = column().gap(Size {
         width: 0.0,
         height: 6.0,
     });
-    let flips: [(&str, bool, fn(&mut Prefs, bool)); 7] = [
-        ("Enter sends", prefs.enter_sends, |prefs, on| {
-            prefs.enter_sends = on;
-        }),
-        ("Smooth streaming", prefs.smooth_stream, |prefs, on| {
-            prefs.smooth_stream = on;
-        }),
-        ("Turn timeline rail", prefs.rail, |prefs, on| {
-            prefs.rail = on;
-        }),
-        ("Context gauge", prefs.fuel, |prefs, on| {
-            prefs.fuel = on;
-        }),
-        ("Swarm constellation", prefs.constellation, |prefs, on| {
-            prefs.constellation = on;
-        }),
-        (
-            "Group sessions by project",
-            prefs.group_by_project,
-            |prefs, on| {
-                prefs.group_by_project = on;
-            },
-        ),
-        ("Vim mode", prefs.vim, |prefs, on| {
-            prefs.vim = on;
-        }),
-    ];
-    for (name, on, write) in flips {
-        let toggle = RwSignal::new(on);
+    for spec in GENERAL_TOGGLES {
+        let toggle = RwSignal::new(toggle_value(&prefs, spec.label));
         let toggle_read = toggle.clone();
         let store = Rc::clone(store);
         commit(toggle_read, move |value| {
             let mut store = store.borrow_mut();
-            store.update_prefs(|prefs| write(prefs, value));
+            store.update_prefs(|prefs| set_toggle_value(prefs, spec.label, value));
             crate::prefs::save(store.prefs());
         });
-        toggles = toggles.child(switch(name, toggle));
+        toggles = toggles.child(
+            column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 2.0,
+                })
+                .child(switch(spec.label, toggle))
+                .child(
+                    label(spec.description)
+                        .text_size(11.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                ),
+        );
     }
 
+    let dark_choice = system_dark.clone();
+    let light_choice = system_light.clone();
     column()
         .gap(Size {
             width: 0.0,
             height: 12.0,
         })
         .child(label("Appearance").weight(FontWeight::SEMI_BOLD))
+        .child(cards)
         .child(settings_row(
-            "Theme",
-            "System follows the desktop; the two kage palettes are fixed.",
-            dropdown(|| theme_choices().to_vec(), theme.clone()),
+            "System on a dark desktop",
+            "The theme System draws when the desktop is dark.",
+            dropdown(
+                || {
+                    SYSTEM_THEME_CHOICES
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect()
+                },
+                dark_choice,
+            )
+            .accessible_label("System on a dark desktop"),
+        ))
+        .child(settings_row(
+            "System on a light desktop",
+            "The theme System draws when the desktop is light.",
+            dropdown(
+                || {
+                    SYSTEM_THEME_CHOICES
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect()
+                },
+                light_choice,
+            )
+            .accessible_label("System on a light desktop"),
         ))
         .child(label("Input and chat").weight(FontWeight::SEMI_BOLD))
         .child(toggles)

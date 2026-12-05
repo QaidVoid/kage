@@ -20,14 +20,19 @@ use crate::transport::State;
 /// The two variants are separate `show` branches in the shell, so hiding a
 /// pane releases its minimum width instead of leaving a reserved gap.
 fn conversation(state: &Rc<AppState>, with_workbench: bool) -> impl IntoElement {
-    let mut body = column().grow(1.0).child(overlays::find_bar(state)).child({
-        let search = state.search_open.clone();
-        let app = Rc::clone(state);
-        show(
-            move || search.get(),
-            move || search_panel(app.as_ref()).into_any(),
-        )
-    });
+    let mut body = column()
+        .grow(1.0)
+        .child(topbar(state))
+        .child(overlays::gate_banner(state))
+        .child(overlays::find_bar(state))
+        .child({
+            let search = state.search_open.clone();
+            let app = Rc::clone(state);
+            show(
+                move || search.get(),
+                move || search_panel(app.as_ref()).into_any(),
+            )
+        });
     if with_workbench {
         body = body.child(
             split(Direction::Row, transcript(state), workbench(state))
@@ -143,8 +148,6 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
         .width(pct(100.0))
         .height(pct(100.0))
         .on_key_capture(capture)
-        .child(topbar(state))
-        .child(overlays::gate_banner(state))
         .child(show(
             {
                 let (sidebar, workbench) = (sidebar_open.clone(), workbench_open.clone());

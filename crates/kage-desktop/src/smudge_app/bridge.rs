@@ -333,7 +333,7 @@ impl AppState {
             search_open: RwSignal::new(false),
             session_menu_open: RwSignal::new(false),
             sidebar_open: RwSignal::new(true),
-            workbench_open: RwSignal::new(true),
+            workbench_open: RwSignal::new(false),
             find_text: RwSignal::new(String::new()),
             find_query: RwSignal::new(String::new()),
             find_panel_open: RwSignal::new(false),

@@ -87,7 +87,13 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement {
     let find_current = state.find_current.clone();
     let legacy_find = state.find_open.clone();
 
+    let picker_open = state.picker_open.clone();
     let capture = move |event: &KeyEvent| {
+        if event.pressed && event.key == Key::Escape && picker_open.get().is_some() {
+            picker_open.set(None);
+            return Handled::Yes;
+        }
+
         if event.pressed && event.key == Key::Escape && find_open.get() {
             find_open.set(false);
             legacy_find.set(false);

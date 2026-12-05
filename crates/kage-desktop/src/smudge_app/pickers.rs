@@ -276,6 +276,7 @@ fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
 /// border, like the egui card the pickers used.
 fn card(width: f32, height: f32, accessible: &'static str) -> Element<Panel> {
     panel()
+        .column()
         .width(px(width))
         .max_height(px(height))
         .padding(px(8.0))
@@ -492,7 +493,9 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 picked_close.set(true);
             })
         },
-    );
+    )
+    .column()
+    .width(pct(100.0));
 
     card(PICKER_W, PICKER_LIST_H + PICKER_CHROME_H, "Permission mode")
         .gap(Size {
@@ -508,7 +511,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                         height: 2.0,
                     })
                     .width(pct(100.0))
-                    .child(list)
+                    .child(column().width(pct(100.0)).child(list))
                     .child(show(
                         {
                             let items_query = query.clone();
@@ -581,7 +584,18 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                         height: 0.0,
                     })
                     .align_items(Align::Center)
-                    .child(icon("sparkles", ColorToken::TEXT_MUTED))
+                    .child(
+                        label(
+                            choice
+                                .provider
+                                .chars()
+                                .take(2)
+                                .collect::<String>()
+                                .to_uppercase(),
+                        )
+                        .text_size(10.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                    )
                     .child(
                         column()
                             .gap(Size {
@@ -626,7 +640,9 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 choose_close.set(true);
             })
         },
-    );
+    )
+    .column()
+    .width(pct(100.0));
 
     card(PICKER_W, PICKER_LIST_H + PICKER_CHROME_H, "Models")
         .gap(Size {
@@ -634,7 +650,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             height: 8.0,
         })
         .child(search_field(query, "Search models..."))
-        .child(scroll(list).height(px(PICKER_LIST_H)))
+        .child(scroll(column().width(pct(100.0)).child(list)).height(px(PICKER_LIST_H)))
 }
 
 /// The owned handles an overlay builder needs, cloned out of [`AppState`]

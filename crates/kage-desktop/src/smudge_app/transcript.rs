@@ -13,6 +13,15 @@ use std::rc::Rc;
 use base64::Engine as _;
 use smudge::image::{ImageSource, LoadState};
 use smudge::markdown::{MarkdownOptions, markdown_blocks};
+
+/// The markdown options kage's transcript views share.
+///
+/// Footnotes render by default. Math is recognized when a resolver is
+/// present. Smudge ships no TeX renderer, so a TeX expression keeps its
+/// source as inline code, which is the same output the old shell gave.
+pub(crate) fn markdown_options() -> MarkdownOptions {
+    MarkdownOptions::default().math(|_tex, _style| None)
+}
 use smudge::prelude::*;
 
 use super::bridge::{AppState, TranscriptRow};
@@ -184,9 +193,9 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                             if !media_only {
                                 body = body.child(match item {
                                     TranscriptRow::Plain(text) => panel().child(label(text)),
-                                    TranscriptRow::Markdown(source) => panel().child(
-                                        markdown_blocks(&source, MarkdownOptions::default()),
-                                    ),
+                                    TranscriptRow::Markdown(source) => {
+                                        panel().child(markdown_blocks(&source, markdown_options()))
+                                    }
                                 });
                             }
                             for (mime, data) in media {

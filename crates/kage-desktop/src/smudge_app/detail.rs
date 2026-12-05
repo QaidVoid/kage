@@ -24,8 +24,7 @@ use kage_client::{
 };
 use serde_json::Value;
 use smudge::markdown::{
-    DiffParseError, DiffView, MarkdownOptions, MarkdownSource, diff_view, diff_view_from_unified,
-    markdown_blocks,
+    DiffParseError, DiffView, MarkdownSource, diff_view, diff_view_from_unified, markdown_blocks,
 };
 use smudge::prelude::*;
 
@@ -681,7 +680,10 @@ fn plan_card(
     doc_source.finish();
     card = card.child(show(
         move || fold_doc.get().is_open(index),
-        move || markdown_blocks(&doc_source, MarkdownOptions::default()).height(px(PLAN_HEIGHT)),
+        move || {
+            markdown_blocks(&doc_source, super::transcript::markdown_options())
+                .height(px(PLAN_HEIGHT))
+        },
     ));
 
     if !todos.is_empty() {

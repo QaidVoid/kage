@@ -70,19 +70,8 @@ smudge-cpu = { git = "https://github.com/QaidVoid/smudge", branch = "main" }
 winresource = "0.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# System font discovery for a CJK fallback: fontconfig on Linux through
-# its dlopen mode, so the binary never hard-links the C library,
-# CoreText on macOS and DirectWrite on Windows.
-fontique = { version = "0.9", default-features = false, features = [
-    "std",
-    "system",
-    "fontconfig-dlopen",
-] }
 # Plain WebSocket client, no TLS: kage serves loopback ws:// only.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-# Decodes the embedded brand art and the favicons that stand in for
-# provider logos kage-models lacks.
-image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 # Fetches the release list and the engine binary for the update check.
 ureq = "2.10"
@@ -95,7 +84,7 @@ log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Reads the desktop's light or dark preference from the settings
-# portal, which winit does not report on Linux.
+# portal, which the windowing layer does not report on Linux.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

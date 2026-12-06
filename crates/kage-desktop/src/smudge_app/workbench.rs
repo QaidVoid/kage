@@ -1,30 +1,21 @@
-//! The workbench tab bodies built from smudge widgets.
-//!
-//! The tab strip and the shared signals live in [`super::controls`]. This
-//! module turns the store's session into the five panes: changes folded
-//! onto their paths, the workdir listing, the announced subagents, the
-//! shell calls and the fetched pages. Pure helpers do the extraction, so
-//! a headless test can check a pane's rows without a window.
-//!
-//! The panes read the signals the bridge refreshes after each event; a
-//! press borrows the store for one call and writes back to the signals,
-//! so no borrow survives a frame.
+//! The five workbench panes and their projections from the active session.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use kage_client::wire::{
-    DiffContent, FsEntry, FsKind, FsListResult, SessionConfigKind, SubagentState, ToolCallContent,
-    ToolCallStatus, ToolKind,
+    DiffContent, FsEntry, FsKind, FsListResult, SubagentState, ToolCallContent, ToolCallStatus,
+    ToolKind,
 };
 use kage_client::{Session, Subagent, ToolCallItem, TranscriptItem};
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
-use smudge::markdown::diff_view;
+use smudge::markdown::{diff_view, diff_view_from_unified};
 use smudge::prelude::*;
+use smudge::text::FontFamily;
 
-use super::bridge::WorkbenchHandles;
-#[cfg(not(target_arch = "wasm32"))]
-use super::images;
+use super::bridge::{WorkbenchHandles, project_name_from};
+use super::kage_palette::*;
 use crate::store::Store;
 
 /// The text a pane shows when it has nothing to draw.
@@ -57,7 +48,9 @@ impl EmptyKind {
             Self::NoFiles => "The workdir has no files to show.",
             Self::NoAgents => "No agents yet. Subagents show up here while they run.",
             Self::NoTerminal => "Shell commands and their output collect here.",
-            Self::NoFetches => "Pages the agent fetches show up here as reader text.",
+            Self::NoFetches => {
+                "Pages the agent fetches open here as reader text. No scripts, no remote images."
+            }
         }
     }
 }
@@ -119,63 +112,45 @@ fn common_edges(old_lines: &[&str], new_lines: &[&str]) -> (usize, usize) {
 /// did: the shared head and tail stay as context, only the replacement
 /// in the middle is an addition or a deletion.
 fn diff_counts(content: &DiffContent) -> (usize, usize) {
-    let old_lines: Vec<&str> = content.old_text.as_deref().unwrap_or("").lines().collect();
-    let new_lines: Vec<&str> = content.new_text.lines().collect();
+    counts(
+        content.old_text.as_deref().unwrap_or_default(),
+        &content.new_text,
+    )
+}
+
+fn counts(old: &str, new: &str) -> (usize, usize) {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
     let (head, tail) = common_edges(&old_lines, &new_lines);
     let add = new_lines.len().saturating_sub(head).saturating_sub(tail);
     let del = old_lines.len().saturating_sub(head).saturating_sub(tail);
     (add, del)
 }
 
-/// Counts the added and deleted lines a tool call's raw input implies.
-/// The replay fixture records an edit as `oldText` and `newText` in
-/// `rawInput` with no `Diff` content, so this is the only place those
-/// stats exist. Each pair contributes one diff with the same path.
-fn input_counts(call: &ToolCallItem) -> (usize, usize) {
-    let Some(input) = call.input.as_ref() else {
-        return (0, 0);
+/// The old and new fragments recorded in raw edit input.
+fn input_diffs(call: &ToolCallItem) -> Vec<(Option<&str>, &str)> {
+    let Some(input) = &call.input else {
+        return Vec::new();
     };
-    let path = input.get("path").and_then(serde_json::Value::as_str);
-    let pairs = match input.get("changes").and_then(serde_json::Value::as_array) {
-        Some(changes) => changes
-            .iter()
-            .map(|change| {
-                (
-                    change
-                        .get("oldText")
-                        .or_else(|| change.get("old_str"))
-                        .and_then(serde_json::Value::as_str),
-                    change
-                        .get("newText")
-                        .or_else(|| change.get("new_str"))
-                        .and_then(serde_json::Value::as_str),
-                )
-            })
-            .collect::<Vec<_>>(),
-        None => vec![(
-            input
-                .get("oldText")
-                .or_else(|| input.get("old_str"))
-                .and_then(serde_json::Value::as_str),
-            input
-                .get("newText")
-                .or_else(|| input.get("new_str"))
-                .and_then(serde_json::Value::as_str),
-        )],
-    };
+    let pairs = input
+        .get("changes")
+        .and_then(serde_json::Value::as_array)
+        .map_or_else(|| std::slice::from_ref(input), Vec::as_slice);
     pairs
-        .into_iter()
-        .filter_map(|(old, new)| {
-            let new = new?;
-            let path = path.unwrap_or_default();
-            let (add, del) = diff_counts(&DiffContent {
-                path: path.to_owned(),
-                old_text: old.map(str::to_owned),
-                new_text: new.to_owned(),
-            });
-            Some((add, del))
+        .iter()
+        .filter_map(|change| {
+            let old = change
+                .get("oldText")
+                .or_else(|| change.get("old_str"))
+                .and_then(serde_json::Value::as_str);
+            let new = change
+                .get("newText")
+                .or_else(|| change.get("new_str"))
+                .or_else(|| change.get("content"))
+                .and_then(serde_json::Value::as_str)?;
+            Some((old, new))
         })
-        .fold((0, 0), |(add, del), (a, d)| (add + a, del + d))
+        .collect()
 }
 
 /// The counts a change carries: the `Diff` content when the engine
@@ -193,7 +168,10 @@ fn call_counts(call: &ToolCallItem) -> (usize, usize) {
     if structured != (0, 0) {
         return structured;
     }
-    let input = input_counts(call);
+    let input = input_diffs(call)
+        .into_iter()
+        .map(|(old, new)| counts(old.unwrap_or_default(), new))
+        .fold((0, 0), |(add, del), (a, d)| (add + a, del + d));
     if input != (0, 0) {
         return input;
     }
@@ -496,8 +474,10 @@ pub fn agent_rows(session: &Session) -> Vec<AgentRow> {
 pub struct TerminalLine {
     /// The command the call ran, trimmed.
     pub command: String,
-    /// The output text the call streamed, without framing.
+    /// The last forty lines the call streamed, without protocol framing or ANSI styling.
     pub output: String,
+    /// How many earlier output lines the tail leaves out.
+    pub hidden: usize,
     /// The call's exit code, when it reported one.
     pub exit: Option<i64>,
     /// The phase word the row shows.
@@ -530,52 +510,85 @@ fn tail(text: &str) -> (String, usize) {
 /// The shell calls the transcript holds, in transcript order.
 #[must_use]
 pub fn terminal_lines(items: &[TranscriptItem]) -> Vec<TerminalLine> {
-    let mut out = Vec::new();
-    for item in items {
-        let TranscriptItem::ToolCall(call) = item else {
-            continue;
-        };
-        if call.kind != ToolKind::Execute {
+    shell_calls(items).map(terminal_line).collect()
+}
+
+fn shell_calls(items: &[TranscriptItem]) -> impl Iterator<Item = &ToolCallItem> {
+    tools(items).filter(|call| call.kind == ToolKind::Execute)
+}
+
+fn tools(items: &[TranscriptItem]) -> impl Iterator<Item = &ToolCallItem> {
+    items.iter().filter_map(|item| match item {
+        TranscriptItem::ToolCall(call) => Some(call),
+        _ => None,
+    })
+}
+
+fn terminal_line(call: &ToolCallItem) -> TerminalLine {
+    let command = call
+        .input
+        .as_ref()
+        .and_then(|input| input.get("command"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&call.title)
+        .trim()
+        .to_owned();
+    let text = call.text();
+    let (body, framed_exit) = shell_text(&text);
+    let (output, hidden) = tail(&strip_ansi(body));
+    let exit = call
+        .raw_output
+        .as_ref()
+        .and_then(|value| {
+            value
+                .get("exitCode")
+                .or_else(|| value.get("exit_code"))
+                .and_then(serde_json::Value::as_i64)
+        })
+        .or(framed_exit);
+    let phase = match call.status {
+        ToolCallStatus::Pending | ToolCallStatus::InProgress => "Running",
+        ToolCallStatus::Failed => "Failed",
+        ToolCallStatus::Completed if exit.is_some_and(|code| code != 0) => "Failed",
+        ToolCallStatus::Completed | ToolCallStatus::Unknown => "Done",
+    };
+    TerminalLine {
+        command,
+        output,
+        hidden,
+        exit,
+        phase,
+    }
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
             continue;
         }
-        let command = call
-            .input
-            .as_ref()
-            .and_then(|input| input.get("command"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(&call.title)
-            .trim()
-            .to_owned();
-        let text = call.text();
-        let (body, framed_exit) = shell_text(&text);
-        let (output, hidden) = tail(body);
-        let output = if hidden > 0 {
-            format!("\u{2026} {hidden} earlier lines\n{output}")
-        } else {
-            output
-        };
-        let exit = call
-            .raw_output
-            .as_ref()
-            .and_then(|value| {
-                value
-                    .get("exitCode")
-                    .or_else(|| value.get("exit_code"))
-                    .and_then(serde_json::Value::as_i64)
-            })
-            .or(framed_exit);
-        let phase = match call.status {
-            ToolCallStatus::Pending | ToolCallStatus::InProgress => "Running",
-            ToolCallStatus::Failed => "Failed",
-            ToolCallStatus::Completed if exit.is_some_and(|code| code != 0) => "Failed",
-            ToolCallStatus::Completed | ToolCallStatus::Unknown => "Done",
-        };
-        out.push(TerminalLine {
-            command,
-            output,
-            exit,
-            phase,
-        });
+        match chars.next() {
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                let mut escaped = false;
+                for c in chars.by_ref() {
+                    if c == '\u{7}' || (escaped && c == '\\') {
+                        break;
+                    }
+                    escaped = c == '\u{1b}';
+                }
+            }
+            Some(other) => out.push(other),
+            None => {}
+        }
     }
     out
 }
@@ -620,21 +633,134 @@ pub fn fetch_paragraphs(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The diff of one change entry, when the call carries one. The changes
-/// pane folds it under its path with smudge's `collapsible`.
-fn change_diff(store: &Store, session: &Session, entry: &ChangeEntry) -> Option<(String, String)> {
-    let call = find_call(store, session, &entry.call_id)?;
-    for content in &call.content {
-        let ToolCallContent::Diff(diff) = content else {
-            continue;
-        };
-        let old = diff.old_text.as_deref().unwrap_or("");
-        return Some((old.to_owned(), diff.new_text.clone()));
-    }
-    None
+/// The number of shell runs in this session and its announced children.
+pub(super) fn session_run_count(store: &Store, session: &Session) -> usize {
+    shell_calls(&session.items).count()
+        + session
+            .agents
+            .keys()
+            .filter_map(|id| store.state().session(id))
+            .map(|child| shell_calls(&child.items).count())
+            .sum::<usize>()
 }
 
-/// The tool call `id` of `session` or of a child under it.
+/// The number of fetches in the active session's transcript.
+pub(super) fn fetch_count(session: &Session) -> usize {
+    tools(&session.items)
+        .filter(|call| call.kind == ToolKind::Fetch)
+        .count()
+}
+
+fn insets(vertical: f32, horizontal: f32) -> smudge::core::style::Edges<f32> {
+    smudge::core::style::Edges {
+        top: vertical,
+        right: horizontal,
+        bottom: vertical,
+        left: horizontal,
+    }
+}
+
+fn faint_icon(name: &'static str, size: f32) -> impl IntoElement {
+    super::controls::icon(name, size, || KAGE_FAINT)
+}
+
+fn mono(text: String, size: f32) -> Element<smudge::text::Label> {
+    label(text)
+        .family(FontFamily::from(smudge::text::GenericFamily::Monospace))
+        .text_size(size)
+}
+
+fn empty(kind: EmptyKind, icon: &'static str) -> impl IntoElement {
+    column()
+        .width(pct(100.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 48.0,
+            ..insets(0.0, 24.0)
+        })
+        .align_items(Align::Center)
+        .gap(Size::new(0.0, 10.0))
+        .child(faint_icon(icon, 28.0))
+        .child(label(kind.text()).text_size(13.0).text_color(KAGE_FAINT))
+}
+
+fn heading(text: String) -> impl IntoElement {
+    label(text)
+        .text_size(12.0)
+        .weight(FontWeight::SEMI_BOLD)
+        .text_color(KAGE_FAINT)
+}
+
+fn section_head() -> Element<smudge::core::widget::Panel> {
+    row()
+        .height(px(36.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 8.0,
+            ..insets(0.0, 14.0)
+        })
+        .align_items(Align::Center)
+        .gap(Size::new(4.0, 0.0))
+}
+
+fn ghost(text: &str) -> Element<smudge::core::widget::Panel> {
+    panel()
+        .row()
+        .height(px(22.0))
+        .align_items(Align::Center)
+        .padding_edges(insets(0.0, 8.0))
+        .corner_radius(6.0)
+        .hover(|patch| patch.background(KAGE_HOVER))
+        .role(Role::Button)
+        .focusable()
+        .accessible_label(text.to_owned())
+        .child(label(text.to_owned()).text_size(12.0).text_color(KAGE_INK))
+}
+
+fn stat_chips(add: usize, del: usize) -> impl IntoElement {
+    row()
+        .gap(Size::new(6.0, 0.0))
+        .align_items(Align::Center)
+        .children(diff_chips(add, del).into_iter().map(|text| {
+            let (ink, fill) = if text.starts_with('-') {
+                (KAGE_DIFF_DEL, KAGE_DIFF_DEL_BG)
+            } else {
+                (KAGE_DIFF_ADD, KAGE_DIFF_ADD_BG)
+            };
+            chip(text, ink, fill).into_any()
+        }))
+}
+
+fn chip(text: String, ink: ColorToken, fill: ColorToken) -> impl IntoElement {
+    panel()
+        .height(px(18.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .padding_edges(insets(0.0, 7.0))
+        .background(fill)
+        .corner_radius(9.0)
+        .child(mono(text, 10.0).text_color(ink))
+}
+
+fn path_bar(path: &str, icon: &'static str) -> Element<smudge::core::widget::Panel> {
+    row()
+        .height(px(36.0))
+        .padding_edges(insets(0.0, 14.0))
+        .gap(Size::new(8.0, 0.0))
+        .align_items(Align::Center)
+        .border_edges(smudge::core::style::Edges {
+            top: 1.0,
+            bottom: 1.0,
+            ..insets(0.0, 0.0)
+        })
+        .border_color(KAGE_SUBTLE)
+        .child(faint_icon(icon, 14.0))
+        .child(
+            mono(path.to_owned(), 12.0)
+                .max_lines(Some(1))
+                .min_width(px(0.0))
+                .grow(1.0),
+        )
+}
+
 fn find_call<'a>(store: &'a Store, session: &'a Session, id: &str) -> Option<&'a ToolCallItem> {
     std::iter::once(session)
         .chain(
@@ -643,496 +769,656 @@ fn find_call<'a>(store: &'a Store, session: &'a Session, id: &str) -> Option<&'a
                 .keys()
                 .filter_map(|child| store.state().session(child)),
         )
-        .find_map(|session| {
-            session.items.iter().find_map(|item| match item {
-                TranscriptItem::ToolCall(call) if call.tool_call_id == id => Some(call),
-                _ => None,
-            })
+        .find_map(|session| tools(&session.items).find(|call| call.tool_call_id == id))
+}
+
+fn diff_content(call: &ToolCallItem) -> AnyElement {
+    let structured: Vec<_> = call
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            ToolCallContent::Diff(diff) => Some((diff.old_text.as_deref(), diff.new_text.as_str())),
+            _ => None,
         })
+        .collect();
+    let pairs = if structured.is_empty() {
+        input_diffs(call)
+    } else {
+        structured
+    };
+    if !pairs.is_empty() {
+        return column()
+            .children(pairs.into_iter().map(|(old, new)| {
+                let old = old.unwrap_or_default();
+                let height = (old.lines().count().saturating_add(new.lines().count()) + 3)
+                    .clamp(3, 28) as f32
+                    * 20.0;
+                diff_view(old, new)
+                    .width(pct(100.0))
+                    .height(px(height))
+                    .into_any()
+            }))
+            .into_any();
+    }
+    let text = call.text();
+    if text.lines().any(|line| line.starts_with("@@ "))
+        && let Ok(view) = diff_view_from_unified(&text)
+    {
+        let height = text.lines().count().clamp(3, 28) as f32 * 20.0;
+        return view.width(pct(100.0)).height(px(height)).into_any();
+    }
+    label("No diff text reported.")
+        .padding(px(14.0))
+        .text_color(KAGE_FAINT)
+        .into_any()
 }
 
-/// A plain empty state: one quiet line in the pane's padding.
-fn empty(kind: EmptyKind) -> impl IntoElement {
-    label(kind.text())
-        .text_color(ColorToken::TEXT_MUTED)
-        .padding(px(16.0))
-}
-
-/// One section heading over a pane's rows.
-fn heading(text: String) -> impl IntoElement {
-    label(text)
-        .weight(FontWeight::SEMI_BOLD)
-        .text_color(ColorToken::TEXT_MUTED)
-}
-
-/// One diff count as a small rounded chip, green for additions and red
-/// for deletions. The egui pane paints the two counts this way at the
-/// right of the totals line and of each file row.
-fn stat_chip(text: String, add: bool) -> impl IntoElement {
-    panel()
-        .height(px(18.0))
-        .align_items(Align::Center)
-        .justify_content(Justify::Center)
-        .padding_edges(smudge::core::style::Edges {
-            top: 0.0,
-            right: 7.0,
-            bottom: 0.0,
-            left: 7.0,
-        })
-        .background(if add {
-            ColorToken::SUCCESS_SURFACE
-        } else {
-            ColorToken::ERROR_SURFACE
-        })
-        .corner_radius(9.0)
-        .accessible_label(text.clone())
-        .child(label(text).text_size(11.0).text_color(if add {
-            ColorToken::SUCCESS
-        } else {
-            ColorToken::ERROR
-        }))
-}
-
-/// The additions chip followed by the deletions chip, when nonzero.
-fn stat_chips(add: usize, del: usize) -> impl IntoElement {
-    row()
-        .gap(Size {
-            width: 6.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .children(diff_chips(add, del).into_iter().map(|text| {
-            let add = !text.starts_with('-');
-            stat_chip(text, add).into_any()
-        }))
-}
-
-/// The changes pane: the changed paths, each folding its diff beneath it.
 fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> AnyElement {
     let entries = session_changes(store, session);
     if entries.is_empty() {
-        return empty(EmptyKind::NoChanges).into_any();
+        return empty(EmptyKind::NoChanges, "file-diff").into_any();
     }
     let add: usize = entries.iter().map(|entry| entry.add).sum();
     let del: usize = entries.iter().map(|entry| entry.del).sum();
-    let mut list = column().gap(Size {
-        width: 0.0,
-        height: 4.0,
-    });
-    // The egui panel's header: the file count on the left, its line
-    // totals in small chips on the right.
-    list = list.child(
-        row()
-            .gap(Size {
-                width: 8.0,
-                height: 0.0,
-            })
-            .align_items(Align::Center)
+    let mut list = column().width(pct(100.0)).child(
+        section_head()
             .child(heading(changes_header(entries.len())))
             .child(spacer().grow(1.0))
             .child(stat_chips(add, del)),
     );
-    let chosen = state
-        .selected
-        .get()
-        .filter(|id| entries.iter().any(|entry| &entry.call_id == id))
-        .or_else(|| entries.first().map(|entry| entry.call_id.clone()));
+    let picked = state.selected.get();
+    let chosen = entries
+        .iter()
+        .find(|entry| Some(&entry.call_id) == picked.as_ref())
+        .unwrap_or(&entries[0]);
     for entry in &entries {
-        let key = entry.call_id.clone();
-        let fold = RwSignal::new(state.folds.get().contains(&key));
-        let mut title = row().gap(Size {
-            width: 6.0,
-            height: 0.0,
-        });
-        if entry.created {
-            title = title.child(label("new").text_color(ColorToken::ACCENT));
-        }
-        title = title
-            .child(label(entry.path.clone()).text_color(ColorToken::TEXT))
-            .child(spacer().grow(1.0));
+        let on = entry.call_id == chosen.call_id;
+        let selected = state.selected.clone();
+        let id = entry.call_id.clone();
+        let mut band = row()
+            .height(px(34.0))
+            .gap(Size::new(8.0, 0.0))
+            .align_items(Align::Center)
+            .padding_edges(insets(0.0, 14.0))
+            .background(if on {
+                KAGE_SELECTED.into()
+            } else {
+                ColorValue::from(Color::TRANSPARENT)
+            })
+            .hover(move |patch| patch.background(if on { KAGE_SELECTED_HOVER } else { KAGE_HOVER }))
+            .role(Role::ListItem)
+            .focusable()
+            .accessible_label(entry.path.clone())
+            .accessible_selected(on)
+            .on_press(move || selected.set(Some(id.clone())))
+            .child(faint_icon(
+                if entry.created { "file-plus" } else { "file" },
+                14.0,
+            ))
+            .child(
+                mono(entry.path.clone(), 12.0)
+                    .max_lines(Some(1))
+                    .grow(1.0)
+                    .min_width(px(0.0)),
+            );
         if let Some(by) = &entry.by {
-            title = title.child(label(by.clone()).text_color(ColorToken::TEXT_MUTED));
+            band = band.child(chip(by.clone(), KAGE_MUTED, KAGE_FILL));
         }
-        title = title.child(stat_chips(entry.add, entry.del));
-        let diff = change_diff(store, session, entry);
-        let mut card = panel().column().gap(Size {
-            width: 0.0,
-            height: 4.0,
-        });
-        // The selected file is a full-width band. Pressing the band and
-        // pressing Select both write the same id to the signal; the diff
-        // folds open only when its disclosure triangle is pressed, so a
-        // selection press does not also toggle the fold.
-        let selected = state.selected.clone();
-        let picked = key.clone();
-        let on = chosen.as_deref() == Some(key.as_str());
-        card = card.child(
-            panel()
-                .row()
-                .height(px(34.0))
-                .gap(Size {
-                    width: 6.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .padding_edges(smudge::core::style::Edges {
-                    top: 0.0,
-                    right: 8.0,
-                    bottom: 0.0,
-                    left: 8.0,
-                })
-                .background(ColorValue::from(if on {
-                    ColorToken::SURFACE_HOVER
-                } else {
-                    ColorToken::SURFACE
-                }))
-                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                .role(Role::ListItem)
-                .accessible_label(entry.path.clone())
-                .accessible_selected(on)
-                .on_press(move || {
-                    selected.set(Some(picked.clone()));
-                })
-                .child(title),
-        );
-        // The fold state is owned by the app, so a store refresh that
-        // rebuilds this list keeps the rows the user opened.
-        let folded = fold.clone();
-        let folds = state.folds.clone();
-        let fold_key = key.clone();
-        card = card.child(collapsible(
-            fold,
-            panel()
-                .row()
-                .gap(Size {
-                    width: 6.0,
-                    height: 0.0,
-                })
-                .align_items(Align::Center)
-                .on_press(move || {
-                    folded.update(|open| *open = !*open);
-                    folds.update(|set| {
-                        if !set.remove(&fold_key.clone()) {
-                            set.insert(fold_key.clone());
-                        }
-                    });
-                })
-                .child(label("Diff")),
-            move || match &diff {
-                Some((old, new)) => diff_view(old, new).into_any(),
-                None => label("No diff text reported.")
-                    .text_color(ColorToken::TEXT_MUTED)
-                    .into_any(),
-            },
-        ));
-        // Select is a second way to choose the row: it runs the same
-        // mapping as a press on the band.
-        let selected = state.selected.clone();
-        let picked = key.clone();
-        card = card.child(button("Select").on_press(move || {
-            selected.set(Some(picked.clone()));
-        }));
-        list = list.child(card);
+        list = list.child(band.child(stat_chips(entry.add, entry.del)));
     }
-    let Some(id) = chosen else {
-        return list.into_any();
-    };
-    let Some(entry) = entries.iter().find(|entry| entry.call_id == id) else {
-        return list.into_any();
-    };
-    let path = entry.path.clone();
+    let path = chosen.path.clone();
     let open_store = Rc::clone(&state.store);
     let open_path = path.clone();
-    list = list.child(
-        panel()
-            .row()
-            .gap(Size {
-                width: 8.0,
-                height: 0.0,
-            })
-            .align_items(Align::Center)
-            .child(label(path).text_color(ColorToken::TEXT))
-            .child(spacer().grow(1.0))
-            .child(button("Open file").on_press(move || {
-                open_store.borrow_mut().fs_read(&open_path);
-            })),
-    );
+    let tab = state.tab.clone();
+    let bar = path_bar(&path, "file-diff").child(ghost("Open file").on_press(move || {
+        open_store.borrow_mut().fs_read(&open_path);
+        tab.set(1);
+    }));
+    list = list.child(spacer().height(px(8.0))).child(bar);
+    if let Some(call) = find_call(store, session, &chosen.call_id) {
+        list = list.child(diff_content(call));
+    }
     list.into_any()
 }
 
-/// The files pane: a tree of the workdir listing and the folder picker.
 fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> AnyElement {
-    let id = session.id.clone();
-    if state.listing_asked.get().as_deref() != Some(id.as_str()) {
-        state.listing_asked.set(Some(id.clone()));
-        state.store.borrow_mut().fs_list(".");
+    let id = &session.id;
+    let listing = store.fs_listing(id);
+    let preview = store.fs_preview(id);
+    if listing.is_none() && preview.is_none() {
+        return empty(EmptyKind::Listing, "folder").into_any();
     }
-    let mut body = column().gap(Size {
-        width: 0.0,
-        height: 6.0,
-    });
-    let picker_store = Rc::clone(&state.store);
-    let browser_open = state.folder_browser_open.clone();
-    body = body.child(
-        row()
-            .gap(Size {
-                width: 8.0,
-                height: 0.0,
-            })
-            .align_items(Align::Center)
-            .child(heading("Project files".to_owned()))
-            .child(spacer().grow(1.0))
-            .child(button("Pick folder").on_press(move || {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let Some(path) = images::pick_folder() else {
-                        browser_open.set(true);
-                        return;
-                    };
-                    picker_store.borrow_mut().set_project(Some(path));
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let _ = &picker_store;
-                    browser_open.set(true);
-                }
-            })),
-    );
-    let Some(listing) = store.fs_listing(&id) else {
-        return body.child(empty(EmptyKind::Listing)).into_any();
-    };
-    let rows = file_rows(listing);
-    if rows.is_empty() {
-        return body.child(empty(EmptyKind::NoFiles)).into_any();
-    }
-    let cards = Rc::clone(&state.store);
-    let mut tree = column().gap(Size {
-        width: 0.0,
-        height: 2.0,
-    });
-    for row in rows {
-        let path = row.path.clone();
-        let folder = row.folder;
-        let name = file_row_label(&row);
-        let depth = row.depth;
-        let entry_store = Rc::clone(&cards);
-        let on_press = move || {
-            let mut store = entry_store.borrow_mut();
-            if folder {
-                store.fs_list(&path);
-            } else {
-                store.fs_read(&path);
+    let mut tree = column().width(pct(100.0));
+    if let Some(listing) = listing {
+        let project = project_name_from(session.cwd.as_deref()).to_uppercase();
+        tree = tree.child(section_head().child(heading(project)));
+        for file in file_rows(listing) {
+            let path = file.path;
+            let folder = file.folder;
+            let prefix = format!("{path}/");
+            let unlisted = folder
+                && listing.truncated
+                && !listing
+                    .entries
+                    .iter()
+                    .any(|entry| entry.path.starts_with(&prefix));
+            let on = preview.is_some_and(|(name, _)| name == path);
+            let entry_store = Rc::clone(&state.store);
+            let mut band = row()
+                .height(px(26.0))
+                .gap(Size::new(7.0, 0.0))
+                .align_items(Align::Center)
+                .padding_edges(smudge::core::style::Edges {
+                    left: 14.0 + file.depth as f32 * 14.0,
+                    ..insets(0.0, 14.0)
+                })
+                .background(if on {
+                    KAGE_SELECTED.into()
+                } else {
+                    ColorValue::from(Color::TRANSPARENT)
+                })
+                .hover(|patch| patch.background(KAGE_HOVER))
+                .role(Role::ListItem)
+                .accessible_selected(on)
+                .accessible_label(path.clone())
+                .child(faint_icon(if folder { "folder" } else { "file" }, 12.0))
+                .child(
+                    label(file.name)
+                        .text_size(13.0)
+                        .max_lines(Some(1))
+                        .min_width(px(0.0))
+                        .text_color(if folder { KAGE_MUTED } else { KAGE_INK }),
+                );
+            if unlisted {
+                band = band.child(label("\u{2026}").text_color(KAGE_FAINT));
             }
-        };
-        tree = tree.child(
-            button(name)
-                .padding(px(6.0 + depth as f32 * 12.0))
-                .on_press(on_press),
-        );
+            if !folder || unlisted {
+                band = band.focusable().on_press(move || {
+                    let mut store = entry_store.borrow_mut();
+                    if unlisted {
+                        store.fs_list(&path);
+                    } else {
+                        store.fs_read(&path);
+                    }
+                });
+            }
+            tree = tree.child(band);
+        }
+        if listing.entries.is_empty() && preview.is_none() {
+            tree = tree.child(empty(EmptyKind::NoFiles, "folder"));
+        }
     }
-    let mut body = body.child(scroll(tree));
-    for option in &session.config_options {
-        let label_text = format!("{}: {}", option.name, option.current_value);
-        let select = Rc::clone(&state.store);
-        let key = option.id.clone();
-        let mut values = option.options.clone();
-        values.sort_by(|left, right| left.name.cmp(&right.name));
-        let mut picker = row()
-            .gap(Size {
-                width: 6.0,
-                height: 0.0,
-            })
+    if let Some((path, read)) = preview {
+        let mention_path = path.to_owned();
+        let draft = state.composer_draft.clone();
+        let focus = state.composer_focus.clone();
+        let mention = panel()
+            .width(px(24.0))
+            .height(px(24.0))
             .align_items(Align::Center)
-            .child(label(label_text).text_color(ColorToken::TEXT_MUTED));
-        if option.kind == SessionConfigKind::Select {
-            for value in values {
-                let set = Rc::clone(&select);
-                let id = key.clone();
-                let chosen = value.value.clone();
-                picker = picker.child(button(value.name).on_press(move || {
-                    set.borrow_mut().set_option(&id, &chosen);
-                }));
+            .justify_content(Justify::Center)
+            .corner_radius(6.0)
+            .hover(|patch| patch.background(KAGE_HOVER))
+            .role(Role::Button)
+            .focusable()
+            .accessible_label("Mention in composer")
+            .child(super::controls::icon("at-sign", 13.0, || KAGE_MUTED))
+            .on_press(move || {
+                let mut text = draft.read(ToString::to_string);
+                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                    text.push(' ');
+                }
+                text.push('@');
+                text.push_str(&mention_path);
+                text.push(' ');
+                draft.set(smudge::text::TextDocument::from(text));
+                focus.request_focus(None);
+            });
+        tree = tree
+            .child(spacer().height(px(10.0)))
+            .child(path_bar(path, "file").child(mention));
+        if read.binary {
+            tree = tree.child(
+                label("Binary file; not shown.")
+                    .padding(px(14.0))
+                    .text_color(KAGE_FAINT),
+            );
+        } else {
+            tree =
+                tree.child(
+                    column()
+                        .padding_edges(insets(6.0, 10.0))
+                        .background(KAGE_DEEP)
+                        .children(read.content.lines().enumerate().map(|(line, text)| {
+                            row()
+                                .height(px(19.0))
+                                .align_items(Align::Center)
+                                .gap(Size::new(12.0, 0.0))
+                                .child(row().width(px(28.0)).justify_content(Justify::End).child(
+                                    mono((line + 1).to_string(), 12.0).text_color(KAGE_GHOST),
+                                ))
+                                .child(
+                                    mono(text.to_owned(), 12.0)
+                                        .max_lines(Some(1))
+                                        .min_width(px(0.0))
+                                        .grow(1.0),
+                                )
+                        })),
+                );
+            if read.truncated {
+                tree = tree.child(
+                    label("Truncated: the file is longer than the preview.")
+                        .text_size(12.0)
+                        .text_color(KAGE_FAINT)
+                        .padding_edges(insets(4.0, 14.0)),
+                );
             }
         }
-        body = body.child(picker);
     }
-    if let Some((path, read)) = store.fs_preview(&id) {
-        let text = if read.binary {
-            "Binary file; not shown.".to_owned()
-        } else {
-            read.content.clone()
-        };
-        body = body.child(
-            panel()
-                .column()
-                .gap(Size {
-                    width: 0.0,
-                    height: 4.0,
-                })
-                .padding(px(8.0))
-                .background(ColorToken::SURFACE)
-                .corner_radius(6.0)
-                .child(label(path.to_owned()).weight(FontWeight::SEMI_BOLD))
-                .child(label(text)),
-        );
-    }
-    body.into_any()
+    tree.into_any()
 }
 
-/// The agents pane: one row per announced subagent, with its phase,
-/// tokens and a button that opens the child session.
-fn agents_body(state: &WorkbenchHandles, session: &Session) -> AnyElement {
-    let rows = agent_rows(session);
-    if rows.is_empty() {
-        return empty(EmptyKind::NoAgents).into_any();
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum AgentFilter {
+    #[default]
+    All,
+    Running,
+    Done,
+    Background,
+}
+
+impl AgentFilter {
+    fn keeps(self, agent: &Subagent) -> bool {
+        let live = agent_live(agent);
+        match self {
+            Self::All => true,
+            Self::Running => live,
+            Self::Done => !live,
+            Self::Background => agent.background,
+        }
     }
-    let mut list = column().gap(Size {
-        width: 0.0,
-        height: 6.0,
-    });
-    list = list.child(heading(format!("{} agents", rows.len())));
-    for agent in rows {
-        let meta = match agent.tokens {
-            Some(tokens) => format!("{} \u{b7} {tokens} tok", agent.phase.label()),
-            None => agent.phase.label().to_owned(),
-        };
-        let open = agent.id.clone();
+}
+
+fn agent_live(agent: &Subagent) -> bool {
+    matches!(
+        AgentPhase::of(agent),
+        AgentPhase::Queued | AgentPhase::Running | AgentPhase::Paused
+    )
+}
+
+fn stop_agent(state: &WorkbenchHandles, id: String) -> impl IntoElement + use<> {
+    let store = Rc::clone(&state.store);
+    ghost("Stop").on_press(move || store.borrow_mut().cancel_session(&id))
+}
+
+fn agents_body(
+    state: &WorkbenchHandles,
+    session: &Session,
+    filter: &RwSignal<AgentFilter>,
+) -> AnyElement {
+    if let Some((pinned, agent)) = state
+        .agent_pinned
+        .get()
+        .and_then(|id| session.agents.get(&id).map(|agent| (id, agent)))
+    {
+        let back = state.agent_pinned.clone();
+        let name = agent.name.clone().unwrap_or_else(|| "agent".to_owned());
+        let mut head = row()
+            .padding_edges(insets(6.0, 8.0))
+            .align_items(Align::Center)
+            .gap(Size::new(8.0, 0.0))
+            .child(ghost("\u{2190} Agents").on_press(move || back.set(None)))
+            .child(
+                label(name)
+                    .weight(FontWeight::SEMI_BOLD)
+                    .max_lines(Some(1))
+                    .grow(1.0)
+                    .min_width(px(0.0)),
+            )
+            .child(
+                label(AgentPhase::of(agent).label())
+                    .text_size(12.0)
+                    .text_color(KAGE_MUTED),
+            );
+        if agent_live(agent) {
+            head = head.child(stop_agent(state, pinned.clone()));
+        }
+        return column()
+            .width(pct(100.0))
+            .grow(1.0)
+            .min_height(px(0.0))
+            .child(head)
+            .child(label(agent.task.clone().unwrap_or_default()).padding_edges(insets(4.0, 8.0)))
+            .child(separator())
+            .child(super::transcript::pinned_agent_view(
+                &state.store,
+                &state.transcript_rows,
+                &pinned,
+            ))
+            .into_any();
+    }
+    let current = filter.get();
+    let mut head = section_head()
+        .child(heading("AGENTS".to_owned()))
+        .child(spacer().grow(1.0));
+    for (index, name) in ["All", "Running", "Done", "Background"]
+        .into_iter()
+        .enumerate()
+    {
+        let next = [
+            AgentFilter::All,
+            AgentFilter::Running,
+            AgentFilter::Done,
+            AgentFilter::Background,
+        ][index];
+        let filter = filter.clone();
+        let on = next == current;
+        head = head.child(
+            ghost(name)
+                .accessible_selected(on)
+                .background(if on {
+                    KAGE_SELECTED.into()
+                } else {
+                    ColorValue::from(Color::TRANSPARENT)
+                })
+                .on_press(move || filter.set(next)),
+        );
+    }
+    let mut list = column().width(pct(100.0)).child(head);
+    if session.agents.is_empty() {
+        return list.child(empty(EmptyKind::NoAgents, "users")).into_any();
+    }
+    for (id, agent) in session
+        .agents
+        .iter()
+        .filter(|(_, agent)| current.keeps(agent))
+    {
+        let name = agent.name.clone().unwrap_or_else(|| "agent".to_owned());
+        let phase = AgentPhase::of(agent);
+        let open = id.clone();
         let store = Rc::clone(&state.store);
-        let active = state.active_session.clone();
-        let titles = state.session_titles.clone();
-        let lines = state.transcript_lines.clone();
-        let transcript_rows = state.transcript_rows.clone();
-        let welcome = state.welcome_open.clone();
+        let pinned = state.agent_pinned.clone();
+        let mut band = row()
+            .height(px(52.0))
+            .align_items(Align::Center)
+            .padding_edges(insets(0.0, 14.0))
+            .gap(Size::new(8.0, 0.0))
+            .hover(|patch| patch.background(KAGE_HOVER))
+            .role(Role::Button)
+            .focusable()
+            .accessible_label(name.clone())
+            .on_press(move || {
+                store.borrow_mut().load_child(&open);
+                pinned.set(Some(open.clone()));
+            })
+            .child(
+                panel()
+                    .width(px(26.0))
+                    .height(px(26.0))
+                    .align_items(Align::Center)
+                    .justify_content(Justify::Center)
+                    .background(KAGE_FILL)
+                    .corner_radius(8.0)
+                    .child(
+                        label(
+                            name.chars()
+                                .next()
+                                .unwrap_or('A')
+                                .to_uppercase()
+                                .to_string(),
+                        )
+                        .text_color(KAGE_ACCENT),
+                    ),
+            )
+            .child(
+                column()
+                    .grow(1.0)
+                    .min_width(px(0.0))
+                    .child(label(name).text_size(13.0).max_lines(Some(1)))
+                    .child(
+                        label(agent.task.clone().unwrap_or_default())
+                            .text_size(12.0)
+                            .text_color(KAGE_FAINT)
+                            .max_lines(Some(1)),
+                    ),
+            )
+            .child(
+                column()
+                    .align_items(Align::End)
+                    .child(
+                        label(phase.label())
+                            .text_size(12.0)
+                            .text_color(match phase {
+                                AgentPhase::Running => KAGE_ACCENT,
+                                AgentPhase::Done => KAGE_OK,
+                                AgentPhase::Failed => KAGE_DANGER,
+                                _ => KAGE_MUTED,
+                            }),
+                    )
+                    .children(agent.usage.as_ref().map(|usage| {
+                        mono(format!("{} tok", usage.input + usage.output), 11.0)
+                            .text_color(KAGE_FAINT)
+                    })),
+            );
+        if agent_live(agent) {
+            band = band.child(stop_agent(state, id.clone()));
+        }
+        list = list.child(band);
+    }
+    scroll(list).grow(1.0).min_height(px(0.0)).into_any()
+}
+
+fn terminal_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> AnyElement {
+    let mut runs: Vec<_> = shell_calls(&session.items)
+        .map(|call| (&session.id, None, call))
+        .collect();
+    for (id, agent) in &session.agents {
+        if let Some(child) = store.state().session(id) {
+            runs.extend(shell_calls(&child.items).map(|call| (id, agent.name.as_ref(), call)));
+        }
+    }
+    if runs.is_empty() {
+        return empty(EmptyKind::NoTerminal, "terminal").into_any();
+    }
+    let last = runs.len() - 1;
+    let mut list = column()
+        .width(pct(100.0))
+        .padding_edges(insets(8.0, 12.0))
+        .gap(Size::new(0.0, 8.0));
+    for (index, (id, who, call)) in runs.into_iter().enumerate() {
+        let line = terminal_line(call);
+        let key = (id.clone(), call.tool_call_id.clone());
+        let running = line.phase == "Running";
+        let default = running || index == last;
+        let key = format!("{}:{}{}", key.0.len(), key.0, key.1);
+        let open = {
+            let folds = state.folds.clone();
+            let key = key.clone();
+            move || default != folds.with(|set| set.contains(&key))
+        };
+        let folds = state.folds.clone();
+        let (icon, ink) = if running {
+            ("loader-circle", KAGE_ACCENT)
+        } else if line.phase == "Failed" {
+            ("x", KAGE_DANGER)
+        } else if line.exit == Some(0) {
+            ("check", KAGE_OK)
+        } else {
+            ("minus", KAGE_FAINT)
+        };
+        let first = line.command.lines().next().unwrap_or_default().to_owned();
+        let rest = line.command.lines().skip(1).collect::<Vec<_>>().join("\n");
+        let more = !rest.is_empty();
+        let head_open = open.clone();
+        let mut head = row()
+            .height(px(32.0))
+            .gap(Size::new(8.0, 0.0))
+            .align_items(Align::Center)
+            .padding_edges(insets(0.0, 10.0))
+            .corner_radius(6.0)
+            .hover(|patch| patch.background(KAGE_FILL_HOVER))
+            .focusable()
+            .role(Role::Button)
+            .accessible_label(line.command.clone())
+            .accessible_expanded(open.clone())
+            .on_press(move || {
+                folds.update(|set| {
+                    if !set.remove(&key) {
+                        set.insert(key.clone());
+                    }
+                })
+            })
+            .child(super::controls::icon(icon, 12.0, move || ink))
+            .child(
+                label(move || {
+                    if more && !head_open() {
+                        format!("{first} \u{2026}")
+                    } else {
+                        first.clone()
+                    }
+                })
+                .family(FontFamily::from(smudge::text::GenericFamily::Monospace))
+                .text_size(12.0)
+                .max_lines(Some(1))
+                .min_width(px(0.0))
+                .grow(1.0),
+            );
+        if let Some(who) = who {
+            head = head.child(chip(who.clone(), KAGE_MUTED, KAGE_FILL));
+        }
+        if let Some(exit) = line.exit.filter(|code| *code != 0) {
+            head = head.child(chip(format!("exit {exit}"), KAGE_DANGER, KAGE_DANGER_SOFT));
+        }
         list = list.child(
             panel()
                 .column()
-                .gap(Size {
-                    width: 0.0,
-                    height: 2.0,
-                })
-                .padding(px(8.0))
-                .background(ColorToken::SURFACE)
+                .child(head)
+                .background(KAGE_DEEP)
+                .border(1.0)
+                .border_color(KAGE_LINE)
                 .corner_radius(6.0)
-                .child(
-                    row()
-                        .gap(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
-                        .align_items(Align::Center)
-                        .child(label(agent.name.clone()).weight(FontWeight::SEMI_BOLD))
-                        .child(spacer().grow(1.0))
-                        .child(label(meta).text_color(ColorToken::TEXT_MUTED))
-                        .child(button("Open").on_press(move || {
-                            {
-                                let mut store = store.borrow_mut();
-                                store.load_child(&open);
-                                store.set_active(&open);
-                            }
-                            let data = store.borrow();
-                            active.set(data.active_id().map(str::to_owned));
-                            titles.set(super::bridge::session_titles_from_store(&data));
-                            lines.set(super::bridge::transcript_lines_from_store(&data));
-                            transcript_rows.set(super::bridge::transcript_rows_from_store(&data));
-                            welcome.set(data.active_session().is_none());
-                        })),
-                )
-                .child(label(agent.task).text_color(ColorToken::TEXT_MUTED)),
+                .child(show(open, move || {
+                    let mut body = column()
+                        .padding_edges(insets(8.0, 10.0))
+                        .gap(Size::new(0.0, 6.0));
+                    if more {
+                        body = body.child(mono(rest.clone(), 12.0).text_color(KAGE_MUTED));
+                    }
+                    if line.hidden > 0 {
+                        let suffix = if line.hidden == 1 { "" } else { "s" };
+                        body = body.child(
+                            mono(
+                                format!("\u{2026} {} earlier line{suffix}", line.hidden),
+                                10.0,
+                            )
+                            .text_color(KAGE_FAINT),
+                        );
+                    }
+                    if !line.output.is_empty() {
+                        body = body.child(mono(line.output.clone(), 12.0).text_color(KAGE_INK));
+                    } else if !running {
+                        body =
+                            body.child(mono("(no output)".to_owned(), 12.0).text_color(KAGE_FAINT));
+                    }
+                    column().child(separator()).child(body)
+                })),
         );
     }
-    scroll(list).into_any()
+    list.into_any()
 }
 
-/// The terminal pane: the command and the output text of each shell call.
-fn terminal_body(session: &Session) -> AnyElement {
-    let lines = terminal_lines(&session.items);
-    if lines.is_empty() {
-        return empty(EmptyKind::NoTerminal).into_any();
-    }
-    let mut list = column().gap(Size {
-        width: 0.0,
-        height: 6.0,
-    });
-    list = list.child(heading(format!("{} shell calls", lines.len())));
-    for line in lines {
-        let meta = match line.exit {
-            Some(code) => format!("{} \u{b7} exit {code}", line.phase),
-            None => line.phase.to_owned(),
-        };
-        let mut card = panel()
-            .column()
-            .gap(Size {
-                width: 0.0,
-                height: 4.0,
-            })
-            .padding(px(8.0))
-            .background(ColorToken::SURFACE)
-            .corner_radius(6.0)
-            .child(
-                row()
-                    .gap(Size {
-                        width: 8.0,
-                        height: 0.0,
-                    })
-                    .child(label(line.command.clone()).weight(FontWeight::SEMI_BOLD))
-                    .child(spacer().grow(1.0))
-                    .child(label(meta).text_color(ColorToken::TEXT_MUTED)),
-            );
-        if line.output.is_empty() {
-            card = card.child(label("(no output)").text_color(ColorToken::TEXT_MUTED));
-        } else {
-            card = card.child(label(line.output));
-        }
-        list = list.child(card);
-    }
-    scroll(list).into_any()
-}
-
-/// The fetched pane: one card per page, with its URL and reader text.
 fn fetched_body(session: &Session) -> AnyElement {
-    let pages = fetch_entries(&session.items);
-    if pages.is_empty() {
-        return empty(EmptyKind::NoFetches).into_any();
-    }
-    let mut list = column().gap(Size {
-        width: 0.0,
-        height: 6.0,
-    });
-    list = list.child(heading(format!("{} fetched pages", pages.len())));
-    for page in pages {
-        let mut card = panel()
-            .column()
-            .gap(Size {
-                width: 0.0,
-                height: 4.0,
-            })
-            .padding(px(8.0))
-            .background(ColorToken::SURFACE)
-            .corner_radius(6.0)
-            .child(label(page.url.clone()).weight(FontWeight::SEMI_BOLD));
-        for paragraph in fetch_paragraphs(&page.text) {
-            card = card.child(label(paragraph));
-        }
-        list = list.child(card);
-    }
-    scroll(list).into_any()
+    let Some(page) = fetch_entries(&session.items).pop() else {
+        return empty(EmptyKind::NoFetches, "globe").into_any();
+    };
+    let text = strip_ansi(&page.text);
+    let title = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("# "))
+        .unwrap_or(&page.url);
+    column()
+        .width(pct(100.0))
+        .padding_edges(insets(14.0, 18.0))
+        .gap(Size::new(0.0, 10.0))
+        .child(
+            label(title.to_owned())
+                .text_size(18.0)
+                .weight(FontWeight::SEMI_BOLD)
+                .text_color(KAGE_INK_STRONG),
+        )
+        .child(mono(page.url, 11.0).text_color(KAGE_FAINT))
+        .children(
+            fetch_paragraphs(&text)
+                .into_iter()
+                .map(|paragraph| label(paragraph).text_size(13.0)),
+        )
+        .child(separator())
+        .child(
+            label(format!(
+                "{} fetched \u{b7} reader text only, remote content never loads",
+                bytes(page.text.len() as u64)
+            ))
+            .text_size(10.0)
+            .text_color(KAGE_FAINT),
+        )
+        .into_any()
 }
 
-/// The body of the active workbench tab, read from the store through the
-/// signals the bridge refreshes after each event. The store is borrowed
-/// only while the body is built; a press borrows it again on its own.
-#[must_use]
-pub fn workbench_body(state: &WorkbenchHandles) -> AnyElement {
-    let tab = state.tab.get().min(super::controls::TABS.len() - 1);
-    let store = state.store.borrow();
-    let Some(session) = store.active_session() else {
-        return empty(EmptyKind::NoSession).into_any();
-    };
-    match tab {
-        0 => changes_body(state, session, &store),
-        1 => files_body(state, session, &store),
-        2 => agents_body(state, session),
-        3 => terminal_body(session),
-        _ => fetched_body(session),
+/// Mounts a pane whose store data follows the same refresh as the transcript.
+/// The scroller stays mounted when the data changes, and the active tab
+/// controls when a pane first makes requests.
+pub(super) fn workbench_body(
+    state: WorkbenchHandles,
+    index: usize,
+    filter: RwSignal<AgentFilter>,
+) -> AnyElement {
+    let read = state.clone();
+    let read_filter = filter.clone();
+    let revision = Cell::new(0usize);
+    let content = for_each(
+        move || {
+            read.transcript_rows.with(|_| ());
+            match index {
+                0 => read.selected.with(|_| ()),
+                2 => {
+                    read.agent_pinned.with(|_| ());
+                    read_filter.with(|_| ());
+                }
+                _ => {}
+            }
+            let next = revision.get().wrapping_add(1);
+            revision.set(next);
+            vec![next]
+        },
+        |revision| *revision,
+        move |_| {
+            if index == 1 {
+                let id = state.store.borrow().active_id().map(str::to_owned);
+                if let Some(id) = id
+                    && state.listing_asked.get().as_ref() != Some(&id)
+                    && state.store.borrow_mut().fs_list(".")
+                {
+                    state.listing_asked.set(Some(id));
+                }
+            }
+            let store = state.store.borrow();
+            let Some(session) = store.active_session() else {
+                return empty(EmptyKind::NoSession, "panel-right").into_any();
+            };
+            match index {
+                0 => changes_body(&state, session, &store),
+                1 => files_body(&state, session, &store),
+                2 => agents_body(&state, session, &filter),
+                3 => terminal_body(&state, session, &store),
+                _ => fetched_body(session),
+            }
+        },
+    )
+    .column()
+    .width(pct(100.0));
+    if index == 2 {
+        content.grow(1.0).min_height(px(0.0)).into_any()
+    } else {
+        scroll(content).grow(1.0).min_height(px(0.0)).into_any()
     }
 }

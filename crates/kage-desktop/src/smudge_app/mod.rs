@@ -21,10 +21,13 @@ pub mod dialogs;
 pub mod find;
 pub mod fonts;
 pub mod images;
+pub mod kage_palette;
 pub mod overlays;
 pub mod palette;
 pub mod pickers;
 pub mod settings;
+pub mod settings_data;
+pub mod setup;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
@@ -33,7 +36,7 @@ pub mod transcript;
 pub mod vim;
 pub mod workbench;
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
 use std::rc::Rc;
 
 use kage_client::unquote_and_trim;
@@ -43,11 +46,14 @@ use smudge::core::channel::channel;
 use smudge::prelude::*;
 
 use crate::store::{Command, Store};
+
+pub use self::bridge::{Pump, SharedTransport};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::stdio::{Config as StdioConfig, StdioTransport};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::ws::WsTransport;
 use crate::transport::{Event, Link, State, Transport};
+pub use smudge::core::channel::UiSender;
 
 use self::bridge::AppState;
 
@@ -307,13 +313,21 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
         .map(|dir| dir.to_string_lossy().into_owned())
         .unwrap_or_else(|_| ".".to_owned());
     let saved_engine = prefs.kage_path.clone();
-    let dark = match &prefs.theme {
-        crate::theme::ThemeChoice::Named(name) if name == "kage-dawn" => false,
-        crate::theme::ThemeChoice::Named(name) if name == "kage-shadow" => true,
-        crate::theme::ThemeChoice::System => true,
-        crate::theme::ThemeChoice::Named(_) => true,
+    // The desktop's appearance decides a System choice; the window is not
+    // open yet, so the portal's first answer is read here, and the
+    // configure step follows its later changes.
+    let system_dark = crate::appearance::system_dark_now();
+    let start_name = match &prefs.theme {
+        crate::theme::ThemeChoice::Named(name) => name.clone(),
+        crate::theme::ThemeChoice::System => {
+            if system_dark {
+                "kage-shadow".to_owned()
+            } else {
+                "kage-dawn".to_owned()
+            }
+        }
     };
-    let clear_color = theme::theme_for(dark).color(ColorToken::SURFACE);
+    let clear_color = theme::theme_for_name(&start_name).color(ColorToken::SURFACE);
     let store = Store::new(&cwd, options.replay())
         .with_prefs(prefs)
         .with_link(options.link(saved_engine.as_deref()));
@@ -322,6 +336,7 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
         options,
         cwd,
         saved_engine,
+        system_dark,
     };
     // The build closure creates the state under the window's owner and
     // leaves a handle here. The configure step runs after the build and
@@ -333,6 +348,7 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
     smudge::window::run_with(
         smudge::window::WindowOptions {
             title: String::from("kage"),
+            app_id: Some(String::from("kage")),
             size: Size {
                 width: 1100.0,
                 height: 760.0,
@@ -346,6 +362,7 @@ pub fn run() -> Result<(), smudge::window::PlatformError> {
         },
         move || {
             let state = Rc::new(AppState::new(store));
+            state.system_dark.set(launch.system_dark);
             let _ = build_held.set(Rc::clone(&state));
             build(state, launch)
         },
@@ -364,6 +381,8 @@ struct Launch {
     options: Options,
     cwd: String,
     saved_engine: Option<String>,
+    /// Whether the desktop's appearance is dark, read before the window.
+    system_dark: bool,
 }
 
 /// Builds the root tree, starts the transport and installs the channel.
@@ -434,21 +453,159 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
         line_height: 1.45,
         ..TextStyle::default()
     });
-    panel().child(root_view(&state))
+    root_view(&state)
 }
 
-/// One frame of store work: run the commands the store queued and forward
-/// the frames those commands produced to the transport.
-///
-/// The channel handler applies each event before the pump runs, so a frame
-/// absorbed in this frame's drain produces its commands and outgoing frames
-/// in the same frame. The pump also runs on frames with no event, for
-/// commands raised by a view.
-fn pump_frame(store: &Rc<RefCell<Store>>, transport: &Rc<RefCell<Box<dyn Transport>>>) {
-    let mut store = store.borrow_mut();
+/// UI-owned store whose writes wake the transport pump once per batch.
+pub struct StoreCell {
+    inner: RefCell<Store>,
+    wake: OnceCell<UiSender<()>>,
+    pending: Cell<bool>,
+}
+
+impl StoreCell {
+    fn new(store: Store) -> Self {
+        Self {
+            inner: RefCell::new(store),
+            wake: OnceCell::new(),
+            pending: Cell::new(false),
+        }
+    }
+
+    /// Reads the last state without scheduling work.
+    pub fn borrow(&self) -> Ref<'_, Store> {
+        self.inner.borrow()
+    }
+
+    /// Schedules the pump to drain any work this mutation queues.
+    pub fn borrow_mut(&self) -> RefMut<'_, Store> {
+        let store = self.inner.borrow_mut();
+        if let Some(wake) = self.wake.get()
+            && !self.pending.replace(true)
+            && wake.send(()).is_err()
+        {
+            self.pending.set(false);
+        }
+        store
+    }
+}
+
+/// Drains commands and frames without asking the window for another wake.
+pub(crate) fn pump_frame(store: &StoreCell, transport: &SharedTransport) {
+    let mut store = store.inner.borrow_mut();
     run_commands(&mut store);
     for frame in store.take_outgoing() {
         transport.borrow().send(frame);
+    }
+}
+
+/// Probes `program` with `--version`: the version it reports, or why it
+/// cannot be used.
+///
+/// A binary written moments ago can still be held open for write by
+/// another thread; ETXTBSY clears at once, so the run retries briefly.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn probe_engine(program: &str) -> Result<String, String> {
+    let run = || {
+        std::process::Command::new(program)
+            .arg("--version")
+            .output()
+    };
+    let mut output = run();
+    for _ in 0..4 {
+        if !matches!(&output, Err(error) if error.raw_os_error() == Some(26)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        output = run();
+    }
+    let output = output.map_err(|error| format!("cannot run {program}: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = text
+        .trim()
+        .strip_prefix("kage ")
+        .ok_or_else(|| format!("{program} is not kage"))?
+        .to_owned();
+    if !crate::gate::meets_minimum(&version) {
+        return Err(format!(
+            "That kage is {version}; this app needs {} or newer.",
+            crate::gate::MINIMUM_KAGE_VERSION
+        ));
+    }
+    Ok(version)
+}
+
+/// Probes `program` in the browser, which cannot run a local process.
+#[cfg(target_arch = "wasm32")]
+pub fn probe_engine(program: &str) -> Result<String, String> {
+    Err(format!("cannot run {program} in the browser"))
+}
+
+/// The handles that carry a transport's events into the window, shared so a
+/// view opened later can restart the link.
+///
+/// The setup screen keeps a clone: after the user fixes the engine path it
+/// swaps in a fresh transport, and the old one drops, which ends its worker
+/// and child process. The sender stays, because the channel outlives a
+/// transport.
+#[derive(Clone)]
+pub struct LinkSlot {
+    /// The channel's sender, kept alive for the run.
+    pub sender: Rc<RefCell<Option<UiSender<Event>>>>,
+    /// The live transport.
+    pub transport: Rc<RefCell<Option<SharedTransport>>>,
+    /// The per-frame pump that runs store commands and sends frames.
+    pub pump: Rc<RefCell<Option<Pump>>>,
+    /// The store behind the link.
+    pub store: Rc<StoreCell>,
+}
+
+impl LinkSlot {
+    /// The slot of `state`.
+    #[must_use]
+    pub fn of(state: &AppState) -> Self {
+        Self {
+            sender: Rc::clone(&state.sender),
+            transport: Rc::clone(&state.transport),
+            pump: Rc::clone(&state.pump),
+            store: Rc::clone(&state.store),
+        }
+    }
+
+    /// Replaces the transport with `transport` and re-arms the pump.
+    pub fn rearm(&self, mut transport: impl Transport + 'static) {
+        let Some(sender) = self.sender.borrow().clone() else {
+            return;
+        };
+        *self.transport.borrow_mut() = None;
+        let (events, incoming) = async_channel::unbounded::<Event>();
+        transport.start(events);
+        let forwarder = sender;
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::Builder::new()
+            .name("kage-events".to_owned())
+            .spawn(move || {
+                while let Ok(event) = incoming.recv_blocking() {
+                    if forwarder.send(event).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("the event pump thread starts");
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            while let Ok(event) = incoming.recv().await {
+                if forwarder.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        let transport = Rc::new(RefCell::new(Box::new(transport) as Box<dyn Transport>));
+        let pump_transport = Rc::clone(&transport);
+        let store = Rc::clone(&self.store);
+        *self.pump.borrow_mut() = Some(Box::new(move || pump_frame(&store, &pump_transport)));
+        *self.transport.borrow_mut() = Some(transport);
+        self.store.borrow_mut().set_connect(State::Connecting);
     }
 }
 
@@ -475,60 +632,43 @@ pub fn run_commands(store: &mut Store) {
 
 /// The root element, exposed for headless builds of the tree.
 #[must_use]
-pub fn root_view(state: &Rc<AppState>) -> impl IntoElement {
+pub fn root_view(state: &Rc<AppState>) -> impl IntoElement + use<> {
     shell::shell(state)
 }
 
-/// Installs the theme and the per-frame store pump.
-///
-/// Transport events wake the window through the channel's own waker, so the
-/// tick only runs when the app asks for a frame; it does not keep the window
-/// awake on its own.
-fn configure(app: &mut App, state: &AppState, options: &Options) {
-    use crate::theme::ThemeChoice;
-
-    let theme_store = Rc::clone(&state.store);
-    let dark_at_start = theme_store.borrow().prefs().theme.clone();
-    let system_dark = state.system_dark_theme.clone();
-    let system_light = state.system_light_theme.clone();
-    app.bind_theme(move || {
-        let choice = theme_store.borrow().prefs().theme.clone();
-        let dark = match choice {
-            ThemeChoice::Named(name) if name == "kage-dawn" => false,
-            ThemeChoice::Named(name) if name == "kage-shadow" => true,
-            ThemeChoice::System => true,
-            ThemeChoice::Named(_) => true,
-        };
-        let _ = (&system_dark, &system_light, &dark_at_start);
-        theme::theme_for(dark)
-    });
-    let pump = Rc::clone(&state.pump);
+/// Runs the transport and toast queues on demand. A frame tick would keep
+/// the native window rendering even when all its queues were empty.
+pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoice> {
+    let pump = Rc::downgrade(&state.pump);
     let store = Rc::clone(&state.store);
     let toasts = state.toasts.clone();
-    let stream_lines = state.stream_lines.clone();
-
-    let stream = options.stream();
-    let mut last_append = web_time::Instant::now();
-    let mut streamed = 0usize;
-    let started = web_time::Instant::now();
-    let deadline = options
-        .smoke_millis()
-        .map(|millis| started + std::time::Duration::from_millis(millis));
-
-    app.set_tick(move |now| {
-        if let Some(run) = pump.borrow_mut().as_mut() {
+    let weak_store = Rc::downgrade(&store);
+    let theme = RwSignal::new(store.borrow().prefs().theme.clone());
+    let theme_update = theme.clone();
+    let sender = channel(move |()| {
+        let Some(store) = weak_store.upgrade() else {
+            return;
+        };
+        store.pending.set(false);
+        if let Some(pump) = pump.upgrade()
+            && let Some(run) = pump.borrow_mut().as_mut()
+        {
             run();
         }
-        let notes = store.borrow_mut().take_notes();
+        let choice = store.borrow().prefs().theme.clone();
+        if theme_update.get() != choice {
+            theme_update.set(choice);
+        }
+        let notes = store.inner.borrow_mut().take_notes();
         for note in notes {
             use smudge::widgets::{Toast, ToastKind};
-            let mut toast = Toast::new(note.text.clone()).kind(match note.tone {
+            let mut toast = Toast::new(note.text).kind(match note.tone {
                 NoticeTone::Error => ToastKind::Error,
                 NoticeTone::Warn => ToastKind::Warning,
                 NoticeTone::Success => ToastKind::Success,
                 NoticeTone::Info => ToastKind::Info,
             });
-            if let Some(id) = note.undo_archive.clone() {
+            if let Some(id) = note.undo_archive {
                 let restore_store = Rc::clone(&store);
                 toast = toast.action("Undo", move || {
                     restore_store.borrow_mut().restore(&id);
@@ -536,14 +676,45 @@ fn configure(app: &mut App, state: &AppState, options: &Options) {
             }
             toasts.show_toast(toast);
         }
-        if stream && now.duration_since(last_append) >= std::time::Duration::from_millis(33) {
-            last_append = now;
-            streamed += 1;
-            stream_lines.update(|lines| lines.push(format!("stream chunk {streamed}")));
-        }
-        if let Some(at) = deadline
-            && now >= at
-        {
+    });
+    let _ = store.wake.set(sender);
+    drop(store.borrow_mut());
+    theme
+}
+
+/// Installs the theme, transport pump, and optional smoke timers.
+fn configure(app: &mut App, state: &AppState, options: &Options) {
+    use smudge::core::timer::{after, now};
+    use std::time::Duration;
+
+    use crate::theme::ThemeChoice;
+
+    let theme_choice = install_pump(state);
+    let appearance_dark = state.system_dark.clone();
+    #[cfg(target_os = "linux")]
+    crate::appearance::follow(appearance_dark.clone());
+    app.bind_theme(move || {
+        let choice = theme_choice.get();
+        let dark = appearance_dark.get();
+        let name = match choice {
+            ThemeChoice::Named(name) => name,
+            ThemeChoice::System if dark => "kage-shadow".to_owned(),
+            ThemeChoice::System => "kage-dawn".to_owned(),
+        };
+        theme::theme_with(&name, dark)
+    });
+
+    let streamed = Rc::new(Cell::new(0));
+    if options.stream() {
+        schedule_stream(
+            crate::frame_times::Ticker::hz30(now()),
+            Rc::clone(&streamed),
+            state.stream_lines.clone(),
+        );
+    }
+    if let Some(millis) = options.smoke_millis() {
+        let store = Rc::clone(&state.store);
+        after(Duration::from_millis(millis), move || {
             let data = store.borrow();
             let state = data.state();
             let sessions = state.sessions.len();
@@ -553,11 +724,34 @@ fn configure(app: &mut App, state: &AppState, options: &Options) {
                 .map(|session| session.items.len())
                 .sum();
             println!(
-                "smoke: connect={} sessions={sessions} items={items} streamed={streamed}",
-                data.connect().label()
+                "smoke: connect={} sessions={sessions} items={items} streamed={}",
+                data.connect().label(),
+                streamed.get()
             );
-            drop(data);
-            std::process::exit(0);
+            smudge::core::window::close();
+        });
+    }
+}
+
+/// Schedules synthetic appends against a fixed clock so late wakes do not
+/// shift the next sample and make the smoke rate drift.
+fn schedule_stream(
+    ticker: crate::frame_times::Ticker,
+    count: Rc<Cell<usize>>,
+    lines: RwSignal<Vec<String>>,
+) {
+    use smudge::core::timer::{after, now};
+
+    let due = ticker.due_in(now());
+    let mut scheduled = Some(ticker);
+    after(due, move || {
+        let Some(mut ticker) = scheduled.take() else {
+            return;
+        };
+        if ticker.tick(now()) {
+            count.set(ticker.fired());
+            lines.set(vec![format!("stream chunk {}", ticker.fired())]);
         }
+        schedule_stream(ticker, Rc::clone(&count), lines.clone());
     });
 }

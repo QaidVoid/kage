@@ -3,9 +3,10 @@
 //! The transport hands events to the window thread through a channel. The
 //! signal state here is the only place a view reads connection status,
 //! session titles, the transcript and the composer draft. Store access goes
-//! through one `Rc<RefCell<Store>>`, held by the app and borrowed only in
+//! through one `Rc<StoreCell>`, held by the app and borrowed only in
 //! handlers, so no view keeps a borrow across a frame.
 
+use super::StoreCell;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -16,6 +17,8 @@ use smudge::core::input::{Key, KeyEvent, Modifiers};
 use smudge::markdown::MarkdownSource;
 use smudge::prelude::*;
 use smudge::widgets::{Toast, Toasts};
+
+use kage_client::TranscriptItem;
 
 use crate::gate::Report;
 use crate::smudge_app::detail::DetailState;
@@ -167,7 +170,7 @@ pub enum TranscriptRow {
     /// A line shown as-is.
     Plain(String),
     /// Assistant or thinking text shown as Markdown.
-    Markdown(MarkdownSource),
+    Markdown(Rc<MarkdownSource>),
 }
 
 /// The signals and store handle the smudge views share.
@@ -206,6 +209,9 @@ pub struct AppState {
     /// The theme System draws on a light desktop, as an index into
     /// [`super::settings::SYSTEM_THEME_CHOICES`].
     pub system_light_theme: RwSignal<usize>,
+    /// Whether the desktop's appearance is dark, as the portal reports
+    /// it. The theme binding reads it for a System choice.
+    pub system_dark: RwSignal<bool>,
     /// Whether the sidebar pane is visible. The topbar's panel toggle sets
     /// it, and the shell swaps the split for one without the sidebar.
     pub sidebar_open: RwSignal<bool>,
@@ -241,6 +247,8 @@ pub struct AppState {
     pub workbench_selected: RwSignal<Option<String>>,
     /// The session whose workdir listing was already asked for.
     pub workbench_listing_asked: RwSignal<Option<String>>,
+    /// The subagent whose transcript the workbench pins, if any.
+    pub workbench_agent: RwSignal<Option<String>>,
     /// Whether the goal dialog shows.
     pub goal_dialog_open: RwSignal<bool>,
     /// Whether the swarm confirmation shows.
@@ -319,6 +327,12 @@ pub struct AppState {
     pub composer_focus: FocusTarget,
     /// Whether the help page shows.
     pub help_open: RwSignal<bool>,
+    /// When the first Escape of an Esc-Esc interrupt was pressed, while
+    /// it is armed.
+    pub esc_armed: RwSignal<Option<web_time::Instant>>,
+    /// The session whose workdir listing the composer's mention menu
+    /// already asked for.
+    pub mention_asked: RwSignal<Option<String>>,
     /// Whether the in-app folder browser shows.
     pub folder_browser_open: RwSignal<bool>,
     /// The folder the browser is listing.
@@ -330,7 +344,7 @@ pub struct AppState {
     /// The engine path the setup screen edits.
     pub setup_path: RwSignal<String>,
     /// The store behind the views.
-    pub store: Rc<RefCell<Store>>,
+    pub store: Rc<StoreCell>,
     /// The channel's sender, kept alive for the run. Dropping it on window
     /// close is enough: a transport thread's later send returns `Closed`.
     pub sender: Rc<RefCell<Option<UiSender<Event>>>>,
@@ -377,6 +391,7 @@ impl AppState {
             rename_text: RwSignal::new(String::new()),
             system_dark_theme: RwSignal::new(0),
             system_light_theme: RwSignal::new(1),
+            system_dark: RwSignal::new(true),
             sidebar_open: RwSignal::new(true),
             workbench_open: RwSignal::new(false),
             find_text: RwSignal::new(String::new()),
@@ -393,6 +408,7 @@ impl AppState {
             workbench_folds: RwSignal::new(HashSet::new()),
             workbench_selected: RwSignal::new(None),
             workbench_listing_asked: RwSignal::new(None),
+            workbench_agent: RwSignal::new(None),
             goal_dialog_open: RwSignal::new(false),
             swarm_dialog_open: RwSignal::new(false),
             rewind_dialog_open: RwSignal::new(false),
@@ -434,12 +450,14 @@ impl AppState {
             detail: DetailState::with_cursor(vim_cursor),
             composer_focus: FocusTarget::default(),
             help_open: RwSignal::new(false),
+            esc_armed: RwSignal::new(None),
+            mention_asked: RwSignal::new(None),
             folder_browser_open: RwSignal::new(false),
             folder_browser_path: RwSignal::new(String::new()),
             folder_browser_listing: RwSignal::new(None),
             folder_browser_asked: RwSignal::new(None),
             setup_path: RwSignal::new(engine_path),
-            store: Rc::new(RefCell::new(store)),
+            store: Rc::new(StoreCell::new(store)),
             sender: Rc::new(RefCell::new(None)),
             transport: Rc::new(RefCell::new(None)),
             pump: Rc::new(RefCell::new(None)),
@@ -654,9 +672,22 @@ impl AppState {
     pub fn refresh(&self) {
         let store = self.store.borrow();
         self.session_titles.set(session_titles_from_store(&store));
-        self.transcript_lines
-            .set(transcript_lines_from_store(&store));
-        self.transcript_rows.set(transcript_rows_from_store(&store));
+        let lines = transcript_lines_from_store(&store);
+        let same_session = self.active_session.read(|active| {
+            active.as_deref() == store.active_session().map(|session| session.id.as_str())
+        });
+        let rows = if same_session {
+            self.transcript_lines.read(|old_lines| {
+                self.transcript_rows
+                    .read(|old_rows| project_transcript_rows(&store, &lines, old_lines, old_rows))
+            })
+        } else {
+            project_transcript_rows(&store, &lines, &[], &[])
+        };
+        if self.transcript_lines.read(|previous| *previous != lines) {
+            self.transcript_lines.set(lines);
+        }
+        self.transcript_rows.set(rows);
         self.active_session
             .set(store.active_session().map(|session| session.id.clone()));
         self.welcome_open.set(store.active_session().is_none());
@@ -836,63 +867,67 @@ pub fn session_titles_from_store(store: &Store) -> Vec<String> {
 /// shows its title. A welcome pane with no active session has no lines.
 #[must_use]
 pub fn transcript_lines_from_store(store: &Store) -> Vec<String> {
-    use kage_client::TranscriptItem;
+    store.active_session().map_or_else(Vec::new, |session| {
+        session.items.iter().map(transcript_line).collect()
+    })
+}
 
-    let Some(session) = store.active_session() else {
-        return Vec::new();
-    };
-    session
-        .items
-        .iter()
-        .map(|item| match item {
-            TranscriptItem::User { content, .. } => text_of(content),
-            TranscriptItem::Assistant { text } | TranscriptItem::Thinking { text, .. } => {
-                text.clone()
-            }
-            TranscriptItem::ToolCall(call) => {
-                if call.title.is_empty() {
-                    call.tool_call_id.clone()
-                } else {
-                    call.title.clone()
-                }
-            }
-            TranscriptItem::Notice { text, .. } => text.clone(),
-            other => format!("{other:?}"),
-        })
-        .collect()
+fn transcript_line(item: &TranscriptItem) -> String {
+    match item {
+        TranscriptItem::User { content, .. } => text_of(content),
+        TranscriptItem::Assistant { text }
+        | TranscriptItem::Thinking { text, .. }
+        | TranscriptItem::Notice { text, .. } => text.clone(),
+        TranscriptItem::ToolCall(call) if call.title.is_empty() => call.tool_call_id.clone(),
+        TranscriptItem::ToolCall(call) => call.title.clone(),
+        TranscriptItem::Media { mime, .. } => format!("Media ({mime})"),
+        other => format!("{other:?}"),
+    }
 }
 
 /// The rows of the active session's transcript, with assistant text as a
 /// `MarkdownSource` the markdown view streams.
-///
-/// The source is rebuilt on each refresh from the text the store holds. A
-/// reply that grows token by token therefore re-parses its own document,
-/// while every other row keeps its plain label.
 #[must_use]
 pub fn transcript_rows_from_store(store: &Store) -> Vec<TranscriptRow> {
-    use kage_client::TranscriptItem;
+    let lines = transcript_lines_from_store(store);
+    project_transcript_rows(store, &lines, &[], &[])
+}
 
+/// Keeps history parsed and pushes only the new text of a streaming reply.
+/// A debug-build refresh with 60 historical replies and a 2 MiB media row
+/// took about 47 ms when it rebuilt the transcript on each token.
+fn project_transcript_rows(
+    store: &Store,
+    lines: &[String],
+    old_lines: &[String],
+    old_rows: &[TranscriptRow],
+) -> Vec<TranscriptRow> {
     let Some(session) = store.active_session() else {
         return Vec::new();
     };
     session
         .items
         .iter()
-        .map(|item| match item {
-            TranscriptItem::Assistant { text } | TranscriptItem::Thinking { text, .. } => {
-                let source = MarkdownSource::new();
+        .zip(lines)
+        .enumerate()
+        .map(|(index, (item, line))| match item {
+            TranscriptItem::Assistant { text } => {
+                if let Some(old_line) = old_lines.get(index)
+                    && let Some(extra) = text.strip_prefix(old_line)
+                    && let Some(TranscriptRow::Markdown(source)) = old_rows.get(index)
+                {
+                    if !extra.is_empty() {
+                        source.push(extra);
+                        source.finish();
+                    }
+                    return TranscriptRow::Markdown(Rc::clone(source));
+                }
+                let source = Rc::new(MarkdownSource::new());
                 source.push(text);
                 source.finish();
                 TranscriptRow::Markdown(source)
             }
-            TranscriptItem::User { content, .. } => TranscriptRow::Plain(text_of(content)),
-            TranscriptItem::ToolCall(call) => TranscriptRow::Plain(if call.title.is_empty() {
-                call.tool_call_id.clone()
-            } else {
-                call.title.clone()
-            }),
-            TranscriptItem::Notice { text, .. } => TranscriptRow::Plain(text.clone()),
-            other => TranscriptRow::Plain(format!("{other:?}")),
+            _ => TranscriptRow::Plain(line.clone()),
         })
         .collect()
 }
@@ -1056,6 +1091,17 @@ pub fn shortcut_for_event(
         }
         (Key::Character(c), Modifiers { control: true, .. }) if c == "\\" => Some("sidebar"),
         (Key::Character(c), Modifiers { control: true, .. }) if c == "," => Some("settings"),
+        (Key::Character(c), Modifiers { control: true, .. }) if c.eq_ignore_ascii_case("q") => {
+            Some("quit")
+        }
+        (
+            Key::Tab,
+            Modifiers {
+                control: true,
+                shift: true,
+                ..
+            },
+        ) => Some("cycle-mode"),
         (
             Key::Escape,
             Modifiers {
@@ -1064,7 +1110,7 @@ pub fn shortcut_for_event(
                 meta: false,
                 ..
             },
-        ) => Some("close").filter(|_| settings_open || palette_open),
+        ) if settings_open || palette_open => Some("close"),
         _ => None,
     }
 }
@@ -1082,6 +1128,8 @@ pub fn command_for_shortcut(key: &str, settings_open: bool) -> Option<&'static s
         "Ctrl+B" => Some("workbench"),
         "Ctrl+\\" => Some("sidebar"),
         "Ctrl+," => Some("settings"),
+        "Ctrl+Q" => Some("quit"),
+        "Ctrl+Shift+Tab" => Some("cycle-mode"),
         "Escape" if settings_open => Some("close"),
         _ => None,
     }
@@ -1092,7 +1140,7 @@ pub fn command_for_shortcut(key: &str, settings_open: bool) -> Option<&'static s
 #[derive(Clone)]
 pub struct SettingsState {
     /// The store behind every settings page.
-    pub store: Rc<RefCell<Store>>,
+    pub store: Rc<StoreCell>,
     /// Whether the dialog shows.
     pub settings_open: RwSignal<bool>,
     /// The section showing in the nav.
@@ -1124,7 +1172,11 @@ pub struct SettingsState {
 #[derive(Clone)]
 pub struct WorkbenchHandles {
     /// The store behind every pane.
-    pub store: Rc<RefCell<Store>>,
+    pub store: Rc<StoreCell>,
+    /// The draft receiving a file mention from the workbench.
+    pub composer_draft: RwSignal<smudge::text::TextDocument>,
+    /// The input to focus after inserting a file mention.
+    pub composer_focus: FocusTarget,
     /// The index of the open tab.
     pub tab: RwSignal<usize>,
     /// Call ids whose diff row is folded open.
@@ -1133,6 +1185,8 @@ pub struct WorkbenchHandles {
     pub selected: RwSignal<Option<String>>,
     /// The session whose workdir listing was already asked for.
     pub listing_asked: RwSignal<Option<String>>,
+    /// The subagent whose transcript the workbench pins, if any.
+    pub agent_pinned: RwSignal<Option<String>>,
     /// The titles of the sessions in the sidebar.
     pub session_titles: RwSignal<Vec<String>>,
     /// The lines of the active transcript.
@@ -1154,7 +1208,7 @@ pub struct WorkbenchHandles {
 #[derive(Clone)]
 pub struct ShortcutState {
     /// The store, for the New command.
-    pub store: Rc<RefCell<Store>>,
+    pub store: Rc<StoreCell>,
     /// The sidebar titles, refreshed when New shows the welcome pane.
     pub session_titles: RwSignal<Vec<String>>,
     /// The transcript lines, refreshed with the titles.
@@ -1217,10 +1271,13 @@ impl AppState {
     pub fn workbench_handles(&self) -> WorkbenchHandles {
         WorkbenchHandles {
             store: Rc::clone(&self.store),
+            composer_draft: self.composer_text.clone(),
+            composer_focus: self.composer_focus.clone(),
             tab: self.workbench_tab.clone(),
             folds: self.workbench_folds.clone(),
             selected: self.workbench_selected.clone(),
             listing_asked: self.workbench_listing_asked.clone(),
+            agent_pinned: self.workbench_agent.clone(),
             session_titles: self.session_titles.clone(),
             transcript_lines: self.transcript_lines.clone(),
             transcript_rows: self.transcript_rows.clone(),
@@ -1326,6 +1383,32 @@ impl ShortcutState {
                 self.find_current.set(0);
             }
             "settings" => self.settings_open.set(true),
+            "quit" => smudge::commands::close(),
+            "cycle-mode" => {
+                // Steps the permission mode to the next one the agent
+                // offers, skipping plan mode, as the egui binding did.
+                let mut store = self.store.borrow_mut();
+                if let Some(session) = store.active_session() {
+                    let values: Vec<String> = crate::modes::select_option(session, "mode")
+                        .map(|option| {
+                            option
+                                .options
+                                .iter()
+                                .map(|mode| mode.value.clone())
+                                .filter(|value| value != crate::modes::PLAN_MODE)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let current = store.permission_mode().unwrap_or_default();
+                    let index = values
+                        .iter()
+                        .position(|value| *value == current)
+                        .map_or(0, |index| (index + 1) % values.len().max(1));
+                    if let Some(next) = values.get(index) {
+                        store.set_permission(next);
+                    }
+                }
+            }
             "close" => {
                 self.settings_open.set(false);
                 self.palette_open.set(false);
@@ -1346,7 +1429,7 @@ impl ShortcutState {
 #[derive(Clone)]
 pub struct VimHandles {
     /// The store, for motions that change session state.
-    pub store: Rc<RefCell<Store>>,
+    pub store: Rc<StoreCell>,
     /// This shell's find bar visibility.
     pub find_panel_open: RwSignal<bool>,
     /// The transcript's own find bar, kept off.

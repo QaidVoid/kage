@@ -134,9 +134,9 @@ mod wasm {
     use wasm_bindgen::prelude::*;
 
     use crate::smudge_app::bridge::AppState;
-    use crate::smudge_app::{fonts, root_view, run_commands, theme};
+    use crate::smudge_app::{fonts, install_pump, pump_frame, root_view, theme};
     use crate::store::Store;
-    use crate::transport::{Event, Link, State, Transport};
+    use crate::transport::{Event, Link, State};
 
     use super::{CANVAS_ID, Handshake};
 
@@ -276,27 +276,12 @@ mod wasm {
             line_height: 1.618,
             ..TextStyle::default()
         });
-        panel().child(root_view(&state))
+        root_view(&state)
     }
 
-    /// One frame of store work: run the commands the store queued and send
-    /// the frames those commands produced to the transport.
-    fn pump_frame(store: &Rc<RefCell<Store>>, transport: &Rc<RefCell<Box<dyn Transport>>>) {
-        let mut store = store.borrow_mut();
-        run_commands(&mut store);
-        for frame in store.take_outgoing() {
-            transport.borrow().send(frame);
-        }
-    }
-
-    /// Installs the theme and the per-frame store pump.
+    /// Installs the theme and the on-demand store pump.
     fn configure(app: &mut App, state: &AppState) {
         app.set_theme(theme::theme_for(true));
-        let pump = Rc::clone(&state.pump);
-        app.set_tick(move |_now| {
-            if let Some(run) = pump.borrow_mut().as_mut() {
-                run();
-            }
-        });
+        install_pump(state);
     }
 }

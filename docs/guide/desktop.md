@@ -60,6 +60,10 @@ and **System on a light desktop** pick the pair System draws; they set
 | Vim mode | off | Normal-mode motions over the transcript (`j` `k` `gg` `G` `za` `/` `n`), a `:` command line and a modeline. Esc leaves the composer. |
 | Enter sends | on | Off, Enter adds a newline and Ctrl+Enter sends. |
 
+With the composer focused, Shift+Tab cycles the available permission modes.
+In the mode and model pickers, Up and Down move the highlight, Enter selects
+it, and Esc closes the picker.
+
 ### chat
 
 | Setting | Default | What it does |

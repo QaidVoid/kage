@@ -188,7 +188,7 @@ impl Vim {
 
     /// Handles one key event and returns what the shell should do.
     ///
-    /// Releases and repeats are ignored. In command mode every printable key
+    /// Releases are ignored. In command mode every printable key
     /// is consumed so it cannot leak to a shortcut; Enter runs the line and
     /// Escape closes it. In insert mode only Escape is taken.
     pub fn handle(&mut self, event: &KeyEvent, total: usize) -> Option<Outcome> {
@@ -200,7 +200,7 @@ impl Vim {
         }
         match self.mode {
             Mode::Insert => {
-                if event.key == Key::Escape && !event.modifiers.control {
+                if event.key == Key::Escape && event.modifiers == Default::default() {
                     self.mode = Mode::Normal;
                     Some(Outcome::LeaveInsert)
                 } else {
@@ -246,7 +246,15 @@ impl Vim {
 
     /// Handles a key in normal mode.
     fn handle_normal(&mut self, event: &KeyEvent, total: usize) -> Option<Outcome> {
+        if event.modifiers.alt || event.modifiers.meta {
+            self.pending = None;
+            return None;
+        }
         if event.modifiers.control {
+            self.pending = None;
+            if event.modifiers.shift {
+                return None;
+            }
             return match &event.key {
                 Key::Character(text) if text.eq_ignore_ascii_case("d") => {
                     self.move_by(total, PAGE as isize)
@@ -273,7 +281,7 @@ impl Vim {
                 (Pending::Z, Key::Character(text)) if text == "M" => {
                     return Some(Outcome::CloseAll);
                 }
-                _ => {}
+                _ => return Some(Outcome::Consumed),
             }
         }
 

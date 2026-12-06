@@ -68,7 +68,8 @@ fn user_turns_are_right_aligned_text_bubbles() {
     ];
     assert_eq!(user_bubble_text(&content), "first line\nsecond line");
     assert_eq!(user_bubble_align(), Align::End);
-    assert_eq!(USER_BUBBLE_BACKGROUND.0, "surface_hover");
+    // The user bubble takes kage's own bubble role, not a generic hover.
+    assert_eq!(USER_BUBBLE_BACKGROUND.0, "kage_bubble");
 }
 
 #[test]
@@ -192,4 +193,109 @@ fn model_and_cost_labels_follow_the_store() {
 #[test]
 fn composer_hint_strip_names_the_keys() {
     assert_eq!(COMPOSER_HINT, "Enter send  Shift+Enter newline");
+}
+
+#[test]
+fn composer_state_hints_and_builtins_follow_the_reference() {
+    use kage_desktop::smudge_app::composer::{
+        EscStep, builtin_command, composer_hint, composer_placeholder, esc_step,
+    };
+    assert_eq!(
+        composer_placeholder(true, true, true, true),
+        "Queue a follow-up, or Ctrl+Enter to steer the running turn"
+    );
+    assert_eq!(
+        composer_placeholder(false, true, false, false),
+        "Describe work to split across parallel agents..."
+    );
+    assert_eq!(
+        composer_placeholder(false, false, true, false),
+        "Describe what to plan..."
+    );
+    assert_eq!(
+        composer_placeholder(false, false, false, true),
+        "Answer the open request above to keep going"
+    );
+    assert_eq!(
+        composer_placeholder(false, false, false, false),
+        COMPOSER_PLACEHOLDER
+    );
+    assert_eq!(composer_hint(true, false, false, false), COMPOSER_HINT);
+    assert_eq!(
+        composer_hint(false, false, false, false),
+        "Ctrl Enter send  Enter newline"
+    );
+    assert_eq!(
+        composer_hint(true, true, true, false),
+        "Enter queue  Ctrl Enter steer  Esc Esc interrupt"
+    );
+    assert_eq!(
+        composer_hint(true, true, true, true),
+        "Press Esc again to interrupt"
+    );
+    assert_eq!(builtin_command("/plan on"), Some(("plan", "on")));
+    assert_eq!(builtin_command("/goal"), Some(("goal", "")));
+    assert_eq!(builtin_command("/new"), Some(("new", "")));
+    assert_eq!(builtin_command("/compact"), None);
+    assert_eq!(builtin_command("hello"), None);
+    let now = std::time::Instant::now();
+    let armed = Some(now - std::time::Duration::from_millis(100));
+    assert_eq!(esc_step(None, now, false), EscStep::Clear);
+    assert_eq!(esc_step(None, now, true), EscStep::Arm);
+    assert_eq!(esc_step(armed, now, true), EscStep::Cancel);
+    let stale = Some(now - std::time::Duration::from_secs(5));
+    assert_eq!(esc_step(stale, now, true), EscStep::Arm);
+}
+
+#[test]
+fn slash_and_mention_menus_narrow_and_pick() {
+    use kage_desktop::smudge_app::composer::{
+        MenuPick, mention_rows, picked_text, slash_rows, suggest_for,
+    };
+    assert_eq!(
+        suggest_for("/pl"),
+        Some(kage_desktop::smudge_app::composer::Suggest::Slash {
+            query: "pl".to_owned()
+        })
+    );
+    assert_eq!(suggest_for("/plan on"), None);
+    assert_eq!(
+        suggest_for("read @src"),
+        Some(kage_desktop::smudge_app::composer::Suggest::Mention {
+            query: "src".to_owned(),
+            at: 5
+        })
+    );
+    assert_eq!(suggest_for("mail me@x"), None);
+
+    let agent = vec![serde_json::json!({
+        "name": "compact",
+        "description": "Compact the context",
+    })];
+    let rows = slash_rows(&agent, "");
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0].title, "/swarm");
+    assert_eq!(rows[4].title, "/compact");
+    assert_eq!(rows[4].badge, Some("agent"));
+    let narrowed = slash_rows(&agent, "compa");
+    assert_eq!(narrowed.len(), 1);
+    assert_eq!(narrowed[0].title, "/compact");
+
+    assert_eq!(
+        picked_text("/pl", &MenuPick::Slash("plan".to_owned())),
+        "/plan "
+    );
+    assert_eq!(
+        picked_text(
+            "look at @src/m",
+            &MenuPick::Mention {
+                at: 8,
+                path: "src/main.rs".to_owned()
+            }
+        ),
+        "look at @src/main.rs "
+    );
+
+    let empty = mention_rows(None, "", 0);
+    assert!(empty.is_empty());
 }

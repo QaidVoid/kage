@@ -6,7 +6,9 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
+use kage_client::wire::NoticeTone;
 use kage_client::{Session, TranscriptItem};
 use smudge::core::element::{Layer, Placement};
 use smudge::core::input::{Handled, Key};
@@ -14,6 +16,7 @@ use smudge::image::ImageSource;
 use smudge::prelude::*;
 use smudge::text::{TextAreaExt, TextDocument, text_area_document};
 
+use super::StoreCell;
 use super::brand;
 use super::bridge::AppState;
 use super::detail::{TodoState, todos_of_call, todos_of_plan};
@@ -21,7 +24,6 @@ use super::pickers::{
     PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
     toggle_picker,
 };
-use crate::store::Store;
 
 /// The text the composer shows while it is empty.
 pub const COMPOSER_PLACEHOLDER: &str = "Ask kage anything, @ to mention, / for commands";
@@ -61,6 +63,261 @@ pub const SEND_D: f32 = 32.0;
 pub const SQUARE_BTN: f32 = 28.0;
 /// The gap between the toolbar's pills.
 pub const TOOLBAR_GAP: f32 = 8.0;
+
+/// How long the first Escape of an Esc-Esc interrupt stays armed.
+pub const ESC_WINDOW: Duration = Duration::from_millis(1500);
+
+/// What one Escape press means to the interrupt gesture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscStep {
+    /// Open the window and show the hint.
+    Arm,
+    /// The second press inside the window: interrupt the run.
+    Cancel,
+    /// Nothing to interrupt: drop the hint.
+    Clear,
+}
+
+/// Classifies one Escape press against the armed instant. Idle presses
+/// only ever clear the hint.
+#[must_use]
+pub fn esc_step(
+    armed: Option<web_time::Instant>,
+    now: web_time::Instant,
+    running: bool,
+) -> EscStep {
+    if !running {
+        return EscStep::Clear;
+    }
+    match armed {
+        Some(at) if now.duration_since(at) < ESC_WINDOW => EscStep::Cancel,
+        _ => EscStep::Arm,
+    }
+}
+
+/// The placeholder for the composer's state, as the reference phrases it:
+/// queueing while a run is in flight, then swarm, then plan, then an open
+/// ask, then the default.
+#[must_use]
+pub fn composer_placeholder(running: bool, swarm: bool, plan: bool, approval: bool) -> String {
+    if running {
+        "Queue a follow-up, or Ctrl+Enter to steer the running turn".to_owned()
+    } else if swarm {
+        "Describe work to split across parallel agents...".to_owned()
+    } else if plan {
+        "Describe what to plan...".to_owned()
+    } else if approval {
+        "Answer the open request above to keep going".to_owned()
+    } else {
+        COMPOSER_PLACEHOLDER.to_owned()
+    }
+}
+
+/// The key hint under the composer for its state.
+#[must_use]
+pub fn composer_hint(
+    enter_sends: bool,
+    running: bool,
+    steer_available: bool,
+    esc_armed: bool,
+) -> String {
+    if esc_armed {
+        return "Press Esc again to interrupt".to_owned();
+    }
+    if running {
+        return match (enter_sends, steer_available) {
+            (true, true) => "Enter queue  Ctrl Enter steer  Esc Esc interrupt".to_owned(),
+            (true, false) => "Enter queue  Esc Esc interrupt".to_owned(),
+            (false, true) => "Ctrl Enter queue  Esc Esc interrupt".to_owned(),
+            (false, false) => "Ctrl Enter queue  Esc Esc interrupt".to_owned(),
+        };
+    }
+    if enter_sends {
+        "Enter send  Shift+Enter newline".to_owned()
+    } else {
+        "Ctrl Enter send  Enter newline".to_owned()
+    }
+}
+
+/// The built-in slash command `text` names, as its name and arguments.
+///
+/// A command with no arguments is a command with empty arguments, so a
+/// bare `/goal` names the goal command rather than falling through to
+/// the agent.
+#[must_use]
+pub fn builtin_command(text: &str) -> Option<(&str, &str)> {
+    const BUILTINS: [&str; 4] = ["swarm", "plan", "goal", "new"];
+    let rest = text.trim_start().strip_prefix('/')?;
+    let (name, args) = match rest.split_once(char::is_whitespace) {
+        Some((name, args)) => (name, args.trim()),
+        None => (rest, ""),
+    };
+    BUILTINS.contains(&name).then_some((name, args))
+}
+
+/// The built-in slash commands, as name and argument hint, ahead of the
+/// agent's own in the menu.
+pub const BUILTIN_ROWS: [(&str, &str); 4] = [
+    ("swarm", "on | off | <task>"),
+    ("plan", "on | off"),
+    ("goal", "<text> | clear"),
+    ("new", ""),
+];
+
+/// Where the end of the draft points a suggestion: a slash command or an
+/// at-mention.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Suggest {
+    /// The text is a bare `/token`.
+    Slash {
+        /// The text after the slash.
+        query: String,
+    },
+    /// The text ends in `@token`.
+    Mention {
+        /// The text after the at.
+        query: String,
+        /// Byte offset of the at in the text.
+        at: usize,
+    },
+}
+
+/// The suggestion the text points at, if any.
+///
+/// Smudge's text area does not expose its caret to the app, so the menu
+/// follows the end of the draft, which is where typing puts the caret.
+#[must_use]
+pub fn suggest_for(value: &str) -> Option<Suggest> {
+    if let Some(rest) = value.strip_prefix('/')
+        && !rest.contains(char::is_whitespace)
+    {
+        return Some(Suggest::Slash {
+            query: rest.to_owned(),
+        });
+    }
+    let at = value.rfind('@')?;
+    if at > 0 && !value[..at].ends_with(char::is_whitespace) {
+        return None;
+    }
+    let token = &value[at + 1..];
+    if token.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(Suggest::Mention {
+        query: token.to_owned(),
+        at,
+    })
+}
+
+/// One row of the suggestion menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuRow {
+    /// The leading icon name.
+    pub icon: &'static str,
+    /// The row's title: `/<name>` or the path.
+    pub title: String,
+    /// The muted second line, when the row carries one.
+    pub detail: String,
+    /// The trailing badge, when the row carries one.
+    pub badge: Option<&'static str>,
+    /// What picking the row writes.
+    pub pick: MenuPick,
+}
+
+/// What one suggestion row does when it is picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuPick {
+    /// Insert the named slash command, ready for its arguments.
+    Slash(String),
+    /// Replace the mention at `at` with the path.
+    Mention { at: usize, path: String },
+}
+
+/// The slash rows for `query`: the client's built-ins first, then the
+/// agent's commands, each narrowed case-insensitively by the query.
+#[must_use]
+pub fn slash_rows(commands: &[serde_json::Value], query: &str) -> Vec<MenuRow> {
+    let needle = query.to_lowercase();
+    let mut rows: Vec<MenuRow> = BUILTIN_ROWS
+        .iter()
+        .filter(|(name, _)| needle.is_empty() || name.to_lowercase().contains(&needle))
+        .map(|(name, hint)| MenuRow {
+            icon: "terminal",
+            title: format!("/{name}"),
+            detail: (*hint).to_owned(),
+            badge: None,
+            pick: MenuPick::Slash((*name).to_owned()),
+        })
+        .collect();
+    for command in commands {
+        let Some(name) = command.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let description = command
+            .get("description")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if !needle.is_empty()
+            && !name.to_lowercase().contains(&needle)
+            && !description.to_lowercase().contains(&needle)
+        {
+            continue;
+        }
+        rows.push(MenuRow {
+            icon: "slash",
+            title: format!("/{name}"),
+            detail: description.to_owned(),
+            badge: Some("agent"),
+            pick: MenuPick::Slash(name.to_owned()),
+        });
+    }
+    rows
+}
+
+/// The mention rows for `query`: the entries of the session workdir
+/// listing whose path matches, case-insensitively.
+#[must_use]
+pub fn mention_rows(
+    listing: Option<&kage_client::wire::FsListResult>,
+    query: &str,
+    at: usize,
+) -> Vec<MenuRow> {
+    let needle = query.to_lowercase();
+    listing
+        .map(|listing| {
+            listing
+                .entries
+                .iter()
+                .filter(|entry| needle.is_empty() || entry.path.to_lowercase().contains(&needle))
+                .map(|entry| {
+                    let directory = entry.kind == kage_client::wire::FsKind::Directory;
+                    MenuRow {
+                        icon: if directory { "folder" } else { "file-text" },
+                        title: entry.path.clone(),
+                        detail: String::new(),
+                        badge: Some(if directory { "dir" } else { "file" }),
+                        pick: MenuPick::Mention {
+                            at,
+                            path: entry.path.clone(),
+                        },
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Applies a picked menu row to the draft, writing the whole new text.
+#[must_use]
+pub fn picked_text(value: &str, pick: &MenuPick) -> String {
+    match pick {
+        MenuPick::Slash(name) => format!("/{name} "),
+        MenuPick::Mention { at, path } => {
+            let head = value.get(..*at).unwrap_or(value);
+            format!("{head}@{path} ")
+        }
+    }
+}
 
 /// A Lucide icon tinted with a theme token, held in a fixed square box.
 fn icon(name: &'static str, tint: ColorToken, side: f32) -> impl IntoElement {
@@ -108,7 +365,7 @@ fn open_signal_for(picker: RwSignal<Option<&'static str>>, name: &'static str) -
 /// Mirrors a shared open signal into a local flag that closes on a press
 /// outside the overlay, the way [`open_signal_for`] does for a picker.
 #[must_use]
-fn open_signal_from(shared: RwSignal<bool>) -> RwSignal<bool> {
+pub(crate) fn open_signal_from(shared: RwSignal<bool>) -> RwSignal<bool> {
     let open = RwSignal::new(false);
     let flag = open.clone();
     let mirror = shared.clone();
@@ -145,48 +402,247 @@ fn pill(child: impl IntoElement, accessible: &'static str) -> Element<Panel> {
         .child(child)
 }
 
+/// The slash and mention menu over the composer, one live list keyed by
+/// row title. An empty list draws nothing.
+fn suggestion_menu(state: &AppState) -> Element<ScrollView> {
+    let text = state.composer_text.clone();
+    let item_text = text.clone();
+    let store = Rc::clone(&state.store);
+    let tick = state.transcript_rows.clone();
+    let asked = state.mention_asked.clone();
+    let list = for_each(
+        move || {
+            let value = text.get().to_string();
+            let _ = tick.get();
+            match suggest_for(&value) {
+                None => Vec::new(),
+                Some(Suggest::Slash { query }) => {
+                    let commands = store.borrow().composer_commands().to_vec();
+                    slash_rows(&commands, &query)
+                }
+                Some(Suggest::Mention { query, at }) => {
+                    let (listing, id) = {
+                        let data = store.borrow();
+                        let id = data.active_id().map(str::to_owned);
+                        let listing = id.as_deref().and_then(|id| data.fs_listing(id)).cloned();
+                        (listing, id)
+                    };
+                    // The workdir listing feeds the menu; ask for it once
+                    // per session when the first mention opens.
+                    if listing.is_none() && id.as_deref() != asked.get().as_deref() {
+                        asked.set(id);
+                        store.borrow_mut().fs_list(".");
+                    }
+                    mention_rows(listing.as_ref(), &query, at)
+                }
+            }
+        },
+        |entry: &MenuRow| entry.title.clone(),
+        move |entry: MenuRow| {
+            let text = item_text.clone();
+            let pick = entry.pick.clone();
+            let mut line = row()
+                .width(pct(100.0))
+                .height(px(30.0))
+                .gap(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .padding_xy(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .corner_radius(6.0)
+                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+                .focusable()
+                .accessible_label(entry.title.clone())
+                .child(icon(entry.icon, ColorToken::TEXT_MUTED, 14.0))
+                .child(label(entry.title.clone()).text_size(12.0))
+                .child(spacer().grow(1.0));
+            if !entry.detail.is_empty() {
+                line = line.child(
+                    label(entry.detail.clone())
+                        .text_size(10.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                );
+            }
+            if let Some(badge) = entry.badge {
+                line = line.child(
+                    label(badge)
+                        .text_size(10.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                );
+            }
+            line.on_press(move || {
+                let next = picked_text(&text.get().to_string(), &pick);
+                text.set(TextDocument::from(next.as_str()));
+            })
+        },
+    )
+    .column()
+    .gap(Size {
+        width: 0.0,
+        height: 2.0,
+    });
+    scroll(list).max_height(px(180.0))
+}
+
+/// Creates a handler for submitting the draft from the composer or shell.
+pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
+    let text = state.composer_text.clone();
+    let lines = state.transcript_lines.clone();
+    let rows = state.transcript_rows.clone();
+    let store = Rc::clone(&state.store);
+    let goal_open = state.goal_dialog_open.clone();
+    let swarm_open = state.swarm_dialog_open.clone();
+    let welcome = state.welcome_open.clone();
+    // Sends the draft, or steers the running turn when `steer` is set and
+    // the agent advertises it. A built-in slash command runs in the client
+    // first, as the egui shell's `run_builtin` did; the text stays when the
+    // command needed a session that is missing.
+    move |steer: bool| {
+        let prompt = text.get().to_string();
+        let trimmed = prompt.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut cleared = true;
+        {
+            let mut store = store.borrow_mut();
+            if let Some((name, args)) = builtin_command(&trimmed) {
+                match (name, args) {
+                    ("new", _) => {
+                        store.show_welcome();
+                        welcome.set(true);
+                    }
+                    _ if store.active_session().is_none() => {
+                        store.note(
+                            NoticeTone::Info,
+                            format!("/{name} needs a session; open one first"),
+                        );
+                        cleared = false;
+                    }
+                    ("plan", "on") => {
+                        store.enter_plan();
+                    }
+                    ("plan", "off") => {
+                        store.exit_plan();
+                    }
+                    ("plan", _) => {
+                        if store.plan_on() {
+                            store.exit_plan();
+                        } else {
+                            store.enter_plan();
+                        }
+                    }
+                    ("goal", "") => goal_open.set(true),
+                    ("goal", "clear") => {
+                        store.set_option("goal", "");
+                    }
+                    ("goal", goal) => {
+                        store.set_option("goal", goal);
+                    }
+                    ("swarm", "off") => {
+                        store.set_option("swarm", "off");
+                    }
+                    ("swarm", "on" | "") => {
+                        if store.prefs().confirm_swarm {
+                            swarm_open.set(true);
+                        } else {
+                            store.set_option("swarm", "on");
+                        }
+                    }
+                    ("swarm", task) => {
+                        store.set_option("swarm", "on");
+                        let _ = store.submit(task);
+                    }
+                    _ => {}
+                }
+            } else {
+                let running = store
+                    .active_session()
+                    .is_some_and(|session| session.running || session.in_turn);
+                let steer_ok = store.state().steer_available();
+                if store.active_id().is_none() && !store.pending_prompt() {
+                    store.open_with_prompt(&trimmed);
+                } else if steer && running && steer_ok {
+                    // An external session cannot steer, so the text
+                    // queues as a plain prompt instead.
+                    if store.steer(&trimmed).is_err() {
+                        let _ = store.submit(&trimmed);
+                    }
+                } else {
+                    let _ = store.submit(&trimmed);
+                }
+                if let Some(returned) = store.take_returned_prompt() {
+                    text.set(TextDocument::from(returned.as_str()));
+                    cleared = false;
+                }
+            }
+            lines.set(super::bridge::transcript_lines_from_store(&store));
+            rows.set(super::bridge::transcript_rows_from_store(&store));
+        }
+        if cleared {
+            text.set(TextDocument::default());
+        }
+    }
+}
+
 /// Builds the composer: a progress chip, the bordered prompt box with its
 /// toolbar, and the key hint strip. The column is centered in the chat pane
 /// and never wider than [`COMPOSER_MAX_WIDTH`].
 #[must_use]
 pub fn composer(state: &AppState) -> impl IntoElement {
     let text = state.composer_text.clone();
-    let lines = state.transcript_lines.clone();
     let rows = state.transcript_rows.clone();
     let store = Rc::clone(&state.store);
 
-    let send = Rc::new({
-        let text = text.clone();
-        let lines = lines.clone();
-        let rows = rows.clone();
-        let store = Rc::clone(&store);
-        move || {
-            let prompt = text.get().to_string();
-            if prompt.trim().is_empty() {
-                return;
-            }
-            {
-                let mut store = store.borrow_mut();
-                store.prompt(&prompt);
-                lines.set(super::bridge::transcript_lines_from_store(&store));
-                rows.set(super::bridge::transcript_rows_from_store(&store));
-            }
-            text.set(TextDocument::default());
-        }
-    });
+    let send = Rc::new(submit_handler(state));
+
+    let placeholder_store = Rc::clone(&store);
+    let placeholder_rows = rows.clone();
+    let placeholder = move || {
+        let _ = placeholder_rows.get();
+        let data = placeholder_store.borrow();
+        let running = data
+            .active_session()
+            .is_some_and(|session| session.running || session.in_turn);
+        let approval = !data.active_asks().is_empty();
+        composer_placeholder(running, data.swarm_on(), data.plan_on(), approval)
+    };
 
     let input_send = Rc::clone(&send);
+    let input_store = Rc::clone(&store);
+    let shortcuts = state.shortcuts();
+    let refresh_modes = rows.clone();
     let input = text_area_document(text.clone())
         .focus_target(&state.composer_focus)
-        .placeholder(COMPOSER_PLACEHOLDER)
+        .placeholder(placeholder)
         .min_lines(2)
         .on_key_first(move |event| {
-            if event.pressed
-                && event.key == Key::Enter
-                && event.modifiers.control
-                && !event.modifiers.shift
-            {
-                input_send();
+            if !event.pressed {
+                return Handled::No;
+            }
+            let modifiers = event.modifiers;
+            let secondary = modifiers.control || modifiers.meta;
+            if event.key == Key::Tab && modifiers.shift && !secondary && !modifiers.alt {
+                if !event.repeat {
+                    shortcuts.run("cycle-mode");
+                    refresh_modes.set(super::bridge::transcript_rows_from_store(
+                        &input_store.borrow(),
+                    ));
+                }
+                return Handled::Yes;
+            }
+            if event.key != Key::Enter || modifiers.shift || modifiers.alt {
+                return Handled::No;
+            }
+            let enter_sends = input_store.borrow().prefs().enter_sends;
+            if secondary || enter_sends {
+                if !event.repeat {
+                    input_send(secondary && enter_sends);
+                }
                 return Handled::Yes;
             }
             Handled::No
@@ -223,7 +679,14 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         let _ = model_rows.get();
         let data = model_store.borrow();
         let catalog = data.models();
-        super::pickers::model_pill_label(data.composer_option("model").as_ref(), catalog)
+        let thinking = data
+            .composer_option("thinking")
+            .map(|option| option.current_value);
+        super::pickers::model_pill_label(
+            data.composer_option("model").as_ref(),
+            catalog,
+            thinking.as_deref(),
+        )
     };
     let cost_store = Rc::clone(&store);
     let cost_rows = rows.clone();
@@ -239,6 +702,14 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     // The gauge hangs off its ring. A local flag mirrors the shared signal
     // so a press outside the card closes it, as a picker's flag does.
     let gauge_open = open_signal_from(state.gauge_open.clone());
+    let fuel_store = {
+        let store = Rc::clone(&store);
+        let rows = rows.clone();
+        move || {
+            let _ = rows.get();
+            store.borrow().prefs().fuel
+        }
+    };
     let gauge_view_store = Rc::clone(&store);
     let gauge_view_rows = rows.clone();
     let gauge_view = move || {
@@ -299,6 +770,29 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let model_view = move || model_picker(&model_handles, model_close.clone()).into_any();
 
     let button_send = Rc::clone(&send);
+    let button_store = Rc::clone(&store);
+    let button_text = text.clone();
+    let button_rows = rows.clone();
+    let button_running = {
+        let store = button_store.clone();
+        let rows = button_rows.clone();
+        move || {
+            let _ = rows.get();
+            store
+                .borrow()
+                .active_session()
+                .is_some_and(|session| session.running || session.in_turn)
+        }
+    };
+    let button_empty = {
+        let text = button_text.clone();
+        move || text.get().to_string().trim().is_empty()
+    };
+    let stop_running = button_running.clone();
+    let stop_empty = button_empty.clone();
+    let stop_store = Rc::clone(&store);
+    let send_running = button_running.clone();
+    let send_empty = button_empty.clone();
     let toolbar = row()
         .width(pct(100.0))
         .height(px(SEND_D))
@@ -313,7 +807,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .height(px(SQUARE_BTN))
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
-                .background(ColorToken::SURFACE_HOVER)
+                .background(super::kage_palette::KAGE_FILL)
                 .corner_radius(14.0)
                 .focusable()
                 .accessible_label("Attach")
@@ -366,7 +860,15 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 )
                 .on_press({
                     let gauge = gauge_open.clone();
-                    move || gauge.set(!gauge.get())
+                    let fuel = fuel_store.clone();
+                    move || {
+                        // The Context gauge preference decides whether the
+                        // ring opens the gauge at all, as in the egui shell.
+                        if !fuel() {
+                            return;
+                        }
+                        gauge.set(!gauge.get());
+                    }
                 })
                 .overlay_in(
                     Layer::Popup,
@@ -397,13 +899,59 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .height(px(SQUARE_BTN))
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
-                .background(ColorToken::SURFACE_HOVER)
+                .background({
+                    let empty = send_empty.clone();
+                    move || {
+                        smudge::core::theme::ColorValue::from(if empty() {
+                            super::kage_palette::KAGE_SEND_BG_OFF
+                        } else {
+                            super::kage_palette::KAGE_SEND_BG
+                        })
+                    }
+                })
                 .corner_radius(14.0)
                 .focusable()
-                .accessible_label("Send")
-                .child(icon("arrow-up", ColorToken::TEXT, 14.0))
-                .on_press(move || button_send()),
+                .role(smudge::core::semantics::Role::Button)
+                .accessible_label("Send or interrupt")
+                .child(show(move || stop_running() && stop_empty(), {
+                    let store = Rc::clone(&stop_store);
+                    move || {
+                        panel()
+                            .width(px(14.0))
+                            .height(px(14.0))
+                            .focusable()
+                            .accessible_label("Interrupt")
+                            .child(icon("pause", super::kage_palette::KAGE_SEND_ICON, 14.0))
+                            .on_press({
+                                let store = Rc::clone(&store);
+                                move || {
+                                    store.borrow_mut().cancel();
+                                }
+                            })
+                            .into_any()
+                    }
+                }))
+                .child(show(
+                    move || !(send_running() && send_empty()),
+                    move || icon("arrow-up", super::kage_palette::KAGE_SEND_ICON, 14.0).into_any(),
+                ))
+                .on_press(move || button_send(false)),
         );
+
+    let hint_store = Rc::clone(&store);
+    let hint_rows = rows.clone();
+    let hint_armed = state.esc_armed.clone();
+    let hint = move || {
+        let _ = hint_rows.get();
+        let data = hint_store.borrow();
+        let running = data
+            .active_session()
+            .is_some_and(|session| session.running || session.in_turn);
+        let steer_available = data.state().steer_available();
+        let enter_sends = data.prefs().enter_sends;
+        let armed = hint_armed.get().is_some_and(|at| at.elapsed() < ESC_WINDOW);
+        composer_hint(enter_sends, running, steer_available, armed)
+    };
 
     column()
         .width(pct(100.0))
@@ -467,15 +1015,16 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                             height: 6.0,
                         })
                         .padding(px(10.0))
-                        .background(ColorToken::SURFACE)
+                        .background(super::kage_palette::KAGE_COMPOSER_BG)
                         .border(1.0)
                         .border_color(COMPOSER_BORDER)
                         .corner_radius(10.0)
+                        .child(suggestion_menu(state))
                         .child(input)
                         .child(toolbar),
                 )
                 .child(
-                    label(COMPOSER_HINT)
+                    label(hint)
                         .text_size(11.0)
                         .text_color(ColorToken::TEXT_MUTED),
                 ),
@@ -789,7 +1338,7 @@ pub fn active_chips(
 /// are all dark and the stats say `unknown` instead of a fabricated zero.
 #[must_use]
 pub fn gauge_view(
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<super::bridge::TranscriptRow>>,
     compact_label: &str,
     compact_note: &str,
@@ -938,7 +1487,16 @@ pub fn gauge_view(
                     height: 0.0,
                 })
                 .child(button(compact_label).on_press(move || {
-                    compact_store.borrow_mut().compact();
+                    let running = {
+                        let data = compact_store.borrow();
+                        data.active_session()
+                            .is_some_and(|session| session.running || session.in_turn)
+                    };
+                    // The engine compacts on its own during a run; a manual
+                    // compact waits for the turn to end.
+                    if !running {
+                        compact_store.borrow_mut().compact();
+                    }
                 }))
                 .child(
                     label(compact_note)

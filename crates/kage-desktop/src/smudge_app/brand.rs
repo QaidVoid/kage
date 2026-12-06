@@ -9,7 +9,8 @@
 //! black when the document carries no `color`, so the bytes are rewritten
 //! to white once, then the theme token multiplies onto the alpha coverage.
 
-use smudge::image::ImageSource;
+use smudge::image::{ImageSource, load_image_bytes};
+use smudge::prelude::{Element, ImageView, image, px};
 
 /// The brand mark's longest side in logical pixels, as the sidebar draws it.
 pub const MARK_SIZE: f32 = 16.0;
@@ -93,9 +94,11 @@ pub fn icon_path(name: &str) -> &'static str {
         "target" => "../../assets/icons/target.svg",
         "star-off" => "../../assets/icons/star-off.svg",
         "square-terminal" => "../../assets/icons/square-terminal.svg",
+        "pause" => "../../assets/icons/pause.svg",
         "globe" => "../../assets/icons/globe.svg",
         "waypoints" => "../../assets/icons/waypoints.svg",
         "pin" => "../../assets/icons/pin.svg",
+        "pin-off" => "../../assets/icons/pin-off.svg",
         "server" => "../../assets/icons/server.svg",
         "slash" => "../../assets/icons/slash.svg",
         "at-sign" => "../../assets/icons/at-sign.svg",
@@ -151,9 +154,11 @@ pub fn icon_bytes(name: &str) -> Vec<u8> {
         "target" => tinted(include_bytes!("../../assets/icons/target.svg")),
         "star-off" => tinted(include_bytes!("../../assets/icons/star-off.svg")),
         "square-terminal" => tinted(include_bytes!("../../assets/icons/square-terminal.svg")),
+        "pause" => tinted(include_bytes!("../../assets/icons/pause.svg")),
         "globe" => tinted(include_bytes!("../../assets/icons/globe.svg")),
         "waypoints" => tinted(include_bytes!("../../assets/icons/waypoints.svg")),
         "pin" => tinted(include_bytes!("../../assets/icons/pin.svg")),
+        "pin-off" => tinted(include_bytes!("../../assets/icons/pin-off.svg")),
         "server" => tinted(include_bytes!("../../assets/icons/server.svg")),
         "slash" => tinted(include_bytes!("../../assets/icons/slash.svg")),
         "at-sign" => tinted(include_bytes!("../../assets/icons/at-sign.svg")),
@@ -186,4 +191,19 @@ pub fn mark_image() -> ImageSource {
 #[must_use]
 pub fn icon_image(name: &str) -> ImageSource {
     smudge::image::load_svg_bytes(icon_bytes(name), ICON_RASTER_PX)
+}
+
+/// The nekomata with a circling lantern, sized to the given logical width.
+///
+/// Mount only while busy. Smudge plays the embedded APNG on the app's clock,
+/// cancels its timer when unmounted, and shows the still under reduced motion.
+/// `scripts/working_mark.py` derives the orbit from the shadow SVG.
+#[must_use]
+pub fn working_mark(size: f32) -> Element<ImageView> {
+    image(load_image_bytes(
+        include_bytes!("../../assets/brand/kage-mark-working.png").as_slice(),
+    ))
+    .width(px(size))
+    .height(px(size * 84.0 / 88.0))
+    .shrink(0.0)
 }

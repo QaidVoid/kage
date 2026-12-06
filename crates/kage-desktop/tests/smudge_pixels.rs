@@ -83,7 +83,7 @@ fn a_dark_frame_is_non_empty_and_stable_across_two_runs() {
         "the surface holds one RGBA pixel per physical pixel"
     );
     assert!(
-        pixels.chunks_exact(4).any(|pixel| pixel[3] != 0),
+        pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0),
         "the frame painted something opaque"
     );
     assert!(!png.is_empty(), "the frame encodes to a PNG");
@@ -107,7 +107,7 @@ fn a_light_frame_is_non_empty_and_differs_from_the_dark_one() {
         "the light surface holds one RGBA pixel per physical pixel"
     );
     assert!(
-        light.chunks_exact(4).any(|pixel| pixel[3] != 0),
+        light.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0),
         "the light frame painted something opaque"
     );
     assert!(!light_png.is_empty());

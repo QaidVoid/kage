@@ -13,13 +13,15 @@ use std::rc::Rc;
 
 use kage_client::wire::{ModelProvider, SessionConfigOption, SessionConfigSelectOption};
 use smudge::core::element::{Layer, Placement, Value};
+use smudge::core::geometry::Rect;
+use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::prelude::*;
 use smudge::widgets::Toast;
 
+use super::StoreCell;
 use super::brand;
 use super::bridge::AppState;
 use super::composer;
-use crate::store::Store;
 
 /// The name of the plus menu, as [`AppState::picker_open`] stores it.
 pub const PICKER_PLUS: &str = "plus";
@@ -275,7 +277,7 @@ pub const CACHE_NOTE: &str =
     "Switching the model or thinking level mid-session invalidates the prompt cache.";
 
 /// One model row: the value to set and the label shown in the picker.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelPickerRow {
     /// The `provider/model` value the engine takes.
     pub id: String,
@@ -283,6 +285,14 @@ pub struct ModelPickerRow {
     pub name: String,
     /// The provider's display name.
     pub provider: String,
+    /// The context window in tokens, when the catalog knows it.
+    pub context: Option<u64>,
+    /// USD per million input and output tokens, when known.
+    pub cost: Option<(f64, f64)>,
+    /// The thinking levels the model accepts; empty when it does not think.
+    pub thinking: Vec<String>,
+    /// Whether the model reads images.
+    pub images: bool,
 }
 
 impl ModelPickerRow {
@@ -323,6 +333,10 @@ pub fn model_rows(
                 id,
                 name: choice.name.clone(),
                 provider,
+                context: None,
+                cost: None,
+                thinking: Vec::new(),
+                images: false,
             });
         }
     }
@@ -336,6 +350,13 @@ pub fn model_rows(
                     id: entry.id.clone(),
                     name: entry.name.clone(),
                     provider: provider.name.clone(),
+                    context: entry.context,
+                    cost: match (entry.input_cost, entry.output_cost) {
+                        (Some(input), Some(output)) => Some((input, output)),
+                        _ => None,
+                    },
+                    thinking: entry.thinking.clone(),
+                    images: entry.images,
                 });
             }
         }
@@ -356,6 +377,50 @@ pub fn model_rows(
     rows.into_iter()
         .filter(|row| row.matches(&needle))
         .collect()
+}
+
+/// A context window in the short form the picker uses: 200k, 1M.
+#[must_use]
+pub fn window_size(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        let millions = tokens as f64 / 1_000_000.0;
+        if (millions - millions.round()).abs() < 0.05 {
+            format!("{}M", millions.round() as i64)
+        } else {
+            format!("{millions:.1}M")
+        }
+    } else if tokens >= 1_000 {
+        format!("{}k", tokens / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// The metadata chips a model row trails: price, context window and
+/// image support.
+#[must_use]
+pub fn model_meta(row: &ModelPickerRow) -> Vec<String> {
+    let mut chips = Vec::new();
+    if let Some((input, output)) = row.cost {
+        chips.push(format!("${input:.1}/${output:.1}"));
+    }
+    if let Some(context) = row.context {
+        chips.push(window_size(context));
+    }
+    if row.images {
+        chips.push("images".to_owned());
+    }
+    chips
+}
+
+/// Whether `model` accepts the thinking level `level`. A row the catalog
+/// does not know, or a model that lists no levels, accepts every level the
+/// option offers.
+#[must_use]
+pub fn level_accepted(rows: &[ModelPickerRow], model: &str, level: &str) -> bool {
+    rows.iter()
+        .find(|row| row.id == model)
+        .is_none_or(|row| row.thinking.is_empty() || row.thinking.iter().any(|l| l == level))
 }
 
 /// The two-letter provider tile a row leads with, from its display name.
@@ -473,6 +538,7 @@ fn search_field_with_tail(
     query: RwSignal<String>,
     hint: &'static str,
     tail: impl IntoElement,
+    on_key: impl FnMut(&KeyEvent) -> Handled + 'static,
 ) -> Element<Panel> {
     row()
         .width(pct(100.0))
@@ -495,14 +561,10 @@ fn search_field_with_tail(
                 .grow(1.0)
                 .height(px(28.0))
                 .background(Color::TRANSPARENT)
-                .autofocus(),
+                .autofocus()
+                .on_key_first(on_key),
         )
         .child(tail)
-}
-
-/// The search field's hint, shared by the mode and model pickers.
-fn search_field(query: RwSignal<String>, hint: &'static str) -> Element<Panel> {
-    search_field_with_tail(query, hint, row())
 }
 
 /// A small key cap, as the search row and plus rows draw it.
@@ -537,7 +599,7 @@ fn list_row(
     tint: ColorToken,
     label_text: impl Into<Value<String>>,
     description: impl Into<Value<String>>,
-    active: bool,
+    highlighted: impl Fn() -> bool + 'static,
     height: f32,
     tail: impl IntoElement,
 ) -> Element<Panel> {
@@ -554,11 +616,7 @@ fn list_row(
             width: ROW_PAD,
             height: 0.0,
         })
-        .background(if active {
-            ColorToken::SURFACE_HOVER
-        } else {
-            ColorToken::SURFACE
-        })
+        .background(move || picker_row_fill(highlighted()))
         .hover(|style| style.background(ColorToken::SURFACE_HOVER))
         .corner_radius(7.0)
         .child(icon_circle(icon_name, tint, 26.0))
@@ -581,6 +639,15 @@ fn list_row(
         )
         .child(spacer().grow(1.0))
         .child(tail)
+}
+
+/// The fill distinguishes the keyboard selection from the checked value.
+fn picker_row_fill(highlighted: bool) -> smudge::core::theme::ColorValue {
+    if highlighted {
+        ColorToken::SURFACE_HOVER.into()
+    } else {
+        ColorToken::SURFACE.into()
+    }
 }
 
 /// The six small policy dots a permission mode row carries.
@@ -628,12 +695,12 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         let item_store = Rc::clone(&store);
         let item_toasts = toasts.clone();
         let item_close = close.clone();
-        let note = if item.label == "Files" {
-            "File attachments are not wired to this store"
-        } else if item.label == "Mention" {
-            "Type @ in the composer to mention a file"
-        } else {
-            "Type / in the composer for commands"
+        let item_text = state.composer_text.clone();
+        let item_focus = state.composer_focus.clone();
+        let seed = match item.label {
+            "Mention" => Some("@"),
+            "Commands" => Some("/"),
+            _ => None,
         };
         list = list.child(
             panel()
@@ -648,15 +715,32 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                     ColorToken::TEXT_MUTED,
                     item.label,
                     item.description,
-                    false,
+                    || false,
                     LIST_ROW_H,
                     keycap(item.keycap),
                 ))
                 .on_press(move || {
-                    let _ = &item_store;
-                    item_toasts.show_toast(
-                        Toast::new(note).kind(super::overlays::NoticeTone::Info.toast_kind()),
-                    );
+                    match seed {
+                        Some(token) => {
+                            // Append the token to the draft and put the
+                            // caret's field in front, as the egui shell
+                            // seeded its mention and slash rows.
+                            let mut text = item_text.get().to_string();
+                            if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                                text.push(' ');
+                            }
+                            text.push_str(token);
+                            item_text.set(smudge::text::TextDocument::from(text.as_str()));
+                            item_focus.request_focus(None);
+                        }
+                        None => {
+                            let _ = &item_store;
+                            item_toasts.show_toast(
+                                Toast::new("File attachments are not wired to this store")
+                                    .kind(super::overlays::NoticeTone::Info.toast_kind()),
+                            );
+                        }
+                    }
                     item_close.set(false);
                 }),
         );
@@ -682,7 +766,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                     ColorToken::TEXT_MUTED,
                     item.label,
                     item.description,
-                    false,
+                    || false,
                     LIST_ROW_H,
                     if item.keycap.is_empty() {
                         row().into_any()
@@ -702,10 +786,14 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                             }
                         }
                         "Swarm" => {
-                            if store.borrow().swarm_on() {
-                                store.borrow_mut().set_option("swarm", "off");
-                            } else {
+                            let mut data = store.borrow_mut();
+                            if data.swarm_on() {
+                                data.set_option("swarm", "off");
+                            } else if data.prefs().confirm_swarm {
+                                drop(data);
                                 swarm_open.set(true);
+                            } else {
+                                data.set_option("swarm", "on");
                             }
                         }
                         _ => {}
@@ -725,15 +813,42 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     let query = state.picker_query.clone();
     let options = store.borrow().composer_option("mode");
     let active = store.borrow().permission_mode().unwrap_or_default();
-    let grid_mode = active.clone();
+    // The highlighted row, moved by the arrow keys and described by the
+    // policy grid, so a mode can be previewed before it is applied.
+    let hovered = RwSignal::new(0usize);
+    let reset_query = query.clone();
+    let reset_highlight = hovered.clone();
+    RenderEffect::new(move || {
+        let _ = reset_query.get();
+        reset_highlight.set(0);
+    });
+    let grid_mode = {
+        let hovered = hovered.clone();
+        let active = active.clone();
+        let options = options.clone();
+        let query = query.clone();
+        move || {
+            let rows = options
+                .as_ref()
+                .map(|option| mode_rows(&option.options, &picker_query(&query.get())))
+                .unwrap_or_default();
+            rows.get(hovered.get())
+                .map(|row| row.value.clone())
+                .unwrap_or_else(|| active.clone())
+        }
+    };
 
     // `for_each` keeps the list live: typing in the search field recomputes
     // the rows without rebuilding the field or losing its focus. The list
-    // is a column of full-width rows, so they stack vertically.
+    // is a column of full-width rows, so they stack vertically. Each row is
+    // keyed by its index, so a hover or an arrow key can name the row the
+    // policy grid should describe.
     let items_query = query.clone();
     let items_options = options.clone();
     let picked_store = Rc::clone(&store);
     let picked_close = close.clone();
+    let picked_focus = state.composer_focus.clone();
+    let row_hovered = hovered.clone();
     let list = for_each(
         move || {
             let needle = picker_query(&items_query.get());
@@ -741,9 +856,12 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 .as_ref()
                 .map(|option| mode_rows(&option.options, &needle))
                 .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .collect::<Vec<_>>()
         },
-        |choice| choice.value.clone(),
-        move |choice| {
+        |(index, choice)| (*index, choice.value.clone()),
+        move |(index, choice)| {
             let value = choice.value.clone();
             let name = choice.name.clone();
             let description = choice.description.clone().unwrap_or_default();
@@ -751,8 +869,12 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             let tint = mode_token(&value);
             let picked = Rc::clone(&picked_store);
             let picked_close = picked_close.clone();
+            let picked_focus = picked_focus.clone();
             let icon_name = mode_icon_name(&value);
             let dots_mode = value.clone();
+            let row_hover = row_hovered.clone();
+            let row_highlight = row_hovered.clone();
+            let row_reveal = row_hovered.clone();
             panel()
                 .width(pct(100.0))
                 .height(px(MODE_ROW_H))
@@ -760,12 +882,15 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 .accessible_label(name.clone())
                 .focusable()
                 .corner_radius(7.0)
+                .reveal(move || {
+                    (row_reveal.get() == index).then(|| Rect::new(0.0, 0.0, 1.0, MODE_ROW_H))
+                })
                 .child(list_row(
                     icon_name,
                     tint,
                     name.clone(),
                     description,
-                    is_active,
+                    move || row_highlight.get() == index,
                     MODE_ROW_H,
                     row()
                         .gap(Size {
@@ -779,38 +904,97 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                             || icon("check", ColorToken::ACCENT, 14.0),
                         )),
                 ))
+                .on_hover(move |over| {
+                    if over {
+                        row_hover.set(index);
+                    }
+                })
                 .on_press(move || {
                     picked.borrow_mut().set_permission(&value);
                     picked_close.set(false);
+                    picked_focus.request_focus(None);
                 })
         },
     )
     .column()
     .width(pct(100.0));
 
-    // The policy grid describes the active mode in three columns of two
-    // rows. The words share the mode's verdict table with the dots.
-    let mut grid = grid([Track::Fr(1.0), Track::Fr(1.0), Track::Fr(1.0)])
-        .width(pct(100.0))
-        .gap(Size {
-            width: 6.0,
-            height: 4.0,
-        });
-    for (kind, word, tint) in policy_grid(&grid_mode) {
-        grid = grid.child(
-            column()
+    // The keys the picker answers while its query holds the keyboard: the
+    // highlight steps, Enter applies the highlighted row, Escape closes.
+    let key_rows = options.clone();
+    let key_query = query.clone();
+    let key_hovered = hovered.clone();
+    let key_store = Rc::clone(&store);
+    let key_close = close.clone();
+    let key_focus = state.composer_focus.clone();
+    let on_key = move |event: &KeyEvent| {
+        if !event.pressed {
+            return Handled::No;
+        }
+        if !matches!(
+            event.key,
+            Key::ArrowUp | Key::ArrowDown | Key::Enter | Key::Escape
+        ) {
+            return Handled::No;
+        }
+        let rows = key_rows
+            .as_ref()
+            .map(|option| mode_rows(&option.options, &picker_query(&key_query.get())))
+            .unwrap_or_default();
+        match event.key {
+            Key::ArrowUp | Key::ArrowDown => {
+                let delta = if event.key == Key::ArrowUp { -1 } else { 1 };
+                key_hovered.set(step_highlight(key_hovered.get(), rows.len(), delta));
+                Handled::Yes
+            }
+            Key::Enter => {
+                if !event.repeat
+                    && let Some(row) = rows.get(key_hovered.get())
+                {
+                    key_store.borrow_mut().set_permission(&row.value);
+                    key_close.set(false);
+                    key_focus.request_focus(None);
+                }
+                Handled::Yes
+            }
+            Key::Escape => {
+                key_close.set(false);
+                key_focus.request_focus(None);
+                Handled::Yes
+            }
+            _ => Handled::No,
+        }
+    };
+
+    let policy = for_each(
+        move || vec![grid_mode()],
+        String::clone,
+        move |mode| {
+            let mut grid = grid([Track::Fr(1.0), Track::Fr(1.0), Track::Fr(1.0)])
+                .width(pct(100.0))
                 .gap(Size {
-                    width: 0.0,
-                    height: 1.0,
-                })
-                .child(
-                    label(kind)
-                        .text_size(9.0)
-                        .text_color(ColorToken::TEXT_MUTED),
-                )
-                .child(label(word).text_size(10.5).text_color(tint)),
-        );
-    }
+                    width: 6.0,
+                    height: 4.0,
+                });
+            for (kind, word, tint) in policy_grid(&mode) {
+                grid = grid.child(
+                    column()
+                        .gap(Size {
+                            width: 0.0,
+                            height: 1.0,
+                        })
+                        .child(
+                            label(kind)
+                                .text_size(9.0)
+                                .text_color(ColorToken::TEXT_MUTED),
+                        )
+                        .child(label(word).text_size(10.5).text_color(tint)),
+                );
+            }
+            grid
+        },
+    )
+    .width(pct(100.0));
 
     card(MODE_W, "Permission mode")
         .gap(Size {
@@ -821,6 +1005,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             query.clone(),
             "Permission mode",
             keycap("Shift Tab"),
+            on_key,
         ))
         .child(separator())
         .child(
@@ -860,7 +1045,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                     width: 12.0,
                     height: 0.0,
                 })
-                .child(grid)
+                .child(policy)
                 .child(
                     label(POLICY_NOTE)
                         .text_size(10.5)
@@ -893,34 +1078,91 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         .map(|option| option.current_value.clone())
         .unwrap_or_default();
 
-    // The list follows the search field, and each row is keyed by its id,
-    // so typing neither rebuilds the field nor loses its focus.
-    let items_query = query.clone();
-    let items_option = option.clone();
-    let items_catalog = catalog.clone();
-    let items_starred = starred.clone();
+    let model_choices = {
+        let query = query.clone();
+        let option = option.clone();
+        let catalog = catalog.clone();
+        let starred = starred.clone();
+        move || {
+            model_rows(
+                option.as_ref(),
+                catalog.as_deref(),
+                &starred,
+                &picker_query(&query.get()),
+            )
+        }
+    };
+    let highlight = RwSignal::new(0usize);
+    {
+        let query = query.clone();
+        let choices = model_choices.clone();
+        let current = current.clone();
+        let highlight = highlight.clone();
+        RenderEffect::new(move || {
+            let at = if query.get().is_empty() {
+                choices()
+                    .iter()
+                    .position(|row| row.id == current)
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            highlight.set(at);
+        });
+    }
+    let on_key = {
+        let choices = model_choices.clone();
+        let highlight = highlight.clone();
+        let store = Rc::clone(&store);
+        let close = close.clone();
+        let focus = state.composer_focus.clone();
+        move |event: &KeyEvent| {
+            if !event.pressed {
+                return Handled::No;
+            }
+            match event.key {
+                Key::ArrowUp | Key::ArrowDown => {
+                    let delta = if event.key == Key::ArrowUp { -1 } else { 1 };
+                    highlight.set(step_highlight(highlight.get(), choices().len(), delta));
+                }
+                Key::Enter => {
+                    if !event.repeat
+                        && let Some(row) = choices().get(highlight.get())
+                    {
+                        store.borrow_mut().set_option("model", &row.id);
+                        close.set(false);
+                        focus.request_focus(None);
+                    }
+                }
+                Key::Escape => {
+                    close.set(false);
+                    focus.request_focus(None);
+                }
+                _ => return Handled::No,
+            }
+            Handled::Yes
+        }
+    };
+
     let choose_store = Rc::clone(&store);
     let rows_store = Rc::clone(&store);
     let rows_close = close.clone();
+    let rows_focus = state.composer_focus.clone();
+    let empty_choices = model_choices.clone();
     let list = for_each(
         move || {
-            let needle = picker_query(&items_query.get());
-            let rows = model_rows(
-                items_option.as_ref(),
-                items_catalog.as_deref(),
-                &items_starred,
-                &needle,
-            );
             let mut seen = std::collections::HashSet::new();
-            rows.into_iter()
-                .map(|row| {
+            model_choices()
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| {
                     let header = seen.insert(row.provider.clone());
-                    (row, header)
+                    (index, row, header)
                 })
                 .collect::<Vec<_>>()
         },
-        |(row, _)| row.id.clone(),
-        move |(choice, header)| {
+        |(index, row, header)| (*index, row.id.clone(), *header),
+        move |(index, choice, header)| {
             let id = choice.id.clone();
             let name = choice.name.clone();
             let short_id = model_short_id(&id).to_owned();
@@ -932,6 +1174,10 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             let star_id = id.clone();
             let choose_store = Rc::clone(&choose_store);
             let choose_close = rows_close.clone();
+            let choose_focus = rows_focus.clone();
+            let row_highlight = highlight.clone();
+            let row_reveal = highlight.clone();
+            let hover_highlight = highlight.clone();
             let star_name = star_label(&name, is_starred);
             let row = panel()
                 .width(pct(100.0))
@@ -940,6 +1186,14 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .accessible_label(name.clone())
                 .focusable()
                 .corner_radius(7.0)
+                .reveal(move || {
+                    (row_reveal.get() == index).then(|| Rect::new(0.0, 0.0, 1.0, LIST_ROW_H))
+                })
+                .on_hover(move |over| {
+                    if over {
+                        hover_highlight.set(index);
+                    }
+                })
                 .child(
                     panel()
                         .row()
@@ -954,11 +1208,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                             width: ROW_PAD,
                             height: 0.0,
                         })
-                        .background(if is_current {
-                            ColorToken::SURFACE_HOVER
-                        } else {
-                            ColorToken::SURFACE
-                        })
+                        .background(move || picker_row_fill(row_highlight.get() == index))
                         .hover(|style| style.background(ColorToken::SURFACE_HOVER))
                         .corner_radius(7.0)
                         .child(
@@ -1002,9 +1252,22 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                         )),
                                 )
                                 .child(
-                                    label(short_id)
-                                        .text_size(10.5)
-                                        .text_color(ColorToken::TEXT_MUTED),
+                                    row()
+                                        .gap(Size {
+                                            width: 5.0,
+                                            height: 0.0,
+                                        })
+                                        .align_items(Align::Center)
+                                        .child(
+                                            label(short_id)
+                                                .text_size(10.5)
+                                                .text_color(ColorToken::TEXT_MUTED),
+                                        )
+                                        .children(model_meta(&choice).into_iter().map(|chip| {
+                                            label(chip)
+                                                .text_size(9.5)
+                                                .text_color(ColorToken::TEXT_MUTED)
+                                        })),
                                 ),
                         )
                         .child(spacer().grow(1.0))
@@ -1030,6 +1293,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .on_press(move || {
                     choose_store.borrow_mut().set_option("model", &id);
                     choose_close.set(false);
+                    choose_focus.request_focus(None);
                 });
             column()
                 .gap(Size {
@@ -1047,9 +1311,21 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
     .column()
     .width(pct(100.0));
 
+    let loading = catalog.is_none() && option.is_none();
+    let empty = show(
+        move || empty_choices().is_empty(),
+        move || {
+            label(if loading {
+                "Loading models..."
+            } else {
+                "No models match"
+            })
+            .text_color(ColorToken::TEXT_MUTED)
+        },
+    );
+
     // The thinking foot: two side-by-side segments, a note and a button.
     let thinking_store = Rc::clone(&store);
-    let think_close = close.clone();
     let mut think_row = row().width(pct(100.0)).gap(Size {
         width: 6.0,
         height: 0.0,
@@ -1060,7 +1336,6 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             let on = value == level;
             let label_text = level_label(choice);
             let store = Rc::clone(&thinking_store);
-            let close = think_close.clone();
             let value_for_press = value.clone();
             think_row = think_row.child(
                 button("")
@@ -1085,12 +1360,13 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                     )
                     .on_press(move || {
                         store.borrow_mut().set_option("thinking", &value_for_press);
-                        close.set(false);
                     }),
             );
         }
     }
     let manage_close = close.clone();
+    let manage_settings = state.settings_open.clone();
+    let manage_section = state.settings_section.clone();
     let manage = button("")
         .height(px(28.0))
         .align_self(Align::Start)
@@ -1104,16 +1380,31 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         .accessible_label("Manage providers")
         .child(icon("settings", ColorToken::TEXT_MUTED, 14.0))
         .child(label("Manage providers").text_size(11.0))
-        .on_press(move || manage_close.set(false));
+        .on_press(move || {
+            manage_close.set(false);
+            // The provider rows and their forms live on the Providers page.
+            manage_section.set(2);
+            manage_settings.set(true);
+        });
 
     card(MODEL_W, "Models")
         .gap(Size {
             width: 0.0,
             height: 4.0,
         })
-        .child(search_field(query, "Search models..."))
+        .child(search_field_with_tail(
+            query,
+            "Search models...",
+            row(),
+            on_key,
+        ))
         .child(separator())
-        .child(scroll(list).height(px(PICKER_LIST_H)))
+        .child(
+            column()
+                .height(px(PICKER_LIST_H))
+                .child(scroll(list))
+                .child(empty),
+        )
         .child(separator())
         .child(
             column()
@@ -1150,7 +1441,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
 #[derive(Clone)]
 pub struct PickerState {
     /// The store behind every row.
-    pub store: Rc<RefCell<Store>>,
+    pub store: Rc<StoreCell>,
     /// The toast handle for rows with no store method.
     pub toasts: smudge::widgets::Toasts,
     /// Which picker shows.
@@ -1161,6 +1452,14 @@ pub struct PickerState {
     pub goal_dialog_open: RwSignal<bool>,
     /// The swarm confirmation's visibility, opened by the Swarm row.
     pub swarm_dialog_open: RwSignal<bool>,
+    /// The composer draft, seeded by the Mention and Commands rows.
+    pub composer_text: RwSignal<smudge::text::TextDocument>,
+    /// The composer's focus destination, so a seeded token lands in it.
+    pub composer_focus: smudge::core::element::FocusTarget,
+    /// The settings dialog's visibility, opened by Manage providers.
+    pub settings_open: RwSignal<bool>,
+    /// The settings section it opens on.
+    pub settings_section: RwSignal<usize>,
 }
 
 impl PickerState {
@@ -1174,6 +1473,10 @@ impl PickerState {
             picker_query: state.picker_query.clone(),
             goal_dialog_open: state.goal_dialog_open.clone(),
             swarm_dialog_open: state.swarm_dialog_open.clone(),
+            composer_text: state.composer_text.clone(),
+            composer_focus: state.composer_focus.clone(),
+            settings_open: state.settings_open.clone(),
+            settings_section: state.settings_section.clone(),
         }
     }
 }
@@ -1230,6 +1533,7 @@ pub fn picker_overlays(state: &AppState) -> AnyElement {
 pub fn model_pill_label(
     option: Option<&SessionConfigOption>,
     catalog: Option<&[ModelProvider]>,
+    thinking: Option<&str>,
 ) -> String {
     let Some(option) = option else {
         return "default".to_owned();
@@ -1262,7 +1566,13 @@ pub fn model_pill_label(
                 tail.to_owned()
             }
         });
-    format!("{name} \u{b7} auto")
+    match thinking {
+        Some(level) if !level.is_empty() => {
+            let shown = if level == "default" { "auto" } else { level };
+            format!("{name} \u{b7} {shown}")
+        }
+        _ => name,
+    }
 }
 
 /// The mode pill's label: the option's name for the active value, or the

@@ -8,14 +8,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use smudge::core::clipboard;
 use smudge::core::element::Placement;
 use smudge::core::input::{Handled, Key};
+use smudge::core::semantics::Role;
 use smudge::image::ImageSource;
 use smudge::prelude::*;
 
 use super::brand;
 use super::bridge::AppState;
-use crate::store::Store;
 
 /// The separator between the project and the session title.
 pub const CRUMB_SEPARATOR: &str = " / ";
@@ -70,6 +71,10 @@ pub const ELLIPSIS_GLYPH: &str = "ellipsis";
 /// The top bar's height, in logical pixels.
 pub const TOPBAR_HEIGHT: f32 = 48.0;
 
+/// How close two presses must be to count as a double press, since
+/// smudge reports presses without a click count.
+pub const DOUBLE_PRESS: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// The seven session actions the menu carried before inline rename joined it.
 /// Kept for callers that still enumerate the older set; the menu itself draws
 /// [`SESSION_MENU_ACTIONS`].
@@ -88,6 +93,7 @@ pub fn action_icon(action: &str) -> &'static str {
     match action {
         "Rename" => "pencil",
         "Pin" => "pin",
+        "Unpin" => "pin-off",
         "Fork" => "git-branch",
         "Compact" => "layers",
         "Export" => "download",
@@ -103,6 +109,7 @@ pub fn action_label(action: &'static str) -> &'static str {
     match action {
         "Rename" => "Rename",
         "Pin" => "Pin",
+        "Unpin" => "Unpin",
         "Fork" => "Fork session",
         "Compact" => "Compact now",
         "Export" => "Export markdown",
@@ -174,7 +181,7 @@ fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
 /// writes, so the menu, the rename field and the toggles live for the whole
 /// app.
 #[must_use]
-pub fn topbar(state: &AppState) -> impl IntoElement {
+pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
     let sidebar_open = state.sidebar_open.clone();
     let workbench_open = state.workbench_open.clone();
 
@@ -185,6 +192,8 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
     let crumb_open = state.rename_open.clone();
 
     let field_open = state.rename_open.clone();
+    let crumb_show = crumb_open.clone();
+    let rename_text_for_press = state.rename_text.clone();
     let field_text = state.rename_text.clone();
     let field_store = Rc::clone(&state.store);
     let field_commit = state.rename_open.clone();
@@ -204,27 +213,62 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
             left: 16.0,
         })
         .child(show(
-            move || !crumb_open.get(),
+            move || !crumb_show.get(),
             move || {
                 let store = Rc::clone(&crumb_store);
                 let project = crumb_project.clone();
                 let active = crumb_active.clone();
                 let titles = crumb_titles.clone();
-                label(move || {
-                    let store = store.borrow();
-                    let fallback = project.get();
-                    let id = active.get();
-                    let (cwd, title) = id
-                        .as_deref()
-                        .and_then(|id| store.state().session(id))
-                        .map(|session| (session.cwd.clone(), store.display_title(&session.id)))
-                        .unwrap_or_else(|| (None, String::new()));
-                    let _ = &titles;
-                    breadcrumb(&project_from_cwd(cwd.as_deref(), &fallback), &title)
-                })
-                .text_size(11.0)
-                .text_color(ColorToken::TEXT_MUTED)
-                .into_any()
+                // A second press inside the window opens the rename field,
+                // standing in for egui's double click.
+                let last_press = RwSignal::new(None::<web_time::Instant>);
+                let press_open = crumb_open.clone();
+                let press_text = rename_text_for_press.clone();
+                let press_store = Rc::clone(&store);
+                panel()
+                    .padding_xy(Size {
+                        width: 4.0,
+                        height: 2.0,
+                    })
+                    .corner_radius(RadiusToken::SMALL)
+                    .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+                    .focusable()
+                    .role(Role::Button)
+                    .accessible_label("Session title, press twice to rename")
+                    .child(
+                        label(move || {
+                            let store = store.borrow();
+                            let fallback = project.get();
+                            let id = active.get();
+                            let (cwd, title) = id
+                                .as_deref()
+                                .and_then(|id| store.state().session(id))
+                                .map(|session| {
+                                    (session.cwd.clone(), store.display_title(&session.id))
+                                })
+                                .unwrap_or_else(|| (None, String::new()));
+                            let _ = &titles;
+                            breadcrumb(&project_from_cwd(cwd.as_deref(), &fallback), &title)
+                        })
+                        .text_size(11.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                    )
+                    .on_press(move || {
+                        let id = press_store.borrow().active_id().map(str::to_owned);
+                        let Some(id) = id else {
+                            return;
+                        };
+                        let now = web_time::Instant::now();
+                        let twice = last_press
+                            .get()
+                            .is_some_and(|at| now.duration_since(at) < DOUBLE_PRESS);
+                        last_press.set(Some(now));
+                        if twice {
+                            press_text.set(press_store.borrow().display_title(&id));
+                            press_open.set(true);
+                        }
+                    })
+                    .into_any()
             },
         ))
         .child(show(
@@ -234,6 +278,7 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
                 let store = Rc::clone(&field_store);
                 let commit_open = field_commit.clone();
                 let cancel_open = field_cancel.clone();
+                let finished = RwSignal::new(false);
                 text_input(text.clone())
                     .placeholder("Session title")
                     .width(px(320.0))
@@ -247,18 +292,35 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
                     .border_color(ColorToken::ACCENT)
                     .corner_radius(6.0)
                     .autofocus()
+                    .on_focus({
+                        let text = text.clone();
+                        let store = Rc::clone(&store);
+                        let commit_open = commit_open.clone();
+                        let finished = finished.clone();
+                        move |focused| {
+                            if focused || finished.get() {
+                                return;
+                            }
+                            finished.set(true);
+                            let title = text.get();
+                            store.borrow_mut().rename(&title);
+                            commit_open.set(false);
+                        }
+                    })
                     .on_key_first(move |event| {
                         if !event.pressed {
                             return Handled::No;
                         }
                         match rename_key(&event.key) {
                             RenameOutcome::Commit => {
+                                finished.set(true);
                                 let title = text.get();
                                 store.borrow_mut().rename(&title);
                                 commit_open.set(false);
                                 Handled::Yes
                             }
                             RenameOutcome::Cancel => {
+                                finished.set(true);
                                 cancel_open.set(false);
                                 Handled::Yes
                             }
@@ -269,10 +331,96 @@ pub fn topbar(state: &AppState) -> impl IntoElement {
             },
         ))
         .child(spacer().grow(1.0))
-        .child(session_menu(state))
         .child({
+            // The fork pill: this session came from another one.
+            let pill_store = Rc::clone(&state.store);
+            let pill_active = state.active_session.clone();
+            show(
+                move || {
+                    let id = pill_active.get();
+                    let parent = id
+                        .as_deref()
+                        .and_then(|id| pill_store.borrow().fork_parent(id).map(str::to_owned));
+                    parent.is_some()
+                },
+                || {
+                    row()
+                        .padding_xy(Size {
+                            width: 9.0,
+                            height: 4.0,
+                        })
+                        .background(ColorToken::SURFACE_HOVER)
+                        .corner_radius(12.0)
+                        .child(
+                            label("fork")
+                                .text_size(11.0)
+                                .text_color(ColorToken::TEXT_MUTED),
+                        )
+                },
+            )
+        })
+        .child({
+            // The working pill: the run's verb and how long it has gone.
+            let pill_store = Rc::clone(&state.store);
+            let pill_rows = state.transcript_rows.clone();
+            let running = move || {
+                let _ = pill_rows.get();
+                let data = pill_store.borrow();
+                data.active_session()
+                    .filter(|session| session.running || session.in_turn || session.compacting)
+                    .map(|session| {
+                        let elapsed = data
+                            .timings(&session.id)
+                            .and_then(|times| times.running_for())
+                            .unwrap_or_default();
+                        (session.compacting, elapsed)
+                    })
+            };
+            let running_body = running.clone();
+            show(
+                move || running().is_some(),
+                move || {
+                    let (compacting, elapsed) = running_body().unwrap_or_default();
+                    row()
+                        .gap(Size {
+                            width: 6.0,
+                            height: 0.0,
+                        })
+                        .align_items(Align::Center)
+                        .padding_xy(Size {
+                            width: 9.0,
+                            height: 4.0,
+                        })
+                        .background(ColorToken::SURFACE_HOVER)
+                        .corner_radius(12.0)
+                        .child(brand::working_mark(14.0))
+                        .child(
+                            label(format!(
+                                "{} {}",
+                                if compacting { "Compacting" } else { "Working" },
+                                crate::clock::duration(elapsed.as_secs() as i64)
+                            ))
+                            .text_size(11.0)
+                            .text_color(ColorToken::TEXT_MUTED),
+                        )
+                },
+            )
+        })
+        .child({
+            let active = state.active_session.clone();
+            let state = Rc::clone(state);
+            show(move || active.get().is_some(), move || session_menu(&state))
+        })
+        .child({
+            let shown = sidebar_open.clone();
             let open = sidebar_open.clone();
-            square_button(SIDEBAR_GLYPH, move || open.update(|shown| *shown = !*shown))
+            show(
+                move || !shown.get(),
+                move || {
+                    let open = open.clone();
+                    square_button(SIDEBAR_GLYPH, move || open.update(|shown| *shown = !*shown))
+                },
+            )
         })
         .child({
             let open = workbench_open.clone();
@@ -310,6 +458,7 @@ fn menu_row(action: &'static str, on_press: impl FnMut() + 'static) -> impl Into
         .corner_radius(RadiusToken::SMALL)
         .hover(|p| p.background(ColorToken::SURFACE_HOVER))
         .focusable()
+        .role(Role::Button)
         .accessible_label(action_label(action))
         .on_press(on_press)
         .child(icon(action_icon(action), ColorToken::TEXT_MUTED))
@@ -321,14 +470,7 @@ fn menu_row(action: &'static str, on_press: impl FnMut() + 'static) -> impl Into
 }
 
 /// Builds the session menu panel with an icon on every row.
-fn menu_panel(
-    store: &Rc<RefCell<Store>>,
-    active: &RwSignal<Option<String>>,
-    toasts: &smudge::widgets::Toasts,
-    menu_open: &RwSignal<bool>,
-    rename_open: &RwSignal<bool>,
-    rename_text: &RwSignal<String>,
-) -> Element<Panel> {
+fn menu_panel(state: &Rc<AppState>) -> Element<Panel> {
     let mut panel = column()
         .width(px(210.0))
         .padding(px(4.0))
@@ -336,42 +478,50 @@ fn menu_panel(
             width: 0.0,
             height: 1.0,
         })
-        .background(ColorToken::SURFACE)
+        .background(super::kage_palette::KAGE_MENU)
         .border(1.0)
         .border_color(ColorToken::BORDER)
         .corner_radius(8.0);
+    let pinned = {
+        let store = state.store.borrow();
+        store
+            .active_id()
+            .is_some_and(|id| store.prefs().pinned.contains(id))
+    };
     for action in SESSION_MENU_ACTIONS {
         if action == "Close" {
             panel = panel.child(separator());
         }
-        let store = Rc::clone(store);
-        let active = active.clone();
-        let toasts = toasts.clone();
-        let menu_open = menu_open.clone();
-        let rename_open = rename_open.clone();
-        let rename_text = rename_text.clone();
-        panel = panel.child(menu_row(action, move || {
-            menu_open.set(false);
-            if action == "Rename" {
-                let title = {
-                    let store = store.borrow();
-                    let id = active.get().unwrap_or_default();
-                    if id.is_empty() {
-                        String::new()
-                    } else {
-                        store.display_title(&id)
-                    }
-                };
-                rename_text.set(title);
-                rename_open.set(true);
-                return;
-            }
-            let mut store = store.borrow_mut();
-            let id = active.get().unwrap_or_default();
+        let shown = if action == "Pin" && pinned {
+            "Unpin"
+        } else {
+            action
+        };
+        let state = Rc::clone(state);
+        panel = panel.child(menu_row(shown, move || run_action(&state, action)));
+    }
+    panel
+}
+
+/// Runs a menu action against the active session.
+fn run_action(state: &AppState, action: &str) {
+    state.session_menu_open.set(false);
+    let Some(id) = state.store.borrow().active_id().map(str::to_owned) else {
+        return;
+    };
+    match action {
+        "Rename" => {
+            let title = state.store.borrow().display_title(&id);
+            state.rename_text.set(title);
+            state.rename_open.set(true);
+        }
+        "CopyId" => {
+            clipboard::with(|clipboard| clipboard.set(id));
+        }
+        _ => {
+            let mut store = state.store.borrow_mut();
             match action {
-                "Pin" if !id.is_empty() => {
-                    store.toggle_pin(&id);
-                }
+                "Pin" => store.toggle_pin(&id),
                 "Fork" => {
                     store.fork(None);
                 }
@@ -381,42 +531,23 @@ fn menu_panel(
                 "Export" => {
                     store.export();
                 }
-                "CopyId" => {
-                    let id = if id.is_empty() {
-                        "no active session".to_owned()
-                    } else {
-                        id
-                    };
-                    toasts.show_toast(
-                        smudge::widgets::Toast::new(format!("Session id: {id}"))
-                            .kind(super::overlays::NoticeTone::Info.toast_kind()),
-                    );
-                }
-                "Close" => {
-                    store.close_active();
-                }
-                "Archive" if !id.is_empty() => {
-                    store.archive(&id);
-                }
+                "Close" => store.close_active(),
+                "Archive" => store.archive(&id),
                 _ => {}
             }
-        }));
+            drop(store);
+            state.refresh();
+        }
     }
-    panel
 }
 
 /// Builds the ellipsis menu as a smudge popup overlay so every row can
 /// carry an icon.
-fn session_menu(state: &AppState) -> impl IntoElement {
-    let store = Rc::clone(&state.store);
-    let active = state.active_session.clone();
-    let toasts = state.toasts.clone();
+fn session_menu(state: &Rc<AppState>) -> impl IntoElement + use<> {
+    let toggle_open = state.session_menu_open.clone();
     let menu_open = state.session_menu_open.clone();
-    let rename_open = state.rename_open.clone();
-    let rename_text = state.rename_text.clone();
-    let toggle_open = menu_open.clone();
-    let build_open = menu_open.clone();
-    let close_open = menu_open.clone();
+    let expanded = menu_open.clone();
+    let state = Rc::clone(state);
     panel()
         .row()
         .width(px(24.0))
@@ -426,17 +557,10 @@ fn session_menu(state: &AppState) -> impl IntoElement {
         .corner_radius(RadiusToken::SMALL)
         .hover(|p| p.background(ColorToken::SURFACE_HOVER))
         .focusable()
+        .role(Role::Button)
         .accessible_label("Session actions")
+        .accessible_expanded(move || expanded.get())
         .on_press(move || toggle_open.update(|open| *open = !*open))
         .child(icon(ELLIPSIS_GLYPH, ColorToken::TEXT_MUTED))
-        .overlay(build_open, Placement::BelowEnd, move || {
-            menu_panel(
-                &store,
-                &active,
-                &toasts,
-                &close_open,
-                &rename_open,
-                &rename_text,
-            )
-        })
+        .overlay(menu_open, Placement::BelowEnd, move || menu_panel(&state))
 }

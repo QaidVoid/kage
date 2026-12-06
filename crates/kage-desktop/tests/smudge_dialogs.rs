@@ -117,8 +117,10 @@ fn the_swarm_commit_value_is_on_and_off_for_exit() {
             },
         ],
     };
-    let mut prefs = Prefs::default();
-    prefs.template = vec![option];
+    let prefs = Prefs {
+        template: vec![option],
+        ..Prefs::default()
+    };
     let mut store = Store::new("/w", false).with_prefs(prefs);
     assert!(store.set_option("swarm", "on"));
     assert_eq!(store.composer_option("swarm").unwrap().current_value, "on");
@@ -182,8 +184,48 @@ fn rewind_counts_read_turns_entries_calls_and_files() {
     assert_eq!(counts.turns, 2, "both prompts are dropped");
     assert_eq!(counts.entries, 4, "the turn end is not an entry");
     assert_eq!(counts.tools, 1);
-    assert_eq!(counts.agents, 1, "one distinct tool call started a worker");
+    assert_eq!(
+        counts.agents, 0,
+        "a plain tool call started no subagent, so it is not an agent"
+    );
     assert_eq!(counts.files, 1, "the edit changed one file");
+}
+
+#[test]
+fn rewind_plan_counts_only_real_subagents_and_folds_their_files() {
+    use kage_client::Subagent;
+    use kage_desktop::smudge_app::dialogs::rewind_plan;
+    use std::collections::BTreeMap;
+
+    let items = vec![
+        prompt("first"),
+        TranscriptItem::ToolCall(call("c1", ToolKind::Execute)),
+        TranscriptItem::ToolCall(call("c2", ToolKind::Edit)),
+    ];
+    let mut agents = BTreeMap::new();
+    agents.insert(
+        "child-1".to_owned(),
+        Subagent {
+            name: Some("worker".to_owned()),
+            tool_call_id: Some("c1".to_owned()),
+            ..Subagent::default()
+        },
+    );
+    let child = vec![TranscriptItem::ToolCall(call("k1", ToolKind::Edit))];
+    let (counts, files) = rewind_plan(&items, 0, &agents, |id| {
+        (id == "child-1").then(|| child.clone())
+    });
+    assert_eq!(
+        counts.agents, 1,
+        "only the subagent the dropped call started"
+    );
+    assert_eq!(counts.tools, 2);
+    // The parent edit and the child edit are on the same path, so they
+    // count once.
+    assert_eq!(counts.files, 1);
+    assert_eq!(files.len(), 1);
+    let (_, plain) = rewind_plan(&items, 0, &BTreeMap::new(), |_| None);
+    assert_eq!(plain.len(), 1);
 }
 
 #[test]

@@ -23,7 +23,7 @@ fn all_ten_sections_have_the_expected_labels_in_order() {
         labels,
         [
             "General",
-            "Agent and Sessions",
+            "Agent & Sessions",
             "Model Providers",
             "MCP Servers",
             "Permissions",
@@ -202,7 +202,7 @@ fn rename_keys_commit_on_enter_and_cancel_on_escape() {
 
 #[test]
 fn every_general_toggle_has_a_description() {
-    assert_eq!(GENERAL_TOGGLES.len(), 7);
+    assert_eq!(GENERAL_TOGGLES.len(), 8);
     let mut labels: Vec<&str> = GENERAL_TOGGLES.iter().map(|toggle| toggle.label).collect();
     let before = labels.len();
     labels.sort_unstable();
@@ -231,10 +231,12 @@ fn toggle_helpers_write_and_read_the_same_field() {
 
 #[test]
 fn preferences_round_trip_through_parse_and_to_json() {
-    let mut prefs = Prefs::default();
-    prefs.theme = theme_choice(2);
-    prefs.enter_sends = false;
-    prefs.vim = true;
+    let prefs = Prefs {
+        theme: theme_choice(2),
+        enter_sends: false,
+        vim: true,
+        ..Prefs::default()
+    };
     let json = prefs.to_json();
     let restored = Prefs::parse(&json);
     assert_eq!(restored, prefs);

@@ -11,7 +11,7 @@
 //! the cursor rail are signals owned by [`DetailState`], which the
 //! transcript builds once and passes to each row.
 
-use std::cell::RefCell;
+use super::StoreCell;
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
@@ -433,15 +433,35 @@ pub fn digit_from_key(event: &smudge::core::input::KeyEvent) -> Option<usize> {
     (1..=9).contains(&digit).then_some(digit)
 }
 
-/// The numbered labels of an ask's options, `1` through `9`.
+/// The labels of an ask's options, every one of them, numbered `1`
+/// through `9` where a digit key reaches them.
 #[must_use]
 pub fn numbered_options(ask: &PermissionAsk) -> Vec<String> {
     ask.options
         .iter()
-        .take(9)
         .enumerate()
-        .map(|(index, option)| format!("{}. {}", index + 1, option.name))
+        .map(|(index, option)| option_label(index, &option.name))
         .collect()
+}
+
+/// One option's label: its number when a digit key reaches it, else the
+/// name alone. Every option draws, but only the first nine have keys.
+#[must_use]
+pub fn option_label(index: usize, name: &str) -> String {
+    if index < 9 {
+        format!("{}. {name}", index + 1)
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Whether an option rejects the ask, so its row reads as a refusal.
+#[must_use]
+pub fn is_reject_option(kind: PermissionOptionKind) -> bool {
+    matches!(
+        kind,
+        PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
+    )
 }
 
 /// The id of the ask's first reject option.
@@ -449,12 +469,7 @@ pub fn numbered_options(ask: &PermissionAsk) -> Vec<String> {
 pub fn reject_option_id(ask: &PermissionAsk) -> Option<&str> {
     ask.options
         .iter()
-        .find(|option| {
-            matches!(
-                option.kind,
-                PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
-            )
-        })
+        .find(|option| is_reject_option(option.kind))
         .map(|option| option.option_id.as_str())
 }
 
@@ -497,7 +512,7 @@ pub fn reason_of(ask: &PermissionAsk) -> Option<String> {
 /// produced it. Every other item returns `None`, and the caller draws
 /// its ordinary text row.
 pub fn row_for_item(
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
     view: &DetailState,
@@ -580,7 +595,7 @@ fn detail_signature(session: &Session, index: usize, item: &TranscriptItem) -> u
 
 /// Builds the detail row for `index` from the current store.
 fn build_detail(
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
     view: &DetailState,
@@ -654,7 +669,7 @@ fn plan_comes_from_todo_tool(session: &Session, ix: usize) -> bool {
 fn tool_detail(
     data: &Store,
     session: &Session,
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
     view: &DetailState,
@@ -676,7 +691,7 @@ fn tool_detail(
 fn plan_card(
     _data: &Store,
     session: &Session,
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
     view: &DetailState,
@@ -1227,7 +1242,7 @@ fn language_for(path: &str) -> String {
 /// an own-words field and Skip, with choices toggling on a multi-select
 /// question until Done sends them.
 pub fn approval_card(
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
     view: &DetailState,
@@ -1337,7 +1352,7 @@ pub fn approval_card(
 /// the feedback field a reject option allows.
 #[allow(clippy::too_many_arguments)]
 fn ask_body(
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
     view: &DetailState,
@@ -1360,8 +1375,10 @@ fn ask_body(
         body = body.child(label(reason).text_color(ColorToken::TEXT_MUTED));
     }
 
-    let mut options = row().gap(ROW_GAP).align_items(Align::Center);
-    for (index, option) in ask.options.iter().take(9).enumerate() {
+    // Every option draws. The first nine also carry their digit, and a
+    // reject option reads as a refusal in the danger tone.
+    let mut options = row().wrap(true).gap(CARD_GAP).align_items(Align::Center);
+    for (index, option) in ask.options.iter().enumerate() {
         let decision = PermissionDecision::Option(option.option_id.clone());
         let store = Rc::clone(store);
         let rows = rows.clone();
@@ -1369,19 +1386,30 @@ fn ask_body(
         let view = view.clone();
         let session = session_id.to_owned();
         let request = ask.request_id.clone();
-        let label = format!("{}. {}", index + 1, option.name);
-        let button = button(label).on_press(move || {
-            reply(
-                &store,
-                &rows,
-                &lines,
-                &view,
-                &session,
-                request.clone(),
-                decision.clone(),
-            );
-        });
-        options = options.child(if index == 0 { button.primary() } else { button });
+        let text = option_label(index, &option.name);
+        let reject = is_reject_option(option.kind);
+        let ink = if reject {
+            ColorToken::ERROR
+        } else {
+            ColorToken::TEXT
+        };
+        let mut button = button("")
+            .child(label(text).text_color(ink))
+            .on_press(move || {
+                reply(
+                    &store,
+                    &rows,
+                    &lines,
+                    &view,
+                    &session,
+                    request.clone(),
+                    decision.clone(),
+                );
+            });
+        if index == 0 && !reject {
+            button = button.primary();
+        }
+        options = options.child(button);
     }
     body = body.child(options);
 
@@ -1442,7 +1470,7 @@ fn ask_body(
 /// field, Done for a multi-select question and Skip.
 #[allow(clippy::too_many_arguments)]
 fn question_body(
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
     view: &DetailState,
@@ -1461,54 +1489,81 @@ fn question_body(
     body = body.child(label(question.question.clone()).weight(FontWeight::SEMI_BOLD));
 
     for (index, choice) in question.options.iter().enumerate() {
-        let mut line = column().gap(Size {
-            width: 0.0,
-            height: 2.0,
-        });
-        if question.multi_select {
-            let text = choice.label.clone();
-            let label_picks = view.picks.clone();
-            let picked = view.picks.clone();
-            line = line.child(
-                button(move || {
-                    format!(
-                        "{} {}",
-                        if label_picks.get().contains(&index) {
-                            "[x]"
-                        } else {
-                            "[ ]"
-                        },
-                        text
-                    )
-                })
-                .on_press(move || {
-                    picked.update(|picks| toggle_pick(picks, index));
-                }),
-            );
+        let number = if index < 9 {
+            format!("{}. ", index + 1)
         } else {
-            let choice_label = format!("{}. {}", index + 1, choice.label);
-            let store = Rc::clone(store);
-            let rows = rows.clone();
-            let lines = lines.clone();
-            let view = view.clone();
-            let session = session_id.to_owned();
-            let request = ask.request_id.clone();
-            line = line.child(button(choice_label).on_press(move || {
-                reply(
-                    &store,
-                    &rows,
-                    &lines,
-                    &view,
-                    &session,
-                    request.clone(),
-                    PermissionDecision::Option(format!("choice-{index}")),
-                );
-            }));
+            String::new()
+        };
+        if question.multi_select {
+            // The whole row toggles, the description included, and the
+            // leading number is the digit key that toggles it too.
+            let picked = view.picks.clone();
+            let reads = view.picks.clone();
+            let text = choice.label.clone();
+            let description = choice.description.clone();
+            body = body.child(
+                panel()
+                    .column()
+                    .gap(Size {
+                        width: 0.0,
+                        height: 2.0,
+                    })
+                    .padding(px(4.0))
+                    .corner_radius(4.0)
+                    .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+                    .focusable()
+                    .accessible_label(text.clone())
+                    .on_press(move || {
+                        picked.update(|picks| toggle_pick(picks, index));
+                    })
+                    .child(label(move || {
+                        format!(
+                            "{number}{} {text}",
+                            if reads.get().contains(&index) {
+                                "[x]"
+                            } else {
+                                "[ ]"
+                            },
+                        )
+                    }))
+                    .child(label(description).text_color(ColorToken::TEXT_MUTED)),
+            );
+            continue;
         }
-        if !choice.description.is_empty() {
-            line = line.child(label(choice.description.clone()).text_color(ColorToken::TEXT_MUTED));
-        }
-        body = body.child(line);
+        let choice_label = format!("{number}{}", choice.label);
+        let store = Rc::clone(store);
+        let rows = rows.clone();
+        let lines = lines.clone();
+        let view = view.clone();
+        let session = session_id.to_owned();
+        let request = ask.request_id.clone();
+        let description = choice.description.clone();
+        body = body.child(
+            panel()
+                .column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 2.0,
+                })
+                .padding(px(4.0))
+                .corner_radius(4.0)
+                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+                .focusable()
+                .accessible_label(choice_label.clone())
+                .on_press(move || {
+                    reply(
+                        &store,
+                        &rows,
+                        &lines,
+                        &view,
+                        &session,
+                        request.clone(),
+                        PermissionDecision::Option(format!("choice-{index}")),
+                    );
+                })
+                .child(label(choice_label))
+                .child(label(description).text_color(ColorToken::TEXT_MUTED)),
+        );
     }
 
     let mut actions = row().gap(ROW_GAP).align_items(Align::Center);
@@ -1634,7 +1689,7 @@ fn toggle_pick(picks: &mut Vec<usize>, index: usize) {
 
 /// Answers `request` and refreshes the rows the transcript reads.
 fn reply(
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
     view: &DetailState,
@@ -1653,7 +1708,7 @@ fn reply(
 
 /// Reads the active session's rows and lines into their signals.
 fn refresh(
-    store: &Rc<RefCell<Store>>,
+    store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
 ) {

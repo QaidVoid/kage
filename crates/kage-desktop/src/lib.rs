@@ -6,6 +6,9 @@
 
 // The brand art callers return with their views; until then the embeds
 // are carried but unreferenced, and CI denies dead code.
+/// The desktop's light or dark preference, on Linux through the
+/// settings portal.
+pub mod appearance;
 #[allow(dead_code)]
 mod assets;
 pub mod clock;

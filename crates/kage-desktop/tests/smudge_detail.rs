@@ -114,7 +114,7 @@ fn a_plan_update_becomes_todo_rows() {
 }
 
 #[test]
-fn approval_choices_are_numbered_one_to_nine() {
+fn approval_choices_all_draw_and_the_first_nine_are_numbered() {
     let options: Vec<PermissionOption> = (1..=12)
         .map(|index| {
             option(
@@ -125,9 +125,24 @@ fn approval_choices_are_numbered_one_to_nine() {
         })
         .collect();
     let labels = numbered_options(&ask(options));
-    assert_eq!(labels.len(), 9);
+    // Every option is reachable by click; only nine have digit keys.
+    assert_eq!(labels.len(), 12);
     assert_eq!(labels[0], "1. Choice 1");
     assert_eq!(labels[8], "9. Choice 9");
+    assert_eq!(labels[9], "Choice 10");
+    assert_eq!(labels[11], "Choice 12");
+}
+
+#[test]
+fn every_option_draws_and_only_the_first_nine_are_numbered() {
+    use kage_desktop::smudge_app::detail::{is_reject_option, option_label};
+
+    assert_eq!(option_label(0, "Allow once"), "1. Allow once");
+    assert_eq!(option_label(8, "Deny"), "9. Deny");
+    assert_eq!(option_label(9, "Allow always"), "Allow always");
+    assert!(is_reject_option(PermissionOptionKind::RejectOnce));
+    assert!(is_reject_option(PermissionOptionKind::RejectAlways));
+    assert!(!is_reject_option(PermissionOptionKind::AllowOnce));
 }
 
 #[test]

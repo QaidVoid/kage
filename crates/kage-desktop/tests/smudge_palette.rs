@@ -79,28 +79,29 @@ fn session_commands_disappear_without_a_session() {
 fn a_query_narrows_commands_and_sessions_case_insensitively() {
     let commands = palette_commands(true, false, false);
     let sessions = vec![
-        ("s1".to_owned(), "Fix the null dereference".to_owned()),
-        ("s2".to_owned(), "Design review".to_owned()),
+        ("s1".to_owned(), "Fix the null dereference".to_owned(), true),
+        ("s2".to_owned(), "Design review".to_owned(), false),
     ];
-    let all = palette_rows(&commands, &sessions, "");
+    let all = palette_rows(&commands, &[], &sessions, "");
     assert_eq!(all.len(), 12);
     assert_eq!(all[10].label(), "Fix the null dereference");
     assert_eq!(all[11].label(), "Design review");
 
-    let found = palette_rows(&commands, &sessions, "SWARM");
+    let found = palette_rows(&commands, &[], &sessions, "SWARM");
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].label(), "Turn swarm mode on");
 
-    let by_id = palette_rows(&commands, &sessions, "s2");
+    let by_id = palette_rows(&commands, &[], &sessions, "s2");
     assert_eq!(by_id.len(), 1);
     assert_eq!(
         by_id[0],
         PaletteRow::Session {
             id: "s2".to_owned(),
             label: "Design review".to_owned(),
+            open: false,
         }
     );
-    assert!(palette_rows(&commands, &sessions, "nothing").is_empty());
+    assert!(palette_rows(&commands, &[], &sessions, "nothing").is_empty());
 }
 
 #[test]
@@ -209,11 +210,11 @@ fn existing_shortcuts_keep_their_mapping() {
 
 #[test]
 fn session_rows_follow_the_display_title() {
-    let sessions: Vec<(String, String)> = vec![
-        ("s1".to_owned(), "Fix the null dereference".to_owned()),
-        ("s2".to_owned(), "untitled session".to_owned()),
+    let sessions: Vec<(String, String, bool)> = vec![
+        ("s1".to_owned(), "Fix the null dereference".to_owned(), true),
+        ("s2".to_owned(), "untitled session".to_owned(), false),
     ];
-    let rows = palette_rows(&palette_commands(false, false, false), &sessions, "");
+    let rows = palette_rows(&palette_commands(false, false, false), &[], &sessions, "");
     assert_eq!(rows[5].label(), "Fix the null dereference");
     assert_eq!(rows[6].label(), "untitled session");
     assert_eq!(rows[6].keys(), None);
@@ -275,4 +276,24 @@ fn the_palette_mounts_and_narrows_a_query_in_a_headless_frame() {
     for _ in 0..3 {
         app.frame();
     }
+}
+
+#[test]
+fn agent_commands_join_before_sessions_and_rows_carry_their_kind() {
+    let commands = palette_commands(false, false, false);
+    let agents = vec![serde_json::json!({
+        "name": "compact",
+        "description": "Compact the context",
+    })];
+    let sessions = vec![
+        ("s1".to_owned(), "Fix the null dereference".to_owned(), true),
+        ("s9".to_owned(), "Old recording".to_owned(), false),
+    ];
+    let rows = palette_rows(&commands, &agents, &sessions, "");
+    assert_eq!(rows[5].label(), "/compact");
+    assert_eq!(rows[5].detail(), "Compact the context");
+    assert_eq!(rows[5].badge(), Some("command"));
+    assert_eq!(rows[6].badge(), Some("session"));
+    assert_eq!(rows[7].badge(), Some("recorded"));
+    assert_eq!(rows[7].detail(), "s9");
 }

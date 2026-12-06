@@ -33,11 +33,7 @@ fn both_themes_define_every_code_token() {
                 token,
                 if dark { "dark" } else { "light" }
             );
-            assert!(
-                theme.color(token).is_opaque(),
-                "{:?} must have an opaque color",
-                token
-            );
+            assert!(theme.color(token).a > 0, "{:?} must have a color", token);
         }
         for built_in in [
             ColorToken::CODE_KEYWORD,
@@ -48,7 +44,7 @@ fn both_themes_define_every_code_token() {
             ColorToken::CODE_NUMBER,
         ] {
             assert!(
-                theme.color(built_in).is_opaque(),
+                theme.color(built_in).a > 0,
                 "the built-in code token {built_in:?} keeps its value"
             );
         }

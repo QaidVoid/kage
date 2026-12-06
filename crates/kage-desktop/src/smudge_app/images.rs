@@ -70,6 +70,22 @@ pub fn source_for_bytes(bytes: impl Into<Vec<u8>>) -> ImageSource {
     }
 }
 
+/// Starts a load for an encoded transcript image.
+///
+/// The mounted row owns the source. Let Smudge deduplicate decoded bytes;
+/// hashing the base64 separately added 45 ms for a 2 MiB image in debug.
+///
+/// # Errors
+///
+/// Returns the base64 error if `data` is not valid standard base64.
+pub(crate) fn source_for_base64(data: &str) -> Result<ImageSource, base64::DecodeError> {
+    use base64::Engine as _;
+
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map(source_for_bytes)
+}
+
 /// The decoded pixels of `bytes`, when the load is ready.
 ///
 /// Returns `None` while a decode is still running, when no application is
@@ -333,6 +349,38 @@ pub fn pick_folder() -> Option<String> {
         Err(error) => {
             crate::warn(&format!(
                 "the folder picker has no window to parent to: {error}"
+            ));
+            None
+        }
+    }
+}
+
+/// Opens the platform's file picker for an executable, parented to the
+/// window when one is open, and blocks until it answers.
+///
+/// `None` covers both a cancel and a picker that could not open, told
+/// apart in the log as [`pick_folder`] does. Native only.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn pick_program() -> Option<String> {
+    install_picker_watch();
+    PICKER_FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
+    let dialog = rfd::FileDialog::new()
+        .set_title("Choose kage")
+        .add_filter("Program", &["exe", ""]);
+    let picked = smudge::window::handle::with_window_handles(|handles| {
+        dialog.set_parent(handles).pick_file()
+    });
+    match picked {
+        Ok(Some(path)) => Some(path.to_string_lossy().into_owned()),
+        Ok(None) if PICKER_FAILED.load(std::sync::atomic::Ordering::Relaxed) => {
+            crate::warn("the program picker failed: no platform dialog answered");
+            None
+        }
+        Ok(None) => None,
+        Err(error) => {
+            crate::warn(&format!(
+                "the program picker has no window to parent to: {error}"
             ));
             None
         }

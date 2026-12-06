@@ -280,13 +280,57 @@ fn mode_and_model_pills_read_the_active_values() {
         "openai/gpt-5",
         vec![choice("openai/gpt-5", "GPT-5")],
     );
-    assert_eq!(model_pill_label(Some(&model), None), "GPT-5 \u{b7} auto");
+    // The pill names the model alone when the level is unknown, reads
+    // `auto` for the default level and the level's name otherwise, as the
+    // egui pill did.
+    assert_eq!(model_pill_label(Some(&model), None, None), "GPT-5");
+    assert_eq!(
+        model_pill_label(Some(&model), None, Some("default")),
+        "GPT-5 \u{b7} auto"
+    );
+    assert_eq!(
+        model_pill_label(Some(&model), None, Some("high")),
+        "GPT-5 \u{b7} high"
+    );
     let empty = option("model", "", Vec::new());
-    assert_eq!(model_pill_label(Some(&empty), None), "default \u{b7} auto");
+    assert_eq!(model_pill_label(Some(&empty), None, None), "default");
 }
 
 #[test]
 fn picker_query_trims_and_lowercases() {
     assert_eq!(picker_query("  Opus "), "opus");
     assert_eq!(picker_query("   "), "");
+}
+
+#[test]
+fn model_rows_carry_catalog_metadata_and_levels_are_checked() {
+    use kage_client::wire::{ModelEntry, ModelProvider};
+    use kage_desktop::smudge_app::pickers::{level_accepted, model_meta, window_size};
+
+    let catalog = vec![ModelProvider {
+        id: "openai".to_owned(),
+        name: "OpenAI".to_owned(),
+        models: vec![ModelEntry {
+            id: "openai/gpt-5".to_owned(),
+            name: "GPT-5".to_owned(),
+            context: Some(200_000),
+            input_cost: Some(1.25),
+            output_cost: Some(10.0),
+            thinking: vec!["low".to_owned(), "high".to_owned()],
+            images: true,
+            released: None,
+        }],
+    }];
+    let rows = model_rows(None, Some(&catalog), &[], "");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(model_meta(&rows[0]), vec!["$1.2/$10.0", "200k", "images"]);
+    assert!(level_accepted(&rows, "openai/gpt-5", "high"));
+    assert!(!level_accepted(&rows, "openai/gpt-5", "medium"));
+    assert!(
+        level_accepted(&rows, "openai/unknown", "medium"),
+        "an unknown model accepts every level"
+    );
+    assert_eq!(window_size(1_000_000), "1M");
+    assert_eq!(window_size(1_200_000), "1.2M");
+    assert_eq!(window_size(800), "800");
 }

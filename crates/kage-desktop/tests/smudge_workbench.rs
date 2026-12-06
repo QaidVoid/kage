@@ -402,3 +402,315 @@ fn a_fetched_page_names_its_final_url_and_splits_its_text() {
         ["# Title", "first paragraph", "second paragraph"]
     );
 }
+
+mod pointer {
+    use std::rc::Rc;
+
+    use kage_client::{Frame, RequestId};
+    use kage_desktop::smudge_app::{bridge::AppState, controls::wb_pane, theme::theme_for};
+    use kage_desktop::store::Store;
+    use kage_desktop::transport::Event;
+    use serde_json::{Value, json};
+    use smudge::core::app::{App, AppConfig, RepaintMode};
+    use smudge::core::input::{InputEvent, PointerButton};
+    use smudge::core::semantics::{Role, SemanticsNode};
+    use smudge::prelude::*;
+
+    fn outgoing(store: &mut Store, method: &str) -> (RequestId, Value) {
+        store
+            .take_outgoing()
+            .into_iter()
+            .find_map(|frame| match frame {
+                Frame::Request {
+                    id,
+                    method: sent,
+                    params,
+                } if sent == method => Some((id, params)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected a {method} request"))
+    }
+
+    fn mount() -> (App, Rc<AppState>) {
+        TextSystem::bundled_only().install();
+        let mut store = Store::empty();
+        store.new_session();
+        let (id, _) = outgoing(&mut store, "session/new");
+        store.absorb(Frame::Success {
+            id,
+            result: json!({"sessionId": "parent"}),
+        });
+        let state = Rc::new(AppState::new(store));
+        state.workbench_open.set(true);
+        let build = Rc::clone(&state);
+        let mut app = App::new(
+            AppConfig {
+                viewport: Size::new(1920.0, 1080.0),
+                scale: 1.0,
+                clear_color: Color::WHITE,
+                repaint: RepaintMode::Damage,
+            },
+            move || {
+                row()
+                    .justify_content(Justify::End)
+                    .width(pct(100.0))
+                    .height(pct(100.0))
+                    .child(panel().width(px(460.0)).height(pct(100.0)).child(wb_pane(
+                        build.workbench_handles(),
+                        build.workbench_open.clone(),
+                    )))
+            },
+        );
+        app.set_theme(theme_for(true));
+        settle(&mut app);
+        (app, state)
+    }
+
+    fn node(app: &App, text: &str) -> Option<SemanticsNode> {
+        app.semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+    }
+
+    fn visible(app: &App, text: &str) -> SemanticsNode {
+        node(app, text).unwrap_or_else(|| panic!("missing {text:?}"))
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..4 {
+            app.frame();
+        }
+    }
+
+    fn press(app: &mut App, text: &str) {
+        let bounds = visible(app, text).bounds;
+        assert!(
+            bounds.width() > 0.0 && bounds.height() > 0.0,
+            "{text}: {bounds:?}"
+        );
+        let position = Point {
+            x: (bounds.x0 + bounds.x1) / 2.0,
+            y: (bounds.y0 + bounds.y1) / 2.0,
+        };
+        app.handle_event(InputEvent::PointerMoved { position });
+        app.handle_event(InputEvent::PointerDown {
+            position,
+            button: PointerButton::Primary,
+        });
+        app.handle_event(InputEvent::PointerUp {
+            position,
+            button: PointerButton::Primary,
+        });
+        settle(app);
+    }
+
+    fn update(app: &mut App, state: &AppState, session: &str, value: Value) {
+        state.apply_event(&Event::Frame(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: json!({"sessionId": session, "update": value}),
+        }));
+        settle(app);
+    }
+
+    fn reply(app: &mut App, state: &AppState, id: RequestId, result: Value) {
+        state.apply_event(&Event::Frame(Frame::Success { id, result }));
+        settle(app);
+    }
+
+    #[test]
+    fn browser_replaces_its_empty_state_when_a_fetch_finishes() {
+        let (mut app, state) = mount();
+        press(&mut app, "Browser");
+        assert_eq!(visible(&app, "Browser").role, Role::Tab);
+        assert_eq!(visible(&app, "Browser").selected, Some(true));
+        update(
+            &mut app,
+            &state,
+            "parent",
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": "fetch", "title": "https://example.com/start",
+                "kind": "fetch", "status": "in_progress"
+            }),
+        );
+        update(
+            &mut app,
+            &state,
+            "parent",
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "fetch", "status": "completed",
+                "rawOutput": {"url": "https://example.com/final"},
+                "content": [{"type": "content", "content": {"type": "text", "text": "Page body arrives after opening Browser."}}]
+            }),
+        );
+        visible(&app, "https://example.com/final");
+        visible(&app, "Page body arrives after opening Browser.");
+    }
+
+    #[test]
+    fn files_lists_and_previews_an_answer_without_switching_tabs() {
+        let (mut app, state) = mount();
+        press(&mut app, "Files");
+        let (listing, params) = outgoing(&mut state.store.borrow_mut(), "_kage/fs");
+        assert_eq!(params["op"], "list");
+        reply(
+            &mut app,
+            &state,
+            listing,
+            json!({"op": "list", "truncated": false, "entries": [
+                {"path": "README.md", "kind": "file", "size": 23}
+            ]}),
+        );
+        press(&mut app, "README.md");
+        let (read, params) = outgoing(&mut state.store.borrow_mut(), "_kage/fs");
+        assert_eq!(params["op"], "read");
+        assert_eq!(params["path"], "README.md");
+        reply(
+            &mut app,
+            &state,
+            read,
+            json!({"op": "read", "binary": false, "truncated": false,
+                "content": "The current file preview"
+            }),
+        );
+        visible(&app, "The current file preview");
+        state
+            .composer_text
+            .set(smudge::text::TextDocument::from("Review"));
+        press(&mut app, "Mention in composer");
+        assert_eq!(state.composer_text.get().to_string(), "Review @README.md ");
+    }
+
+    #[test]
+    fn changes_selects_and_opens_the_selected_file_from_its_detail_bar() {
+        let (mut app, state) = mount();
+        for (id, path) in [("edit-1", "src/lib.rs"), ("edit-2", "src/main.rs")] {
+            update(
+                &mut app,
+                &state,
+                "parent",
+                json!({
+                    "sessionUpdate": "tool_call", "toolCallId": id, "title": "edit",
+                    "kind": "edit", "status": "completed",
+                    "rawInput": { "path": path, "oldText": "let n = 1;", "newText": "let n = 2;" }
+                }),
+            );
+        }
+        assert_eq!(visible(&app, "src/lib.rs").selected, Some(true));
+        assert_eq!(visible(&app, "src/main.rs").selected, Some(false));
+        press(&mut app, "src/main.rs");
+        assert_eq!(visible(&app, "src/main.rs").selected, Some(true));
+        visible(&app, "Unified diff");
+        press(&mut app, "Open file");
+        assert_eq!(visible(&app, "Files").selected, Some(true));
+        let (read, params) = outgoing(&mut state.store.borrow_mut(), "_kage/fs");
+        assert_eq!(params["op"], "read");
+        assert_eq!(params["path"], "src/main.rs");
+        reply(
+            &mut app,
+            &state,
+            read,
+            json!({"op": "read", "binary": false, "truncated": false,
+                "content": "let n = 2;"
+            }),
+        );
+        visible(&app, "let n = 2;");
+    }
+
+    #[test]
+    fn agents_filters_opens_and_stops_the_live_child_without_leaving_the_parent() {
+        let (mut app, state) = mount();
+        press(&mut app, "Agents");
+        update(
+            &mut app,
+            &state,
+            "parent",
+            json!({
+                "sessionUpdate": "subagent_update", "subagentSessionId": "child",
+                "name": "explorer", "task": "Inspect the README", "state": "running", "background": true
+            }),
+        );
+        update(
+            &mut app,
+            &state,
+            "parent",
+            json!({
+                "sessionUpdate": "subagent_update", "subagentSessionId": "done",
+                "name": "writer", "state": "completed"
+            }),
+        );
+        visible(&app, "explorer");
+        visible(&app, "writer");
+        press(&mut app, "Background");
+        assert!(node(&app, "writer").is_none());
+        press(&mut app, "explorer");
+        let (load, params) = outgoing(&mut state.store.borrow_mut(), "session/load");
+        assert_eq!(params["sessionId"], "child");
+        reply(&mut app, &state, load, json!({}));
+        update(
+            &mut app,
+            &state,
+            "child",
+            json!({
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Child report"}
+            }),
+        );
+        visible(&app, "Child report");
+        press(&mut app, "Stop");
+        assert!(state.store.borrow_mut().take_outgoing().iter().any(|frame| matches!(frame,
+            Frame::Notification { method, params } if method == "session/cancel" && params["sessionId"] == "child"
+        )));
+        assert_eq!(state.store.borrow().active_id(), Some("parent"));
+        press(&mut app, "\u{2190} Agents");
+        assert!(node(&app, "Child report").is_none());
+        visible(&app, "explorer");
+    }
+
+    #[test]
+    fn terminal_includes_child_runs_and_the_latest_run_can_close() {
+        let (mut app, state) = mount();
+        press(&mut app, "Terminal");
+        update(
+            &mut app,
+            &state,
+            "parent",
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": "shell", "title": "cargo fmt",
+                "kind": "execute", "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "stdout:\nParent shell output\nexit: 0"}}]
+            }),
+        );
+        visible(&app, "Parent shell output");
+        press(&mut app, "cargo fmt");
+        assert!(node(&app, "Parent shell output").is_none());
+        update(
+            &mut app,
+            &state,
+            "parent",
+            json!({
+                "sessionUpdate": "subagent_update", "subagentSessionId": "child",
+                "name": "explorer", "state": "running"
+            }),
+        );
+        update(
+            &mut app,
+            &state,
+            "child",
+            json!({
+                "sessionUpdate": "tool_call", "toolCallId": "shell", "title": "cargo test",
+                "kind": "execute", "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "stdout:\nChild shell output\nexit: 0"}}]
+            }),
+        );
+        visible(&app, "explorer");
+        visible(&app, "Child shell output");
+        press(&mut app, "cargo test");
+        assert!(node(&app, "Child shell output").is_none());
+        press(&mut app, "Changes");
+        press(&mut app, "Terminal");
+        assert!(node(&app, "Child shell output").is_none());
+        press(&mut app, "cargo test");
+        visible(&app, "Child shell output");
+        press(&mut app, "Close workbench");
+        assert!(!state.workbench_open.get());
+    }
+}

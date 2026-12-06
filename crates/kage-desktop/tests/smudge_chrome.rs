@@ -10,8 +10,12 @@ use kage_desktop::smudge_app::topbar::{
     MENU_ACTIONS, MENU_GLYPH, NO_SESSION, SEARCH_PLACEHOLDER, breadcrumb, project_from_cwd,
 };
 
-fn session(id: &str, cwd: Option<&str>, title: &str) -> (String, Option<String>, String) {
-    (id.to_owned(), cwd.map(str::to_owned), title.to_owned())
+fn session(id: &str, cwd: Option<&str>, title: &str) -> SessionEntry {
+    SessionEntry {
+        project: group_name(cwd, "No project"),
+        dir: cwd.map(str::to_owned),
+        ..SessionEntry::plain(id, title)
+    }
 }
 
 #[test]
@@ -102,14 +106,8 @@ fn sessions_without_a_project_share_the_fallback_group() {
 
 #[test]
 fn only_the_active_session_row_is_marked_selected() {
-    let first = SessionEntry {
-        id: "a".to_owned(),
-        title: "First".to_owned(),
-    };
-    let second = SessionEntry {
-        id: "b".to_owned(),
-        title: "Second".to_owned(),
-    };
+    let first = SessionEntry::plain("a", "First");
+    let second = SessionEntry::plain("b", "Second");
     assert!(is_selected(&first, Some("a")));
     assert!(!is_selected(&second, Some("a")));
     assert!(!is_selected(&first, Some("b")));

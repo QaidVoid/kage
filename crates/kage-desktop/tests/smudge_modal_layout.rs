@@ -1,0 +1,437 @@
+//! Headless layout and input regressions for settings, setup and dialogs.
+
+use std::rc::Rc;
+
+use kage_client::wire::FoldersResult;
+use kage_client::{Frame, RequestId};
+use kage_desktop::smudge_app::bridge::AppState;
+use kage_desktop::smudge_app::detail::approval_card;
+use kage_desktop::smudge_app::dialogs::{rewind_dialog, swarm_dialog};
+use kage_desktop::smudge_app::overlays::{folder_browser, help_overlay, setup_screen};
+use kage_desktop::smudge_app::settings::{Section, THEME_SWATCHES, settings_modal};
+use kage_desktop::smudge_app::theme::theme_for;
+use kage_desktop::store::Store;
+use kage_desktop::transport::State;
+use serde_json::json;
+use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::geometry::{Color, Point, Rect, Size};
+use smudge::core::input::{InputEvent, PointerButton};
+use smudge::prelude::*;
+
+fn mount(
+    state: AppState,
+    width: f32,
+    height: f32,
+    view: impl Fn(&AppState) -> AnyElement + 'static,
+) -> (App, Rc<AppState>) {
+    TextSystem::bundled_only().install();
+    let state = Rc::new(state);
+    let build = Rc::clone(&state);
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size::new(width, height),
+            scale: 1.0,
+            clear_color: Color::WHITE,
+            repaint: RepaintMode::Damage,
+        },
+        move || {
+            column()
+                .width(pct(100.0))
+                .height(pct(100.0))
+                .child(view(&build))
+        },
+    );
+    app.set_theme(theme_for(true));
+    settle(&mut app);
+    (app, state)
+}
+
+fn settle(app: &mut App) {
+    for _ in 0..5 {
+        app.frame();
+    }
+}
+
+fn bounds(app: &App, text: &str) -> Rect {
+    app.semantics_nodes()
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+        .unwrap_or_else(|| panic!("missing {text:?}"))
+        .bounds
+}
+
+fn point(x: f32, y: f32) -> Point {
+    Point { x, y }
+}
+
+fn scroll_down(app: &mut App, position: Point) {
+    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::Wheel {
+        delta: point(0.0, 10_000.0),
+    });
+    settle(app);
+}
+
+fn click(app: &mut App, rect: Rect) {
+    let position = point((rect.x0 + rect.x1) / 2.0, (rect.y0 + rect.y1) / 2.0);
+    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerDown {
+        position,
+        button: PointerButton::Primary,
+    });
+    app.handle_event(InputEvent::PointerUp {
+        position,
+        button: PointerButton::Primary,
+    });
+    settle(app);
+}
+
+#[test]
+fn settings_uses_the_reference_desktop_proportions() {
+    let state = AppState::new(Store::empty());
+    state.settings_open.set(true);
+    let (app, _) = mount(state, 1920.0, 1080.0, |state| {
+        settings_modal(state).into_any()
+    });
+    let card = bounds(&app, "Settings");
+    assert!((card.width() - 960.0).abs() < 1.0, "{card:?}");
+    assert!((card.height() - 720.0).abs() < 1.0, "{card:?}");
+    let general_tab = bounds(&app, "General");
+    assert!((general_tab.width() - 203.0).abs() < 1.0, "{general_tab:?}");
+    assert!((general_tab.height() - 36.0).abs() < 1.0, "{general_tab:?}");
+    let close = bounds(&app, "Close");
+    assert!((card.x1 - close.x1 - 13.0).abs() < 1.0, "{close:?}");
+    assert!((close.y0 - card.y0 - 13.0).abs() < 1.0, "{close:?}");
+    let appearance = bounds(&app, "Appearance");
+    assert!(
+        (appearance.x0 - card.x0 - 257.0).abs() < 1.0,
+        "{appearance:?}"
+    );
+    let first_card = bounds(&app, "System");
+    let fifth_card = bounds(&app, "Kimi light");
+    assert!((first_card.width() - 150.0).abs() < 1.0, "{first_card:?}");
+    assert!(fifth_card.y0 > first_card.y0, "the fifth card wraps");
+}
+
+#[test]
+fn clicking_settings_tabs_replaces_the_page_for_all_ten_sections() {
+    use smudge::core::semantics::Role;
+
+    let state = AppState::new(Store::empty());
+    state.settings_open.set(true);
+    let (mut app, state) = mount(state, 1920.0, 1080.0, |state| {
+        settings_modal(state).into_any()
+    });
+    let pages = [
+        (Section::Agents, "Reading the engine's options\u{2026}"),
+        (Section::Providers, "Add provider"),
+        (Section::Mcp, "Reading the engine's configuration\u{2026}"),
+        (
+            Section::Permissions,
+            "Open a session to see and change its permission mode.",
+        ),
+        (Section::Plugins, "Plugin directory"),
+        (Section::Connection, "Connect with"),
+        (Section::Keyboard, "Shortcuts"),
+        (
+            Section::Archived,
+            "Nothing archived. Archive a session from its \u{2026} menu.",
+        ),
+        (Section::About, "Protocol"),
+        (Section::General, "Appearance"),
+    ];
+    let mut previous = "Appearance";
+    for (section, marker) in pages {
+        let tab = app
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| {
+                node.role == Role::Button && node.label.as_deref() == Some(section.label())
+            })
+            .unwrap_or_else(|| panic!("missing {section:?} tab"));
+        click(&mut app, tab.bounds);
+        assert_eq!(Section::at(state.settings_section.get()), section);
+        assert!(
+            state.settings_open.get(),
+            "selecting {section:?} closed Settings"
+        );
+        let nodes = app.semantics_nodes();
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.label.as_deref() == Some(marker)
+                    || node.value.as_deref() == Some(marker)),
+            "clicking {section:?} did not replace the page with {marker:?}"
+        );
+        assert!(
+            !nodes
+                .iter()
+                .any(|node| node.label.as_deref() == Some(previous)
+                    || node.value.as_deref() == Some(previous)),
+            "the previous page containing {previous:?} is still mounted"
+        );
+        assert!(nodes.iter().any(|node| {
+            node.role == Role::Button
+                && node.label.as_deref() == Some(section.label())
+                && node.selected == Some(true)
+        }));
+        previous = marker;
+    }
+    let close = bounds(&app, "Close");
+    click(&mut app, close);
+    assert!(!state.settings_open.get());
+}
+
+#[test]
+fn theme_previews_wrap_without_overlapping_on_a_narrow_settings_page() {
+    let state = AppState::new(Store::empty());
+    state.settings_open.set(true);
+    let (app, _) = mount(state, 550.0, 700.0, |state| {
+        settings_modal(state).into_any()
+    });
+    let card = bounds(&app, "Settings");
+    let swatches: Vec<_> = THEME_SWATCHES
+        .iter()
+        .map(|swatch| bounds(&app, swatch.label))
+        .collect();
+    for swatch in &swatches {
+        assert!(
+            swatch.x0 >= card.x0 && swatch.x1 <= card.x1,
+            "{swatch:?} outside {card:?}"
+        );
+        assert!(swatch.width() >= 100.0, "preview squeezed: {swatch:?}");
+    }
+    assert!(
+        swatches[4].y0 > swatches[0].y0,
+        "the last preview moves to another row"
+    );
+}
+
+#[test]
+fn system_theme_control_keeps_room_for_its_value_on_a_narrow_settings_page() {
+    let state = AppState::new(Store::empty());
+    state.settings_open.set(true);
+    let (app, _) = mount(state, 550.0, 900.0, |state| {
+        settings_modal(state).into_any()
+    });
+    let control = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            node.role == smudge::core::semantics::Role::ComboBox
+                && node.label.as_deref() == Some("System on a dark desktop")
+        })
+        .expect("the dark desktop theme picker is present")
+        .bounds;
+    assert!(
+        control.width() >= 150.0,
+        "theme picker squeezed: {control:?}"
+    );
+    assert!(
+        control.x1 <= bounds(&app, "Settings").x1,
+        "theme picker outside the card: {control:?}"
+    );
+}
+
+#[test]
+fn the_last_settings_section_is_reachable_on_a_short_window() {
+    let state = AppState::new(Store::empty());
+    state.settings_open.set(true);
+    let (mut app, state) = mount(state, 620.0, 310.0, |state| {
+        settings_modal(state).into_any()
+    });
+    let close = bounds(&app, "Close");
+    let general = bounds(&app, "General");
+    scroll_down(&mut app, point(general.x0 + 8.0, general.y0 + 8.0));
+    let about = bounds(&app, "About");
+    assert!(about.y1 < 310.0, "About below the window: {about:?}");
+    click(&mut app, about);
+    assert_eq!(Section::at(state.settings_section.get()), Section::About);
+    assert_eq!(bounds(&app, "Close"), close);
+}
+
+#[test]
+fn setup_keeps_the_form_at_a_readable_width_and_scrolls_to_retry() {
+    let state = AppState::new(Store::empty());
+    state.connect.set(State::Refused("fixture".to_owned()));
+    let (mut app, _) = mount(state, 1200.0, 300.0, |state| setup_screen(state).into_any());
+    let browse = bounds(&app, "Browse\u{2026}");
+    let heading = bounds(&app, "kage is not installed or could not start");
+    assert!(
+        browse.x1 - heading.x0 <= 620.0,
+        "setup spans the window: {browse:?} {heading:?}"
+    );
+    scroll_down(&mut app, point(600.0, 220.0));
+    let retry = bounds(&app, "Check again");
+    assert!(
+        retry.y0 >= 0.0 && retry.y1 <= 300.0,
+        "retry clipped: {retry:?}"
+    );
+}
+
+#[test]
+fn folder_browser_list_and_controls_fit_a_short_narrow_window() {
+    let state = AppState::new(Store::empty());
+    state.folder_browser_open.set(true);
+    state.folder_browser_path.set("/project".to_owned());
+    state.folder_browser_listing.set(Some(Ok(FoldersResult {
+        path: "/project".to_owned(),
+        folders: (0..24).map(|index| format!("child {index}")).collect(),
+        ..FoldersResult::default()
+    })));
+    let (mut app, state) = mount(state, 310.0, 320.0, |state| {
+        folder_browser(state).into_any()
+    });
+    let open = bounds(&app, "Open");
+    let path = bounds(&app, "/project");
+    assert!(path.width() > 140.0, "path field squeezed: {path:?}");
+    assert!(open.x1 < 310.0 && open.y0 > 0.0, "Open clipped: {open:?}");
+    let first = bounds(&app, "child 0");
+    scroll_down(&mut app, point(first.x0 + 10.0, first.y0 + 10.0));
+    let last = bounds(&app, "child 23");
+    assert!(
+        last.y0 >= 0.0 && last.y1 < 320.0,
+        "last folder clipped: {last:?}"
+    );
+    click(&mut app, last);
+    assert_eq!(state.folder_browser_path.get(), "/project/child 23");
+}
+
+#[test]
+fn help_close_remains_visible_while_its_body_scrolls() {
+    let state = AppState::new(Store::empty());
+    state.help_open.set(true);
+    let (mut app, state) = mount(state, 420.0, 240.0, |state| help_overlay(state).into_any());
+    let close = bounds(&app, "Close");
+    assert!(
+        close.y0 >= 0.0 && close.y1 <= 240.0,
+        "Close clipped: {close:?}"
+    );
+    let heading_before = bounds(&app, "Shortcuts");
+    scroll_down(&mut app, point(210.0, 180.0));
+    assert!(bounds(&app, "Shortcuts").y0 < heading_before.y0);
+    assert_eq!(bounds(&app, "Close"), close);
+    click(&mut app, close);
+    assert!(!state.help_open.get());
+}
+
+fn connected_store() -> Store {
+    let mut store = Store::new("/project", false);
+    store.set_connect(State::Connected);
+    store.handshake(false);
+    store.new_session();
+    store.take_outgoing();
+    store.absorb(Frame::Success {
+        id: RequestId::Number(2),
+        result: json!({"sessionId": "s1"}),
+    });
+    store.take_outgoing();
+    store.set_active("s1");
+    store
+}
+
+#[test]
+fn swarm_actions_fit_when_the_dialog_offers_a_permission_change() {
+    let mut store = connected_store();
+    store.absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "s1", "update": {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [{
+                "id": "mode", "name": "Mode", "category": "mode",
+                "type": "select", "currentValue": "ask",
+                "options": [{"value": "default", "name": "Default"}, {"value": "ask", "name": "Ask"}]
+            }]
+        }}),
+    });
+    let state = AppState::new(store);
+    state.swarm_dialog_open.set(true);
+    let (mut app, state) = mount(state, 310.0, 350.0, |state| swarm_dialog(state).into_any());
+    let cancel = bounds(&app, "Cancel");
+    let with_default = bounds(&app, "Enable with Default");
+    let enable = bounds(&app, "Enable swarm");
+    for bounds in [cancel, with_default, enable] {
+        assert!(
+            bounds.x0 >= 0.0 && bounds.x1 <= 310.0,
+            "action clipped: {bounds:?}"
+        );
+        assert!(
+            bounds.y0 >= 0.0 && bounds.y1 <= 350.0,
+            "action clipped: {bounds:?}"
+        );
+    }
+    assert!(enable.y0 > cancel.y0, "the actions need more than one row");
+    click(&mut app, cancel);
+    assert!(!state.swarm_dialog_open.get());
+}
+
+#[test]
+fn rewind_actions_stay_on_screen_with_many_changed_files() {
+    let mut store = connected_store();
+    store.absorb(Frame::Notification {
+        method: "session/update".to_owned(),
+        params: json!({"sessionId": "s1", "update": {
+            "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Change the files"},
+        }}),
+    });
+    for i in 0..40 {
+        store.absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: json!({"sessionId": "s1", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": format!("c{i}"), "title": "edit", "kind": "edit", "status": "completed",
+                "content": [{"type": "diff", "path": format!("src/file_{i:02}.rs"), "oldText": "a\n", "newText": "b\n"}],
+            }}),
+        });
+    }
+    let state = AppState::new(store);
+    state.rewind_dialog_open.set(true);
+    let (mut app, state) = mount(state, 360.0, 360.0, |state| rewind_dialog(state).into_any());
+    let cancel = bounds(&app, "Cancel");
+    assert!(
+        cancel.y0 > 0.0 && cancel.y1 < 360.0,
+        "Cancel clipped: {cancel:?}"
+    );
+    assert!(bounds(&app, "Change the files").y0 > 0.0, "prompt clipped");
+    let first = bounds(&app, "src/file_00.rs");
+    assert!(
+        first.y0 < cancel.y0,
+        "the file list starts above the actions"
+    );
+    scroll_down(&mut app, point(first.x0 + 10.0, first.y0 + 4.0));
+    let last = bounds(&app, "src/file_39.rs");
+    assert!(
+        last.y0 > 0.0 && last.y1 < cancel.y0,
+        "last file clipped: {last:?}"
+    );
+    assert_eq!(bounds(&app, "Cancel"), cancel);
+    click(&mut app, cancel);
+    assert!(!state.rewind_dialog_open.get());
+}
+
+#[test]
+fn permission_buttons_wrap_inside_the_card() {
+    let mut store = connected_store();
+    store.absorb(Frame::Request {
+        id: RequestId::Number(17),
+        method: "session/request_permission".to_owned(),
+        params: json!({
+            "sessionId": "s1", "toolCall": {"toolCallId": "call", "title": "Write a file"},
+            "options": (1..=10).map(|i| json!({"optionId": format!("option-{i}"), "name": format!("Choice {i}"), "kind": "allow_once"})).collect::<Vec<_>>(),
+        }),
+    });
+    let (app, _) = mount(AppState::new(store), 310.0, 360.0, |state| {
+        approval_card(
+            &state.store,
+            &state.transcript_rows,
+            &state.transcript_lines,
+            &state.detail,
+        )
+        .expect("the active permission ask draws a card")
+    });
+    let first = bounds(&app, "1. Choice 1");
+    let last = bounds(&app, "Choice 10");
+    assert!(
+        last.x1 <= 310.0 && last.y0 > first.y0,
+        "last choice clipped: {last:?}"
+    );
+}

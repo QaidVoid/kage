@@ -64,72 +64,131 @@ fn insert_token(theme: &mut Theme, token: ColorToken, color: Color) {
 /// colors with no relayout.
 #[must_use]
 pub fn theme_for(dark: bool) -> Theme {
-    let mut theme = if dark { Theme::dark() } else { Theme::light() };
-    let (surface, text, muted, accent, border, warning) = if dark {
-        (
-            Color::rgb(23, 21, 29),
-            Color::rgb(236, 232, 246),
-            Color::rgb(180, 174, 196),
-            Color::rgb(242, 166, 90),
-            Color::rgb(56, 52, 68),
-            Color::rgb(232, 201, 106),
-        )
-    } else {
-        (
-            Color::rgb(250, 249, 252),
-            Color::rgb(44, 38, 58),
-            Color::rgb(100, 92, 116),
-            Color::rgb(168, 88, 15),
-            Color::rgb(226, 222, 232),
-            Color::rgb(131, 100, 9),
-        )
-    };
-    insert(&mut theme, ColorToken::SURFACE.0, surface);
-    insert(
-        &mut theme,
-        ColorToken::SURFACE_HOVER.0,
-        if dark {
-            Color::rgb(44, 40, 54)
-        } else {
-            Color::rgb(224, 218, 232)
-        },
-    );
-    insert(&mut theme, ColorToken::TEXT.0, text);
-    insert(&mut theme, ColorToken::TEXT_MUTED.0, muted);
-    insert(&mut theme, ColorToken::ACCENT.0, accent);
-    insert(&mut theme, ColorToken::BORDER.0, border);
-    insert(&mut theme, SURFACE_KAGE, surface);
-    insert(&mut theme, TEXT_KAGE_MUTED, muted);
-    insert(&mut theme, WARNING_KAGE, warning);
-    let (added, removed) = if dark {
-        (Color::rgb(31, 57, 39), Color::rgb(64, 37, 42))
-    } else {
-        (Color::rgb(222, 244, 226), Color::rgb(252, 229, 230))
-    };
-    insert_token(&mut theme, DIFF_ADDED_KAGE, added);
-    insert_token(&mut theme, DIFF_REMOVED_KAGE, removed);
+    theme_for_name(if dark { "kage-shadow" } else { "kage-dawn" })
+}
 
-    let code = if dark {
-        [
-            Color::rgb(146, 138, 162), // comment
-            Color::rgb(163, 214, 156), // string
-            Color::rgb(196, 167, 242), // number
-            Color::rgb(244, 149, 173), // keyword
-            Color::rgb(138, 180, 248), // function
-            Color::rgb(126, 205, 195), // type
-            Color::rgb(232, 189, 136), // parameter
-        ]
-    } else {
-        [
-            Color::rgb(112, 104, 124), // comment
-            Color::rgb(45, 118, 66),   // string
-            Color::rgb(112, 64, 168),  // number
-            Color::rgb(178, 58, 96),   // keyword
-            Color::rgb(35, 87, 168),   // function
-            Color::rgb(17, 118, 110),  // type
-            Color::rgb(150, 88, 24),   // parameter
-        ]
+/// One kage role's color in `name`, falling back to the shadow palette
+/// for a theme the bundled list does not know.
+#[must_use]
+pub fn role(name: &str, role: &str) -> Color {
+    super::kage_palette::color(name, role)
+        .or_else(|| super::kage_palette::color("kage-shadow", role))
+        .unwrap_or(Color::BLACK)
+}
+
+/// A role's color with its alpha replaced, for the soft surfaces smudge
+/// names but kage has no role for.
+fn soft(name: &str, role_name: &str, alpha: u8) -> Color {
+    let base = role(name, role_name);
+    Color::rgba(base.r, base.g, base.b, alpha)
+}
+
+/// Builds the smudge theme for the named kage theme.
+///
+/// The mode is the palette's own: shadow and Kimi dark are dark, dawn and
+/// Kimi light are light, and an unknown name falls back to dark.
+#[must_use]
+pub fn theme_for_name(name: &str) -> Theme {
+    let dark = match name {
+        "kage-shadow" | "kimi-dark" => true,
+        "kage-dawn" | "kimi-light" => false,
+        _ => true,
     };
+    theme_with(name, dark)
+}
+
+/// Builds the smudge theme for `name`, with `dark` settling the base of a
+/// name the bundled list does not know.
+///
+/// Every kage role is inserted as `kage_<role>` alongside the generic
+/// smudge tokens, which take the kage color for the job they do: `surface`
+/// is a panel, `text` is ink, `border` is a line. A view that wants an exact
+/// egui color asks for its role, and a widget that only knows the generic
+/// tokens still draws in the kage palette.
+#[must_use]
+pub fn theme_with(name: &str, dark: bool) -> Theme {
+    let mut theme = if dark { Theme::dark() } else { Theme::light() };
+    for (token, [r, g, b, a]) in super::kage_palette::roles(name) {
+        insert(&mut theme, token, Color::rgba(*r, *g, *b, *a));
+    }
+    let set =
+        |theme: &mut Theme, token: ColorToken, color: Color| insert_token(theme, token, color);
+    set(&mut theme, ColorToken::SURFACE, role(name, "surface"));
+    set(
+        &mut theme,
+        ColorToken::SURFACE_HOVER,
+        role(name, "selected"),
+    );
+    set(
+        &mut theme,
+        ColorToken::SURFACE_PRESSED,
+        role(name, "selected_hover"),
+    );
+    set(
+        &mut theme,
+        ColorToken::SURFACE_SELECTED,
+        role(name, "selected"),
+    );
+    set(&mut theme, ColorToken::TEXT, role(name, "ink"));
+    set(&mut theme, ColorToken::TEXT_MUTED, role(name, "muted"));
+    set(&mut theme, ColorToken::ACCENT, role(name, "accent"));
+    set(
+        &mut theme,
+        ColorToken::ACCENT_HOVER,
+        role(name, "accent_hover"),
+    );
+    set(
+        &mut theme,
+        ColorToken::ACCENT_PRESSED,
+        role(name, "accent_hover"),
+    );
+    set(&mut theme, ColorToken::ACCENT_TEXT, role(name, "bg"));
+    set(&mut theme, ColorToken::BORDER, role(name, "line"));
+    set(&mut theme, ColorToken::LINK, role(name, "info"));
+    set(&mut theme, ColorToken::FOCUS_RING, role(name, "accent_bd"));
+    set(&mut theme, ColorToken::BACKDROP, Color::rgba(0, 0, 0, 77));
+    set(&mut theme, ColorToken::ERROR, role(name, "danger"));
+    set(&mut theme, ColorToken::SUCCESS, role(name, "ok"));
+    set(&mut theme, ColorToken::INFO, role(name, "info"));
+    set(&mut theme, ColorToken::WARNING, role(name, "warn"));
+    set(
+        &mut theme,
+        ColorToken::SUCCESS_SURFACE,
+        role(name, "ok_soft"),
+    );
+    set(
+        &mut theme,
+        ColorToken::INFO_SURFACE,
+        soft(name, "info", 0x1C),
+    );
+    set(
+        &mut theme,
+        ColorToken::WARNING_SURFACE,
+        role(name, "warn_soft"),
+    );
+    set(
+        &mut theme,
+        ColorToken::ERROR_SURFACE,
+        role(name, "danger_soft"),
+    );
+    insert(&mut theme, SURFACE_KAGE, role(name, "surface"));
+    insert(&mut theme, TEXT_KAGE_MUTED, role(name, "muted"));
+    insert(&mut theme, WARNING_KAGE, role(name, "warn"));
+    insert_token(&mut theme, DIFF_ADDED_KAGE, role(name, "diff_add_bg"));
+    insert_token(&mut theme, DIFF_REMOVED_KAGE, role(name, "diff_del_bg"));
+
+    // Syntax colors by palette role: a comment recedes, a string is the
+    // success green, a keyword the danger pink, a function the info blue,
+    // a type the done violet and a parameter the warning amber.
+    let code = [
+        role(name, "faint"),
+        role(name, "ok"),
+        role(name, "done"),
+        role(name, "danger"),
+        role(name, "info"),
+        role(name, "done"),
+        role(name, "warn"),
+    ];
     for (token, color) in CODE_TOKENS.into_iter().zip(code) {
         insert_token(&mut theme, token, color);
     }

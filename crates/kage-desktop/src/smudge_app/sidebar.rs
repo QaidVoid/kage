@@ -1,25 +1,58 @@
 //! The session list on the left of the window.
 //!
-//! The layout follows the egui sidebar crop: a brand row with the real mark,
-//! two actions with keycaps, an uppercase `SESSIONS` section, project groups
-//! with folder icons and session rows, and a connection footer behind a
-//! divider. Every row reads its data from shared signals, so a change to the
-//! store refreshes the list without a rebuild of the whole window.
+//! The layout follows the egui sidebar: a brand row with the real mark,
+//! two actions with keycaps, an uppercase `SESSIONS` section, project
+//! groups with folder icons and session rows, and a connection footer
+//! behind a divider. Every row reads its data from shared signals, so a
+//! change to the store refreshes the list without a rebuild of the whole
+//! window.
+//!
+//! A row carries what the egui shell drew: the fork-forest guide rails, an
+//! attention badge or the working cat, the swarm glyph, the relative
+//! time, the unread weight, the child count and the pin. Groups collapse
+//! from their header, the pinned sessions sort first, and archived ones
+//! leave the list. The pure parts are plain functions, so a headless test
+//! can pin them without a window.
 
-use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use smudge::image::ImageSource;
+use kage_client::Session;
+use kage_client::wire::StopReason;
+use smudge::core::semantics::Role;
+use smudge::core::style::Edges;
+use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
+use smudge::text::{FontFamily, GenericFamily};
 
 use super::brand;
 use super::bridge::AppState;
+use super::controls::icon;
+use super::kage_palette::{
+    KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_ACCENT_SOFT, KAGE_DANGER, KAGE_DANGER_SOFT, KAGE_DONE,
+    KAGE_FAINT, KAGE_FILL_HOVER, KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE,
+    KAGE_LINE_STRONG, KAGE_MUTED, KAGE_OK, KAGE_OK_SOFT, KAGE_SELECTED, KAGE_SELECTED_HOVER,
+    KAGE_SIDEBAR, KAGE_WARN,
+};
+use crate::store::plan_review;
 
 /// The brand row's version, stamped from the package Cargo manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The brand mark's edge, in logical pixels.
-pub const BRAND_SIZE: f32 = 16.0;
+/// The brand mark's height, in logical pixels.
+pub const BRAND_SIZE: f32 = 22.0;
+
+/// The width of the brand SVG at the sidebar's height, from its view box.
+const BRAND_WIDTH: f32 = BRAND_SIZE * 240.0 / 228.0;
+
+/// The height reserved for the connection footer.
+const FOOTER_HEIGHT: f32 = 52.0;
+
+/// The sidebar's inset around the list and header controls.
+const PANE_INSET: f32 = 8.0;
+
+/// The nav action's height, separate from that of a session row.
+const ACTION_HEIGHT: f32 = 34.0;
 
 /// The sidebar's width and the horizontal padding its rows share.
 pub const SIDEBAR_WIDTH: f32 = 270.0;
@@ -55,6 +88,72 @@ pub const FOOTER_NAME: &str = "replay";
 /// The footer's second line when the store names no link.
 pub const FOOTER_DETAIL: &str = "recorded transcript";
 
+/// The engine's version, when the agent reported one.
+#[must_use]
+pub fn engine_version(store: &crate::store::Store) -> Option<String> {
+    store
+        .state()
+        .agent
+        .as_ref()
+        .and_then(|agent| agent.version.clone())
+}
+
+/// The note a project group shows before any session exists under it.
+pub const EMPTY_GROUP: &str = "No conversations yet";
+
+/// What a session row leads or badges with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowState {
+    /// A permission ask waits; the row badges Approve.
+    Approve,
+    /// A question waits for an answer; the row badges Answer.
+    Answer,
+    /// A plan waits for review; the row badges Review.
+    Review,
+    /// A turn is in flight; the row shows the working cat.
+    Running,
+    /// The last turn stopped in a refusal; the row badges Failed.
+    Failed,
+    /// Quiet: the row shows its relative time, or the swarm glyph.
+    Idle,
+}
+
+impl RowState {
+    /// The badge text, when the row badges instead of showing a glyph.
+    #[must_use]
+    pub fn badge(self) -> Option<&'static str> {
+        match self {
+            Self::Approve => Some("Approve"),
+            Self::Answer => Some("Answer"),
+            Self::Review => Some("Review"),
+            Self::Failed => Some("Failed"),
+            Self::Running | Self::Idle => None,
+        }
+    }
+}
+
+/// Where session `session` stands, as its sidebar row shows it.
+#[must_use]
+pub fn row_state(session: &Session) -> RowState {
+    if plan_review(session).is_some() {
+        RowState::Review
+    } else if session
+        .permissions
+        .first()
+        .is_some_and(|ask| ask.question.is_some())
+    {
+        RowState::Answer
+    } else if !session.permissions.is_empty() {
+        RowState::Approve
+    } else if session.running || session.in_turn {
+        RowState::Running
+    } else if session.last_stop == Some(StopReason::Refusal) {
+        RowState::Failed
+    } else {
+        RowState::Idle
+    }
+}
+
 /// One session row of the grouped list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionEntry {
@@ -62,6 +161,44 @@ pub struct SessionEntry {
     pub id: String,
     /// The title shown in the row.
     pub title: String,
+    /// The short project name the row groups under.
+    pub project: String,
+    /// The working directory, so a group's plus opens there.
+    pub dir: Option<String>,
+    /// ISO 8601 time of the last activity.
+    pub updated_at: Option<String>,
+    /// What the row leads or badges with.
+    pub state: RowState,
+    /// Whether the row is the active session.
+    pub active: bool,
+    /// Whether it moved since the user last looked.
+    pub unread: bool,
+    /// Whether the session works in swarm mode.
+    pub swarm: bool,
+    /// The session it was forked from.
+    pub parent: Option<String>,
+    /// Whether the user pinned it to the top.
+    pub pinned: bool,
+}
+
+impl SessionEntry {
+    /// A quiet row for just an id and a title.
+    #[must_use]
+    pub fn plain(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            project: String::new(),
+            dir: None,
+            updated_at: None,
+            state: RowState::Idle,
+            active: false,
+            unread: false,
+            swarm: false,
+            parent: None,
+            pinned: false,
+        }
+    }
 }
 
 /// One project group in the sidebar's session list.
@@ -81,6 +218,71 @@ impl SessionGroup {
     }
 }
 
+/// Where a row sits in the fork forest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The row's index in the list the forest was built from.
+    pub ix: usize,
+    /// How many forks deep it sits.
+    pub depth: usize,
+    /// Whether it is its parent's last fork.
+    pub last: bool,
+    /// Per depth, whether a guide rail runs past the row there because
+    /// a later sibling of an ancestor follows.
+    pub rails: Vec<bool>,
+    /// How many forks it has.
+    pub kids: usize,
+}
+
+/// The fork forest of `parents` and `ids`: each row's depth, guide rails
+/// and child count, in a parent-before-child order.
+#[must_use]
+pub fn forest(parents: &[Option<&str>], ids: &[&str]) -> Vec<Place> {
+    fn walk(
+        ix: usize,
+        depth: usize,
+        last: bool,
+        rails: Vec<bool>,
+        kids_of: &[Vec<usize>],
+        out: &mut Vec<Place>,
+    ) {
+        let kids = &kids_of[ix];
+        out.push(Place {
+            ix,
+            depth,
+            last,
+            rails: rails.clone(),
+            kids: kids.len(),
+        });
+        for (n, &kid) in kids.iter().enumerate() {
+            let mut rails = rails.clone();
+            rails.resize(depth + 2, false);
+            rails[depth + 1] = n + 1 < kids.len();
+            walk(kid, depth + 1, n + 1 == kids.len(), rails, kids_of, out);
+        }
+    }
+    let mut at_of: HashMap<&str, usize> = HashMap::with_capacity(ids.len());
+    for (ix, id) in ids.iter().copied().enumerate() {
+        at_of.entry(id).or_insert(ix);
+    }
+    let mut kids_of = vec![Vec::new(); ids.len()];
+    let mut roots = Vec::new();
+    for (ix, parent) in parents.iter().enumerate() {
+        match parent
+            .and_then(|id| at_of.get(id).copied())
+            .filter(|&at| at != ix)
+        {
+            Some(at) => kids_of[at].push(ix),
+            None => roots.push(ix),
+        }
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    for root in roots {
+        walk(root, 0, true, Vec::new(), &kids_of, &mut out);
+    }
+    out
+}
+
 /// Short label for a session's project, used as the group header.
 #[must_use]
 pub fn group_name(cwd: Option<&str>, fallback: &str) -> String {
@@ -94,24 +296,21 @@ pub fn group_name(cwd: Option<&str>, fallback: &str) -> String {
     .to_owned()
 }
 
-/// Groups sessions by their working directory, keeping store order.
+/// Groups sessions by their project, keeping list order.
 #[must_use]
-pub fn group_sessions(
-    sessions: &[(String, Option<String>, String)],
-    fallback: &str,
-) -> Vec<SessionGroup> {
+pub fn group_sessions(sessions: &[SessionEntry], fallback: &str) -> Vec<SessionGroup> {
     let mut groups: Vec<SessionGroup> = Vec::new();
-    for (id, cwd, title) in sessions {
-        let name = group_name(cwd.as_deref(), fallback);
-        let entry = SessionEntry {
-            id: id.clone(),
-            title: title.clone(),
+    for entry in sessions {
+        let name = if entry.project.trim().is_empty() {
+            fallback.to_owned()
+        } else {
+            entry.project.clone()
         };
         match groups.iter_mut().find(|group| group.name == name) {
-            Some(group) => group.entries.push(entry),
+            Some(group) => group.entries.push(entry.clone()),
             None => groups.push(SessionGroup {
                 name,
-                entries: vec![entry],
+                entries: vec![entry.clone()],
             }),
         }
     }
@@ -140,6 +339,137 @@ pub fn footer_lines(name: &str, detail: &str) -> [String; 2] {
     [name.to_owned(), detail.to_owned()]
 }
 
+/// The footer's second line for a connection state: the link detail when
+/// connected, else what the link is doing.
+#[must_use]
+pub fn footer_status(state: &crate::transport::State, detail: &str) -> String {
+    use crate::transport::State;
+    match state {
+        State::Connected => detail.to_owned(),
+        State::Connecting => "connecting\u{2026}".to_owned(),
+        State::Reconnecting { .. } => "reconnecting\u{2026}".to_owned(),
+        State::Refused(_) | State::Closed => "not running".to_owned(),
+    }
+}
+
+/// The connection lamp's mood, which its color follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lamp {
+    /// Connected: the success color.
+    Live,
+    /// Connecting or reconnecting: the warning color.
+    Waiting,
+    /// Refused: the danger color.
+    Refused,
+    /// Closed: the faint color.
+    Closed,
+}
+
+/// The lamp a connection state shows.
+#[must_use]
+pub fn connect_lamp(state: &crate::transport::State) -> Lamp {
+    use crate::transport::State;
+    match state {
+        State::Connected => Lamp::Live,
+        State::Connecting | State::Reconnecting { .. } => Lamp::Waiting,
+        State::Refused(_) => Lamp::Refused,
+        State::Closed => Lamp::Closed,
+    }
+}
+
+/// The relative label a session row carries: now, minutes, hours or days,
+/// halves rounded up like the web client's.
+#[must_use]
+pub fn ago_label(seconds: i64) -> String {
+    let s = seconds.max(0);
+    if s < 45 {
+        "now".to_owned()
+    } else if s < 3_600 {
+        format!("{}m", (s + 30) / 60)
+    } else if s < 86_400 {
+        format!("{}h", (s + 1_800) / 3_600)
+    } else {
+        format!("{}d", (s + 43_200) / 86_400)
+    }
+}
+
+/// The relative label for an ISO 8601 timestamp against `now`, or `None`
+/// when the time is missing or unreadable.
+#[must_use]
+pub fn ago(iso: Option<&str>, now: i64) -> Option<String> {
+    let updated = chrono::DateTime::parse_from_rfc3339(iso?).ok()?.timestamp();
+    Some(ago_label(now - updated))
+}
+
+/// The rows the sidebar lists: every root session and every recorded one,
+/// archived sessions left out, pinned first and then newest first.
+///
+/// A live session with no timestamp counts as the newest, as in the egui
+/// shell.
+#[must_use]
+pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
+    let state = store.state();
+    let prefs = store.prefs();
+    let mut items: Vec<SessionEntry> = Vec::new();
+    for (id, session) in state.sessions.iter().filter(|(_, s)| s.parent.is_none()) {
+        items.push(SessionEntry {
+            id: id.clone(),
+            title: store.display_title(id),
+            project: group_name(session.cwd.as_deref(), "local"),
+            dir: session.cwd.clone(),
+            updated_at: session.updated_at.clone(),
+            state: row_state(session),
+            active: store.active_id() == Some(id.as_str()),
+            unread: store.is_unread(id),
+            swarm: session
+                .config_options
+                .iter()
+                .any(|option| option.id == "swarm" && option.current_value == "on"),
+            parent: store.fork_parent(id).map(str::to_owned),
+            pinned: prefs.pinned.contains(id),
+        });
+    }
+    for info in &state.directory {
+        if state.sessions.contains_key(&info.session_id) {
+            continue;
+        }
+        items.push(SessionEntry {
+            id: info.session_id.clone(),
+            title: info
+                .title
+                .clone()
+                .unwrap_or_else(|| "untitled session".to_owned()),
+            project: group_name(Some(&info.cwd), "local"),
+            dir: Some(info.cwd.clone()),
+            updated_at: info.updated_at.clone(),
+            state: RowState::Idle,
+            active: store.active_id() == Some(info.session_id.as_str()),
+            unread: false,
+            swarm: false,
+            parent: store.fork_parent(&info.session_id).map(str::to_owned),
+            pinned: prefs.pinned.contains(&info.session_id),
+        });
+    }
+    // Archived sessions leave the list until restored.
+    items.retain(|item| !prefs.archived.contains(&item.id));
+    items.sort_by_key(|item| {
+        (
+            !item.pinned,
+            std::cmp::Reverse(
+                item.updated_at
+                    .as_deref()
+                    .and_then(|iso| {
+                        chrono::DateTime::parse_from_rfc3339(iso)
+                            .ok()
+                            .map(|at| at.timestamp())
+                    })
+                    .unwrap_or(i64::MAX),
+            ),
+        )
+    });
+    items
+}
+
 /// A small bordered label used for the shortcut keycaps.
 fn keycap(text: &'static str) -> impl IntoElement {
     row()
@@ -148,310 +478,386 @@ fn keycap(text: &'static str) -> impl IntoElement {
             height: 1.0,
         })
         .border(1.0)
-        .border_color(ColorToken::BORDER)
+        .border_color(KAGE_LINE)
         .corner_radius(RadiusToken::SMALL)
         .child(
             label(text)
+                .family(FontFamily::from(GenericFamily::Monospace))
                 .text_size(10.0)
-                .text_color(ColorToken::TEXT_MUTED),
+                .text_color(KAGE_FAINT),
         )
 }
 
-/// A 16px Lucide icon tinted with a theme token, held in a fixed box.
-fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
-    let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
-    let make = {
-        let source = Rc::clone(&source);
+/// An icon with a ghost hit target, sized independently of its glyph.
+fn icon_button(
+    name: &'static str,
+    label: impl Into<smudge::core::element::Value<String>>,
+    size: f32,
+    glyph: f32,
+    tint: ColorToken,
+) -> Element<Panel> {
+    panel()
+        .width(px(size))
+        .height(px(size))
+        .shrink(0.0)
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .corner_radius(8.0)
+        .hover(|patch| patch.background(KAGE_FILL_HOVER))
+        .child(icon(name, glyph, move || tint))
+        .focusable()
+        .role(Role::Button)
+        .accessible_label(label)
+}
+
+/// The bundled SVG, at the same proportions as the wordmark's original cat.
+fn brand_mark() -> impl IntoElement {
+    let source = brand::mark_image_at(BRAND_WIDTH);
+    image(move || source.image())
+        .width(px(BRAND_WIDTH))
+        .height(px(BRAND_SIZE))
+        .shrink(0.0)
+}
+
+/// The attention badge of a row, in its tone.
+fn state_badge(state: RowState, text: &'static str) -> Element<Panel> {
+    let (ink, fill) = match state {
+        RowState::Failed => (KAGE_DANGER, KAGE_DANGER_SOFT),
+        RowState::Answer => (KAGE_ACCENT, KAGE_ACCENT_SOFT),
+        _ => (KAGE_OK, KAGE_OK_SOFT),
+    };
+    row()
+        .height(px(18.0))
+        .align_items(Align::Center)
+        .padding_xy(Size::new(6.0, 0.0))
+        .background(fill)
+        .corner_radius(9.0)
+        .child(
+            label(text)
+                .text_size(11.0)
+                .weight(FontWeight::SEMI_BOLD)
+                .text_color(ink),
+        )
+}
+
+/// The trailing badge, working cat, swarm glyph or time, then the pin.
+fn row_trail(entry: &SessionEntry, now: i64) -> AnyElement {
+    let mut trail = row()
+        .align_items(Align::Center)
+        .shrink(0.0)
+        .gap(Size::new(8.0, 0.0));
+    if let Some(badge) = entry.state.badge() {
+        trail = trail.child(state_badge(entry.state, badge));
+    } else if entry.state == RowState::Running {
+        trail = trail.child(brand::working_mark(14.0));
+    } else if entry.swarm {
+        trail = trail.child(icon("waypoints", 12.0, || KAGE_DONE));
+    } else if let Some(when) = ago(entry.updated_at.as_deref(), now) {
+        trail = trail.child(label(when).text_size(12.0).text_color(KAGE_FAINT));
+    }
+    if entry.pinned {
+        trail = trail.child(icon("pin", 11.0, || KAGE_FAINT));
+    }
+    trail.into_any()
+}
+
+/// The fork guides left of a row: a rail per depth, with the elbow at the
+/// row's own depth.
+fn fork_guides(place: &Place, selected: bool) -> AnyElement {
+    let mut guides = row().height(pct(100.0));
+    for depth in 1..=place.depth {
+        let rail = place.rails.get(depth).copied().unwrap_or(false);
+        let glyph = if depth == place.depth {
+            "\u{2514}"
+        } else if rail {
+            "\u{2502}"
+        } else {
+            " "
+        };
+        guides = guides.child(
+            panel()
+                .width(px(16.0))
+                .height(pct(100.0))
+                .align_items(Align::Center)
+                .child(label(glyph).text_size(10.0).text_color(
+                    if selected && depth == place.depth {
+                        KAGE_ACCENT_BD
+                    } else {
+                        KAGE_LINE_STRONG
+                    },
+                )),
+        );
+    }
+    guides.into_any()
+}
+
+/// One session row: the fork guides, the title, the child count and the
+/// trail. An unread row reads in the semibold weight; the active one takes
+/// the selected fill.
+fn session_row(
+    entry: &SessionEntry,
+    place: &Place,
+    grouped: bool,
+    now: i64,
+    on_press: impl Fn() + 'static,
+) -> AnyElement {
+    let base: f32 = if grouped { 32.0 } else { 8.0 };
+    let selected = entry.active;
+    let hovered = RwSignal::new(false);
+    let title_hovered = hovered.clone();
+    let weight = if entry.unread && !selected {
+        FontWeight::SEMI_BOLD
+    } else {
+        FontWeight::NORMAL
+    };
+    let mut kids = row()
+        .align_items(Align::Center)
+        .shrink(0.0)
+        .gap(Size::new(2.0, 0.0));
+    if place.kids > 0 {
+        kids = kids.child(icon("git-branch", 11.0, || KAGE_FAINT)).child(
+            label(place.kids.to_string())
+                .family(FontFamily::from(GenericFamily::Monospace))
+                .text_size(10.5)
+                .text_color(KAGE_FAINT),
+        );
+    }
+    row()
+        .width(pct(100.0))
+        .height(px(ROW_HEIGHT))
+        .align_items(Align::Center)
+        .padding_edges(Edges {
+            top: 0.0,
+            right: PANE_INSET,
+            bottom: 0.0,
+            left: base,
+        })
+        .corner_radius(8.0)
+        .background(if selected {
+            ColorValue::from(KAGE_SELECTED)
+        } else {
+            ColorValue::from(Color::TRANSPARENT)
+        })
+        .hover(|patch| {
+            patch.background(if selected {
+                KAGE_SELECTED_HOVER
+            } else {
+                KAGE_HOVER
+            })
+        })
+        .on_hover(move |is_hovered| hovered.set(is_hovered))
+        .child(fork_guides(place, selected))
+        .child(
+            label(entry.title.clone())
+                .grow(1.0)
+                .min_width(px(0.0))
+                .text_size(13.0)
+                .weight(weight)
+                .text_color(move || {
+                    ColorValue::from(if selected {
+                        KAGE_INK_STRONG
+                    } else if title_hovered.get() {
+                        KAGE_INK
+                    } else {
+                        KAGE_MUTED
+                    })
+                })
+                .max_lines(Some(1)),
+        )
+        .child(kids)
+        .child(row_trail(entry, now))
+        .focusable()
+        .role(Role::Button)
+        .accessible_label(entry.title.clone())
+        .accessible_selected(selected)
+        .on_press(on_press)
+        .into_any()
+}
+
+/// The key a group's rows rebuild on: the name and everything its rows
+/// draw. A keyed list keeps a row while its key matches, so the key must
+/// move when the row's content moves.
+#[must_use]
+pub fn group_signature(group: &SessionGroup) -> String {
+    let mut out = group.name.clone();
+    for entry in &group.entries {
+        out.push_str(&format!(
+            "|{}:{}:{}:{:?}:{:?}:{}:{}:{}:{:?}:{}",
+            entry.id,
+            entry.title,
+            entry.project,
+            entry.updated_at,
+            entry.state,
+            entry.active,
+            entry.unread,
+            entry.swarm,
+            entry.parent,
+            entry.pinned
+        ));
+    }
+    out
+}
+
+/// One group header and, under it, its rows.
+fn group_view(
+    group: SessionGroup,
+    collapsed: RwSignal<BTreeSet<String>>,
+    state: Rc<AppState>,
+    now: i64,
+    grouped: bool,
+) -> AnyElement {
+    let name = group.name.clone();
+    let entries = group.entries;
+    let count = entries.len();
+    let header_name = name.clone();
+    let open = {
+        let collapsed = collapsed.clone();
+        let name = name.clone();
+        move || !collapsed.get().contains(&name)
+    };
+    let closed = {
+        let collapsed = collapsed.clone();
+        let name = name.clone();
+        move || collapsed.get().contains(&name)
+    };
+    let toggle = {
+        let collapsed = collapsed.clone();
+        let name = header_name.clone();
         move || {
-            let mut slot = source.borrow_mut();
-            let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
-            image(move || image_source.image()).tint(tint)
+            collapsed.update(|set| {
+                if !set.remove(&name) {
+                    set.insert(name.clone());
+                }
+            });
         }
     };
-    row()
-        .width(px(16.0))
-        .height(px(16.0))
-        .align_items(Align::Center)
-        .justify_content(Justify::Center)
-        .child(make())
-}
-
-/// An icon-only square button, with its icon loaded from the real asset.
-fn icon_button(name: &'static str) -> Element<smudge::core::widget::Panel> {
-    button("")
-        .width(px(23.0))
-        .height(px(20.0))
-        .padding(px(0.0))
-        .child(icon(name, ColorToken::TEXT_MUTED))
-}
-
-/// The brand mark: the bundled SVG decoded through smudge's image loader.
-fn brand_mark() -> impl IntoElement {
-    let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
-    let make = move || {
-        let mut slot = source.borrow_mut();
-        let image_source = slot.get_or_insert_with(brand::mark_image).clone();
-        image(move || image_source.image())
-    };
-    row()
-        .width(px(BRAND_SIZE))
-        .height(px(BRAND_SIZE))
-        .align_items(Align::Center)
-        .justify_content(Justify::Center)
-        .child(make())
-}
-
-/// Builds the sidebar: brand, actions, grouped sessions and a connection
-/// footer. `state` owns every signal handler, so the listeners live as long
-/// as the app does.
-#[must_use]
-pub fn sidebar(state: &AppState) -> impl IntoElement {
-    let store = Rc::clone(&state.store);
-    let titles = state.session_titles.clone();
-    let find_open = state.find_panel_open.clone();
-    let search_open = state.search_open.clone();
-    let sidebar_open = state.sidebar_open.clone();
-    let settings_open = state.settings_open.clone();
-    let active = state.active_session.clone();
-    let connect = state.connect.clone();
-    let project = state.project_name.clone();
-    let link = state.store.borrow().link().clone();
-    let lines = footer_lines(link.name, &link.detail);
-    let footer_top = lines[0].clone();
-    let footer_bottom = lines[1].clone();
-
-    let group_store = Rc::clone(&store);
-    let groups = move || {
-        let _ = titles.get();
-        let fallback = project.get();
-        let store = group_store.borrow();
-        let sessions: Vec<(String, Option<String>, String)> = store
-            .state()
-            .sessions
-            .values()
-            .map(|session| {
-                (
-                    session.id.clone(),
-                    session.cwd.clone(),
-                    store.display_title(&session.id),
-                )
+    let add_state = Rc::clone(&state);
+    let add_dir = entries.iter().find_map(|entry| entry.dir.clone());
+    let header_open = open.clone();
+    let make_header = move || {
+        let expand = header_open.clone();
+        let hovered = RwSignal::new(false);
+        let title_hovered = hovered.clone();
+        row()
+            .width(pct(100.0))
+            .focusable()
+            .role(Role::Button)
+            .accessible_label(header_name.clone())
+            .accessible_expanded(expand)
+            .height(px(ROW_HEIGHT))
+            .align_items(Align::Center)
+            .gap(Size {
+                width: ICON_GAP,
+                height: 0.0,
             })
-            .collect();
-        group_sessions(&sessions, &fallback)
+            .padding_edges(Edges {
+                top: 0.0,
+                right: PANE_INSET,
+                bottom: 0.0,
+                left: PANE_INSET,
+            })
+            .corner_radius(8.0)
+            .hover(|patch| patch.background(KAGE_HOVER))
+            .on_hover(move |is_hovered| hovered.set(is_hovered))
+            .on_press({
+                let toggle = toggle.clone();
+                move || toggle()
+            })
+            .child(show(closed.clone(), || icon("folder", 14.0, || KAGE_MUTED)))
+            .child(show(
+                {
+                    let closed = closed.clone();
+                    move || !closed()
+                },
+                || icon("folder-open", 14.0, || KAGE_MUTED),
+            ))
+            .child(
+                label(header_name.clone())
+                    .grow(1.0)
+                    .min_width(px(0.0))
+                    .max_lines(Some(1))
+                    .text_size(13.0)
+                    .text_color(move || {
+                        ColorValue::from(if title_hovered.get() {
+                            KAGE_INK
+                        } else {
+                            KAGE_MUTED
+                        })
+                    }),
+            )
+            .child(
+                label(count.to_string())
+                    .text_size(12.0)
+                    .text_color(KAGE_FAINT),
+            )
+            .child(
+                icon_button(
+                    "plus",
+                    format!("New session in {header_name}"),
+                    22.0,
+                    13.0,
+                    KAGE_FAINT,
+                )
+                .on_press({
+                    let state = Rc::clone(&add_state);
+                    let dir = add_dir.clone();
+                    move || open_new_session(&state, dir.as_deref())
+                }),
+            )
+            .into_any()
     };
 
+    let rows: Vec<(SessionEntry, Place)> = {
+        let parents: Vec<Option<&str>> = entries
+            .iter()
+            .map(|entry| entry.parent.as_deref())
+            .collect();
+        let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        forest(&parents, &ids)
+            .into_iter()
+            .map(|place| (entries[place.ix].clone(), place))
+            .collect()
+    };
+    let empty = rows.is_empty();
+    let open_empty = open.clone();
     column()
-        .width(px(SIDEBAR_WIDTH))
-        .min_width(px(SIDEBAR_WIDTH))
-        .height(pct(100.0))
-        .background(ColorToken::SURFACE)
+        .width(pct(100.0))
         .child(
-            row()
-                .height(px(ROW_HEIGHT))
-                .align_items(Align::Center)
-                .gap(Size {
-                    width: 8.0,
-                    height: 0.0,
-                })
-                .padding_edges(smudge::core::style::Edges {
-                    top: 0.0,
-                    right: PAD_X,
-                    bottom: 0.0,
-                    left: PAD_X,
-                })
-                .child(brand_mark())
-                .child(label("kage").weight(FontWeight::BOLD).text_size(14.0))
-                .child(
-                    label(VERSION)
-                        .text_size(10.0)
-                        .text_color(ColorToken::TEXT_MUTED),
-                )
-                .child(spacer().grow(1.0))
-                .child({
-                    let open = sidebar_open.clone();
-                    icon_button("panel-left")
-                        .width(px(16.0))
-                        .on_press(move || open.update(|shown| *shown = !*shown))
-                }),
+            show(move || grouped, make_header)
+                .column()
+                .width(pct(100.0)),
         )
-        .child(
-            column()
-                .padding_edges(smudge::core::style::Edges {
-                    top: 0.0,
-                    right: PAD_X,
-                    bottom: 4.0,
-                    left: PAD_X,
-                })
-                .gap(Size {
-                    width: 0.0,
-                    height: 1.0,
-                })
-                .child({
-                    let store = Rc::clone(&store);
-                    action_row("New session", NEW_KEYCAP, "pencil", move || {
-                        store.borrow_mut().new_session();
+        .child(show(
+            move || open_empty() && empty,
+            || {
+                label(EMPTY_GROUP)
+                    .text_size(13.0)
+                    .text_color(KAGE_FAINT)
+                    .padding_edges(smudge::core::style::Edges {
+                        top: 0.0,
+                        right: PAD_X,
+                        bottom: 4.0,
+                        left: PAD_X,
                     })
-                })
-                .child({
-                    let find = find_open.clone();
-                    let search = search_open.clone();
-                    action_row("Search", SEARCH_KEYCAP, "search", move || {
-                        search.set(true);
-                        find.set(true);
-                    })
-                }),
-        )
+            },
+        ))
         .child(
-            row()
-                .height(px(20.0))
-                .align_items(Align::Center)
-                .padding_edges(smudge::core::style::Edges {
-                    top: 0.0,
-                    right: PAD_X,
-                    bottom: 0.0,
-                    left: PAD_X,
-                })
-                .child(
-                    label(SECTION_TITLE)
-                        .text_size(10.0)
-                        .weight(FontWeight::SEMI_BOLD)
-                        .text_color(ColorToken::TEXT_MUTED),
-                )
-                .child(spacer().grow(1.0))
-                .child(icon("list", ColorToken::TEXT_MUTED)),
+            show(open, move || {
+                let mut column = column().width(pct(100.0));
+                for (entry, place) in &rows {
+                    let id = entry.id.clone();
+                    let state = Rc::clone(&state);
+                    column = column.child(session_row(entry, place, grouped, now, move || {
+                        state.store.borrow_mut().set_active(id.clone());
+                        state.refresh();
+                    }));
+                }
+                column
+            })
+            .column()
+            .width(pct(100.0)),
         )
-        .child(
-            scroll(
-                for_each(
-                    groups,
-                    |group| group.name.clone(),
-                    move |group| {
-                        let store = Rc::clone(&store);
-                        let active = active.clone();
-                        let count = group.count();
-                        let name = group.name.clone();
-                        let mut list = column();
-                        list = list.child(
-                            row()
-                                .height(px(ROW_HEIGHT))
-                                .align_items(Align::Center)
-                                .gap(Size {
-                                    width: ICON_GAP,
-                                    height: 0.0,
-                                })
-                                .padding_edges(smudge::core::style::Edges {
-                                    top: 0.0,
-                                    right: PAD_X,
-                                    bottom: 0.0,
-                                    left: PAD_X,
-                                })
-                                .child(icon("folder", ColorToken::TEXT_MUTED))
-                                .child(label(name).text_size(12.0))
-                                .child(spacer().grow(1.0))
-                                .child(
-                                    label(format!("{count}"))
-                                        .text_size(10.0)
-                                        .text_color(ColorToken::TEXT_MUTED),
-                                )
-                                .child({
-                                    let store = Rc::clone(&store);
-                                    icon_button("plus").on_press(move || {
-                                        store.borrow_mut().new_session();
-                                    })
-                                }),
-                        );
-                        for entry in group.entries {
-                            let store = Rc::clone(&store);
-                            let selected = is_selected(&entry, active.get().as_deref());
-                            list = list.child(
-                                row()
-                                    .width(pct(100.0))
-                                    .height(px(ROW_HEIGHT))
-                                    .padding_edges(smudge::core::style::Edges {
-                                        top: 0.0,
-                                        right: PAD_X,
-                                        bottom: 0.0,
-                                        left: PAD_X + ICON_GAP,
-                                    })
-                                    .align_items(Align::Center)
-                                    .corner_radius(RadiusToken::SMALL)
-                                    // A selected row is a subtle light surface, not an accent.
-                                    .background(if selected {
-                                        ColorToken::SURFACE_HOVER
-                                    } else {
-                                        ColorToken::SURFACE
-                                    })
-                                    .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-                                    .child(
-                                        label(entry.title.clone())
-                                            .text_size(12.0)
-                                            .max_lines(Some(1)),
-                                    )
-                                    .on_press(move || {
-                                        store.borrow_mut().set_active(entry.id.clone());
-                                    }),
-                            );
-                        }
-                        list
-                    },
-                )
-                .column(),
-            )
-            .grow(1.0),
-        )
-        .child(
-            row()
-                .align_items(Align::Center)
-                .gap(Size {
-                    width: 8.0,
-                    height: 0.0,
-                })
-                .padding_edges(smudge::core::style::Edges {
-                    top: 10.0,
-                    right: PAD_X,
-                    bottom: 10.0,
-                    left: PAD_X,
-                })
-                .border_edges(smudge::core::style::Edges {
-                    top: 1.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 0.0,
-                })
-                .border_color(ColorToken::BORDER)
-                .child(
-                    row()
-                        .width(px(8.0))
-                        .height(px(8.0))
-                        .corner_radius(8.0)
-                        .background(move || {
-                            let token = if connect.get().is_connected() {
-                                ColorToken::SUCCESS
-                            } else {
-                                ColorToken::WARNING
-                            };
-                            smudge::core::theme::ColorValue::from(token)
-                        }),
-                )
-                .child(
-                    column()
-                        .gap(Size {
-                            width: 0.0,
-                            height: 2.0,
-                        })
-                        .child(label(footer_top).text_size(11.0))
-                        .child(
-                            label(footer_bottom)
-                                .text_size(10.0)
-                                .text_color(ColorToken::TEXT_MUTED),
-                        ),
-                )
-                .child(spacer().grow(1.0))
-                .child({
-                    let open = settings_open.clone();
-                    icon_button("settings").on_press(move || open.set(true))
-                }),
-        )
+        .into_any()
 }
 
 /// An action row: a leading real icon, its label, and a keycap on the right.
@@ -463,25 +869,309 @@ fn action_row(
 ) -> impl IntoElement {
     panel()
         .width(pct(100.0))
-        .height(px(ROW_HEIGHT))
-        .padding_xy(Size {
-            width: 0.0,
-            height: 0.0,
-        })
-        .corner_radius(RadiusToken::SMALL)
-        .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+        .height(px(ACTION_HEIGHT))
+        .padding_xy(Size::new(PANE_INSET, 0.0))
+        .corner_radius(8.0)
+        .hover(|patch| patch.background(KAGE_HOVER))
+        .focusable()
+        .role(Role::Button)
+        .accessible_label(text)
         .child(
             row()
+                .width(pct(100.0))
                 .align_items(Align::Center)
                 .gap(Size {
                     width: ICON_GAP,
                     height: 0.0,
                 })
-                .height(px(ROW_HEIGHT))
-                .child(icon(name, ColorToken::TEXT_MUTED))
-                .child(label(text).text_size(12.0))
+                .height(pct(100.0))
+                .child(icon(name, 16.0, || KAGE_INK))
+                .child(label(text).text_size(14.0).text_color(KAGE_INK))
                 .child(spacer().grow(1.0))
                 .child(keycap(key)),
         )
         .on_press(on_press)
+}
+
+/// Prepares a fresh session in the welcome pane without sending a request.
+pub(super) fn open_new_session(state: &AppState, dir: Option<&str>) {
+    let was_welcome = state.welcome_open.get();
+    {
+        let mut store = state.store.borrow_mut();
+        if let Some(dir) = dir {
+            store.set_project(Some(dir.to_owned()));
+        }
+        store.show_welcome();
+    }
+    state.refresh();
+    if was_welcome {
+        state.composer_focus.request_focus(None);
+    }
+}
+
+/// Builds the sidebar: brand, actions, grouped sessions and a connection
+/// footer. `state` owns every signal handler, so the listeners live as long
+/// as the app does.
+#[must_use]
+pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
+    let store = Rc::clone(&state.store);
+    let titles = state.session_titles.clone();
+    let sidebar_open = state.sidebar_open.clone();
+    let settings_open = state.settings_open.clone();
+    let connect = state.connect.clone();
+    let link = state.store.borrow().link().clone();
+    let footer_top = link.name;
+    let footer_detail = link.detail.clone();
+    // The tick a row's relative time and state recompute on: every store
+    // refresh rewrites the titles signal, and the rows read it.
+    let tick = titles.clone();
+    let collapsed = RwSignal::new(BTreeSet::<String>::new());
+
+    let group_store = Rc::clone(&store);
+    let group_titles = titles.clone();
+    let groups = move || {
+        let _ = group_titles.get();
+        let data = group_store.borrow();
+        let entries = sidebar_entries(&data);
+        // With grouping off the rows are one list under no header, as the
+        // egui sidebar drew them.
+        if data.prefs().group_by_project {
+            group_sessions(&entries, "local")
+        } else {
+            vec![SessionGroup {
+                name: String::new(),
+                entries,
+            }]
+        }
+    };
+    let grouping = {
+        let store = Rc::clone(&store);
+        let titles = titles.clone();
+        move || {
+            let _ = titles.get();
+            store.borrow().prefs().group_by_project
+        }
+    };
+
+    column()
+        .width(px(SIDEBAR_WIDTH))
+        .min_width(px(SIDEBAR_WIDTH))
+        .height(pct(100.0))
+        .background(KAGE_SIDEBAR)
+        .child(
+            row()
+                .height(px(ROW_HEIGHT + PANE_INSET))
+                .shrink(0.0)
+                .align_items(Align::Center)
+                .gap(Size::new(9.0, 0.0))
+                .padding_edges(Edges {
+                    top: PANE_INSET,
+                    right: PAD_X,
+                    bottom: 0.0,
+                    left: PANE_INSET + 6.0,
+                })
+                .child(brand_mark())
+                .child(
+                    label("kage")
+                        .weight(FontWeight::BOLD)
+                        .text_size(15.0)
+                        .text_color(KAGE_INK_STRONG),
+                )
+                .child({
+                    let tick = tick.clone();
+                    let store = Rc::clone(&store);
+                    label(move || {
+                        let _ = tick.get();
+                        engine_version(&store.borrow()).unwrap_or_else(|| VERSION.to_owned())
+                    })
+                    .family(FontFamily::from(GenericFamily::Monospace))
+                    .text_size(12.0)
+                    .text_color(KAGE_FAINT)
+                })
+                .child(spacer().grow(1.0))
+                .child({
+                    let open = sidebar_open.clone();
+                    icon_button("panel-left", "Hide sidebar", 28.0, 16.0, KAGE_INK)
+                        .on_press(move || open.update(|shown| *shown = !*shown))
+                }),
+        )
+        .child(
+            column()
+                .shrink(0.0)
+                .padding_edges(Edges {
+                    top: 4.0,
+                    right: PANE_INSET,
+                    bottom: 16.0,
+                    left: PANE_INSET,
+                })
+                .gap(Size {
+                    width: 0.0,
+                    height: 1.0,
+                })
+                .child({
+                    let state = Rc::clone(state);
+                    action_row("New session", NEW_KEYCAP, "square-pen", move || {
+                        open_new_session(&state, None);
+                    })
+                })
+                .child({
+                    let shortcuts = state.shortcuts();
+                    action_row("Search", SEARCH_KEYCAP, "search", move || {
+                        shortcuts.run("palette");
+                    })
+                }),
+        )
+        .child(
+            row()
+                .height(px(24.0))
+                .shrink(0.0)
+                .align_items(Align::Center)
+                .padding_edges(Edges {
+                    top: 0.0,
+                    right: PANE_INSET,
+                    bottom: 4.0,
+                    left: PANE_INSET * 2.0,
+                })
+                .child(
+                    label(SECTION_TITLE)
+                        .text_size(12.0)
+                        .weight(FontWeight::SEMI_BOLD)
+                        .text_color(KAGE_FAINT),
+                )
+                .child(spacer().grow(1.0))
+                .child({
+                    let state = Rc::clone(state);
+                    let label_grouping = grouping.clone();
+                    let list_icon = grouping.clone();
+                    let folder_icon = grouping.clone();
+                    panel()
+                        .width(px(20.0))
+                        .height(px(20.0))
+                        .align_items(Align::Center)
+                        .justify_content(Justify::Center)
+                        .corner_radius(RadiusToken::SMALL)
+                        .hover(|patch| patch.background(KAGE_HOVER))
+                        .focusable()
+                        .role(Role::Button)
+                        .accessible_label(move || {
+                            if label_grouping() {
+                                "Show as one list"
+                            } else {
+                                "Group by project"
+                            }
+                            .to_owned()
+                        })
+                        .child(show(list_icon, || icon("list", 13.0, || KAGE_FAINT)))
+                        .child(show(
+                            move || !folder_icon(),
+                            || icon("folder", 13.0, || KAGE_FAINT),
+                        ))
+                        .on_press(move || {
+                            state.store.borrow_mut().update_prefs(|prefs| {
+                                prefs.group_by_project = !prefs.group_by_project;
+                            });
+                            state.refresh();
+                        })
+                }),
+        )
+        .child(
+            scroll(
+                for_each(groups, group_signature, {
+                    let state = Rc::clone(state);
+                    let collapsed = collapsed.clone();
+                    let tick = tick.clone();
+                    let grouping = grouping.clone();
+                    move |group| {
+                        let _ = tick.get();
+                        group_view(
+                            group,
+                            collapsed.clone(),
+                            Rc::clone(&state),
+                            crate::clock::unix_seconds(),
+                            grouping(),
+                        )
+                    }
+                })
+                .column()
+                .width(pct(100.0))
+                .padding_xy(Size::new(PANE_INSET, 0.0)),
+            )
+            .grow(1.0)
+            .min_height(px(0.0)),
+        )
+        .child({
+            let lamp_state = connect.clone();
+            let status_state = connect.clone();
+            let status_detail = footer_detail.clone();
+            row()
+                .height(px(FOOTER_HEIGHT))
+                .shrink(0.0)
+                .align_items(Align::Center)
+                .gap(Size::new(8.0, 0.0))
+                .padding_edges(Edges {
+                    top: 0.0,
+                    right: 10.0,
+                    bottom: 0.0,
+                    left: 14.0,
+                })
+                .border_edges(Edges {
+                    top: 1.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .border_color(KAGE_LINE)
+                .child(
+                    panel()
+                        .width(px(14.0))
+                        .height(px(14.0))
+                        .corner_radius(7.0)
+                        .align_items(Align::Center)
+                        .justify_content(Justify::Center)
+                        .background({
+                            let lamp_state = lamp_state.clone();
+                            move || match connect_lamp(&lamp_state.get()) {
+                                Lamp::Live => ColorValue::from(KAGE_OK_SOFT),
+                                _ => ColorValue::from(Color::TRANSPARENT),
+                            }
+                        })
+                        .child(
+                            panel()
+                                .width(px(8.0))
+                                .height(px(8.0))
+                                .corner_radius(4.0)
+                                .background(move || {
+                                    ColorValue::from(match connect_lamp(&lamp_state.get()) {
+                                        Lamp::Live => KAGE_OK,
+                                        Lamp::Waiting => KAGE_WARN,
+                                        Lamp::Refused => KAGE_DANGER,
+                                        Lamp::Closed => KAGE_FAINT,
+                                    })
+                                }),
+                        ),
+                )
+                .child(
+                    column()
+                        .child(label(footer_top).text_size(13.0).text_color(KAGE_INK))
+                        .child(
+                            label(move || {
+                                let state = status_state.get();
+                                footer_status(&state, &status_detail)
+                            })
+                            .text_size(11.0)
+                            .text_color(KAGE_FAINT),
+                        ),
+                )
+                .child(spacer().grow(1.0))
+                .child({
+                    let open = settings_open.clone();
+                    icon_button("settings", "Settings", 28.0, 16.0, KAGE_INK).on_press({
+                        let section = state.settings_section.clone();
+                        move || {
+                            section.set(0);
+                            open.set(true);
+                        }
+                    })
+                })
+        })
 }

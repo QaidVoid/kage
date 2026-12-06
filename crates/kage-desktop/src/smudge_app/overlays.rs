@@ -9,10 +9,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge::core::element::Placement;
-use smudge::core::input::{Handled, Key};
-use smudge::core::style::Edges;
+use smudge::core::input::Handled;
 use smudge::prelude::*;
-use smudge::widgets::{Toast, toast_host_at};
+use smudge::widgets::toast_host_at;
 use web_time::Instant;
 
 use crate::gate::Report;
@@ -134,12 +133,10 @@ impl Splash {
             }
             return self;
         }
-        if answered || matches!(state, State::Connected) {
-            Self::Fading(Instant::now())
-        } else if matches!(state, State::Refused(_) | State::Closed) {
-            Self::Gone
-        } else {
-            Self::Showing
+        match state {
+            State::Connected if answered => Self::Fading(Instant::now()),
+            State::Connecting | State::Connected => Self::Showing,
+            State::Refused(_) | State::Reconnecting { .. } | State::Closed => Self::Gone,
         }
     }
 
@@ -178,11 +175,14 @@ pub const SUGGESTIONS: [(&str, Option<(&str, &str)>); 4] = [
     ("Delegate a docs check to subagents", None),
 ];
 
+/// The splash mark's height, the egui design's 44px.
+pub const SPLASH_MARK_PX: f32 = 44.0;
+
 /// The word the welcome pane paints beside the mark.
 pub const WELCOME_WORDMARK: &str = "kage";
 
 /// The wordmark's size, as the task's target draws it.
-pub const WELCOME_WORDMARK_PX: f32 = 52.0;
+pub const WELCOME_WORDMARK_PX: f32 = 60.0;
 
 /// The mark's height, as the egui welcome drew it.
 pub const WELCOME_MARK_PX: f32 = 76.0;
@@ -299,7 +299,12 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
                 move |event: &smudge::core::input::KeyEvent| {
                     if event.pressed && event.key == smudge::core::input::Key::Enter {
                         let total = matches.get().len();
-                        current.set(find::step_match(current.get(), total, false));
+                        // Shift+Enter steps back, plain Enter forward.
+                        current.set(find::step_match(
+                            current.get(),
+                            total,
+                            event.modifiers.shift,
+                        ));
                         Handled::Yes
                     } else {
                         Handled::No
@@ -352,6 +357,7 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
                     text_input(text)
                         .placeholder(find::FIND_LABEL)
                         .width(px(180.0))
+                        .autofocus()
                         .on_key_first(enter),
                 )
                 .child(label(counter).text_color(ColorToken::TEXT_MUTED))
@@ -373,26 +379,136 @@ pub fn toast_host(state: &AppState) -> Element<Panel> {
 pub fn splash_overlay(state: &AppState) -> Element<Slot> {
     let splash = state.splash.clone();
     let when = splash.clone();
+    let when_visible = splash.clone();
+    let when_visible = move || when_visible.get().visible();
+    let fade = splash.clone();
     show(
         move || when.get().visible(),
         move || {
+            let fade_style = fade.clone();
+            // A full-window panel: `absolute` alone keeps the static
+            // position after the shell, so every edge is pinned instead.
+            // The content stacks in a column, the mark over the wordmark,
+            // centered like the egui splash.
             panel()
-                .absolute()
                 .width(pct(100.0))
                 .height(pct(100.0))
                 .background(ColorToken::SURFACE)
+                .opacity(move || {
+                    if matches!(fade_style.get(), Splash::Showing) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                })
+                .transition(Spring::SNAPPY)
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
-                .gap(Size {
-                    width: 0.0,
-                    height: 12.0,
-                })
-                .enter(Spring::SMOOTH)
-                .exit(Spring::SNAPPY)
-                .child(label("kage").text_size(40.0).weight(FontWeight::BOLD))
-                .child(label("Connecting...").text_color(ColorToken::TEXT_MUTED))
+                .child(
+                    column()
+                        .align_items(Align::Center)
+                        .gap(Size {
+                            width: 0.0,
+                            height: 12.0,
+                        })
+                        .child(brand::working_mark(SPLASH_MARK_PX))
+                        .child(label("kage").text_size(40.0).weight(FontWeight::BOLD))
+                        .child(label("Connecting\u{2026}").text_color(ColorToken::TEXT_MUTED)),
+                )
         },
     )
+    // The containing block of the splash is this wrapper, so the wrapper
+    // is what must cover the window: an absolute child alone kept the
+    // wrapper's static position at the bottom of the shell. Hidden while
+    // the splash is gone, because a pinned empty wrapper still takes every
+    // press and would leave the shell under it dead.
+    .absolute()
+    .inset(smudge::core::style::Edges::all(
+        smudge::core::style::Length::Px(0.0),
+    ))
+    .hidden(move || !when_visible())
+}
+
+// Smudge does not store a light/dark flag on Theme. Use the active palette's
+// surface, not the OS preference, so named themes also pick the right art.
+fn welcome_art_is_dark(theme: &Theme) -> bool {
+    let Color { r, g, b, .. } = theme.color(ColorToken::SURFACE);
+    u16::from(r) + u16::from(g) + u16::from(b) < 3 * 128
+}
+
+fn welcome_glow() -> Element<Canvas> {
+    let shadow = smudge::image::load_image_bytes(crate::assets::WELCOME_GLOW_PNG);
+    let dawn = smudge::image::load_image_bytes(crate::assets::WELCOME_GLOW_DAWN_PNG);
+    canvas(move |painter| {
+        let source = if welcome_art_is_dark(painter.theme()) {
+            &shadow
+        } else {
+            &dawn
+        };
+        if let Some(glow) = source.image() {
+            // Draw the pane-width square from the top left. Canvas clips
+            // the excess at the pane edge, without sizing the pane to it.
+            let width = painter.size().width;
+            painter.image(&glow, Rect::new(0.0, 0.0, width, width), None);
+        }
+    })
+    .absolute()
+    .inset(smudge::core::style::Edges::all(Length::Px(0.0)))
+}
+
+fn welcome_wordmark() -> Element<Canvas> {
+    use super::kage_palette::{KAGE_ACCENT_SOFT, KAGE_INK_STRONG};
+
+    const MARK_WIDTH: f32 = WELCOME_MARK_PX * (240.0 / 228.0);
+    const GAP: f32 = 16.0;
+    const SHADOW_OFFSET: f32 = 4.2;
+
+    let shadow = smudge::image::load_svg_bytes(crate::assets::MARK_SHADOW, MARK_WIDTH);
+    let dawn = smudge::image::load_svg_bytes(crate::assets::MARK_DAWN, MARK_WIDTH);
+    let ink = TextStyle {
+        family: smudge::text::FontFamily::named("Schibsted Grotesk"),
+        size: WELCOME_WORDMARK_PX,
+        weight: FontWeight::EXTRA_BOLD,
+        line_height: 1.0,
+        color: KAGE_INK_STRONG.into(),
+    };
+    let shade = TextStyle {
+        color: KAGE_ACCENT_SOFT.into(),
+        ..ink.clone()
+    };
+    let name = TextLayout::new(WELCOME_WORDMARK, &ink, None).size();
+    canvas(move |painter| {
+        let total = MARK_WIDTH + GAP + name.width.ceil();
+        let left = ((painter.size().width - total) * 0.5).round();
+        let source = if welcome_art_is_dark(painter.theme()) {
+            &shadow
+        } else {
+            &dawn
+        };
+        if let Some(mark) = source.image() {
+            painter.image(
+                &mark,
+                Rect::new(left, 0.0, left + MARK_WIDTH, WELCOME_MARK_PX),
+                None,
+            );
+        }
+        let x = left + MARK_WIDTH + GAP;
+        let y = (WELCOME_MARK_PX - name.height) * 0.5;
+        painter.text_styled(
+            WELCOME_WORDMARK,
+            Point {
+                x: x + SHADOW_OFFSET,
+                y: y + SHADOW_OFFSET,
+            },
+            &shade,
+        );
+        painter.text_styled(WELCOME_WORDMARK, Point { x, y }, &ink);
+    })
+    .width(pct(100.0))
+    .height(px(WELCOME_MARK_PX))
+    .shrink(0.0)
+    .role(smudge::core::semantics::Role::Label)
+    .accessible_label(WELCOME_WORDMARK)
 }
 
 /// The welcome pane, over the conversation when no session is open.
@@ -418,13 +534,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
             let picker_listing = app.folder_browser_listing.clone();
             let picker_asked = app.folder_browser_asked.clone();
 
-            // The welcome pane is built in each of the shell's four
-            // conversation branches, and they share the app's composer
-            // focus target, so the hidden branches' composers mount last
-            // and take it. This pane's own target is mounted on the
-            // composer host below and only ever points into this branch,
-            // so a card press focuses the text area the user can see.
-            let welcome_focus = smudge::core::element::FocusTarget::default();
+            let welcome_focus = app.composer_focus.clone();
 
             let toggle = {
                 let project_open = project_open.clone();
@@ -463,33 +573,6 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                     let id = store.borrow_mut().ask_folders(start.as_deref());
                     picker_asked.set(Some(id));
                     picker_open.set(true);
-                }
-            };
-
-            // The hosted composer calls `Store::prompt`, which needs an
-            // active session. On the welcome pane there is none, so the
-            // welcome's own send opens the session with `open_with_prompt`
-            // and clears the draft, as the egui pane did.
-            let submit = {
-                let composer_text = composer_text.clone();
-                let store = Rc::clone(&store);
-                move || {
-                    let text = composer_text.get().to_string();
-                    if text.trim().is_empty() {
-                        return;
-                    }
-                    let mut store = store.borrow_mut();
-                    store.open_with_prompt(&text);
-                    // A refused session hands the prompt back; keep it in
-                    // the composer instead of dropping what the user typed.
-                    match store.take_returned_prompt() {
-                        Some(returned) => {
-                            composer_text.set(smudge::text::TextDocument::from(returned.as_str()));
-                        }
-                        None => {
-                            composer_text.set(smudge::text::TextDocument::default());
-                        }
-                    }
                 }
             };
 
@@ -570,50 +653,6 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 .on_press(toggle)
                 .overlay(project_open.clone(), Placement::Below, menu);
 
-            // The mark and wordmark over a soft rounded wash. `stack`
-            // stretches both children to the header box, so the glow sits
-            // behind the centered pair without a paint API.
-            let header = stack()
-                .width(pct(100.0))
-                .height(px(190.0))
-                .child(
-                    row()
-                        .width(pct(100.0))
-                        .height(pct(100.0))
-                        .align_items(Align::Center)
-                        .justify_content(Justify::Center)
-                        .child(
-                            panel()
-                                .width(px(560.0))
-                                .height(px(170.0))
-                                .background(ColorToken::SURFACE_HOVER)
-                                .opacity(0.12)
-                                .corner_radius(85.0),
-                        ),
-                )
-                .child(
-                    row()
-                        .width(pct(100.0))
-                        .height(pct(100.0))
-                        .align_items(Align::Center)
-                        .justify_content(Justify::Center)
-                        .gap(Size {
-                            width: 14.0,
-                            height: 0.0,
-                        })
-                        .child(
-                            image(brand::mark_image_at(WELCOME_MARK_PX))
-                                .width(px(WELCOME_MARK_PX))
-                                .height(px(WELCOME_MARK_PX)),
-                        )
-                        .child(
-                            label(WELCOME_WORDMARK)
-                                .text_size(WELCOME_WORDMARK_PX)
-                                .weight(FontWeight::BOLD)
-                                .text_color(ColorToken::TEXT),
-                        ),
-                );
-
             let cards = {
                 let composer_text = composer_text.clone();
                 let welcome_focus = welcome_focus.clone();
@@ -656,6 +695,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                                 .border_color(ColorToken::BORDER)
                                 .corner_radius(RadiusToken::MEDIUM)
                                 .keeps_focus()
+                                .role(smudge::core::semantics::Role::Button)
                                 .accessible_label(text)
                                 .child(
                                     image(brand::icon_image(icon))
@@ -732,12 +772,12 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
 
             let content = column()
                 .width(pct(100.0))
-                .max_width(px(760.0))
+                .max_width(px(728.0))
                 .gap(Size {
                     width: 0.0,
                     height: 14.0,
                 })
-                .child(header)
+                .child(welcome_wordmark())
                 .child(
                     row()
                         .width(pct(100.0))
@@ -747,136 +787,47 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                         })
                         .child(pill),
                 )
-                .child({
-                    let key_submit = submit.clone();
-                    let picker_open = picker_open.clone();
+                .child(
                     panel()
                         .width(pct(100.0))
-                        .focus_target(&welcome_focus)
                         .autofocus_first()
-                        .on_key_capture(move |event| {
-                            if event.pressed
-                                && event.key == Key::Enter
-                                && !event.modifiers.shift
-                                && !picker_open.get()
-                            {
-                                key_submit();
-                                return Handled::Yes;
-                            }
-                            Handled::No
-                        })
-                        .child(super::composer::composer(app.as_ref()))
-                        .child(
-                            panel()
-                                .absolute()
-                                .width(px(28.0))
-                                .height(px(28.0))
-                                .inset(Edges {
-                                    top: Length::Auto,
-                                    right: px(22.0),
-                                    bottom: px(44.0),
-                                    left: Length::Auto,
-                                })
-                                .corner_radius(14.0)
-                                .focusable()
-                                .accessible_label("Send")
-                                .on_press(submit),
-                        )
-                })
+                        .child(super::composer::composer(app.as_ref())),
+                )
                 .child(cards())
                 .child(hint);
 
-            panel()
-                .width(pct(100.0))
-                .height(pct(100.0))
-                .padding(px(24.0))
+            let stack = column()
+                .padding_edges(move || smudge::core::style::Edges {
+                    top: 40.0,
+                    right: 24.0,
+                    bottom: 16.0 + smudge::core::window::size().height * 0.12,
+                    left: 24.0,
+                })
                 .align_items(Align::Center)
+                .child(content);
+            // Center the stack when it fits. On short windows its viewport
+            // shrinks and scrolls, while the glow stays fixed to the pane.
+            column()
+                .grow(1.0)
+                .min_height(px(0.0))
                 .justify_content(Justify::Center)
-                .child(content)
+                .child(welcome_glow())
+                .child(scroll(stack).min_height(px(0.0)))
         },
     )
 }
-/// The setup screen, when the engine refused to start.
+/// The setup screen, when the local engine refused to start.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn setup_screen(state: &AppState) -> Element<Slot> {
-    let connect = state.connect.clone();
-    let path = state.setup_path.clone();
-    let store = Rc::clone(&state.store);
-    let toasts = state.toasts.clone();
+    super::setup::setup_screen(state)
+}
 
-    let when = connect.clone();
-    show(
-        move || matches!(when.get(), State::Refused(_)),
-        move || {
-            let path = path.clone();
-            let store = Rc::clone(&store);
-            let toasts = toasts.clone();
-
-            let use_path = {
-                let path = path.clone();
-                let store = Rc::clone(&store);
-                let toasts = toasts.clone();
-                move || {
-                    let value = path.get();
-                    store
-                        .borrow_mut()
-                        .update_prefs(|prefs| prefs.kage_path = Some(value.clone()));
-                    crate::prefs::save(store.borrow().prefs());
-                    toasts.show_toast(
-                        Toast::new("Engine path saved.").kind(NoticeTone::Success.toast_kind()),
-                    );
-                }
-            };
-            let check_again = {
-                let toasts = toasts.clone();
-                move || {
-                    toasts.show_toast(
-                        Toast::new("Restart kage-desktop after changing the engine path.")
-                            .kind(NoticeTone::Info.toast_kind()),
-                    );
-                }
-            };
-            let mut installs = column().gap(Size {
-                width: 0.0,
-                height: 4.0,
-            });
-            for command in INSTALL_COMMANDS {
-                installs = installs.child(label(command).text_color(ColorToken::TEXT_MUTED));
-            }
-            column()
-                .absolute()
-                .width(pct(100.0))
-                .height(pct(100.0))
-                .padding(px(32.0))
-                .gap(Size {
-                    width: 0.0,
-                    height: 12.0,
-                })
-                .background(ColorToken::SURFACE)
-                .child(
-                    label("kage is not installed or could not start")
-                        .text_size(20.0)
-                        .weight(FontWeight::BOLD),
-                )
-                .child(
-                    label("Point this client at the engine binary, or install it.")
-                        .text_color(ColorToken::TEXT_MUTED),
-                )
-                .child(
-                    row()
-                        .gap(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
-                        .child(text_input(path).grow(1.0))
-                        .child(button("Use path").on_press(use_path))
-                        .child(button("Check again").on_press(check_again)),
-                )
-                .child(label("Install").weight(FontWeight::SEMI_BOLD))
-                .child(installs)
-                .child(label(RELEASE_URL).text_color(ColorToken::LINK))
-        },
-    )
+/// An empty setup slot in the browser, which cannot install or run a local engine.
+#[cfg(target_arch = "wasm32")]
+#[must_use]
+pub fn setup_screen(_state: &AppState) -> Element<Slot> {
+    show(|| false, panel).absolute().hidden(true)
 }
 
 /// The gate banner, shown when the engine is older or misses a capability.
@@ -1227,25 +1178,31 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
             .width(px(520.0))
             .max_width(pct(92.0))
             .max_height(pct(88.0))
-            .padding(px(20.0))
+            .padding(px(16.0))
             .gap(Size {
                 width: 0.0,
-                height: 10.0,
+                height: 8.0,
             })
             .background(ColorToken::SURFACE)
             .border(1.0)
             .border_color(ColorToken::BORDER)
             .corner_radius(RadiusToken::LARGE)
+            .accessible_label("Open folder")
             .child(
                 row()
+                    .gap(Size {
+                        width: 6.0,
+                        height: 0.0,
+                    })
                     .align_items(Align::Center)
                     .child(
                         label("Open folder")
                             .text_size(18.0)
-                            .weight(FontWeight::BOLD),
+                            .weight(FontWeight::BOLD)
+                            .grow(1.0),
                     )
-                    .child(spacer().grow(1.0))
-                    .child(button("Cancel").on_press(move || close_press.set(false))),
+                    .child(button("Home").on_press(move || home_press()))
+                    .child(button("Up").on_press(move || up_press())),
             )
             .child(
                 label("A folder on the machine kage runs on. The next session opens there.")
@@ -1258,11 +1215,8 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                         height: 0.0,
                     })
                     .align_items(Align::Center)
-                    .child(button("Home").on_press(move || home_press()))
-                    .child(button("Up").on_press(move || up_press()))
                     .child(path_input)
-                    .child(button("Go").on_press(move || go_press()))
-                    .child(button("Open").primary().on_press(move || open_press())),
+                    .child(button("Go").on_press(move || go_press())),
             )
             .child(show(
                 move || waiting.get().is_none(),
@@ -1280,7 +1234,7 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                 move || matches!(empty.get(), Some(Ok(listing)) if listing.folders.is_empty()),
                 || label("No folders inside.").text_color(ColorToken::TEXT_MUTED),
             ))
-            .child(scroll(folders).height(px(260.0)))
+            .child(scroll(folders).height(px(260.0)).min_height(px(0.0)))
             .child(show(
                 move || matches!(truncated.get(), Some(Ok(listing)) if listing.truncated),
                 || {
@@ -1288,5 +1242,16 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                         .text_color(ColorToken::TEXT_MUTED)
                 },
             ))
+            .child(
+                row()
+                    .shrink(0.0)
+                    .justify_content(Justify::End)
+                    .gap(Size {
+                        width: 8.0,
+                        height: 0.0,
+                    })
+                    .child(button("Cancel").on_press(move || close_press.set(false)))
+                    .child(button("Open").primary().on_press(move || open_press())),
+            )
     })
 }

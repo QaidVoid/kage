@@ -119,7 +119,9 @@ fn keycaps_name_the_two_shortcuts() {
 #[test]
 fn composer_max_width_matches_the_reference() {
     assert_eq!(COMPOSER_MAX_WIDTH, 768.0);
-    assert!(COMPOSER_MAX_WIDTH >= 760.0 && COMPOSER_MAX_WIDTH <= 780.0);
+    // The egui crop's column sits in this band; the exact value above is
+    // the one it settled on.
+    const _: () = assert!(COMPOSER_MAX_WIDTH >= 760.0 && COMPOSER_MAX_WIDTH <= 780.0);
     assert_eq!(COMPOSER_BORDER.a, 110, "the accent border is low-opacity");
     assert_eq!(COMPOSER_BORDER.r, 242);
 }

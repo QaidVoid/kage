@@ -296,6 +296,12 @@ fn slash_and_mention_menus_narrow_and_pick() {
         "look at @src/main.rs "
     );
 
-    let empty = mention_rows(None, "", 0);
-    assert!(empty.is_empty());
+    let pending = mention_rows(None, "", 0);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].title,
+        "no file listing yet; the session workdir was asked"
+    );
+    assert_eq!(pending[0].pick, MenuPick::Pending);
+    assert_eq!(picked_text("keep", &MenuPick::Pending), "keep");
 }

@@ -19,7 +19,6 @@ use smudge::core::semantics::Role;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
-use smudge::widgets::Toast;
 
 use super::StoreCell;
 use super::brand;
@@ -726,12 +725,11 @@ fn policy_dots(mode: &str) -> Element<Panel> {
 
 /// The plus popover: attach, mention, commands and the mode toggles.
 ///
-/// Rows with a store method behind them write through. The rest show a
-/// toast, which is the honest fallback where the smudge store has no
-/// equivalent of the egui event.
+/// Rows with a store method behind them write through. Files draws
+/// faint and takes no press, because the smudge store has no
+/// equivalent of the egui event yet.
 pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElement {
     let store = Rc::clone(&state.store);
-    let toasts = state.toasts.clone();
     let has_swarm = store.borrow().composer_option("swarm").is_some();
     let plan_on = store.borrow().plan_on();
     let swarm_on = store.borrow().swarm_on();
@@ -748,8 +746,6 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         .width(pct(100.0))
         .child(section_label("ATTACH"));
     for item in attachment_rows() {
-        let item_store = Rc::clone(&store);
-        let item_toasts = toasts.clone();
         let item_close = close.clone();
         let item_text = state.composer_text.clone();
         let item_focus = state.composer_focus.clone();
@@ -759,7 +755,8 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             _ => None,
         };
         // Files has no store behind it yet, so its row draws faint the
-        // way the reference dims a row it cannot answer.
+        // way the reference dims a row it cannot answer. It takes no
+        // press, like the reference's dead row.
         let metrics = if item.label == "Files" {
             RowMetrics {
                 height: PLUS_ROW_H,
@@ -773,50 +770,39 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 name_tint: None,
             }
         };
-        list = list.child(
-            panel()
-                .width(pct(100.0))
-                .height(px(PLUS_ROW_H))
-                .padding(px(0.0))
-                .role(Role::Button)
-                .accessible_label(item.label)
-                .focusable()
-                .corner_radius(ROW_RADIUS)
-                .child(list_row(
-                    item.icon,
-                    ColorToken::TEXT_MUTED,
-                    item.label,
-                    item.description,
-                    || false,
-                    metrics,
-                    keycap(item.keycap),
-                ))
-                .cursor(Cursor::Pointer)
-                .on_press(move || {
-                    match seed {
-                        Some(token) => {
-                            // Append the token to the draft and put the
-                            // caret's field in front, as the egui shell
-                            // seeded its mention and slash rows.
-                            let mut text = item_text.get().to_string();
-                            if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-                                text.push(' ');
-                            }
-                            text.push_str(token);
-                            item_text.set(smudge::text::TextDocument::from(text.as_str()));
-                            item_focus.request_focus(None);
-                        }
-                        None => {
-                            let _ = &item_store;
-                            item_toasts.show_toast(
-                                Toast::new("File attachments are not wired to this store")
-                                    .kind(super::overlays::NoticeTone::Info.toast_kind()),
-                            );
-                        }
-                    }
-                    item_close.set(false);
-                }),
-        );
+        let mut item_row = panel()
+            .width(pct(100.0))
+            .height(px(PLUS_ROW_H))
+            .padding(px(0.0))
+            .role(Role::Button)
+            .accessible_label(item.label)
+            .focusable()
+            .corner_radius(ROW_RADIUS)
+            .child(list_row(
+                item.icon,
+                ColorToken::TEXT_MUTED,
+                item.label,
+                item.description,
+                || false,
+                metrics,
+                keycap(item.keycap),
+            ));
+        if let Some(token) = seed {
+            item_row = item_row.cursor(Cursor::Pointer).on_press(move || {
+                // Append the token to the draft and put the
+                // caret's field in front, as the egui shell
+                // seeded its mention and slash rows.
+                let mut text = item_text.get().to_string();
+                if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                    text.push(' ');
+                }
+                text.push_str(token);
+                item_text.set(smudge::text::TextDocument::from(text.as_str()));
+                item_focus.request_focus(None);
+                item_close.set(false);
+            });
+        }
+        list = list.child(item_row);
     }
     list = list.child(section_label("MODES"));
 

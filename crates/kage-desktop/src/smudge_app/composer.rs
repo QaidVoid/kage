@@ -358,6 +358,10 @@ pub enum MenuPick {
     Slash(String),
     /// Replace the mention at `at` with the path.
     Mention { at: usize, path: String },
+    /// Nothing to pick: the row only reports a pending answer, as the
+    /// mention menu's placeholder does while the workdir listing has
+    /// not come back yet.
+    Pending,
 }
 
 /// The slash rows for `query`: the client's built-ins first, then the
@@ -402,36 +406,43 @@ pub fn slash_rows(commands: &[serde_json::Value], query: &str) -> Vec<MenuRow> {
 }
 
 /// The mention rows for `query`: the entries of the session workdir
-/// listing whose path matches, case-insensitively.
+/// listing whose path matches, case-insensitively. A missing listing
+/// yields the single placeholder row that says the ask went out, as
+/// the egui menu did.
 #[must_use]
 pub fn mention_rows(
     listing: Option<&kage_client::wire::FsListResult>,
     query: &str,
     at: usize,
 ) -> Vec<MenuRow> {
+    let Some(listing) = listing else {
+        return vec![MenuRow {
+            icon: "at-sign",
+            title: "no file listing yet; the session workdir was asked".to_owned(),
+            detail: String::new(),
+            badge: None,
+            pick: MenuPick::Pending,
+        }];
+    };
     let needle = query.to_lowercase();
     listing
-        .map(|listing| {
-            listing
-                .entries
-                .iter()
-                .filter(|entry| needle.is_empty() || entry.path.to_lowercase().contains(&needle))
-                .map(|entry| {
-                    let directory = entry.kind == kage_client::wire::FsKind::Directory;
-                    MenuRow {
-                        icon: if directory { "folder" } else { "file-text" },
-                        title: entry.path.clone(),
-                        detail: String::new(),
-                        badge: Some(if directory { "dir" } else { "file" }),
-                        pick: MenuPick::Mention {
-                            at,
-                            path: entry.path.clone(),
-                        },
-                    }
-                })
-                .collect()
+        .entries
+        .iter()
+        .filter(|entry| needle.is_empty() || entry.path.to_lowercase().contains(&needle))
+        .map(|entry| {
+            let directory = entry.kind == kage_client::wire::FsKind::Directory;
+            MenuRow {
+                icon: if directory { "folder" } else { "file-text" },
+                title: entry.path.clone(),
+                detail: String::new(),
+                badge: Some(if directory { "dir" } else { "file" }),
+                pick: MenuPick::Mention {
+                    at,
+                    path: entry.path.clone(),
+                },
+            }
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// Applies a picked menu row to the draft, writing the whole new text.
@@ -443,6 +454,7 @@ pub fn picked_text(value: &str, pick: &MenuPick) -> String {
             let head = value.get(..*at).unwrap_or(value);
             format!("{head}@{path} ")
         }
+        MenuPick::Pending => value.to_owned(),
     }
 }
 
@@ -605,16 +617,24 @@ fn suggestion_menu(
                     height: 0.0,
                 })
                 .corner_radius(6.0)
-                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
                 .focusable()
                 .accessible_label(entry.title.clone())
                 .child(icon(entry.icon, ColorToken::TEXT_MUTED, 14.0))
                 .child(
                     label(entry.title.clone())
                         .text_size(12.5)
-                        .family(FontFamily::from(GenericFamily::Monospace)),
+                        .family(FontFamily::from(GenericFamily::Monospace))
+                        .text_color(if entry.pick == MenuPick::Pending {
+                            KAGE_FAINT
+                        } else {
+                            ColorToken::TEXT
+                        }),
                 )
                 .child(spacer().grow(1.0));
+            let pending = entry.pick == MenuPick::Pending;
+            if !pending {
+                line = line.hover(|patch| patch.background(ColorToken::SURFACE_HOVER));
+            }
             if !entry.detail.is_empty() {
                 line = line.child(
                     label(entry.detail.clone())
@@ -625,6 +645,11 @@ fn suggestion_menu(
             }
             if let Some(badge) = entry.badge {
                 line = line.child(label(badge).text_size(11.0).text_color(KAGE_FAINT));
+            }
+            if pending {
+                // The placeholder only reports a pending ask; it takes
+                // no press, as the egui row with MenuPick::None did not.
+                return line;
             }
             line.cursor(Cursor::Pointer).on_press(move || {
                 let next = picked_text(&text.get().to_string(), &pick);

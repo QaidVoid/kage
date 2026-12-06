@@ -227,6 +227,11 @@ pub struct Store {
     config: Option<serde_json::Value>,
     /// The last `_kage/options` answer: the engine options in effect.
     engine_options: Option<Vec<kage_client::wire::OptionEntry>>,
+    /// The `_kage/options/list` request in flight, until it answers or
+    /// fails.
+    options_request: Option<u64>,
+    /// Why the last options ask failed, until a fresh answer arrives.
+    options_error: Option<String>,
     /// The models the engine can run, from `_kage/models/list`.
     models: Option<Vec<kage_client::wire::ModelProvider>>,
     /// Config writes by request id: `None` while in flight, then
@@ -299,6 +304,8 @@ impl Store {
             loads: HashMap::new(),
             config: None,
             engine_options: None,
+            options_request: None,
+            options_error: None,
             writes: HashMap::new(),
             tests: HashMap::new(),
             directories: HashMap::new(),
@@ -703,6 +710,10 @@ impl Store {
                     }
                 }
                 Change::Failed { request, error } => {
+                    if self.options_request == Some(*request) {
+                        self.options_request = None;
+                        self.options_error = Some(error.message.clone());
+                    }
                     if let Some(outcome) = self.writes.get_mut(request) {
                         *outcome = Some(Err(error.message.clone()));
                     }
@@ -753,7 +764,11 @@ impl Store {
                     self.tests.insert(*request, result.clone());
                 }
                 Change::KeySaved { .. } => self.ask_config(),
-                Change::Options { options } => self.engine_options = Some(options.clone()),
+                Change::Options { options } => {
+                    self.engine_options = Some(options.clone());
+                    self.options_request = None;
+                    self.options_error = None;
+                }
                 Change::Models { providers } => self.models = Some(providers.clone()),
                 Change::Session { id } => self.settle_fork(id),
                 Change::Fs {
@@ -1359,10 +1374,18 @@ impl Store {
     /// Asks the engine for its options, read for the active session's
     /// directory; the answer replaces [`Store::engine_options`].
     pub fn ask_engine_options(&mut self) {
-        match self.active.clone() {
+        let request = match self.active.clone() {
             Some(id) => self.client.options_list_for(&id),
             None => self.client.options_list(),
         };
+        self.options_request = Some(request);
+    }
+
+    /// Why the last engine-options ask failed, if it did. A fresh
+    /// answer clears it.
+    #[must_use]
+    pub fn options_error(&self) -> Option<&str> {
+        self.options_error.as_deref()
     }
 
     /// The engine options as the engine last answered.

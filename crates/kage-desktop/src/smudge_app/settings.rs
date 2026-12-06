@@ -10,9 +10,10 @@
 //! frame.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use smudge::core::element::Value;
+use smudge::core::element::{Placement, Value};
 use smudge::core::input::{Handled, Key};
 use smudge::core::path::Dash;
 use smudge::core::semantics::{Checked, Role};
@@ -21,7 +22,7 @@ use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
-use smudge::widgets::{ImageExt, dropdown, switch};
+use smudge::widgets::{ImageExt, switch};
 
 use super::StoreCell;
 use super::kage_palette::{
@@ -35,7 +36,21 @@ use crate::theme::ThemeChoice;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::stdio::engine_program;
 
+use super::brand;
 use super::bridge::{AppState, McpRow, OptionRow, PluginRow, ProviderRow, ToolRuleRow};
+#[cfg(not(target_arch = "wasm32"))]
+use super::images;
+
+/// One provider logo slot: loading, fetched, or known missing.
+#[derive(Clone)]
+pub enum ProviderLogo {
+    /// A fetch is running.
+    Loading,
+    /// The catalog's SVG, decoded and ready to draw.
+    Ready(smudge::image::ImageSource),
+    /// The catalog answered with nothing usable.
+    Failed,
+}
 
 /// The ten sections, in nav order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,6 +254,170 @@ pub fn system_theme_index(dark: bool, stored: Option<&str>) -> usize {
             .position(|known| *known == name)
             .unwrap_or(fallback),
     }
+}
+
+/// The trigger and menu of one System theme pick: the trigger leads with
+/// the picked theme's swatch and the menu rows lead with their own, with
+/// a check on the picked row, as the reference's select drew them.
+fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyElement {
+    let open = RwSignal::new(false);
+    let trigger_open = open.clone();
+    let toggle = move || trigger_open.update(|shown| *shown = !*shown);
+    let trigger_label = selected.clone();
+    let trigger_swatch = selected.clone();
+    let menu_open = open.clone();
+    let menu_selected = selected.clone();
+    let menu_close = open.clone();
+    panel()
+        .width(px(220.0))
+        .height(px(32.0))
+        .shrink(0.0)
+        .padding_xy(Size {
+            width: 10.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .gap(Size {
+            width: 8.0,
+            height: 0.0,
+        })
+        .background(ColorToken::SURFACE)
+        .border(1.0)
+        .border_color(KAGE_LINE)
+        .corner_radius(8.0)
+        .role(Role::ComboBox)
+        .accessible_label(name)
+        .accessible_expanded(move || open.get())
+        .cursor(Cursor::Pointer)
+        .on_press(toggle)
+        .child(theme_chip(move || {
+            system_theme_swatch(trigger_swatch.get())
+        }))
+        .child(
+            label(move || {
+                SYSTEM_THEME_CHOICES[trigger_label.get().min(SYSTEM_THEME_CHOICES.len() - 1)]
+                    .to_owned()
+            })
+            .text_size(12.5)
+            .text_color(ColorToken::TEXT),
+        )
+        .child(spacer().grow(1.0))
+        .child(
+            image(brand::icon_image("chevron-down"))
+                .tint(ColorToken::TEXT_MUTED)
+                .width(px(12.0))
+                .height(px(12.0)),
+        )
+        .overlay(menu_open, Placement::Below, move || {
+            let close = menu_close.clone();
+            let menu_selected = menu_selected.clone();
+            column()
+                .width(px(220.0))
+                .padding(px(4.0))
+                .background(ColorToken::SURFACE)
+                .border(1.0)
+                .border_color(KAGE_LINE)
+                .corner_radius(10.0)
+                .child(
+                    for_each(
+                        || (0..SYSTEM_THEME_CHOICES.len()).collect::<Vec<_>>(),
+                        |index: &usize| index.to_string(),
+                        move |index: usize| {
+                            let close = close.clone();
+                            let picked = menu_selected.clone();
+                            let shown = menu_selected.clone();
+                            let checked = menu_selected.clone();
+                            panel()
+                                .width(pct(100.0))
+                                .height(px(32.0))
+                                .padding_xy(Size {
+                                    width: 8.0,
+                                    height: 0.0,
+                                })
+                                .align_items(Align::Center)
+                                .gap(Size {
+                                    width: 8.0,
+                                    height: 0.0,
+                                })
+                                .corner_radius(6.0)
+                                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+                                .role(Role::ListBoxOption)
+                                .accessible_label(SYSTEM_THEME_CHOICES[index])
+                                .accessible_selected(move || checked.get() == index)
+                                .cursor(Cursor::Pointer)
+                                .on_press(move || {
+                                    picked.set(index);
+                                    close.set(false);
+                                })
+                                .child(theme_chip(move || system_theme_swatch(index)))
+                                .child(
+                                    label(SYSTEM_THEME_CHOICES[index])
+                                        .text_size(12.5)
+                                        .text_color(ColorToken::TEXT),
+                                )
+                                .child(spacer().grow(1.0))
+                                .child(show(
+                                    move || shown.get() == index,
+                                    || {
+                                        image(brand::icon_image("check"))
+                                            .tint(ColorToken::ACCENT)
+                                            .width(px(13.0))
+                                            .height(px(13.0))
+                                    },
+                                ))
+                        },
+                    )
+                    .column()
+                    .gap(Size {
+                        width: 0.0,
+                        height: 0.0,
+                    }),
+                )
+        })
+        .into_any()
+}
+
+/// The 26x16 swatch of one theme: its sidebar strip beside its background
+/// with a dot of its accent, as the reference painted its swatches.
+fn theme_chip(swatch: impl Fn() -> ThemeSwatch + Clone + 'static) -> Element<Panel> {
+    let bg = {
+        let swatch = swatch.clone();
+        move || ColorValue::from(swatch().bg)
+    };
+    let rail = {
+        let swatch = swatch.clone();
+        move || ColorValue::from(swatch().sidebar)
+    };
+    let accent = move || ColorValue::from(swatch().accent);
+    panel()
+        .shrink(0.0)
+        .width(px(26.0))
+        .height(px(16.0))
+        .corner_radius(4.0)
+        .clip(true)
+        .background(bg)
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .child(
+            row()
+                .width(pct(100.0))
+                .height(pct(100.0))
+                .child(panel().width(px(9.0)).height(pct(100.0)).background(rail))
+                .child(
+                    panel()
+                        .grow(1.0)
+                        .height(pct(100.0))
+                        .align_items(Align::Center)
+                        .justify_content(Justify::Center)
+                        .child(
+                            panel()
+                                .width(px(6.0))
+                                .height(px(6.0))
+                                .corner_radius(3.0)
+                                .background(accent),
+                        ),
+                ),
+        )
 }
 
 /// The theme choices the General page offers, in card order.
@@ -939,8 +1118,15 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
             &handles.system_light_theme,
         )
         .into_any(),
-        Section::Agents => agents(store, &handles.engine_options).into_any(),
-        Section::Providers => providers(store, &handles.providers).into_any(),
+        Section::Agents => agents(
+            store,
+            &handles.engine_options,
+            &handles.engine_options_error,
+        )
+        .into_any(),
+        Section::Providers => {
+            providers(store, &handles.providers, &handles.provider_logos).into_any()
+        }
         Section::Mcp => mcp(store, &handles.config_ready, &handles.mcp_servers).into_any(),
         Section::Permissions => {
             permissions(store, &handles.permission_mode, &handles.tool_rules).into_any()
@@ -1134,6 +1320,27 @@ fn settings_box() -> Element<Panel> {
 
 /// A bordered row, with the control taking its own space at the right.
 fn preference_row(name: &str, hint: &str, control: impl IntoElement) -> Element<Panel> {
+    preference_row_badged(name, None, hint, control)
+}
+
+/// A [`preference_row`] whose name can carry a trailing badge, as the
+/// reference marks options set in `config.toml`.
+fn preference_row_badged(
+    name: &str,
+    badge: Option<&str>,
+    hint: &str,
+    control: impl IntoElement,
+) -> Element<Panel> {
+    let mut name_line = row()
+        .gap(Size {
+            width: 6.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .child(label(name.to_owned()).text_size(13.0));
+    if let Some(badge) = badge {
+        name_line = name_line.child(small_badge(badge, Tone::plain()));
+    }
     row()
         .min_height(px(58.0))
         .align_items(Align::Center)
@@ -1156,7 +1363,7 @@ fn preference_row(name: &str, hint: &str, control: impl IntoElement) -> Element<
             column()
                 .grow(1.0)
                 .min_width(px(0.0))
-                .child(label(name.to_owned()).text_size(13.0))
+                .child(name_line)
                 .child(note(hint).text_size(12.0)),
         )
         .child(control)
@@ -1235,24 +1442,8 @@ fn general(
     for (index, swatch) in THEME_SWATCHES.iter().copied().enumerate() {
         cards = cards.child(theme_card(swatch, index, theme.clone()));
     }
-    let theme_select = |name, hint, selected: RwSignal<usize>| {
-        preference_row(
-            name,
-            hint,
-            dropdown(
-                || {
-                    SYSTEM_THEME_CHOICES
-                        .iter()
-                        .map(|name| (*name).to_owned())
-                        .collect()
-                },
-                selected,
-            )
-            .width(px(220.0))
-            .height(px(32.0))
-            .shrink(0.0)
-            .accessible_label(name),
-        )
+    let theme_select = |name: &'static str, hint, selected: RwSignal<usize>| {
+        preference_row(name, hint, theme_select_control(name, selected))
     };
     let mut content = column()
         .child(settings_group("Appearance", cards))
@@ -1287,18 +1478,65 @@ fn general(
 ///
 /// The rows read the options signal, so a fresh answer from the engine
 /// redraws the page. Each row is keyed by name so a value updates in place.
-fn agents(store: &Rc<StoreCell>, options: &RwSignal<Vec<OptionRow>>) -> AnyElement {
+fn agents(
+    store: &Rc<StoreCell>,
+    options: &RwSignal<Vec<OptionRow>>,
+    error: &RwSignal<Option<String>>,
+) -> AnyElement {
     let waiting = options.clone();
+    let waiting_error = error.clone();
     let build_condition = options.clone();
+    let build_condition_error = error.clone();
+    let retry_store = Rc::clone(store);
+    let rows_condition = options.clone();
     let build_rows = options.clone();
-    let store = Rc::clone(store);
+    let failed_view = error.clone();
+    let rows_store = Rc::clone(store);
     column()
         .child(show(
-            move || waiting.read(|options| options.is_empty()),
+            move || {
+                waiting.read(|options| options.is_empty())
+                    && waiting_error.read(Option::is_none)
+            },
             || note("Reading the engine's options\u{2026}"),
         ))
         .child(show(
-            move || !build_condition.read(|options| options.is_empty()),
+            move || {
+                let failed = build_condition_error.read(Option::is_some);
+                failed && build_condition.read(|options| options.is_empty())
+            },
+            move || {
+                let why = failed_view.get().unwrap_or_default();
+                let retry_store = Rc::clone(&retry_store);
+                panel()
+                    .column()
+                    .width(pct(100.0))
+                    .padding_xy(Size {
+                        width: 16.0,
+                        height: 14.0,
+                    })
+                    .gap(Size {
+                        width: 0.0,
+                        height: 8.0,
+                    })
+                    .background(ColorToken::SURFACE)
+                    .border(1.0)
+                    .border_color(KAGE_SUBTLE)
+                    .corner_radius(12.0)
+                    .child(
+                        label(format!("The engine refused the options ask: {why}"))
+                            .text_size(12.5)
+                            .text_color(ColorToken::TEXT),
+                    )
+                    .child(
+                        button("Try again")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || retry_store.borrow_mut().ask_engine_options()),
+                    )
+            },
+        ))
+        .child(show(
+            move || !rows_condition.read(|options| options.is_empty()),
             move || {
                 let list = build_rows.read(|options| options.clone());
                 let find = |name: &str| {
@@ -1313,7 +1551,7 @@ fn agents(store: &Rc<StoreCell>, options: &RwSignal<Vec<OptionRow>>) -> AnyEleme
                     for name in names {
                         if let Some(option) = find(name) {
                             found = true;
-                            rows = rows.child(option_row(&store, option));
+                            rows = rows.child(option_row(&rows_store, option));
                         }
                     }
                     if found {
@@ -1360,11 +1598,31 @@ fn option_row(store: &Rc<StoreCell>, option: OptionRow) -> Element<Panel> {
                 .borrow_mut()
                 .set_engine_option(&name_write, stepper_json(&name_write, number));
         });
-        number_stepper(&name, value).into_any()
+        let fraction = stepper_is_fraction(&name);
+        let bounds = if fraction {
+            (0.0, 1.0)
+        } else {
+            (
+                option
+                    .min
+                    .map(|bound| bound as f64)
+                    .unwrap_or(i64::MIN as f64),
+                option
+                    .max
+                    .map(|bound| bound as f64)
+                    .unwrap_or(i64::MAX as f64),
+            )
+        };
+        number_stepper(&name, value, bounds).into_any()
     } else {
         small_badge(option.value.clone(), Tone::plain()).into_any()
     };
-    preference_row(&option.label, &option.doc, control)
+    preference_row_badged(
+        &option.label,
+        option.configured.then_some("set in config"),
+        &option.doc,
+        control,
+    )
 }
 
 /// A segmented choice on the soft fill, the chosen segment raised. Pressing
@@ -1428,9 +1686,8 @@ fn choice_segments(choices: &[String], selected: RwSignal<usize>) -> Element<Pan
 
 /// A number's stepper: minus and plus around the value, in a hairline box.
 /// Pressing a button steps the option's value in `value`.
-fn number_stepper(name: &str, value: RwSignal<f64>) -> Element<Panel> {
+fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Element<Panel> {
     let step = stepper_step(name);
-    let fraction = stepper_is_fraction(name);
     let shown = {
         let name = name.to_owned();
         let value = value.clone();
@@ -1447,7 +1704,7 @@ fn number_stepper(name: &str, value: RwSignal<f64>) -> Element<Panel> {
         .border_color(KAGE_LINE)
         .corner_radius(8.0)
         .clip(true)
-        .child(step_button("Less", minus, -step, fraction))
+        .child(step_button("Less", minus, -step, bounds))
         .child(
             panel()
                 .width(px(64.0))
@@ -1460,17 +1717,25 @@ fn number_stepper(name: &str, value: RwSignal<f64>) -> Element<Panel> {
                         .max_lines(Some(1)),
                 ),
         )
-        .child(step_button("More", plus, step, fraction))
+        .child(step_button("More", plus, step, bounds))
 }
 
 /// One end of a [`number_stepper`]: a 26px icon button that steps `value`
-/// by `delta`, never past zero, and inside one for a fraction.
+/// by `delta`, clamped inside `bounds`; the icon dims once the value sits
+/// on this button's bound, as the reference ghosted its button.
 fn step_button(
     label: &'static str,
     value: RwSignal<f64>,
     delta: f64,
-    fraction: bool,
+    bounds: (f64, f64),
 ) -> Element<Panel> {
+    let at_bound = {
+        let value = value.clone();
+        move || {
+            let current = value.get();
+            (delta < 0.0 && current <= bounds.0) || (delta > 0.0 && current >= bounds.1)
+        }
+    };
     panel()
         .width(px(26.0))
         .height(px(26.0))
@@ -1483,11 +1748,10 @@ fn step_button(
         .cursor(Cursor::Pointer)
         .on_press(move || {
             value.update(|current| {
-                let next = *current + delta;
-                if next < 0.0 || (fraction && next > 1.0) {
-                    return;
+                let next = (*current + delta).clamp(bounds.0, bounds.1);
+                if next != *current {
+                    *current = next;
                 }
-                *current = next;
             });
         })
         .child(settings_icon(
@@ -1496,7 +1760,7 @@ fn step_button(
             } else {
                 include_str!("../../assets/icons/plus.svg")
             },
-            KAGE_MUTED,
+            move || ColorValue::from(if at_bound() { KAGE_FAINT } else { KAGE_MUTED }),
         ))
 }
 
@@ -1514,8 +1778,12 @@ fn mono_text(text: impl Into<String>, size: f32) -> Element<Label> {
 /// provider is added from the registered ones or as a custom entry. Every
 /// write goes through `_kage/config/set`, and the page redraws from the
 /// snapshot the engine answers with.
-fn providers(store: &Rc<StoreCell>, providers: &RwSignal<Vec<ProviderRow>>) -> AnyElement {
-    ProviderPanel::new(Rc::clone(store), providers.clone()).view()
+fn providers(
+    store: &Rc<StoreCell>,
+    providers: &RwSignal<Vec<ProviderRow>>,
+    logos: &RwSignal<HashMap<String, ProviderLogo>>,
+) -> AnyElement {
+    ProviderPanel::new(Rc::clone(store), providers.clone(), logos.clone()).view()
 }
 
 /// The signals the providers page shares, cloned into each closure.
@@ -1524,6 +1792,8 @@ struct ProviderPanel {
     store: Rc<StoreCell>,
     /// The bridge's provider list, read only as the refresh tick.
     providers: RwSignal<Vec<ProviderRow>>,
+    /// The fetched catalog logos by provider id.
+    logos: RwSignal<HashMap<String, ProviderLogo>>,
     editing: RwSignal<bool>,
     id: RwSignal<String>,
     registered: RwSignal<bool>,
@@ -1545,10 +1815,15 @@ struct ProviderPanel {
 }
 
 impl ProviderPanel {
-    fn new(store: Rc<StoreCell>, providers: RwSignal<Vec<ProviderRow>>) -> Self {
+    fn new(
+        store: Rc<StoreCell>,
+        providers: RwSignal<Vec<ProviderRow>>,
+        logos: RwSignal<HashMap<String, ProviderLogo>>,
+    ) -> Self {
         Self {
             store,
             providers,
+            logos,
             editing: RwSignal::new(false),
             id: RwSignal::new(String::new()),
             registered: RwSignal::new(false),
@@ -1934,7 +2209,7 @@ impl ProviderPanel {
         let key_tone = Tone::key(&entry);
         let label_text = entry.label.clone();
         let custom = entry.custom;
-        let tile = initials_tile(&entry.id);
+        let tile = logo_tile(&entry.id, &self.logos);
         row()
             .width(pct(100.0))
             .padding_xy(Size {
@@ -2317,7 +2592,7 @@ impl ProviderPanel {
                 .map(|(key, value)| format!("{key}={value}"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let tile = initials_tile(&name);
+            let tile = logo_tile(&name, &this.logos);
             rows = rows.child(
                 row()
                     .width(pct(100.0))
@@ -4796,6 +5071,74 @@ fn about(store: &Rc<StoreCell>) -> AnyElement {
     #[cfg(not(target_arch = "wasm32"))]
     let body = body.child(updates_card(store));
     body.into_any()
+}
+
+/// One provider lead tile: the catalog logo on a white tile while it is
+/// fetched, falling back to the two-letter tile, as the reference led its
+/// provider rows.
+fn logo_tile(id: &str, logos: &RwSignal<HashMap<String, ProviderLogo>>) -> AnyElement {
+    let id = id.to_owned();
+    if logos.read(|map| !map.contains_key(&id)) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            logos.update(|map| {
+                map.entry(id.clone()).or_insert(ProviderLogo::Loading);
+            });
+            spawn_logo_fetch(id.clone(), logos.clone());
+        }
+        #[cfg(target_arch = "wasm32")]
+        logos.update(|map| {
+            map.insert(id.clone(), ProviderLogo::Failed);
+        });
+    }
+    let read = logos.clone();
+    let item_id = id.clone();
+    let fallback_id = id.clone();
+    for_each(
+        move || vec![read.read(|map| map.get(&item_id).cloned())],
+        |_| "logo".to_owned(),
+        move |logo: Option<ProviderLogo>| match logo {
+            Some(ProviderLogo::Ready(source)) => panel()
+                .shrink(0.0)
+                .width(px(28.0))
+                .height(px(28.0))
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .background(ColorValue::from(Color::rgb(255, 255, 255)))
+                .corner_radius(8.0)
+                .child(
+                    image(move || source.image())
+                        .width(px(20.0))
+                        .height(px(20.0)),
+                )
+                .into_any(),
+            _ => initials_tile(&fallback_id).into_any(),
+        },
+    )
+    .into_any()
+}
+
+/// Fetches the catalog logo for `id` off the UI thread and stores the
+/// decoded source, or the failure, for [`logo_tile`].
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_logo_fetch(id: String, logos: RwSignal<HashMap<String, ProviderLogo>>) {
+    let apply_id = id.clone();
+    let apply = smudge::core::channel::channel(move |bytes: Option<Vec<u8>>| {
+        logos.update(|map| {
+            map.insert(
+                apply_id.clone(),
+                match bytes {
+                    Some(bytes) => ProviderLogo::Ready(images::source_for_bytes(bytes)),
+                    None => ProviderLogo::Failed,
+                },
+            );
+        });
+    });
+    let _ = std::thread::Builder::new()
+        .name("kage-logo".to_owned())
+        .spawn(move || {
+            let _ = apply.send(images::fetch_url_bytes(&kage_core::logo_url(&id)));
+        });
 }
 
 /// One finished update action, applied on the UI thread.

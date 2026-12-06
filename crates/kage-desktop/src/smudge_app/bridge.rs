@@ -8,7 +8,7 @@
 
 use super::StoreCell;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use smudge::core::channel::UiSender;
@@ -135,6 +135,15 @@ pub struct OptionRow {
     pub value: String,
     /// The allowed values, when the option is a choice.
     pub choices: Vec<String>,
+    /// The smallest integer the option accepts, when the engine bound
+    /// it.
+    pub min: Option<i64>,
+    /// The largest integer the option accepts, when the engine bound
+    /// it.
+    pub max: Option<i64>,
+    /// Whether the value comes from a config file rather than the
+    /// default.
+    pub configured: bool,
 }
 
 /// One tool rule listed on the Permissions settings page.
@@ -271,6 +280,11 @@ pub struct AppState {
     pub settings_section: RwSignal<usize>,
     /// The agent and session options, as the engine last answered `options/list`.
     pub engine_options: RwSignal<Vec<OptionRow>>,
+    /// Why the last engine-options ask failed, when it did. The
+    /// settings pages show it with a retry.
+    pub engine_options_error: RwSignal<Option<String>>,
+    /// The fetched provider catalog logos, by provider id.
+    pub provider_logos: RwSignal<HashMap<String, crate::smudge_app::settings::ProviderLogo>>,
     /// The provider list, as the engine last answered `models/list`.
     pub providers: RwSignal<Vec<ProviderRow>>,
     /// The configured MCP servers, with the status the session reported.
@@ -420,6 +434,8 @@ impl AppState {
             palette_highlight: RwSignal::new(0),
             settings_section: RwSignal::new(0),
             engine_options: RwSignal::new(Vec::new()),
+            engine_options_error: RwSignal::new(None),
+            provider_logos: RwSignal::new(HashMap::new()),
             providers: RwSignal::new(Vec::new()),
             mcp_servers: RwSignal::new(Vec::new()),
             permission_mode: RwSignal::new(None),
@@ -515,9 +531,14 @@ impl AppState {
                     doc: option.doc.clone(),
                     value: option_value(&option.value),
                     choices: option.values.clone(),
+                    min: option.min,
+                    max: option.max,
+                    configured: option.configured,
                 })
                 .collect(),
         );
+        self.engine_options_error
+            .set(store.options_error().map(str::to_owned));
         self.providers.set(
             store
                 .models()
@@ -1147,6 +1168,10 @@ pub struct SettingsState {
     pub settings_section: RwSignal<usize>,
     /// The agent and session options the engine answered.
     pub engine_options: RwSignal<Vec<OptionRow>>,
+    /// Why the last engine-options ask failed, when it did.
+    pub engine_options_error: RwSignal<Option<String>>,
+    /// The fetched provider catalog logos, by provider id.
+    pub provider_logos: RwSignal<HashMap<String, crate::smudge_app::settings::ProviderLogo>>,
     /// The providers the engine answered.
     pub providers: RwSignal<Vec<ProviderRow>>,
     /// The configured MCP servers with their live status.
@@ -1229,6 +1254,8 @@ pub struct ShortcutState {
     pub find_current: RwSignal<usize>,
     /// The settings dialog's visibility.
     pub settings_open: RwSignal<bool>,
+    /// The section showing in the dialog's nav.
+    pub settings_section: RwSignal<usize>,
     /// Whether the command palette shows.
     pub palette_open: RwSignal<bool>,
     /// The palette query, cleared when the palette opens.
@@ -1245,6 +1272,19 @@ pub struct ShortcutState {
     pub active_session: RwSignal<Option<String>>,
 }
 
+/// Opens the settings dialog and asks the engine for a fresh snapshot
+/// when the showing section reads one, so every opening path fills the
+/// pages the way a nav press fills them.
+fn open_settings_dialog(store: &Rc<StoreCell>, open: &RwSignal<bool>, section: &RwSignal<usize>) {
+    open.set(true);
+    if crate::smudge_app::settings::Section::at(section.get()).reads_config() {
+        let mut store = store.borrow_mut();
+        store.ask_config();
+        store.ask_models();
+        store.ask_engine_options();
+    }
+}
+
 impl AppState {
     /// The handles the settings dialog needs.
     #[must_use]
@@ -1254,6 +1294,8 @@ impl AppState {
             settings_open: self.settings_open.clone(),
             settings_section: self.settings_section.clone(),
             engine_options: self.engine_options.clone(),
+            engine_options_error: self.engine_options_error.clone(),
+            provider_logos: self.provider_logos.clone(),
             providers: self.providers.clone(),
             mcp_servers: self.mcp_servers.clone(),
             permission_mode: self.permission_mode.clone(),
@@ -1264,6 +1306,14 @@ impl AppState {
             system_dark_theme: self.system_dark_theme.clone(),
             system_light_theme: self.system_light_theme.clone(),
         }
+    }
+
+    /// Opens the settings dialog, asking the engine for a fresh
+    /// snapshot when the showing section reads one. Every opening path
+    /// goes through here, so the pages fill the way a nav press fills
+    /// them.
+    pub fn open_settings(&self) {
+        open_settings_dialog(&self.store, &self.settings_open, &self.settings_section);
     }
 
     /// The handles the workbench panes need.
@@ -1308,6 +1358,7 @@ impl AppState {
             transcript_lines: self.transcript_lines.clone(),
             transcript_rows: self.transcript_rows.clone(),
             settings_open: self.settings_open.clone(),
+            settings_section: self.settings_section.clone(),
             welcome_open: self.welcome_open.clone(),
             active_session: self.active_session.clone(),
             detail: self.detail.clone(),
@@ -1332,6 +1383,7 @@ impl AppState {
             find_matches: self.find_matches.clone(),
             find_current: self.find_current.clone(),
             settings_open: self.settings_open.clone(),
+            settings_section: self.settings_section.clone(),
             palette_open: self.palette_open.clone(),
             palette_query: self.palette_query.clone(),
             palette_highlight: self.palette_highlight.clone(),
@@ -1382,7 +1434,9 @@ impl ShortcutState {
                 self.find_matches.set(Vec::new());
                 self.find_current.set(0);
             }
-            "settings" => self.settings_open.set(true),
+            "settings" => {
+                open_settings_dialog(&self.store, &self.settings_open, &self.settings_section);
+            }
             "quit" => smudge::commands::close(),
             "cycle-mode" => {
                 // Steps the permission mode to the next one the agent
@@ -1460,6 +1514,8 @@ pub struct VimHandles {
     pub transcript_rows: RwSignal<Vec<TranscriptRow>>,
     /// The settings dialog's visibility.
     pub settings_open: RwSignal<bool>,
+    /// The section showing in the dialog's nav.
+    pub settings_section: RwSignal<usize>,
     /// Whether the welcome pane covers the conversation.
     pub welcome_open: RwSignal<bool>,
     /// The active session id.
@@ -1612,7 +1668,9 @@ impl VimHandles {
                 self.transcript_rows
                     .set(transcript_rows_from_store(&self.store.borrow()));
             }
-            Command::Settings => self.settings_open.set(true),
+            Command::Settings => {
+                open_settings_dialog(&self.store, &self.settings_open, &self.settings_section);
+            }
             Command::Compact => {
                 if !self.store.borrow_mut().compact() {
                     self.note("there is no session to compact");

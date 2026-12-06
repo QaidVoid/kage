@@ -251,6 +251,14 @@ pub fn fetch_and_load(url: &str) -> Option<Image> {
     DEFAULT_CACHE.with(|cache| cache.fetch_and_load(url))
 }
 
+/// Fetches `url`'s body as bytes, for callers that decode themselves.
+/// Blocked past [`FETCH_CAP`], native only.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn fetch_url_bytes(url: &str) -> Option<Vec<u8>> {
+    fetch_bytes(url)
+}
+
 /// Gets a URL's body as bytes, refusing past [`FETCH_CAP`].
 ///
 /// Any failure, including a non-2xx status, reads as `None`.

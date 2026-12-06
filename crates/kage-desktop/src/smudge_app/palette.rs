@@ -344,11 +344,11 @@ fn run_row(state: &Rc<AppState>, row: &PaletteRow, session_rows: &[(String, Stri
                 state.workbench_open.set(true);
                 state.workbench_tab.set(0);
             }
-            PaletteAction::Settings => state.settings_open.set(true),
+            PaletteAction::Settings => state.open_settings(),
             PaletteAction::Theme => {
                 // The theme cards live on the General page of settings.
                 state.settings_section.set(0);
-                state.settings_open.set(true);
+                state.open_settings();
             }
         },
         PaletteRow::AgentCommand { name, .. } => {

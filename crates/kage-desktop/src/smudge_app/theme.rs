@@ -76,9 +76,9 @@ pub fn theme_for(dark: bool) -> Theme {
         )
     } else {
         (
-            Color::rgb(239, 236, 243),
-            Color::rgb(26, 20, 46),
-            Color::rgb(90, 82, 108),
+            Color::rgb(250, 249, 252),
+            Color::rgb(44, 38, 58),
+            Color::rgb(100, 92, 116),
             Color::rgb(168, 88, 15),
             Color::rgb(226, 222, 232),
             Color::rgb(131, 100, 9),

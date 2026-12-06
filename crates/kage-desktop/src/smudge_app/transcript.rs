@@ -250,7 +250,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                         .column()
                         .gap(Size {
                             width: 0.0,
-                            height: 4.0,
+                            height: 6.0,
                         }),
                     )
                     .grow(1.0),
@@ -304,6 +304,7 @@ fn row_body(
                     rewind_open,
                     rewind_index,
                 ))
+                .child(panel().height(px(24.0)))
                 .into_any()
         }
         TranscriptItem::Assistant { .. } => match row {

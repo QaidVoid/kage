@@ -430,7 +430,8 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
     let _ = launch.cwd;
     provide_text_style(TextStyle {
         family: smudge::text::FontFamily::named(&ui_family).into_owned(),
-        line_height: 1.618,
+        size: 13.0,
+        line_height: 1.45,
         ..TextStyle::default()
     });
     panel().child(root_view(&state))

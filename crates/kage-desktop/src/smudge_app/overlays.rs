@@ -442,7 +442,10 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
             };
             let browse = {
                 let store = Rc::clone(&store);
+                #[cfg(not(target_arch = "wasm32"))]
                 let project = project.clone();
+                #[cfg(target_arch = "wasm32")]
+                let _ = &project;
                 let picker_open = picker_open.clone();
                 let picker_path = picker_path.clone();
                 let picker_listing = picker_listing.clone();

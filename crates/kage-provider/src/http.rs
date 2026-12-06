@@ -16,48 +16,51 @@ use crate::ProviderError;
 use crate::error::nonempty;
 use crate::interrupt::{InterruptibleConnector, KillRegistry};
 
-/// The configuration behind every provider request.
+/// The longest one phase of a provider exchange may stay silent:
+/// sending the request, waiting for the response headers, and each gap
+/// between body bytes.
 ///
-/// Timeout values, given ureq 3.x's chained deadlines: a phase's
-/// deadline is the minimum over the phase itself, its preceding phases,
-/// and `Global`/`PerCall` (`CallTimings::next_timeout`). An unset
-/// timeout drops out of the chain - it is not "infinite for the phase".
+/// The grace is generous on purpose so a slow but alive generation is
+/// not killed. A phase that runs past it fails as a transient transport
+/// error, which the loop retries.
+const PHASE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The configuration behind every provider request, with `phase` as
+/// the budget of each send and receive phase.
 ///
-/// `recv_response` is left unset on purpose. `RecvBody`'s chain
-/// includes `RecvResponse`, whose deadline is anchored at the start of
-/// response receipt, so a set `recv_response` also caps the body: a
-/// generation streaming longer than it dies mid-stream with
-/// `Timeout(RecvResponse)` while data flows nonstop. Time-to-first-
-/// response is still bounded by the send deadlines, which precede
-/// `RecvResponse` in its chain.
+/// ureq 3.4 gives each phase its own budget, starting when the phase
+/// before it completes, and checks it only against `Global` and
+/// `PerCall` besides (`CallTimings::next_timeout`). An unset phase
+/// timeout is therefore unbounded, so every phase that can wait on the
+/// server is set. In particular `recv_response` must be set, or a server
+/// that takes the request and never answers holds the turn forever.
+/// It does not cap the body, which runs on its own `recv_body` budget.
 ///
-/// `recv_body` is an idle timeout, not a total cap: the *current*
-/// phase is measured from "now" and recomputed every read, so 600s is
-/// the max silence between bytes, not a ceiling on a long answer.
-/// Providers emit deltas or pings well inside that; the loop's
-/// auto-retry backstops a genuine stall, so the grace is generous on
-/// purpose to avoid killing a slow-but-alive generation. `global`
-/// stays unset for a stream, so an active generation is never capped
-/// by total time. A buffered call passes `total` instead (see
-/// [`send_within`]), which caps every phase from the first resolve to
-/// the last byte of the body.
+/// `recv_body` is an idle timeout, not a total cap: it is measured from
+/// "now" and recomputed on every read, so it bounds the silence between
+/// bytes, not the length of an answer. `global` stays unset for a
+/// stream, so an active generation is never capped by total time. A
+/// buffered call passes `total` instead (see [`send_within`]), which
+/// caps every phase from the first resolve to the last byte of the body.
 ///
 /// Every request names kage and its version as the `User-Agent`.
-fn build_config(total: Option<Duration>) -> ureq::config::Config {
+fn build_config(total: Option<Duration>, phase: Duration) -> ureq::config::Config {
     ureq::Agent::config_builder()
         .timeout_global(total)
         .http_status_as_error(false)
         .user_agent(concat!("kage/", env!("CARGO_PKG_VERSION")))
         .timeout_resolve(Some(Duration::from_secs(15)))
         .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_send_request(Some(Duration::from_secs(600)))
-        .timeout_send_body(Some(Duration::from_secs(600)))
-        .timeout_recv_body(Some(Duration::from_secs(600)))
+        .timeout_send_request(Some(phase))
+        .timeout_send_body(Some(phase))
+        .timeout_recv_response(Some(phase))
+        .timeout_recv_body(Some(phase))
         .build()
 }
 
 /// Build a fresh, single-request agent over the interruptible
-/// transport, with its sockets registered under `kill`.
+/// transport, with its sockets registered under `kill` and `phase` as
+/// the budget of each send and receive phase.
 ///
 /// The agent is deliberately not shared or pooled: a pooled keep-alive
 /// socket is handed to the next request without passing through any
@@ -65,9 +68,9 @@ fn build_config(total: Option<Duration>) -> ureq::config::Config {
 /// shutdown. Dialing fresh per request costs a TLS handshake per call
 /// and buys a guarantee in return: every connection kage opens can be
 /// torn down on cancel.
-fn build_agent(kill: &Arc<KillRegistry>, total: Option<Duration>) -> ureq::Agent {
+fn build_agent(kill: &Arc<KillRegistry>, total: Option<Duration>, phase: Duration) -> ureq::Agent {
     ureq::Agent::with_parts(
-        build_config(total),
+        build_config(total, phase),
         InterruptibleConnector::new(Arc::clone(kill)),
         ureq::unversioned::resolver::DefaultResolver::default(),
     )
@@ -127,7 +130,7 @@ where
         + 'static,
 {
     let kill = Arc::new(KillRegistry::new());
-    let agent = build_agent(&kill, total);
+    let agent = build_agent(&kill, total, PHASE_TIMEOUT);
     let response = crate::cancelable::cancellable_call(cancel, &kill, move || {
         build(&agent, &url).map_err(|err| map_ureq_error(err, &url))
     })?;
@@ -288,6 +291,43 @@ fn url_host(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that takes the request and never answers fails the call
+    /// with a receive-response timeout, so the loop can retry, instead
+    /// of holding the turn forever.
+    #[test]
+    fn silent_server_times_out_instead_of_hanging() {
+        use std::io::Read as _;
+        use std::sync::mpsc;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let url = format!("http://{}/v1/chat", listener.local_addr().expect("addr"));
+        std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let mut sink = [0u8; 1024];
+            while conn.read(&mut sink).is_ok_and(|n| n > 0) {}
+        });
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let kill = Arc::new(KillRegistry::new());
+            let agent = build_agent(&kill, None, Duration::from_millis(300));
+            let result = agent
+                .post(&url)
+                .send("{}")
+                .map(|_| ())
+                .map_err(|err| map_ureq_error(err, &url));
+            tx.send(result).expect("send result");
+        });
+
+        let result = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a silent server must not hold the request");
+        assert!(
+            matches!(&result, Err(ProviderError::Transport(detail)) if detail.contains("receive response")),
+            "got {result:?}"
+        );
+    }
 
     #[test]
     fn transport_error_names_the_host_but_not_the_path_or_credentials() {

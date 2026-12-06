@@ -12,9 +12,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use kage_client::wire::{ModelProvider, SessionConfigOption, SessionConfigSelectOption};
-use smudge::core::element::{Layer, Placement, Value};
+use smudge::core::element::Value;
 use smudge::core::geometry::{Corners, Rect};
 use smudge::core::input::{Handled, Key, KeyEvent};
+use smudge::core::semantics::Role;
+use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
 use smudge::widgets::Toast;
@@ -559,6 +561,7 @@ fn card(fill: ColorToken, width: f32, accessible: &'static str) -> Element<Panel
         .border(1.0)
         .border_color(ColorToken::BORDER)
         .corner_radius(CARD_RADIUS)
+        .role(Role::Dialog)
         .accessible_label(accessible)
 }
 
@@ -688,11 +691,7 @@ fn list_row(
                     height: 2.0,
                 })
                 .child(name)
-                .child(
-                    label(description)
-                        .text_size(11.5)
-                        .text_color(KAGE_FAINT),
-                ),
+                .child(label(description).text_size(11.5).text_color(KAGE_FAINT)),
         )
         .child(spacer().grow(1.0))
         .child(tail)
@@ -779,6 +778,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 .width(pct(100.0))
                 .height(px(PLUS_ROW_H))
                 .padding(px(0.0))
+                .role(Role::Button)
                 .accessible_label(item.label)
                 .focusable()
                 .corner_radius(ROW_RADIUS)
@@ -791,6 +791,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                     metrics,
                     keycap(item.keycap),
                 ))
+                .cursor(Cursor::Pointer)
                 .on_press(move || {
                     match seed {
                         Some(token) => {
@@ -842,6 +843,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 .width(pct(100.0))
                 .height(px(PLUS_ROW_H))
                 .padding(px(0.0))
+                .role(Role::Button)
                 .accessible_label(label)
                 .focusable()
                 .corner_radius(ROW_RADIUS)
@@ -858,6 +860,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                     },
                     tail,
                 ))
+                .cursor(Cursor::Pointer)
                 .on_press(move || {
                     match label {
                         "Goal" => goal_open.set(true),
@@ -975,6 +978,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 .width(pct(100.0))
                 .height(px(MODE_ROW_H))
                 .padding(px(0.0))
+                .role(Role::Button)
                 .accessible_label(name.clone())
                 .focusable()
                 .corner_radius(ROW_RADIUS)
@@ -1009,6 +1013,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                         row_hover.set(index);
                     }
                 })
+                .cursor(Cursor::Pointer)
                 .on_press(move || {
                     picked.borrow_mut().set_permission(&value);
                     picked_close.set(false);
@@ -1087,9 +1092,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                             width: 0.0,
                             height: 2.0,
                         })
-                        .child(
-                            label(kind).text_size(10.5).text_color(KAGE_FAINT),
-                        )
+                        .child(label(kind).text_size(10.5).text_color(KAGE_FAINT))
                         .child(
                             label(word)
                                 .text_size(12.0)
@@ -1165,11 +1168,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                     bottom_left: CARD_RADIUS,
                 })
                 .child(policy)
-                .child(
-                    label(POLICY_NOTE)
-                        .text_size(11.5)
-                        .text_color(KAGE_MUTED),
-                ),
+                .child(label(POLICY_NOTE).text_size(11.5).text_color(KAGE_MUTED)),
         )
 }
 
@@ -1294,7 +1293,9 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             let provider_header = choice.provider.to_uppercase();
             let is_current = id == current;
             let is_starred = starred.iter().any(|star| star == &id);
-            let cost = choice.cost.map(|(input, output)| format!("${input:.1}/${output:.1}"));
+            let cost = choice
+                .cost
+                .map(|(input, output)| format!("${input:.1}/${output:.1}"));
             let window = choice.context.map(window_size);
             let star_store = Rc::clone(&rows_store);
             let star_id = id.clone();
@@ -1309,6 +1310,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .width(pct(100.0))
                 .height(px(MODEL_ROW_H))
                 .padding(px(0.0))
+                .role(Role::Button)
                 .accessible_label(name.clone())
                 .focusable()
                 .corner_radius(ROW_RADIUS)
@@ -1385,12 +1387,14 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                 .height(px(20.0))
                                 .padding(px(0.0))
                                 .background(Color::TRANSPARENT)
+                                .role(Role::Button)
                                 .accessible_label(star_name)
                                 .child(icon(
                                     if is_starred { "star-fill" } else { "star" },
                                     if is_starred { KAGE_WARN } else { KAGE_GHOST },
                                     12.0,
                                 ))
+                                .cursor(Cursor::Pointer)
                                 .on_press(move || star_store.borrow_mut().toggle_star(&star_id)),
                         )
                         .children(cost.map(|cost| {
@@ -1415,6 +1419,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                 )
                         })),
                 )
+                .cursor(Cursor::Pointer)
                 .on_press(move || {
                     choose_store.borrow_mut().set_option("model", &id);
                     choose_close.set(false);
@@ -1474,8 +1479,8 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         for choice in &option.options {
             let value = choice.value.clone();
             let on = value == level;
-            let enabled = value == "default"
-                || level_accepted(&foot_choices(), &foot_current, &value);
+            let enabled =
+                value == "default" || level_accepted(&foot_choices(), &foot_current, &value);
             let label_text = level_label(choice);
             let store = Rc::clone(&thinking_store);
             let value_for_press = value.clone();
@@ -1495,7 +1500,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .accessible_label(label_text.clone())
                 .child(label(label_text).text_size(12.0).text_color(ink));
             if enabled && !on {
-                segment = segment.on_press(move || {
+                segment = segment.cursor(Cursor::Pointer).on_press(move || {
                     store.borrow_mut().set_option("thinking", &value_for_press);
                 });
             }
@@ -1524,6 +1529,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .child(icon("settings", KAGE_MUTED, 12.0))
                 .child(label("Manage providers").text_size(12.0)),
         )
+        .cursor(Cursor::Pointer)
         .on_press(move || {
             manage_close.set(false);
             // The provider rows and their forms live on the Providers page.
@@ -1577,12 +1583,14 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                         })
                         .align_items(Align::Center)
                         .child(icon("lightbulb", KAGE_MUTED, 12.0))
-                        .child(label("Thinking level").text_size(12.0).text_color(KAGE_MUTED)),
+                        .child(
+                            label("Thinking level")
+                                .text_size(12.0)
+                                .text_color(KAGE_MUTED),
+                        ),
                 )
                 .child(think_row)
-                .child(
-                    label(CACHE_NOTE).text_size(11.0).text_color(KAGE_FAINT),
-                )
+                .child(label(CACHE_NOTE).text_size(11.0).text_color(KAGE_FAINT))
                 .child(manage),
         )
 }
@@ -1630,52 +1638,6 @@ impl PickerState {
             settings_section: state.settings_section.clone(),
         }
     }
-}
-
-/// The three picker overlays mounted under the composer.
-///
-/// Each popover opens when [`AppState::picker_open`] names it, closes on
-/// Escape and on a press outside, and clears the shared query as it opens.
-#[must_use]
-pub fn picker_overlays(state: &AppState) -> AnyElement {
-    let handles = PickerState::of(state);
-
-    let plus_open = handles.picker_open.clone();
-    let plus_open_signal = RwSignal::new(false);
-    let plus_flag = plus_open_signal.clone();
-    let _ = RenderEffect::new(move || plus_flag.set(plus_open.get() == Some(PICKER_PLUS)));
-    let plus_view_handles = handles.clone();
-    let plus_close = plus_open_signal.clone();
-    let plus_view = move || plus_picker(&plus_view_handles, plus_close.clone()).into_any();
-
-    let mode_open = handles.picker_open.clone();
-    let mode_open_signal = RwSignal::new(false);
-    let mode_flag = mode_open_signal.clone();
-    let _ = RenderEffect::new(move || mode_flag.set(mode_open.get() == Some(PICKER_MODE)));
-    let mode_view_handles = handles.clone();
-    let mode_close = mode_open_signal.clone();
-    let mode_view = move || mode_picker(&mode_view_handles, mode_close.clone()).into_any();
-
-    let model_open = handles.picker_open.clone();
-    let model_open_signal = RwSignal::new(false);
-    let model_flag = model_open_signal.clone();
-    let _ = RenderEffect::new(move || model_flag.set(model_open.get() == Some(PICKER_MODEL)));
-    let model_view_handles = handles.clone();
-    let model_close = model_open_signal.clone();
-    let model_view = move || model_picker(&model_view_handles, model_close.clone()).into_any();
-
-    panel()
-        .width(px(0.0))
-        .height(px(0.0))
-        .overlay_in(Layer::Popup, plus_open_signal, Placement::Above, plus_view)
-        .overlay_in(Layer::Popup, mode_open_signal, Placement::Above, mode_view)
-        .overlay_in(
-            Layer::Popup,
-            model_open_signal,
-            Placement::Above,
-            model_view,
-        )
-        .into_any()
 }
 
 /// The model pill's label: the option's value for the current model, its

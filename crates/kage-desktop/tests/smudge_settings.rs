@@ -6,9 +6,11 @@
 use kage_desktop::prefs::Prefs;
 use kage_desktop::smudge_app::brand::icon_path;
 use kage_desktop::smudge_app::settings::{
-    GENERAL_TOGGLES, SHORTCUTS, SYSTEM_THEME_CHOICES, Section, THEME_SWATCHES, set_toggle_value,
-    theme_choice, theme_choice_for_name, theme_choices, theme_index, theme_names,
-    toggle_description, toggle_value,
+    ENGINE_OPTION_GROUPS, GENERAL_TOGGLES, KEY_CAP_RADIUS, LAMP_DOT_SIZE, MODE_CARD_WIDTH,
+    SHORTCUTS, SUBGROUP_TEXT_SIZE, SYSTEM_THEME_CHOICES, SYSTEM_THEME_NAMES, Section,
+    THEME_SWATCHES, choice_label, registry_filter_matches, set_toggle_value, stepper_display,
+    stepper_is_fraction, stepper_json, stepper_step, theme_choice, theme_choice_for_name,
+    theme_choices, theme_index, theme_names, toggle_description, toggle_value,
 };
 use kage_desktop::smudge_app::topbar::{
     RenameOutcome, SESSION_MENU_ACTIONS, action_icon, action_label, rename_key,
@@ -150,8 +152,15 @@ fn theme_index_and_choice_round_trip_every_card() {
 }
 
 #[test]
-fn system_theme_choices_are_the_two_kage_themes() {
-    assert_eq!(SYSTEM_THEME_CHOICES, ["kage shadow", "kage dawn"]);
+fn system_theme_choices_cover_the_four_menu_themes() {
+    assert_eq!(
+        SYSTEM_THEME_CHOICES,
+        ["kage shadow", "kage dawn", "Kimi dark", "Kimi light"]
+    );
+    assert_eq!(
+        SYSTEM_THEME_NAMES,
+        ["kage-shadow", "kage-dawn", "kimi-dark", "kimi-light"]
+    );
 }
 
 #[test]
@@ -181,9 +190,9 @@ fn each_menu_action_has_a_brand_icon_path() {
 fn action_icons_name_the_reference_marks() {
     assert_eq!(action_icon("Rename"), "pencil");
     assert_eq!(action_icon("Pin"), "pin");
-    assert_eq!(action_icon("Fork"), "git-branch");
+    assert_eq!(action_icon("Fork"), "git-fork");
     assert_eq!(action_icon("Compact"), "layers");
-    assert_eq!(action_icon("Export"), "download");
+    assert_eq!(action_icon("Export"), "external-link");
     assert_eq!(action_icon("CopyId"), "copy");
     assert_eq!(action_icon("Close"), "x");
     assert_eq!(action_icon("Archive"), "archive");
@@ -264,4 +273,89 @@ fn shortcut_table_has_unique_labels() {
         before,
         "every shortcut row has a unique label"
     );
+}
+
+#[test]
+fn reference_sizes_pin_the_cards_caps_lamps_and_subgroups() {
+    assert_eq!(MODE_CARD_WIDTH, 200.0);
+    assert_eq!(KEY_CAP_RADIUS, 4.0);
+    assert_eq!(LAMP_DOT_SIZE, 8.0);
+    assert_eq!(SUBGROUP_TEXT_SIZE, 12.0);
+    assert_eq!(
+        kage_desktop::smudge_app::settings::OPTION_CONTROL_HEIGHT,
+        28.0
+    );
+}
+
+#[test]
+fn steppers_format_step_and_write_the_engine_options() {
+    assert!(stepper_is_fraction("compaction_threshold"));
+    assert!(!stepper_is_fraction("agent_budget"));
+    assert_eq!(stepper_step("agent_budget"), 100_000.0);
+    assert_eq!(stepper_step("swarm_timeout_ms"), 60_000.0);
+    assert_eq!(stepper_step("compaction_threshold"), 0.05);
+    assert_eq!(stepper_step("agent_max_turns"), 10.0);
+    assert_eq!(stepper_step("agent_timeout"), 60.0);
+    assert_eq!(stepper_step("compaction_reserve_tokens"), 1_024.0);
+    assert_eq!(stepper_step("not an option"), 1.0);
+    assert_eq!(stepper_display("agent_budget", 150_000.0), "150k");
+    assert_eq!(stepper_display("swarm_timeout_ms", 1_800_000.0), "30 min");
+    assert_eq!(stepper_display("compaction_threshold", 0.25), "25%");
+    assert_eq!(stepper_display("agent_max_turns", 0.0), "Off");
+    assert_eq!(stepper_display("agent_timeout", 300.0), "5 min");
+    assert_eq!(
+        stepper_display("compaction_reserve_tokens", 2_048.0),
+        "2048 tokens"
+    );
+    assert_eq!(stepper_display("agent_max_depth", 2.0), "2");
+    assert_eq!(
+        stepper_json("agent_budget", 150_000.0),
+        serde_json::json!(150_000)
+    );
+    assert_eq!(
+        stepper_json("compaction_threshold", 0.25),
+        serde_json::json!(0.25)
+    );
+}
+
+#[test]
+fn choice_labels_capitalize_and_name_the_auto_segment() {
+    assert_eq!(choice_label(""), "Auto");
+    assert_eq!(choice_label("xhigh"), "XHigh");
+    assert_eq!(choice_label("high"), "High");
+    assert_eq!(choice_label("off"), "Off");
+}
+
+#[test]
+fn registry_filters_match_every_word_across_name_description_and_tags() {
+    let tags = vec![String::from("search"), String::from("rust")];
+    assert!(registry_filter_matches("", "grep", "finds text", &tags));
+    assert!(registry_filter_matches(
+        "grep text",
+        "grep",
+        "finds text",
+        &tags
+    ));
+    assert!(registry_filter_matches("RUST", "grep", "finds text", &tags));
+    assert!(!registry_filter_matches(
+        "grep missing",
+        "grep",
+        "finds text",
+        &tags
+    ));
+}
+
+#[test]
+fn engine_option_groups_cover_twelve_unique_wire_names() {
+    let mut names: Vec<&str> = Vec::new();
+    for (heading, options) in ENGINE_OPTION_GROUPS {
+        assert!(!heading.is_empty());
+        assert!(!options.is_empty(), "{heading} lists its options");
+        names.extend(options.iter().copied());
+    }
+    assert_eq!(names.len(), 12);
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "option wire names are unique");
 }

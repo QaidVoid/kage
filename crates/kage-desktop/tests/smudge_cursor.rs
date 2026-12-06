@@ -62,14 +62,20 @@ fn arrowed(app: &mut App, size: Size) -> Vec<String> {
             x: bounds.x0 + bounds.width() / 2.0,
             y: bounds.y0 + bounds.height() / 2.0,
         };
-        if position.x < 0.0 || position.y < 0.0 || position.x >= size.width || position.y >= size.height
+        if position.x < 0.0
+            || position.y < 0.0
+            || position.x >= size.width
+            || position.y >= size.height
         {
             continue;
         }
         app.handle_event(InputEvent::PointerMoved { position });
         app.frame();
         if app.cursor() != Cursor::Pointer {
-            missed.push(format!("{role:?} {label:?} at {position:?} shows {:?}", app.cursor()));
+            missed.push(format!(
+                "{role:?} {label:?} at {position:?} shows {:?}",
+                app.cursor()
+            ));
         }
     }
     missed

@@ -14,11 +14,10 @@ use smudge::core::element::{Layer, Placement, Value};
 use smudge::core::input::{Handled, Key};
 use smudge::core::style::Edges;
 use smudge::core::theme::ColorValue;
+use smudge::core::window::Cursor;
 use smudge::image::ImageSource;
 use smudge::prelude::*;
-use smudge::text::{
-    FontFamily, GenericFamily, TextAreaExt, TextDocument, text_area_document,
-};
+use smudge::text::{FontFamily, GenericFamily, TextAreaExt, TextDocument, text_area_document};
 
 use super::StoreCell;
 use super::brand;
@@ -483,12 +482,32 @@ fn open_signal_for(picker: RwSignal<Option<&'static str>>, name: &'static str) -
     let _ = RenderEffect::new(move || flag.set(mirror.get() == Some(name)));
     let write = picker.clone();
     let flag_write = open.clone();
+    let was_open = std::cell::Cell::new(false);
     let _ = RenderEffect::new(move || {
-        if !flag_write.get() && write.get() == Some(name) {
+        let now = flag_write.get();
+        let was = was_open.replace(now);
+        if was && !now && write.get() == Some(name) {
             write.set(None);
         }
     });
     open
+}
+
+/// Clears the shared picker query as a picker closes, so a reopened
+/// picker never keeps the query that closed it. Clearing on the close
+/// edge rather than the open one keeps the just-unmounted search field
+/// from writing its text back over the clear.
+fn clear_query_on_open(picker: &RwSignal<Option<&'static str>>, query: &RwSignal<String>) {
+    let watch = picker.clone();
+    let clear = query.clone();
+    let was_open = std::cell::Cell::new(false);
+    let _ = RenderEffect::new(move || {
+        let now = watch.get().is_some();
+        let was = was_open.replace(now);
+        if was && !now {
+            clear.set(String::new());
+        }
+    });
 }
 
 /// Mirrors a shared open signal into a local flag that closes on a press
@@ -501,8 +520,11 @@ pub(crate) fn open_signal_from(shared: RwSignal<bool>) -> RwSignal<bool> {
     let _ = RenderEffect::new(move || flag.set(mirror.get()));
     let write = shared.clone();
     let flag_write = open.clone();
+    let was_open = std::cell::Cell::new(false);
     let _ = RenderEffect::new(move || {
-        if !flag_write.get() && write.get() {
+        let now = flag_write.get();
+        let was = was_open.replace(now);
+        if was && !now && write.get() {
             write.set(false);
         }
     });
@@ -604,7 +626,7 @@ fn suggestion_menu(
             if let Some(badge) = entry.badge {
                 line = line.child(label(badge).text_size(11.0).text_color(KAGE_FAINT));
             }
-            line.on_press(move || {
+            line.cursor(Cursor::Pointer).on_press(move || {
                 let next = picked_text(&text.get().to_string(), &pick);
                 text.set(TextDocument::from(next.as_str()));
             })
@@ -884,6 +906,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     // the pill rather than to a zero-sized panel at the window's root.
     let handles = PickerState::of(state);
 
+    clear_query_on_open(&picker, &query);
+
     let plus_open = open_signal_for(picker.clone(), PICKER_PLUS);
     let plus_close = plus_open.clone();
     let plus_handles = handles.clone();
@@ -1037,6 +1061,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .focusable()
                 .accessible_label("Attach")
                 .child(icon("plus", KAGE_MUTED, 16.0))
+                .cursor(Cursor::Pointer)
                 .on_press(plus_toggle.clone())
                 .overlay_in(Layer::Popup, plus_open, Placement::Above, plus_view),
         )
@@ -1067,6 +1092,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .child(icon("shield-check", KAGE_MUTED, 14.0))
                 .child(label(mode_text).text_size(13.0).text_color(KAGE_MUTED))
                 .child(icon("chevron-down", KAGE_MUTED, 12.0))
+                .cursor(Cursor::Pointer)
                 .on_press(mode_toggle.clone())
                 .overlay_in(Layer::Popup, mode_open, Placement::Above, mode_view),
         )
@@ -1095,6 +1121,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         .family(FontFamily::from(GenericFamily::Monospace))
                         .text_color(KAGE_FAINT),
                 )
+                .cursor(Cursor::Pointer)
                 .on_press({
                     let gauge = gauge_open.clone();
                     let fuel = fuel_store.clone();
@@ -1133,6 +1160,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     ColorValue::from(Color::rgba(0, 0, 0, 0))
                 }
             })
+            .cursor(Cursor::Pointer)
             .on_press(model_toggle.clone())
             .focusable()
             .overlay_in(Layer::Popup, model_open, Placement::AboveEnd, model_view),
@@ -1157,6 +1185,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                             .focusable()
                             .accessible_label("Interrupt")
                             .child(icon("pause", KAGE_INK, 14.0))
+                            .cursor(Cursor::Pointer)
                             .on_press({
                                 let store = Rc::clone(&store);
                                 move || {
@@ -1191,6 +1220,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         }
                     },
                 ))
+                .cursor(Cursor::Pointer)
                 .on_press(move || button_send(false)),
         );
 
@@ -1292,15 +1322,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                                     ))
                             }
                         }))
-                        .child(
-                            panel().column().padding_edges(FIELD_INSETS).child(input),
-                        )
-                        .child(
-                            panel()
-                                .row()
-                                .padding_edges(TOOLBAR_INSETS)
-                                .child(toolbar),
-                        ),
+                        .child(panel().column().padding_edges(FIELD_INSETS).child(input))
+                        .child(panel().row().padding_edges(TOOLBAR_INSETS).child(toolbar)),
                 )
                 .child(
                     row()
@@ -1568,6 +1591,7 @@ fn mode_chip(
                 .weight(FontWeight::SEMI_BOLD)
                 .text_color(tone),
         )
+        .cursor(Cursor::Pointer)
         .on_press(off)
 }
 
@@ -1776,11 +1800,7 @@ pub fn gauge_view(
     for stat in stats {
         grid = grid.child(
             row()
-                .child(
-                    label(stat.label)
-                        .text_size(11.0)
-                        .text_color(KAGE_FAINT),
-                )
+                .child(label(stat.label).text_size(11.0).text_color(KAGE_FAINT))
                 .child(spacer().grow(1.0))
                 .child(label(stat.value).text_size(13.0)),
         );
@@ -1842,23 +1862,23 @@ pub fn gauge_view(
                     width: 8.0,
                     height: 0.0,
                 })
-                .child(button(compact_label).on_press(move || {
-                    let running = {
-                        let data = compact_store.borrow();
-                        data.active_session()
-                            .is_some_and(|session| session.running || session.in_turn)
-                    };
-                    // The engine compacts on its own during a run; a manual
-                    // compact waits for the turn to end.
-                    if !running {
-                        compact_store.borrow_mut().compact();
-                    }
-                }))
                 .child(
-                    label(compact_note)
-                        .text_size(11.0)
-                        .text_color(KAGE_FAINT),
-                ),
+                    button(compact_label)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || {
+                            let running = {
+                                let data = compact_store.borrow();
+                                data.active_session()
+                                    .is_some_and(|session| session.running || session.in_turn)
+                            };
+                            // The engine compacts on its own during a run; a manual
+                            // compact waits for the turn to end.
+                            if !running {
+                                compact_store.borrow_mut().compact();
+                            }
+                        }),
+                )
+                .child(label(compact_note).text_size(11.0).text_color(KAGE_FAINT)),
         )
 }
 

@@ -7,7 +7,9 @@ use std::time::Duration;
 use kage_client::ToolCallItem;
 use kage_client::wire::{ToolCallStatus, ToolKind};
 use kage_desktop::smudge_app::brand::{MARK_SHADOW_BYTES, icon_bytes, icon_path};
-use kage_desktop::smudge_app::composer::{COMPOSER_BORDER_FOCUS, COMPOSER_BORDER_IDLE, COMPOSER_MAX_WIDTH};
+use kage_desktop::smudge_app::composer::{
+    COMPOSER_BORDER_FOCUS, COMPOSER_BORDER_IDLE, COMPOSER_MAX_WIDTH,
+};
 use kage_desktop::smudge_app::kage_palette;
 use kage_desktop::smudge_app::sidebar::{NEW_KEYCAP, SEARCH_KEYCAP};
 use kage_desktop::smudge_app::topbar::{CRUMB_SEPARATOR, TOPBAR_HEIGHT, breadcrumb};

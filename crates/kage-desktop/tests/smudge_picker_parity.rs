@@ -6,6 +6,7 @@
 //! here. The behavior checks keep every picker usable: typing narrows,
 //! the arrows step, Enter picks, Escape closes and a click selects.
 
+use std::cell::RefMut;
 use std::rc::Rc;
 
 use kage_client::Frame;
@@ -104,10 +105,12 @@ fn mount(
             clear_color: Color::rgb(15, 14, 19),
             repaint: RepaintMode::Damage,
         },
-        move || column()
-            .width(pct(100.0))
-            .height(pct(100.0))
-            .child(view(&build)),
+        move || {
+            column()
+                .width(pct(100.0))
+                .height(pct(100.0))
+                .child(view(&build))
+        },
     );
     app.set_theme(theme_for(true));
     settle(&mut app);
@@ -180,11 +183,8 @@ fn click(app: &mut App, rect: Rect) {
     settle(app);
 }
 
-fn outgoing_contains(store: &Store, needle: impl Fn(&Frame) -> bool + Copy) -> bool {
-    store
-        .take_outgoing()
-        .iter()
-        .any(|frame| needle(frame))
+fn outgoing_contains(mut store: RefMut<'_, Store>, needle: impl Fn(&Frame) -> bool + Copy) -> bool {
+    store.take_outgoing().iter().any(needle)
 }
 
 #[test]
@@ -240,7 +240,10 @@ fn the_palette_narrows_runs_and_closes_from_the_keyboard() {
     state.palette_open.set(true);
     settle(&mut app);
     press(&mut app, Key::Escape);
-    assert!(!state.palette_open.get(), "Escape did not close the palette");
+    assert!(
+        !state.palette_open.get(),
+        "Escape did not close the palette"
+    );
 }
 
 #[test]
@@ -248,11 +251,12 @@ fn the_palette_shows_an_empty_note_and_a_click_runs_a_row() {
     let state = AppState::new(Store::empty());
     state.palette_open.set(true);
     state.palette_query.set("zzzz".to_owned());
-    let (mut app, _) = mount(state, 1280.0, 800.0, |state| palette(state).into_any());
+    let (app, _) = mount(state, 1280.0, 800.0, |state| palette(state).into_any());
     assert!(
-        app.semantics_nodes()
-            .iter()
-            .any(|node| node.label.as_deref() == Some("Nothing matches")),
+        app.semantics_nodes().iter().any(|node| {
+            node.label.as_deref() == Some("Nothing matches")
+                || node.value.as_deref() == Some("Nothing matches")
+        }),
         "the empty note is missing"
     );
 
@@ -260,8 +264,12 @@ fn the_palette_shows_an_empty_note_and_a_click_runs_a_row() {
     let sidebar_before = state.sidebar_open.get();
     state.palette_open.set(true);
     let (mut app, state) = mount(state, 1280.0, 800.0, |state| palette(state).into_any());
-    click(&mut app, surface_bounds(&app, "Toggle sidebar"));
-    assert!(!state.palette_open.get(), "the click did not close the palette");
+    let rect = surface_bounds(&app, "Toggle sidebar");
+    click(&mut app, rect);
+    assert!(
+        !state.palette_open.get(),
+        "the click did not close the palette"
+    );
     assert_ne!(
         state.sidebar_open.get(),
         sidebar_before,
@@ -278,8 +286,12 @@ fn the_mode_picker_keeps_the_reference_bounds_and_keys() {
     assert!((card.width() - MODE_W).abs() < 1.0, "{card:?}");
     let row = surface_bounds(&app, "Default");
     assert!((row.height() - MODE_ROW_H).abs() < 1.0, "{row:?}");
-    let plan = bounds(&app, "no modes match");
-    let _ = plan;
+    // A query that matches nothing leaves the empty note up.
+    state.picker_query.set("zzz".to_owned());
+    settle(&mut app);
+    bounds(&app, "no modes match");
+    state.picker_query.set(String::new());
+    settle(&mut app);
 
     // Typing narrows the rows without dropping the field's keyboard.
     type_key(&mut app, "as");
@@ -292,8 +304,12 @@ fn the_mode_picker_keeps_the_reference_bounds_and_keys() {
     );
     press(&mut app, Key::Enter);
     assert_eq!(state.picker_open.get(), None, "Enter did not close");
+    let frames = state.store.borrow_mut().take_outgoing();
+    for frame in &frames {
+        println!("narrow frame={frame:?}");
+    }
     assert!(
-        outgoing_contains(&state.store.borrow(), |frame| matches!(frame,
+        frames.iter().any(|frame| matches!(frame,
             Frame::Request { method, params, .. }
             if method == "session/set_config_option" && params["value"] == "ask")),
         "Enter did not apply the narrowed mode"
@@ -307,7 +323,7 @@ fn the_mode_picker_keeps_the_reference_bounds_and_keys() {
     }
     press(&mut app, Key::Enter);
     assert!(
-        outgoing_contains(&state.store.borrow(), |frame| matches!(frame,
+        outgoing_contains(state.store.borrow_mut(), |frame| matches!(frame,
             Frame::Request { method, params, .. }
             if method == "session/set_config_option" && params["value"] == "allow")),
         "the arrows did not reach the last row"
@@ -324,10 +340,11 @@ fn the_mode_picker_click_applies_the_clicked_row() {
     let (mut app, state) = shell(1100.0, 760.0);
     state.picker_open.set(Some(PICKER_MODE));
     settle(&mut app);
-    click(&mut app, surface_bounds(&app, "Allow all"));
+    let rect = surface_bounds(&app, "Allow all");
+    click(&mut app, rect);
     assert_eq!(state.picker_open.get(), None, "the click did not close");
     assert!(
-        outgoing_contains(&state.store.borrow(), |frame| matches!(frame,
+        outgoing_contains(state.store.borrow_mut(), |frame| matches!(frame,
             Frame::Request { method, params, .. }
             if method == "session/set_config_option" && params["value"] == "allow")),
         "the click did not apply the mode"
@@ -354,7 +371,7 @@ fn the_model_picker_keeps_the_reference_bounds_and_keys() {
     );
     press(&mut app, Key::Enter);
     assert!(
-        outgoing_contains(&state.store.borrow(), |frame| matches!(frame,
+        outgoing_contains(state.store.borrow_mut(), |frame| matches!(frame,
             Frame::Request { method, params, .. }
             if method == "session/set_config_option" && params["value"] == "b")),
         "Enter did not pick the narrowed model"
@@ -365,7 +382,7 @@ fn the_model_picker_keeps_the_reference_bounds_and_keys() {
     press(&mut app, Key::ArrowDown);
     press(&mut app, Key::Enter);
     assert!(
-        outgoing_contains(&state.store.borrow(), |frame| matches!(frame,
+        outgoing_contains(state.store.borrow_mut(), |frame| matches!(frame,
             Frame::Request { method, params, .. }
             if method == "session/set_config_option" && params["value"] == "b")),
         "the arrows did not step the highlight"
@@ -373,7 +390,8 @@ fn the_model_picker_keeps_the_reference_bounds_and_keys() {
 
     state.picker_open.set(Some(PICKER_MODEL));
     settle(&mut app);
-    click(&mut app, bounds(&app, "Star Beta"));
+    let rect = bounds(&app, "Star Beta");
+    click(&mut app, rect);
     settle(&mut app);
     assert!(
         state
@@ -397,26 +415,27 @@ fn the_plus_menu_keeps_the_reference_bounds_and_toggles_plan() {
     let row = surface_bounds(&app, "Files");
     assert!((row.height() - PLUS_ROW_H).abs() < 1.0, "{row:?}");
     assert!(
-        app.semantics_nodes()
-            .iter()
-            .any(|node| node.value.as_deref() == Some("off") || node.label.as_deref() == Some("off")),
+        app.semantics_nodes().iter().any(
+            |node| node.value.as_deref() == Some("off") || node.label.as_deref() == Some("off")
+        ),
         "the mode toggles show no off chip"
     );
 
-    click(&mut app, surface_bounds(&app, "Plan"));
+    let rect = surface_bounds(&app, "Plan");
+    click(&mut app, rect);
     assert_eq!(state.picker_open.get(), None, "the click did not close");
-    assert!(state.store.borrow().plan_on(), "the click did not turn plan on");
+    assert!(
+        state.store.borrow().plan_on(),
+        "the click did not turn plan on"
+    );
 
     state.picker_open.set(Some(PICKER_PLUS));
     settle(&mut app);
-    click(&mut app, surface_bounds(&app, "Mention"));
+    let rect = surface_bounds(&app, "Mention");
+    click(&mut app, rect);
     settle(&mut app);
     assert!(
-        state
-            .composer_text
-            .get()
-            .to_string()
-            .ends_with('@'),
+        state.composer_text.get().to_string().ends_with('@'),
         "the mention row did not seed the draft"
     );
 }
@@ -425,9 +444,7 @@ fn the_plus_menu_keeps_the_reference_bounds_and_toggles_plan() {
 fn the_goal_dialog_keeps_the_reference_bounds_and_commits() {
     let state = AppState::new(configured_store());
     state.goal_dialog_open.set(true);
-    let (mut app, state) = mount(state, 900.0, 600.0, |state| {
-        goal_dialog(state).into_any()
-    });
+    let (mut app, state) = mount(state, 900.0, 600.0, |state| goal_dialog(state).into_any());
     let card = surface_bounds(&app, "Set a goal");
     assert!((card.width() - GOAL_W).abs() < 1.0, "{card:?}");
     let cancel = surface_bounds(&app, "Cancel");
@@ -437,7 +454,7 @@ fn the_goal_dialog_keeps_the_reference_bounds_and_commits() {
     press(&mut app, Key::Enter);
     assert!(!state.goal_dialog_open.get(), "Enter did not close");
     assert!(
-        outgoing_contains(&state.store.borrow(), |frame| matches!(frame,
+        outgoing_contains(state.store.borrow_mut(), |frame| matches!(frame,
             Frame::Request { method, params, .. }
             if method == "session/set_config_option" && params["value"] == "ship it")),
         "Enter did not save the goal"
@@ -447,19 +464,23 @@ fn the_goal_dialog_keeps_the_reference_bounds_and_commits() {
     settle(&mut app);
     press(&mut app, Key::Escape);
     assert!(!state.goal_dialog_open.get(), "Escape did not close");
-    click(&mut app, bounds(&app, "Cancel"));
+
+    state.goal_dialog_open.set(true);
+    settle(&mut app);
+    let cancel = surface_bounds(&app, "Cancel");
+    click(&mut app, cancel);
+    assert!(!state.goal_dialog_open.get(), "Cancel did not close");
 }
 
 #[test]
 fn the_swarm_and_rewind_dialogs_keep_the_reference_widths() {
     let state = AppState::new(configured_store());
     state.swarm_dialog_open.set(true);
-    let (mut app, state) = mount(state, 900.0, 600.0, |state| {
-        swarm_dialog(state).into_any()
-    });
+    let (mut app, state) = mount(state, 900.0, 600.0, |state| swarm_dialog(state).into_any());
     let card = surface_bounds(&app, "Enable swarm mode?");
     assert!((card.width() - SWARM_W).abs() < 1.0, "{card:?}");
-    click(&mut app, bounds(&app, "Cancel"));
+    let cancel = bounds(&app, "Cancel");
+    click(&mut app, cancel);
     assert!(!state.swarm_dialog_open.get());
 
     let mut store = configured_store();
@@ -478,24 +499,18 @@ fn the_swarm_and_rewind_dialogs_keep_the_reference_widths() {
     });
     let state = AppState::new(store);
     state.rewind_dialog_open.set(true);
-    let (mut app, state) = mount(state, 900.0, 700.0, |state| {
-        rewind_dialog(state).into_any()
-    });
+    let (mut app, state) = mount(state, 900.0, 700.0, |state| rewind_dialog(state).into_any());
     let card = surface_bounds(&app, "Rewind to this message?");
     assert!((card.width() - REWIND_W).abs() < 1.0, "{card:?}");
-    assert!(
+    let named = |text: &str| {
         app.semantics_nodes()
             .iter()
-            .any(|node| node.label.as_deref() == Some("1 turn")),
-        "the rewind chips are missing"
-    );
-    assert!(
-        app.semantics_nodes()
-            .iter()
-            .any(|node| node.label.as_deref() == Some("src/file.rs")),
-        "the changed file is missing"
-    );
-    click(&mut app, bounds(&app, "Cancel"));
+            .any(|node| node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+    };
+    assert!(named("1 turn"), "the rewind chips are missing");
+    assert!(named("src/file.rs"), "the changed file is missing");
+    let cancel = bounds(&app, "Cancel");
+    click(&mut app, cancel);
     assert!(!state.rewind_dialog_open.get());
 }
 

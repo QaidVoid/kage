@@ -18,6 +18,7 @@ use smudge::core::geometry::Rect;
 use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
+use smudge::core::window::Cursor;
 use smudge::prelude::*;
 
 use super::brand;
@@ -30,6 +31,10 @@ pub const CARD_W: f32 = 620.0;
 pub const CARD_MAX_H: f32 = 520.0;
 /// The height of the search row.
 pub const SEARCH_H: f32 = 56.0;
+/// The height of the list viewport: the card's cap minus the search row,
+/// the footer and the two separators. The card lays the list out at this
+/// fixed height, so the footer always sits below the clipped rows.
+pub const LIST_H: f32 = 428.0;
 /// The height of the footer row.
 pub const FOOTER_H: f32 = 34.0;
 /// The hint text shown in the empty search field.
@@ -107,11 +112,12 @@ impl PaletteRow {
         }
     }
 
-    /// The kind word the row carries when it has no keycap.
+    /// The kind word the row carries when it has no keycap. App commands
+    /// carry nothing: the reference leaves those rows bare.
     #[must_use]
     pub fn badge(&self) -> Option<&'static str> {
         match self {
-            Self::Command(command) => command.keys.is_none().then_some(COMMAND_BADGE),
+            Self::Command(_) => None,
             Self::AgentCommand { .. } => Some(COMMAND_BADGE),
             Self::Session { open: true, .. } => Some(SESSION_BADGE),
             Self::Session { open: false, .. } => Some(RECORDED_BADGE),
@@ -395,7 +401,9 @@ fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
         .child(
             label(text)
                 .text_size(10.5)
-                .family(smudge::text::FontFamily::from(smudge::text::GenericFamily::Monospace))
+                .family(smudge::text::FontFamily::from(
+                    smudge::text::GenericFamily::Monospace,
+                ))
                 .text_color(super::kage_palette::KAGE_FAINT),
         )
 }
@@ -474,7 +482,11 @@ fn palette_row(
         .role(Role::Button)
         .accessible_label(entry_row.label())
         .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-        .child(icon(entry_row.icon(), super::kage_palette::KAGE_FAINT, 14.0))
+        .child(icon(
+            entry_row.icon(),
+            super::kage_palette::KAGE_FAINT,
+            14.0,
+        ))
         .child(text);
     if let Some(keys) = entry_row.keys() {
         entry = entry.child(keycap(keys));
@@ -486,6 +498,7 @@ fn palette_row(
     entry
         .background(fill)
         .reveal(reveal)
+        .cursor(Cursor::Pointer)
         .on_press(move || run_row(&run_app, &entry_row, &run_sessions))
         .into_any()
 }
@@ -558,16 +571,20 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                 let highlight = highlight.clone();
                 let sessions = sessions.clone();
                 move |item| match item {
-                    PaletteItem::Section { title, .. } => label(title)
-                        .text_size(11.0)
-                        .weight(FontWeight::SEMI_BOLD)
-                        .text_color(super::kage_palette::KAGE_FAINT)
+                    PaletteItem::Section { title, .. } => column()
+                        .width(pct(100.0))
                         .padding_edges(smudge::core::style::Edges {
                             top: 6.0,
                             right: 15.0,
                             bottom: 3.0,
                             left: 15.0,
                         })
+                        .child(
+                            label(title)
+                                .text_size(11.0)
+                                .weight(FontWeight::SEMI_BOLD)
+                                .text_color(super::kage_palette::KAGE_FAINT),
+                        )
                         .into_any(),
                     PaletteItem::Row { index, row } => {
                         palette_row(&app, &highlight, index, row, &sessions)
@@ -710,7 +727,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                         .child(list)
                         .child(empty),
                 )
-                .grow(1.0),
+                .height(px(LIST_H)),
             )
             .child(separator().background(super::kage_palette::KAGE_SUBTLE))
             .child(

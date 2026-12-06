@@ -58,6 +58,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
     column()
         .width(pct(100.0))
         .grow(1.0)
+        .min_height(px(0.0))
         .padding_edges(smudge::core::style::Edges {
             top: 2.0,
             right: 12.0,
@@ -70,6 +71,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                 .width(pct(100.0))
                 .max_width(px(super::bridge::CONTENT_W))
                 .grow(1.0)
+                .min_height(px(0.0))
                 .gap(Size {
                     width: 0.0,
                     height: 8.0,
@@ -240,10 +242,14 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                             ));
                                         } else {
                                             body = body.child(match item {
-                                                TranscriptRow::Plain(text) => {
-                                                    panel().child(label(text)).into_any()
-                                                }
+                                                TranscriptRow::Plain(text) => panel()
+                                                    .width(pct(100.0))
+                                                    .column()
+                                                    .child(label(text))
+                                                    .into_any(),
                                                 TranscriptRow::Markdown(source) => panel()
+                                                    .width(pct(100.0))
+                                                    .column()
                                                     .child(markdown_blocks(
                                                         &source,
                                                         markdown_options(),
@@ -294,6 +300,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                     .offset(offset)
                     .follow_end(following)
                     .grow(1.0)
+                    .min_height(px(0.0))
                 })
                 .child(label(move || {
                     let lines = stream_lines.get();
@@ -420,9 +427,15 @@ fn row_body(
         }
         TranscriptItem::Assistant { .. } => match row {
             TranscriptRow::Markdown(source) => panel()
+                .width(pct(100.0))
+                .column()
                 .child(markdown_blocks(source, markdown_options()))
                 .into_any(),
-            TranscriptRow::Plain(text) => label(text.clone()).into_any(),
+            TranscriptRow::Plain(text) => panel()
+                .width(pct(100.0))
+                .column()
+                .child(label(text.clone()))
+                .into_any(),
         },
         TranscriptItem::Thinking { took_ms, .. } => {
             thinking_row(ThinkingStatus::of(session, index, *took_ms, times))

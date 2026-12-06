@@ -301,7 +301,7 @@ fn gauge_stats_add_token_rows_when_the_agent_reported_them() {
     assert_eq!(
         values,
         [
-            "$0.12", "GPT-5", "6 of 100", "0", "0", "1.2k", "300", "500", "100"
+            "$0.12", "GPT-5", "6 of 100", "0", "0", "1.2k", "300", "500", "100", "28%"
         ]
     );
 }

@@ -13,6 +13,7 @@ use kage_client::{TranscriptItem, unquote_and_trim};
 use smudge::core::geometry::Corners;
 use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::core::style::Edges;
+use smudge::core::window::Cursor;
 use smudge::prelude::*;
 
 use super::bridge::AppState;
@@ -207,7 +208,9 @@ fn dialog_icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
         let source = Rc::clone(&source);
         move || {
             let mut slot = source.borrow_mut();
-            let image_source = slot.get_or_insert_with(|| super::brand::icon_image(name)).clone();
+            let image_source = slot
+                .get_or_insert_with(|| super::brand::icon_image(name))
+                .clone();
             image(move || image_source.image())
                 .tint(tint)
                 .width(px(14.0))
@@ -245,15 +248,11 @@ fn foot_button(label_text: String, primary: bool, on_press: impl Fn() + 'static)
         })
         .corner_radius(8.0)
         .accessible_label(label_text.clone())
-        .child(
-            label(label_text)
-                .text_size(12.0)
-                .weight(FontWeight::MEDIUM),
-        );
+        .child(label(label_text).text_size(12.0).weight(FontWeight::MEDIUM));
     if primary {
         press = press.primary();
     }
-    press.on_press(on_press)
+    press.cursor(Cursor::Pointer).on_press(on_press)
 }
 
 fn card(width: f32, title: &'static str, badge: Element<Panel>) -> Element<Panel> {
@@ -364,17 +363,15 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
             dialog_badge("target", KAGE_ACCENT, KAGE_ACCENT_SOFT),
         )
         .child(
-            label(
-                "The agent keeps working until the goal is met, checking it after each turn.",
-            )
-            .text_size(13.0)
-            .text_color(KAGE_MUTED)
-            .padding_edges(Edges {
-                top: 0.0,
-                right: 0.0,
-                bottom: 10.0,
-                left: 0.0,
-            }),
+            label("The agent keeps working until the goal is met, checking it after each turn.")
+                .text_size(13.0)
+                .text_color(KAGE_MUTED)
+                .padding_edges(Edges {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 10.0,
+                    left: 0.0,
+                }),
         )
         .child(
             text_input(text.clone())
@@ -396,11 +393,9 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
                     bottom: 0.0,
                     left: 0.0,
                 })
-                .child(foot_button(
-                    "Cancel".to_owned(),
-                    false,
-                    move || close.set(false),
-                ))
+                .child(foot_button("Cancel".to_owned(), false, move || {
+                    close.set(false)
+                }))
                 .child({
                     let commit = commit.clone();
                     foot_button("Set goal".to_owned(), true, commit)
@@ -485,34 +480,27 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
                     bottom: 0.0,
                     left: 0.0,
                 })
-                .child(foot_button(
-                    "Cancel".to_owned(),
-                    false,
-                    {
-                        let close = close.clone();
-                        move || close.set(false)
-                    },
-                ))
-                .child(show(
-                    move || asks_always,
-                    {
+                .child(foot_button("Cancel".to_owned(), false, {
+                    let close = close.clone();
+                    move || close.set(false)
+                }))
+                .child(show(move || asks_always, {
+                    let close = close.clone();
+                    let store = Rc::clone(&store);
+                    let name = default_name.clone();
+                    move || {
                         let close = close.clone();
                         let store = Rc::clone(&store);
-                        let name = default_name.clone();
-                        move || {
-                            let close = close.clone();
-                            let store = Rc::clone(&store);
-                            let name = name.clone();
-                            foot_button(format!("Enable with {name}"), false, move || {
-                                let mut data = store.borrow_mut();
-                                data.set_permission(DEFAULT_MODE);
-                                data.set_option("swarm", "on");
-                                close.set(false);
-                            })
-                            .max_width(pct(100.0))
-                        }
-                    },
-                ))
+                        let name = name.clone();
+                        foot_button(format!("Enable with {name}"), false, move || {
+                            let mut data = store.borrow_mut();
+                            data.set_permission(DEFAULT_MODE);
+                            data.set_option("swarm", "on");
+                            close.set(false);
+                        })
+                        .max_width(pct(100.0))
+                    }
+                }))
                 .child({
                     let close = close.clone();
                     let store = Rc::clone(&store);
@@ -674,11 +662,7 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
                     .corner_radius(12.0)
                     .child(box_col)
             }))
-            .child(
-                label(REWIND_NOTE)
-                    .text_size(13.0)
-                    .text_color(KAGE_MUTED),
-            );
+            .child(label(REWIND_NOTE).text_size(13.0).text_color(KAGE_MUTED));
         card(
             REWIND_W,
             REWIND_TITLE,
@@ -700,14 +684,10 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
                     bottom: 0.0,
                     left: 0.0,
                 })
-                .child(foot_button(
-                    "Cancel".to_owned(),
-                    false,
-                    {
-                        let close = close.clone();
-                        move || close.set(false)
-                    },
-                ))
+                .child(foot_button("Cancel".to_owned(), false, {
+                    let close = close.clone();
+                    move || close.set(false)
+                }))
                 .child({
                     let close = close.clone();
                     let store = Rc::clone(&store);

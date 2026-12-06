@@ -17,6 +17,7 @@ use smudge::core::input::{Handled, Key};
 use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::core::theme::ColorValue;
+use smudge::core::window::Cursor;
 use smudge::image::ImageSource;
 use smudge::prelude::*;
 
@@ -64,7 +65,9 @@ pub fn search_panel(state: &AppState) -> impl IntoElement {
         )
         .child({
             let open = open.clone();
-            button("Close").on_press(move || open.set(false))
+            button("Close")
+                .cursor(Cursor::Pointer)
+                .on_press(move || open.set(false))
         })
 }
 
@@ -262,9 +265,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                 move || !shown.get(),
                 move || {
                     let open = open.clone();
-                    square_button(SIDEBAR_GLYPH, move || {
-                        open.update(|shown| *shown = !*shown)
-                    })
+                    square_button(SIDEBAR_GLYPH, move || open.update(|shown| *shown = !*shown))
                 },
             )
         })
@@ -329,6 +330,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                                 .max_lines(Some(1)),
                             ),
                     )
+                    .cursor(Cursor::Pointer)
                     .on_press(move || {
                         let id = press_store.borrow().active_id().map(str::to_owned);
                         let Some(id) = id else {
@@ -429,11 +431,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                         .align_items(Align::Center)
                         .background(KAGE_FILL)
                         .corner_radius(PILL_HEIGHT / 2.0)
-                        .child(
-                            label("fork")
-                                .text_size(PILL_TEXT)
-                                .text_color(KAGE_MUTED),
-                        )
+                        .child(label("fork").text_size(PILL_TEXT).text_color(KAGE_MUTED))
                 },
             )
         })
@@ -493,9 +491,11 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
         .child({
             let open = workbench_open.clone();
             let selected = workbench_open.clone();
-            square_button_selected(WORKBENCH_GLYPH, move || selected.get(), move || {
-                open.update(|shown| *shown = !*shown)
-            })
+            square_button_selected(
+                WORKBENCH_GLYPH,
+                move || selected.get(),
+                move || open.update(|shown| *shown = !*shown),
+            )
         })
 }
 
@@ -512,15 +512,16 @@ fn square_button_selected(
         .padding(px(0.0))
         .corner_radius(8.0)
         .background(move || {
-            ColorValue::from(if selected() {
+            if selected() {
                 ColorValue::Token(KAGE_FILL_HOVER)
             } else {
                 ColorValue::Literal(Color::TRANSPARENT)
-            })
+            }
         })
         .hover(|patch| patch.background(KAGE_FILL_HOVER))
         .child(icon(name, 16.0, KAGE_INK))
         .accessible_label(name)
+        .cursor(Cursor::Pointer)
         .on_press(on_press)
 }
 
@@ -573,6 +574,7 @@ fn menu_row(action: &'static str, enabled: bool, on_press: impl FnMut() + 'stati
         .role(Role::Button)
         .accessible_label(text)
         .disabled(!enabled)
+        .cursor(Cursor::Pointer)
         .on_press(on_press)
         .into_any()
 }
@@ -696,6 +698,7 @@ fn session_menu(state: &Rc<AppState>) -> impl IntoElement + use<> {
         .role(Role::Button)
         .accessible_label("Session actions")
         .accessible_expanded(move || expanded.get())
+        .cursor(Cursor::Pointer)
         .on_press(move || toggle_open.update(|open| *open = !*open))
         .child(icon(ELLIPSIS_GLYPH, 16.0, KAGE_INK))
         .overlay(menu_open, Placement::BelowEnd, move || {

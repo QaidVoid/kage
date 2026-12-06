@@ -22,6 +22,7 @@ use kage_client::wire::StopReason;
 use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::core::theme::ColorValue;
+use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
 
@@ -670,6 +671,7 @@ fn session_row(
         .role(Role::Button)
         .accessible_label(entry.title.clone())
         .accessible_selected(selected)
+        .cursor(Cursor::Pointer)
         .on_press(on_press)
         .into_any()
 }
@@ -759,6 +761,7 @@ fn group_view(
             .corner_radius(8.0)
             .hover(|patch| patch.background(KAGE_HOVER))
             .on_hover(move |is_hovered| hovered.set(is_hovered))
+            .cursor(Cursor::Pointer)
             .on_press({
                 let toggle = toggle.clone();
                 move || toggle()
@@ -798,6 +801,7 @@ fn group_view(
                     13.0,
                     KAGE_FAINT,
                 )
+                .cursor(Cursor::Pointer)
                 .on_press({
                     let state = Rc::clone(&add_state);
                     let dir = add_dir.clone();
@@ -890,6 +894,7 @@ fn action_row(
                 .child(spacer().grow(1.0))
                 .child(keycap(key)),
         )
+        .cursor(Cursor::Pointer)
         .on_press(on_press)
 }
 
@@ -992,6 +997,7 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                 .child({
                     let open = sidebar_open.clone();
                     icon_button("panel-left", "Hide sidebar", 28.0, 16.0, KAGE_INK)
+                        .cursor(Cursor::Pointer)
                         .on_press(move || open.update(|shown| *shown = !*shown))
                 }),
         )
@@ -1066,6 +1072,7 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                             move || !folder_icon(),
                             || icon("folder", 13.0, || KAGE_FAINT),
                         ))
+                        .cursor(Cursor::Pointer)
                         .on_press(move || {
                             state.store.borrow_mut().update_prefs(|prefs| {
                                 prefs.group_by_project = !prefs.group_by_project;
@@ -1165,13 +1172,15 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                 .child(spacer().grow(1.0))
                 .child({
                     let open = settings_open.clone();
-                    icon_button("settings", "Settings", 28.0, 16.0, KAGE_INK).on_press({
-                        let section = state.settings_section.clone();
-                        move || {
-                            section.set(0);
-                            open.set(true);
-                        }
-                    })
+                    icon_button("settings", "Settings", 28.0, 16.0, KAGE_INK)
+                        .cursor(Cursor::Pointer)
+                        .on_press({
+                            let section = state.settings_section.clone();
+                            move || {
+                                section.set(0);
+                                open.set(true);
+                            }
+                        })
                 })
         })
 }

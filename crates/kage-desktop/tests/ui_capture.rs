@@ -1,0 +1,604 @@
+//! Drives the shell through its pickers, menus, dialogs and settings
+//! pages and renders each state to a PNG under `target/ui-capture`, so
+//! a layout change can be reviewed shot by shot without a window manager.
+//!
+//! The tests are `#[ignore]`d: run them with
+//! `cargo test -p kage-desktop --test ui_capture -- --ignored --nocapture`.
+//! The output directory can be overridden with `UI_CAPTURE_OUT`.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use kage_client::Frame;
+use kage_desktop::smudge_app::bridge::AppState;
+use kage_desktop::smudge_app::overlays::Splash;
+use kage_desktop::smudge_app::pickers::{PICKER_MODE, PICKER_MODEL, PICKER_PLUS};
+use kage_desktop::smudge_app::{root_view, theme::theme_for};
+use kage_desktop::store::Store;
+use kage_desktop::transport::Link;
+use serde_json::json;
+use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::geometry::{Color, Point, Rect, Size};
+use smudge::core::input::{InputEvent, PointerButton};
+use smudge::core::window::{Cursor, WindowState};
+use smudge::prelude::*;
+use smudge_cpu::CpuRenderer;
+
+const W: f32 = 1920.0;
+const H: f32 = 1080.0;
+
+/// A store holding one active session whose config advertises the mode
+/// and model options, plus a listed directory of sessions so every long
+/// area has content to scroll.
+fn fixture_store() -> Store {
+    use kage_desktop::transport::State;
+    let mut store = Store::new("/workspace/home", false).with_link(Link {
+        name: "replay",
+        detail: "recorded transcript".to_owned(),
+    });
+    store.set_connect(State::Connected);
+    store.handshake(false);
+    store.take_outgoing();
+    store.absorb(Frame::Success {
+        id: kage_client::RequestId::Number(1),
+        result: json!({"protocolVersion": 1, "agentCapabilities": {"steer": true, "sessionCapabilities": {"close": {}}, "listSessions": true}, "agentInfo": {"name": "kage", "version": "0.1.0"}}),
+    });
+    if let Some(id) = store
+        .take_outgoing()
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "session/list" => Some(id),
+            _ => None,
+        })
+    {
+        let listed: Vec<_> = (0..40)
+            .map(|index| {
+                json!({"sessionId": format!("s{index}"), "title": format!("Session {index}"), "cwd": "/workspace/home"})
+            })
+            .collect();
+        store.absorb(Frame::Success {
+            id,
+            result: json!({"sessions": listed}),
+        });
+    }
+    // Answer whatever the store asks next: the config snapshot, the
+    // engine options and the model catalog, so every settings page and
+    // the model picker show real rows.
+    answer_pending(&mut store);
+    store.new_session();
+    let request = store
+        .take_outgoing()
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "session/new" => Some(id),
+            _ => None,
+        });
+    store.absorb(Frame::Success {
+        id: request.expect("the fixture opens a session"),
+        result: json!({
+            "sessionId": "drive",
+            "title": "Refactor the workbench tabs",
+            "configOptions": [
+                {
+                    "id": "mode", "name": "Mode", "type": "select", "currentValue": "default",
+                    "options": [
+                        {"value": "default", "name": "Default", "description": "The configured permission rules decide"},
+                        {"value": "plan", "name": "Plan"},
+                        {"value": "ask", "name": "Ask", "description": "Ask before every tool call"},
+                        {"value": "allow", "name": "Allow", "description": "Run every tool call without asking"},
+                        {"value": "deny", "name": "Deny", "description": "Refuse every tool call"}
+                    ]
+                },
+                {
+                    "id": "model", "name": "Model", "type": "select", "currentValue": "a",
+                    "options": [
+                        {"value": "a", "name": "GLM 4.7"},
+                        {"value": "b", "name": "GLM 5"}
+                    ]
+                }
+            ]
+        }),
+    });
+    // A realistic conversation: alternating turns with tool rows, long
+    // enough that the transcript must scroll. A user text chunk starts a
+    // new message; a chunk after a tool row starts a new agent message.
+    fn push(store: &mut Store, update: serde_json::Value) {
+        store.absorb(Frame::Notification {
+            method: "session/update".to_owned(),
+            params: json!({"sessionId": "drive", "update": update}),
+        });
+    }
+    for turn in 0..8 {
+        push(
+            &mut store,
+            json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": format!("Turn {turn}: walk the scroll regions and confirm every pane keeps its place.")},
+            }),
+        );
+        push(
+            &mut store,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": format!("Paragraph {turn}. The workbench transcript keeps the pinned tab first, and the scroll position follows the row you opened the session from. The sidebar scrolls its own session list without touching the transcript, and the settings pages scroll their stacked groups behind the dialog shell.")},
+            }),
+        );
+        push(
+            &mut store,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": format!("read-{turn}"),
+                "title": "read",
+                "kind": "read",
+                "status": "completed",
+                "rawInput": {"path": "/workspace/default/src/main.rs", "lines": 4},
+                "_meta": {"kage": {"durationMs": 1200}},
+            }),
+        );
+        push(
+            &mut store,
+            json!({
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "Checking the stored session list before touching the view state."},
+                "_meta": {"kage": {"durationMs": 1000}},
+            }),
+        );
+    }
+    push(
+        &mut store,
+        json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "fix the null check"},
+        }),
+    );
+    push(
+        &mut store,
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Adding a match on the Option before printing."},
+        }),
+    );
+    push(
+        &mut store,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "edit-final",
+            "title": "edit",
+            "kind": "edit",
+            "status": "completed",
+            "rawInput": {"path": "/workspace/home/src/main.rs"},
+            "_meta": {"kage": {"durationMs": 800}},
+        }),
+    );
+    push(
+        &mut store,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "swarm-1",
+            "title": "swarm",
+            "kind": "swarm",
+            "status": "completed",
+            "rawInput": {"description": "Translate the release notes", "items": ["fr", "de", "ja"]},
+            "_meta": {"kage": {"durationMs": 42000, "swarm": {
+                "members": [
+                    "Translate the release notes into French",
+                    "Translate the release notes into German",
+                    "Translate the release notes into Japanese"
+                ],
+                "template": "Translate the release notes {item}; keep the tone."
+            }}},
+        }),
+    );
+    for (index, (id, name, state)) in [
+        ("sw1", "french", "completed"),
+        ("sw2", "german", "failed"),
+        ("sw3", "japanese", "completed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let item = ["fr", "de", "ja"][index];
+        let task = format!(
+            "Translate the release notes {}",
+            ["into French", "into German", "into Japanese"][index]
+        );
+        let mut update = json!({
+            "sessionUpdate": "subagent_update",
+            "subagentSessionId": id,
+            "name": name,
+            "task": task,
+            "state": state,
+            "swarm": {"id": "batch-1", "item": item, "index": index, "total": 3},
+            "toolCallId": "swarm-1",
+            "usage": {"input": 1200 + index * 300, "output": 800 + index * 150},
+        });
+        if state == "failed" {
+            update["reason"] = json!("provider 429ed past its retry budget");
+        }
+        push(&mut store, update);
+    }
+    push(
+        &mut store,
+        json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "Comparing the tab order against the stored session list first."},
+            "_meta": {"kage": {"durationMs": 1000}},
+        }),
+    );
+    push(
+        &mut store,
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "The workbench tabs now keep their order across reloads, and the pinned tab survives a restart."},
+        }),
+    );
+    store
+}
+
+/// Answers the asks the fixture's engine would: the config snapshot,
+/// the engine options and the model catalog, so every settings page
+/// and the model picker show real rows.
+fn answer_pending(store: &mut Store) {
+    loop {
+        let pending = store.take_outgoing();
+        if pending.is_empty() {
+            break;
+        }
+        for frame in pending {
+            let Frame::Request { id, method, .. } = frame else {
+                continue;
+            };
+            match method.as_str() {
+                "_kage/config/get" => store.absorb(Frame::Success {
+                    id,
+                    result: json!({
+                        "providerKeys": {
+                            "zai": {"env": "ZAI_API_KEY", "source": "env", "name": "Z.ai"},
+                            "openai": {"env": "OPENAI_API_KEY", "source": "missing", "name": "OpenAI"},
+                            "ollama": {"env": "", "source": "unneeded", "name": "Ollama"}
+                        },
+                        "mcp": {"servers": {
+                            "fetch": {"command": "uvx", "args": ["mcp-server-fetch"]},
+                            "docs": {"url": "https://docs.example/sse"}
+                        }},
+                        "permissions": {"tools": {
+                            "runs": {"default": "ask", "allow": ["kage:*"], "deny": ["rm -rf*"]}
+                        }},
+                        "plugins": {"dir": "~/.kage/plugins", "capabilities": {
+                            "web-archive": ["fetch", "store"]
+                        }},
+                        "installedPlugins": [
+                            {"name": "web-archive", "version": "1.2.0", "path": "~/.kage/plugins/web-archive"}
+                        ]
+                    }),
+                }),
+                "_kage/options/list" => store.absorb(Frame::Success {
+                    id,
+                    result: json!({"options": [
+                        {"name": "thinking_level", "toml": "ui.thinking_level", "doc": "Thinking level for new sessions, or empty for auto.", "kind": "choice", "values": ["", "off", "minimal", "low", "medium", "high", "xhigh"], "default": "", "value": "high"},
+                        {"name": "compaction_threshold", "toml": "loop.compaction_threshold", "doc": "Fraction of the context window that triggers automatic compaction.", "kind": "fraction", "default": 0.8, "value": 0.8, "configured": true},
+                        {"name": "compaction_reserve_tokens", "toml": "loop.compaction_reserve_tokens", "doc": "Reply tokens to keep free before automatic compaction.", "kind": "int", "min": 0, "max": 2147483647, "default": 50000, "value": 50000},
+                        {"name": "max_provider_retries", "toml": "loop.max_provider_retries", "doc": "How many times to re-issue a turn whose provider request failed.", "kind": "int", "min": 0, "max": 10, "default": 4, "value": 4},
+                        {"name": "agent_max_depth", "toml": "agents.max_depth", "doc": "How deep agents may nest. 0 turns the agent tool off.", "kind": "int", "min": 0, "max": 3, "default": 1, "value": 1},
+                        {"name": "agent_max_running", "toml": "agents.max_running", "doc": "How many agents run at once.", "kind": "int", "min": 1, "max": 16, "default": 4, "value": 4},
+                        {"name": "agent_thinking", "toml": "agents.thinking", "doc": "Thinking level agents run with, or inherit for the parent's.", "kind": "choice", "values": ["inherit", "off", "low", "high"], "default": "inherit", "value": "inherit"},
+                        {"name": "agent_max_turns", "toml": "agents.max_turns", "doc": "Turns one agent run may take. 0 means no limit.", "kind": "int", "min": 0, "max": 10000, "default": 0, "value": 0},
+                        {"name": "agent_timeout", "toml": "agents.timeout", "doc": "Seconds one agent run may take. 0 means no limit.", "kind": "int", "min": 0, "max": 86400, "default": 0, "value": 0},
+                        {"name": "agent_budget", "toml": "agents.budget", "doc": "Tokens all agents of a session may use between two prompts. 0 means no limit.", "kind": "int", "min": 0, "max": 1000000000, "default": 0, "value": 0},
+                        {"name": "swarm_max_items", "toml": "agents.swarm_max_items", "doc": "Most items one swarm call may run, one child agent per item.", "kind": "int", "min": 2, "max": 128, "default": 32, "value": 32},
+                        {"name": "swarm_timeout_ms", "toml": "agents.swarm_timeout_ms", "doc": "Milliseconds one swarm child may run.", "kind": "int", "min": 1000, "max": 86400000, "default": 7200000, "value": 7200000}
+                    ]}),
+                }),
+                "_kage/models/list" => store.absorb(Frame::Success {
+                    id,
+                    result: json!({"providers": [
+                        {"id": "zai", "name": "Z.ai", "models": [
+                            {"id": "zai/glm-5.3", "name": "GLM 5.3", "context": 200000, "inputCost": 0.6, "outputCost": 2.2, "thinking": ["low", "high"]}
+                        ]},
+                        {"id": "openai", "name": "OpenAI", "models": [
+                            {"id": "openai/gpt-5.2", "name": "GPT 5.2", "context": 400000, "inputCost": 1.25, "outputCost": 10.0}
+                        ]}
+                    ]}),
+                }),
+                _ => Vec::new(),
+            };
+        }
+    }
+}
+
+fn shell() -> (App, Rc<AppState>) {
+    TextSystem::bundled_only().install();
+    let state = Rc::new(AppState::new(fixture_store()));
+    state.refresh();
+    state.splash.set(Splash::Gone);
+    let mounted = Rc::clone(&state);
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size::new(W, H),
+            scale: 1.0,
+            clear_color: Color::rgb(15, 14, 19),
+            repaint: RepaintMode::Full,
+        },
+        move || root_view(&mounted),
+    );
+    app.set_window_state(WindowState::default().with_size(Size::new(W, H)));
+    app.set_theme(theme_for(true));
+    settle(&mut app);
+    (app, state)
+}
+
+fn settle(app: &mut App) {
+    for _ in 0..5 {
+        app.frame();
+    }
+}
+
+fn out_dir() -> PathBuf {
+    std::env::var_os("UI_CAPTURE_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-capture")
+        })
+}
+
+fn snap(app: &mut App, name: &str) {
+    let mut renderer = CpuRenderer::new(W as u32, H as u32);
+    for _ in 0..2 {
+        let output = app.frame();
+        renderer.render(&output);
+    }
+    let bytes = renderer.encode_png();
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).expect("the capture directory creates");
+    let path = dir.join(format!("{name}.png"));
+    std::fs::write(&path, bytes).expect("the capture writes");
+    println!("wrote {}", path.display());
+}
+
+fn click(app: &mut App, at: (f32, f32)) {
+    let position = Point { x: at.0, y: at.1 };
+    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerDown {
+        position,
+        button: PointerButton::Primary,
+    });
+    app.handle_event(InputEvent::PointerUp {
+        position,
+        button: PointerButton::Primary,
+    });
+    settle(app);
+}
+
+fn wheel(app: &mut App, at: (f32, f32), y: f32) {
+    let position = Point { x: at.0, y: at.1 };
+    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::Wheel {
+        delta: Point { x: 0.0, y },
+    });
+    settle(app);
+}
+
+fn bounds_of(app: &App, text: &str) -> Rect {
+    app.semantics_nodes()
+        .into_iter()
+        .filter(|node| node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+        .map(|node| node.bounds)
+        .max_by_key(|bounds| (bounds.width() * bounds.height()) as i64)
+        .unwrap_or_else(|| panic!("missing {text:?}"))
+}
+
+fn center(rect: Rect) -> (f32, f32) {
+    ((rect.x0 + rect.x1) / 2.0, (rect.y0 + rect.y1) / 2.0)
+}
+
+/// Renders the current frame's pixels, after a couple of frames so the
+/// layout settles.
+fn rendered_pixels(app: &mut App) -> Vec<u8> {
+    let mut renderer = CpuRenderer::new(W as u32, H as u32);
+    for _ in 0..2 {
+        let output = app.frame();
+        renderer.render(&output);
+    }
+    renderer.pixels().to_vec()
+}
+
+/// How many pixels differ between two rendered frames. Scrolling a pane
+/// moves a large region; animation flicker stays tiny.
+fn changed_pixels(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b.iter()).filter(|(x, y)| x != y).count() / 4
+}
+
+fn close_all(state: &AppState) {
+    state.picker_open.set(None);
+    state.palette_open.set(false);
+    state.session_menu_open.set(false);
+    state.gauge_open.set(false);
+    state.goal_dialog_open.set(false);
+    state.swarm_dialog_open.set(false);
+    state.rewind_dialog_open.set(false);
+    state.settings_open.set(false);
+    state.rename_open.set(false);
+    settle_ok();
+}
+
+fn settle_ok() {}
+
+/// Renders every capture state in one pass, in the drive order, and
+/// asserts the scroll areas answer the wheel.
+#[test]
+#[ignore]
+fn capture_all_states() {
+    let (mut app, state) = shell();
+
+    // 00: the shell right after launch, composer unfocused.
+    snap(&mut app, "00-chat-start");
+
+    // 01: the transcript blurred, like a click on the history above.
+    click(&mut app, (960.0, 400.0));
+    snap(&mut app, "01-chat-blurred");
+
+    // 02: the composer focused, like a click into the field.
+    click(&mut app, (760.0, 660.0));
+    snap(&mut app, "02-composer-focused");
+
+    // 03-06: the four pickers over the composer.
+    state.picker_open.set(Some(PICKER_MODE));
+    settle(&mut app);
+    snap(&mut app, "03-mode-picker");
+    close_all(&state);
+
+    state.picker_open.set(Some(PICKER_MODEL));
+    settle(&mut app);
+    snap(&mut app, "04-model-picker");
+    close_all(&state);
+
+    state.gauge_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "05-context-gauge");
+    close_all(&state);
+
+    state.picker_open.set(Some(PICKER_PLUS));
+    settle(&mut app);
+    snap(&mut app, "06-plus-menu");
+    close_all(&state);
+
+    // 07: the session menu under the title bar.
+    state.session_menu_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "07-session-menu");
+    close_all(&state);
+
+    // 09: the command palette.
+    state.palette_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "09-palette");
+    close_all(&state);
+
+    // 10-18: every settings page, plus the theme dropdown open.
+    state.settings_open.set(true);
+    settle(&mut app);
+    for (index, name) in [
+        (0usize, "10-settings-general"),
+        (1, "12-settings-agents"),
+        (2, "13-settings-providers"),
+        (3, "14-settings-mcp"),
+        (4, "15-settings-permissions"),
+        (5, "16-settings-plugins"),
+        (6, "17-settings-connection"),
+        (7, "18-settings-keyboard"),
+        (8, "08-settings-archived"),
+        (9, "19-settings-about"),
+    ] {
+        state.settings_section.set(index);
+        state.open_settings();
+        answer_pending(&mut state.store.borrow_mut());
+        state.refresh_settings();
+        settle(&mut app);
+        snap(&mut app, name);
+    }
+
+    // 11: the dark theme's select open on General. `bounds_of` matches the
+    // Appearance theme card first, so aim at the select row further down.
+    state.settings_section.set(0);
+    settle(&mut app);
+    let select = app
+        .semantics_nodes()
+        .into_iter()
+        .filter(|node| {
+            node.label.as_deref() == Some("kage shadow")
+                || node.value.as_deref() == Some("kage shadow")
+        })
+        .map(|node| node.bounds)
+        .find(|bounds| bounds.y0 > 500.0)
+        .expect("the dark theme select");
+    click(&mut app, center(select));
+    snap(&mut app, "11-theme-dropdown");
+    state.settings_open.set(false);
+    settle(&mut app);
+
+    // 20: the goal dialog over the composer.
+    state.goal_dialog_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "20-goal-dialog");
+    close_all(&state);
+
+    // 21: the swarm confirmation.
+    state.swarm_dialog_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "21-swarm-dialog");
+    close_all(&state);
+
+    // The wheel answers in the three long areas: the session list, the
+    // transcript and the settings pages, and does nothing over the bar.
+    // Bounds are content-space under a scroller, so the proof is pixels.
+    // Positive delta scrolls down; the transcript opens at its bottom.
+    close_all(&state);
+    let still = rendered_pixels(&mut app);
+    wheel(&mut app, (960.0, 24.0), -200.0);
+    let over_bar = rendered_pixels(&mut app);
+    assert!(
+        changed_pixels(&still, &over_bar) < 2_000,
+        "the wheel scrolled a bar that should not scroll"
+    );
+
+    // The wheel brings a deep session row into the mounted list.
+    let list_before = rendered_pixels(&mut app);
+    wheel(&mut app, (135.0, 400.0), 288.0);
+    bounds_of(&app, "Session 10");
+    let list_after = rendered_pixels(&mut app);
+    assert!(
+        changed_pixels(&list_before, &list_after) > 8_000,
+        "the session list did not scroll"
+    );
+
+    // The transcript scrolls its history without moving the sidebar. The
+    // transcript sits at its bottom on open, so wheel up to move history.
+    // The content column is centered, so the point must sit inside it.
+    let transcript_before = rendered_pixels(&mut app);
+    wheel(&mut app, (1100.0, 400.0), -160.0);
+    let transcript_after = rendered_pixels(&mut app);
+    assert!(
+        changed_pixels(&transcript_before, &transcript_after) > 50_000,
+        "the transcript did not scroll"
+    );
+
+    // The settings pages scroll too. The General page is static; the
+    // engine-option pages stay on their loading note in the headless probe.
+    state.settings_open.set(true);
+    settle(&mut app);
+    state.settings_section.set(0);
+    settle(&mut app);
+    let agent_before = rendered_pixels(&mut app);
+    wheel(&mut app, (1180.0, 500.0), 160.0);
+    let agent_after = rendered_pixels(&mut app);
+    assert!(
+        changed_pixels(&agent_before, &agent_after) > 50_000,
+        "the settings page did not scroll"
+    );
+    state.settings_open.set(false);
+    settle(&mut app);
+}
+
+/// The pointer shows the hand over the composer pills and the arrow over
+/// the transcript, matching the reference's cursor behavior.
+#[test]
+#[ignore]
+fn capture_hover_cursors() {
+    let (mut app, _state) = shell();
+    let pill = center(bounds_of(&app, "Default"));
+    let row = center(bounds_of(&app, "Session 4"));
+    let cases: [(&str, (f32, f32), Cursor); 3] = [
+        ("mode pill", pill, Cursor::Pointer),
+        ("transcript", (960.0, 300.0), Cursor::Default),
+        ("session row", row, Cursor::Pointer),
+    ];
+    for (name, at, expected) in cases {
+        app.handle_event(InputEvent::PointerMoved {
+            position: Point { x: at.0, y: at.1 },
+        });
+        settle(&mut app);
+        let cursor = app.cursor();
+        assert_eq!(cursor, expected, "{name} shows {cursor:?}");
+        println!("{name}: {cursor:?}");
+    }
+}

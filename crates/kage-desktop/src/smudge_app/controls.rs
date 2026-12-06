@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use smudge::core::element::{Layer, Placement};
+use smudge::core::semantics::Role;
+use smudge::core::theme::ColorValue;
 use smudge::prelude::*;
 
 use super::brand;
@@ -12,17 +14,16 @@ use super::settings::settings_modal as full_settings_modal;
 use super::workbench;
 
 /// The names of the five workbench tabs, in order.
-pub const TABS: [&str; 5] = ["Changes", "Files", "Agents", "Terminal", "Fetched"];
+pub const TABS: [&str; 5] = ["Changes", "Files", "Agents", "Terminal", "Browser"];
 
 /// The Lucide icon each tab leads with, in the same order as [`TABS`].
-/// The names are the ones the app's brand module can rasterize.
-pub const TAB_ICONS: [&str; 5] = [
-    "file-text",
-    "folder",
-    "waypoints",
-    "square-terminal",
-    "globe",
-];
+/// The names are the ones the app's brand module can rasterize, and match
+/// the egui workbench's icons: file-diff, folder, users, terminal, globe.
+pub const TAB_ICONS: [&str; 5] = ["file-diff", "folder", "users", "terminal", "globe"];
+
+/// The egui head's tab height, in logical pixels. Each tab fills this
+/// strip, so its selected pill keeps the same footprint as egui's.
+pub const TAB_HEIGHT: f32 = 30.0;
 
 /// The glyph of the close button at the head's far right.
 pub const CLOSE_GLYPH: &str = "×";
@@ -118,13 +119,19 @@ pub fn wb_view(handles: WorkbenchHandles, open: RwSignal<bool>) -> impl IntoElem
             width: 2.0,
             height: 0.0,
         })
-        .padding(px(8.0))
+        .height(px(TAB_HEIGHT))
+        .padding_edges(smudge::core::style::Edges {
+            top: 0.0,
+            right: 8.0,
+            bottom: 0.0,
+            left: 8.0,
+        })
         .align_items(Align::Center);
     for (index, (name, count)) in TABS.iter().zip(counts.iter()).enumerate() {
         let picked = tab.clone();
         let icon_source = TAB_ICONS[index];
         let is_active = tab.get() == index;
-        let tint = if is_active {
+        let tint: ColorToken = if is_active {
             ColorToken::TEXT
         } else {
             ColorToken::TEXT_MUTED
@@ -136,11 +143,12 @@ pub fn wb_view(handles: WorkbenchHandles, open: RwSignal<bool>) -> impl IntoElem
                 width: 6.0,
                 height: 0.0,
             })
+            .height(px(TAB_HEIGHT))
             .padding_edges(smudge::core::style::Edges {
-                top: 6.0,
-                right: 8.0,
-                bottom: 6.0,
-                left: 8.0,
+                top: 0.0,
+                right: 10.0,
+                bottom: 0.0,
+                left: 10.0,
             })
             .align_items(Align::Center)
             .child(icon(icon_source, tint));
@@ -156,13 +164,16 @@ pub fn wb_view(handles: WorkbenchHandles, open: RwSignal<bool>) -> impl IntoElem
         }
         strip = strip.child(
             button("")
-                .background(if is_active {
-                    ColorToken::SURFACE_SELECTED
+                .background(ColorValue::from(if is_active {
+                    ColorToken::SURFACE_HOVER
                 } else {
                     ColorToken::SURFACE
-                })
-                .corner_radius(6.0)
+                }))
+                .height(px(TAB_HEIGHT))
+                .corner_radius(8.0)
+                .role(Role::Tab)
                 .accessible_label(*name)
+                .accessible_selected(is_active)
                 .on_press(move || picked.set(index))
                 .child(item),
         );
@@ -191,10 +202,14 @@ pub fn wb_view(handles: WorkbenchHandles, open: RwSignal<bool>) -> impl IntoElem
         })
         .border_color(ColorToken::BORDER)
         .child(strip)
-        .child(show(
-            move || tab.get() < TABS.len(),
-            move || workbench::workbench_body(&handles),
-        ))
+        .child(separator())
+        .child(
+            show(
+                move || tab.get() < TABS.len(),
+                move || workbench::workbench_body(&handles),
+            )
+            .padding(px(12.0)),
+        )
 }
 
 /// Mounts the workbench as an overlay over the right edge of the window,

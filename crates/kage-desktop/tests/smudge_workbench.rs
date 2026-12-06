@@ -8,15 +8,17 @@ use kage_client::wire::{
     ToolCallStatus, ToolKind,
 };
 use kage_client::{ToolCallItem, TranscriptItem};
+use kage_desktop::smudge_app::brand::{icon_bytes, icon_path};
 use kage_desktop::smudge_app::bridge::{
     DEFAULT_SIDEBAR_RATIO, DEFAULT_WORKBENCH_RATIO, clamp_ratio,
 };
 use kage_desktop::smudge_app::controls::{
-    CLOSE_GLYPH, TAB_ICONS, TABS, WORKBENCH_WIDTH, tab_icon, tab_label,
+    CLOSE_GLYPH, TAB_HEIGHT, TAB_ICONS, TABS, WORKBENCH_WIDTH, tab_icon, tab_label,
 };
 use kage_desktop::smudge_app::workbench::{
-    ChangeEntry, EmptyKind, FileRow, change_entries, changes_header, diff_stat_text, fetch_entries,
-    fetch_paragraphs, file_row_label, file_rows, terminal_lines,
+    ChangeEntry, EmptyKind, FileRow, change_entries, changes_header, diff_chip_text, diff_chips,
+    diff_stat_text, fetch_entries, fetch_paragraphs, file_row_label, file_rows, select_on_press,
+    terminal_lines,
 };
 use serde_json::json;
 
@@ -49,32 +51,50 @@ fn content(text: &str) -> ToolCallContent {
 
 #[test]
 fn the_five_tabs_have_their_names_in_head_order() {
-    assert_eq!(TABS, ["Changes", "Files", "Agents", "Terminal", "Fetched"]);
+    assert_eq!(TABS, ["Changes", "Files", "Agents", "Terminal", "Browser"]);
     assert_eq!(TABS.len(), 5);
     assert_eq!(TABS.first(), Some(&"Changes"));
-    assert_eq!(TABS.last(), Some(&"Fetched"));
+    assert_eq!(TABS.last(), Some(&"Browser"));
+    assert_eq!(tab_label(4), Some("Browser"), "the egui head's fifth tab");
 }
 
 #[test]
 fn each_tab_leads_with_its_icon_in_the_same_order() {
     assert_eq!(
         TAB_ICONS,
-        [
-            "file-text",
-            "folder",
-            "waypoints",
-            "square-terminal",
-            "globe"
-        ]
+        ["file-diff", "folder", "users", "terminal", "globe"]
     );
     assert_eq!(TAB_ICONS.len(), TABS.len());
     assert_eq!(tab_label(0), Some("Changes"));
-    assert_eq!(tab_icon(0), Some("file-text"));
-    assert_eq!(tab_label(4), Some("Fetched"));
+    assert_eq!(tab_icon(0), Some("file-diff"));
+    assert_eq!(tab_icon(1), Some("folder"));
+    assert_eq!(tab_icon(2), Some("users"));
+    assert_eq!(tab_icon(3), Some("terminal"));
+    assert_eq!(tab_label(4), Some("Browser"));
     assert_eq!(tab_icon(4), Some("globe"));
     assert_eq!(tab_label(5), None);
     assert_eq!(tab_icon(5), None);
     assert_eq!(CLOSE_GLYPH, "×");
+    assert_eq!(TAB_HEIGHT, 30.0, "the egui tab strip's height");
+}
+
+#[test]
+fn every_tab_icon_name_maps_to_a_real_asset() {
+    for name in TAB_ICONS {
+        let path = icon_path(name);
+        assert!(path.starts_with("../../assets/icons/"), "{name}: {path}");
+        assert!(path.ends_with(".svg"), "{name}: {path}");
+        assert!(!path.contains("circle.svg"), "{name} must not fall back");
+        assert!(
+            icon_bytes(name).starts_with(b"<svg"),
+            "{name} must rasterize a real icon"
+        );
+    }
+    // The three new names keep their own asset, not a shared fallback.
+    assert_eq!(icon_path("file-diff"), "../../assets/icons/file-diff.svg");
+    assert_eq!(icon_path("users"), "../../assets/icons/users.svg");
+    assert_eq!(icon_path("terminal"), "../../assets/icons/terminal.svg");
+    assert!(icon_bytes("file-diff") != icon_bytes("users"));
 }
 
 /// An edit call like the replay's: the path and the two texts live in
@@ -173,6 +193,49 @@ fn change_header_and_stats_match_the_reference_panel() {
     assert_eq!(diff_stat_text(3, 2), "+3 -2");
     assert_eq!(diff_stat_text(0, 4), "-4");
     assert_eq!(diff_stat_text(0, 0), "");
+}
+
+#[test]
+fn the_header_paints_total_additions_and_deletions_as_chips() {
+    // The replay fixture has one edit, +1 -1: the header reads "1 FILE
+    // CHANGED" with a green "+1" chip and a red "-1" chip at the right.
+    let items = [TranscriptItem::ToolCall(raw_edit(
+        "call-edit",
+        "src/main.rs",
+        "let n: Option<String> = None;",
+        "let Some(n) = n else { return; };",
+    ))];
+    let changes = change_entries(&items);
+    let add: usize = changes.iter().map(|entry| entry.add).sum();
+    let del: usize = changes.iter().map(|entry| entry.del).sum();
+    assert_eq!(changes_header(changes.len()), "1 FILE CHANGED");
+    assert_eq!(
+        diff_chips(add, del),
+        ["+1", "-1"],
+        "two chips, not one text"
+    );
+}
+
+#[test]
+fn additions_and_deletions_format_as_signed_chips_and_skip_zero() {
+    assert_eq!(diff_chips(8, 0), ["+8"], "no red chip at zero deletions");
+    assert_eq!(diff_chips(0, 4), ["-4"], "no green chip at zero additions");
+    assert_eq!(diff_chips(3, 2), ["+3", "-2"]);
+    assert!(diff_chips(0, 0).is_empty());
+    assert_eq!(diff_chip_text(8, true), "+8");
+    assert_eq!(diff_chip_text(1, false), "-1");
+}
+
+#[test]
+fn pressing_the_file_row_and_select_choose_the_same_entry() {
+    // Both the full-width file band and the Select row write the row's id
+    // to the same signal; neither clears it when already chosen.
+    let id = "call-edit";
+    assert_eq!(select_on_press(None, id).as_deref(), Some(id));
+    assert_eq!(select_on_press(Some("other"), id).as_deref(), Some(id));
+    assert_eq!(select_on_press(Some(id), id).as_deref(), Some(id));
+    let chosen = select_on_press(None, id);
+    assert!(chosen.is_some_and(|chosen| chosen == id));
 }
 
 #[test]

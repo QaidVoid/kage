@@ -17,6 +17,8 @@ use kage_client::wire::{
     ToolCallStatus, ToolKind,
 };
 use kage_client::{Session, Subagent, ToolCallItem, TranscriptItem};
+use smudge::core::semantics::Role;
+use smudge::core::theme::ColorValue;
 use smudge::markdown::diff_view;
 use smudge::prelude::*;
 
@@ -232,9 +234,19 @@ pub fn changes_header(count: usize) -> String {
     )
 }
 
-/// One change row's stat chips: the additions and deletions it reports.
+/// One change row's compact stat text: the additions and deletions it
+/// reports, joined by a space. Kept for callers that want one line; the
+/// changes pane paints the two counts as separate chips instead.
 #[must_use]
 pub fn diff_stat_text(add: usize, del: usize) -> String {
+    diff_chips(add, del).join(" ")
+}
+
+/// The chip labels one change reports, additions before deletions. Zero
+/// counts are omitted, matching the egui pane, which paints no chip for
+/// a count of zero.
+#[must_use]
+pub fn diff_chips(add: usize, del: usize) -> Vec<String> {
     let mut parts = Vec::new();
     if add > 0 {
         parts.push(format!("+{add}"));
@@ -242,7 +254,22 @@ pub fn diff_stat_text(add: usize, del: usize) -> String {
     if del > 0 {
         parts.push(format!("-{del}"));
     }
-    parts.join(" ")
+    parts
+}
+
+/// The chip label for one stat: a leading `+` when `add`, else `-`.
+#[must_use]
+pub fn diff_chip_text(count: usize, add: bool) -> String {
+    format!("{}{count}", if add { '+' } else { '-' })
+}
+
+/// The selection a file row press asks for: always the row's id. Pressing
+/// the file row and pressing its Select button take the same path, so both
+/// select the row and show its detail bar.
+#[must_use]
+pub fn select_on_press(current: Option<&str>, id: &str) -> Option<String> {
+    let _ = current;
+    Some(id.to_owned())
 }
 
 /// The changed files the transcript holds: the edit, delete and move
@@ -638,6 +665,48 @@ fn heading(text: String) -> impl IntoElement {
         .text_color(ColorToken::TEXT_MUTED)
 }
 
+/// One diff count as a small rounded chip, green for additions and red
+/// for deletions. The egui pane paints the two counts this way at the
+/// right of the totals line and of each file row.
+fn stat_chip(text: String, add: bool) -> impl IntoElement {
+    panel()
+        .height(px(18.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .padding_edges(smudge::core::style::Edges {
+            top: 0.0,
+            right: 7.0,
+            bottom: 0.0,
+            left: 7.0,
+        })
+        .background(if add {
+            ColorToken::SUCCESS_SURFACE
+        } else {
+            ColorToken::ERROR_SURFACE
+        })
+        .corner_radius(9.0)
+        .accessible_label(text.clone())
+        .child(label(text).text_size(11.0).text_color(if add {
+            ColorToken::SUCCESS
+        } else {
+            ColorToken::ERROR
+        }))
+}
+
+/// The additions chip followed by the deletions chip, when nonzero.
+fn stat_chips(add: usize, del: usize) -> impl IntoElement {
+    row()
+        .gap(Size {
+            width: 6.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .children(diff_chips(add, del).into_iter().map(|text| {
+            let add = !text.starts_with('-');
+            stat_chip(text, add).into_any()
+        }))
+}
+
 /// The changes pane: the changed paths, each folding its diff beneath it.
 fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> AnyElement {
     let entries = session_changes(store, session);
@@ -661,12 +730,13 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
             .align_items(Align::Center)
             .child(heading(changes_header(entries.len())))
             .child(spacer().grow(1.0))
-            .child(
-                label(diff_stat_text(add, del))
-                    .text_color(ColorToken::TEXT_MUTED)
-                    .text_size(11.0),
-            ),
+            .child(stat_chips(add, del)),
     );
+    let chosen = state
+        .selected
+        .get()
+        .filter(|id| entries.iter().any(|entry| &entry.call_id == id))
+        .or_else(|| entries.first().map(|entry| entry.call_id.clone()));
     for entry in &entries {
         let key = entry.call_id.clone();
         let fold = RwSignal::new(state.folds.get().contains(&key));
@@ -678,21 +748,53 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
             title = title.child(label("new").text_color(ColorToken::ACCENT));
         }
         title = title
-            .child(label(entry.path.clone()))
-            .child(spacer().grow(1.0))
-            .child(
-                label(diff_stat_text(entry.add, entry.del))
-                    .text_color(ColorToken::TEXT_MUTED)
-                    .text_size(11.0),
-            );
+            .child(label(entry.path.clone()).text_color(ColorToken::TEXT))
+            .child(spacer().grow(1.0));
         if let Some(by) = &entry.by {
             title = title.child(label(by.clone()).text_color(ColorToken::TEXT_MUTED));
         }
+        title = title.child(stat_chips(entry.add, entry.del));
         let diff = change_diff(store, session, entry);
         let mut card = panel().column().gap(Size {
             width: 0.0,
             height: 4.0,
         });
+        // The selected file is a full-width band. Pressing the band and
+        // pressing Select both write the same id to the signal; the diff
+        // folds open only when its disclosure triangle is pressed, so a
+        // selection press does not also toggle the fold.
+        let selected = state.selected.clone();
+        let picked = key.clone();
+        let on = chosen.as_deref() == Some(key.as_str());
+        card = card.child(
+            panel()
+                .row()
+                .height(px(34.0))
+                .gap(Size {
+                    width: 6.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .padding_edges(smudge::core::style::Edges {
+                    top: 0.0,
+                    right: 8.0,
+                    bottom: 0.0,
+                    left: 8.0,
+                })
+                .background(ColorValue::from(if on {
+                    ColorToken::SURFACE_HOVER
+                } else {
+                    ColorToken::SURFACE
+                }))
+                .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+                .role(Role::ListItem)
+                .accessible_label(entry.path.clone())
+                .accessible_selected(on)
+                .on_press(move || {
+                    selected.set(Some(picked.clone()));
+                })
+                .child(title),
+        );
         // The fold state is owned by the app, so a store refresh that
         // rebuilds this list keeps the rows the user opened.
         let folded = fold.clone();
@@ -715,7 +817,7 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
                         }
                     });
                 })
-                .child(title),
+                .child(label("Diff")),
             move || match &diff {
                 Some((old, new)) => diff_view(old, new).into_any(),
                 None => label("No diff text reported.")
@@ -723,9 +825,8 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
                     .into_any(),
             },
         ));
-        // The egui pane names the selected file and offers Open file on
-        // its own bar. The store's fs_read is the same action the Files
-        // pane uses; the signal selects the row whose bar is shown.
+        // Select is a second way to choose the row: it runs the same
+        // mapping as a press on the band.
         let selected = state.selected.clone();
         let picked = key.clone();
         card = card.child(button("Select").on_press(move || {
@@ -733,11 +834,6 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
         }));
         list = list.child(card);
     }
-    let chosen = state
-        .selected
-        .get()
-        .filter(|id| entries.iter().any(|entry| &entry.call_id == id))
-        .or_else(|| entries.first().map(|entry| entry.call_id.clone()));
     let Some(id) = chosen else {
         return list.into_any();
     };

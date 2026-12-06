@@ -273,7 +273,6 @@ mod wasm {
 
         provide_text_style(TextStyle {
             family: smudge::text::FontFamily::named(&ui_family).into_owned(),
-            line_height: 1.618,
             ..TextStyle::default()
         });
         root_view(&state)

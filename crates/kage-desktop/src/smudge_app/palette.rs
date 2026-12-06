@@ -31,7 +31,7 @@ pub const CARD_MAX_H: f32 = 520.0;
 /// The height of the search row.
 pub const SEARCH_H: f32 = 56.0;
 /// The height of the footer row.
-pub const FOOTER_H: f32 = 42.0;
+pub const FOOTER_H: f32 = 34.0;
 /// The hint text shown in the empty search field.
 pub const SEARCH_PLACEHOLDER: &str = "Run a command or switch session";
 /// The label of the command section.
@@ -360,12 +360,8 @@ fn run_row(state: &Rc<AppState>, row: &PaletteRow, session_rows: &[(String, Stri
     }
 }
 
-/// The Lucide icon in a `side`-pixel square, tinted by a bound theme token.
-fn icon(
-    name: &'static str,
-    tint: impl Fn() -> ColorValue + 'static,
-    side: f32,
-) -> impl IntoElement {
+/// The Lucide icon in a `side`-pixel square, tinted with a theme token.
+fn icon(name: &'static str, tint: ColorToken, side: f32) -> impl IntoElement {
     let source: Rc<RefCell<Option<smudge::image::ImageSource>>> = Rc::new(RefCell::new(None));
     let make = {
         let source = Rc::clone(&source);
@@ -373,7 +369,7 @@ fn icon(
             let mut slot = source.borrow_mut();
             let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
             image(move || image_source.image())
-                .tint(tint())
+                .tint(tint)
                 .width(px(side))
                 .height(px(side))
         }
@@ -398,8 +394,9 @@ fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
         .corner_radius(5.0)
         .child(
             label(text)
-                .text_size(10.0)
-                .text_color(ColorToken::TEXT_MUTED),
+                .text_size(10.5)
+                .family(smudge::text::FontFamily::from(smudge::text::GenericFamily::Monospace))
+                .text_color(super::kage_palette::KAGE_FAINT),
         )
 }
 
@@ -407,16 +404,17 @@ fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
 fn badge(text: &'static str) -> Element<Panel> {
     panel()
         .padding_xy(Size {
-            width: 7.0,
-            height: 1.0,
+            width: 8.0,
+            height: 2.0,
         })
-        .background(ColorToken::SURFACE_HOVER)
+        .background(super::kage_palette::KAGE_FILL)
         .border(1.0)
         .border_color(ColorToken::BORDER)
-        .corner_radius(9.0)
+        .corner_radius(10.0)
         .child(
             label(text)
-                .text_size(10.0)
+                .text_size(10.5)
+                .weight(FontWeight::MEDIUM)
                 .text_color(ColorToken::TEXT_MUTED),
         )
 }
@@ -433,7 +431,7 @@ fn palette_row(
     sessions: &[(String, String, bool)],
 ) -> AnyElement {
     let detail = entry_row.detail();
-    let height = if detail.is_empty() { 36.0 } else { 48.0 };
+    let height = if detail.is_empty() { 35.0 } else { 47.5 };
     let is_picked = {
         let highlight = highlight.clone();
         move || highlight.get() == index
@@ -448,16 +446,6 @@ fn palette_row(
             })
         }
     };
-    let tint = {
-        let is_picked = is_picked.clone();
-        move || {
-            ColorValue::from(if is_picked() {
-                ColorToken::ACCENT
-            } else {
-                ColorToken::TEXT_MUTED
-            })
-        }
-    };
     let reveal = move || is_picked().then_some(Rect::new(0.0, 0.0, 1.0, height));
 
     let mut text = column().grow(1.0);
@@ -465,7 +453,7 @@ fn palette_row(
     if !detail.is_empty() {
         text = text.child(
             label(detail)
-                .text_size(11.0)
+                .text_size(12.0)
                 .text_color(ColorToken::TEXT_MUTED)
                 .max_lines(Some(1)),
         );
@@ -479,14 +467,14 @@ fn palette_row(
         })
         .align_items(Align::Center)
         .padding_xy(Size {
-            width: 12.0,
+            width: 9.0,
             height: 0.0,
         })
-        .corner_radius(6.0)
+        .corner_radius(8.0)
         .role(Role::Button)
         .accessible_label(entry_row.label())
         .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-        .child(icon(entry_row.icon(), tint, 16.0))
+        .child(icon(entry_row.icon(), super::kage_palette::KAGE_FAINT, 14.0))
         .child(text);
     if let Some(keys) = entry_row.keys() {
         entry = entry.child(keycap(keys));
@@ -510,6 +498,12 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
     let app = Rc::clone(state);
 
     modal(open, move || {
+        // The reference sets its query field in a 15px face, so the
+        // palette's text reads it from the ambient style.
+        provide_text_style(TextStyle {
+            size: 15.0,
+            ..current_text_style()
+        });
         let close = close.clone();
         let app = Rc::clone(&app);
         let query = app.palette_query.clone();
@@ -564,15 +558,15 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                 let highlight = highlight.clone();
                 let sessions = sessions.clone();
                 move |item| match item {
-                    PaletteItem::Section { title, first } => label(title)
-                        .text_size(10.0)
+                    PaletteItem::Section { title, .. } => label(title)
+                        .text_size(11.0)
                         .weight(FontWeight::SEMI_BOLD)
-                        .text_color(ColorToken::TEXT_MUTED)
+                        .text_color(super::kage_palette::KAGE_FAINT)
                         .padding_edges(smudge::core::style::Edges {
-                            top: if first { 4.0 } else { 10.0 },
-                            right: 12.0,
-                            bottom: 4.0,
-                            left: 12.0,
+                            top: 6.0,
+                            right: 15.0,
+                            bottom: 3.0,
+                            left: 15.0,
                         })
                         .into_any(),
                     PaletteItem::Row { index, row } => {
@@ -584,8 +578,24 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
         .column()
         .gap(Size {
             width: 0.0,
-            height: 2.0,
+            height: 0.0,
         });
+
+        let empty = {
+            let query = query.clone();
+            let commands = commands.clone();
+            let agents = agent_commands.clone();
+            let sessions = sessions.clone();
+            show(
+                move || palette_rows(&commands, &agents, &sessions, &query.get()).is_empty(),
+                || {
+                    label(EMPTY_TEXT)
+                        .text_size(13.0)
+                        .text_color(super::kage_palette::KAGE_FAINT)
+                        .padding(px(24.0))
+                },
+            )
+        };
 
         let key_handler = {
             let close = close.clone();
@@ -641,10 +651,19 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
             height: 0.0,
         });
         for (key, word) in FOOTER_HINTS {
-            footer = footer.child(keycap(key)).child(
-                label(word)
-                    .text_size(11.0)
-                    .text_color(ColorToken::TEXT_MUTED),
+            footer = footer.child(
+                row()
+                    .gap(Size {
+                        width: 4.0,
+                        height: 0.0,
+                    })
+                    .align_items(Align::Center)
+                    .child(keycap(key))
+                    .child(
+                        label(word)
+                            .text_size(11.0)
+                            .text_color(super::kage_palette::KAGE_FAINT),
+                    ),
             );
         }
 
@@ -652,11 +671,11 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
             .width(px(CARD_W))
             .max_width(pct(94.0))
             .max_height(px(CARD_MAX_H))
-            .background(super::kage_palette::KAGE_MENU)
+            .background(super::kage_palette::KAGE_BG)
             .accessible_label("Command palette")
             .border(1.0)
             .border_color(ColorToken::BORDER)
-            .corner_radius(RadiusToken::LARGE)
+            .corner_radius(12.0)
             .on_key(on_key)
             .child(
                 row()
@@ -670,11 +689,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                         width: 16.0,
                         height: 0.0,
                     })
-                    .child(icon(
-                        "search",
-                        || ColorValue::from(ColorToken::TEXT_MUTED),
-                        16.0,
-                    ))
+                    .child(icon("search", ColorToken::TEXT_MUTED, 16.0))
                     .child(
                         text_input(query)
                             .placeholder(SEARCH_PLACEHOLDER)
@@ -683,9 +698,21 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                             .on_key_first(on_key_first),
                     ),
             )
-            .child(separator())
-            .child(scroll(list).grow(1.0))
-            .child(separator())
+            .child(separator().background(super::kage_palette::KAGE_SUBTLE))
+            .child(
+                scroll(
+                    column()
+                        .width(pct(100.0))
+                        .padding_xy(Size {
+                            width: 6.0,
+                            height: 0.0,
+                        })
+                        .child(list)
+                        .child(empty),
+                )
+                .grow(1.0),
+            )
+            .child(separator().background(super::kage_palette::KAGE_SUBTLE))
             .child(
                 row()
                     .height(px(FOOTER_H))

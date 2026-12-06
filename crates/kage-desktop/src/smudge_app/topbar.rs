@@ -1,9 +1,12 @@
-//! The top chrome above the three-pane split.
+//! The top chrome above the conversation column.
 //!
-//! It shows a small muted breadcrumb for the active session, an ellipsis menu
-//! of session actions and two panel toggles at the far right of a 48px bar.
-//! The breadcrumb and the menu labels are pure helpers so a headless test can
-//! check what the chrome promises without a window.
+//! It follows the egui shell's top bar: a 48px strip whose crumbs read at
+//! 13px in the palette's muted, ghost and strong inks, the fork and working
+//! pills on the soft fill, and 28px ghost toggles at the end. The session
+//! menu opens under the ellipsis button as a 220px panel of 28px rows, each
+//! led by a 12px icon, with Compact dimmed while a turn runs. The pure
+//! helpers are plain functions so a headless test can check what the chrome
+//! promises without a window.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,11 +15,17 @@ use smudge::core::clipboard;
 use smudge::core::element::Placement;
 use smudge::core::input::{Handled, Key};
 use smudge::core::semantics::Role;
+use smudge::core::style::Edges;
+use smudge::core::theme::ColorValue;
 use smudge::image::ImageSource;
 use smudge::prelude::*;
 
 use super::brand;
 use super::bridge::AppState;
+use super::kage_palette::{
+    KAGE_ACCENT_BD, KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_GHOST, KAGE_HOVER, KAGE_INK,
+    KAGE_INK_STRONG, KAGE_LINE, KAGE_MENU, KAGE_MUTED,
+};
 
 /// The separator between the project and the session title.
 pub const CRUMB_SEPARATOR: &str = " / ";
@@ -41,7 +50,7 @@ pub fn search_panel(state: &AppState) -> impl IntoElement {
             width: 8.0,
             height: 0.0,
         })
-        .padding_edges(smudge::core::style::Edges {
+        .padding_edges(Edges {
             top: 4.0,
             right: 12.0,
             bottom: 4.0,
@@ -59,6 +68,42 @@ pub fn search_panel(state: &AppState) -> impl IntoElement {
         })
 }
 
+/// The top bar's height, in logical pixels.
+pub const TOPBAR_HEIGHT: f32 = 48.0;
+
+/// The crumb text size, the egui shell's 13px small face.
+pub const CRUMB_TEXT: f32 = 13.0;
+
+/// The session menu row's label size, the egui shell's 13px small face.
+pub const MENU_TEXT: f32 = 13.0;
+
+/// The pill text size, the egui shell's 12px extra small face.
+pub const PILL_TEXT: f32 = 12.0;
+
+/// The pill's height, the egui shell's 24px.
+pub const PILL_HEIGHT: f32 = 24.0;
+
+/// The ghost icon button's side, the egui shell's 28px.
+pub const GHOST_SIZE: f32 = 28.0;
+
+/// The session menu's width, the egui shell's 220px floor.
+pub const MENU_WIDTH: f32 = 220.0;
+
+/// One session menu row's height, the egui shell's 28px.
+pub const MENU_ROW_HEIGHT: f32 = 28.0;
+
+/// The session menu's icon side, the egui shell's 12px.
+pub const MENU_ICON: f32 = 12.0;
+
+/// The space between the ellipsis button and the menu under it.
+pub const MENU_GAP: f32 = 4.0;
+
+/// The inline rename field's width, the egui shell's 260px floor.
+pub const RENAME_WIDTH: f32 = 260.0;
+
+/// The inline rename field's height, the egui shell's small input.
+pub const RENAME_HEIGHT: f32 = 26.0;
+
 /// The sidebar toggle's icon name.
 pub const SIDEBAR_GLYPH: &str = "panel-left";
 
@@ -67,9 +112,6 @@ pub const WORKBENCH_GLYPH: &str = "panel-right";
 
 /// The ellipsis icon's name.
 pub const ELLIPSIS_GLYPH: &str = "ellipsis";
-
-/// The top bar's height, in logical pixels.
-pub const TOPBAR_HEIGHT: f32 = 48.0;
 
 /// How close two presses must be to count as a double press, since
 /// smudge reports presses without a click count.
@@ -94,9 +136,9 @@ pub fn action_icon(action: &str) -> &'static str {
         "Rename" => "pencil",
         "Pin" => "pin",
         "Unpin" => "pin-off",
-        "Fork" => "git-branch",
+        "Fork" => "git-fork",
         "Compact" => "layers",
-        "Export" => "download",
+        "Export" => "external-link",
         "CopyId" => "copy",
         "Close" => "x",
         "Archive" => "archive",
@@ -158,8 +200,8 @@ pub fn project_from_cwd(cwd: Option<&str>, fallback: &str) -> String {
     super::sidebar::group_name(cwd, fallback)
 }
 
-/// A 16px Lucide icon tinted with a theme token, held in a fixed box.
-fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
+/// A Lucide icon tinted with a theme token, held in a fixed box.
+fn icon(name: &'static str, size: f32, tint: ColorToken) -> impl IntoElement {
     let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
     let make = {
         let source = Rc::clone(&source);
@@ -170,8 +212,8 @@ fn icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
         }
     };
     row()
-        .width(px(16.0))
-        .height(px(16.0))
+        .width(px(size))
+        .height(px(size))
         .align_items(Align::Center)
         .justify_content(Justify::Center)
         .child(make())
@@ -193,6 +235,7 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
 
     let field_open = state.rename_open.clone();
     let crumb_show = crumb_open.clone();
+    let crumb_shown = crumb_active.clone();
     let rename_text_for_press = state.rename_text.clone();
     let field_text = state.rename_text.clone();
     let field_store = Rc::clone(&state.store);
@@ -202,29 +245,43 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
     row()
         .align_items(Align::Center)
         .gap(Size {
-            width: 10.0,
+            width: 8.0,
             height: 0.0,
         })
         .height(px(TOPBAR_HEIGHT))
-        .padding_edges(smudge::core::style::Edges {
+        .padding_edges(Edges {
             top: 0.0,
-            right: 16.0,
+            right: 10.0,
             bottom: 0.0,
-            left: 16.0,
+            left: 14.0,
+        })
+        .child({
+            let open = sidebar_open.clone();
+            let shown = sidebar_open.clone();
+            show(
+                move || !shown.get(),
+                move || {
+                    let open = open.clone();
+                    square_button(SIDEBAR_GLYPH, move || {
+                        open.update(|shown| *shown = !*shown)
+                    })
+                },
+            )
         })
         .child(show(
-            move || !crumb_show.get(),
+            move || !crumb_show.get() && crumb_shown.get().is_some(),
             move || {
                 let store = Rc::clone(&crumb_store);
+                let title_store = Rc::clone(&crumb_store);
+                let titles = crumb_titles.clone();
                 let project = crumb_project.clone();
                 let active = crumb_active.clone();
-                let titles = crumb_titles.clone();
-                // A second press inside the window opens the rename field,
-                // standing in for egui's double click.
-                let last_press = RwSignal::new(None::<web_time::Instant>);
                 let press_open = crumb_open.clone();
                 let press_text = rename_text_for_press.clone();
                 let press_store = Rc::clone(&store);
+                // A second press inside the window opens the rename field,
+                // standing in for egui's double click.
+                let last_press = RwSignal::new(None::<web_time::Instant>);
                 panel()
                     .padding_xy(Size {
                         width: 4.0,
@@ -236,22 +293,41 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                     .role(Role::Button)
                     .accessible_label("Session title, press twice to rename")
                     .child(
-                        label(move || {
-                            let store = store.borrow();
-                            let fallback = project.get();
-                            let id = active.get();
-                            let (cwd, title) = id
-                                .as_deref()
-                                .and_then(|id| store.state().session(id))
-                                .map(|session| {
-                                    (session.cwd.clone(), store.display_title(&session.id))
+                        row()
+                            .gap(Size {
+                                width: 6.0,
+                                height: 0.0,
+                            })
+                            .align_items(Align::Center)
+                            .child(
+                                label(move || {
+                                    let data = store.borrow();
+                                    let cwd = active
+                                        .get()
+                                        .as_deref()
+                                        .and_then(|id| data.state().session(id))
+                                        .and_then(|session| session.cwd.clone());
+                                    let fallback = project.get();
+                                    project_from_cwd(cwd.as_deref(), &fallback)
                                 })
-                                .unwrap_or_else(|| (None, String::new()));
-                            let _ = &titles;
-                            breadcrumb(&project_from_cwd(cwd.as_deref(), &fallback), &title)
-                        })
-                        .text_size(11.0)
-                        .text_color(ColorToken::TEXT_MUTED),
+                                .text_size(CRUMB_TEXT)
+                                .text_color(KAGE_MUTED)
+                                .max_lines(Some(1)),
+                            )
+                            .child(label("/").text_size(CRUMB_TEXT).text_color(KAGE_GHOST))
+                            .child(
+                                label(move || {
+                                    let _ = titles.get();
+                                    let data = title_store.borrow();
+                                    match data.active_id() {
+                                        Some(id) => data.display_title(id),
+                                        None => String::new(),
+                                    }
+                                })
+                                .text_size(CRUMB_TEXT)
+                                .text_color(KAGE_INK_STRONG)
+                                .max_lines(Some(1)),
+                            ),
                     )
                     .on_press(move || {
                         let id = press_store.borrow().active_id().map(str::to_owned);
@@ -281,16 +357,16 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                 let finished = RwSignal::new(false);
                 text_input(text.clone())
                     .placeholder("Session title")
-                    .width(px(320.0))
-                    .height(px(28.0))
+                    .width(px(RENAME_WIDTH))
+                    .height(px(RENAME_HEIGHT))
                     .padding_xy(Size {
-                        width: 8.0,
+                        width: 12.0,
                         height: 0.0,
                     })
                     .background(ColorToken::SURFACE)
-                    .border(1.0)
-                    .border_color(ColorToken::ACCENT)
-                    .corner_radius(6.0)
+                    .border(2.0)
+                    .border_color(KAGE_ACCENT_BD)
+                    .corner_radius(12.0)
                     .autofocus()
                     .on_focus({
                         let text = text.clone();
@@ -345,16 +421,18 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                 },
                 || {
                     row()
+                        .height(px(PILL_HEIGHT))
                         .padding_xy(Size {
                             width: 9.0,
-                            height: 4.0,
+                            height: 0.0,
                         })
-                        .background(ColorToken::SURFACE_HOVER)
-                        .corner_radius(12.0)
+                        .align_items(Align::Center)
+                        .background(KAGE_FILL)
+                        .corner_radius(PILL_HEIGHT / 2.0)
                         .child(
                             label("fork")
-                                .text_size(11.0)
-                                .text_color(ColorToken::TEXT_MUTED),
+                                .text_size(PILL_TEXT)
+                                .text_color(KAGE_MUTED),
                         )
                 },
             )
@@ -386,13 +464,14 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                             width: 6.0,
                             height: 0.0,
                         })
-                        .align_items(Align::Center)
+                        .height(px(PILL_HEIGHT))
                         .padding_xy(Size {
                             width: 9.0,
-                            height: 4.0,
+                            height: 0.0,
                         })
-                        .background(ColorToken::SURFACE_HOVER)
-                        .corner_radius(12.0)
+                        .align_items(Align::Center)
+                        .background(KAGE_FILL)
+                        .corner_radius(PILL_HEIGHT / 2.0)
                         .child(brand::working_mark(14.0))
                         .child(
                             label(format!(
@@ -400,8 +479,8 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                                 if compacting { "Compacting" } else { "Working" },
                                 crate::clock::duration(elapsed.as_secs() as i64)
                             ))
-                            .text_size(11.0)
-                            .text_color(ColorToken::TEXT_MUTED),
+                            .text_size(PILL_TEXT)
+                            .text_color(KAGE_MUTED),
                         )
                 },
             )
@@ -412,116 +491,173 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
             show(move || active.get().is_some(), move || session_menu(&state))
         })
         .child({
-            let shown = sidebar_open.clone();
-            let open = sidebar_open.clone();
-            show(
-                move || !shown.get(),
-                move || {
-                    let open = open.clone();
-                    square_button(SIDEBAR_GLYPH, move || open.update(|shown| *shown = !*shown))
-                },
-            )
-        })
-        .child({
             let open = workbench_open.clone();
-            square_button(WORKBENCH_GLYPH, move || {
+            let selected = workbench_open.clone();
+            square_button_selected(WORKBENCH_GLYPH, move || selected.get(), move || {
                 open.update(|shown| *shown = !*shown)
             })
         })
 }
 
-/// A compact square icon button for the panel toggles.
-fn square_button(name: &'static str, on_press: impl FnMut() + 'static) -> impl IntoElement {
+/// A compact square ghost icon button, filled while `selected` holds, as the
+/// egui shell fills a toggle while what it opens is visible.
+fn square_button_selected(
+    name: &'static str,
+    selected: impl Fn() -> bool + 'static,
+    on_press: impl FnMut() + 'static,
+) -> impl IntoElement {
     button("")
-        .width(px(24.0))
-        .height(px(24.0))
+        .width(px(GHOST_SIZE))
+        .height(px(GHOST_SIZE))
         .padding(px(0.0))
-        .child(icon(name, ColorToken::TEXT_MUTED))
+        .corner_radius(8.0)
+        .background(move || {
+            ColorValue::from(if selected() {
+                ColorValue::Token(KAGE_FILL_HOVER)
+            } else {
+                ColorValue::Literal(Color::TRANSPARENT)
+            })
+        })
+        .hover(|patch| patch.background(KAGE_FILL_HOVER))
+        .child(icon(name, 16.0, KAGE_INK))
         .accessible_label(name)
         .on_press(on_press)
 }
 
-/// One row of the session menu: its icon, its text and the action it runs.
-fn menu_row(action: &'static str, on_press: impl FnMut() + 'static) -> impl IntoElement {
+/// A compact square ghost icon button for a control with no selected state.
+fn square_button(name: &'static str, on_press: impl FnMut() + 'static) -> impl IntoElement {
+    square_button_selected(name, || false, on_press)
+}
+
+/// One row of the session menu: a 12px icon, its text and the action it runs,
+/// on the egui shell's 28px row with the hover fill inset 4px.
+fn menu_row(action: &'static str, enabled: bool, on_press: impl FnMut() + 'static) -> AnyElement {
+    let hovered = RwSignal::new(false);
+    let fill = hovered.clone();
+    let (name, text) = (action_icon(action), action_label(action));
+    let ink = if enabled { KAGE_INK } else { KAGE_FAINT };
     row()
         .width(pct(100.0))
-        .height(px(30.0))
+        .height(px(MENU_ROW_HEIGHT))
         .padding_xy(Size {
-            width: 10.0,
-            height: 0.0,
-        })
-        .gap(Size {
-            width: 8.0,
+            width: 4.0,
             height: 0.0,
         })
         .align_items(Align::Center)
-        .corner_radius(RadiusToken::SMALL)
-        .hover(|p| p.background(ColorToken::SURFACE_HOVER))
+        .child(
+            row()
+                .width(pct(100.0))
+                .height(pct(100.0))
+                .align_items(Align::Center)
+                .padding_xy(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .gap(Size {
+                    width: 4.0,
+                    height: 0.0,
+                })
+                .corner_radius(6.0)
+                .background(move || {
+                    if enabled && fill.get() {
+                        ColorValue::Token(KAGE_HOVER)
+                    } else {
+                        ColorValue::Literal(Color::TRANSPARENT)
+                    }
+                })
+                .on_hover(move |inside| hovered.set(inside))
+                .child(icon(name, MENU_ICON, ink))
+                .child(label(text).text_size(MENU_TEXT).text_color(ink)),
+        )
         .focusable()
         .role(Role::Button)
-        .accessible_label(action_label(action))
+        .accessible_label(text)
+        .disabled(!enabled)
         .on_press(on_press)
-        .child(icon(action_icon(action), ColorToken::TEXT_MUTED))
-        .child(
-            label(action_label(action))
-                .text_size(13.0)
-                .text_color(ColorToken::TEXT),
-        )
+        .into_any()
 }
 
-/// Builds the session menu panel with an icon on every row.
-fn menu_panel(state: &Rc<AppState>) -> Element<Panel> {
-    let mut panel = column()
-        .width(px(210.0))
-        .padding(px(4.0))
-        .gap(Size {
-            width: 0.0,
-            height: 1.0,
-        })
-        .background(super::kage_palette::KAGE_MENU)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .corner_radius(8.0);
-    let pinned = {
+/// The egui shell's divider: a 1px rule with air above and below.
+fn menu_divider() -> impl IntoElement {
+    panel()
+        .height(px(1.0))
+        .margin(px(4.0))
+        .background(KAGE_LINE)
+}
+
+/// Builds the session menu panel for session `id`, with an icon on every row
+/// and Compact dimmed while that session's turn runs.
+#[must_use]
+pub(super) fn session_menu_panel(id: &str, state: &Rc<AppState>) -> Element<Panel> {
+    let (pinned, running) = {
         let store = state.store.borrow();
-        store
-            .active_id()
-            .is_some_and(|id| store.prefs().pinned.contains(id))
+        (
+            store.prefs().pinned.contains(id),
+            store
+                .state()
+                .session(id)
+                .is_some_and(|session| session.in_turn || session.running),
+        )
     };
+    let mut panel = column()
+        .width(px(MENU_WIDTH))
+        .padding_edges(Edges {
+            top: 2.0,
+            right: 0.0,
+            bottom: 2.0,
+            left: 0.0,
+        })
+        .background(KAGE_MENU)
+        .border(1.0)
+        .border_color(KAGE_LINE)
+        .corner_radius(8.0);
+    let id = id.to_owned();
     for action in SESSION_MENU_ACTIONS {
         if action == "Close" {
-            panel = panel.child(separator());
+            panel = panel.child(menu_divider());
         }
         let shown = if action == "Pin" && pinned {
             "Unpin"
         } else {
             action
         };
-        let state = Rc::clone(state);
-        panel = panel.child(menu_row(shown, move || run_action(&state, action)));
+        let enabled = action != "Compact" || !running;
+        let (row_state, row_id) = (Rc::clone(state), id.clone());
+        let row_open = state.session_menu_open.clone();
+        panel = panel.child(menu_row(shown, enabled, move || {
+            run_action(&row_state, action, &row_id);
+            row_open.set(false);
+        }));
     }
     panel
 }
 
-/// Runs a menu action against the active session.
-fn run_action(state: &AppState, action: &str) {
-    state.session_menu_open.set(false);
-    let Some(id) = state.store.borrow().active_id().map(str::to_owned) else {
-        return;
-    };
+/// Runs a menu action against session `id`.
+///
+/// Actions the store binds to its active session first make `id` active, so
+/// a row's menu acts on its own session. Copy session ID copies `id` as it
+/// stands, without moving the selection.
+fn run_action(state: &AppState, action: &str, id: &str) {
+    if matches!(action, "Rename" | "Fork" | "Compact" | "Export" | "Close") {
+        let mut store = state.store.borrow_mut();
+        if store.active_id() != Some(id) {
+            store.set_active(id.to_owned());
+        }
+    }
     match action {
         "Rename" => {
-            let title = state.store.borrow().display_title(&id);
+            let title = state.store.borrow().display_title(id);
+            state.refresh();
             state.rename_text.set(title);
             state.rename_open.set(true);
         }
         "CopyId" => {
-            clipboard::with(|clipboard| clipboard.set(id));
+            clipboard::with(|clipboard| clipboard.set(id.to_owned()));
         }
         _ => {
             let mut store = state.store.borrow_mut();
             match action {
-                "Pin" => store.toggle_pin(&id),
+                "Pin" => store.toggle_pin(id),
                 "Fork" => {
                     store.fork(None);
                 }
@@ -532,7 +668,7 @@ fn run_action(state: &AppState, action: &str) {
                     store.export();
                 }
                 "Close" => store.close_active(),
-                "Archive" => store.archive(&id),
+                "Archive" => store.archive(id),
                 _ => {}
             }
             drop(store);
@@ -550,17 +686,29 @@ fn session_menu(state: &Rc<AppState>) -> impl IntoElement + use<> {
     let state = Rc::clone(state);
     panel()
         .row()
-        .width(px(24.0))
-        .height(px(24.0))
+        .width(px(GHOST_SIZE))
+        .height(px(GHOST_SIZE))
         .align_items(Align::Center)
         .justify_content(Justify::Center)
-        .corner_radius(RadiusToken::SMALL)
-        .hover(|p| p.background(ColorToken::SURFACE_HOVER))
+        .corner_radius(8.0)
+        .hover(|p| p.background(KAGE_FILL_HOVER))
         .focusable()
         .role(Role::Button)
         .accessible_label("Session actions")
         .accessible_expanded(move || expanded.get())
         .on_press(move || toggle_open.update(|open| *open = !*open))
-        .child(icon(ELLIPSIS_GLYPH, ColorToken::TEXT_MUTED))
-        .overlay(menu_open, Placement::BelowEnd, move || menu_panel(&state))
+        .child(icon(ELLIPSIS_GLYPH, 16.0, KAGE_INK))
+        .overlay(menu_open, Placement::BelowEnd, move || {
+            let id = state
+                .store
+                .borrow()
+                .active_id()
+                .map(str::to_owned)
+                .unwrap_or_default();
+            // The reference drops its menu 4px under the button; the spacer
+            // keeps the gap out of the panel's own edges.
+            column()
+                .child(panel().height(px(MENU_GAP)).width(px(MENU_WIDTH)))
+                .child(session_menu_panel(&id, &state))
+        })
 }

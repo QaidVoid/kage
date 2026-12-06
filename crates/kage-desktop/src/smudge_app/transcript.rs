@@ -13,6 +13,7 @@ use std::time::Duration;
 use kage_client::wire::{ContentBlock, NoticeTone, ToolCallContent, TurnReason};
 use kage_client::{Session, ToolCallItem, TranscriptItem};
 use serde_json::Value;
+use smudge::core::window::Cursor;
 use smudge::image::{ImageSource, LoadState};
 use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown_blocks};
 
@@ -543,6 +544,7 @@ fn action_button(label_text: &'static str, on_press: impl Fn() + 'static) -> Ele
                 .text_size(10.0)
                 .text_color(ColorToken::TEXT_MUTED),
         )
+        .cursor(Cursor::Pointer)
         .on_press(on_press)
 }
 
@@ -828,6 +830,7 @@ fn tool_card(
         head = head
             .focusable()
             .accessible_label(format!("{} output", call.title))
+            .cursor(Cursor::Pointer)
             .on_press(toggle.clone());
     }
     let mut body = column()
@@ -900,6 +903,7 @@ fn tool_card(
                                 button(move || {
                                     format!("{} earlier lines", caption().unwrap_or_default())
                                 })
+                                .cursor(Cursor::Pointer)
                                 .on_press(move || expand_more.set(true))
                             }
                         },

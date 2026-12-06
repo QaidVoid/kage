@@ -23,6 +23,7 @@ use kage_client::{
     TranscriptItem,
 };
 use serde_json::Value;
+use smudge::core::window::Cursor;
 use smudge::markdown::{
     DiffParseError, DiffView, MarkdownSource, diff_view, diff_view_from_unified, markdown_blocks,
 };
@@ -731,10 +732,15 @@ fn plan_card(
             row()
                 .gap(ROW_GAP)
                 .align_items(Align::Center)
-                .child(button("").child(fold_icon(open.clone())).on_press(move || {
-                    cursor.set(Some(index));
-                    fold.update(|state| state.toggle(index));
-                }))
+                .child(
+                    button("")
+                        .child(fold_icon(open.clone()))
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || {
+                            cursor.set(Some(index));
+                            fold.update(|state| state.toggle(index));
+                        }),
+                )
                 .child(label(title).weight(FontWeight::SEMI_BOLD))
                 .child(spacer().grow(1.0))
                 .child(
@@ -768,28 +774,33 @@ fn plan_card(
             let rows = rows.clone();
             let lines = lines.clone();
             let view = view.clone();
-            button("Approve plan").primary().on_press(move || {
-                store.borrow_mut().review_plan(PlanChoice::Approve, None);
-                refresh(&store, &rows, &lines);
-                view.revise_open.set(None);
-                view.typing.set(false);
-            })
+            button("Approve plan")
+                .primary()
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.borrow_mut().review_plan(PlanChoice::Approve, None);
+                    refresh(&store, &rows, &lines);
+                    view.revise_open.set(None);
+                    view.typing.set(false);
+                })
         };
         let reject = {
             let store = Rc::clone(store);
             let rows = rows.clone();
             let lines = lines.clone();
             let view = view.clone();
-            button("Reject and exit").on_press(move || {
-                store.borrow_mut().review_plan(PlanChoice::Reject, None);
-                refresh(&store, &rows, &lines);
-                view.revise_open.set(None);
-                view.typing.set(false);
-            })
+            button("Reject and exit")
+                .cursor(Cursor::Pointer)
+                .on_press(move || {
+                    store.borrow_mut().review_plan(PlanChoice::Reject, None);
+                    refresh(&store, &rows, &lines);
+                    view.revise_open.set(None);
+                    view.typing.set(false);
+                })
         };
         let revise = {
             let view = view.clone();
-            button("Revise").on_press(move || {
+            button("Revise").cursor(Cursor::Pointer).on_press(move || {
                 let next = if view.revise_open.get() == Some(index) {
                     None
                 } else {
@@ -859,7 +870,11 @@ fn plan_card(
                 .gap(ROW_GAP)
                 .align_items(Align::Center)
                 .child(field)
-                .child(button("Send revision").on_press(move || submit_button()))
+                .child(
+                    button("Send revision")
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || submit_button()),
+                )
                 .into_any()
         },
     ));
@@ -912,6 +927,7 @@ fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
                     .focusable()
                     .accessible_label("Toggle todos")
                     .child(todo_icon(open.clone()))
+                    .cursor(Cursor::Pointer)
                     .on_press(move || {
                         fold_cursor.set(Some(index));
                         toggle.update(|state| state.toggle(index));
@@ -1144,10 +1160,15 @@ fn diff_row(view: &DetailState, index: usize, call: &ToolCallItem) -> Option<Any
             row()
                 .gap(ROW_GAP)
                 .align_items(Align::Center)
-                .child(button("").child(fold_icon(open.clone())).on_press(move || {
-                    cursor.set(Some(index));
-                    fold.update(|state| state.toggle(index));
-                }))
+                .child(
+                    button("")
+                        .child(fold_icon(open.clone()))
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || {
+                            cursor.set(Some(index));
+                            fold.update(|state| state.toggle(index));
+                        }),
+                )
                 .child(label(title).weight(FontWeight::SEMI_BOLD)),
         );
     let fold_body = view.fold.clone();
@@ -1395,6 +1416,7 @@ fn ask_body(
         };
         let mut button = button("")
             .child(label(text).text_color(ink))
+            .cursor(Cursor::Pointer)
             .on_press(move || {
                 reply(
                     &store,
@@ -1459,7 +1481,11 @@ fn ask_body(
                 .gap(ROW_GAP)
                 .align_items(Align::Center)
                 .child(field)
-                .child(button("Send feedback").on_press(move || submit_button())),
+                .child(
+                    button("Send feedback")
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || submit_button()),
+                ),
         );
     }
 
@@ -1513,6 +1539,7 @@ fn question_body(
                     .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
                     .focusable()
                     .accessible_label(text.clone())
+                    .cursor(Cursor::Pointer)
                     .on_press(move || {
                         picked.update(|picks| toggle_pick(picks, index));
                     })
@@ -1550,6 +1577,7 @@ fn question_body(
                 .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
                 .focusable()
                 .accessible_label(choice_label.clone())
+                .cursor(Cursor::Pointer)
                 .on_press(move || {
                     reply(
                         &store,
@@ -1616,6 +1644,7 @@ fn question_body(
         let choices = question.options.clone();
         let done = button(move || format!("Done ({})", done_picks.get().len()))
             .primary()
+            .cursor(Cursor::Pointer)
             .on_press(move || {
                 let picks = view_done.picks.get();
                 let labels: Vec<String> = picks
@@ -1650,7 +1679,7 @@ fn question_body(
         let view = view.clone();
         let session = session_id.to_owned();
         let request = ask.request_id.clone();
-        actions = actions.child(button("Skip").on_press(move || {
+        actions = actions.child(button("Skip").cursor(Cursor::Pointer).on_press(move || {
             reply(
                 &store,
                 &rows,

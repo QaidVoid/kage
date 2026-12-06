@@ -398,10 +398,10 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
     // every view mounted below reads them at mount. A failed registration is
     // visible in the log instead of silently falling back to bundled faces.
     let ui_family = match fonts::register_kage_fonts() {
-        Ok(fonts) => fonts.ui.unwrap_or_else(|| "Inter".to_owned()),
+        Ok(fonts) => fonts.body.unwrap_or_else(|| "Schibsted Grotesk".to_owned()),
         Err(error) => {
             eprintln!("kage-desktop: could not register the bundled fonts: {error}");
-            "Inter".to_owned()
+            "Schibsted Grotesk".to_owned()
         }
     };
     match theme::code_theme() {
@@ -449,8 +449,6 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
     let _ = launch.cwd;
     provide_text_style(TextStyle {
         family: smudge::text::FontFamily::named(&ui_family).into_owned(),
-        size: 13.0,
-        line_height: 1.45,
         ..TextStyle::default()
     });
     root_view(&state)

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use smudge::core::element::Placement;
 use smudge::core::input::Handled;
+use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::widgets::toast_host_at;
 use web_time::Instant;
@@ -361,9 +362,9 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
                         .on_key_first(enter),
                 )
                 .child(label(counter).text_color(ColorToken::TEXT_MUTED))
-                .child(button("Prev").on_press(prev))
-                .child(button("Next").on_press(next))
-                .child(button("Close").on_press(close))
+                .child(button("Prev").cursor(Cursor::Pointer).on_press(prev))
+                .child(button("Next").cursor(Cursor::Pointer).on_press(next))
+                .child(button("Close").cursor(Cursor::Pointer).on_press(close))
         },
     )
 }
@@ -579,43 +580,48 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
             // The menu hangs under the pill: the recent projects, a
             // divider, then the folder picker the egui pane called
             // "Open folder".
-            let menu = {
-                let projects = projects.clone();
-                let pick = pick.clone();
-                let browse = browse.clone();
-                let project_open = project_open.clone();
-                move || {
+            let menu =
+                {
+                    let projects = projects.clone();
                     let pick = pick.clone();
                     let browse = browse.clone();
                     let project_open = project_open.clone();
-                    let items = projects.clone();
-                    column()
-                        .width(px(300.0))
-                        .padding(px(8.0))
-                        .gap(Size {
-                            width: 0.0,
-                            height: 4.0,
-                        })
-                        .background(ColorToken::SURFACE)
-                        .border(1.0)
-                        .border_color(ColorToken::BORDER)
-                        .corner_radius(RadiusToken::MEDIUM)
-                        .child(for_each(
-                            move || items.get(),
-                            |dir: &String| dir.clone(),
-                            move |dir: String| {
-                                let pick = pick.clone();
-                                let name = project_name_from(Some(&dir));
-                                button(name).on_press(move || pick(dir.clone()))
-                            },
-                        ))
-                        .child(separator())
-                        .child(button("Browse...").on_press(move || {
-                            project_open.set(false);
-                            browse();
-                        }))
-                }
-            };
+                    move || {
+                        let pick = pick.clone();
+                        let browse = browse.clone();
+                        let project_open = project_open.clone();
+                        let items = projects.clone();
+                        column()
+                            .width(px(300.0))
+                            .padding(px(8.0))
+                            .gap(Size {
+                                width: 0.0,
+                                height: 4.0,
+                            })
+                            .background(ColorToken::SURFACE)
+                            .border(1.0)
+                            .border_color(ColorToken::BORDER)
+                            .corner_radius(RadiusToken::MEDIUM)
+                            .child(for_each(
+                                move || items.get(),
+                                |dir: &String| dir.clone(),
+                                move |dir: String| {
+                                    let pick = pick.clone();
+                                    let name = project_name_from(Some(&dir));
+                                    button(name)
+                                        .cursor(Cursor::Pointer)
+                                        .on_press(move || pick(dir.clone()))
+                                },
+                            ))
+                            .child(separator())
+                            .child(button("Browse...").cursor(Cursor::Pointer).on_press(
+                                move || {
+                                    project_open.set(false);
+                                    browse();
+                                },
+                            ))
+                    }
+                };
 
             let pill = panel()
                 .row()
@@ -650,6 +656,7 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                         .width(px(12.0))
                         .height(px(12.0)),
                 )
+                .cursor(Cursor::Pointer)
                 .on_press(toggle)
                 .overlay(project_open.clone(), Placement::Below, menu);
 
@@ -725,13 +732,14 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                                         ),
                                 );
                             }
-                            card_row = card_row.child(card.on_press(move || {
-                                composer_text.set(smudge::text::TextDocument::from(text));
-                                if let Some((id, value)) = option {
-                                    store.borrow_mut().hold_option(id, value);
-                                }
-                                welcome_focus.request_focus(None);
-                            }));
+                            card_row =
+                                card_row.child(card.cursor(Cursor::Pointer).on_press(move || {
+                                    composer_text.set(smudge::text::TextDocument::from(text));
+                                    if let Some((id, value)) = option {
+                                        store.borrow_mut().hold_option(id, value);
+                                    }
+                                    welcome_focus.request_focus(None);
+                                }));
                         }
                         grid = grid.child(card_row);
                     }
@@ -879,7 +887,7 @@ pub fn gate_banner(state: &AppState) -> Element<Slot> {
                             .text_color(ColorToken::WARNING)
                             .weight(FontWeight::SEMI_BOLD),
                     )
-                    .child(button("Dismiss").on_press(dismiss)),
+                    .child(button("Dismiss").cursor(Cursor::Pointer).on_press(dismiss)),
             );
             for line in lines().into_iter().skip(1) {
                 column = column.child(label(line).text_color(ColorToken::TEXT));
@@ -1034,7 +1042,11 @@ pub fn help_overlay(state: &AppState) -> impl IntoElement {
                     .align_items(Align::Center)
                     .child(label("Help").text_size(18.0).weight(FontWeight::BOLD))
                     .child(spacer().grow(1.0))
-                    .child(button("Close").on_press(move || close.set(false))),
+                    .child(
+                        button("Close")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || close.set(false)),
+                    ),
             )
             .child(separator())
             .child(scroll(lines).grow(1.0))
@@ -1156,7 +1168,7 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                 let browse = Rc::clone(&row_browse);
                 let listing = row_listing.clone();
                 let name_for_press = name.clone();
-                button(name).on_press(move || {
+                button(name).cursor(Cursor::Pointer).on_press(move || {
                     if let Some(Ok(listing)) = listing.get() {
                         browse(Some(join_folder(&listing.path, &name_for_press)));
                     }
@@ -1201,8 +1213,16 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                             .weight(FontWeight::BOLD)
                             .grow(1.0),
                     )
-                    .child(button("Home").on_press(move || home_press()))
-                    .child(button("Up").on_press(move || up_press())),
+                    .child(
+                        button("Home")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || home_press()),
+                    )
+                    .child(
+                        button("Up")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || up_press()),
+                    ),
             )
             .child(
                 label("A folder on the machine kage runs on. The next session opens there.")
@@ -1216,7 +1236,11 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                     })
                     .align_items(Align::Center)
                     .child(path_input)
-                    .child(button("Go").on_press(move || go_press())),
+                    .child(
+                        button("Go")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || go_press()),
+                    ),
             )
             .child(show(
                 move || waiting.get().is_none(),
@@ -1250,8 +1274,17 @@ pub fn folder_browser(state: &AppState) -> impl IntoElement {
                         width: 8.0,
                         height: 0.0,
                     })
-                    .child(button("Cancel").on_press(move || close_press.set(false)))
-                    .child(button("Open").primary().on_press(move || open_press())),
+                    .child(
+                        button("Cancel")
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || close_press.set(false)),
+                    )
+                    .child(
+                        button("Open")
+                            .primary()
+                            .cursor(Cursor::Pointer)
+                            .on_press(move || open_press()),
+                    ),
             )
     })
 }

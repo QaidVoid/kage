@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 
 use smudge::core::input::{Handled, Key};
+use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::widgets::Toast;
 
@@ -230,7 +231,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                             .child(label(*command).grow(1.0).text_color(ColorToken::TEXT_MUTED))
                             .child({
                                 let copied = copied.clone();
-                                button("Copy").on_press(move || {
+                                button("Copy").cursor(Cursor::Pointer).on_press(move || {
                                     smudge::core::clipboard::with(move |clipboard| {
                                         clipboard.set((*command).to_owned());
                                     });
@@ -297,8 +298,8 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                                 }
                             }),
                             )
-                            .child(button("Browse\u{2026}").on_press(browse))
-                            .child(button("Use").primary().on_press({
+                            .child(button("Browse\u{2026}").cursor(Cursor::Pointer).on_press(browse))
+                            .child(button("Use").primary().cursor(Cursor::Pointer).on_press({
                                 let path = path.clone();
                                 let adopt = adopt.clone();
                                 move || adopt(path.get())
@@ -337,6 +338,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                                 } else {
                                     "Download"
                                 })
+                                .cursor(Cursor::Pointer)
                                 .on_press(download),
                             ),
                     )
@@ -354,7 +356,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                                     .grow(1.0)
                                     .text_color(ColorToken::TEXT_MUTED),
                             )
-                            .child(button("Check again").on_press(check_again)),
+                            .child(button("Check again").cursor(Cursor::Pointer).on_press(check_again)),
                     )
                     .child(
                         label(crate::smudge_app::overlays::RELEASE_URL)

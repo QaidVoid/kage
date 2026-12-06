@@ -5,7 +5,8 @@
 
 use kage_desktop::smudge_app::fonts::{KageFonts, register_kage_fonts};
 use kage_desktop::smudge_app::theme::{CODE_TOKENS, code_theme, theme_for};
-use smudge::prelude::{ColorToken, Owner, TextSystem};
+use smudge::prelude::{ColorToken, Owner, TextLayout, TextStyle, TextSystem};
+use smudge::text::{FontFamily, FontWeight, GenericFamily};
 
 /// Installs a bundled-only system and makes a fresh owner current, as a
 /// frame's build does. Returning the owner keeps the context alive.
@@ -69,10 +70,15 @@ fn fonts_register_and_report_their_family_names() {
     let _owner = setup();
     let fonts = register_kage_fonts();
     assert!(fonts.is_ok(), "all 15 embedded faces register: {fonts:?}");
-    let KageFonts { ui, display, mono } = fonts.expect("the font files are readable");
+    let KageFonts {
+        body,
+        display,
+        mono,
+    } = fonts.expect("the font files are readable");
     assert!(
-        ui.as_deref().is_some_and(|name| name.contains("Inter")),
-        "{ui:?}"
+        body.as_deref()
+            .is_some_and(|name| name.contains("Schibsted")),
+        "{body:?}"
     );
     assert!(
         display
@@ -84,5 +90,45 @@ fn fonts_register_and_report_their_family_names() {
         mono.as_deref()
             .is_some_and(|name| name.contains("JetBrains")),
         "{mono:?}"
+    );
+}
+
+#[test]
+fn sans_serif_text_uses_the_body_family_and_its_weights() {
+    let _owner = setup();
+    register_kage_fonts().expect("the font files are readable");
+    let width = |family: FontFamily<'static>, weight: FontWeight| {
+        TextLayout::new(
+            "New session Hag 123",
+            &TextStyle {
+                family,
+                size: 13.0,
+                weight,
+                ..TextStyle::default()
+            },
+            None,
+        )
+        .size()
+        .width
+    };
+    let body = || FontFamily::named("Schibsted Grotesk");
+    for generic in [GenericFamily::SansSerif, GenericFamily::SystemUi] {
+        let generic = FontFamily::from(generic);
+        assert_eq!(
+            width(generic.clone(), FontWeight::NORMAL),
+            width(body(), FontWeight::NORMAL)
+        );
+        assert_eq!(
+            width(generic.clone(), FontWeight::SEMI_BOLD),
+            width(body(), FontWeight::SEMI_BOLD)
+        );
+        assert_ne!(
+            width(generic, FontWeight::NORMAL),
+            width(FontFamily::named("Inter"), FontWeight::NORMAL)
+        );
+    }
+    assert_ne!(
+        width(body(), FontWeight::NORMAL),
+        width(body(), FontWeight::SEMI_BOLD)
     );
 }

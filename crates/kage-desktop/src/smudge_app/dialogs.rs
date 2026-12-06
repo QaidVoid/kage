@@ -10,10 +10,16 @@
 use std::rc::Rc;
 
 use kage_client::{TranscriptItem, unquote_and_trim};
+use smudge::core::geometry::Corners;
 use smudge::core::input::{Handled, Key, KeyEvent};
+use smudge::core::style::Edges;
 use smudge::prelude::*;
 
 use super::bridge::AppState;
+use super::kage_palette::{
+    KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DONE, KAGE_DONE_SOFT, KAGE_FAINT, KAGE_FILL,
+    KAGE_INK_STRONG, KAGE_MUTED, KAGE_SUBTLE, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_SOFT,
+};
 use super::workbench::{ChangeEntry, change_entries};
 
 /// The goal dialog's card width.
@@ -187,19 +193,85 @@ pub fn rewind_quote(text: &str) -> String {
     unquote_and_trim(text).to_owned()
 }
 
-fn card(width: f32, title: &str, badge: &'static str, tint: ColorToken) -> Element<Panel> {
+/// The height of a dialog card's badge tile.
+const BADGE_D: f32 = 28.0;
+/// The height of a dialog footer button.
+const FOOT_BUTTON_H: f32 = 26.0;
+/// The space above a dialog's footer row, as the reference stacks them.
+const FOOT_GAP: f32 = 20.0;
+
+fn dialog_icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
+    let source: Rc<std::cell::RefCell<Option<smudge::image::ImageSource>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let make = {
+        let source = Rc::clone(&source);
+        move || {
+            let mut slot = source.borrow_mut();
+            let image_source = slot.get_or_insert_with(|| super::brand::icon_image(name)).clone();
+            image(move || image_source.image())
+                .tint(tint)
+                .width(px(14.0))
+                .height(px(14.0))
+        }
+    };
+    row()
+        .width(px(14.0))
+        .height(px(14.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
+}
+
+/// A dialog card's badge tile: the tinted square with the glyph in it.
+fn dialog_badge(icon_name: &'static str, fg: ColorToken, bg: ColorToken) -> Element<Panel> {
+    panel()
+        .width(px(BADGE_D))
+        .height(px(BADGE_D))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .background(bg)
+        .corner_radius(8.0)
+        .child(dialog_icon(icon_name, fg))
+}
+
+/// A dialog footer button: 26px tall with a 12px medium label, plain or
+/// primary.
+fn foot_button(label_text: String, primary: bool, on_press: impl Fn() + 'static) -> Element<Panel> {
+    let mut press = button("")
+        .height(px(FOOT_BUTTON_H))
+        .padding_xy(Size {
+            width: 10.0,
+            height: 4.0,
+        })
+        .corner_radius(8.0)
+        .accessible_label(label_text.clone())
+        .child(
+            label(label_text)
+                .text_size(12.0)
+                .weight(FontWeight::MEDIUM),
+        );
+    if primary {
+        press = press.primary();
+    }
+    press.on_press(on_press)
+}
+
+fn card(width: f32, title: &'static str, badge: Element<Panel>) -> Element<Panel> {
     column()
         .width(px(width))
         .max_width(pct(94.0))
-        .padding(px(20.0))
+        .padding_xy(Size {
+            width: 18.0,
+            height: 16.0,
+        })
         .gap(Size {
             width: 0.0,
-            height: 12.0,
+            height: 0.0,
         })
-        .background(ColorToken::SURFACE)
+        .background(KAGE_BG)
         .border(1.0)
         .border_color(ColorToken::BORDER)
-        .corner_radius(RadiusToken::LARGE)
+        .corner_radius(12.0)
         .accessible_label(title)
         .child(
             row()
@@ -208,18 +280,32 @@ fn card(width: f32, title: &str, badge: &'static str, tint: ColorToken) -> Eleme
                     height: 0.0,
                 })
                 .align_items(Align::Center)
+                .padding_edges(Edges {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 16.0,
+                    left: 0.0,
+                })
+                .child(badge)
                 .child(
-                    panel()
-                        .width(px(28.0))
-                        .height(px(28.0))
-                        .align_items(Align::Center)
-                        .justify_content(Justify::Center)
-                        .background(tint)
-                        .corner_radius(7.0)
-                        .child(label(badge).text_size(13.0)),
-                )
-                .child(label(title).text_size(18.0).weight(FontWeight::SEMI_BOLD)),
+                    label(title)
+                        .text_size(16.0)
+                        .weight(FontWeight::SEMI_BOLD)
+                        .text_color(KAGE_INK_STRONG),
+                ),
         )
+}
+
+/// A count chip of the rewind preview: the label on its soft fill.
+fn count_chip(text: String, fg: ColorToken, bg: ColorToken) -> Element<Panel> {
+    panel()
+        .padding_xy(Size {
+            width: 8.0,
+            height: 2.0,
+        })
+        .background(bg)
+        .corner_radius(999.0)
+        .child(label(text).text_size(12.0).text_color(fg))
 }
 
 /// The goal dialog: a target badge, a text field and Cancel/Set goal.
@@ -243,6 +329,12 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
     );
 
     modal(open, move || {
+        // The reference sets its dialog fields in the 13px face, so the
+        // goal field reads it from the ambient style.
+        provide_text_style(TextStyle {
+            size: 13.0,
+            ..current_text_style()
+        });
         let close = close.clone();
         let text = text.clone();
         let store = Rc::clone(&store);
@@ -266,32 +358,54 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
                 Handled::No
             }
         };
-        card(GOAL_W, GOAL_TITLE, "\u{2316}", ColorToken::ACCENT_TEXT)
-            .child(
-                label(
-                    "The agent keeps working until the goal is met, checking it after each turn.",
-                )
-                .text_color(ColorToken::TEXT_MUTED),
+        card(
+            GOAL_W,
+            GOAL_TITLE,
+            dialog_badge("target", KAGE_ACCENT, KAGE_ACCENT_SOFT),
+        )
+        .child(
+            label(
+                "The agent keeps working until the goal is met, checking it after each turn.",
             )
-            .child(
-                text_input(text.clone())
-                    .placeholder(GOAL_PLACEHOLDER)
-                    .on_key_first(on_key)
-                    .grow(1.0),
-            )
-            .child(
-                row()
-                    .justify_content(Justify::End)
-                    .gap(Size {
-                        width: 8.0,
-                        height: 0.0,
-                    })
-                    .child(button("Cancel").on_press(move || close.set(false)))
-                    .child({
-                        let commit = commit.clone();
-                        button("Set goal").primary().on_press(commit)
-                    }),
-            )
+            .text_size(13.0)
+            .text_color(KAGE_MUTED)
+            .padding_edges(Edges {
+                top: 0.0,
+                right: 0.0,
+                bottom: 10.0,
+                left: 0.0,
+            }),
+        )
+        .child(
+            text_input(text.clone())
+                .placeholder(GOAL_PLACEHOLDER)
+                .on_key_first(on_key)
+                .grow(1.0)
+                .height(px(28.0)),
+        )
+        .child(
+            row()
+                .justify_content(Justify::End)
+                .gap(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .padding_edges(Edges {
+                    top: FOOT_GAP,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .child(foot_button(
+                    "Cancel".to_owned(),
+                    false,
+                    move || close.set(false),
+                ))
+                .child({
+                    let commit = commit.clone();
+                    foot_button("Set goal".to_owned(), true, commit)
+                }),
+        )
     })
 }
 
@@ -334,18 +448,27 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
         let mut body = card(
             SWARM_W,
             SWARM_TITLE,
-            "\u{2b9d}",
-            ColorToken::SUCCESS_SURFACE,
+            dialog_badge("waypoints", KAGE_DONE, KAGE_DONE_SOFT),
         )
-        .child(label(
-            "The agent will split work into many parallel sub-agents, one per item, and merge their results.",
-        ));
+        .child(
+            label(
+                "The agent will split work into many parallel sub-agents, one per item, and merge their results.",
+            )
+            .text_size(13.0),
+        );
         if asks_always {
             body = body.child(
                 label(format!(
                     "You are in {ask_name}. Every worker edit would stop for approval, so swarms work best with {default_name}."
                 ))
-                .text_color(ColorToken::TEXT_MUTED),
+                .text_size(13.0)
+                .text_color(KAGE_MUTED)
+                .padding_edges(Edges {
+                    top: 10.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
             );
         }
         body.child(
@@ -356,32 +479,44 @@ pub fn swarm_dialog(state: &AppState) -> impl IntoElement {
                     width: 8.0,
                     height: 8.0,
                 })
-                .child(button("Cancel").on_press({
-                    let close = close.clone();
-                    move || close.set(false)
-                }))
-                .child(show(move || asks_always, {
-                    let close = close.clone();
-                    let store = Rc::clone(&store);
-                    let name = default_name.clone();
-                    move || {
+                .padding_edges(Edges {
+                    top: FOOT_GAP,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .child(foot_button(
+                    "Cancel".to_owned(),
+                    false,
+                    {
+                        let close = close.clone();
+                        move || close.set(false)
+                    },
+                ))
+                .child(show(
+                    move || asks_always,
+                    {
                         let close = close.clone();
                         let store = Rc::clone(&store);
-                        let name = name.clone();
-                        button(format!("Enable with {name}"))
-                            .max_width(pct(100.0))
-                            .on_press(move || {
+                        let name = default_name.clone();
+                        move || {
+                            let close = close.clone();
+                            let store = Rc::clone(&store);
+                            let name = name.clone();
+                            foot_button(format!("Enable with {name}"), false, move || {
                                 let mut data = store.borrow_mut();
                                 data.set_permission(DEFAULT_MODE);
                                 data.set_option("swarm", "on");
                                 close.set(false);
                             })
-                    }
-                }))
+                            .max_width(pct(100.0))
+                        }
+                    },
+                ))
                 .child({
                     let close = close.clone();
                     let store = Rc::clone(&store);
-                    button("Enable swarm").primary().on_press(move || {
+                    foot_button("Enable swarm".to_owned(), true, move || {
                         store.borrow_mut().set_option("swarm", "on");
                         close.set(false);
                     })
@@ -429,131 +564,175 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
             width: 6.0,
             height: 6.0,
         });
-        for chip in chips {
-            chip_row = chip_row.child(
-                panel()
-                    .padding_xy(Size {
-                        width: 8.0,
-                        height: 2.0,
+        for (index, chip) in chips.iter().enumerate() {
+            // The agent chip follows the turn, entry and tool chips when
+            // the preview found one, and paints in the done tone.
+            let (fg, bg) = if index == 3 && chips.len() > 4 {
+                (KAGE_DONE, KAGE_DONE_SOFT)
+            } else {
+                (KAGE_MUTED, KAGE_FILL)
+            };
+            chip_row = chip_row.child(count_chip(chip.clone(), fg, bg));
+        }
+        chip_row = chip_row.child(count_chip(
+            rewind_file_chip(counts.files),
+            if counts.files == 0 {
+                KAGE_MUTED
+            } else {
+                KAGE_WARN
+            },
+            if counts.files == 0 {
+                KAGE_FILL
+            } else {
+                KAGE_WARN_SOFT
+            },
+        ));
+
+        let quote = panel()
+            .row()
+            .width(pct(100.0))
+            .background(KAGE_SURFACE)
+            .corner_radii(Corners {
+                top_left: 0.0,
+                top_right: 8.0,
+                bottom_right: 8.0,
+                bottom_left: 0.0,
+            })
+            .child(panel().width(px(3.0)).background(KAGE_ACCENT))
+            .child(
+                column()
+                    .width(pct(100.0))
+                    .padding_edges(Edges {
+                        left: 12.0,
+                        right: 12.0,
+                        top: 10.0,
+                        bottom: 0.0,
                     })
-                    .background(ColorToken::SURFACE_HOVER)
-                    .corner_radius(12.0)
-                    .child(label(chip).text_size(11.0)),
+                    .child(
+                        scroll(label(quote).text_size(13.0).text_color(KAGE_INK_STRONG))
+                            .max_height(px(86.0)),
+                    ),
+            );
+
+        let has_files = !files.is_empty();
+        let mut box_col = column().gap(Size {
+            width: 0.0,
+            height: 4.0,
+        });
+        box_col = box_col
+            .child(label(FILES_NOTE).text_size(12.0).text_color(KAGE_MUTED))
+            .child(
+                label("restoring them stays with the TUI rewind plugin")
+                    .text_size(12.0)
+                    .text_color(KAGE_FAINT),
+            );
+        for file in files {
+            box_col = box_col.child(
+                row()
+                    .gap(Size {
+                        width: 8.0,
+                        height: 0.0,
+                    })
+                    .align_items(Align::Center)
+                    .child(dialog_icon(
+                        if file.created { "file-plus" } else { "file" },
+                        KAGE_FAINT,
+                    ))
+                    .child(
+                        label(file.path.clone())
+                            .text_size(12.0)
+                            .family(smudge::text::FontFamily::from(
+                                smudge::text::GenericFamily::Monospace,
+                            ))
+                            .grow(1.0)
+                            .min_width(px(0.0)),
+                    )
+                    .child(
+                        label(format!("-{}", file.del))
+                            .text_size(11.0)
+                            .text_color(ColorToken::ERROR),
+                    )
+                    .child(
+                        label(format!("+{}", file.add))
+                            .text_size(11.0)
+                            .text_color(ColorToken::SUCCESS),
+                    ),
             );
         }
-        chip_row = chip_row.child(
-            panel()
-                .padding_xy(Size {
-                    width: 8.0,
-                    height: 2.0,
-                })
-                .background(if counts.files == 0 {
-                    ColorToken::SURFACE_HOVER
-                } else {
-                    ColorToken::WARNING_SURFACE
-                })
-                .corner_radius(12.0)
-                .child(label(rewind_file_chip(counts.files)).text_size(11.0)),
-        );
-
         let preview = column()
             .gap(Size {
                 width: 0.0,
                 height: 12.0,
             })
-            .child(
-                panel()
-                    .padding(px(10.0))
-                    .background(ColorToken::SURFACE_HOVER)
-                    .child(scroll(label(quote)).max_height(px(96.0))),
-            )
+            .child(quote)
             .child(chip_row)
-            .child({
-                let mut box_col = column().gap(Size {
-                    width: 0.0,
-                    height: 4.0,
-                });
-                box_col = box_col.child(label(FILES_NOTE)).child(
-                    label("restoring them stays with the TUI rewind plugin")
-                        .text_size(11.0)
-                        .text_color(ColorToken::TEXT_MUTED),
-                );
-                for file in files {
-                    box_col = box_col.child(
-                        row()
-                            .gap(Size {
-                                width: 8.0,
-                                height: 0.0,
-                            })
-                            .align_items(Align::Center)
-                            .child(label(if file.created { "\u{2b9a}" } else { "\u{25a4}" }))
-                            .child(
-                                label(file.path.clone())
-                                    .text_size(12.0)
-                                    .text_color(ColorToken::TEXT)
-                                    .grow(1.0)
-                                    .min_width(px(0.0)),
-                            )
-                            .child(
-                                label(format!("-{}", file.del))
-                                    .text_size(11.0)
-                                    .text_color(ColorToken::ERROR),
-                            )
-                            .child(
-                                label(format!("+{}", file.add))
-                                    .text_size(11.0)
-                                    .text_color(ColorToken::SUCCESS),
-                            ),
-                    );
-                }
+            .children(has_files.then(|| {
                 panel()
-                    .padding(px(10.0))
+                    .padding(px(12.0))
                     .border(1.0)
-                    .border_color(ColorToken::BORDER)
-                    .corner_radius(10.0)
+                    .border_color(KAGE_SUBTLE)
+                    .corner_radius(12.0)
                     .child(box_col)
-            })
-            .child(label(REWIND_NOTE).text_color(ColorToken::TEXT_MUTED));
-        card(REWIND_W, REWIND_TITLE, "\u{21b6}", ColorToken::INFO_SURFACE)
-            .max_height(pct(92.0))
-            .child(scroll(preview).min_height(px(0.0)))
+            }))
             .child(
-                row()
-                    .shrink(0.0)
-                    .justify_content(Justify::End)
-                    .gap(Size {
-                        width: 8.0,
-                        height: 0.0,
-                    })
-                    .child(button("Cancel").on_press({
+                label(REWIND_NOTE)
+                    .text_size(13.0)
+                    .text_color(KAGE_MUTED),
+            );
+        card(
+            REWIND_W,
+            REWIND_TITLE,
+            dialog_badge("undo-2", KAGE_ACCENT, KAGE_ACCENT_SOFT),
+        )
+        .max_height(pct(92.0))
+        .child(scroll(preview).min_height(px(0.0)))
+        .child(
+            row()
+                .shrink(0.0)
+                .justify_content(Justify::End)
+                .gap(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .padding_edges(Edges {
+                    top: FOOT_GAP,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .child(foot_button(
+                    "Cancel".to_owned(),
+                    false,
+                    {
                         let close = close.clone();
                         move || close.set(false)
-                    }))
-                    .child({
-                        let close = close.clone();
-                        let store = Rc::clone(&store);
-                        let toasts = toasts.clone();
-                        button("Rewind").primary().on_press(move || {
-                            let running = {
-                                let data = store.borrow();
-                                data.active_session()
-                                    .is_some_and(|session| session.running || session.in_turn)
-                            };
-                            if running {
-                                toasts.show_toast(
-                                    smudge::widgets::Toast::new(
-                                        "Interrupt the running turn before rewinding",
-                                    )
-                                    .kind(smudge::widgets::ToastKind::Warning),
-                                );
-                                return;
-                            }
-                            if store.borrow_mut().rewind(prompt) {
-                                close.set(false);
-                            }
-                        })
-                    }),
-            )
+                    },
+                ))
+                .child({
+                    let close = close.clone();
+                    let store = Rc::clone(&store);
+                    let toasts = toasts.clone();
+                    foot_button("Rewind".to_owned(), true, move || {
+                        let running = {
+                            let data = store.borrow();
+                            data.active_session()
+                                .is_some_and(|session| session.running || session.in_turn)
+                        };
+                        if running {
+                            toasts.show_toast(
+                                smudge::widgets::Toast::new(
+                                    "Interrupt the running turn before rewinding",
+                                )
+                                .kind(smudge::widgets::ToastKind::Warning),
+                            );
+                            return;
+                        }
+                        if store.borrow_mut().rewind(prompt) {
+                            close.set(false);
+                        }
+                    })
+                }),
+        )
     })
 }
 

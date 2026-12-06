@@ -13,15 +13,20 @@ use std::rc::Rc;
 
 use kage_client::wire::{ModelProvider, SessionConfigOption, SessionConfigSelectOption};
 use smudge::core::element::{Layer, Placement, Value};
-use smudge::core::geometry::Rect;
+use smudge::core::geometry::{Corners, Rect};
 use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::prelude::*;
+use smudge::text::{FontFamily, GenericFamily};
 use smudge::widgets::Toast;
 
 use super::StoreCell;
 use super::brand;
 use super::bridge::AppState;
 use super::composer;
+use super::kage_palette::{
+    KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_FAINT, KAGE_FILL, KAGE_GHOST, KAGE_INK_STRONG,
+    KAGE_MENU, KAGE_MUTED, KAGE_RAISED, KAGE_SUBTLE, KAGE_WARN,
+};
 
 /// The name of the plus menu, as [`AppState::picker_open`] stores it.
 pub const PICKER_PLUS: &str = "plus";
@@ -31,23 +36,31 @@ pub const PICKER_MODE: &str = "mode";
 pub const PICKER_MODEL: &str = "model";
 
 /// The mode picker's surface width, as the reference card draws it.
-const MODE_W: f32 = 430.0;
+const MODE_W: f32 = 440.0;
 /// The model picker's surface width.
-const MODEL_W: f32 = 400.0;
+const MODEL_W: f32 = 380.0;
 /// The plus menu's surface width.
-const PLUS_W: f32 = 450.0;
+const PLUS_W: f32 = 440.0;
 /// A picker's scrolling list height.
-const PICKER_LIST_H: f32 = 150.0;
+const PICKER_LIST_H: f32 = 360.0;
 /// The mode list only holds four rows, so its scroll is shorter.
-const MODE_LIST_H: f32 = 216.0;
+const MODE_LIST_H: f32 = 215.0;
 /// The search row's height.
 const SEARCH_H: f32 = 40.0;
 /// A permission mode row's height.
-const MODE_ROW_H: f32 = 48.0;
-/// A model or plus row's height.
-const LIST_ROW_H: f32 = 44.0;
+const MODE_ROW_H: f32 = 53.6;
+/// A model row's height.
+const MODEL_ROW_H: f32 = 50.0;
+/// A plus row's height.
+const PLUS_ROW_H: f32 = 52.0;
 /// The side padding a row keeps from its card edge.
 const ROW_PAD: f32 = 9.0;
+/// The list's inset from its card edge, as the egui list frame keeps.
+const LIST_PAD: f32 = 5.0;
+/// The radius of a highlighted list row.
+const ROW_RADIUS: f32 = 8.0;
+/// The radius of a picker card's corners.
+const CARD_RADIUS: f32 = 12.0;
 
 /// One row of the plus menu: its icon, label, description and key cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +240,22 @@ pub fn mode_token(mode: &str) -> ColorToken {
         ColorToken::WARNING
     } else {
         ColorToken::SUCCESS
+    }
+}
+
+/// The tone a permission mode's row paints with, as the reference row
+/// does: danger for allow, accent for deny, plain ink for ask and plan
+/// and warn for the rest. `None` leaves the name in the default ink.
+#[must_use]
+pub fn mode_ink(mode: &str) -> Option<ColorToken> {
+    if mode.contains("allow") {
+        Some(ColorToken::ERROR)
+    } else if mode.contains("deny") || mode.contains("read") {
+        Some(ColorToken::ACCENT)
+    } else if mode.contains("ask") || mode.contains("plan") {
+        None
+    } else {
+        Some(ColorToken::WARNING)
     }
 }
 
@@ -513,23 +542,23 @@ fn icon_circle(name: &'static str, tint: ColorToken, side: f32) -> Element<Panel
         .height(px(side))
         .align_items(Align::Center)
         .justify_content(Justify::Center)
-        .background(ColorToken::SURFACE_HOVER)
-        .corner_radius(side / 2.0)
-        .child(icon(name, tint, side * 0.55))
+        .background(KAGE_FILL)
+        .corner_radius(7.0)
+        .child(icon(name, tint, 14.0))
 }
 
-/// The surface every popover draws on: a raised panel with a hairline
-/// border, like the egui card the pickers used.
-fn card(width: f32, accessible: &'static str) -> Element<Panel> {
+/// The surface every popover draws on: a hairline-bordered card of
+/// `fill`, like the egui picker card. The padding is the caller's, so
+/// the mode card can sit flush on its border as the reference does.
+fn card(fill: ColorToken, width: f32, accessible: &'static str) -> Element<Panel> {
     panel()
         .column()
         .width(px(width))
         .max_height(px(680.0))
-        .padding(px(5.0))
-        .background(ColorToken::SURFACE)
+        .background(fill)
         .border(1.0)
         .border_color(ColorToken::BORDER)
-        .corner_radius(12.0)
+        .corner_radius(CARD_RADIUS)
         .accessible_label(accessible)
 }
 
@@ -549,12 +578,10 @@ fn search_field_with_tail(
         })
         .align_items(Align::Center)
         .padding_xy(Size {
-            width: 8.0,
+            width: 12.0,
             height: 0.0,
         })
-        .background(ColorToken::SURFACE_HOVER)
-        .corner_radius(6.0)
-        .child(icon("search", ColorToken::TEXT_MUTED, 14.0))
+        .child(icon("search", KAGE_FAINT, 14.0))
         .child(
             text_input(query)
                 .placeholder(hint)
@@ -571,7 +598,7 @@ fn search_field_with_tail(
 fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
     panel()
         .padding_xy(Size {
-            width: 6.0,
+            width: 5.0,
             height: 2.0,
         })
         .border(1.0)
@@ -580,19 +607,49 @@ fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
         .child(
             label(text)
                 .text_size(10.0)
-                .text_color(ColorToken::TEXT_MUTED),
+                .family(FontFamily::from(GenericFamily::Monospace))
+                .text_color(KAGE_FAINT),
+        )
+}
+
+/// The on/off pill a plus-menu toggle carries: accent when on, plain
+/// fill when off.
+fn onoff_chip(on: bool) -> Element<Panel> {
+    panel()
+        .padding_xy(Size {
+            width: 8.0,
+            height: 3.0,
+        })
+        .background(if on { KAGE_ACCENT_SOFT } else { KAGE_FILL })
+        .corner_radius(999.0)
+        .child(
+            label(if on { "on" } else { "off" })
+                .text_size(11.0)
+                .family(FontFamily::from(GenericFamily::Monospace))
+                .text_color(if on { KAGE_ACCENT } else { KAGE_FAINT }),
         )
 }
 
 /// A small muted section header, in uppercase.
 fn section_label(text: impl Into<Value<String>>) -> Element<smudge::text::Label> {
     label(text)
-        .text_size(10.0)
+        .text_size(11.0)
         .weight(FontWeight::SEMI_BOLD)
-        .text_color(ColorToken::TEXT_MUTED)
+        .text_color(KAGE_FAINT)
 }
 
-/// One icon-and-text list row: a circular glyph, a bold label over its
+/// The fixed metrics one list row draws with: its height, its side
+/// padding and the tint of its name, plain ink when `None`.
+struct RowMetrics {
+    /// The row's height in logical pixels.
+    height: f32,
+    /// The padding between the row's edge and its content.
+    pad_x: f32,
+    /// The name's tint, when the row paints it in a mode's tone.
+    name_tint: Option<ColorToken>,
+}
+
+/// One icon-and-text list row: a circular glyph, a label over its
 /// muted description, and a trailing element (key cap, star or dots).
 fn list_row(
     icon_name: &'static str,
@@ -600,25 +657,29 @@ fn list_row(
     label_text: impl Into<Value<String>>,
     description: impl Into<Value<String>>,
     highlighted: impl Fn() -> bool + 'static,
-    height: f32,
+    metrics: RowMetrics,
     tail: impl IntoElement,
 ) -> Element<Panel> {
+    let mut name = label(label_text).text_size(13.0);
+    if let Some(tint) = metrics.name_tint {
+        name = name.text_color(tint);
+    }
     panel()
         .row()
         .width(pct(100.0))
-        .height(px(height))
+        .height(px(metrics.height))
         .gap(Size {
             width: 10.0,
             height: 0.0,
         })
         .align_items(Align::Center)
         .padding_xy(Size {
-            width: ROW_PAD,
+            width: metrics.pad_x,
             height: 0.0,
         })
         .background(move || picker_row_fill(highlighted()))
         .hover(|style| style.background(ColorToken::SURFACE_HOVER))
-        .corner_radius(7.0)
+        .corner_radius(ROW_RADIUS)
         .child(icon_circle(icon_name, tint, 26.0))
         .child(
             column()
@@ -626,15 +687,11 @@ fn list_row(
                     width: 0.0,
                     height: 2.0,
                 })
-                .child(
-                    label(label_text)
-                        .weight(FontWeight::SEMI_BOLD)
-                        .text_size(12.0),
-                )
+                .child(name)
                 .child(
                     label(description)
-                        .text_size(10.5)
-                        .text_color(ColorToken::TEXT_MUTED),
+                        .text_size(11.5)
+                        .text_color(KAGE_FAINT),
                 ),
         )
         .child(spacer().grow(1.0))
@@ -687,7 +744,7 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     let mut list = column()
         .gap(Size {
             width: 0.0,
-            height: 4.0,
+            height: 0.0,
         })
         .width(pct(100.0))
         .child(section_label("ATTACH"));
@@ -702,21 +759,36 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             "Commands" => Some("/"),
             _ => None,
         };
+        // Files has no store behind it yet, so its row draws faint the
+        // way the reference dims a row it cannot answer.
+        let metrics = if item.label == "Files" {
+            RowMetrics {
+                height: PLUS_ROW_H,
+                pad_x: 7.0,
+                name_tint: Some(KAGE_FAINT),
+            }
+        } else {
+            RowMetrics {
+                height: PLUS_ROW_H,
+                pad_x: 7.0,
+                name_tint: None,
+            }
+        };
         list = list.child(
             panel()
                 .width(pct(100.0))
-                .height(px(LIST_ROW_H))
+                .height(px(PLUS_ROW_H))
                 .padding(px(0.0))
                 .accessible_label(item.label)
                 .focusable()
-                .corner_radius(7.0)
+                .corner_radius(ROW_RADIUS)
                 .child(list_row(
                     item.icon,
                     ColorToken::TEXT_MUTED,
                     item.label,
                     item.description,
                     || false,
-                    LIST_ROW_H,
+                    metrics,
                     keycap(item.keycap),
                 ))
                 .on_press(move || {
@@ -753,26 +825,38 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         let goal_open = state.goal_dialog_open.clone();
         let swarm_open = state.swarm_dialog_open.clone();
         let label = item.label;
+        let on = match label {
+            "Plan" => plan_on,
+            "Swarm" => swarm_on,
+            _ => false,
+        };
+        let tail = if item.keycap.is_empty() {
+            row().into_any()
+        } else if item.keycap == "on" || item.keycap == "off" {
+            onoff_chip(on).into_any()
+        } else {
+            keycap(item.keycap).into_any()
+        };
         list = list.child(
             panel()
                 .width(pct(100.0))
-                .height(px(LIST_ROW_H))
+                .height(px(PLUS_ROW_H))
                 .padding(px(0.0))
                 .accessible_label(label)
                 .focusable()
-                .corner_radius(7.0)
+                .corner_radius(ROW_RADIUS)
                 .child(list_row(
                     item.icon,
                     ColorToken::TEXT_MUTED,
                     item.label,
                     item.description,
                     || false,
-                    LIST_ROW_H,
-                    if item.keycap.is_empty() {
-                        row().into_any()
-                    } else {
-                        keycap(item.keycap).into_any()
+                    RowMetrics {
+                        height: PLUS_ROW_H,
+                        pad_x: 7.0,
+                        name_tint: None,
                     },
+                    tail,
                 ))
                 .on_press(move || {
                     match label {
@@ -803,12 +887,24 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         );
     }
 
-    card(PLUS_W, "Attach").child(list)
+    card(KAGE_MENU, PLUS_W, "Attach")
+        .padding(px(LIST_PAD))
+        .gap(Size {
+            width: 0.0,
+            height: 0.0,
+        })
+        .child(list)
 }
 
 /// The permission mode picker: a search field over the advertised modes,
 /// with the active one marked and each row setting the permission.
 pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElement {
+    // The reference sets its search field's query in the 13px face, so
+    // the picker's text reads it from the ambient style.
+    provide_text_style(TextStyle {
+        size: 13.0,
+        ..current_text_style()
+    });
     let store = Rc::clone(&state.store);
     let query = state.picker_query.clone();
     let options = store.borrow().composer_option("mode");
@@ -866,7 +962,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             let name = choice.name.clone();
             let description = choice.description.clone().unwrap_or_default();
             let is_active = value == active;
-            let tint = mode_token(&value);
+            let ink = mode_ink(&value);
             let picked = Rc::clone(&picked_store);
             let picked_close = picked_close.clone();
             let picked_focus = picked_focus.clone();
@@ -881,17 +977,21 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                 .padding(px(0.0))
                 .accessible_label(name.clone())
                 .focusable()
-                .corner_radius(7.0)
+                .corner_radius(ROW_RADIUS)
                 .reveal(move || {
                     (row_reveal.get() == index).then(|| Rect::new(0.0, 0.0, 1.0, MODE_ROW_H))
                 })
                 .child(list_row(
                     icon_name,
-                    tint,
+                    ink.unwrap_or(ColorToken::TEXT_MUTED),
                     name.clone(),
                     description,
                     move || row_highlight.get() == index,
-                    MODE_ROW_H,
+                    RowMetrics {
+                        height: MODE_ROW_H,
+                        pad_x: ROW_PAD,
+                        name_tint: ink,
+                    },
                     row()
                         .gap(Size {
                             width: 10.0,
@@ -917,6 +1017,10 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         },
     )
     .column()
+    .gap(Size {
+        width: 0.0,
+        height: 0.0,
+    })
     .width(pct(100.0));
 
     // The keys the picker answers while its query holds the keyboard: the
@@ -973,22 +1077,25 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             let mut grid = grid([Track::Fr(1.0), Track::Fr(1.0), Track::Fr(1.0)])
                 .width(pct(100.0))
                 .gap(Size {
-                    width: 6.0,
-                    height: 4.0,
+                    width: 0.0,
+                    height: 0.0,
                 });
             for (kind, word, tint) in policy_grid(&mode) {
                 grid = grid.child(
                     column()
                         .gap(Size {
                             width: 0.0,
-                            height: 1.0,
+                            height: 2.0,
                         })
                         .child(
-                            label(kind)
-                                .text_size(9.0)
-                                .text_color(ColorToken::TEXT_MUTED),
+                            label(kind).text_size(10.5).text_color(KAGE_FAINT),
                         )
-                        .child(label(word).text_size(10.5).text_color(tint)),
+                        .child(
+                            label(word)
+                                .text_size(12.0)
+                                .family(FontFamily::from(GenericFamily::Monospace))
+                                .text_color(tint),
+                        ),
                 );
             }
             grid
@@ -996,10 +1103,10 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
     )
     .width(pct(100.0));
 
-    card(MODE_W, "Permission mode")
+    card(KAGE_BG, MODE_W, "Permission mode")
         .gap(Size {
             width: 0.0,
-            height: 4.0,
+            height: 0.0,
         })
         .child(search_field_with_tail(
             query.clone(),
@@ -1007,15 +1114,19 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             keycap("Shift Tab"),
             on_key,
         ))
-        .child(separator())
+        .child(separator().background(KAGE_SUBTLE))
         .child(
             scroll(
                 column()
                     .gap(Size {
                         width: 0.0,
-                        height: 2.0,
+                        height: 0.0,
                     })
                     .width(pct(100.0))
+                    .padding_xy(Size {
+                        width: LIST_PAD,
+                        height: 0.0,
+                    })
                     .child(column().width(pct(100.0)).child(list))
                     .child(show(
                         {
@@ -1029,27 +1140,35 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                                     .unwrap_or(true)
                             }
                         },
-                        || label("no modes match").text_color(ColorToken::TEXT_MUTED),
+                        || {
+                            label("no modes match")
+                                .text_size(12.0)
+                                .text_color(KAGE_FAINT)
+                        },
                     )),
             )
             .height(px(MODE_LIST_H)),
         )
-        .child(separator())
+        .child(separator().background(KAGE_SUBTLE))
         .child(
             column()
                 .gap(Size {
                     width: 0.0,
-                    height: 6.0,
+                    height: 8.0,
                 })
-                .padding_xy(Size {
-                    width: 12.0,
-                    height: 0.0,
+                .padding(px(12.0))
+                .background(KAGE_FILL)
+                .corner_radii(Corners {
+                    top_left: 0.0,
+                    top_right: 0.0,
+                    bottom_right: CARD_RADIUS,
+                    bottom_left: CARD_RADIUS,
                 })
                 .child(policy)
                 .child(
                     label(POLICY_NOTE)
-                        .text_size(10.5)
-                        .text_color(ColorToken::TEXT_MUTED),
+                        .text_size(11.5)
+                        .text_color(KAGE_MUTED),
                 ),
         )
 }
@@ -1149,6 +1268,8 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
     let rows_close = close.clone();
     let rows_focus = state.composer_focus.clone();
     let empty_choices = model_choices.clone();
+    let foot_choices = model_choices.clone();
+    let foot_current = current.clone();
     let list = for_each(
         move || {
             let mut seen = std::collections::HashSet::new();
@@ -1165,11 +1286,16 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
         move |(index, choice, header)| {
             let id = choice.id.clone();
             let name = choice.name.clone();
-            let short_id = model_short_id(&id).to_owned();
+            let mut detail = model_short_id(&id).to_owned();
+            if choice.images {
+                detail.push_str(" \u{b7} reads images");
+            }
             let tile = provider_tile(&choice.provider);
             let provider_header = choice.provider.to_uppercase();
             let is_current = id == current;
             let is_starred = starred.iter().any(|star| star == &id);
+            let cost = choice.cost.map(|(input, output)| format!("${input:.1}/${output:.1}"));
+            let window = choice.context.map(window_size);
             let star_store = Rc::clone(&rows_store);
             let star_id = id.clone();
             let choose_store = Rc::clone(&choose_store);
@@ -1181,13 +1307,13 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             let star_name = star_label(&name, is_starred);
             let row = panel()
                 .width(pct(100.0))
-                .height(px(LIST_ROW_H))
+                .height(px(MODEL_ROW_H))
                 .padding(px(0.0))
                 .accessible_label(name.clone())
                 .focusable()
-                .corner_radius(7.0)
+                .corner_radius(ROW_RADIUS)
                 .reveal(move || {
-                    (row_reveal.get() == index).then(|| Rect::new(0.0, 0.0, 1.0, LIST_ROW_H))
+                    (row_reveal.get() == index).then(|| Rect::new(0.0, 0.0, 1.0, MODEL_ROW_H))
                 })
                 .on_hover(move |over| {
                     if over {
@@ -1198,7 +1324,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                     panel()
                         .row()
                         .width(pct(100.0))
-                        .height(px(LIST_ROW_H))
+                        .height(px(MODEL_ROW_H))
                         .gap(Size {
                             width: 10.0,
                             height: 0.0,
@@ -1210,22 +1336,20 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                         })
                         .background(move || picker_row_fill(row_highlight.get() == index))
                         .hover(|style| style.background(ColorToken::SURFACE_HOVER))
-                        .corner_radius(7.0)
+                        .corner_radius(ROW_RADIUS)
                         .child(
                             panel()
-                                .width(px(24.0))
-                                .height(px(24.0))
+                                .width(px(22.0))
+                                .height(px(22.0))
                                 .align_items(Align::Center)
                                 .justify_content(Justify::Center)
-                                .background(ColorToken::SURFACE_HOVER)
-                                .border(1.0)
-                                .border_color(ColorToken::BORDER)
-                                .corner_radius(4.0)
+                                .background(KAGE_FILL)
+                                .corner_radius(6.0)
                                 .child(
                                     label(tile)
                                         .text_size(10.0)
-                                        .weight(FontWeight::SEMI_BOLD)
-                                        .text_color(ColorToken::TEXT_MUTED),
+                                        .family(FontFamily::from(GenericFamily::Monospace))
+                                        .text_color(KAGE_MUTED),
                                 ),
                         )
                         .child(
@@ -1237,37 +1361,21 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                 .child(
                                     row()
                                         .gap(Size {
-                                            width: 5.0,
+                                            width: 4.0,
                                             height: 0.0,
                                         })
                                         .align_items(Align::Center)
-                                        .child(
-                                            label(name.clone())
-                                                .weight(FontWeight::SEMI_BOLD)
-                                                .text_size(12.0),
-                                        )
+                                        .child(label(name.clone()).text_size(13.0))
                                         .child(show(
                                             move || is_current,
-                                            || icon("check", ColorToken::ACCENT, 12.0),
+                                            || icon("check", ColorToken::ACCENT, 13.0),
                                         )),
                                 )
                                 .child(
-                                    row()
-                                        .gap(Size {
-                                            width: 5.0,
-                                            height: 0.0,
-                                        })
-                                        .align_items(Align::Center)
-                                        .child(
-                                            label(short_id)
-                                                .text_size(10.5)
-                                                .text_color(ColorToken::TEXT_MUTED),
-                                        )
-                                        .children(model_meta(&choice).into_iter().map(|chip| {
-                                            label(chip)
-                                                .text_size(9.5)
-                                                .text_color(ColorToken::TEXT_MUTED)
-                                        })),
+                                    label(detail)
+                                        .text_size(11.0)
+                                        .family(FontFamily::from(GenericFamily::Monospace))
+                                        .text_color(KAGE_FAINT),
                                 ),
                         )
                         .child(spacer().grow(1.0))
@@ -1280,15 +1388,32 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                                 .accessible_label(star_name)
                                 .child(icon(
                                     if is_starred { "star-fill" } else { "star" },
-                                    if is_starred {
-                                        ColorToken::WARNING
-                                    } else {
-                                        ColorToken::TEXT_MUTED
-                                    },
-                                    14.0,
+                                    if is_starred { KAGE_WARN } else { KAGE_GHOST },
+                                    12.0,
                                 ))
                                 .on_press(move || star_store.borrow_mut().toggle_star(&star_id)),
-                        ),
+                        )
+                        .children(cost.map(|cost| {
+                            label(cost)
+                                .text_size(11.0)
+                                .family(FontFamily::from(GenericFamily::Monospace))
+                                .text_color(KAGE_FAINT)
+                        }))
+                        .children(window.map(|window| {
+                            panel()
+                                .padding_xy(Size {
+                                    width: 6.0,
+                                    height: 3.0,
+                                })
+                                .background(KAGE_FILL)
+                                .corner_radius(5.0)
+                                .child(
+                                    label(window)
+                                        .text_size(10.5)
+                                        .family(FontFamily::from(GenericFamily::Monospace))
+                                        .text_color(KAGE_MUTED),
+                                )
+                        })),
                 )
                 .on_press(move || {
                     choose_store.borrow_mut().set_option("model", &id);
@@ -1298,17 +1423,30 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             column()
                 .gap(Size {
                     width: 0.0,
-                    height: 2.0,
+                    height: 0.0,
                 })
                 .width(pct(100.0))
                 .child(show(
                     move || header,
-                    move || section_label(provider_header.clone()),
+                    move || {
+                        section_label(provider_header.clone()).padding_edges(
+                            smudge::core::style::Edges {
+                                top: 6.0,
+                                right: 9.0,
+                                bottom: 3.0,
+                                left: 9.0,
+                            },
+                        )
+                    },
                 ))
                 .child(row)
         },
     )
     .column()
+    .gap(Size {
+        width: 0.0,
+        height: 0.0,
+    })
     .width(pct(100.0));
 
     let loading = catalog.is_none() && option.is_none();
@@ -1320,66 +1458,72 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             } else {
                 "No models match"
             })
-            .text_color(ColorToken::TEXT_MUTED)
+            .text_size(13.0)
+            .text_color(KAGE_FAINT)
+            .padding(px(14.0))
         },
     );
 
     // The thinking foot: two side-by-side segments, a note and a button.
     let thinking_store = Rc::clone(&store);
     let mut think_row = row().width(pct(100.0)).gap(Size {
-        width: 6.0,
+        width: 2.0,
         height: 0.0,
     });
     if let Some(option) = &thinking {
         for choice in &option.options {
             let value = choice.value.clone();
             let on = value == level;
+            let enabled = value == "default"
+                || level_accepted(&foot_choices(), &foot_current, &value);
             let label_text = level_label(choice);
             let store = Rc::clone(&thinking_store);
             let value_for_press = value.clone();
-            think_row = think_row.child(
-                button("")
-                    .grow(1.0)
-                    .height(px(28.0))
-                    .padding(px(0.0))
-                    .background(if on {
-                        ColorToken::SURFACE_HOVER
-                    } else {
-                        ColorToken::SURFACE
-                    })
-                    .corner_radius(6.0)
-                    .accessible_label(label_text.clone())
-                    .child(
-                        label(label_text)
-                            .weight(if on {
-                                FontWeight::SEMI_BOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_size(11.0),
-                    )
-                    .on_press(move || {
-                        store.borrow_mut().set_option("thinking", &value_for_press);
-                    }),
-            );
+            let ink = if on {
+                KAGE_INK_STRONG
+            } else if enabled {
+                KAGE_MUTED
+            } else {
+                KAGE_FAINT
+            };
+            let mut segment = button("")
+                .grow(1.0)
+                .height(px(24.0))
+                .padding(px(0.0))
+                .background(if on { KAGE_RAISED } else { KAGE_FILL })
+                .corner_radius(6.0)
+                .accessible_label(label_text.clone())
+                .child(label(label_text).text_size(12.0).text_color(ink));
+            if enabled && !on {
+                segment = segment.on_press(move || {
+                    store.borrow_mut().set_option("thinking", &value_for_press);
+                });
+            }
+            think_row = think_row.child(segment);
         }
     }
     let manage_close = close.clone();
     let manage_settings = state.settings_open.clone();
     let manage_section = state.settings_section.clone();
     let manage = button("")
-        .height(px(28.0))
         .align_self(Align::Start)
-        .gap(Size {
-            width: 6.0,
-            height: 0.0,
+        .padding_xy(Size {
+            width: 9.0,
+            height: 5.0,
         })
-        .align_items(Align::Center)
-        .background(ColorToken::SURFACE_HOVER)
-        .corner_radius(6.0)
+        .background(KAGE_FILL)
+        .corner_radius(8.0)
         .accessible_label("Manage providers")
-        .child(icon("settings", ColorToken::TEXT_MUTED, 14.0))
-        .child(label("Manage providers").text_size(11.0))
+        .child(
+            row()
+                .gap(Size {
+                    width: 6.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .child(icon("settings", KAGE_MUTED, 12.0))
+                .child(label("Manage providers").text_size(12.0)),
+        )
         .on_press(move || {
             manage_close.set(false);
             // The provider rows and their forms live on the Providers page.
@@ -1387,10 +1531,11 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             manage_settings.set(true);
         });
 
-    card(MODEL_W, "Models")
+    card(KAGE_BG, MODEL_W, "Models")
+        .padding(px(LIST_PAD))
         .gap(Size {
             width: 0.0,
-            height: 4.0,
+            height: 0.0,
         })
         .child(search_field_with_tail(
             query,
@@ -1398,39 +1543,45 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
             row(),
             on_key,
         ))
-        .child(separator())
+        .child(separator().background(KAGE_SUBTLE))
         .child(
-            column()
-                .height(px(PICKER_LIST_H))
-                .child(scroll(list))
-                .child(empty),
+            scroll(
+                column()
+                    .gap(Size {
+                        width: 0.0,
+                        height: 0.0,
+                    })
+                    .width(pct(100.0))
+                    .padding_xy(Size {
+                        width: LIST_PAD,
+                        height: 0.0,
+                    })
+                    .child(list)
+                    .child(empty),
+            )
+            .height(px(PICKER_LIST_H)),
         )
-        .child(separator())
+        .child(separator().background(KAGE_SUBTLE))
         .child(
             column()
                 .gap(Size {
                     width: 0.0,
-                    height: 6.0,
+                    height: 8.0,
                 })
-                .padding_xy(Size {
-                    width: 10.0,
-                    height: 0.0,
-                })
+                .padding(px(12.0))
                 .child(
                     row()
                         .gap(Size {
-                            width: 6.0,
+                            width: 8.0,
                             height: 0.0,
                         })
                         .align_items(Align::Center)
-                        .child(icon("lightbulb", ColorToken::TEXT_MUTED, 14.0))
-                        .child(label("Thinking level").text_size(11.0)),
+                        .child(icon("lightbulb", KAGE_MUTED, 12.0))
+                        .child(label("Thinking level").text_size(12.0).text_color(KAGE_MUTED)),
                 )
                 .child(think_row)
                 .child(
-                    label(CACHE_NOTE)
-                        .text_size(10.0)
-                        .text_color(ColorToken::TEXT_MUTED),
+                    label(CACHE_NOTE).text_size(11.0).text_color(KAGE_FAINT),
                 )
                 .child(manage),
         )

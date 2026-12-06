@@ -146,7 +146,7 @@ pub fn theme_with(name: &str, dark: bool) -> Theme {
     set(&mut theme, ColorToken::BORDER, role(name, "line"));
     set(&mut theme, ColorToken::LINK, role(name, "info"));
     set(&mut theme, ColorToken::FOCUS_RING, role(name, "accent_bd"));
-    set(&mut theme, ColorToken::BACKDROP, Color::rgba(0, 0, 0, 77));
+    set(&mut theme, ColorToken::BACKDROP, Color::rgba(0, 0, 0, 115));
     set(&mut theme, ColorToken::ERROR, role(name, "danger"));
     set(&mut theme, ColorToken::SUCCESS, role(name, "ok"));
     set(&mut theme, ColorToken::INFO, role(name, "info"));

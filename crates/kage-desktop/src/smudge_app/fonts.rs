@@ -32,7 +32,7 @@ const FACES: [&[u8]; 15] = [
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KageFonts {
     /// The family used for the interface and ordinary prose.
-    pub ui: Option<String>,
+    pub body: Option<String>,
     /// The family used for headings and display text.
     pub display: Option<String>,
     /// The family used for code and other monospaced text.
@@ -41,11 +41,10 @@ pub struct KageFonts {
 
 /// Registers all of kage's faces on this thread and selects their families.
 ///
-/// Inter becomes the first choice of sans serif and system UI, and JetBrains
-/// Mono of monospace. Schibsted Grotesk is reported so a view can name it
-/// explicitly; it is not made a default. Register on the thread that runs
-/// the window, once: the text system keeps the font data for the thread's
-/// lifetime.
+/// Schibsted Grotesk becomes the first choice of sans serif and system UI,
+/// with Inter behind it, and JetBrains Mono of monospace. Register on the
+/// thread that runs the window, once: the text system keeps the font data
+/// for the thread's lifetime.
 ///
 /// # Errors
 ///
@@ -55,20 +54,26 @@ pub struct KageFonts {
 pub fn register_kage_fonts() -> Result<KageFonts, FontError> {
     TextSystem::with(|system| {
         let mut fonts = KageFonts::default();
+        let mut inter = None;
         for bytes in FACES {
             for family in system.register_font(bytes)? {
-                if family.starts_with("Inter") && fonts.ui.is_none() {
-                    fonts.ui = Some(family.clone());
+                if family.starts_with("Inter") && inter.is_none() {
+                    inter = Some(family.clone());
                 } else if family.starts_with("JetBrains") && fonts.mono.is_none() {
                     fonts.mono = Some(family.clone());
-                } else if family.starts_with("Schibsted") && fonts.display.is_none() {
+                } else if family.starts_with("Schibsted") && fonts.body.is_none() {
+                    fonts.body = Some(family.clone());
                     fonts.display = Some(family.clone());
                 }
             }
         }
-        if let Some(ui) = fonts.ui.as_deref() {
-            system.prefer_family(GenericFamily::SansSerif, ui)?;
-            system.prefer_family(GenericFamily::SystemUi, ui)?;
+        if let Some(body) = fonts.body.as_deref() {
+            for generic in [GenericFamily::SansSerif, GenericFamily::SystemUi] {
+                if let Some(inter) = inter.as_deref() {
+                    system.prefer_family(generic, inter)?;
+                }
+                system.prefer_family(generic, body)?;
+            }
         }
         if let Some(mono) = fonts.mono.as_deref() {
             system.prefer_family(GenericFamily::Monospace, mono)?;

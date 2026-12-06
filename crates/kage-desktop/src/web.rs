@@ -233,10 +233,10 @@ mod wasm {
     /// and ends on the shared [`root_view`].
     fn build(state: Rc<AppState>, handshake: Handshake) -> impl IntoElement {
         let ui_family = match fonts::register_kage_fonts() {
-            Ok(fonts) => fonts.ui.unwrap_or_else(|| "Inter".to_owned()),
+            Ok(fonts) => fonts.body.unwrap_or_else(|| "Schibsted Grotesk".to_owned()),
             Err(error) => {
                 crate::warn(&format!("could not register the bundled fonts: {error}"));
-                "Inter".to_owned()
+                "Schibsted Grotesk".to_owned()
             }
         };
         match theme::code_theme() {

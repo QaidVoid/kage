@@ -7,7 +7,8 @@ use std::time::Duration;
 use kage_client::ToolCallItem;
 use kage_client::wire::{ToolCallStatus, ToolKind};
 use kage_desktop::smudge_app::brand::{MARK_SHADOW_BYTES, icon_bytes, icon_path};
-use kage_desktop::smudge_app::composer::{COMPOSER_BORDER, COMPOSER_MAX_WIDTH};
+use kage_desktop::smudge_app::composer::{COMPOSER_BORDER_FOCUS, COMPOSER_BORDER_IDLE, COMPOSER_MAX_WIDTH};
+use kage_desktop::smudge_app::kage_palette;
 use kage_desktop::smudge_app::sidebar::{NEW_KEYCAP, SEARCH_KEYCAP};
 use kage_desktop::smudge_app::topbar::{CRUMB_SEPARATOR, TOPBAR_HEIGHT, breadcrumb};
 use kage_desktop::smudge_app::transcript::{thinking_label, tool_card_title, tool_icon_name};
@@ -122,8 +123,25 @@ fn composer_max_width_matches_the_reference() {
     // The egui crop's column sits in this band; the exact value above is
     // the one it settled on.
     const _: () = assert!(COMPOSER_MAX_WIDTH >= 760.0 && COMPOSER_MAX_WIDTH <= 780.0);
-    assert_eq!(COMPOSER_BORDER.a, 110, "the accent border is low-opacity");
-    assert_eq!(COMPOSER_BORDER.r, 242);
+}
+
+#[test]
+fn the_composer_border_names_two_theme_roles_by_state() {
+    // The idle line is the muted composer line; the focused one is the
+    // accent-tinted focus line. Both are theme tokens, so a theme switch
+    // recolors them, and they never share a role.
+    assert_eq!(COMPOSER_BORDER_IDLE.0, "kage_composer_line");
+    assert_eq!(COMPOSER_BORDER_FOCUS.0, "kage_composer_focus_line");
+    assert_ne!(COMPOSER_BORDER_IDLE.0, COMPOSER_BORDER_FOCUS.0);
+    for theme in ["kage-shadow", "kage-dawn", "kimi-dark", "kimi-light"] {
+        let idle = kage_palette::color(theme, "composer_line").expect("the idle role exists");
+        let focus =
+            kage_palette::color(theme, "composer_focus_line").expect("the focus role exists");
+        assert_ne!(
+            idle, focus,
+            "{theme} gives the two border states different colors"
+        );
+    }
 }
 
 #[test]

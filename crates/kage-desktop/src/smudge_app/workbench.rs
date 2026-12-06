@@ -10,6 +10,7 @@ use kage_client::wire::{
 use kage_client::{Session, Subagent, ToolCallItem, TranscriptItem};
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
+use smudge::core::window::Cursor;
 use smudge::markdown::{diff_view, diff_view_from_unified};
 use smudge::prelude::*;
 use smudge::text::FontFamily;
@@ -850,6 +851,7 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
             .focusable()
             .accessible_label(entry.path.clone())
             .accessible_selected(on)
+            .cursor(Cursor::Pointer)
             .on_press(move || selected.set(Some(id.clone())))
             .child(faint_icon(
                 if entry.created { "file-plus" } else { "file" },
@@ -870,10 +872,13 @@ fn changes_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> A
     let open_store = Rc::clone(&state.store);
     let open_path = path.clone();
     let tab = state.tab.clone();
-    let bar = path_bar(&path, "file-diff").child(ghost("Open file").on_press(move || {
-        open_store.borrow_mut().fs_read(&open_path);
-        tab.set(1);
-    }));
+    let bar =
+        path_bar(&path, "file-diff").child(ghost("Open file").cursor(Cursor::Pointer).on_press(
+            move || {
+                open_store.borrow_mut().fs_read(&open_path);
+                tab.set(1);
+            },
+        ));
     list = list.child(spacer().height(px(8.0))).child(bar);
     if let Some(call) = find_call(store, session, &chosen.call_id) {
         list = list.child(diff_content(call));
@@ -933,7 +938,7 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
                 band = band.child(label("\u{2026}").text_color(KAGE_FAINT));
             }
             if !folder || unlisted {
-                band = band.focusable().on_press(move || {
+                band = band.focusable().cursor(Cursor::Pointer).on_press(move || {
                     let mut store = entry_store.borrow_mut();
                     if unlisted {
                         store.fs_list(&path);
@@ -963,6 +968,7 @@ fn files_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> Any
             .focusable()
             .accessible_label("Mention in composer")
             .child(super::controls::icon("at-sign", 13.0, || KAGE_MUTED))
+            .cursor(Cursor::Pointer)
             .on_press(move || {
                 let mut text = draft.read(ToString::to_string);
                 if !text.is_empty() && !text.ends_with(char::is_whitespace) {
@@ -1048,7 +1054,9 @@ fn agent_live(agent: &Subagent) -> bool {
 
 fn stop_agent(state: &WorkbenchHandles, id: String) -> impl IntoElement + use<> {
     let store = Rc::clone(&state.store);
-    ghost("Stop").on_press(move || store.borrow_mut().cancel_session(&id))
+    ghost("Stop")
+        .cursor(Cursor::Pointer)
+        .on_press(move || store.borrow_mut().cancel_session(&id))
 }
 
 fn agents_body(
@@ -1067,7 +1075,11 @@ fn agents_body(
             .padding_edges(insets(6.0, 8.0))
             .align_items(Align::Center)
             .gap(Size::new(8.0, 0.0))
-            .child(ghost("\u{2190} Agents").on_press(move || back.set(None)))
+            .child(
+                ghost("\u{2190} Agents")
+                    .cursor(Cursor::Pointer)
+                    .on_press(move || back.set(None)),
+            )
             .child(
                 label(name)
                     .weight(FontWeight::SEMI_BOLD)
@@ -1121,6 +1133,7 @@ fn agents_body(
                 } else {
                     ColorValue::from(Color::TRANSPARENT)
                 })
+                .cursor(Cursor::Pointer)
                 .on_press(move || filter.set(next)),
         );
     }
@@ -1147,6 +1160,7 @@ fn agents_body(
             .role(Role::Button)
             .focusable()
             .accessible_label(name.clone())
+            .cursor(Cursor::Pointer)
             .on_press(move || {
                 store.borrow_mut().load_child(&open);
                 pinned.set(Some(open.clone()));
@@ -1261,6 +1275,7 @@ fn terminal_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> 
             .role(Role::Button)
             .accessible_label(line.command.clone())
             .accessible_expanded(open.clone())
+            .cursor(Cursor::Pointer)
             .on_press(move || {
                 folds.update(|set| {
                     if !set.remove(&key) {

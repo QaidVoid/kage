@@ -10,16 +10,26 @@ use std::time::Duration;
 
 use kage_client::wire::NoticeTone;
 use kage_client::{Session, TranscriptItem};
-use smudge::core::element::{Layer, Placement};
+use smudge::core::element::{Layer, Placement, Value};
 use smudge::core::input::{Handled, Key};
+use smudge::core::style::Edges;
+use smudge::core::theme::ColorValue;
 use smudge::image::ImageSource;
 use smudge::prelude::*;
-use smudge::text::{TextAreaExt, TextDocument, text_area_document};
+use smudge::text::{
+    FontFamily, GenericFamily, TextAreaExt, TextDocument, text_area_document,
+};
 
 use super::StoreCell;
 use super::brand;
 use super::bridge::AppState;
 use super::detail::{TodoState, todos_of_call, todos_of_plan};
+use super::kage_palette::{
+    KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_ACCENT_SOFT, KAGE_COMPOSER_BG, KAGE_COMPOSER_FOCUS_LINE,
+    KAGE_COMPOSER_LINE, KAGE_DONE, KAGE_DONE_BD, KAGE_DONE_SOFT, KAGE_FAINT, KAGE_FILL_HOVER,
+    KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_MUTED, KAGE_SEND_BG, KAGE_SEND_BG_OFF,
+    KAGE_SEND_ICON, KAGE_SEND_ICON_OFF, KAGE_WARN, KAGE_WARN_SOFT,
+};
 use super::pickers::{
     PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
     toggle_picker,
@@ -54,15 +64,49 @@ pub const SWARM_CHIP: &str = "Swarm";
 /// The composer column's maximum width, matching the egui crop's ~768px.
 pub const COMPOSER_MAX_WIDTH: f32 = 768.0;
 
-/// The low-opacity accent border around the input box.
-pub const COMPOSER_BORDER: Color = Color::rgba(242, 166, 90, 110);
+/// The composer card's border while the field is idle: the theme's muted
+/// composer line.
+pub const COMPOSER_BORDER_IDLE: ColorToken = KAGE_COMPOSER_LINE;
+
+/// The composer card's border while the field holds the keyboard: the
+/// theme's accent-tinted composer focus line.
+pub const COMPOSER_BORDER_FOCUS: ColorToken = KAGE_COMPOSER_FOCUS_LINE;
+
+/// The composer card's corner radius, the egui composer's 16px.
+const COMPOSER_RADIUS: f32 = 16.0;
+
+/// The prompt field's insets inside the card, as the egui composer
+/// frames its text region.
+const FIELD_INSETS: Edges<f32> = Edges {
+    top: 26.0,
+    right: 20.0,
+    bottom: 4.0,
+    left: 20.0,
+};
+
+/// The toolbar row's insets under the field.
+const TOOLBAR_INSETS: Edges<f32> = Edges {
+    top: 6.0,
+    right: 8.0,
+    bottom: 8.0,
+    left: 8.0,
+};
+
+/// The prompt field's height floor, as the egui composer sets it.
+const FIELD_MIN_H: f32 = 30.0;
 
 /// The toolbar's height, the send circle's diameter.
 pub const SEND_D: f32 = 32.0;
-/// The side of the round plus and send buttons.
-pub const SQUARE_BTN: f32 = 28.0;
+/// The side of the round plus button.
+pub const SQUARE_BTN: f32 = 30.0;
+/// The height of the toolbar's pills.
+pub const PILL_H: f32 = 30.0;
 /// The gap between the toolbar's pills.
-pub const TOOLBAR_GAP: f32 = 8.0;
+pub const TOOLBAR_GAP: f32 = 4.0;
+/// The suggestion menu's tallest scroll, before it scrolls.
+pub const SUGGEST_MAX_H: f32 = 300.0;
+/// The height of one suggestion menu row.
+pub const SUGGEST_ROW_H: f32 = 34.0;
 
 /// How long the first Escape of an Esc-Esc interrupt stays armed.
 pub const ESC_WINDOW: Duration = Duration::from_millis(1500);
@@ -137,6 +181,90 @@ pub fn composer_hint(
     } else {
         "Ctrl Enter send  Enter newline".to_owned()
     }
+}
+
+/// One part of the key hint row: a key cap or a plain word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintPart {
+    /// A key cap naming one key chord, drawn with a hairline border.
+    Cap(&'static str),
+    /// A plain word after the caps, drawn faint.
+    Word(&'static str),
+    /// A word drawn in the warning tone, as the interrupt hint is.
+    Alert(&'static str),
+}
+
+/// The hint row's parts for the composer's state, in the egui hint line's
+/// order: the key caps and words of the key table, or the interrupt alert.
+#[must_use]
+pub fn hint_row(
+    enter_sends: bool,
+    running: bool,
+    steer_available: bool,
+    esc_armed: bool,
+) -> Vec<HintPart> {
+    if esc_armed {
+        return vec![HintPart::Alert("Press Esc again to interrupt")];
+    }
+    if !enter_sends {
+        return vec![
+            HintPart::Cap("Ctrl Enter"),
+            HintPart::Word(if running { "queue" } else { "send" }),
+            HintPart::Cap("Enter"),
+            HintPart::Word("newline"),
+        ];
+    }
+    if running {
+        let mut parts = vec![HintPart::Cap("Enter"), HintPart::Word("queue")];
+        if steer_available {
+            parts.push(HintPart::Cap("Ctrl Enter"));
+            parts.push(HintPart::Word("steer"));
+        } else {
+            parts.push(HintPart::Word("steering not advertised"));
+        }
+        parts.push(HintPart::Cap("Esc Esc"));
+        parts.push(HintPart::Word("interrupt"));
+        return parts;
+    }
+    vec![
+        HintPart::Cap("Enter"),
+        HintPart::Word("send"),
+        HintPart::Cap("Shift Enter"),
+        HintPart::Word("newline"),
+    ]
+}
+
+/// One key cap of the hint row: a 16px bordered chip around mono text, as
+/// the egui hint line draws its caps.
+fn hint_cap(text: &'static str) -> Element<Panel> {
+    panel()
+        .row()
+        .height(px(16.0))
+        .align_items(Align::Center)
+        .padding_xy(Size {
+            width: 5.0,
+            height: 0.0,
+        })
+        .border(1.0)
+        .border_color(KAGE_LINE)
+        .corner_radius(5.0)
+        .accessible_label(text)
+        .child(
+            label(text)
+                .text_size(11.0)
+                .family(FontFamily::from(GenericFamily::Monospace))
+                .text_color(KAGE_FAINT),
+        )
+}
+
+/// One word of the hint row, on the hint's own line, in `tone`.
+fn hint_word(text: &'static str, tone: ColorToken) -> Element<Panel> {
+    panel()
+        .row()
+        .height(px(18.0))
+        .align_items(Align::Center)
+        .accessible_label(text)
+        .child(label(text).text_size(11.0).text_color(tone))
 }
 
 /// The built-in slash command `text` names, as its name and arguments.
@@ -319,8 +447,9 @@ pub fn picked_text(value: &str, pick: &MenuPick) -> String {
     }
 }
 
-/// A Lucide icon tinted with a theme token, held in a fixed square box.
-fn icon(name: &'static str, tint: ColorToken, side: f32) -> impl IntoElement {
+/// A Lucide icon tinted with a theme token or a computed color, held in a
+/// fixed square box.
+fn icon(name: &'static str, tint: impl Into<Value<ColorValue>>, side: f32) -> impl IntoElement {
     let source: Rc<RefCell<Option<ImageSource>>> = Rc::new(RefCell::new(None));
     let make = {
         let source = Rc::clone(&source);
@@ -380,36 +509,36 @@ pub(crate) fn open_signal_from(shared: RwSignal<bool>) -> RwSignal<bool> {
     open
 }
 
-/// A small round pill, centered vertically, with a hairline border.
+/// A small round pill, centered vertically, in the egui toolbar's style:
+/// 30px tall, transparent until hovered, with no border.
 fn pill(child: impl IntoElement, accessible: &'static str) -> Element<Panel> {
     panel()
         .row()
-        .height(px(28.0))
+        .height(px(PILL_H))
         .gap(Size {
             width: 6.0,
             height: 0.0,
         })
         .align_items(Align::Center)
         .padding_xy(Size {
-            width: 8.0,
+            width: 9.0,
             height: 0.0,
         })
-        .background(ColorToken::SURFACE_HOVER)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .corner_radius(14.0)
+        .corner_radius(PILL_H / 2.0)
+        .hover(|patch| patch.background(KAGE_HOVER))
         .accessible_label(accessible)
         .child(child)
 }
 
 /// The slash and mention menu over the composer, one live list keyed by
 /// row title. An empty list draws nothing.
-fn suggestion_menu(state: &AppState) -> Element<ScrollView> {
-    let text = state.composer_text.clone();
+fn suggestion_menu(
+    text: RwSignal<TextDocument>,
+    store: Rc<StoreCell>,
+    tick: RwSignal<Vec<super::bridge::TranscriptRow>>,
+    asked: RwSignal<Option<String>>,
+) -> Element<ScrollView> {
     let item_text = text.clone();
-    let store = Rc::clone(&state.store);
-    let tick = state.transcript_rows.clone();
-    let asked = state.mention_asked.clone();
     let list = for_each(
         move || {
             let value = text.get().to_string();
@@ -443,7 +572,7 @@ fn suggestion_menu(state: &AppState) -> Element<ScrollView> {
             let pick = entry.pick.clone();
             let mut line = row()
                 .width(pct(100.0))
-                .height(px(30.0))
+                .height(px(SUGGEST_ROW_H))
                 .gap(Size {
                     width: 8.0,
                     height: 0.0,
@@ -458,21 +587,22 @@ fn suggestion_menu(state: &AppState) -> Element<ScrollView> {
                 .focusable()
                 .accessible_label(entry.title.clone())
                 .child(icon(entry.icon, ColorToken::TEXT_MUTED, 14.0))
-                .child(label(entry.title.clone()).text_size(12.0))
+                .child(
+                    label(entry.title.clone())
+                        .text_size(12.5)
+                        .family(FontFamily::from(GenericFamily::Monospace)),
+                )
                 .child(spacer().grow(1.0));
             if !entry.detail.is_empty() {
                 line = line.child(
                     label(entry.detail.clone())
-                        .text_size(10.0)
-                        .text_color(ColorToken::TEXT_MUTED),
+                        .text_size(11.0)
+                        .family(FontFamily::from(GenericFamily::Monospace))
+                        .text_color(KAGE_FAINT),
                 );
             }
             if let Some(badge) = entry.badge {
-                line = line.child(
-                    label(badge)
-                        .text_size(10.0)
-                        .text_color(ColorToken::TEXT_MUTED),
-                );
+                line = line.child(label(badge).text_size(11.0).text_color(KAGE_FAINT));
             }
             line.on_press(move || {
                 let next = picked_text(&text.get().to_string(), &pick);
@@ -485,7 +615,7 @@ fn suggestion_menu(state: &AppState) -> Element<ScrollView> {
         width: 0.0,
         height: 2.0,
     });
-    scroll(list).max_height(px(180.0))
+    scroll(list).max_height(px(SUGGEST_MAX_H))
 }
 
 /// Creates a handler for submitting the draft from the composer or shell.
@@ -619,7 +749,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let input = text_area_document(text.clone())
         .focus_target(&state.composer_focus)
         .placeholder(placeholder)
-        .min_lines(2)
+        .min_height(px(FIELD_MIN_H))
         .on_key_first(move |event| {
             if !event.pressed {
                 return Handled::No;
@@ -793,6 +923,101 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let stop_store = Rc::clone(&store);
     let send_running = button_running.clone();
     let send_empty = button_empty.clone();
+
+    // The border names the card's state, as the egui composer does: plan,
+    // then swarm, then focus, then rest.
+    let focused = RwSignal::new(false);
+    let border = {
+        let focused = focused.clone();
+        let store = Rc::clone(&store);
+        let tick = rows.clone();
+        move || {
+            let _ = tick.get();
+            let data = store.borrow();
+            let token = if data.plan_on() {
+                KAGE_ACCENT_BD
+            } else if data.swarm_on() {
+                KAGE_DONE_BD
+            } else if focused.get() {
+                COMPOSER_BORDER_FOCUS
+            } else {
+                COMPOSER_BORDER_IDLE
+            };
+            ColorValue::from(token)
+        }
+    };
+
+    // Whether the suggestion menu has rows to show, asking for the session
+    // workdir listing on the first mention, as the menu's own list does.
+    let menu_store = Rc::clone(&store);
+    let menu_tick = rows.clone();
+    let menu_asked = state.mention_asked.clone();
+    let menu_text = text.clone();
+    let menu_visible = move || {
+        let _ = menu_tick.get();
+        let value = menu_text.get().to_string();
+        match suggest_for(&value) {
+            None => false,
+            Some(Suggest::Slash { query }) => {
+                let commands = menu_store.borrow().composer_commands().to_vec();
+                !slash_rows(&commands, &query).is_empty()
+            }
+            Some(Suggest::Mention { query, at }) => {
+                let (listing, id) = {
+                    let data = menu_store.borrow();
+                    let id = data.active_id().map(str::to_owned);
+                    let listing = id.as_deref().and_then(|id| data.fs_listing(id)).cloned();
+                    (listing, id)
+                };
+                if listing.is_none() && id.as_deref() != menu_asked.get().as_deref() {
+                    menu_asked.set(id);
+                    menu_store.borrow_mut().fs_list(".");
+                }
+                !mention_rows(listing.as_ref(), &query, at).is_empty()
+            }
+        }
+    };
+
+    // The pills light while hovered or open, as the egui toolbar's do.
+    let mode_lit = mode_open.clone();
+    let model_lit = model_open.clone();
+
+    // The context ring warms to the warning tone at the engine's compaction
+    // point, as the egui ring does.
+    let ring_tint = {
+        let store = Rc::clone(&store);
+        let tick = rows.clone();
+        move || {
+            let _ = tick.get();
+            let data = store.borrow();
+            let fill = data
+                .active_session()
+                .map_or(0.0, |session| session.usage.fill());
+            ColorValue::from(if compacts_soon(fill) {
+                KAGE_WARN
+            } else {
+                KAGE_ACCENT
+            })
+        }
+    };
+
+    // The send circle colors by its draft: the interrupt square while a run
+    // is in flight over an empty field, the dim arrow over an empty draft,
+    // and the accent circle over text.
+    let send_bg = {
+        let running = stop_running.clone();
+        let empty = send_empty.clone();
+        move || {
+            if running() && empty() {
+                ColorValue::from(KAGE_FILL_HOVER)
+            } else if empty() {
+                ColorValue::from(KAGE_SEND_BG_OFF)
+            } else {
+                ColorValue::from(KAGE_SEND_BG)
+            }
+        }
+    };
+
     let toolbar = row()
         .width(pct(100.0))
         .height(px(SEND_D))
@@ -807,36 +1032,41 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .height(px(SQUARE_BTN))
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
-                .background(super::kage_palette::KAGE_FILL)
-                .corner_radius(14.0)
+                .corner_radius(SQUARE_BTN / 2.0)
+                .hover(|patch| patch.background(KAGE_HOVER))
                 .focusable()
                 .accessible_label("Attach")
-                .child(icon("plus", ColorToken::TEXT, 16.0))
+                .child(icon("plus", KAGE_MUTED, 16.0))
                 .on_press(plus_toggle.clone())
                 .overlay_in(Layer::Popup, plus_open, Placement::Above, plus_view),
         )
         .child(
             panel()
                 .row()
-                .height(px(28.0))
+                .height(px(PILL_H))
                 .gap(Size {
                     width: 6.0,
                     height: 0.0,
                 })
                 .align_items(Align::Center)
                 .padding_xy(Size {
-                    width: 8.0,
+                    width: 9.0,
                     height: 0.0,
                 })
-                .background(ColorToken::SURFACE_HOVER)
-                .border(1.0)
-                .border_color(ColorToken::BORDER)
-                .corner_radius(14.0)
+                .background(move || {
+                    if mode_lit.get() {
+                        ColorValue::from(KAGE_HOVER)
+                    } else {
+                        ColorValue::from(Color::rgba(0, 0, 0, 0))
+                    }
+                })
+                .corner_radius(PILL_H / 2.0)
+                .hover(|patch| patch.background(KAGE_HOVER))
                 .focusable()
                 .accessible_label("Permission mode")
-                .child(icon("shield-check", ColorToken::ACCENT, 14.0))
-                .child(label(mode_text))
-                .child(icon("chevron-down", ColorToken::TEXT_MUTED, 12.0))
+                .child(icon("shield-check", KAGE_MUTED, 14.0))
+                .child(label(mode_text).text_size(13.0).text_color(KAGE_MUTED))
+                .child(icon("chevron-down", KAGE_MUTED, 12.0))
                 .on_press(mode_toggle.clone())
                 .overlay_in(Layer::Popup, mode_open, Placement::Above, mode_view),
         )
@@ -844,19 +1074,26 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         .child(
             panel()
                 .row()
-                .height(px(28.0))
+                .height(px(PILL_H))
                 .gap(Size {
-                    width: 4.0,
+                    width: 6.0,
                     height: 0.0,
                 })
                 .align_items(Align::Center)
+                .padding_xy(Size {
+                    width: 6.0,
+                    height: 0.0,
+                })
+                .corner_radius(PILL_H / 2.0)
+                .hover(|patch| patch.background(KAGE_HOVER))
                 .accessible_label("Context")
                 .focusable()
-                .child(icon("circle", ColorToken::ACCENT, 14.0))
+                .child(icon("circle", ring_tint, 16.0))
                 .child(
                     label(cost_text)
-                        .text_size(12.0)
-                        .text_color(ColorToken::TEXT_MUTED),
+                        .text_size(11.0)
+                        .family(FontFamily::from(GenericFamily::Monospace))
+                        .text_color(KAGE_FAINT),
                 )
                 .on_press({
                     let gauge = gauge_open.clone();
@@ -885,31 +1122,29 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         height: 0.0,
                     })
                     .align_items(Align::Center)
-                    .child(label(model_text).text_size(12.0))
-                    .child(icon("chevron-down", ColorToken::TEXT_MUTED, 12.0)),
+                    .child(label(model_text).text_size(13.0).text_color(KAGE_MUTED))
+                    .child(icon("chevron-down", KAGE_MUTED, 12.0)),
                 "Model",
             )
+            .background(move || {
+                if model_lit.get() {
+                    ColorValue::from(KAGE_HOVER)
+                } else {
+                    ColorValue::from(Color::rgba(0, 0, 0, 0))
+                }
+            })
             .on_press(model_toggle.clone())
             .focusable()
             .overlay_in(Layer::Popup, model_open, Placement::AboveEnd, model_view),
         )
         .child(
             panel()
-                .width(px(SQUARE_BTN))
-                .height(px(SQUARE_BTN))
+                .width(px(SEND_D))
+                .height(px(SEND_D))
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
-                .background({
-                    let empty = send_empty.clone();
-                    move || {
-                        smudge::core::theme::ColorValue::from(if empty() {
-                            super::kage_palette::KAGE_SEND_BG_OFF
-                        } else {
-                            super::kage_palette::KAGE_SEND_BG
-                        })
-                    }
-                })
-                .corner_radius(14.0)
+                .background(send_bg)
+                .corner_radius(SEND_D / 2.0)
                 .focusable()
                 .role(smudge::core::semantics::Role::Button)
                 .accessible_label("Send or interrupt")
@@ -921,7 +1156,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                             .height(px(14.0))
                             .focusable()
                             .accessible_label("Interrupt")
-                            .child(icon("pause", super::kage_palette::KAGE_SEND_ICON, 14.0))
+                            .child(icon("pause", KAGE_INK, 14.0))
                             .on_press({
                                 let store = Rc::clone(&store);
                                 move || {
@@ -932,8 +1167,29 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     }
                 }))
                 .child(show(
-                    move || !(send_running() && send_empty()),
-                    move || icon("arrow-up", super::kage_palette::KAGE_SEND_ICON, 14.0).into_any(),
+                    {
+                        let running = send_running.clone();
+                        let empty = send_empty.clone();
+                        move || !(running() && empty())
+                    },
+                    {
+                        let empty = send_empty.clone();
+                        move || {
+                            let empty = empty.clone();
+                            icon(
+                                "arrow-up",
+                                move || {
+                                    ColorValue::from(if empty() {
+                                        KAGE_SEND_ICON_OFF
+                                    } else {
+                                        KAGE_SEND_ICON
+                                    })
+                                },
+                                14.0,
+                            )
+                            .into_any()
+                        }
+                    },
                 ))
                 .on_press(move || button_send(false)),
         );
@@ -941,7 +1197,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let hint_store = Rc::clone(&store);
     let hint_rows = rows.clone();
     let hint_armed = state.esc_armed.clone();
-    let hint = move || {
+    let hint_parts = move || {
         let _ = hint_rows.get();
         let data = hint_store.borrow();
         let running = data
@@ -950,7 +1206,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         let steer_available = data.state().steer_available();
         let enter_sends = data.prefs().enter_sends;
         let armed = hint_armed.get().is_some_and(|at| at.elapsed() < ESC_WINDOW);
-        composer_hint(enter_sends, running, steer_available, armed)
+        hint_row(enter_sends, running, steer_available, armed)
     };
 
     column()
@@ -1010,23 +1266,65 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     panel()
                         .column()
                         .width(pct(100.0))
-                        .gap(Size {
-                            width: 0.0,
-                            height: 6.0,
-                        })
-                        .padding(px(10.0))
-                        .background(super::kage_palette::KAGE_COMPOSER_BG)
+                        .background(KAGE_COMPOSER_BG)
                         .border(1.0)
-                        .border_color(COMPOSER_BORDER)
-                        .corner_radius(10.0)
-                        .child(suggestion_menu(state))
-                        .child(input)
-                        .child(toolbar),
+                        .border_color(border)
+                        .corner_radius(COMPOSER_RADIUS)
+                        .on_focus_within(move |inside| focused.set(inside))
+                        .child(show(menu_visible, {
+                            let text = text.clone();
+                            let store = Rc::clone(&store);
+                            let tick = rows.clone();
+                            let asked = state.mention_asked.clone();
+                            move || {
+                                panel()
+                                    .column()
+                                    .width(pct(100.0))
+                                    .padding_xy(Size {
+                                        width: 8.0,
+                                        height: 6.0,
+                                    })
+                                    .child(suggestion_menu(
+                                        text.clone(),
+                                        Rc::clone(&store),
+                                        tick.clone(),
+                                        asked.clone(),
+                                    ))
+                            }
+                        }))
+                        .child(
+                            panel().column().padding_edges(FIELD_INSETS).child(input),
+                        )
+                        .child(
+                            panel()
+                                .row()
+                                .padding_edges(TOOLBAR_INSETS)
+                                .child(toolbar),
+                        ),
                 )
                 .child(
-                    label(hint)
-                        .text_size(11.0)
-                        .text_color(ColorToken::TEXT_MUTED),
+                    row()
+                        .width(pct(100.0))
+                        .align_items(Align::Center)
+                        .gap(Size {
+                            width: 2.0,
+                            height: 0.0,
+                        })
+                        .padding_edges(Edges {
+                            top: 0.0,
+                            right: 6.0,
+                            bottom: 0.0,
+                            left: 6.0,
+                        })
+                        .child(for_each(
+                            hint_parts,
+                            |part: &HintPart| format!("{part:?}"),
+                            |part: HintPart| match part {
+                                HintPart::Cap(text) => hint_cap(text).into_any(),
+                                HintPart::Word(text) => hint_word(text, KAGE_FAINT).into_any(),
+                                HintPart::Alert(text) => hint_word(text, KAGE_WARN).into_any(),
+                            },
+                        )),
                 ),
         )
 }
@@ -1125,7 +1423,8 @@ pub struct GaugeStat {
 }
 
 /// The stats the gauge shows: spent, model, turns, messages and, when the
-/// agent reported totals, the input/output/cache token counts.
+/// agent reported totals, the input/output/cache token counts and the
+/// share of the prompt the provider served from its cache.
 #[must_use]
 pub fn gauge_stats(
     used: u64,
@@ -1163,6 +1462,16 @@ pub fn gauge_stats(
         },
     ];
     if let Some(totals) = totals {
+        let prompt = totals.input + totals.cache_read + totals.cache_write;
+        let hits = if prompt == 0 {
+            "none".to_owned()
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            let read = totals.cache_read as f64;
+            #[allow(clippy::cast_precision_loss)]
+            let prompt = prompt as f64;
+            format!("{:.0}%", read * 100.0 / prompt)
+        };
         stats.push(GaugeStat {
             label: "Input",
             value: tokens(totals.input),
@@ -1178,6 +1487,10 @@ pub fn gauge_stats(
         stats.push(GaugeStat {
             label: "Cache write",
             value: tokens(totals.cache_write),
+        });
+        stats.push(GaugeStat {
+            label: "Cache hits",
+            value: hits,
         });
     }
     stats
@@ -1221,12 +1534,16 @@ fn todos_from_session(session: &Session) -> Option<(usize, usize)> {
     Some((done, todos.len()))
 }
 
-/// One active-mode chip: a small round pill that reports the mode and
-/// turns it off when pressed.
+/// One active-mode chip, in the egui shell's tones: a 26px pill on the
+/// mode's soft tint with its icon, label and tone-colored text, that
+/// turns the mode off when pressed.
 fn mode_chip(
     label_text: &'static str,
+    glyph: &'static str,
     tip: &'static str,
     off: impl Fn() + 'static,
+    tone: ColorToken,
+    surface: ColorToken,
 ) -> Element<Panel> {
     panel()
         .row()
@@ -1237,16 +1554,20 @@ fn mode_chip(
         })
         .align_items(Align::Center)
         .padding_xy(Size {
-            width: 10.0,
+            width: 9.0,
             height: 0.0,
         })
-        .background(ColorToken::SURFACE_HOVER)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
+        .background(surface)
         .corner_radius(13.0)
         .focusable()
         .accessible_label(tip)
-        .child(label(label_text).text_size(11.0))
+        .child(icon(glyph, tone, 12.0))
+        .child(
+            label(label_text)
+                .text_size(12.0)
+                .weight(FontWeight::SEMI_BOLD)
+                .text_color(tone),
+        )
         .on_press(off)
 }
 
@@ -1310,23 +1631,40 @@ pub fn active_chips(
             let compact_store = Rc::clone(&build_store);
             line = line.child(mode_chip(
                 compact_pill_label(),
+                "layers",
                 "Compact the context",
                 move || {
                     compact_store.borrow_mut().compact();
                 },
+                KAGE_WARN,
+                KAGE_WARN_SOFT,
             ));
         }
         if plan {
             let plan_store = Rc::clone(&build_store);
-            line = line.child(mode_chip(PLAN_CHIP, "Turn plan mode off", move || {
-                plan_store.borrow_mut().exit_plan();
-            }));
+            line = line.child(mode_chip(
+                PLAN_CHIP,
+                "pen-line",
+                "Turn plan mode off",
+                move || {
+                    plan_store.borrow_mut().exit_plan();
+                },
+                KAGE_ACCENT,
+                KAGE_ACCENT_SOFT,
+            ));
         }
         if swarm {
             let swarm_store = Rc::clone(&build_store);
-            line = line.child(mode_chip(SWARM_CHIP, "Turn swarm mode off", move || {
-                swarm_store.borrow_mut().set_option("swarm", "off");
-            }));
+            line = line.child(mode_chip(
+                SWARM_CHIP,
+                "waypoints",
+                "Turn swarm mode off",
+                move || {
+                    swarm_store.borrow_mut().set_option("swarm", "off");
+                },
+                KAGE_DONE,
+                KAGE_DONE_SOFT,
+            ));
         }
         line
     };
@@ -1426,8 +1764,8 @@ pub fn gauge_view(
                 .grow(1.0)
                 .background(color)
                 .corner_radius(3.0)
-                .border(if index == COMPACT_CELL { 1.0 } else { 0.0 })
-                .border_color(ColorToken::TEXT),
+                .border(if index == COMPACT_CELL { 2.0 } else { 0.0 })
+                .border_color(KAGE_INK_STRONG),
         );
     }
 
@@ -1441,10 +1779,10 @@ pub fn gauge_view(
                 .child(
                     label(stat.label)
                         .text_size(11.0)
-                        .text_color(ColorToken::TEXT_MUTED),
+                        .text_color(KAGE_FAINT),
                 )
                 .child(spacer().grow(1.0))
-                .child(label(stat.value).text_size(11.0)),
+                .child(label(stat.value).text_size(13.0)),
         );
     }
     let compact_store = Rc::clone(store);
@@ -1465,7 +1803,11 @@ pub fn gauge_view(
         .accessible_label("Context")
         .child(
             row()
-                .child(label(format!("{percent}% used")).weight(FontWeight::SEMI_BOLD))
+                .child(
+                    label(format!("{percent}% used"))
+                        .text_size(13.0)
+                        .weight(FontWeight::SEMI_BOLD),
+                )
                 .child(spacer().grow(1.0))
                 .child(
                     label(if size == 0 {
@@ -1473,11 +1815,25 @@ pub fn gauge_view(
                     } else {
                         format!("{} of {}", tokens(used), tokens(size))
                     })
-                    .text_size(11.0)
-                    .text_color(ColorToken::TEXT_MUTED),
+                    .text_size(12.0)
+                    .family(FontFamily::from(GenericFamily::Monospace))
+                    .text_color(KAGE_MUTED),
                 ),
         )
         .child(cells)
+        .child(
+            row()
+                .width(pct(100.0))
+                .child(label("0").text_size(11.0).text_color(KAGE_FAINT))
+                .child(spacer().grow(1.0))
+                .child(
+                    label("compacts at 80%")
+                        .text_size(11.0)
+                        .text_color(KAGE_FAINT),
+                )
+                .child(spacer().grow(1.0))
+                .child(label(tokens(size)).text_size(11.0).text_color(KAGE_FAINT)),
+        )
         .child(grid)
         .child(
             row()
@@ -1500,8 +1856,8 @@ pub fn gauge_view(
                 }))
                 .child(
                     label(compact_note)
-                        .text_size(10.0)
-                        .text_color(ColorToken::TEXT_MUTED),
+                        .text_size(11.0)
+                        .text_color(KAGE_FAINT),
                 ),
         )
 }

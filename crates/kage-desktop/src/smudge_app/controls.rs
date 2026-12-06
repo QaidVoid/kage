@@ -3,6 +3,7 @@
 use smudge::core::element::{Layer, Placement};
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
+use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::FontFamily;
 
@@ -204,6 +205,7 @@ pub fn wb_view_sized(
                 .focusable()
                 .accessible_label(*name)
                 .accessible_selected(move || selected.get() == index)
+                .cursor(Cursor::Pointer)
                 .on_press(move || picked.set(index))
                 .child(item),
         );
@@ -239,6 +241,7 @@ pub fn wb_view_sized(
                 .role(Role::Button)
                 .focusable()
                 .accessible_label("Close workbench")
+                .cursor(Cursor::Pointer)
                 .on_press(move || closer.set(false))
                 .child(icon("x", 12.0, || KAGE_INK)),
         );

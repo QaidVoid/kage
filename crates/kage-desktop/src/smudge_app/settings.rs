@@ -23,7 +23,10 @@ use smudge::widgets::{ImageExt, checkbox, dropdown, switch};
 
 use super::StoreCell;
 use super::kage_palette::{
-    KAGE_BG, KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_INK_STRONG, KAGE_SIDEBAR, KAGE_SUBTLE,
+    KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DANGER, KAGE_DANGER_BD, KAGE_DANGER_SOFT,
+    KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_LINE_STRONG,
+    KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SELECTED, KAGE_SIDEBAR,
+    KAGE_SUBTLE, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
 };
 use crate::prefs::Prefs;
 use crate::theme::ThemeChoice;
@@ -196,8 +199,46 @@ pub const THEME_SWATCHES: [ThemeSwatch; 5] = [
     },
 ];
 
-/// The two themes the System choice can draw on a desktop.
-pub const SYSTEM_THEME_CHOICES: [&str; 2] = ["kage shadow", "kage dawn"];
+/// The choices the System picks offer, in menu order.
+pub const SYSTEM_THEME_CHOICES: [&str; 4] = ["kage shadow", "kage dawn", "Kimi dark", "Kimi light"];
+
+/// The stored names of [`SYSTEM_THEME_CHOICES`], in the same order.
+pub const SYSTEM_THEME_NAMES: [&str; 4] =
+    ["kage-shadow", "kage-dawn", "kimi-dark", "kimi-light"];
+
+/// The swatch behind the choice at `index`, for the select's trigger.
+#[must_use]
+pub fn system_theme_swatch(index: usize) -> ThemeSwatch {
+    THEME_SWATCHES[(index + 1).min(THEME_SWATCHES.len() - 1)]
+}
+
+/// The name a pick of `index` stores for the mode `dark`: the empty
+/// string when it is the mode's own kage theme, which clears the pick,
+/// else the theme's stored name.
+#[must_use]
+pub fn system_theme_pick(dark: bool, index: usize) -> String {
+    let name = SYSTEM_THEME_NAMES[index.min(SYSTEM_THEME_NAMES.len() - 1)];
+    if name == if dark { "kage-shadow" } else { "kage-dawn" } {
+        String::new()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The index the stored `ui.theme_dark` or `ui.theme_light` value starts
+/// the pick on: the mode's own kage theme for the empty string or for
+/// nothing stored, else the named theme.
+#[must_use]
+pub fn system_theme_index(dark: bool, stored: Option<&str>) -> usize {
+    let fallback = usize::from(!dark);
+    match stored {
+        Some("") | None => fallback,
+        Some(name) => SYSTEM_THEME_NAMES
+            .iter()
+            .position(|known| *known == name)
+            .unwrap_or(fallback),
+    }
+}
 
 /// The theme choices the General page offers, in card order.
 #[must_use]
@@ -463,13 +504,177 @@ pub fn settings_modal(state: &AppState) -> impl IntoElement {
 
 /// A 14px Lucide mark. White strokes allow its tint to follow selection.
 fn settings_icon(svg: &'static str, tint: impl Into<Value<ColorValue>>) -> impl IntoElement {
+    icon_at(svg, 14.0, tint)
+}
+
+/// A tinted Lucide mark at `size`. White strokes allow its tint to follow
+/// selection.
+fn icon_at(
+    svg: &'static str,
+    size: f32,
+    tint: impl Into<Value<ColorValue>>,
+) -> impl IntoElement {
     let source =
-        smudge::image::load_svg_bytes(svg.replace("currentColor", "#FFFFFF").into_bytes(), 14.0);
+        smudge::image::load_svg_bytes(svg.replace("currentColor", "#FFFFFF").into_bytes(), size);
     image(move || source.image())
         .tint(tint)
-        .width(px(14.0))
-        .height(px(14.0))
+        .width(px(size))
+        .height(px(size))
         .shrink(0.0)
+}
+
+/// The colors a badge paints in: its text, its fill and its border.
+#[derive(Debug, Clone, Copy)]
+struct Tone {
+    fg: ColorToken,
+    bg: ColorToken,
+    line: ColorToken,
+}
+
+impl Tone {
+    /// The neutral badge: muted text over the soft fill.
+    fn plain() -> Self {
+        Self {
+            fg: KAGE_MUTED,
+            bg: KAGE_FILL,
+            line: KAGE_LINE,
+        }
+    }
+
+    fn ok() -> Self {
+        Self {
+            fg: KAGE_OK,
+            bg: KAGE_OK_SOFT,
+            line: KAGE_OK_BD,
+        }
+    }
+
+    fn warn() -> Self {
+        Self {
+            fg: KAGE_WARN,
+            bg: KAGE_WARN_SOFT,
+            line: KAGE_WARN_BD,
+        }
+    }
+
+    fn danger() -> Self {
+        Self {
+            fg: KAGE_DANGER,
+            bg: KAGE_DANGER_SOFT,
+            line: KAGE_DANGER_BD,
+        }
+    }
+
+    fn faint() -> Self {
+        Self {
+            fg: KAGE_FAINT,
+            bg: KAGE_FILL,
+            line: KAGE_LINE,
+        }
+    }
+
+    /// The badge tone for a provider's key state, as the egui form paints it.
+    fn key(row: &super::settings_data::ProviderRow) -> Self {
+        match row.key_source.as_deref() {
+            Some("env" | "auth") => Self::ok(),
+            Some("unneeded") => Self::plain(),
+            Some(_) => Self::warn(),
+            None => Self {
+                fg: KAGE_FAINT,
+                bg: KAGE_FILL,
+                line: KAGE_SUBTLE,
+            },
+        }
+    }
+}
+
+/// A rounded badge: 8px and a 1px border either side of one 10.5px line,
+/// in one tone.
+fn small_badge(text: impl Into<String>, tone: Tone) -> Element<Panel> {
+    panel()
+        .shrink(0.0)
+        .padding_xy(Size {
+            width: 8.0,
+            height: 1.0,
+        })
+        .background(tone.bg)
+        .border(1.0)
+        .border_color(tone.line)
+        .corner_radius(9.0)
+        .child(label(text.into()).text_size(10.5).text_color(tone.fg))
+}
+
+/// The two-letter tile a name without a mark leads with.
+fn initials_tile(text: &str) -> Element<Panel> {
+    let letters: String = text
+        .chars()
+        .filter(char::is_ascii_alphabetic)
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    panel()
+        .shrink(0.0)
+        .width(px(28.0))
+        .height(px(28.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .background(KAGE_FILL)
+        .corner_radius(8.0)
+        .child(
+            label(letters)
+                .text_size(10.5)
+                .weight(FontWeight::BOLD)
+                .text_color(KAGE_MUTED),
+        )
+}
+
+/// A faint 12px count line over one boxed list, such as `Ready \u{b7} 3`.
+fn subgroup(text: impl Into<String>) -> Element<Panel> {
+    column()
+        .padding_edges(Edges {
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .child(
+            label(text.into())
+                .text_size(12.0)
+                .text_color(KAGE_FAINT),
+        )
+}
+
+/// A titled group whose heading carries a small action at its right, as
+/// the config pages draw theirs. The content follows in the caller.
+fn settings_action_group(
+    title: &str,
+    action: &str,
+    on_press: impl Fn() + 'static,
+) -> Element<Panel> {
+    column()
+        .padding_edges(Edges {
+            top: 22.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .gap(Size {
+            width: 0.0,
+            height: 8.0,
+        })
+        .child(
+            row()
+                .height(px(26.0))
+                .align_items(Align::Center)
+                .child(
+                    label(title)
+                        .text_size(13.0)
+                        .weight(FontWeight::SEMI_BOLD)
+                        .text_color(KAGE_INK_STRONG)
+                        .grow(1.0),
+                )
+                .child(button(action).on_press(on_press)),
+        )
 }
 
 /// The sidebar heading stays visible while the tabs scroll on short windows.
@@ -1461,7 +1666,7 @@ impl ProviderPanel {
             parts.join(" \u{b7} ")
         };
         let key_line = entry.key_line();
-        let key_ok = !entry.needs_key();
+        let key_tone = Tone::key(&entry);
         let label_text = entry.label.clone();
         let custom = entry.custom;
         column()
@@ -1486,21 +1691,14 @@ impl ProviderPanel {
                     .child(label(label_text).weight(FontWeight::SEMI_BOLD))
                     .child(show(move || has_protocol, {
                         let protocol = protocol.clone();
-                        move || small_badge(protocol.clone(), ColorToken::TEXT_MUTED)
+                        move || small_badge(protocol.clone(), Tone::plain())
                     }))
                     .child(show(
                         move || custom,
-                        || small_badge("config.toml".to_owned(), ColorToken::TEXT_MUTED),
+                        || small_badge("config.toml".to_owned(), Tone::plain()),
                     ))
                     .child(spacer().grow(1.0))
-                    .child(small_badge(
-                        key_line,
-                        if key_ok {
-                            ColorToken::SUCCESS
-                        } else {
-                            ColorToken::WARNING
-                        },
-                    )),
+                    .child(small_badge(key_line, key_tone)),
             )
             .child(
                 label(meta)
@@ -1942,20 +2140,6 @@ impl ProviderPanel {
             )
             .into_any()
     }
-}
-
-/// A small rounded badge with text, as a provider's protocol or key state.
-fn small_badge(text: String, ink: ColorToken) -> Element<Panel> {
-    panel()
-        .padding_xy(Size {
-            width: 6.0,
-            height: 1.0,
-        })
-        .background(ColorToken::SURFACE_HOVER)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .corner_radius(9.0)
-        .child(label(text).text_size(9.5).text_color(ink))
 }
 
 /// A one-of-N chip: accented when `selected` holds `value`, plain else,
@@ -2898,7 +3082,7 @@ fn plugins(
                     .weight(FontWeight::SEMI_BOLD),
                 );
             if from_registry {
-                line = line.child(small_badge("kura".to_owned(), ColorToken::TEXT_MUTED));
+                line = line.child(small_badge("kura".to_owned(), Tone::plain()));
             }
             line = line
                 .child(spacer().grow(1.0))
@@ -3317,7 +3501,7 @@ fn about(store: &Rc<StoreCell>) -> AnyElement {
                 .child(preference_row(
                     "Protocol",
                     "The Agent Client Protocol with the _kage/* extensions",
-                    small_badge(protocol, ColorToken::TEXT),
+                    small_badge(protocol, Tone::plain()),
                 ))
                 .child(preference_row(
                     "Compatibility",

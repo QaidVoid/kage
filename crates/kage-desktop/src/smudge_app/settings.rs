@@ -777,7 +777,7 @@ fn agents(store: &Rc<RefCell<Store>>, options: &RwSignal<Vec<OptionRow>>) -> Any
     column()
         .child(show(
             move || waiting.read(|options| options.is_empty()),
-            || note("Reading the engine's options…"),
+            || note("Reading the engine's options\u{2026}"),
         ))
         .child(show(
             move || !build_condition.read(|options| options.is_empty()),
@@ -871,7 +871,7 @@ fn providers(store: &Rc<RefCell<Store>>, providers: &RwSignal<Vec<ProviderRow>>)
                         column()
                             .child(
                                 label(format!(
-                                    "{} · {} models",
+                                    "{} \u{b7} {} models",
                                     provider.name, provider.model_count
                                 ))
                                 .weight(FontWeight::SEMI_BOLD),
@@ -927,7 +927,7 @@ fn mcp(
     });
     content = content.child(show(
         move || !waiting.get(),
-        || note("Reading the engine's configuration…"),
+        || note("Reading the engine's configuration\u{2026}"),
     ));
     content = content.child(show(
         move || build_waiting.get() && empty.read(|servers| servers.is_empty()),
@@ -946,11 +946,15 @@ fn mcp(
                     column()
                         .child(
                             label(format!(
-                                "{} · {} · {}{}",
+                                "{} \u{b7} {} \u{b7} {}{}",
                                 server.name,
                                 server.transport,
                                 status,
-                                if server.disabled { " · disabled" } else { "" }
+                                if server.disabled {
+                                    " \u{b7} disabled"
+                                } else {
+                                    ""
+                                }
                             ))
                             .weight(FontWeight::SEMI_BOLD),
                         )
@@ -1035,7 +1039,7 @@ fn permissions(
             rows = rows.child(
                 column()
                     .child(
-                        label(format!("{} · {}", rule.tool, rule.default))
+                        label(format!("{} \u{b7} {}", rule.tool, rule.default))
                             .weight(FontWeight::SEMI_BOLD),
                     )
                     .child(
@@ -1099,7 +1103,7 @@ fn plugins(
                 .align_items(Align::Center)
                 .child(
                     text_input(source.clone())
-                        .placeholder("https://… or a local path")
+                        .placeholder("https://\u{2026} or a local path")
                         .width(px(300.0)),
                 )
                 .child({
@@ -1129,7 +1133,7 @@ fn plugins(
                 })
                 .align_items(Align::Center)
                 .child(label(format!(
-                    "{} · {} · {}",
+                    "{} \u{b7} {} \u{b7} {}",
                     plugin.name,
                     match plugin.enabled {
                         Some(true) => "loads",
@@ -1184,7 +1188,7 @@ fn connection(store: &Rc<RefCell<Store>>) -> AnyElement {
             "the browser's WebSocket link".to_owned()
         }
     } else {
-        "—".to_owned()
+        "\u{2014}".to_owned()
     };
     let path = RwSignal::new(saved.unwrap_or_default());
     let store_path = Rc::clone(store);
@@ -1302,7 +1306,7 @@ fn shortcut_rows(rows: &[Shortcut]) -> impl IntoElement {
 fn archived(store: &Rc<RefCell<Store>>) -> AnyElement {
     let ids: Vec<String> = store.borrow().prefs().archived.iter().cloned().collect();
     if ids.is_empty() {
-        return note("Nothing archived. Archive a session from its … menu.").into_any();
+        return note("Nothing archived. Archive a session from its \u{2026} menu.").into_any();
     }
     let mut rows = column().gap(Size {
         width: 0.0,
@@ -1323,7 +1327,7 @@ fn archived(store: &Rc<RefCell<Store>>) -> AnyElement {
                     height: 0.0,
                 })
                 .align_items(Align::Center)
-                .child(label(format!("{title} · {id}")))
+                .child(label(format!("{title} \u{b7} {id}")))
                 .child(spacer())
                 .child(button("Restore").on_press(move || {
                     store.borrow_mut().restore(&restore_id);
@@ -1351,7 +1355,7 @@ fn about(store: &Rc<RefCell<Store>>) -> AnyElement {
         .protocol_version
         .map(|version| format!("ACP v{version}"))
         .unwrap_or_else(|| "unknown".to_owned());
-    let gate = store_ref.gate().lines().join(" · ");
+    let gate = store_ref.gate().lines().join(" \u{b7} ");
     column()
         .gap(Size {
             width: 0.0,

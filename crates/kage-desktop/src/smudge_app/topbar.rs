@@ -21,7 +21,7 @@ use crate::store::Store;
 pub const CRUMB_SEPARATOR: &str = " / ";
 
 /// The accessible label of the session action menu's icon.
-pub const MENU_GLYPH: &str = "···";
+pub const MENU_GLYPH: &str = "\u{b7}\u{b7}\u{b7}";
 
 /// The project label when no session or project is known.
 pub const NO_SESSION: &str = "No session";
@@ -369,10 +369,8 @@ fn menu_panel(
             let mut store = store.borrow_mut();
             let id = active.get().unwrap_or_default();
             match action {
-                "Pin" => {
-                    if !id.is_empty() {
-                        store.toggle_pin(&id);
-                    }
+                "Pin" if !id.is_empty() => {
+                    store.toggle_pin(&id);
                 }
                 "Fork" => {
                     store.fork(None);
@@ -397,10 +395,8 @@ fn menu_panel(
                 "Close" => {
                     store.close_active();
                 }
-                "Archive" => {
-                    if !id.is_empty() {
-                        store.archive(&id);
-                    }
+                "Archive" if !id.is_empty() => {
+                    store.archive(&id);
                 }
                 _ => {}
             }

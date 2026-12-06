@@ -32,10 +32,10 @@ pub const ROW_HEIGHT: f32 = 32.0;
 pub const ICON_GAP: f32 = 8.0;
 
 /// The brand glyph kept as a label while the real mark's pixels load.
-pub const BRAND_GLYPH: &str = "◆";
+pub const BRAND_GLYPH: &str = "\u{25c6}";
 
 /// The list-menu glyph kept for the accessibility label of the list icon.
-pub const LIST_MENU_GLYPH: &str = "≡";
+pub const LIST_MENU_GLYPH: &str = "\u{2261}";
 
 /// The add glyph kept for the accessibility label of the plus icon.
 pub const ADD_GLYPH: &str = "+";

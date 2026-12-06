@@ -1262,7 +1262,7 @@ pub fn model_pill_label(
                 tail.to_owned()
             }
         });
-    format!("{name} · auto")
+    format!("{name} \u{b7} auto")
 }
 
 /// The mode pill's label: the option's name for the active value, or the

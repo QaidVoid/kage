@@ -336,11 +336,17 @@ pub struct AppState {
     pub sender: Rc<RefCell<Option<UiSender<Event>>>>,
     /// The transport, kept until the window closes so its `Drop` ends the
     /// worker threads and child process.
-    pub transport: Rc<RefCell<Option<Rc<RefCell<Box<dyn Transport>>>>>>,
+    pub transport: Rc<RefCell<Option<SharedTransport>>>,
     /// The per-frame pump that runs store commands and sends outgoing frames.
     /// Held here only for the lifetime of the app.
-    pub pump: Rc<RefCell<Option<Box<dyn FnMut()>>>>,
+    pub pump: Rc<RefCell<Option<Pump>>>,
 }
+
+/// A transport shared between the app state and the per-frame pump.
+pub type SharedTransport = Rc<RefCell<Box<dyn Transport>>>;
+
+/// The per-frame callback that runs store commands and sends outgoing frames.
+pub type Pump = Box<dyn FnMut()>;
 
 impl AppState {
     /// Creates the signals and puts `store` behind the shared handle.

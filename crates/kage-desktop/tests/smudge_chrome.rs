@@ -58,11 +58,11 @@ fn keycaps_name_the_two_shortcuts() {
 #[test]
 fn chrome_labels_match_the_shadow_shell() {
     assert_eq!(SECTION_TITLE, "SESSIONS");
-    assert_eq!(LIST_MENU_GLYPH, "≡");
+    assert_eq!(LIST_MENU_GLYPH, "\u{2261}");
     assert_eq!(ADD_GLYPH, "+");
     assert!(!BRAND_GLYPH.is_empty());
     assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
-    assert_eq!(MENU_GLYPH, "···");
+    assert_eq!(MENU_GLYPH, "\u{b7}\u{b7}\u{b7}");
     assert!(!SEARCH_PLACEHOLDER.is_empty());
 }
 
@@ -130,9 +130,9 @@ fn footer_lines_fall_back_for_empty_link_fields() {
         footer_lines("  ", "recorded session"),
         [FOOTER_NAME.to_owned(), "recorded session".to_owned()]
     );
-    let lines = footer_lines("kage rpc", "kage rpc · local");
+    let lines = footer_lines("kage rpc", "kage rpc \u{b7} local");
     assert_eq!(lines[0], "kage rpc");
-    assert_eq!(lines[1], "kage rpc · local");
+    assert_eq!(lines[1], "kage rpc \u{b7} local");
 }
 
 #[test]

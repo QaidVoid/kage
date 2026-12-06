@@ -26,7 +26,7 @@ pub const TAB_ICONS: [&str; 5] = ["file-diff", "folder", "users", "terminal", "g
 pub const TAB_HEIGHT: f32 = 30.0;
 
 /// The glyph of the close button at the head's far right.
-pub const CLOSE_GLYPH: &str = "×";
+pub const CLOSE_GLYPH: &str = "\u{d7}";
 
 /// The workbench overlay's width, in logical pixels: the egui panel is
 /// 460px on the 1100px window and covers the right part of the view.

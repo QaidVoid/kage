@@ -154,10 +154,12 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                 let detail = detail.clone();
                                 let matches = find_matches.clone();
                                 let current = find_current.clone();
-                                let action_store = Rc::clone(&state.store);
-                                let action_composer = state.composer_text.clone();
-                                let action_rewind_open = state.rewind_dialog_open.clone();
-                                let action_rewind_index = state.rewind_index.clone();
+                                let actions = UserActions {
+                                    store: Rc::clone(&state.store),
+                                    composer: state.composer_text.clone(),
+                                    rewind_open: state.rewind_dialog_open.clone(),
+                                    rewind_index: state.rewind_index.clone(),
+                                };
                                 move |(index, item, _signature)| {
                                     let matches = matches.get();
                                     let current = current.get();
@@ -196,14 +198,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                     if !media_only {
                                         if let Some(store_item) = store_item {
                                             body = body.child(row_body(
-                                                store_item,
-                                                &item,
-                                                times,
-                                                index,
-                                                &action_store,
-                                                &action_composer,
-                                                &action_rewind_open,
-                                                &action_rewind_index,
+                                                store_item, &item, times, index, &actions,
                                             ));
                                         } else {
                                             body = body.child(match item {
@@ -274,6 +269,14 @@ fn tinted(tint: Option<ColorToken>, row: AnyElement) -> AnyElement {
         .into_any()
 }
 
+/// The handles a user turn's action strip edits, forks and rewinds through.
+struct UserActions {
+    store: Rc<RefCell<crate::store::Store>>,
+    composer: RwSignal<smudge::text::TextDocument>,
+    rewind_open: RwSignal<bool>,
+    rewind_index: RwSignal<usize>,
+}
+
 /// The body of one transcript item, in the shape its kind calls for.
 ///
 /// A user turn is a right-aligned bubble, a tool call a compact card with
@@ -285,10 +288,7 @@ fn row_body(
     row: &TranscriptRow,
     times: Option<&SessionTimes>,
     index: usize,
-    store: &Rc<RefCell<crate::store::Store>>,
-    composer: &RwSignal<smudge::text::TextDocument>,
-    rewind_open: &RwSignal<bool>,
-    rewind_index: &RwSignal<usize>,
+    actions: &UserActions,
 ) -> AnyElement {
     match item {
         TranscriptItem::User { content, steered } => {
@@ -296,14 +296,7 @@ fn row_body(
             column()
                 .width(pct(100.0))
                 .child(user_bubble(text.clone(), *steered))
-                .child(user_action_strip(
-                    &text,
-                    index,
-                    store,
-                    composer,
-                    rewind_open,
-                    rewind_index,
-                ))
+                .child(user_action_strip(&text, index, actions))
                 .child(panel().height(px(24.0)))
                 .into_any()
         }
@@ -442,21 +435,14 @@ fn action_button(label_text: &'static str, on_press: impl Fn() + 'static) -> Ele
 /// bubble so a long conversation keeps its quiet look. Copy reaches smudge's
 /// app clipboard through `clipboard::with`, which is a no-op when no app owns
 /// the running code, so the button is honest on a headless frame too.
-fn user_action_strip(
-    text: &str,
-    index: usize,
-    store: &Rc<RefCell<crate::store::Store>>,
-    composer: &RwSignal<smudge::text::TextDocument>,
-    rewind_open: &RwSignal<bool>,
-    rewind_index: &RwSignal<usize>,
-) -> AnyElement {
+fn user_action_strip(text: &str, index: usize, actions: &UserActions) -> AnyElement {
     let hovered = RwSignal::new(false);
     let copy_text = text.to_owned();
     let edit_text = text.to_owned();
-    let edit_composer = composer.clone();
-    let fork_store = Rc::clone(store);
-    let rewind_set_index = rewind_index.clone();
-    let rewind_set_open = rewind_open.clone();
+    let edit_composer = actions.composer.clone();
+    let fork_store = Rc::clone(&actions.store);
+    let rewind_set_index = actions.rewind_index.clone();
+    let rewind_set_open = actions.rewind_open.clone();
 
     row()
         .width(pct(100.0))

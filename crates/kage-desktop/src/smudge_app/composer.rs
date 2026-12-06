@@ -422,7 +422,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     width: 0.0,
                     height: 6.0,
                 })
-                .child(active_chips(&state, &rows))
+                .child(active_chips(state, &rows))
                 .child(show(move || progress_when().is_some(), {
                     let progress_text = progress_text.clone();
                     move || {
@@ -857,7 +857,7 @@ pub fn gauge_view(
         messages,
         Some(cost),
         Some(model),
-        session.and_then(|session| session.usage.tokens.clone()),
+        session.and_then(|session| session.usage.tokens),
     );
     let tint = if hot {
         ColorToken::WARNING

@@ -230,7 +230,7 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
                     .child(button("Cancel").on_press(move || close.set(false)))
                     .child({
                         let commit = commit.clone();
-                        button("Set goal").primary().on_press(move || commit())
+                        button("Set goal").primary().on_press(commit)
                     }),
             )
     })

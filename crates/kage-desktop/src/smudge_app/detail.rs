@@ -518,12 +518,8 @@ pub fn row_for_item(
         // A refresh writes new rows; recompute the item's shape then.
         let _ = signature_rows.get();
         let data = signature_store.borrow();
-        let Some(session) = data.active_session() else {
-            return None;
-        };
-        let Some(item) = session.items.get(index) else {
-            return None;
-        };
+        let session = data.active_session()?;
+        let item = session.items.get(index)?;
         Some(detail_signature(session, index, item))
     };
 

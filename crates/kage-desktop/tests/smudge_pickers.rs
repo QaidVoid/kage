@@ -280,9 +280,9 @@ fn mode_and_model_pills_read_the_active_values() {
         "openai/gpt-5",
         vec![choice("openai/gpt-5", "GPT-5")],
     );
-    assert_eq!(model_pill_label(Some(&model), None), "GPT-5 · auto");
+    assert_eq!(model_pill_label(Some(&model), None), "GPT-5 \u{b7} auto");
     let empty = option("model", "", Vec::new());
-    assert_eq!(model_pill_label(Some(&empty), None), "default · auto");
+    assert_eq!(model_pill_label(Some(&empty), None), "default \u{b7} auto");
 }
 
 #[test]

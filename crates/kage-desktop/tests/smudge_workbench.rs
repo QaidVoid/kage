@@ -74,7 +74,7 @@ fn each_tab_leads_with_its_icon_in_the_same_order() {
     assert_eq!(tab_icon(4), Some("globe"));
     assert_eq!(tab_label(5), None);
     assert_eq!(tab_icon(5), None);
-    assert_eq!(CLOSE_GLYPH, "×");
+    assert_eq!(CLOSE_GLYPH, "\u{d7}");
     assert_eq!(TAB_HEIGHT, 30.0, "the egui tab strip's height");
 }
 
@@ -255,7 +255,7 @@ fn the_close_button_clears_the_open_signal_and_tab_selection_survives() {
     assert_eq!(tab.get(), 3);
     assert_eq!(tab_label(tab.get()), Some("Terminal"));
     assert_eq!(WORKBENCH_WIDTH, 460.0);
-    assert_eq!(CLOSE_GLYPH, "×");
+    assert_eq!(CLOSE_GLYPH, "\u{d7}");
 }
 
 #[test]

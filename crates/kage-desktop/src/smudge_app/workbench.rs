@@ -993,7 +993,7 @@ fn agents_body(state: &WorkbenchHandles, session: &Session) -> AnyElement {
     list = list.child(heading(format!("{} agents", rows.len())));
     for agent in rows {
         let meta = match agent.tokens {
-            Some(tokens) => format!("{} · {tokens} tok", agent.phase.label()),
+            Some(tokens) => format!("{} \u{b7} {tokens} tok", agent.phase.label()),
             None => agent.phase.label().to_owned(),
         };
         let open = agent.id.clone();
@@ -1056,7 +1056,7 @@ fn terminal_body(session: &Session) -> AnyElement {
     list = list.child(heading(format!("{} shell calls", lines.len())));
     for line in lines {
         let meta = match line.exit {
-            Some(code) => format!("{} · exit {code}", line.phase),
+            Some(code) => format!("{} \u{b7} exit {code}", line.phase),
             None => line.phase.to_owned(),
         };
         let mut card = panel()

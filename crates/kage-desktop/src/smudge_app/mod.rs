@@ -688,6 +688,8 @@ fn configure(app: &mut App, state: &AppState, options: &Options) {
     use crate::theme::ThemeChoice;
 
     let theme_choice = install_pump(state);
+    #[cfg(not(target_arch = "wasm32"))]
+    pump_update_check(state);
     let appearance_dark = state.system_dark.clone();
     #[cfg(target_os = "linux")]
     crate::appearance::follow(appearance_dark.clone());
@@ -752,4 +754,74 @@ fn schedule_stream(
         }
         schedule_stream(ticker, Rc::clone(&count), lines.clone());
     });
+}
+
+/// Arms the daily release check while the app runs. The first ask
+/// waits a day from launch and later ones repeat daily; the check
+/// itself also stays quiet until the last persisted check ages past a
+/// day. Native only: the browser never checks.
+#[cfg(not(target_arch = "wasm32"))]
+fn pump_update_check(state: &AppState) {
+    schedule_update_check(Rc::clone(&state.store), state.toasts.clone());
+}
+
+/// Waits a day, runs one check, and re-arms itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn schedule_update_check(store: Rc<StoreCell>, toasts: Toasts) {
+    use smudge::core::timer::after;
+    use std::time::Duration;
+
+    after(Duration::from_secs(24 * 60 * 60), move || {
+        announce_update_check(&store, &toasts);
+        schedule_update_check(Rc::clone(&store), toasts.clone());
+    });
+}
+
+/// Runs one throttled check on its own thread. The channel handler
+/// applies the outcome to the preferences and, when a newer release
+/// is pending, raises an Info toast whose action opens the releases
+/// page and clears the badge.
+#[cfg(not(target_arch = "wasm32"))]
+fn announce_update_check(store: &Rc<StoreCell>, toasts: &Toasts) {
+    use smudge::widgets::{Toast, ToastKind};
+
+    let apply_store = Rc::clone(store);
+    let apply_toasts = toasts.clone();
+    let prefs = store.borrow().prefs().clone();
+    let apply = channel(move |outcome: Option<crate::update::CheckOutcome>| {
+        let Some(outcome) = outcome else {
+            return;
+        };
+        let engine = apply_store
+            .borrow()
+            .state()
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.version.clone());
+        apply_store.borrow_mut().update_prefs(|current| {
+            crate::update::apply_outcome(current, outcome, engine.as_deref());
+        });
+        crate::prefs::save(apply_store.borrow().prefs());
+        let text = crate::update::pending_update(apply_store.borrow().prefs(), engine.as_deref());
+        let Some(text) = text else {
+            return;
+        };
+        let releases = Rc::clone(&apply_store);
+        apply_toasts.show_toast(Toast::new(text).kind(ToastKind::Info).action(
+            "Releases",
+            move || {
+                crate::update::open_releases();
+                releases
+                    .borrow_mut()
+                    .update_prefs(|current| current.update_badge = false);
+                crate::prefs::save(releases.borrow().prefs());
+            },
+        ));
+    });
+    let _ = std::thread::Builder::new()
+        .name("kage-update-check".to_owned())
+        .spawn(move || {
+            let _ = apply.send(crate::update::run_check(&prefs, false));
+        })
+        .expect("the check thread starts");
 }

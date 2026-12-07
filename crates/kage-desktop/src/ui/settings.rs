@@ -23,7 +23,7 @@ use smudge::core::theme::ColorValue;
 use smudge::core::timer::{TimerHandle, after_cancellable, every};
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
-use smudge::text::{FontFamily, GenericFamily};
+use smudge::text::{FontFamily, GenericFamily, TextAlign};
 use smudge::widgets::ImageExt;
 
 use super::StoreCell;
@@ -2070,6 +2070,7 @@ fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Eleme
                 width: 6.0,
                 height: 0.0,
             })
+            .text_align(TextAlign::Center)
             .role(Role::SpinButton)
             .accessible_label(option_label(&name))
             .accessible_range(move || ValueRange {

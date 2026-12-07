@@ -231,5 +231,5 @@ fn a_failed_url_is_not_fetched_again() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_folder_picker_is_native_only_and_not_called() {
-    let _picker: fn() -> Option<String> = images::pick_folder;
+    let _picker: fn() -> Result<Option<String>, String> = images::pick_folder;
 }

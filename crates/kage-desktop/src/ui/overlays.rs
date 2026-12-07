@@ -702,10 +702,14 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 let picker_asked = picker_asked.clone();
                 move || {
                     #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(picked) = crate::ui::images::pick_folder() {
-                        project.set(project_name_from(Some(&picked)));
-                        store.borrow_mut().set_project(Some(picked));
-                        return;
+                    match crate::ui::images::pick_folder() {
+                        Ok(Some(picked)) => {
+                            project.set(project_name_from(Some(&picked)));
+                            store.borrow_mut().set_project(Some(picked));
+                            return;
+                        }
+                        Ok(None) => return,
+                        Err(reason) => crate::warn(&reason),
                     }
                     let start = store.borrow().session_dir().map(str::to_owned);
                     picker_path.set(start.clone().unwrap_or_default());

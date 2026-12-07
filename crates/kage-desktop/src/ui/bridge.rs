@@ -814,21 +814,6 @@ impl AppState {
         self.projects.set(self.store.borrow().projects());
         self.folder_browser_open.set(false);
     }
-
-    /// Opens the platform's folder dialog, and the in-app browser when it
-    /// answers nothing.
-    ///
-    /// `rfd` reports a cancel and a picker that could not open as the same
-    /// `None`, so both fall back to the browser rather than leaving the
-    /// user with no way to choose a folder.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn pick_folder(&self) -> Option<String> {
-        let picked = crate::ui::images::pick_folder();
-        if picked.is_none() {
-            self.open_folder_browser(None);
-        }
-        picked
-    }
 }
 
 /// The short name of the project at `dir`, for the welcome pane's pill.

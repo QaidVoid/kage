@@ -331,35 +331,31 @@ fn install_picker_watch() {
 /// Opens the platform's folder picker, parented to the window when one is
 /// open, and blocks until it answers.
 ///
-/// `None` covers both a cancel and a picker that could not open. The two are
-/// told apart in the log: a failure from `with_window_handles`, or the
-/// record `rfd` logs when no platform picker answers, is reported as a
-/// failure rather than a cancel.
+/// `Ok(None)` is a cancel.
+///
+/// # Errors
+///
+/// Returns why no picker could be shown: no window to parent it to, or the
+/// record `rfd` logs when no platform picker answers. The caller then
+/// offers the in-app browser instead.
 ///
 /// Native only. A headless test has no window to parent the dialog to, so
 /// this function is not called from tests.
 #[cfg(not(target_arch = "wasm32"))]
-#[must_use]
-pub fn pick_folder() -> Option<String> {
+pub fn pick_folder() -> Result<Option<String>, String> {
     install_picker_watch();
     PICKER_FAILED.store(false, std::sync::atomic::Ordering::Relaxed);
     let dialog = rfd::FileDialog::new().set_title("Open folder");
     let picked = smudge::window::handle::with_window_handles(|handles| {
         dialog.set_parent(handles).pick_folder()
-    });
+    })
+    .map_err(|error| format!("the folder picker has no window to parent to: {error}"))?;
     match picked {
-        Ok(Some(path)) => Some(path.to_string_lossy().into_owned()),
-        Ok(None) if PICKER_FAILED.load(std::sync::atomic::Ordering::Relaxed) => {
-            crate::warn("the folder picker failed: no platform dialog answered");
-            None
+        Some(path) => Ok(Some(path.to_string_lossy().into_owned())),
+        None if PICKER_FAILED.load(std::sync::atomic::Ordering::Relaxed) => {
+            Err("the folder picker failed: no platform dialog answered".to_owned())
         }
-        Ok(None) => None,
-        Err(error) => {
-            crate::warn(&format!(
-                "the folder picker has no window to parent to: {error}"
-            ));
-            None
-        }
+        None => Ok(None),
     }
 }
 
@@ -367,7 +363,7 @@ pub fn pick_folder() -> Option<String> {
 /// window when one is open, and blocks until it answers.
 ///
 /// `None` covers both a cancel and a picker that could not open, told
-/// apart in the log as [`pick_folder`] does. Native only.
+/// apart in the log by the record `rfd` logs when no picker answers. Native only.
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn pick_program() -> Option<String> {

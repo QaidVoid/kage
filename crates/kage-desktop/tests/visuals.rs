@@ -15,7 +15,7 @@ use kage_desktop::ui::composer::{
     progress_chip_text,
 };
 use kage_desktop::ui::transcript::{
-    USER_BUBBLE_BACKGROUND, meta_chips, thinking_label, tool_card_title, user_bubble_align,
+    Meta, USER_BUBBLE_BACKGROUND, meta_chips, thinking_label, tool_card_title, user_bubble_align,
     user_bubble_text,
 };
 use serde_json::json;
@@ -115,7 +115,10 @@ fn metadata_chips_count_lines_and_duration() {
     );
     assert_eq!(
         meta_chips(&read, Some(Duration::from_secs(1))),
-        vec!["4 lines".to_owned(), "1s".to_owned()]
+        vec![
+            Meta::Chip("4 lines".to_owned()),
+            Meta::Faint("1s".to_owned())
+        ]
     );
 
     let edit = call(
@@ -126,7 +129,7 @@ fn metadata_chips_count_lines_and_duration() {
     );
     assert_eq!(
         meta_chips(&edit, Some(Duration::from_millis(300))),
-        vec!["<1s".to_owned()]
+        vec![Meta::Faint("<1s".to_owned())]
     );
 
     let todo = call(
@@ -141,7 +144,7 @@ fn metadata_chips_count_lines_and_duration() {
         Vec::new(),
         None,
     );
-    assert_eq!(meta_chips(&todo, None), vec!["1/3".to_owned()]);
+    assert_eq!(meta_chips(&todo, None), vec![Meta::Chip("1/3".to_owned())]);
 }
 
 #[test]

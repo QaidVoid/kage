@@ -26,6 +26,7 @@ pub(crate) fn markdown_options() -> MarkdownOptions {
     MarkdownOptions::default().math(|_tex, _style| None)
 }
 use smudge::prelude::*;
+use smudge::text::{FontFamily, GenericFamily};
 
 use super::StoreCell;
 use super::brand;
@@ -143,6 +144,11 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                     rows.with(|rows| {
                                         rows.iter()
                                             .enumerate()
+                                            .filter(|(index, _)| {
+                                                session.is_none_or(|session| {
+                                                    !draws_nothing(session, *index, times)
+                                                })
+                                            })
                                             .map(|(index, row)| {
                                                 let version = session.map_or(0, |session| {
                                                     versions.key(session, index, row, times)
@@ -263,7 +269,6 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                     }
                                     // Detail rows carry their own rail; a plain row
                                     // gets one here so the vim cursor marks it too.
-                                    let cursor = detail.cursor.clone();
                                     let marked = row()
                                         .width(pct(100.0))
                                         .gap(Size {
@@ -271,16 +276,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                                             height: 0.0,
                                         })
                                         .align_items(Align::Start)
-                                        .child(
-                                            label(move || {
-                                                if cursor.get() == Some(index) {
-                                                    "\u{258c}".to_owned()
-                                                } else {
-                                                    " ".to_owned()
-                                                }
-                                            })
-                                            .text_color(ColorToken::ACCENT),
-                                        )
+                                        .child(detail::cursor_rail(detail.cursor.clone(), index))
                                         .child(body);
                                     panel()
                                         .width(pct(100.0))
@@ -429,17 +425,22 @@ fn row_body(
             TranscriptRow::Markdown(source) => panel()
                 .width(pct(100.0))
                 .column()
+                .padding_xy(PROSE_PAD)
                 .child(markdown_blocks(source, markdown_options()))
                 .into_any(),
             TranscriptRow::Plain(text) => panel()
                 .width(pct(100.0))
                 .column()
+                .padding_xy(PROSE_PAD)
                 .child(label(text.clone()))
                 .into_any(),
         },
-        TranscriptItem::Thinking { took_ms, .. } => {
-            thinking_row(ThinkingStatus::of(session, index, *took_ms, times))
-        }
+        TranscriptItem::Thinking { text, took_ms } => thinking_row(
+            ThinkingStatus::of(session, index, *took_ms, times),
+            text,
+            index,
+            fold,
+        ),
         TranscriptItem::ToolCall(call) => {
             tool_card(call, times.and_then(|times| times.tool(index)), index, fold)
         }
@@ -461,7 +462,14 @@ fn row_body(
             match turn_footer_label(at, took) {
                 Some(text) => label(text)
                     .text_size(11.0)
-                    .text_color(ColorToken::TEXT_MUTED)
+                    .family(FontFamily::from(GenericFamily::Monospace))
+                    .text_color(super::kage_palette::KAGE_FAINT)
+                    .padding_edges(smudge::core::style::Edges {
+                        top: 4.0,
+                        right: 0.0,
+                        bottom: 8.0,
+                        left: 0.0,
+                    })
                     .into_any(),
                 None => column().into_any(),
             }
@@ -487,6 +495,31 @@ fn row_body(
                 .into_any(),
             TranscriptRow::Plain(text) => label(text.clone()).into_any(),
         },
+    }
+}
+
+/// Whether item `index` draws nothing: a turn end at a tool-call boundary
+/// or with no timing to show, or a plan update its todo call already
+/// drew. The list leaves such items out, so they take no space.
+fn draws_nothing(session: &Session, index: usize, times: Option<&SessionTimes>) -> bool {
+    match session.items.get(index) {
+        Some(TranscriptItem::TurnEnd {
+            reason,
+            at,
+            took_ms,
+        }) => {
+            if *reason == Some(TurnReason::ToolCalls) {
+                return true;
+            }
+            let end = times.and_then(|times| times.run_end(index));
+            let took = end
+                .map(|end| end.took)
+                .or_else(|| took_ms.map(Duration::from_millis));
+            let at = end.map(|end| end.at).or(*at);
+            turn_footer_label(at, took).is_none()
+        }
+        Some(TranscriptItem::Plan { .. }) => detail::plan_comes_from_todo_tool(session, index),
+        _ => false,
     }
 }
 
@@ -656,25 +689,6 @@ pub fn tool_title_parts(call: &ToolCallItem) -> (String, String) {
     (verb.to_owned(), target)
 }
 
-/// The tool row's title: a regular-weight verb followed by a muted target.
-fn tool_title_view(call: &ToolCallItem) -> Element<smudge::text::RichText> {
-    use smudge::text::{Span, SpanStyle};
-    use std::rc::Rc;
-
-    let (verb, target) = tool_title_parts(call);
-    let mut spans = vec![Span::new(verb, SpanStyle::default())];
-    if !target.is_empty() {
-        spans.push(Span::new(
-            format!(" {target}"),
-            SpanStyle {
-                color: Some(ColorToken::TEXT_MUTED.into()),
-                ..SpanStyle::default()
-            },
-        ));
-    }
-    rich_text(Rc::from(spans.into_boxed_slice()))
-}
-
 /// The one-line subtitle under a tool card's title, when the call has one.
 #[must_use]
 pub fn tool_card_subtitle(call: &ToolCallItem) -> String {
@@ -700,10 +714,20 @@ pub fn tool_card_subtitle(call: &ToolCallItem) -> String {
     truncate(first, 80)
 }
 
-/// The metadata chips a tool card carries: line counts, todo progress and
-/// the measured duration.
+/// One item of a row head's meta cluster, at the head's right edge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Meta {
+    /// A rounded mono chip on a tint, such as a line count or todo
+    /// progress.
+    Chip(String),
+    /// Quiet mono text, such as a duration.
+    Faint(String),
+}
+
+/// The meta cluster a tool row carries: line counts and todo progress as
+/// chips, then the measured duration as faint text.
 #[must_use]
-pub fn meta_chips(call: &ToolCallItem, took: Option<Duration>) -> Vec<String> {
+pub fn meta_chips(call: &ToolCallItem, took: Option<Duration>) -> Vec<Meta> {
     let mut chips = Vec::new();
     if call.title == "todo_list" {
         if let Some(todos) = todos_of_call(call) {
@@ -711,16 +735,19 @@ pub fn meta_chips(call: &ToolCallItem, took: Option<Duration>) -> Vec<String> {
                 .iter()
                 .filter(|todo| todo.state == TodoState::Done)
                 .count();
-            chips.push(format!("{done}/{}", todos.len()));
+            chips.push(Meta::Chip(format!("{done}/{}", todos.len())));
         }
     } else if call.title == "read"
         && let Some(lines) = call_line_count(call)
     {
-        chips.push(format!("{lines} line{}", if lines == 1 { "" } else { "s" }));
+        chips.push(Meta::Chip(format!(
+            "{lines} line{}",
+            if lines == 1 { "" } else { "s" }
+        )));
     }
     let took = took.or_else(|| call.took_ms.map(Duration::from_millis));
     if let Some(took) = took {
-        chips.push(crate::clock::span(took));
+        chips.push(Meta::Faint(crate::clock::span(took)));
     }
     chips
 }
@@ -760,7 +787,10 @@ fn tool_icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
         move || {
             let mut slot = source.borrow_mut();
             let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
-            image(move || image_source.image()).tint(tint)
+            image(move || image_source.image())
+                .tint(tint)
+                .width(px(14.0))
+                .height(px(14.0))
         }
     };
     row()
@@ -817,33 +847,19 @@ fn tool_card(
         let fold = fold.clone();
         move || fold.update(|state| state.toggle(index))
     };
-    let mut head = row()
-        .width(pct(100.0))
-        .gap(Size {
-            width: 8.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .child(tool_icon(
-            tool_icon_name(&call.title),
-            ColorToken::TEXT_MUTED,
-        ))
-        .child(tool_title_view(call));
-    if !subtitle.is_empty() {
-        head = head.child(label(subtitle).text_color(ColorToken::TEXT_MUTED));
-    }
-    let chips = meta_chips(call, took);
-    if !chips.is_empty() {
-        head = head.child(spacer().grow(1.0));
-    }
-    for chip in chips {
-        head = head.child(chip_label(chip));
-    }
+    let (verb, target) = tool_title_parts(call);
+    let target = if target.is_empty() { subtitle } else { target };
+    let mut head = row_head(RowHead {
+        lead: tool_icon(tool_icon_name(&call.title), ColorToken::TEXT_MUTED).into_any(),
+        verb,
+        target: (!target.is_empty()).then_some(target),
+        meta: meta_chips(call, took),
+        open: expandable.then(|| Rc::new(open.clone()) as Rc<dyn Fn() -> bool>),
+    });
     if expandable {
         head = head
             .focusable()
             .accessible_label(format!("{} output", call.title))
-            .cursor(Cursor::Pointer)
             .on_press(toggle.clone());
     }
     let mut body = column()
@@ -927,20 +943,109 @@ fn tool_card(
     body.into_any()
 }
 
-/// One rounded metadata chip on a tool row.
-fn chip_label(text: String) -> Element<Panel> {
-    panel()
-        .padding_xy(Size {
-            width: 6.0,
-            height: 1.0,
+/// The breathing room above and below an assistant paragraph, so prose
+/// sits apart from the tool heads around it.
+const PROSE_PAD: Size = Size {
+    width: 0.0,
+    height: 8.0,
+};
+
+/// The height of a collapsible row's head.
+pub const HEAD_H: f32 = 28.0;
+
+/// Everything the one-line head of a collapsible transcript row shows:
+/// a lead glyph, the verb, an optional mono target, a meta cluster at
+/// the right edge and, when the row expands, a chevron.
+pub(super) struct RowHead {
+    /// The lead glyph.
+    pub lead: AnyElement,
+    /// The verb, such as `Read` or `Thought for 2s`.
+    pub verb: String,
+    /// The mono text after the verb.
+    pub target: Option<String>,
+    /// The meta cluster, in reading order.
+    pub meta: Vec<Meta>,
+    /// Whether the row is open, when it expands at all.
+    pub open: Option<Rc<dyn Fn() -> bool>>,
+}
+
+/// Lays out `head` on one fixed-height line. The chevron trails the meta
+/// cluster when there is one and the verb otherwise. An expanding head
+/// takes the pointer and the hover fill; the caller adds the press.
+pub(super) fn row_head(head: RowHead) -> Element<Panel> {
+    let expands = head.open.is_some();
+    let chevron = head
+        .open
+        .map(|open| detail::fold_icon(move || open(), super::kage_palette::KAGE_FAINT));
+    let mut line = panel()
+        .row()
+        .width(pct(100.0))
+        .height(px(HEAD_H))
+        .gap(Size {
+            width: 8.0,
+            height: 0.0,
         })
-        .background(ColorToken::SURFACE_HOVER)
-        .corner_radius(9.0)
-        .child(
-            label(text)
-                .text_size(11.0)
-                .text_color(ColorToken::TEXT_MUTED),
-        )
+        .align_items(Align::Center)
+        .padding_edges(smudge::core::style::Edges {
+            top: 0.0,
+            right: 6.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .corner_radius(6.0)
+        .child(head.lead)
+        .child(label(head.verb).text_size(13.0).shrink(0.0));
+    if let Some(target) = head.target {
+        line = line.child(
+            label(target)
+                .text_size(12.0)
+                .family(FontFamily::from(GenericFamily::Monospace))
+                .text_color(ColorToken::TEXT_MUTED)
+                .max_lines(Some(1))
+                .shrink(1.0),
+        );
+    }
+    if !head.meta.is_empty() {
+        line = line.child(spacer().grow(1.0));
+        for meta in head.meta {
+            line = line.child(meta_view(meta));
+        }
+    }
+    if let Some(chevron) = chevron {
+        line = line.child(chevron);
+    }
+    if expands {
+        line = line
+            .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+            .cursor(Cursor::Pointer);
+    }
+    line
+}
+
+/// One item of a head's meta cluster: a rounded mono chip, or faint mono
+/// text.
+fn meta_view(meta: Meta) -> AnyElement {
+    let mono = |text: String| {
+        label(text)
+            .text_size(11.0)
+            .family(FontFamily::from(GenericFamily::Monospace))
+    };
+    match meta {
+        Meta::Chip(text) => panel()
+            .height(px(20.0))
+            .align_items(Align::Center)
+            .padding_xy(Size {
+                width: 7.0,
+                height: 0.0,
+            })
+            .background(ColorToken::SURFACE_SELECTED)
+            .corner_radius(10.0)
+            .child(mono(text).text_color(ColorToken::TEXT_MUTED))
+            .into_any(),
+        Meta::Faint(text) => mono(text)
+            .text_color(super::kage_palette::KAGE_FAINT)
+            .into_any(),
+    }
 }
 
 /// Only the tail thought of a running session is live.
@@ -965,27 +1070,65 @@ impl ThinkingStatus {
     }
 }
 
-/// A thought as a single muted line with its icon and measured duration.
-fn thinking_row(status: ThinkingStatus) -> AnyElement {
-    let (icon, caption) = match status {
+/// A thought as a head with its icon and measured duration. A thought
+/// with text expands to show it, its state kept in the fold set.
+fn thinking_row(
+    status: ThinkingStatus,
+    text: &str,
+    index: usize,
+    fold: &RwSignal<detail::FoldState>,
+) -> AnyElement {
+    let (lead, caption) = match status {
         ThinkingStatus::Live => (brand::working_mark(14.0).into_any(), thinking_label(None)),
         ThinkingStatus::Done(took) => (
             tool_icon("lightbulb", ColorToken::TEXT_MUTED).into_any(),
             thinking_label(Some(took)),
         ),
     };
-    row()
-        .gap(Size {
-            width: 6.0,
-            height: 0.0,
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return row_head(RowHead {
+            lead,
+            verb: caption,
+            target: None,
+            meta: Vec::new(),
+            open: None,
         })
-        .align_items(Align::Center)
-        .child(icon)
+        .into_any();
+    }
+    let open = {
+        let fold = fold.clone();
+        move || fold.get().is_open(index)
+    };
+    let toggle = {
+        let fold = fold.clone();
+        move || fold.update(|state| state.toggle(index))
+    };
+    column()
+        .width(pct(100.0))
         .child(
-            label(caption)
-                .text_color(ColorToken::TEXT_MUTED)
-                .text_size(12.0),
+            row_head(RowHead {
+                lead,
+                verb: caption,
+                target: None,
+                meta: Vec::new(),
+                open: Some(Rc::new(open.clone())),
+            })
+            .focusable()
+            .accessible_label("Thought")
+            .on_press(toggle),
         )
+        .child(show(open, move || {
+            label(text.clone())
+                .text_size(12.5)
+                .text_color(ColorToken::TEXT_MUTED)
+                .padding_edges(smudge::core::style::Edges {
+                    top: 2.0,
+                    right: 6.0,
+                    bottom: 6.0,
+                    left: 22.0,
+                })
+        }))
         .into_any()
 }
 

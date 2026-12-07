@@ -44,8 +44,8 @@ pub fn fold_icon_name(open: bool) -> &'static str {
     }
 }
 
-/// The `Updated todos` row's icon: a small list glyph, as egui draws it.
-fn todo_icon(_open: impl Fn() -> bool + 'static) -> impl IntoElement {
+/// The `Updated todos` row's icon: a small list glyph.
+fn todo_icon() -> impl IntoElement {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -57,7 +57,10 @@ fn todo_icon(_open: impl Fn() -> bool + 'static) -> impl IntoElement {
             let image_source = slot
                 .get_or_insert_with(|| super::brand::icon_image("list-todo"))
                 .clone();
-            image(move || image_source.image()).tint(ColorToken::TEXT_MUTED)
+            image(move || image_source.image())
+                .tint(ColorToken::TEXT_MUTED)
+                .width(px(14.0))
+                .height(px(14.0))
         }
     };
     row()
@@ -68,12 +71,10 @@ fn todo_icon(_open: impl Fn() -> bool + 'static) -> impl IntoElement {
         .child(make())
 }
 
-/// A flat, borderless 14x14 fold chevron, centered in its box.
-///
-/// The egui todo row is a plain row with a subtle chevron at its left, so
-/// the control has no button chrome, no padding and no background. Pressing
-/// it still toggles the row through the handler the caller adds.
-fn fold_icon(open: impl Fn() -> bool + 'static) -> impl IntoElement {
+/// A flat, borderless 14x14 fold chevron in `tint`, pointing down while
+/// `open` holds and right otherwise. It has no button chrome; the caller
+/// adds the press.
+pub(super) fn fold_icon(open: impl Fn() -> bool + 'static, tint: ColorToken) -> impl IntoElement {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -101,7 +102,7 @@ fn fold_icon(open: impl Fn() -> bool + 'static) -> impl IntoElement {
         .height(px(14.0))
         .align_items(Align::Center)
         .justify_content(Justify::Center)
-        .child(image(source).tint(ColorToken::TEXT_MUTED))
+        .child(image(source).tint(tint).width(px(14.0)).height(px(14.0)))
 }
 
 /// The height a diff view gets before it scrolls inside itself.
@@ -624,32 +625,34 @@ fn build_detail(
         }
         _ => column().into_any(),
     };
-    // The rail marks the row the vim cursor points at. Detail rows are the
-    // rows that take focus, so the marker lives beside their body.
-    let cursor = view.cursor.clone();
     row()
+        .width(pct(100.0))
         .gap(Size {
             width: 4.0,
             height: 0.0,
         })
         .align_items(Align::Start)
-        .child(
-            label(move || {
-                if cursor.get() == Some(index) {
-                    "\u{258c}".to_owned()
-                } else {
-                    " ".to_owned()
-                }
-            })
-            .text_color(ColorToken::ACCENT),
-        )
-        .child(body)
+        .child(cursor_rail(view.cursor.clone(), index))
+        .child(column().grow(1.0).min_width(px(0.0)).child(body))
         .into_any()
 }
 
+/// The rail beside a transcript row, marked while the vim cursor points
+/// at row `index`. Unmarked it keeps its width but takes no height, so a
+/// row that draws nothing stays empty.
+pub(super) fn cursor_rail(cursor: RwSignal<Option<usize>>, index: usize) -> impl IntoElement {
+    panel().width(px(RAIL_W)).shrink(0.0).child(show(
+        move || cursor.get() == Some(index),
+        || label("\u{258c}").text_color(ColorToken::ACCENT),
+    ))
+}
+
+/// The width the vim cursor rail keeps beside every row.
+const RAIL_W: f32 = 6.0;
+
 /// Whether the plan update at `ix` was just produced by a `todo_list`
 /// call, which already renders the same entries.
-fn plan_comes_from_todo_tool(session: &Session, ix: usize) -> bool {
+pub(super) fn plan_comes_from_todo_tool(session: &Session, ix: usize) -> bool {
     session.items[..ix]
         .iter()
         .rev()
@@ -735,7 +738,7 @@ fn plan_card(
                 .align_items(Align::Center)
                 .child(
                     button("")
-                        .child(fold_icon(open.clone()))
+                        .child(fold_icon(open.clone(), ColorToken::TEXT_MUTED))
                         .cursor(Cursor::Pointer)
                         .on_press(move || {
                             cursor.set(Some(index));
@@ -907,54 +910,27 @@ fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
     let fold_open = view.fold.clone();
     let cursor = view.cursor.clone();
     let open = move || fold_open.get().is_open(index);
-    // The egui row places a 14px chevron with a small gap before the verb:
-    // [chevron] Updated todos 1/3. No button chrome and no extra padding.
-    let mut card = column().width(pct(100.0)).gap(CARD_GAP).child(
-        row()
-            .width(pct(100.0))
-            .gap(Size {
-                width: 4.0,
-                height: 0.0,
-            })
-            .align_items(Align::Center)
-            .child({
-                let toggle = fold.clone();
-                let fold_cursor = cursor.clone();
-                panel()
-                    .width(px(14.0))
-                    .height(px(14.0))
-                    .align_items(Align::Center)
-                    .justify_content(Justify::Center)
-                    .focusable()
-                    .accessible_label("Toggle todos")
-                    .child(todo_icon(open.clone()))
-                    .cursor(Cursor::Pointer)
-                    .on_press(move || {
-                        fold_cursor.set(Some(index));
-                        toggle.update(|state| state.toggle(index));
-                    })
-            })
-            .child(label("Updated todos"))
-            .child(
-                label("Patch")
-                    .text_size(11.0)
-                    .text_color(ColorToken::TEXT_MUTED),
-            )
-            .child(spacer().grow(1.0))
-            .child(
-                panel()
-                    .padding_xy(Size {
-                        width: 6.0,
-                        height: 2.0,
-                    })
-                    .corner_radius(6.0)
-                    .background(ColorToken::SURFACE_HOVER)
-                    .child(
-                        label(format!("{done}/{}", todos.len()))
-                            .text_size(11.0)
-                            .text_color(ColorToken::TEXT_MUTED),
-                    ),
-            ),
+    let toggle = {
+        let fold = fold.clone();
+        move || {
+            cursor.set(Some(index));
+            fold.update(|state| state.toggle(index));
+        }
+    };
+    let mut card = column().width(pct(100.0)).child(
+        super::transcript::row_head(super::transcript::RowHead {
+            lead: todo_icon().into_any(),
+            verb: "Updated todos".to_owned(),
+            target: Some("Patch".to_owned()),
+            meta: vec![super::transcript::Meta::Chip(format!(
+                "{done}/{}",
+                todos.len()
+            ))],
+            open: Some(Rc::new(open)),
+        })
+        .focusable()
+        .accessible_label("Toggle todos")
+        .on_press(toggle),
     );
     let fold_list = view.fold.clone();
     let entries = todos.to_vec();
@@ -1462,7 +1438,7 @@ fn diff_row(view: &DetailState, index: usize, call: &ToolCallItem) -> Option<Any
                 .align_items(Align::Center)
                 .child(
                     button("")
-                        .child(fold_icon(open.clone()))
+                        .child(fold_icon(open.clone(), ColorToken::TEXT_MUTED))
                         .cursor(Cursor::Pointer)
                         .on_press(move || {
                             cursor.set(Some(index));

@@ -18,7 +18,7 @@ use smudge::core::theme::{ColorToken, Theme};
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
-use smudge::widgets::{CanvasExt, canvas};
+use smudge::widgets::canvas;
 
 use super::StoreCell;
 use super::brand;
@@ -530,16 +530,23 @@ fn constellation(members: &[Member], opener: Rc<dyn Fn(&str)>) -> Element<Panel>
     let width = RwSignal::new(0.0_f32);
     let seen = width.clone();
     let field_items = items.clone();
+    let tick = RwSignal::new(0_u32);
+    if live {
+        let beat = tick.clone();
+        smudge::core::timer::every(FIELD_FRAME, move || {
+            beat.update(|count| *count = count.wrapping_add(1));
+        })
+        .detach();
+    }
     let field = canvas(move |painter| {
+        let now = f64::from(tick.get()) * FIELD_FRAME.as_secs_f64();
         let size = painter.size();
         if seen.read(|width| *width != size.width) {
             seen.set(size.width);
         }
         let theme = painter.theme().clone();
-        let now = painter.now();
         draw_field(painter, &theme, &phases, &field_items, size.width, now);
     })
-    .animate(live)
     .width(pct(100.0))
     .height(px(height))
     .cursor(Cursor::Pointer)
@@ -562,6 +569,15 @@ fn constellation(members: &[Member], opener: Rc<dyn Fn(&str)>) -> Element<Panel>
         })
         .child(field)
 }
+
+/// How often a live field draws its breathing stars: 30 times a second.
+/// The field's clock is the count of these beats, so a finished swarm,
+/// which never beats, rests.
+///
+/// The halos breathe over seconds, so drawing them at the display's full
+/// refresh buys nothing. A 256 member swarm drawn on every refresh of a
+/// fast display cost three quarters of a core in a release build.
+const FIELD_FRAME: Duration = Duration::from_millis(33);
 
 /// The star core radius.
 const CORE_R: f32 = 4.2;

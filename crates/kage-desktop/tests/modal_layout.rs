@@ -527,8 +527,7 @@ fn a_stepper_press_shows_the_value_it_wrote() {
         .semantics_nodes()
         .into_iter()
         .find(|node| node.role == smudge::core::semantics::Role::SpinButton)
-        .map(|node| node.value)
-        .flatten()
+        .and_then(|node| node.value)
         .unwrap_or_default();
     assert_eq!(shown, "85%", "the stepper still reads the old value");
 }

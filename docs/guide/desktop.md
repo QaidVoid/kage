@@ -69,7 +69,7 @@ it, and Esc closes the picker.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Smooth streaming | on | Shows a reply that arrives in bursts at a steady pace. |
-| Turn timeline rail | on | A minimap beside the transcript with ticks for turns, edits, approvals, failures and swarms. |
+| Turn timeline rail | on | A minimap of the transcript beside its scrollbar, with ticks for turns, edits, approvals, failures and swarms. A press or a drag scrolls there. It shows while the transcript overflows and the window leaves room beside the conversation. |
 | Context gauge | on | The context ring in the composer opens a gauge with a Compact now action. |
 | Swarm constellation | on | Swarm cards draw one star per worker, lit by its state. |
 

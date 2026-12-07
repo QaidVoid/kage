@@ -23,6 +23,7 @@ pub mod find;
 pub mod fonts;
 pub mod images;
 pub mod kage_palette;
+pub mod minimap;
 pub mod overlays;
 pub mod palette;
 pub mod pickers;
@@ -645,6 +646,8 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
     let weak_store = Rc::downgrade(&store);
     let theme = RwSignal::new(store.borrow().prefs().theme.clone());
     let theme_update = theme.clone();
+    let tick = state.engine_tick.clone();
+    let prefs_seen = Cell::new(store.borrow().prefs_rev());
     let sender = channel(move |()| {
         let Some(store) = weak_store.upgrade() else {
             return;
@@ -658,6 +661,10 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
         let choice = store.borrow().prefs().theme.clone();
         if theme_update.get() != choice {
             theme_update.set(choice);
+        }
+        let prefs_rev = store.borrow().prefs_rev();
+        if prefs_seen.replace(prefs_rev) != prefs_rev {
+            tick.update(|tick| *tick = tick.wrapping_add(1));
         }
         let notes = store.inner.borrow_mut().take_notes();
         for note in notes {

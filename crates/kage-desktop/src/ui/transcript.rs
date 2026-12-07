@@ -124,6 +124,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
             // own position holds until they return.
             let following = RwSignal::new(true);
             let offset = RwSignal::new(0.0_f32);
+            let geometry = super::minimap::Geometry::default();
             let rows_view = for_each(
                 {
                     let store = Rc::clone(&state.store);
@@ -173,6 +174,7 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                         tab: state.workbench_tab.clone(),
                         selected: state.workbench_selected.clone(),
                     };
+                    let geometry = geometry.clone();
                     move |(index, item, _version)| {
                         let tint = {
                             let matches = matches.clone();
@@ -208,11 +210,15 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                             &detail,
                             index,
                         ) {
-                            return panel()
-                                .width(pct(100.0))
-                                .reveal(reveal)
-                                .background(tint)
-                                .child(detail_row)
+                            return geometry
+                                .track_row(
+                                    index,
+                                    panel()
+                                        .width(pct(100.0))
+                                        .reveal(reveal)
+                                        .background(tint)
+                                        .child(detail_row),
+                                )
                                 .into_any();
                         }
                         let data = store.borrow();
@@ -266,11 +272,15 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                             .align_items(Align::Start)
                             .child(detail::cursor_rail(detail.cursor.clone(), index))
                             .child(body);
-                        panel()
-                            .width(pct(100.0))
-                            .reveal(reveal)
-                            .background(tint)
-                            .child(marked)
+                        geometry
+                            .track_row(
+                                index,
+                                panel()
+                                    .width(pct(100.0))
+                                    .reveal(reveal)
+                                    .background(tint)
+                                    .child(marked),
+                            )
                             .into_any()
                     }
                 },
@@ -282,22 +292,38 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                 width: 0.0,
                 height: 6.0,
             });
-            scroll(
-                column()
-                    .width(pct(100.0))
-                    .padding_xy(Size {
-                        width: 12.0,
-                        height: 0.0,
-                    })
-                    .align_items(Align::Center)
-                    .child(rows_view)
-                    .child(working_row(state)),
-            )
-            .offset(offset)
-            .follow_end(following)
-            .width(pct(100.0))
-            .grow(1.0)
-            .min_height(px(0.0))
+            let view = geometry
+                .track_view(
+                    scroll(
+                        geometry.track_content(
+                            column()
+                                .width(pct(100.0))
+                                .padding_xy(Size {
+                                    width: 12.0,
+                                    height: 0.0,
+                                })
+                                .align_items(Align::Center)
+                                .child(rows_view)
+                                .child(working_row(state)),
+                        ),
+                    )
+                    .offset(offset.clone())
+                    .follow_end(following.clone()),
+                )
+                .width(pct(100.0))
+                .height(pct(100.0));
+            let map = super::minimap::minimap(
+                &geometry,
+                &state.store,
+                state.engine_tick.clone(),
+                &super::minimap::Scroll { offset, following },
+            );
+            panel()
+                .width(pct(100.0))
+                .grow(1.0)
+                .min_height(px(0.0))
+                .child(view)
+                .child(map)
         })
         .child(centered(label(move || {
             let lines = stream_lines.get();
@@ -724,8 +750,8 @@ fn action_button(
         }))
 }
 
-/// The tooltip chip under an action button.
-fn action_tip(tip: &'static str) -> Element<Panel> {
+/// The tooltip chip under an action button or a minimap mark.
+pub(super) fn action_tip(tip: &str) -> Element<Panel> {
     panel()
         .padding_xy(Size {
             width: 8.0,
@@ -735,7 +761,11 @@ fn action_tip(tip: &'static str) -> Element<Panel> {
         .border(1.0)
         .border_color(super::kage_palette::KAGE_LINE)
         .corner_radius(6.0)
-        .child(label(tip).text_size(11.0).text_color(ColorToken::TEXT))
+        .child(
+            label(tip.to_owned())
+                .text_size(11.0)
+                .text_color(ColorToken::TEXT),
+        )
 }
 
 /// The strip under a user bubble: Copy, Edit, Fork and Rewind as icon

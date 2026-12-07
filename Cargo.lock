@@ -159,7 +159,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -5244,7 +5243,7 @@ dependencies = [
 [[package]]
 name = "smudge"
 version = "0.5.0"
-source = "git+https://github.com/QaidVoid/smudge?branch=main#17b80960afbe29038fe4779356f131bdc9142e4c"
+source = "git+https://github.com/QaidVoid/smudge?branch=main#475f416657a7bd52614fe96d0c13928395d80ccc"
 dependencies = [
  "smudge-core",
  "smudge-image",
@@ -5257,7 +5256,7 @@ dependencies = [
 [[package]]
 name = "smudge-a11y"
 version = "0.5.0"
-source = "git+https://github.com/QaidVoid/smudge?branch=main#17b80960afbe29038fe4779356f131bdc9142e4c"
+source = "git+https://github.com/QaidVoid/smudge?branch=main#475f416657a7bd52614fe96d0c13928395d80ccc"
 dependencies = [
  "accesskit",
  "smudge-core",
@@ -5266,7 +5265,7 @@ dependencies = [
 [[package]]
 name = "smudge-core"
 version = "0.5.0"
-source = "git+https://github.com/QaidVoid/smudge?branch=main#17b80960afbe29038fe4779356f131bdc9142e4c"
+source = "git+https://github.com/QaidVoid/smudge?branch=main#475f416657a7bd52614fe96d0c13928395d80ccc"
 dependencies = [
  "slotmap",
  "taffy",
@@ -5276,7 +5275,7 @@ dependencies = [
 [[package]]
 name = "smudge-cpu"
 version = "0.5.0"
-source = "git+https://github.com/QaidVoid/smudge?branch=main#17b80960afbe29038fe4779356f131bdc9142e4c"
+source = "git+https://github.com/QaidVoid/smudge?branch=main#475f416657a7bd52614fe96d0c13928395d80ccc"
 dependencies = [
  "bytemuck",
  "png",
@@ -5288,7 +5287,7 @@ dependencies = [
 [[package]]
 name = "smudge-image"
 version = "0.5.0"
-source = "git+https://github.com/QaidVoid/smudge?branch=main#17b80960afbe29038fe4779356f131bdc9142e4c"
+source = "git+https://github.com/QaidVoid/smudge?branch=main#475f416657a7bd52614fe96d0c13928395d80ccc"
 dependencies = [
  "gif",
  "image-webp",
@@ -5302,7 +5301,7 @@ dependencies = [
 [[package]]
 name = "smudge-markdown"
 version = "0.5.0"
-source = "git+https://github.com/QaidVoid/smudge?branch=main#17b80960afbe29038fe4779356f131bdc9142e4c"
+source = "git+https://github.com/QaidVoid/smudge?branch=main#475f416657a7bd52614fe96d0c13928395d80ccc"
 dependencies = [
  "pulldown-cmark",
  "similar 2.7.0",
@@ -5318,7 +5317,7 @@ dependencies = [
 [[package]]
 name = "smudge-platform"
 version = "0.5.0"
-source = "git+https://github.com/QaidVoid/smudge?branch=main#17b80960afbe29038fe4779356f131bdc9142e4c"
+source = "git+https://github.com/QaidVoid/smudge?branch=main#475f416657a7bd52614fe96d0c13928395d80ccc"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -5342,7 +5341,7 @@ dependencies = [
 [[package]]
 name = "smudge-text"
 version = "0.5.0"
-source = "git+https://github.com/QaidVoid/smudge?branch=main#17b80960afbe29038fe4779356f131bdc9142e4c"
+source = "git+https://github.com/QaidVoid/smudge?branch=main#475f416657a7bd52614fe96d0c13928395d80ccc"
 dependencies = [
  "crop",
  "fontique",
@@ -5356,7 +5355,7 @@ dependencies = [
 [[package]]
 name = "smudge-widgets"
 version = "0.5.0"
-source = "git+https://github.com/QaidVoid/smudge?branch=main#17b80960afbe29038fe4779356f131bdc9142e4c"
+source = "git+https://github.com/QaidVoid/smudge?branch=main#475f416657a7bd52614fe96d0c13928395d80ccc"
 dependencies = [
  "serde",
  "smudge-core",
@@ -5606,7 +5605,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",

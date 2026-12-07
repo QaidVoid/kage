@@ -295,8 +295,9 @@ pub struct AppState {
     pub tool_rules: RwSignal<Vec<ToolRuleRow>>,
     /// The installed plugins and the grants config.toml gives them.
     pub plugins: RwSignal<Vec<PluginRow>>,
-    /// Counts the engine events applied to the store. A view that reads
-    /// store data with no signal of its own tracks this to redraw.
+    /// Counts the engine events applied to the store and the preference
+    /// changes. A view that reads store data with no signal of its own
+    /// tracks this to redraw.
     pub engine_tick: RwSignal<u64>,
     /// The plugin directory the engine uses.
     pub plugin_dir: RwSignal<Option<String>>,
@@ -1208,7 +1209,8 @@ pub struct SettingsState {
     pub tool_rules: RwSignal<Vec<ToolRuleRow>>,
     /// The installed plugins and their grants.
     pub plugins: RwSignal<Vec<PluginRow>>,
-    /// Counts the engine events applied to the store.
+    /// Counts the engine events applied to the store and the preference
+    /// changes.
     pub engine_tick: RwSignal<u64>,
     /// The engine's plugin directory, when the snapshot names one.
     pub plugin_dir: RwSignal<Option<String>>,

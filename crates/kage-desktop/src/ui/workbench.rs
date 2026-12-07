@@ -1055,11 +1055,7 @@ fn agents_body(
                     .grow(1.0)
                     .min_width(px(0.0)),
             )
-            .child(
-                label(AgentPhase::of(agent).label())
-                    .text_size(12.0)
-                    .text_color(KAGE_MUTED),
-            );
+            .child(phase_pill(AgentPhase::of(agent)));
         if agent_live(agent) {
             head = head.child(stop_agent(state, pinned.clone()));
         }
@@ -1068,7 +1064,18 @@ fn agents_body(
             .grow(1.0)
             .min_height(px(0.0))
             .child(head)
-            .child(label(agent.task.clone().unwrap_or_default()).padding_edges(insets(4.0, 8.0)))
+            .child(
+                label(agent.task.clone().unwrap_or_default())
+                    .text_size(12.0)
+                    .text_color(KAGE_MUTED)
+                    .padding_edges(insets(0.0, 12.0))
+                    .padding_edges(smudge::core::style::Edges {
+                        top: 0.0,
+                        right: 12.0,
+                        bottom: 10.0,
+                        left: 12.0,
+                    }),
+            )
             .child(separator())
             .child(super::transcript::pinned_agent_view(
                 &state.store,
@@ -1119,11 +1126,24 @@ fn agents_body(
         let open = id.clone();
         let store = Rc::clone(&state.store);
         let pinned = state.agent_pinned.clone();
+        let tokens = agent
+            .usage
+            .as_ref()
+            .map(|usage| usage.input + usage.output)
+            .filter(|total| *total > 0);
         let mut band = row()
-            .height(px(52.0))
+            .width(pct(100.0))
+            .min_height(px(56.0))
             .align_items(Align::Center)
-            .padding_edges(insets(0.0, 14.0))
-            .gap(Size::new(8.0, 0.0))
+            .padding_edges(insets(10.0, 14.0))
+            .gap(Size::new(10.0, 0.0))
+            .border_edges(smudge::core::style::Edges {
+                top: 0.0,
+                right: 0.0,
+                bottom: 1.0,
+                left: 0.0,
+            })
+            .border_color(KAGE_LINE)
             .hover(|patch| patch.background(KAGE_HOVER))
             .role(Role::Button)
             .focusable()
@@ -1133,53 +1153,37 @@ fn agents_body(
                 store.borrow_mut().load_child(&open);
                 pinned.set(Some(open.clone()));
             })
-            .child(
-                panel()
-                    .width(px(26.0))
-                    .height(px(26.0))
-                    .align_items(Align::Center)
-                    .justify_content(Justify::Center)
-                    .background(KAGE_FILL)
-                    .corner_radius(8.0)
-                    .child(
-                        label(
-                            name.chars()
-                                .next()
-                                .unwrap_or('A')
-                                .to_uppercase()
-                                .to_string(),
-                        )
-                        .text_color(KAGE_ACCENT),
-                    ),
-            )
+            .child(phase_lead(phase))
             .child(
                 column()
                     .grow(1.0)
                     .min_width(px(0.0))
-                    .child(label(name).text_size(13.0).max_lines(Some(1)))
+                    .gap(Size::new(0.0, 2.0))
+                    .child(
+                        label(name)
+                            .text_size(13.0)
+                            .weight(FontWeight::MEDIUM)
+                            .text_color(KAGE_INK_STRONG)
+                            .max_lines(Some(1)),
+                    )
                     .child(
                         label(agent.task.clone().unwrap_or_default())
                             .text_size(12.0)
-                            .text_color(KAGE_FAINT)
+                            .text_color(KAGE_MUTED)
                             .max_lines(Some(1)),
                     ),
             )
             .child(
                 column()
                     .align_items(Align::End)
-                    .child(
-                        label(phase.label())
-                            .text_size(12.0)
-                            .text_color(match phase {
-                                AgentPhase::Running => KAGE_ACCENT,
-                                AgentPhase::Done => KAGE_OK,
-                                AgentPhase::Failed => KAGE_DANGER,
-                                _ => KAGE_MUTED,
-                            }),
-                    )
-                    .children(agent.usage.as_ref().map(|usage| {
-                        mono(format!("{} tok", usage.input + usage.output), 11.0)
-                            .text_color(KAGE_FAINT)
+                    .gap(Size::new(0.0, 4.0))
+                    .child(phase_pill(phase))
+                    .children(tokens.map(|total| {
+                        mono(
+                            format!("{} tok", super::agent_card::short_tokens(total)),
+                            11.0,
+                        )
+                        .text_color(KAGE_FAINT)
                     })),
             );
         if agent_live(agent) {
@@ -1188,6 +1192,34 @@ fn agents_body(
         list = list.child(band);
     }
     scroll(list).grow(1.0).min_height(px(0.0)).into_any()
+}
+
+/// The glyph an agent row leads with: the working cat while it runs, and
+/// its phase glyph otherwise.
+fn phase_lead(phase: AgentPhase) -> AnyElement {
+    if phase == AgentPhase::Running {
+        return super::brand::working_mark(16.0).into_any();
+    }
+    let (name, tint) = match phase {
+        AgentPhase::Queued => ("circle", KAGE_GHOST),
+        AgentPhase::Running | AgentPhase::Paused => ("circle-pause", KAGE_WARN),
+        AgentPhase::Done => ("circle-check", KAGE_OK),
+        AgentPhase::Failed => ("circle-x", KAGE_DANGER),
+        AgentPhase::Cancelled => ("circle-slash", KAGE_FAINT),
+    };
+    super::agent_card::glyph(name, tint, 16.0).into_any()
+}
+
+/// The pill naming an agent's phase, in its tone.
+fn phase_pill(phase: AgentPhase) -> impl IntoElement {
+    let (ink, fill) = match phase {
+        AgentPhase::Running => (KAGE_ACCENT, KAGE_ACCENT_SOFT),
+        AgentPhase::Paused => (KAGE_WARN, KAGE_WARN_SOFT),
+        AgentPhase::Done => (KAGE_OK, KAGE_OK_SOFT),
+        AgentPhase::Failed => (KAGE_DANGER, KAGE_DANGER_SOFT),
+        AgentPhase::Queued | AgentPhase::Cancelled => (KAGE_MUTED, KAGE_FILL),
+    };
+    chip(phase.label().to_owned(), ink, fill)
 }
 
 fn terminal_body(state: &WorkbenchHandles, session: &Session, store: &Store) -> AnyElement {

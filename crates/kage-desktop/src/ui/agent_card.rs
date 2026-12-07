@@ -482,7 +482,7 @@ fn hairline() -> Element<Panel> {
 }
 
 /// A Lucide glyph `size` pixels square in `tint`.
-fn glyph(name: &'static str, tint: ColorToken, size: f32) -> impl IntoElement {
+pub(super) fn glyph(name: &'static str, tint: ColorToken, size: f32) -> impl IntoElement {
     let source = brand::icon_image(name);
     image(move || source.image())
         .tint(tint)
@@ -532,7 +532,9 @@ fn constellation(members: &[Member], opener: Rc<dyn Fn(&str)>) -> Element<Panel>
     let field_items = items.clone();
     let field = canvas(move |painter| {
         let size = painter.size();
-        seen.set(size.width);
+        if seen.read(|width| *width != size.width) {
+            seen.set(size.width);
+        }
         let theme = painter.theme().clone();
         let now = painter.now();
         draw_field(painter, &theme, &phases, &field_items, size.width, now);
@@ -576,9 +578,16 @@ const BAND_X: f32 = 64.0;
 /// The width the star band leaves at the right for the jitter.
 const BAND_MARGIN: f32 = 96.0;
 
-/// The field height for `n` members: 26px plus 18px per row.
+/// The height of one row of stars.
+const ROW_H: f32 = 24.0;
+/// The room above the first row and below the last, which holds a jittered
+/// star's breathing halo inside the field.
+const FIELD_PAD: f32 = 14.0;
+
+/// The field height for `n` members: one [`ROW_H`] per row inside the
+/// [`FIELD_PAD`] on either side.
 fn field_height(n: usize) -> f32 {
-    26.0 + rows(n) as f32 * 18.0
+    rows(n) as f32 * ROW_H + 2.0 * FIELD_PAD
 }
 
 /// The rows `n` members lay out in: one up to eight, then up to four.
@@ -612,8 +621,10 @@ fn layout(items: &[String], width: f32, height: f32) -> (Point, Vec<Point>) {
                     span / 2.0
                 }
                 + jx;
-            let y =
-                (row as f32 + 0.5) * height / rows as f32 + if rows > 1 { jy } else { jy / 2.0 };
+            let band = (height - 2.0 * FIELD_PAD).max(0.0);
+            let y = FIELD_PAD
+                + (row as f32 + 0.5) * band / rows as f32
+                + if rows > 1 { jy } else { jy / 2.0 };
             Point { x, y }
         })
         .collect();
@@ -782,7 +793,8 @@ fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 /// A short token count: `840`, `2.3k`, `1.2M`.
-fn short_tokens(n: u64) -> String {
+pub(super) fn short_tokens(n: u64) -> String {
+    // A token count shown to one decimal place loses nothing that shows.
     #[allow(clippy::cast_precision_loss)]
     match n {
         0..1_000 => n.to_string(),
@@ -805,7 +817,7 @@ mod tests {
             (rows(8), rows(9), rows(24), rows(25), rows(65)),
             (1, 2, 2, 3, 4)
         );
-        assert_eq!(field_height(4), 44.0);
+        assert_eq!(field_height(4), 52.0);
     }
 
     #[test]

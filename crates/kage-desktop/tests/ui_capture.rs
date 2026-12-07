@@ -664,6 +664,16 @@ fn capture_all_states() {
     wheel(&mut app, (960.0, 300.0), 4000.0);
     settle(&mut app);
     snap(&mut app, "29-swarm-card");
+
+    // 30-31: the workbench agents tab, then a member opened from the card.
+    state.workbench_open.set(true);
+    state.workbench_tab.set(2);
+    settle(&mut app);
+    snap(&mut app, "30-workbench-agents");
+    let at = center(bounds_of(&app, "Open fr"));
+    click(&mut app, at);
+    settle(&mut app);
+    snap(&mut app, "31-agent-opened");
 }
 
 /// The pointer shows the hand over the composer pills and the arrow over

@@ -76,48 +76,26 @@ fn conversation(state: &Rc<AppState>) -> impl IntoElement + use<> {
         )
 }
 
-/// Builds the conversation with a docked workbench only on wide windows.
+/// Builds the conversation beside the docked workbench, which collapses
+/// while it is closed or floats over a narrow window.
+///
+/// The conversation mounts once, so opening the workbench keeps the
+/// transcript's place.
 fn main_pane(state: &Rc<AppState>) -> impl IntoElement + use<> {
-    let docked = {
+    let undocked = {
         let open = state.workbench_open.clone();
-        move || open.get() && !workbench_overlays()
+        move || !open.get() || workbench_overlays()
     };
-    let chat_only = docked.clone();
-    let hide_chat = docked.clone();
-    let hide_dock = docked.clone();
-    let chat = Rc::clone(state);
-    let workbench = Rc::clone(state);
-    column()
-        .grow(1.0)
-        .min_width(px(0.0))
-        .min_height(px(0.0))
-        .child(
-            show(move || !chat_only(), move || conversation(&chat))
-                .hidden(hide_chat)
-                .column()
-                .grow(1.0)
-                .min_height(px(0.0)),
-        )
-        .child(
-            show(docked, move || {
-                split(
-                    Direction::Row,
-                    conversation(&workbench),
-                    wb_pane(
-                        workbench.workbench_handles(),
-                        workbench.workbench_open.clone(),
-                    ),
-                )
-                .ratio(workbench.workbench_ratio.clone())
-                .min_first(360.0)
-                .min_second(240.0)
-                .grow(1.0)
-            })
-            .hidden(move || !hide_dock())
-            .column()
-            .grow(1.0)
-            .min_height(px(0.0)),
-        )
+    split(
+        Direction::Row,
+        conversation(state),
+        wb_pane(state.workbench_handles(), state.workbench_open.clone()),
+    )
+    .ratio(state.workbench_ratio.clone())
+    .min_first(360.0)
+    .min_second(240.0)
+    .collapse_second(undocked)
+    .grow(1.0)
 }
 
 /// Default logical width of the session sidebar.
@@ -375,8 +353,6 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         Handled::No
     };
 
-    let sidebar_open = state.sidebar_open.clone();
-
     column()
         .width(pct(100.0))
         .height(pct(100.0))
@@ -386,39 +362,20 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         .on_key_capture(capture)
         .on_key(submit_unhandled)
         .child({
-            let open = sidebar_open.clone();
-            let hide = sidebar_open.clone();
-            let app = Rc::clone(state);
-            show(
-                move || open.get(),
-                move || {
-                    split(
-                        Direction::Row,
-                        super::sidebar::sidebar(&app),
-                        main_pane(&app),
-                    )
-                    .ratio(app.sidebar_ratio.clone())
-                    .min_first(200.0)
-                    .min_second(360.0)
-                    // The session list scrolls inside the viewport, not the split's intrinsic height.
-                    .basis(px(0.0))
-                    .min_height(px(0.0))
-                    .grow(1.0)
-                },
+            let open = state.sidebar_open.clone();
+            split(
+                Direction::Row,
+                super::sidebar::sidebar(state),
+                main_pane(state),
             )
-            .hidden(move || !hide.get())
-            .column()
-            .grow(1.0)
+            .ratio(state.sidebar_ratio.clone())
+            .min_first(200.0)
+            .min_second(360.0)
+            .collapse_first(move || !open.get())
+            // The session list scrolls inside the viewport, not the split's intrinsic height.
+            .basis(px(0.0))
             .min_height(px(0.0))
-        })
-        .child({
-            let app = Rc::clone(state);
-            let hide = sidebar_open.clone();
-            show(move || !sidebar_open.get(), move || main_pane(&app))
-                .hidden(move || hide.get())
-                .column()
-                .grow(1.0)
-                .min_height(px(0.0))
+            .grow(1.0)
         })
         .child(overlays::command_line(state))
         .child(overlays::vim_modeline(state))

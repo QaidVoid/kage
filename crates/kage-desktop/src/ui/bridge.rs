@@ -544,7 +544,7 @@ impl AppState {
                 .iter()
                 .map(|option| OptionRow {
                     name: option.name.clone(),
-                    label: option.name.replace('_', " "),
+                    label: super::settings::option_label(&option.name),
                     doc: option.doc.clone(),
                     value: option_value(&option.value),
                     choices: option.values.clone(),

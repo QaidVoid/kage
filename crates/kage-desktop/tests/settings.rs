@@ -9,9 +9,10 @@ use kage_desktop::ui::brand::icon_path;
 use kage_desktop::ui::settings::{
     ENGINE_OPTION_GROUPS, GENERAL_TOGGLES, KEY_CAP_RADIUS, LAMP_DOT_SIZE, MODE_CARD_WIDTH,
     SHORTCUTS, SUBGROUP_TEXT_SIZE, SYSTEM_THEME_CHOICES, SYSTEM_THEME_NAMES, Section,
-    THEME_SWATCHES, choice_label, registry_filter_matches, set_toggle_value, stepper_display,
-    stepper_is_fraction, stepper_json, stepper_step, theme_choice, theme_choice_for_name,
-    theme_choices, theme_index, theme_names, toggle_description, toggle_value,
+    THEME_SWATCHES, choice_label, option_label, registry_filter_matches, set_toggle_value,
+    stepper_display, stepper_is_fraction, stepper_json, stepper_step, theme_choice,
+    theme_choice_for_name, theme_choices, theme_index, theme_names, toggle_description,
+    toggle_value,
 };
 use kage_desktop::ui::topbar::{
     RenameOutcome, SESSION_MENU_ACTIONS, action_icon, action_label, rename_key,
@@ -348,11 +349,22 @@ fn engine_option_groups_cover_twelve_unique_wire_names() {
     for (heading, options) in ENGINE_OPTION_GROUPS {
         assert!(!heading.is_empty());
         assert!(!options.is_empty(), "{heading} lists its options");
-        names.extend(options.iter().copied());
+        names.extend(options.iter().map(|(name, _)| *name));
     }
     assert_eq!(names.len(), 12);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(unique.len(), names.len(), "option wire names are unique");
+}
+
+#[test]
+fn engine_options_read_as_labels_not_wire_names() {
+    assert_eq!(option_label("thinking_level"), "Thinking by default");
+    assert_eq!(option_label("agent_max_depth"), "Max depth");
+    assert_eq!(
+        option_label("brand_new_option"),
+        "Brand new option",
+        "an unlisted option reads in sentence case"
+    );
 }

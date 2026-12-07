@@ -491,31 +491,58 @@ pub const SUBGROUP_TEXT_SIZE: f32 = 12.0;
 /// The height of a segmented choice or a number stepper.
 pub const OPTION_CONTROL_HEIGHT: f32 = 28.0;
 
-/// The Agent & Sessions page's option groups: the heading and the wire
-/// names it lists, in reference order.
-pub const ENGINE_OPTION_GROUPS: [(&str, &[&str]); 3] = [
+/// The Agent & Sessions page's option groups: the heading, then each
+/// option's wire name and the label its row shows, in reference order.
+pub const ENGINE_OPTION_GROUPS: [(&str, &[(&str, &str)]); 3] = [
     (
         "Session defaults",
         &[
-            "thinking_level",
-            "compaction_threshold",
-            "compaction_reserve_tokens",
-            "max_provider_retries",
+            ("thinking_level", "Thinking by default"),
+            ("compaction_threshold", "Compact at"),
+            ("compaction_reserve_tokens", "Compaction reserve"),
+            ("max_provider_retries", "Provider retries"),
         ],
     ),
     (
         "Subagents",
         &[
-            "agent_max_depth",
-            "agent_max_running",
-            "agent_thinking",
-            "agent_max_turns",
-            "agent_timeout",
-            "agent_budget",
+            ("agent_max_depth", "Max depth"),
+            ("agent_max_running", "Max running"),
+            ("agent_thinking", "Thinking"),
+            ("agent_max_turns", "Turn limit"),
+            ("agent_timeout", "Run timeout"),
+            ("agent_budget", "Token budget"),
         ],
     ),
-    ("Swarm", &["swarm_max_items", "swarm_timeout_ms"]),
+    (
+        "Swarm",
+        &[
+            ("swarm_max_items", "Max items per swarm"),
+            ("swarm_timeout_ms", "Worker timeout"),
+        ],
+    ),
 ];
+
+/// The label of the engine option named `name`: its entry in
+/// [`ENGINE_OPTION_GROUPS`], or the name in sentence case for an option
+/// the page does not list.
+#[must_use]
+pub fn option_label(name: &str) -> String {
+    ENGINE_OPTION_GROUPS
+        .iter()
+        .flat_map(|(_, rows)| rows.iter())
+        .find(|(known, _)| *known == name)
+        .map_or_else(
+            || {
+                let words = name.replace('_', " ");
+                let mut chars = words.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                })
+            },
+            |(_, label)| (*label).to_owned(),
+        )
+}
 
 /// Whether the engine option named `name` reads as a fraction of one.
 #[must_use]
@@ -1757,7 +1784,7 @@ fn agents(
                 for (title, names) in ENGINE_OPTION_GROUPS {
                     let mut rows = settings_box();
                     let mut found = false;
-                    for name in names {
+                    for (name, _) in names {
                         if let Some(option) = find(name) {
                             found = true;
                             rows = rows.child(option_row(&rows_store, option));

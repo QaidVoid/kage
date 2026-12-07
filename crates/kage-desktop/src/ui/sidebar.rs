@@ -767,14 +767,20 @@ fn group_view(
                 let toggle = toggle.clone();
                 move || toggle()
             })
-            .child(show(closed.clone(), || icon("folder", 14.0, || KAGE_MUTED)))
-            .child(show(
-                {
-                    let closed = closed.clone();
-                    move || !closed()
-                },
-                || icon("folder-open", 14.0, || KAGE_MUTED),
-            ))
+            .child(
+                panel()
+                    .width(px(14.0))
+                    .height(px(14.0))
+                    .shrink(0.0)
+                    .child(show(closed.clone(), || icon("folder", 14.0, || KAGE_MUTED)))
+                    .child(show(
+                        {
+                            let closed = closed.clone();
+                            move || !closed()
+                        },
+                        || icon("folder-open", 14.0, || KAGE_MUTED),
+                    )),
+            )
             .child(
                 label(header_name.clone())
                     .grow(1.0)

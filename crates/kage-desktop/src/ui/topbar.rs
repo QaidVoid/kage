@@ -104,8 +104,9 @@ pub const MENU_GAP: f32 = 4.0;
 /// The inline rename field's width, the egui shell's 260px floor.
 pub const RENAME_WIDTH: f32 = 260.0;
 
-/// The inline rename field's height, the egui shell's small input.
-pub const RENAME_HEIGHT: f32 = 26.0;
+/// The inline rename field's vertical padding inside its 2px border,
+/// which brings one line of text to the egui shell's 26px input.
+const RENAME_PAD_Y: f32 = 2.0;
 
 /// The sidebar toggle's icon name.
 pub const SIDEBAR_GLYPH: &str = "panel-left";
@@ -363,10 +364,9 @@ pub fn topbar(state: &Rc<AppState>) -> impl IntoElement {
                 text_input(text.clone())
                     .placeholder("Session title")
                     .width(px(RENAME_WIDTH))
-                    .height(px(RENAME_HEIGHT))
                     .padding_xy(Size {
                         width: 12.0,
-                        height: 0.0,
+                        height: RENAME_PAD_Y,
                     })
                     .background(ColorToken::SURFACE)
                     .border(2.0)

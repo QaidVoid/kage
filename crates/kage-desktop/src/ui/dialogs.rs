@@ -377,8 +377,10 @@ pub fn goal_dialog(state: &AppState) -> impl IntoElement {
             text_input(text.clone())
                 .placeholder(GOAL_PLACEHOLDER)
                 .on_key_first(on_key)
-                .grow(1.0)
-                .height(px(28.0)),
+                .padding_xy(Size {
+                    width: 6.0,
+                    height: 5.0,
+                }),
         )
         .child(
             row()

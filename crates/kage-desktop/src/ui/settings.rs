@@ -28,8 +28,8 @@ use super::StoreCell;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DANGER, KAGE_DANGER_BD, KAGE_DANGER_SOFT,
     KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_LINE_STRONG,
-    KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SIDEBAR, KAGE_SUBTLE,
-    KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
+    KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SELECTED, KAGE_SIDEBAR,
+    KAGE_SUBTLE, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
 };
 use crate::prefs::Prefs;
 use crate::theme::ThemeChoice;
@@ -268,6 +268,7 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
     let menu_open = open.clone();
     let menu_selected = selected.clone();
     let menu_close = open.clone();
+    let border_open = open.clone();
     panel()
         .width(px(220.0))
         .height(px(32.0))
@@ -283,7 +284,13 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
         })
         .background(ColorToken::SURFACE)
         .border(1.0)
-        .border_color(KAGE_LINE)
+        .border_color(move || {
+            ColorValue::from(if border_open.get() {
+                KAGE_ACCENT
+            } else {
+                KAGE_LINE
+            })
+        })
         .corner_radius(8.0)
         .role(Role::ComboBox)
         .accessible_label(name)
@@ -327,6 +334,7 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
                             let picked = menu_selected.clone();
                             let shown = menu_selected.clone();
                             let checked = menu_selected.clone();
+                            let fill = menu_selected.clone();
                             panel()
                                 .width(pct(100.0))
                                 .height(px(32.0))
@@ -340,6 +348,13 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
                                     height: 0.0,
                                 })
                                 .corner_radius(6.0)
+                                .background(move || {
+                                    if fill.get() == index {
+                                        ColorValue::from(KAGE_SELECTED)
+                                    } else {
+                                        ColorValue::Literal(Color::TRANSPARENT)
+                                    }
+                                })
                                 .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
                                 .role(Role::ListBoxOption)
                                 .accessible_label(SYSTEM_THEME_CHOICES[index])
@@ -1448,17 +1463,19 @@ fn general(
     let mut content = column()
         .child(settings_group("Appearance", cards))
         .child(panel().height(px(10.0)))
-        .child(settings_box().child(theme_select(
-            "System on a dark desktop",
-            "The theme System draws when the desktop is dark",
-            system_dark.clone(),
-        )))
-        .child(panel().height(px(10.0)))
-        .child(settings_box().child(theme_select(
-            "System on a light desktop",
-            "The theme System draws when the desktop is light",
-            system_light.clone(),
-        )));
+        .child(
+            settings_box()
+                .child(theme_select(
+                    "System on a dark desktop",
+                    "The theme System draws when the desktop is dark",
+                    system_dark.clone(),
+                ))
+                .child(theme_select(
+                    "System on a light desktop",
+                    "The theme System draws when the desktop is light",
+                    system_light.clone(),
+                )),
+        );
     for (title, specs) in [
         ("Input", &GENERAL_TOGGLES[..2]),
         ("Chat", &GENERAL_TOGGLES[2..6]),

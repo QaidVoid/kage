@@ -543,6 +543,12 @@ fn capture_all_states() {
     state.welcome_open.set(false);
     settle(&mut app);
 
+    // 25: the inline rename field in the title bar.
+    state.rename_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "25-rename");
+    close_all(&state);
+
     // The wheel answers in the three long areas: the session list, the
     // transcript and the settings pages, and does nothing over the bar.
     // Bounds are content-space under a scroller, so the proof is pixels.

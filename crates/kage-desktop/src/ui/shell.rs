@@ -32,6 +32,7 @@ fn conversation(state: &Rc<AppState>) -> impl IntoElement + use<> {
     let chat_show = welcome.clone();
     let search_app = Rc::clone(state);
     let chat_app = Rc::clone(state);
+    focus_chat_on_leaving_welcome(state);
     column()
         .width(pct(100.0))
         .height(pct(100.0))
@@ -74,6 +75,20 @@ fn conversation(state: &Rc<AppState>) -> impl IntoElement + use<> {
                 .min_height(px(0.0))
                 .grow(1.0),
         )
+}
+
+/// Gives the chat composer the keyboard when the welcome pane closes, so
+/// typing goes on where the first prompt was typed.
+fn focus_chat_on_leaving_welcome(state: &AppState) {
+    let welcome = state.welcome_open.clone();
+    let focus = state.composer_focus.clone();
+    let was_open = Cell::new(welcome.read(|open| *open));
+    RenderEffect::new(move || {
+        let open = welcome.get();
+        if was_open.replace(open) && !open {
+            focus.request_focus(None);
+        }
+    });
 }
 
 /// Builds the conversation beside the docked workbench, which collapses

@@ -24,10 +24,11 @@ use super::brand;
 use super::bridge::AppState;
 use super::detail::{TodoState, todos_of_call, todos_of_plan};
 use super::kage_palette::{
-    KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_ACCENT_SOFT, KAGE_COMPOSER_BG, KAGE_COMPOSER_FOCUS_LINE,
-    KAGE_COMPOSER_LINE, KAGE_DONE, KAGE_DONE_BD, KAGE_DONE_SOFT, KAGE_FAINT, KAGE_FILL_HOVER,
-    KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_MUTED, KAGE_SEND_BG, KAGE_SEND_BG_OFF,
-    KAGE_SEND_ICON, KAGE_SEND_ICON_OFF, KAGE_WARN, KAGE_WARN_SOFT,
+    KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_COMPOSER_BG,
+    KAGE_COMPOSER_FOCUS_LINE, KAGE_COMPOSER_LINE, KAGE_DONE, KAGE_DONE_BD, KAGE_DONE_SOFT,
+    KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE,
+    KAGE_MUTED, KAGE_SEND_BG, KAGE_SEND_BG_OFF, KAGE_SEND_ICON, KAGE_SEND_ICON_OFF, KAGE_SUBTLE,
+    KAGE_WARN, KAGE_WARN_SOFT,
 };
 use super::pickers::{
     PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
@@ -40,9 +41,8 @@ pub const COMPOSER_PLACEHOLDER: &str = "Ask kage anything, @ to mention, / for c
 /// The key hints under the composer.
 pub const COMPOSER_HINT: &str = "Enter send  Shift+Enter newline";
 
-/// The context gauge popover's width and height.
+/// The context gauge popover's width.
 pub const GAUGE_W: f32 = 400.0;
-pub const GAUGE_H: f32 = 320.0;
 
 /// The number of cells the context gauge draws.
 pub const GAUGE_CELLS: usize = 20;
@@ -244,13 +244,14 @@ fn hint_cap(text: &'static str) -> Element<Panel> {
             width: 5.0,
             height: 0.0,
         })
+        .margin(px(2.0))
         .border(1.0)
         .border_color(KAGE_LINE)
         .corner_radius(5.0)
         .accessible_label(text)
         .child(
             label(text)
-                .text_size(11.0)
+                .text_size(10.0)
                 .family(FontFamily::from(GenericFamily::Monospace))
                 .text_color(KAGE_FAINT),
         )
@@ -850,6 +851,16 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             data.permission_mode().as_deref(),
         )
     };
+    let tint_store = Rc::clone(&store);
+    let tint_rows = rows.clone();
+    let mode_value = move || {
+        let _ = tint_rows.get();
+        tint_store.borrow().permission_mode().unwrap_or_default()
+    };
+    let mode_tint = {
+        let mode_value = mode_value.clone();
+        move || ColorValue::from(super::pickers::mode_ink(&mode_value()).unwrap_or(KAGE_MUTED))
+    };
     let model_store = Rc::clone(&store);
     let model_rows = rows.clone();
     let model_text = move || {
@@ -1114,8 +1125,24 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .hover(|patch| patch.background(KAGE_HOVER))
                 .focusable()
                 .accessible_label("Permission mode")
-                .child(icon("shield-check", KAGE_MUTED, 14.0))
-                .child(label(mode_text).text_size(13.0).text_color(KAGE_MUTED))
+                .child(
+                    for_each(
+                        move || vec![mode_value()],
+                        String::clone,
+                        |mode| {
+                            let ink = super::pickers::mode_ink(&mode).unwrap_or(KAGE_MUTED);
+                            row()
+                                .gap(Size {
+                                    width: 6.0,
+                                    height: 0.0,
+                                })
+                                .align_items(Align::Center)
+                                .child(icon(super::pickers::mode_icon_name(&mode), ink, 14.0))
+                        },
+                    )
+                    .row(),
+                )
+                .child(label(mode_text).text_size(13.0).text_color(mode_tint))
                 .child(icon("chevron-down", KAGE_MUTED, 12.0))
                 .cursor(Cursor::Pointer)
                 .on_press(mode_toggle.clone())
@@ -1137,6 +1164,14 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 })
                 .corner_radius(PILL_H / 2.0)
                 .hover(|patch| patch.background(KAGE_HOVER))
+                .hidden({
+                    let store = Rc::clone(&store);
+                    let rows = rows.clone();
+                    move || {
+                        let _ = rows.get();
+                        store.borrow().active_session().is_none()
+                    }
+                })
                 .accessible_label("Context")
                 .focusable()
                 .child(icon("circle", ring_tint, 16.0))
@@ -1271,7 +1306,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
             width: 0.0,
             height: 6.0,
         })
-        .padding(px(12.0))
         .child(
             column()
                 .width(pct(100.0))
@@ -1354,10 +1388,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     row()
                         .width(pct(100.0))
                         .align_items(Align::Center)
-                        .gap(Size {
-                            width: 2.0,
-                            height: 0.0,
-                        })
                         .padding_edges(Edges {
                             top: 0.0,
                             right: 6.0,
@@ -1470,13 +1500,12 @@ pub struct GaugeStat {
     pub value: String,
 }
 
-/// The stats the gauge shows: spent, model, turns, messages and, when the
-/// agent reported totals, the input/output/cache token counts and the
-/// share of the prompt the provider served from its cache.
+/// The stats the gauge shows, three to a row: spent, model, turns,
+/// messages and, when the agent reported totals, the input/output/cache
+/// token counts and the share of the prompt the provider served from its
+/// cache.
 #[must_use]
 pub fn gauge_stats(
-    used: u64,
-    size: u64,
     turns: usize,
     messages: usize,
     cost: Option<String>,
@@ -1491,14 +1520,6 @@ pub fn gauge_stats(
         GaugeStat {
             label: "Model",
             value: model.unwrap_or_else(|| "unknown".to_owned()),
-        },
-        GaugeStat {
-            label: "In use",
-            value: if size == 0 {
-                "unknown of unknown".to_owned()
-            } else {
-                format!("{} of {}", tokens(used), tokens(size))
-            },
         },
         GaugeStat {
             label: "Turns",
@@ -1777,8 +1798,6 @@ pub fn gauge_view(
             .count()
     });
     let stats = gauge_stats(
-        used,
-        size,
         turns,
         messages,
         Some(cost),
@@ -1791,68 +1810,133 @@ pub fn gauge_view(
         ColorToken::ACCENT
     };
 
-    let mut cells = row().gap(Size {
+    let mut cells = row().width(pct(100.0)).gap(Size {
         width: 3.0,
         height: 0.0,
     });
     for (index, lit) in gauge_cells(fill) {
-        let color = if lit { tint } else { ColorToken::SURFACE_HOVER };
-        cells = cells.child(
-            panel()
-                .height(px(14.0))
-                .grow(1.0)
-                .background(color)
-                .corner_radius(3.0)
-                .border(if index == COMPACT_CELL { 2.0 } else { 0.0 })
-                .border_color(KAGE_INK_STRONG),
-        );
+        let cell = panel()
+            .height(px(14.0))
+            .grow(1.0)
+            .basis(px(0.0))
+            .background(if lit { tint } else { ColorToken::SURFACE_HOVER })
+            .corner_radius(3.0);
+        cells = cells.child(if index == COMPACT_CELL {
+            cell.child(
+                panel()
+                    .width(px(2.0))
+                    .height(pct(100.0))
+                    .background(KAGE_INK_STRONG),
+            )
+        } else {
+            cell
+        });
     }
 
-    let mut grid = column().gap(Size {
-        width: 0.0,
-        height: 4.0,
-    });
+    let mut grid = grid([Track::Fr(1.0), Track::Fr(1.0), Track::Fr(1.0)])
+        .width(pct(100.0))
+        .gap(Size {
+            width: 8.0,
+            height: 10.0,
+        });
     for stat in stats {
         grid = grid.child(
-            row()
+            column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 2.0,
+                })
                 .child(label(stat.label).text_size(11.0).text_color(KAGE_FAINT))
-                .child(spacer().grow(1.0))
-                .child(label(stat.value).text_size(13.0)),
+                .child(label(stat.value).text_size(13.0).max_lines(Some(1))),
         );
     }
+    let (chip_fill, chip_ink) = if hot {
+        (KAGE_WARN_SOFT, KAGE_WARN)
+    } else {
+        (KAGE_FILL, KAGE_MUTED)
+    };
     let compact_store = Rc::clone(store);
+    let running = session.is_some_and(|session| session.running || session.in_turn);
+    let mut compact = button("")
+        .padding_xy(Size {
+            width: 9.0,
+            height: 5.0,
+        })
+        .background(KAGE_FILL)
+        .border(1.0)
+        .border_color(KAGE_LINE)
+        .corner_radius(8.0)
+        .accessible_label(compact_label.to_owned())
+        .child(
+            row()
+                .gap(Size {
+                    width: 6.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .child(icon("layers", KAGE_INK, 12.0))
+                .child(label(compact_label.to_owned()).text_size(12.0)),
+        );
+    if !running {
+        compact = compact.cursor(Cursor::Pointer).on_press(move || {
+            compact_store.borrow_mut().compact();
+        });
+    }
 
     column()
         .width(px(GAUGE_W))
-        .height(px(GAUGE_H))
         .max_width(pct(92.0))
-        .padding(px(14.0))
+        .padding_xy(Size {
+            width: 14.0,
+            height: 12.0,
+        })
         .gap(Size {
             width: 0.0,
             height: 10.0,
         })
-        .background(ColorToken::SURFACE)
+        .background(KAGE_BG)
         .border(1.0)
         .border_color(ColorToken::BORDER)
         .corner_radius(12.0)
         .accessible_label("Context")
         .child(
             row()
+                .width(pct(100.0))
+                .align_items(Align::Center)
+                .gap(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
                 .child(
-                    label(format!("{percent}% used"))
+                    label("Context")
                         .text_size(13.0)
-                        .weight(FontWeight::SEMI_BOLD),
+                        .weight(FontWeight::SEMI_BOLD)
+                        .text_color(KAGE_INK_STRONG),
                 )
                 .child(spacer().grow(1.0))
                 .child(
                     label(if size == 0 {
                         "no usage reported".to_owned()
                     } else {
-                        format!("{} of {}", tokens(used), tokens(size))
+                        format!("{} / {}", tokens(used), tokens(size))
                     })
                     .text_size(12.0)
                     .family(FontFamily::from(GenericFamily::Monospace))
                     .text_color(KAGE_MUTED),
+                )
+                .child(
+                    panel()
+                        .padding_xy(Size {
+                            width: 7.0,
+                            height: 2.0,
+                        })
+                        .background(chip_fill)
+                        .corner_radius(999.0)
+                        .child(
+                            label(format!("{percent}%"))
+                                .text_size(11.0)
+                                .text_color(chip_ink),
+                        ),
                 ),
         )
         .child(cells)
@@ -1869,31 +1953,25 @@ pub fn gauge_view(
                 .child(spacer().grow(1.0))
                 .child(label(tokens(size)).text_size(11.0).text_color(KAGE_FAINT)),
         )
+        .child(separator().background(KAGE_SUBTLE))
         .child(grid)
         .child(
             row()
+                .width(pct(100.0))
                 .align_items(Align::Center)
                 .gap(Size {
                     width: 8.0,
                     height: 0.0,
                 })
                 .child(
-                    button(compact_label)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            let running = {
-                                let data = compact_store.borrow();
-                                data.active_session()
-                                    .is_some_and(|session| session.running || session.in_turn)
-                            };
-                            // The engine compacts on its own during a run; a manual
-                            // compact waits for the turn to end.
-                            if !running {
-                                compact_store.borrow_mut().compact();
-                            }
-                        }),
+                    label(compact_note.to_owned())
+                        .text_size(11.0)
+                        .text_color(KAGE_FAINT)
+                        .grow(1.0)
+                        .shrink(1.0)
+                        .basis(px(0.0)),
                 )
-                .child(label(compact_note).text_size(11.0).text_color(KAGE_FAINT)),
+                .child(compact),
         )
 }
 

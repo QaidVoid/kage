@@ -471,7 +471,8 @@ pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
     items
 }
 
-/// A small bordered label used for the shortcut keycaps.
+/// A small bordered label used for the shortcut keycaps, each `+` drawn
+/// as a space the way the keys read.
 fn keycap(text: &'static str) -> impl IntoElement {
     row()
         .padding_xy(Size {
@@ -482,7 +483,7 @@ fn keycap(text: &'static str) -> impl IntoElement {
         .border_color(KAGE_LINE)
         .corner_radius(RadiusToken::SMALL)
         .child(
-            label(text)
+            label(text.replace('+', " "))
                 .family(FontFamily::from(GenericFamily::Monospace))
                 .text_size(10.0)
                 .text_color(KAGE_FAINT),

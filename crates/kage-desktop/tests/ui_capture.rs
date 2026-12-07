@@ -418,10 +418,8 @@ fn close_all(state: &AppState) {
     state.rewind_dialog_open.set(false);
     state.settings_open.set(false);
     state.rename_open.set(false);
-    settle_ok();
+    state.find_panel_open.set(false);
 }
-
-fn settle_ok() {}
 
 /// Renders every capture state in one pass, in the drive order, and
 /// asserts the scroll areas answer the wheel.
@@ -527,6 +525,23 @@ fn capture_all_states() {
     settle(&mut app);
     snap(&mut app, "21-swarm-dialog");
     close_all(&state);
+
+    // 22: the find bar floating at the top right of the chat.
+    state.find_panel_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "22-find-bar");
+    close_all(&state);
+
+    // 23-24: the welcome pane, then its project menu open.
+    state.welcome_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "23-welcome");
+    state.welcome_project_open.set(true);
+    settle(&mut app);
+    snap(&mut app, "24-welcome-project");
+    state.welcome_project_open.set(false);
+    state.welcome_open.set(false);
+    settle(&mut app);
 
     // The wheel answers in the three long areas: the session list, the
     // transcript and the settings pages, and does nothing over the bar.

@@ -14,9 +14,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use smudge::core::element::Value;
+use smudge::core::element::{Layer, Placement};
 use smudge::core::geometry::Rect;
 use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::core::semantics::Role;
+use smudge::core::style::Edges;
 use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
@@ -31,10 +33,14 @@ pub const CARD_W: f32 = 620.0;
 pub const CARD_MAX_H: f32 = 520.0;
 /// The height of the search row.
 pub const SEARCH_H: f32 = 56.0;
-/// The height of the list viewport: the card's cap minus the search row,
-/// the footer and the two separators. The card lays the list out at this
-/// fixed height, so the footer always sits below the clipped rows.
+/// The tallest the list viewport grows: the card's cap minus the search
+/// row, the footer and the two separators. A short window shrinks it, so
+/// the footer always stays on screen below the clipped rows.
 pub const LIST_H: f32 = 428.0;
+/// The share of the window's height above the card.
+pub const TOP_SHARE: f32 = 0.12;
+/// The gap the card keeps from the window's bottom edge.
+pub const EDGE: f32 = 16.0;
 /// The height of the footer row.
 pub const FOOTER_H: f32 = 34.0;
 /// The hint text shown in the empty search field.
@@ -388,7 +394,8 @@ fn icon(name: &'static str, tint: ColorToken, side: f32) -> impl IntoElement {
         .child(make())
 }
 
-/// A small bordered key cap.
+/// A small bordered key cap. Shortcuts arrive as `Ctrl+N` and draw as
+/// `Ctrl N`.
 fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
     panel()
         .padding_xy(Size {
@@ -447,11 +454,11 @@ fn palette_row(
     let fill = {
         let is_picked = is_picked.clone();
         move || {
-            ColorValue::from(if is_picked() {
-                ColorToken::SURFACE_HOVER
+            if is_picked() {
+                ColorValue::from(ColorToken::SURFACE_HOVER)
             } else {
-                ColorToken::SURFACE
-            })
+                ColorValue::from(Color::TRANSPARENT)
+            }
         }
     };
     let reveal = move || is_picked().then_some(Rect::new(0.0, 0.0, 1.0, height));
@@ -489,7 +496,7 @@ fn palette_row(
         ))
         .child(text);
     if let Some(keys) = entry_row.keys() {
-        entry = entry.child(keycap(keys));
+        entry = entry.child(keycap(keys.replace('+', " ")));
     } else if let Some(kind) = entry_row.badge() {
         entry = entry.child(badge(kind));
     }
@@ -504,13 +511,17 @@ fn palette_row(
 }
 
 /// The palette modal, mounted over the shell while `palette_open` is true.
+///
+/// It hangs near the window's top rather than centered, so it mounts its
+/// own dialog layer over a backdrop instead of a centered `modal`.
 #[must_use]
 pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
     let open = state.palette_open.clone();
     let close = open.clone();
     let app = Rc::clone(state);
 
-    modal(open, move || {
+    let modal_open = open.clone();
+    let dialog = move || {
         // The reference sets its query field in a 15px face, so the
         // palette's text reads it from the ambient style.
         provide_text_style(TextStyle {
@@ -684,10 +695,11 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
             );
         }
 
-        column()
+        let card = column()
             .width(px(CARD_W))
             .max_width(pct(94.0))
             .max_height(px(CARD_MAX_H))
+            .shrink(1.0)
             .background(super::kage_palette::KAGE_BG)
             .accessible_label("Command palette")
             .border(1.0)
@@ -727,7 +739,8 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                         .child(list)
                         .child(empty),
                 )
-                .height(px(LIST_H)),
+                .max_height(px(LIST_H))
+                .shrink(1.0),
             )
             .child(separator().background(super::kage_palette::KAGE_SUBTLE))
             .child(
@@ -739,6 +752,25 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                         height: 0.0,
                     })
                     .child(footer),
-            )
-    })
+            );
+        card.role(Role::Dialog).trap_focus().autofocus_first()
+    };
+    panel()
+        .absolute()
+        .width(px(0.0))
+        .height(px(0.0))
+        .overlay_in(Layer::Dialog, modal_open, Placement::Cover, move || {
+            panel()
+                .column()
+                .background(ColorToken::BACKDROP)
+                .align_items(Align::Center)
+                .padding_edges(Edges {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: EDGE,
+                    left: 0.0,
+                })
+                .child(panel().height(pct(TOP_SHARE * 100.0)).shrink(0.0))
+                .child(dialog())
+        })
 }

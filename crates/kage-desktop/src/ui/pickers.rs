@@ -218,7 +218,7 @@ pub fn mode_value_at(rows: &[SessionConfigSelectOption], index: usize) -> Option
 #[must_use]
 pub fn mode_icon_name(mode: &str) -> &'static str {
     if mode.contains("allow") {
-        "shield-check"
+        "shield-alert"
     } else if mode.contains("deny") || mode.contains("read") {
         "eye"
     } else if mode.contains("ask") {
@@ -285,7 +285,7 @@ pub fn policy_grid(mode: &str) -> Vec<(&'static str, &'static str, ColorToken)> 
         _ => ColorToken::WARNING,
     };
     [
-        "RUNS AND SEARCH",
+        "READ AND SEARCH",
         "EDITS AND WRITES",
         "SHELL COMMANDS",
         "WEB FETCH",
@@ -315,6 +315,9 @@ pub struct ModelPickerRow {
     pub name: String,
     /// The provider's display name.
     pub provider: String,
+    /// The section the row draws under: `Starred`, the catalog provider,
+    /// or the option value's description.
+    pub group: String,
     /// The context window in tokens, when the catalog knows it.
     pub context: Option<u64>,
     /// USD per million input and output tokens, when known.
@@ -330,16 +333,23 @@ impl ModelPickerRow {
     #[must_use]
     pub fn matches(&self, needle: &str) -> bool {
         needle.is_empty()
-            || format!("{} {} {}", self.id, self.name, self.provider)
+            || format!("{} {} {} {}", self.id, self.name, self.provider, self.group)
                 .to_lowercase()
                 .contains(needle)
     }
 }
 
-/// The rows the model option advertises, followed by the catalog rows.
+/// The section label of the starred rows.
+pub const STARRED_GROUP: &str = "Starred";
+
+/// The model rows for `query`, in sections.
 ///
-/// An id already named by the option is not repeated from the catalog, and a
-/// query narrows both groups by id, name and provider.
+/// The catalog's rows come first, grouped by provider, followed by any
+/// value the model option advertises that the catalog lacks. Before the
+/// catalog arrives, the option's values group by their description, or
+/// by their provider prefix when they have none. While the query is
+/// empty, starred rows move into a leading `Starred` section. Rows of a
+/// section are always contiguous.
 #[must_use]
 pub fn model_rows(
     option: Option<&SessionConfigOption>,
@@ -349,64 +359,62 @@ pub fn model_rows(
 ) -> Vec<ModelPickerRow> {
     let needle = picker_query(query);
     let mut rows: Vec<ModelPickerRow> = Vec::new();
-    if let Some(option) = option {
-        for choice in &option.options {
-            if choice.value == "plan" {
-                continue;
-            }
-            let id = choice.value.clone();
-            let provider = id
-                .find(['/', ':'])
-                .map_or(id.as_str(), |at| &id[..at])
-                .to_owned();
+    for provider in catalog.unwrap_or_default() {
+        for entry in &provider.models {
             rows.push(ModelPickerRow {
-                id,
-                name: choice.name.clone(),
-                provider,
-                context: None,
-                cost: None,
-                thinking: Vec::new(),
-                images: false,
+                id: entry.id.clone(),
+                name: entry.name.clone(),
+                provider: provider.name.clone(),
+                group: provider.name.clone(),
+                context: entry.context,
+                cost: entry.input_cost.zip(entry.output_cost),
+                thinking: entry.thinking.clone(),
+                images: entry.images,
             });
         }
     }
-    if let Some(catalog) = catalog {
-        for provider in catalog {
-            for entry in &provider.models {
-                if rows.iter().any(|row| row.id == entry.id) {
-                    continue;
-                }
-                rows.push(ModelPickerRow {
-                    id: entry.id.clone(),
-                    name: entry.name.clone(),
-                    provider: provider.name.clone(),
-                    context: entry.context,
-                    cost: match (entry.input_cost, entry.output_cost) {
-                        (Some(input), Some(output)) => Some((input, output)),
-                        _ => None,
-                    },
-                    thinking: entry.thinking.clone(),
-                    images: entry.images,
-                });
+    for choice in option.map_or(&[][..], |option| &option.options) {
+        if choice.value == "plan" || rows.iter().any(|row| row.id == choice.value) {
+            continue;
+        }
+        let provider = choice
+            .value
+            .find(['/', ':'])
+            .map_or(choice.value.as_str(), |at| &choice.value[..at])
+            .to_owned();
+        rows.push(ModelPickerRow {
+            id: choice.value.clone(),
+            name: choice.name.clone(),
+            group: choice
+                .description
+                .clone()
+                .unwrap_or_else(|| provider.clone()),
+            provider,
+            context: None,
+            cost: None,
+            thinking: Vec::new(),
+            images: false,
+        });
+    }
+    rows.retain(|row| row.matches(&needle));
+    if needle.is_empty() {
+        for row in &mut rows {
+            if starred.iter().any(|id| id == &row.id) {
+                row.group = STARRED_GROUP.to_owned();
             }
         }
     }
-    if needle.is_empty() {
-        let mut starred_rows: Vec<ModelPickerRow> = rows
-            .iter()
-            .filter(|row| starred.iter().any(|id| id == &row.id))
-            .cloned()
-            .collect();
-        let rest: Vec<ModelPickerRow> = rows
-            .into_iter()
-            .filter(|row| !starred.iter().any(|id| id == &row.id))
-            .collect();
-        starred_rows.extend(rest);
-        return starred_rows;
+    let mut order: Vec<String> = Vec::new();
+    if rows.iter().any(|row| row.group == STARRED_GROUP) {
+        order.push(STARRED_GROUP.to_owned());
     }
-    rows.into_iter()
-        .filter(|row| row.matches(&needle))
-        .collect()
+    for row in &rows {
+        if !order.contains(&row.group) {
+            order.push(row.group.clone());
+        }
+    }
+    rows.sort_by_key(|row| order.iter().position(|group| *group == row.group));
+    rows
 }
 
 /// A context window in the short form the picker uses: 200k, 1M.
@@ -588,7 +596,6 @@ fn search_field_with_tail(
             text_input(query)
                 .placeholder(hint)
                 .grow(1.0)
-                .height(px(28.0))
                 .background(Color::TRANSPARENT)
                 .autofocus()
                 .on_key_first(on_key),
@@ -632,12 +639,19 @@ fn onoff_chip(on: bool) -> Element<Panel> {
         )
 }
 
-/// A small muted section header, in uppercase.
+/// A small muted section header, in uppercase, inset to line up with the
+/// rows' content.
 fn section_label(text: impl Into<Value<String>>) -> Element<smudge::text::Label> {
     label(text)
         .text_size(11.0)
         .weight(FontWeight::SEMI_BOLD)
         .text_color(KAGE_FAINT)
+        .padding_edges(smudge::core::style::Edges {
+            top: 8.0,
+            right: 9.0,
+            bottom: 4.0,
+            left: 9.0,
+        })
 }
 
 /// The fixed metrics one list row draws with: its height, its side
@@ -696,12 +710,13 @@ fn list_row(
         .child(tail)
 }
 
-/// The fill distinguishes the keyboard selection from the checked value.
+/// The fill distinguishes the keyboard selection from the checked value;
+/// every other row stays clear so the card shows through.
 fn picker_row_fill(highlighted: bool) -> smudge::core::theme::ColorValue {
     if highlighted {
         ColorToken::SURFACE_HOVER.into()
     } else {
-        ColorToken::SURFACE.into()
+        Color::TRANSPARENT.into()
     }
 }
 
@@ -824,56 +839,58 @@ pub fn plus_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
         } else {
             keycap(item.keycap).into_any()
         };
-        list = list.child(
-            panel()
-                .width(pct(100.0))
-                .height(px(PLUS_ROW_H))
-                .padding(px(0.0))
-                .role(Role::Button)
-                .accessible_label(label)
-                .focusable()
-                .corner_radius(ROW_RADIUS)
-                .child(list_row(
-                    item.icon,
-                    ColorToken::TEXT_MUTED,
-                    item.label,
-                    item.description,
-                    || false,
-                    RowMetrics {
-                        height: PLUS_ROW_H,
-                        pad_x: 7.0,
-                        name_tint: None,
-                    },
-                    tail,
-                ))
-                .cursor(Cursor::Pointer)
-                .on_press(move || {
-                    match label {
-                        "Goal" => goal_open.set(true),
-                        "Plan" => {
-                            let mut store = store.borrow_mut();
-                            if store.plan_on() {
-                                store.exit_plan();
-                            } else {
-                                store.enter_plan();
-                            }
+        let inert = label == "Swarm" && !has_swarm;
+        let mut mode_row = panel()
+            .width(pct(100.0))
+            .height(px(PLUS_ROW_H))
+            .padding(px(0.0))
+            .role(Role::Button)
+            .accessible_label(label)
+            .focusable()
+            .disabled(inert)
+            .corner_radius(ROW_RADIUS)
+            .child(list_row(
+                item.icon,
+                ColorToken::TEXT_MUTED,
+                item.label,
+                item.description,
+                || false,
+                RowMetrics {
+                    height: PLUS_ROW_H,
+                    pad_x: 7.0,
+                    name_tint: inert.then_some(KAGE_FAINT),
+                },
+                tail,
+            ));
+        if !inert {
+            mode_row = mode_row.cursor(Cursor::Pointer).on_press(move || {
+                match label {
+                    "Goal" => goal_open.set(true),
+                    "Plan" => {
+                        let mut store = store.borrow_mut();
+                        if store.plan_on() {
+                            store.exit_plan();
+                        } else {
+                            store.enter_plan();
                         }
-                        "Swarm" => {
-                            let mut data = store.borrow_mut();
-                            if data.swarm_on() {
-                                data.set_option("swarm", "off");
-                            } else if data.prefs().confirm_swarm {
-                                drop(data);
-                                swarm_open.set(true);
-                            } else {
-                                data.set_option("swarm", "on");
-                            }
-                        }
-                        _ => {}
                     }
-                    close.set(false);
-                }),
-        );
+                    "Swarm" => {
+                        let mut data = store.borrow_mut();
+                        if data.swarm_on() {
+                            data.set_option("swarm", "off");
+                        } else if data.prefs().confirm_swarm {
+                            drop(data);
+                            swarm_open.set(true);
+                        } else {
+                            data.set_option("swarm", "on");
+                        }
+                    }
+                    _ => {}
+                }
+                close.set(false);
+            });
+        }
+        list = list.child(mode_row);
     }
 
     card(KAGE_MENU, PLUS_W, "Attach")
@@ -1068,8 +1085,8 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
             let mut grid = grid([Track::Fr(1.0), Track::Fr(1.0), Track::Fr(1.0)])
                 .width(pct(100.0))
                 .gap(Size {
-                    width: 0.0,
-                    height: 0.0,
+                    width: 8.0,
+                    height: 10.0,
                 });
             for (kind, word, tint) in policy_grid(&mode) {
                 grid = grid.child(
@@ -1136,7 +1153,7 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                         },
                     )),
             )
-            .height(px(MODE_LIST_H)),
+            .max_height(px(MODE_LIST_H)),
         )
         .child(separator().background(KAGE_SUBTLE))
         .child(
@@ -1262,7 +1279,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .into_iter()
                 .enumerate()
                 .map(|(index, row)| {
-                    let header = seen.insert(row.provider.clone());
+                    let header = seen.insert(row.group.clone());
                     (index, row, header)
                 })
                 .collect::<Vec<_>>()
@@ -1276,7 +1293,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 detail.push_str(" \u{b7} reads images");
             }
             let tile = provider_tile(&choice.provider);
-            let provider_header = choice.provider.to_uppercase();
+            let provider_header = choice.group.to_uppercase();
             let is_current = id == current;
             let is_starred = starred.iter().any(|star| star == &id);
             let cost = choice
@@ -1419,16 +1436,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .width(pct(100.0))
                 .child(show(
                     move || header,
-                    move || {
-                        section_label(provider_header.clone()).padding_edges(
-                            smudge::core::style::Edges {
-                                top: 6.0,
-                                right: 9.0,
-                                bottom: 3.0,
-                                left: 9.0,
-                            },
-                        )
-                    },
+                    move || section_label(provider_header.clone()),
                 ))
                 .child(row)
         },
@@ -1481,6 +1489,8 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .grow(1.0)
                 .height(px(24.0))
                 .padding(px(0.0))
+                .justify_content(Justify::Center)
+                .align_items(Align::Center)
                 .background(if on { KAGE_RAISED } else { KAGE_FILL })
                 .corner_radius(6.0)
                 .accessible_label(label_text.clone())
@@ -1551,7 +1561,7 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                     .child(list)
                     .child(empty),
             )
-            .height(px(PICKER_LIST_H)),
+            .max_height(px(PICKER_LIST_H)),
         )
         .child(separator().background(KAGE_SUBTLE))
         .child(

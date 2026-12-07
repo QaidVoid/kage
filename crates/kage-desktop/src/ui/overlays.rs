@@ -346,27 +346,166 @@ pub fn find_bar(state: &AppState) -> Element<Slot> {
             };
             row()
                 .width(pct(100.0))
-                .padding(px(8.0))
-                .gap(Size {
-                    width: 8.0,
-                    height: 0.0,
+                .justify_content(Justify::End)
+                .padding_xy(Size {
+                    width: FIND_BAND_PX,
+                    height: FIND_BAND_PY,
                 })
-                .background(ColorToken::SURFACE)
-                .border(1.0)
-                .border_color(ColorToken::BORDER)
                 .child(
-                    text_input(text)
-                        .placeholder(find::FIND_LABEL)
-                        .width(px(180.0))
-                        .autofocus()
-                        .on_key_first(enter),
+                    row()
+                        .width(px(FIND_BAR_W))
+                        .max_width(pct(100.0))
+                        .height(px(FIND_BAR_H))
+                        .align_items(Align::Center)
+                        .gap(Size {
+                            width: 8.0,
+                            height: 0.0,
+                        })
+                        .padding_xy(Size {
+                            width: 8.0,
+                            height: 0.0,
+                        })
+                        .background(super::kage_palette::KAGE_MENU)
+                        .border(1.0)
+                        .border_color(super::kage_palette::KAGE_LINE)
+                        .corner_radius(10.0)
+                        .child(find_icon("search", 14.0))
+                        .child(
+                            text_input(text)
+                                .placeholder(find::FIND_LABEL)
+                                .grow(1.0)
+                                .background(Color::TRANSPARENT)
+                                .autofocus()
+                                .on_key_first(enter),
+                        )
+                        .child(
+                            label(counter)
+                                .text_size(11.0)
+                                .family(smudge::text::FontFamily::from(
+                                    smudge::text::GenericFamily::Monospace,
+                                ))
+                                .text_color(super::kage_palette::KAGE_FAINT),
+                        )
+                        .child(find_button(
+                            "chevron-up",
+                            "Previous match (Shift+Enter)",
+                            prev,
+                        ))
+                        .child(find_button("chevron-down", "Next match (Enter)", next))
+                        .child(find_button("x", "Close (Esc)", close)),
                 )
-                .child(label(counter).text_color(ColorToken::TEXT_MUTED))
-                .child(button("Prev").cursor(Cursor::Pointer).on_press(prev))
-                .child(button("Next").cursor(Cursor::Pointer).on_press(next))
-                .child(button("Close").cursor(Cursor::Pointer).on_press(close))
         },
     )
+}
+
+/// The width the welcome composer, cards and hint share.
+const WELCOME_W: f32 = 728.0;
+/// The room under the wordmark, above the project pill.
+const WORDMARK_MB: f32 = 30.0;
+/// How far the project pill sits in from the composer's left edge.
+const PILL_ML: f32 = 12.0;
+/// The room between the project pill and the composer.
+const PILL_TO_COMPOSER: f32 = 8.0;
+/// The room between the composer and the suggestion cards.
+const COMPOSER_TO_CARDS: f32 = 16.0;
+/// The welcome project pill's height.
+const PILL_H: f32 = 28.0;
+/// The project menu's width.
+const PROJECT_MENU_W: f32 = 320.0;
+/// How many recent projects the menu lists.
+const PROJECT_MENU_ROWS: usize = 8;
+/// How far the project menu sits in from the pill's left edge.
+const PROJECT_MENU_INDENT: f32 = 10.0;
+/// How far the project menu drops below the pill.
+const PROJECT_MENU_DROP: f32 = 7.0;
+
+/// One row of the project menu: a faint leading icon in a hover-filled
+/// row named `name`. The caller adds the text and the press.
+fn project_menu_row(name: String, icon: &'static str) -> Element<Panel> {
+    panel()
+        .row()
+        .width(pct(100.0))
+        .align_items(Align::Center)
+        .gap(Size {
+            width: 10.0,
+            height: 0.0,
+        })
+        .padding_xy(Size {
+            width: 9.0,
+            height: 7.0,
+        })
+        .corner_radius(8.0)
+        .hover(|patch| patch.background(super::kage_palette::KAGE_SELECTED))
+        .focusable()
+        .role(smudge::core::semantics::Role::Button)
+        .accessible_label(name)
+        .cursor(Cursor::Pointer)
+        .child(
+            image(brand::icon_image(icon))
+                .tint(super::kage_palette::KAGE_FAINT)
+                .width(px(14.0))
+                .height(px(14.0)),
+        )
+}
+
+/// A suggestion card's tag pill: violet for `swarm`, the accent for
+/// `plan`.
+fn suggestion_tag_view(tag: &'static str) -> Element<Panel> {
+    let (ink, fill) = if tag == "swarm" {
+        (
+            super::kage_palette::KAGE_DONE,
+            super::kage_palette::KAGE_DONE_SOFT,
+        )
+    } else {
+        (
+            super::kage_palette::KAGE_ACCENT,
+            super::kage_palette::KAGE_ACCENT_SOFT,
+        )
+    };
+    panel()
+        .shrink(0.0)
+        .padding_xy(Size {
+            width: 7.0,
+            height: 1.0,
+        })
+        .background(fill)
+        .corner_radius(999.0)
+        .child(label(tag).text_size(11.0).text_color(ink))
+}
+
+/// The find bar's width, height and the band it floats in.
+const FIND_BAR_W: f32 = 340.0;
+const FIND_BAR_H: f32 = 42.0;
+const FIND_BAND_PX: f32 = 10.0;
+const FIND_BAND_PY: f32 = 6.0;
+
+/// A muted Lucide icon of the find bar.
+fn find_icon(name: &'static str, side: f32) -> Element<ImageView> {
+    image(brand::icon_image(name))
+        .tint(super::kage_palette::KAGE_FAINT)
+        .width(px(side))
+        .height(px(side))
+}
+
+/// One of the find bar's quiet 20px icon buttons.
+fn find_button(
+    name: &'static str,
+    accessible: &'static str,
+    on_press: impl FnMut() + 'static,
+) -> Element<Panel> {
+    panel()
+        .width(px(20.0))
+        .height(px(20.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .corner_radius(4.0)
+        .hover(|patch| patch.background(super::kage_palette::KAGE_FILL_HOVER))
+        .focusable()
+        .role(smudge::core::semantics::Role::Button)
+        .accessible_label(accessible)
+        .child(find_icon(name, 14.0))
+        .cursor(Cursor::Pointer)
+        .on_press(on_press)
 }
 
 /// The toast layer: smudge's own host in the top right corner.
@@ -577,55 +716,89 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 }
             };
 
-            // The menu hangs under the pill: the recent projects, a
-            // divider, then the folder picker the egui pane called
-            // "Open folder".
-            let menu =
-                {
-                    let projects = projects.clone();
+            let menu = {
+                let projects = projects.clone();
+                let store = Rc::clone(&store);
+                let project_open = project_open.clone();
+                move || {
                     let pick = pick.clone();
                     let browse = browse.clone();
                     let project_open = project_open.clone();
-                    move || {
+                    let current = store.borrow().session_dir().map(str::to_owned);
+                    let mut menu = column()
+                        .width(px(PROJECT_MENU_W))
+                        .padding(px(5.0))
+                        .background(super::kage_palette::KAGE_BG)
+                        .border(1.0)
+                        .border_color(super::kage_palette::KAGE_LINE)
+                        .corner_radius(12.0)
+                        .child(
+                            label("PROJECT")
+                                .text_size(11.0)
+                                .weight(smudge::text::FontWeight::SEMI_BOLD)
+                                .text_color(super::kage_palette::KAGE_FAINT)
+                                .padding_edges(smudge::core::style::Edges {
+                                    top: 6.0,
+                                    right: 9.0,
+                                    bottom: 3.0,
+                                    left: 9.0,
+                                }),
+                        );
+                    for dir in projects.get().into_iter().take(PROJECT_MENU_ROWS) {
                         let pick = pick.clone();
-                        let browse = browse.clone();
-                        let project_open = project_open.clone();
-                        let items = projects.clone();
-                        column()
-                            .width(px(300.0))
-                            .padding(px(8.0))
-                            .gap(Size {
-                                width: 0.0,
-                                height: 4.0,
-                            })
-                            .background(ColorToken::SURFACE)
-                            .border(1.0)
-                            .border_color(ColorToken::BORDER)
-                            .corner_radius(RadiusToken::MEDIUM)
-                            .child(for_each(
-                                move || items.get(),
-                                |dir: &String| dir.clone(),
-                                move |dir: String| {
-                                    let pick = pick.clone();
-                                    let name = project_name_from(Some(&dir));
-                                    button(name)
-                                        .cursor(Cursor::Pointer)
-                                        .on_press(move || pick(dir.clone()))
-                                },
-                            ))
-                            .child(separator())
-                            .child(button("Browse...").cursor(Cursor::Pointer).on_press(
-                                move || {
-                                    project_open.set(false);
-                                    browse();
-                                },
-                            ))
+                        let checked = current.as_deref() == Some(dir.as_str());
+                        let name = project_name_from(Some(&dir));
+                        let lines = column()
+                            .grow(1.0)
+                            .min_width(px(0.0))
+                            .child(
+                                label(name.clone())
+                                    .text_size(13.0)
+                                    .text_color(super::kage_palette::KAGE_INK)
+                                    .max_lines(Some(1)),
+                            )
+                            .child(
+                                label(dir.clone())
+                                    .text_size(12.0)
+                                    .text_color(super::kage_palette::KAGE_FAINT)
+                                    .max_lines(Some(1)),
+                            );
+                        let mut row = project_menu_row(name, "folder").child(lines);
+                        if checked {
+                            row = row.child(
+                                image(brand::icon_image("check"))
+                                    .tint(super::kage_palette::KAGE_ACCENT)
+                                    .width(px(14.0))
+                                    .height(px(14.0)),
+                            );
+                        }
+                        menu = menu.child(row.on_press(move || pick(dir.clone())));
                     }
-                };
+                    menu.child(
+                        panel()
+                            .width(pct(100.0))
+                            .height(px(1.0))
+                            .margin(px(4.0))
+                            .background(super::kage_palette::KAGE_LINE),
+                    )
+                    .child(
+                        project_menu_row("Open folder\u{2026}".to_owned(), "plus")
+                            .child(
+                                label("Open folder\u{2026}")
+                                    .text_size(13.0)
+                                    .text_color(super::kage_palette::KAGE_INK),
+                            )
+                            .on_press(move || {
+                                project_open.set(false);
+                                browse();
+                            }),
+                    )
+                }
+            };
 
             let pill = panel()
                 .row()
-                .height(px(28.0))
+                .height(px(PILL_H))
                 .gap(Size {
                     width: 6.0,
                     height: 0.0,
@@ -658,7 +831,14 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 )
                 .cursor(Cursor::Pointer)
                 .on_press(toggle)
-                .overlay(project_open.clone(), Placement::Below, menu);
+                .overlay(
+                    project_open.clone(),
+                    Placement::At(smudge::core::geometry::Point {
+                        x: PROJECT_MENU_INDENT,
+                        y: PILL_H + PROJECT_MENU_DROP,
+                    }),
+                    menu,
+                );
 
             let cards = {
                 let composer_text = composer_text.clone();
@@ -666,84 +846,67 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                 let store = Rc::clone(&store);
                 let icons = ["lightbulb", "waypoints", "list-todo", "file-text"];
                 move || {
-                    let mut grid = column().width(pct(100.0)).gap(Size {
-                        width: 0.0,
-                        height: 8.0,
-                    });
-                    for (row_index, pair) in SUGGESTIONS.chunks(2).enumerate() {
-                        let mut card_row = row()
-                            .width(pct(100.0))
+                    let mut cards = grid([Track::Fr(1.0), Track::Fr(1.0)])
+                        .width(pct(100.0))
+                        .gap(Size {
+                            width: 8.0,
+                            height: 8.0,
+                        });
+                    for (index, (text, option)) in SUGGESTIONS.iter().enumerate() {
+                        let composer_text = composer_text.clone();
+                        let welcome_focus = welcome_focus.clone();
+                        let store = Rc::clone(&store);
+                        let text = *text;
+                        let option = *option;
+                        let mut card = panel()
+                            .row()
+                            .min_width(px(0.0))
+                            .align_items(Align::Center)
                             .gap(Size {
-                                width: 8.0,
+                                width: 10.0,
                                 height: 0.0,
                             })
-                            .align_items(Align::Stretch);
-                        for (col_index, (text, option)) in pair.iter().enumerate() {
-                            let composer_text = composer_text.clone();
-                            let welcome_focus = welcome_focus.clone();
-                            let store = Rc::clone(&store);
-                            let text = *text;
-                            let option = *option;
-                            let tag = suggestion_tag(option);
-                            let icon = icons[row_index * 2 + col_index];
-                            let mut card = panel()
-                                .row()
-                                .grow(1.0)
-                                .min_width(px(0.0))
-                                .min_height(px(56.0))
-                                .align_items(Align::Center)
-                                .gap(Size {
-                                    width: 10.0,
-                                    height: 0.0,
-                                })
-                                .padding(px(12.0))
-                                .background(ColorToken::SURFACE)
-                                .border(1.0)
-                                .border_color(ColorToken::BORDER)
-                                .corner_radius(RadiusToken::MEDIUM)
-                                .keeps_focus()
-                                .role(smudge::core::semantics::Role::Button)
-                                .accessible_label(text)
-                                .child(
-                                    image(brand::icon_image(icon))
-                                        .tint(ColorToken::TEXT_MUTED)
-                                        .width(px(14.0))
-                                        .height(px(14.0)),
-                                )
-                                .child(
-                                    label(text)
-                                        .grow(1.0)
-                                        .text_size(13.0)
-                                        .text_color(ColorToken::TEXT_MUTED),
-                                );
-                            if let Some(tag) = tag {
-                                card = card.child(
-                                    panel()
-                                        .padding_xy(Size {
-                                            width: 7.0,
-                                            height: 2.0,
-                                        })
-                                        .background(ColorToken::SURFACE_SELECTED)
-                                        .corner_radius(9.0)
-                                        .child(
-                                            label(tag)
-                                                .text_size(10.0)
-                                                .text_color(ColorToken::ACCENT),
-                                        ),
-                                );
-                            }
-                            card_row =
-                                card_row.child(card.cursor(Cursor::Pointer).on_press(move || {
-                                    composer_text.set(smudge::text::TextDocument::from(text));
-                                    if let Some((id, value)) = option {
-                                        store.borrow_mut().hold_option(id, value);
-                                    }
-                                    welcome_focus.request_focus(None);
-                                }));
+                            .padding_xy(Size {
+                                width: 13.0,
+                                height: 11.0,
+                            })
+                            .border(1.0)
+                            .border_color(super::kage_palette::KAGE_LINE)
+                            .corner_radius(12.0)
+                            .hover(|patch| {
+                                patch
+                                    .background(super::kage_palette::KAGE_HOVER)
+                                    .border_color(super::kage_palette::KAGE_LINE_STRONG)
+                            })
+                            .keeps_focus()
+                            .role(smudge::core::semantics::Role::Button)
+                            .accessible_label(text)
+                            .child(
+                                image(brand::icon_image(icons[index]))
+                                    .tint(super::kage_palette::KAGE_FAINT)
+                                    .width(px(14.0))
+                                    .height(px(14.0)),
+                            )
+                            .child(
+                                label(text)
+                                    .grow(1.0)
+                                    .shrink(1.0)
+                                    .min_width(px(0.0))
+                                    .text_size(13.0)
+                                    .text_color(super::kage_palette::KAGE_MUTED),
+                            );
+                        if let Some(tag) = suggestion_tag(option) {
+                            card = card.child(suggestion_tag_view(tag));
                         }
-                        grid = grid.child(card_row);
+                        cards = cards.child(card.cursor(Cursor::Pointer).on_press(move || {
+                            composer_text.set(smudge::text::TextDocument::from(text));
+                            if let Some((id, value)) = option {
+                                store.borrow_mut().hold_option(id, value);
+                            }
+                            welcome_focus.request_focus(None);
+                        }));
                     }
-                    grid
+                    cards
                 }
             };
 
@@ -780,18 +943,16 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
 
             let content = column()
                 .width(pct(100.0))
-                .max_width(px(728.0))
-                .gap(Size {
-                    width: 0.0,
-                    height: 14.0,
-                })
+                .max_width(px(WELCOME_W))
                 .child(welcome_wordmark())
                 .child(
                     row()
                         .width(pct(100.0))
-                        .padding_xy(Size {
-                            width: 12.0,
-                            height: 0.0,
+                        .padding_edges(smudge::core::style::Edges {
+                            top: WORDMARK_MB,
+                            right: 0.0,
+                            bottom: PILL_TO_COMPOSER,
+                            left: PILL_ML,
                         })
                         .child(pill),
                 )
@@ -801,8 +962,22 @@ pub fn welcome_pane(state: &Rc<AppState>) -> Element<Slot> {
                         .autofocus_first()
                         .child(super::composer::composer(app.as_ref())),
                 )
-                .child(cards())
-                .child(hint);
+                .child(
+                    column()
+                        .width(pct(100.0))
+                        .padding_edges(smudge::core::style::Edges {
+                            top: COMPOSER_TO_CARDS,
+                            right: 0.0,
+                            bottom: 0.0,
+                            left: 0.0,
+                        })
+                        .gap(Size {
+                            width: 0.0,
+                            height: 14.0,
+                        })
+                        .child(cards())
+                        .child(hint),
+                );
 
             let stack = column()
                 .padding_edges(move || smudge::core::style::Edges {

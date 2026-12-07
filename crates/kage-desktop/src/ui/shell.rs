@@ -54,7 +54,12 @@ fn conversation(state: &Rc<AppState>) -> impl IntoElement + use<> {
                         .grow(1.0)
                         .min_height(px(0.0))
                         .child(transcript(&chat_app))
-                        .child(column().shrink(0.0).child(composer(&chat_app)))
+                        .child(
+                            column()
+                                .shrink(0.0)
+                                .padding(px(12.0))
+                                .child(composer(&chat_app)),
+                        )
                 },
             )
             .hidden(move || hide_chat.get())

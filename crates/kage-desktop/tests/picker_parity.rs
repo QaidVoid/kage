@@ -195,6 +195,10 @@ fn the_palette_card_keeps_the_reference_bounds() {
     let card = surface_bounds(&app, "Command palette");
     assert!((card.width() - PALETTE_W).abs() < 1.0, "{card:?}");
     assert!(card.height() <= 520.0, "{card:?}");
+    assert!(
+        (card.y0 - 800.0 * 0.12).abs() < 3.0,
+        "the card hangs near the top: {card:?}"
+    );
     // A command row: 35px tall, its section label 15px in from the card.
     let row = surface_bounds(&app, "Toggle sidebar");
     assert!((row.height() - PALETTE_ROW_H).abs() < 1.0, "{row:?}");

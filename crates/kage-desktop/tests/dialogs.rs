@@ -269,13 +269,12 @@ fn compact_is_offered_at_the_engine_threshold_and_not_while_running() {
 
 #[test]
 fn gauge_stats_label_unknown_cost_and_model() {
-    let stats = gauge_stats(6, 100, 2, 4, None, None, None);
+    let stats = gauge_stats(2, 4, None, None, None);
     assert_eq!(stats[0].value, "unknown", "no cost is not a zero cost");
     assert_eq!(stats[1].value, "unknown", "no model is not an empty name");
-    assert_eq!(stats[2].value, "6 of 100");
-    assert_eq!(stats[3].value, "2");
-    assert_eq!(stats[4].value, "4");
-    assert!(stats.len() < 9, "no token totals means no token rows");
+    assert_eq!(stats[2].value, "2");
+    assert_eq!(stats[3].value, "4");
+    assert_eq!(stats.len(), 4, "no token totals means no token rows");
 }
 
 #[test]
@@ -289,8 +288,6 @@ fn gauge_stats_add_token_rows_when_the_agent_reported_them() {
         context_estimated: false,
     };
     let stats = gauge_stats(
-        6,
-        100,
         0,
         0,
         Some("$0.12".to_owned()),
@@ -301,7 +298,7 @@ fn gauge_stats_add_token_rows_when_the_agent_reported_them() {
     assert_eq!(
         values,
         [
-            "$0.12", "GPT-5", "6 of 100", "0", "0", "1.2k", "300", "500", "100", "28%"
+            "$0.12", "GPT-5", "0", "0", "1.2k", "300", "500", "100", "28%"
         ]
     );
 }

@@ -119,6 +119,49 @@ fn model_option_rows_are_filtered_by_the_query() {
 }
 
 #[test]
+fn model_sections_follow_the_catalog_then_the_option_descriptions() {
+    let mut described = choice("zai/glm-4.7", "GLM 4.7");
+    described.description = Some("Z.ai coding plan".to_owned());
+    let option = option(
+        "model",
+        "zai/glm-4.7",
+        vec![described, choice("zai/glm-5", "GLM 5")],
+    );
+    let groups = |rows: &[kage_desktop::ui::pickers::ModelPickerRow]| {
+        rows.iter()
+            .map(|row| (row.id.clone(), row.group.clone()))
+            .collect::<Vec<_>>()
+    };
+    let fallback = model_rows(Some(&option), None, &[], "");
+    assert_eq!(
+        groups(&fallback),
+        [
+            ("zai/glm-4.7".to_owned(), "Z.ai coding plan".to_owned()),
+            ("zai/glm-5".to_owned(), "zai".to_owned()),
+        ]
+    );
+    let catalog = vec![ModelProvider {
+        id: "zai".to_owned(),
+        name: "Z.ai".to_owned(),
+        models: vec![entry("zai/glm-5", "GLM 5")],
+    }];
+    let rows = model_rows(
+        Some(&option),
+        Some(&catalog),
+        &["zai/glm-4.7".to_owned()],
+        "",
+    );
+    assert_eq!(
+        groups(&rows),
+        [
+            ("zai/glm-4.7".to_owned(), "Starred".to_owned()),
+            ("zai/glm-5".to_owned(), "Z.ai".to_owned()),
+        ],
+        "starred rows lead, then the catalog's provider sections"
+    );
+}
+
+#[test]
 fn starred_models_lead_the_model_rows_while_the_query_is_empty() {
     let option = option(
         "model",
@@ -171,7 +214,7 @@ fn plus_mode_rows_have_the_new_labels_and_descriptions() {
 fn mode_icons_and_tokens_name_the_reference_glyphs() {
     assert_eq!(mode_icon_name("default"), "shield");
     assert_eq!(mode_icon_name("ask"), "hand");
-    assert_eq!(mode_icon_name("allow"), "shield-check");
+    assert_eq!(mode_icon_name("allow"), "shield-alert");
     assert_eq!(mode_icon_name("deny"), "eye");
     assert_eq!(mode_token("default"), ColorToken::SUCCESS);
     assert_eq!(mode_token("allow"), ColorToken::SUCCESS);
@@ -183,7 +226,7 @@ fn mode_icons_and_tokens_name_the_reference_glyphs() {
 fn policy_grid_names_three_columns_of_two_with_the_reference_words() {
     let default = policy_grid("default");
     assert_eq!(default.len(), 6);
-    assert_eq!(default[0].0, "RUNS AND SEARCH");
+    assert_eq!(default[0].0, "READ AND SEARCH");
     assert_eq!(default[0].1, "runs");
     assert_eq!(default[1].0, "EDITS AND WRITES");
     assert_eq!(default[3].0, "WEB FETCH");

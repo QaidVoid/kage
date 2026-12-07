@@ -211,7 +211,10 @@ fn icon(name: &'static str, size: f32, tint: ColorToken) -> impl IntoElement {
         move || {
             let mut slot = source.borrow_mut();
             let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
-            image(move || image_source.image()).tint(tint)
+            image(move || image_source.image())
+                .tint(tint)
+                .width(px(size))
+                .height(px(size))
         }
     };
     row()
@@ -555,7 +558,7 @@ fn menu_row(action: &'static str, enabled: bool, on_press: impl FnMut() + 'stati
                     height: 0.0,
                 })
                 .gap(Size {
-                    width: 4.0,
+                    width: 7.0,
                     height: 0.0,
                 })
                 .corner_radius(6.0)

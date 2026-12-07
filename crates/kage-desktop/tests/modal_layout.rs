@@ -523,15 +523,14 @@ fn a_stepper_press_shows_the_value_it_wrote() {
 
     let more = button_in_row(&app, "Compact at", "More");
     click(&mut app, more);
-    let labels: Vec<String> = app
+    let shown = app
         .semantics_nodes()
         .into_iter()
-        .filter_map(|node| node.label.clone().or(node.value.clone()))
-        .collect();
-    assert!(
-        labels.iter().any(|text| text == "85%"),
-        "the stepper still reads the old value: {labels:?}"
-    );
+        .find(|node| node.role == smudge::core::semantics::Role::SpinButton)
+        .map(|node| node.value)
+        .flatten()
+        .unwrap_or_default();
+    assert_eq!(shown, "85%", "the stepper still reads the old value");
 }
 
 #[test]

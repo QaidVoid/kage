@@ -10,9 +10,9 @@ use kage_desktop::ui::settings::{
     ENGINE_OPTION_GROUPS, GENERAL_TOGGLES, KEY_CAP_RADIUS, LAMP_DOT_SIZE, MODE_CARD_WIDTH,
     SHORTCUTS, SUBGROUP_TEXT_SIZE, SYSTEM_THEME_CHOICES, SYSTEM_THEME_NAMES, Section,
     THEME_SWATCHES, choice_label, option_label, registry_filter_matches, set_toggle_value,
-    stepper_display, stepper_is_fraction, stepper_json, stepper_step, theme_choice,
-    theme_choice_for_name, theme_choices, theme_index, theme_names, toggle_description,
-    toggle_value,
+    stepper_display, stepper_edit_text, stepper_is_fraction, stepper_json, stepper_parse,
+    stepper_step, theme_choice, theme_choice_for_name, theme_choices, theme_index, theme_names,
+    toggle_description, toggle_value,
 };
 use kage_desktop::ui::topbar::{
     RenameOutcome, SESSION_MENU_ACTIONS, action_icon, action_label, rename_key,
@@ -314,6 +314,34 @@ fn steppers_format_step_and_write_the_engine_options() {
         stepper_json("compaction_threshold", 0.25),
         serde_json::json!(0.25)
     );
+}
+
+#[test]
+fn steppers_read_typed_text_back_into_their_options() {
+    assert_eq!(stepper_parse("agent_max_depth", "3"), Some(3.0));
+    assert_eq!(stepper_parse("compaction_threshold", "0.85"), Some(0.85));
+    assert_eq!(stepper_parse("compaction_threshold", "85%"), Some(0.85));
+    // Reading a label back as text lands on the value it started from.
+    assert_eq!(stepper_parse("compaction_threshold", "70%"), Some(0.7));
+    assert_eq!(stepper_parse("agent_budget", "150k"), Some(150_000.0));
+    assert_eq!(
+        stepper_parse("swarm_timeout_ms", "30 min"),
+        Some(1_800_000.0)
+    );
+    assert_eq!(stepper_parse("agent_timeout", "5min"), Some(300.0));
+    assert_eq!(
+        stepper_parse("compaction_reserve_tokens", "4096 tokens"),
+        Some(4096.0)
+    );
+    assert_eq!(stepper_parse("agent_max_turns", "off"), Some(0.0));
+    assert_eq!(stepper_parse("agent_max_depth", "abc"), None);
+    // A unit another option's label uses reads as nothing here.
+    assert_eq!(stepper_parse("agent_max_depth", "5 min"), None);
+    assert_eq!(stepper_parse("agent_max_depth", "5k"), None);
+    assert_eq!(stepper_parse("agent_max_depth", ""), None);
+    assert_eq!(stepper_edit_text("compaction_threshold", 0.25), "0.25");
+    assert_eq!(stepper_edit_text("agent_budget", 150_000.0), "150000");
+    assert_eq!(stepper_edit_text("agent_max_turns", 0.0), "0");
 }
 
 #[test]

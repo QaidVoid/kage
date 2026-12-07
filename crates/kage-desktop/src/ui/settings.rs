@@ -9,16 +9,18 @@
 //! method and updates the signals the page reads, so no borrow survives a
 //! frame.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use smudge::core::element::{Placement, Value};
-use smudge::core::input::{Handled, Key};
+use smudge::core::input::{Drag, Handled, Key, PointerButton};
 use smudge::core::path::Dash;
-use smudge::core::semantics::{Checked, Role};
+use smudge::core::semantics::{Checked, Role, ValueRange};
 use smudge::core::style::{Edges, Length};
 use smudge::core::theme::ColorValue;
+use smudge::core::timer::{TimerHandle, after_cancellable, every};
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
@@ -491,6 +493,15 @@ pub const SUBGROUP_TEXT_SIZE: f32 = 12.0;
 /// The height of a segmented choice or a number stepper.
 pub const OPTION_CONTROL_HEIGHT: f32 = 28.0;
 
+/// The edge of a number stepper's step button.
+const STEP_BUTTON_SIZE: f32 = 26.0;
+
+/// How long a step button stays held before it starts repeating its step.
+pub const STEP_HOLD_DELAY: Duration = Duration::from_millis(400);
+
+/// How fast a step button repeats its step once the hold is going.
+pub const STEP_REPEAT_PERIOD: Duration = Duration::from_millis(75);
+
 /// The Agent & Sessions page's option groups: the heading, then each
 /// option's wire name and the label its row shows, in reference order.
 pub const ENGINE_OPTION_GROUPS: [(&str, &[(&str, &str)]); 3] = [
@@ -590,6 +601,58 @@ pub fn stepper_json(name: &str, value: f64) -> serde_json::Value {
     } else {
         serde_json::Value::from(value as i64)
     }
+}
+
+/// The text a stepper's field shows while the option named `name` is
+/// edited at `value`: the plain number, without the label's unit, so the
+/// typed text reads back as the option's own value.
+#[must_use]
+pub fn stepper_edit_text(name: &str, value: f64) -> String {
+    if stepper_is_fraction(name) {
+        format!("{value:.2}")
+    } else {
+        format!("{}", value as i64)
+    }
+}
+
+/// The scaling a unit suffix applies to a typed value for the option
+/// named `name`, or `None` when the suffix belongs to no option. The
+/// percent divides, so a label read back as text lands on the same value
+/// it started from.
+fn stepper_unit(name: &str, suffix: &str) -> Option<fn(f64) -> f64> {
+    match (name, suffix) {
+        ("compaction_threshold", "%") => Some(|value| value / 100.0),
+        ("compaction_reserve_tokens", "tokens") => Some(|value| value),
+        ("agent_timeout", "min") => Some(|value| value * 60.0),
+        ("swarm_timeout_ms", "min") => Some(|value| value * 60_000.0),
+        ("agent_budget", "k") => Some(|value| value * 1_000.0),
+        _ => None,
+    }
+}
+
+/// Reads the number a stepper's typed text carries for the option named
+/// `name`: a plain number is the option's own value, a display suffix
+/// scales as the label does, and `off` reads as zero. Text that is no
+/// number the option accepts reads as nothing.
+#[must_use]
+pub fn stepper_parse(name: &str, text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("off") {
+        return Some(0.0);
+    }
+    let (number, unit) = if let Some(number) = text.strip_suffix('%') {
+        (number, stepper_unit(name, "%")?)
+    } else if let Some(number) = text.strip_suffix("tokens") {
+        (number, stepper_unit(name, "tokens")?)
+    } else if let Some(number) = text.strip_suffix("min") {
+        (number, stepper_unit(name, "min")?)
+    } else if let Some(number) = text.strip_suffix('k') {
+        (number, stepper_unit(name, "k")?)
+    } else {
+        (text, (|value| value) as fn(f64) -> f64)
+    };
+    let number = number.trim().parse::<f64>().ok()?;
+    number.is_finite().then_some(unit(number))
 }
 
 /// The label a choice value reads as in its segment.
@@ -1954,17 +2017,102 @@ fn choice_segments(choices: &[String], selected: RwSignal<usize>) -> Element<Pan
     segments
 }
 
-/// A number's stepper: minus and plus around the value, in a hairline box.
-/// Pressing a button steps the option's value in `value`.
+/// A number's stepper: minus and plus around an editable value, in a
+/// hairline box. Pressing a button steps the option's value in `value`,
+/// and holding it keeps stepping. The value itself is text, committed on
+/// Enter and when the focus leaves; while the field holds the focus it
+/// shows the plain number, and it reads the label's unit back.
 fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Element<Panel> {
     let step = stepper_step(name);
-    let shown = {
-        let name = name.to_owned();
+    let name = Rc::new(str::to_owned(name));
+    let text = RwSignal::new(stepper_display(&name, value.get()));
+    let commit_typed = Rc::new({
+        let name = Rc::clone(&name);
+        let text = text.clone();
         let value = value.clone();
-        move || stepper_display(&name, value.get())
+        move || match stepper_parse(&name, &text.get()) {
+            Some(number) => {
+                let next = number.clamp(bounds.0, bounds.1);
+                if value.get() != next {
+                    value.set(next);
+                }
+                text.set(stepper_display(&name, next));
+            }
+            None => text.set(stepper_display(&name, value.get())),
+        }
+    });
+    let step_to: Rc<dyn Fn(f64)> = Rc::new({
+        let name = Rc::clone(&name);
+        let text = text.clone();
+        let value = value.clone();
+        let commit_typed = Rc::clone(&commit_typed);
+        move |amount: f64| {
+            commit_typed();
+            let next = (value.get() + amount).clamp(bounds.0, bounds.1);
+            if value.get() != next {
+                value.set(next);
+            }
+            // The text shows the step at once, so a hold reads the value
+            // it just wrote rather than the number before.
+            text.set(stepper_display(&name, value.get()));
+        }
+    });
+    let field = {
+        let name = Rc::clone(&name);
+        let commit_typed = Rc::clone(&commit_typed);
+        let (key_name, key_text) = (Rc::clone(&name), text.clone());
+        let (range_value, key_value) = (value.clone(), value.clone());
+        text_input(text.clone())
+            .grow(1.0)
+            .min_width(px(48.0))
+            .height(px(26.0))
+            .padding_xy(Size {
+                width: 6.0,
+                height: 0.0,
+            })
+            .role(Role::SpinButton)
+            .accessible_label(option_label(&name))
+            .accessible_range(move || ValueRange {
+                value: range_value.get(),
+                min: bounds.0,
+                max: bounds.1,
+            })
+            .on_key_first(move |event| {
+                if !event.pressed {
+                    return Handled::No;
+                }
+                match event.key {
+                    Key::Enter => {
+                        commit_typed();
+                        Handled::Yes
+                    }
+                    Key::Escape => {
+                        key_text.set(stepper_display(&key_name, key_value.get()));
+                        Handled::Yes
+                    }
+                    _ => Handled::No,
+                }
+            })
     };
-    let minus = value.clone();
-    let plus = value.clone();
+    let value_box = panel()
+        .grow(1.0)
+        .min_width(px(48.0))
+        .height(px(26.0))
+        .clip(true)
+        .on_focus_within({
+            let name = Rc::clone(&name);
+            let text = text.clone();
+            let value = value.clone();
+            let commit_typed = Rc::clone(&commit_typed);
+            move |inside| {
+                if inside {
+                    text.set(stepper_edit_text(&name, value.get()));
+                } else {
+                    commit_typed();
+                }
+            }
+        })
+        .child(field);
     row()
         .height(px(OPTION_CONTROL_HEIGHT))
         .shrink(0.0)
@@ -1973,30 +2121,29 @@ fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Eleme
         .border_color(KAGE_LINE)
         .corner_radius(8.0)
         .clip(true)
-        .child(step_button("Less", minus, -step, bounds))
-        .child(
-            panel()
-                .min_width(px(64.0))
-                .grow(1.0)
-                .align_items(Align::Center)
-                .justify_content(Justify::Center)
-                .child(
-                    mono_text(shown, 12.0)
-                        .text_color(KAGE_INK)
-                        .max_lines(Some(1)),
-                ),
-        )
-        .child(step_button("More", plus, step, bounds))
+        .child(step_button(
+            "Less",
+            value.clone(),
+            -step,
+            bounds,
+            Rc::clone(&step_to),
+        ))
+        .child(value_box)
+        .child(step_button("More", value, step, bounds, step_to))
 }
 
-/// One end of a [`number_stepper`]: a 26px icon button that steps `value`
-/// by `delta`, clamped inside `bounds`; the icon dims once the value sits
-/// on this button's bound, as the reference ghosted its button.
+/// One end of a [`number_stepper`]: a 26px icon button that asks `step_to`
+/// for one step of `delta`, and keeps asking while the press is held.
+/// Enter or Space asks once while the button holds the keyboard focus. A
+/// press never moves the focus, so the value field keeps it. The icon dims
+/// once the value sits on this button's bound, as the reference ghosted
+/// its button.
 fn step_button(
     label: &'static str,
     value: RwSignal<f64>,
     delta: f64,
     bounds: (f64, f64),
+    step_to: Rc<dyn Fn(f64)>,
 ) -> Element<Panel> {
     let at_bound = {
         let value = value.clone();
@@ -2005,23 +2152,92 @@ fn step_button(
             (delta < 0.0 && current <= bounds.0) || (delta > 0.0 && current >= bounds.1)
         }
     };
+    // The timer that keeps a held press stepping, and whether the press on
+    // the button is the pointer's, so the release that ends it runs no
+    // second step.
+    let held = Rc::new(RefCell::new(None::<TimerHandle>));
+    let pointer_held = Rc::new(Cell::new(false));
+    let stop: Rc<dyn Fn()> = Rc::new({
+        let held = Rc::clone(&held);
+        move || {
+            *held.borrow_mut() = None;
+        }
+    });
+    let start: Rc<dyn Fn()> = {
+        let step_to = Rc::clone(&step_to);
+        let held = Rc::clone(&held);
+        Rc::new(move || {
+            let repeat = Rc::clone(&step_to);
+            let slot = Rc::clone(&held);
+            *held.borrow_mut() = Some(after_cancellable(STEP_HOLD_DELAY, move || {
+                repeat(delta);
+                let tick = Rc::clone(&repeat);
+                *slot.borrow_mut() = Some(every(STEP_REPEAT_PERIOD, move || {
+                    tick(delta);
+                }));
+            }));
+        })
+    };
     panel()
-        .width(px(26.0))
-        .height(px(26.0))
+        .width(px(STEP_BUTTON_SIZE))
+        .height(px(STEP_BUTTON_SIZE))
         .shrink(0.0)
         .align_items(Align::Center)
         .justify_content(Justify::Center)
         .role(Role::Button)
         .accessible_label(label)
-        .focusable()
+        .activate_on_keys()
+        .keeps_focus()
         .cursor(Cursor::Pointer)
-        .on_press(move || {
-            value.update(|current| {
-                let next = (*current + delta).clamp(bounds.0, bounds.1);
-                if next != *current {
-                    *current = next;
+        .hover(|patch| patch.background(KAGE_FILL_HOVER))
+        .pressed(|patch| patch.background(KAGE_RAISED))
+        .on_button_down({
+            let step_to = Rc::clone(&step_to);
+            let start = Rc::clone(&start);
+            let pointer_held = Rc::clone(&pointer_held);
+            move |event| {
+                if event.button != PointerButton::Primary {
+                    return Handled::No;
                 }
-            });
+                pointer_held.set(true);
+                step_to(delta);
+                start();
+                Handled::Yes
+            }
+        })
+        .on_button_up({
+            let stop = Rc::clone(&stop);
+            let pointer_held = Rc::clone(&pointer_held);
+            move |event| {
+                stop();
+                let inside = event.position.x >= 0.0
+                    && event.position.x < STEP_BUTTON_SIZE
+                    && event.position.y >= 0.0
+                    && event.position.y < STEP_BUTTON_SIZE;
+                if !inside {
+                    pointer_held.set(false);
+                }
+            }
+        })
+        .on_drag({
+            let stop = Rc::clone(&stop);
+            move |step| match step {
+                Drag::Ended => {
+                    stop();
+                    Handled::No
+                }
+                _ => Handled::No,
+            }
+        })
+        .on_press({
+            let step_to = Rc::clone(&step_to);
+            let pointer_held = Rc::clone(&pointer_held);
+            move || {
+                if pointer_held.replace(false) {
+                    return;
+                }
+                step_to(delta);
+            }
         })
         .child(settings_icon(
             if delta < 0.0 {

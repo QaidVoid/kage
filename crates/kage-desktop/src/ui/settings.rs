@@ -262,17 +262,31 @@ pub fn system_theme_index(dark: bool, stored: Option<&str>) -> usize {
 /// the picked theme's swatch and the menu rows lead with their own, with
 /// a check on the picked row, as the reference's select drew them.
 fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyElement {
+    let labels = SYSTEM_THEME_CHOICES.map(str::to_owned).to_vec();
+    select_control(name, labels, selected, Some(system_theme_swatch))
+}
+
+/// A dropdown over `labels` that writes the picked index into `selected`.
+/// With `swatch`, the trigger and each menu row lead with that index's
+/// theme swatch. The menu marks the picked row with a check.
+fn select_control(
+    name: &str,
+    labels: Vec<String>,
+    selected: RwSignal<usize>,
+    swatch: Option<fn(usize) -> ThemeSwatch>,
+) -> AnyElement {
+    let labels: Rc<[String]> = labels.into();
     let open = RwSignal::new(false);
     let trigger_open = open.clone();
     let toggle = move || trigger_open.update(|shown| *shown = !*shown);
     let trigger_label = selected.clone();
-    let trigger_swatch = selected.clone();
+    let trigger_labels = Rc::clone(&labels);
     let menu_open = open.clone();
     let menu_selected = selected.clone();
     let menu_close = open.clone();
     let border_open = open.clone();
-    panel()
-        .width(px(220.0))
+    let mut trigger = panel()
+        .width(px(SELECT_WIDTH))
         .height(px(32.0))
         .shrink(0.0)
         .padding_xy(Size {
@@ -295,17 +309,19 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
         })
         .corner_radius(8.0)
         .role(Role::ComboBox)
-        .accessible_label(name)
+        .accessible_label(name.to_owned())
         .accessible_expanded(move || open.get())
         .cursor(Cursor::Pointer)
-        .on_press(toggle)
-        .child(theme_chip(move || {
-            system_theme_swatch(trigger_swatch.get())
-        }))
+        .on_press(toggle);
+    if let Some(swatch) = swatch {
+        let picked = selected.clone();
+        trigger = trigger.child(theme_chip(move || swatch(picked.get())));
+    }
+    trigger
         .child(
             label(move || {
-                SYSTEM_THEME_CHOICES[trigger_label.get().min(SYSTEM_THEME_CHOICES.len() - 1)]
-                    .to_owned()
+                let index = trigger_label.get();
+                trigger_labels.get(index).cloned().unwrap_or_default()
             })
             .text_size(12.5)
             .text_color(ColorToken::TEXT),
@@ -320,8 +336,10 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
         .overlay(menu_open, Placement::Below, move || {
             let close = menu_close.clone();
             let menu_selected = menu_selected.clone();
+            let labels = Rc::clone(&labels);
+            let count = labels.len();
             column()
-                .width(px(220.0))
+                .width(px(SELECT_WIDTH))
                 .padding(px(4.0))
                 .background(ColorToken::SURFACE)
                 .border(1.0)
@@ -329,7 +347,7 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
                 .corner_radius(10.0)
                 .child(
                     for_each(
-                        || (0..SYSTEM_THEME_CHOICES.len()).collect::<Vec<_>>(),
+                        move || (0..count).collect::<Vec<_>>(),
                         |index: &usize| index.to_string(),
                         move |index: usize| {
                             let close = close.clone();
@@ -337,7 +355,8 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
                             let shown = menu_selected.clone();
                             let checked = menu_selected.clone();
                             let fill = menu_selected.clone();
-                            panel()
+                            let text = labels[index].clone();
+                            let mut item = panel()
                                 .width(pct(100.0))
                                 .height(px(32.0))
                                 .padding_xy(Size {
@@ -359,19 +378,17 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
                                 })
                                 .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
                                 .role(Role::ListBoxOption)
-                                .accessible_label(SYSTEM_THEME_CHOICES[index])
+                                .accessible_label(text.clone())
                                 .accessible_selected(move || checked.get() == index)
                                 .cursor(Cursor::Pointer)
                                 .on_press(move || {
                                     picked.set(index);
                                     close.set(false);
-                                })
-                                .child(theme_chip(move || system_theme_swatch(index)))
-                                .child(
-                                    label(SYSTEM_THEME_CHOICES[index])
-                                        .text_size(12.5)
-                                        .text_color(ColorToken::TEXT),
-                                )
+                                });
+                            if let Some(swatch) = swatch {
+                                item = item.child(theme_chip(move || swatch(index)));
+                            }
+                            item.child(label(text).text_size(12.5).text_color(ColorToken::TEXT))
                                 .child(spacer().grow(1.0))
                                 .child(show(
                                     move || shown.get() == index,
@@ -393,6 +410,17 @@ fn theme_select_control(name: &'static str, selected: RwSignal<usize>) -> AnyEle
         })
         .into_any()
 }
+
+/// The width of a [`select_control`]'s trigger and menu.
+const SELECT_WIDTH: f32 = 220.0;
+
+/// The most choices an engine option shows as segments. Longer lists
+/// take a [`select_control`], so the row keeps room for its description.
+const MAX_SEGMENTS: usize = 4;
+
+/// The fixed width of a [`number_stepper`], wide enough for a value with
+/// its unit, such as `131072 tokens`, so every stepper lines up.
+const STEPPER_WIDTH: f32 = 150.0;
 
 /// The 26x16 swatch of one theme: its sidebar strip beside its background
 /// with a dot of its accent, as the reference painted its swatches.
@@ -1665,6 +1693,7 @@ fn preference_row_badged(
         .child(
             column()
                 .grow(1.0)
+                .basis(px(0.0))
                 .min_width(px(0.0))
                 .child(name_line)
                 .child(note(hint).text_size(12.0)),
@@ -1891,9 +1920,17 @@ fn agents(
                         page = page.child(settings_group(title, rows));
                     }
                 }
-                page.child(note(
-                    "These live in the user config.toml; a project config that sets the same key still wins. Changes apply to sessions started afterwards.",
-                ))
+                page.child(
+                    note(
+                        "These live in the user config.toml. A project config that sets the same key still wins. Changes apply to sessions started afterwards.",
+                    )
+                    .padding_edges(Edges {
+                        top: 12.0,
+                        right: 0.0,
+                        bottom: 24.0,
+                        left: 0.0,
+                    }),
+                )
             },
         ))
         .into_any()
@@ -1921,7 +1958,12 @@ fn option_row(store: &Rc<StoreCell>, option: OptionRow) -> Element<Panel> {
                     .set_engine_option(&name_write, serde_json::Value::from(choice.clone()));
             }
         });
-        choice_segments(&choices, selected).into_any()
+        if choices.len() > MAX_SEGMENTS {
+            let labels = choices.iter().map(|choice| choice_label(choice)).collect();
+            select_control(&option.label, labels, selected, None)
+        } else {
+            choice_segments(&choices, selected).into_any()
+        }
     } else if let Ok(number) = option.value.trim().parse::<f64>() {
         let value = RwSignal::new(number);
         let store = Rc::clone(store);
@@ -2115,6 +2157,7 @@ fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Eleme
         })
         .child(field);
     row()
+        .width(px(STEPPER_WIDTH))
         .height(px(OPTION_CONTROL_HEIGHT))
         .shrink(0.0)
         .background(KAGE_BG)
@@ -5831,7 +5874,10 @@ fn logo_tile(id: &str, logos: &RwSignal<HashMap<String, ProviderLogo>>) -> AnyEl
     let fallback_id = id.clone();
     for_each(
         move || vec![read.with(|map| map.get(&item_id).cloned())],
-        |_| "logo".to_owned(),
+        |logo| match logo {
+            Some(ProviderLogo::Ready(_)) => "ready".to_owned(),
+            _ => "initials".to_owned(),
+        },
         move |logo: Option<ProviderLogo>| match logo {
             Some(ProviderLogo::Ready(source)) => panel()
                 .shrink(0.0)
@@ -5863,7 +5909,7 @@ fn spawn_logo_fetch(id: String, logos: RwSignal<HashMap<String, ProviderLogo>>) 
             map.insert(
                 apply_id.clone(),
                 match bytes {
-                    Some(bytes) => ProviderLogo::Ready(images::source_for_bytes(bytes)),
+                    Some(bytes) => ProviderLogo::Ready(app_owned_source(bytes)),
                     None => ProviderLogo::Failed,
                 },
             );
@@ -5874,6 +5920,18 @@ fn spawn_logo_fetch(id: String, logos: RwSignal<HashMap<String, ProviderLogo>>) 
         .spawn(move || {
             let _ = apply.send(images::fetch_url_bytes(&kage_core::logo_url(&id)));
         });
+}
+
+/// Starts the load of a provider logo under the application's root owner.
+/// The logo cache outlives the settings page, and a source dies with the
+/// owner that started it, so a load under the page would leave a dead
+/// source behind once the page closes.
+#[cfg(not(target_arch = "wasm32"))]
+fn app_owned_source(bytes: Vec<u8>) -> smudge::image::ImageSource {
+    match smudge::core::reactive::Owner::app_root() {
+        Some(root) => root.with(|| images::source_for_bytes(bytes)),
+        None => images::source_for_bytes(bytes),
+    }
 }
 
 /// One finished update action, applied on the UI thread.

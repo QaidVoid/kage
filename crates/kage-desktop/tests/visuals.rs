@@ -162,15 +162,12 @@ fn thinking_labels_read_as_sentences() {
 
 #[test]
 fn progress_chip_text_counts_todos() {
+    assert_eq!(progress_chip_text(1, 3).as_deref(), Some("Progress 1/3"));
     assert_eq!(
-        progress_chip_text(1, 3, false).as_deref(),
-        Some("Progress 1/3")
+        progress_chip_text(0, 0),
+        None,
+        "no todo list, no chip, even while a run goes on"
     );
-    assert_eq!(
-        progress_chip_text(0, 0, true).as_deref(),
-        Some("Progress running")
-    );
-    assert_eq!(progress_chip_text(0, 0, false), None);
 }
 
 #[test]

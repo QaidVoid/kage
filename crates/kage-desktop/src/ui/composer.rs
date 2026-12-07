@@ -836,7 +836,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         let data = progress_store.borrow();
         let session = data.active_session()?;
         let (done, total) = latest_todos(session).map_or((0, 0), |todos| todo_counts(&todos));
-        progress_chip_text(done, total, session.running)
+        progress_chip_text(done, total)
     };
     let progress_when = progress_text.clone();
     let progress_open = RwSignal::new(false);
@@ -1323,10 +1323,6 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .width(pct(100.0))
                 .max_width(px(COMPOSER_MAX_WIDTH))
                 .align_items(Align::Start)
-                .gap(Size {
-                    width: 0.0,
-                    height: 6.0,
-                })
                 .child(active_chips(state, &rows))
                 .child(show(
                     {
@@ -1334,12 +1330,12 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                         let todos = checklist_todos.clone();
                         move || open.get() && !todos().is_empty()
                     },
-                    move || progress_card(checklist_todos.clone()),
+                    move || above_card(progress_card(checklist_todos.clone())),
                 ))
                 .child(show(move || progress_when().is_some(), {
                     let progress_text = progress_text.clone();
                     let open = progress_open.clone();
-                    move || progress_chip(progress_text.clone(), open.clone())
+                    move || above_card(progress_chip(progress_text.clone(), open.clone()))
                 }))
                 .child(
                     panel()
@@ -1397,17 +1393,11 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         )
 }
 
-/// The text of the progress chip, or none when the session has nothing to
-/// report.
+/// The text of the progress chip, or none while the session keeps no todo
+/// list.
 #[must_use]
-pub fn progress_chip_text(done: usize, total: usize, running: bool) -> Option<String> {
-    if total > 0 {
-        Some(format!("Progress {done}/{total}"))
-    } else if running {
-        Some("Progress running".to_owned())
-    } else {
-        None
-    }
+pub fn progress_chip_text(done: usize, total: usize) -> Option<String> {
+    (total > 0).then(|| format!("Progress {done}/{total}"))
 }
 
 /// The word the left toolbar pill shows: the active permission mode.
@@ -1816,9 +1806,22 @@ pub fn active_chips(
                 KAGE_DONE_SOFT,
             ));
         }
-        line
+        above_card(line)
     };
     show(changed, build).into_any()
+}
+
+/// `child` on its own line over the composer card, with the gap under it.
+/// The gap travels with the line, so a line that is not shown leaves none.
+fn above_card(child: impl IntoElement) -> Element<Panel> {
+    column()
+        .padding_edges(smudge::core::style::Edges {
+            top: 0.0,
+            right: 0.0,
+            bottom: 6.0,
+            left: 0.0,
+        })
+        .child(child)
 }
 
 /// The context gauge popover: twenty usage cells, honest token and cost

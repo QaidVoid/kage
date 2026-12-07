@@ -1,6 +1,6 @@
 //! The names the client shows for its bundled themes.
 //!
-//! The palettes belong to the smudge shell; this module carries the
+//! The palettes belong to the desktop shell; this module carries the
 //! display labels the stored theme choice maps onto.
 
 /// The name a theme card shows.

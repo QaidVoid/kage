@@ -2,8 +2,8 @@
 //!
 //! The mode is one select config option, with plan mode sitting apart
 //! from the permission modes. The store reads it to decide whether
-//! plan mode is on; the composer that draws the chips returns with
-//! E05 and is what cycles through the values.
+//! plan mode is on, and Shift+Tab in the composer cycles through the
+//! permission values.
 
 use kage_client::Session;
 use kage_client::wire::{SessionConfigKind, SessionConfigOption, SessionConfigSelectOption};
@@ -35,7 +35,6 @@ pub(crate) const PLAN_MODE: &str = "plan";
 /// The permission modes the mode option advertises, in its order: every
 /// value but plan mode, which the toolbar shows as its own chip.
 #[must_use]
-#[allow(dead_code)]
 pub(crate) fn permission_values(session: &Session) -> Vec<&SessionConfigSelectOption> {
     select_option(session, "mode")
         .map(|option| {
@@ -50,9 +49,8 @@ pub(crate) fn permission_values(session: &Session) -> Vec<&SessionConfigSelectOp
 
 /// The permission mode Shift+Tab cycles to from `current`: the next
 /// advertised one, wrapping around. No option or an empty list cycles
-/// nowhere. The composer that cycles lives in E05.
+/// nowhere.
 #[must_use]
-#[allow(dead_code)]
 pub(crate) fn next_mode_value(session: &Session, current: &str) -> Option<String> {
     let values = permission_values(session);
     if values.is_empty() {

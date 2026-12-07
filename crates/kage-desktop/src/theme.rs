@@ -1,7 +1,7 @@
 //! The theme choice the client remembers.
 //!
-//! The palettes themselves belong to the smudge shell (see
-//! [`crate::smudge_app::theme`]); this module carries only the stored
+//! The palettes themselves belong to the desktop shell (see
+//! [`crate::ui::theme`]); this module carries only the stored
 //! choice, which preferences serialize and the vim layer sets.
 
 use serde::{Deserialize, Serialize};

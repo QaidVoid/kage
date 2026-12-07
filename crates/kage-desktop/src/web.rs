@@ -9,7 +9,7 @@
 //! drawing into the page's canvas by id.
 //!
 //! The pure helpers at the top are compiled on every target so the native
-//! tests in `tests/smudge_web.rs` can exercise them without a browser.
+//! tests in `tests/web.rs` can exercise them without a browser.
 //! Everything that reaches the browser API lives in [`wasm`].
 
 /// The id of the canvas the page hands to the window.
@@ -110,7 +110,7 @@ pub(crate) fn token_subprotocol(token: &str) -> String {
 
 /// The wasm transport for a validated handshake.
 ///
-/// `smudge_app::Options` keeps the native `Wire::WebSocket` arm on
+/// `ui::Options` keeps the native `Wire::WebSocket` arm on
 /// `WsTransport`; on wasm it calls this helper instead, because the
 /// browser owns the socket. See the report for the two-line patch that
 /// selects it.
@@ -133,10 +133,10 @@ mod wasm {
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::*;
 
-    use crate::smudge_app::bridge::AppState;
-    use crate::smudge_app::{fonts, install_pump, pump_frame, root_view, theme};
     use crate::store::Store;
     use crate::transport::{Event, Link, State};
+    use crate::ui::bridge::AppState;
+    use crate::ui::{fonts, install_pump, pump_frame, root_view, theme};
 
     use super::{CANVAS_ID, Handshake};
 
@@ -228,7 +228,7 @@ mod wasm {
         )
     }
 
-    /// Builds the same root tree as `smudge_app::build`, with the browser
+    /// Builds the same root tree as `ui::build`, with the browser
     /// transport. The native build is private, so this mirrors its setup
     /// and ends on the shared [`root_view`].
     fn build(state: Rc<AppState>, handshake: Handshake) -> impl IntoElement {

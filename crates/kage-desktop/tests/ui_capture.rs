@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use kage_client::Frame;
-use kage_desktop::smudge_app::bridge::AppState;
-use kage_desktop::smudge_app::overlays::Splash;
-use kage_desktop::smudge_app::pickers::{PICKER_MODE, PICKER_MODEL, PICKER_PLUS};
-use kage_desktop::smudge_app::{root_view, theme::theme_for};
 use kage_desktop::store::Store;
 use kage_desktop::transport::Link;
+use kage_desktop::ui::bridge::AppState;
+use kage_desktop::ui::overlays::Splash;
+use kage_desktop::ui::pickers::{PICKER_MODE, PICKER_MODEL, PICKER_PLUS};
+use kage_desktop::ui::{root_view, theme::theme_for};
 use serde_json::json;
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::{Color, Point, Rect, Size};

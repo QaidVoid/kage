@@ -314,7 +314,15 @@ fn tokens_use_short_units_only_above_a_thousand() {
 fn chip_and_action_labels_are_the_source_words() {
     assert_eq!(PLAN_CHIP, "Plan");
     assert_eq!(SWARM_CHIP, "Swarm");
-    assert_eq!(user_action_labels(), ["Copy", "Edit", "Fork", "Rewind"]);
+    assert_eq!(
+        user_action_labels(),
+        [
+            "Copy",
+            "Edit and resend",
+            "Fork from here",
+            "Rewind to here"
+        ]
+    );
 }
 
 #[test]

@@ -506,13 +506,19 @@ fn row_body(
     match &session.items[index] {
         TranscriptItem::User { content, steered } => {
             let text = user_bubble_text(content);
+            let hovered = RwSignal::new(false);
             let mut body = column()
                 .width(pct(100.0))
                 .child(user_bubble(text.clone(), *steered));
             if let Some(actions) = actions {
-                body = body.child(user_action_strip(&text, index, actions));
+                body = body
+                    .on_hover({
+                        let hovered = hovered.clone();
+                        move |over| hovered.set(over)
+                    })
+                    .child(user_action_strip(&text, index, actions, hovered));
             }
-            body.child(panel().height(px(24.0))).into_any()
+            body.child(panel().height(px(14.0))).into_any()
         }
         TranscriptItem::Assistant { .. } => match row {
             TranscriptRow::Markdown(source) => panel()
@@ -667,38 +673,69 @@ fn user_bubble(text: String, steered: bool) -> AnyElement {
 /// The labels of the user message action strip, in the order they draw.
 #[must_use]
 pub fn user_action_labels() -> Vec<&'static str> {
-    vec!["Copy", "Edit", "Fork", "Rewind"]
+    vec![
+        "Copy",
+        "Edit and resend",
+        "Fork from here",
+        "Rewind to here",
+    ]
 }
 
-/// One small action button in a user row's strip.
-fn action_button(label_text: &'static str, on_press: impl Fn() + 'static) -> Element<Panel> {
+/// The side of a user row's action button, in logical pixels.
+const USER_ACTION: f32 = 24.0;
+
+/// One icon button in a user row's strip, named by its tooltip.
+fn action_button(
+    glyph: &'static str,
+    tip: &'static str,
+    on_press: impl Fn() + 'static,
+) -> Element<Panel> {
     panel()
-        .height(px(18.0))
-        .padding_xy(Size {
-            width: 6.0,
-            height: 0.0,
-        })
-        .background(ColorToken::SURFACE_HOVER)
-        .corner_radius(5.0)
+        .width(px(USER_ACTION))
+        .height(px(USER_ACTION))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .corner_radius(6.0)
+        .hover(|patch| patch.background(super::kage_palette::KAGE_FILL_HOVER))
+        .role(smudge::core::semantics::Role::Button)
         .focusable()
-        .accessible_label(label_text)
-        .child(
-            label(label_text)
-                .text_size(10.0)
-                .text_color(ColorToken::TEXT_MUTED),
-        )
+        .accessible_label(tip)
+        .accessible_description(tip)
+        .tooltip(move || action_tip(tip))
         .cursor(Cursor::Pointer)
         .on_press(on_press)
+        .child(super::controls::icon(glyph, 13.0, || {
+            super::kage_palette::KAGE_MUTED
+        }))
 }
 
-/// The hover strip under a user bubble: Copy, Edit, Fork and Rewind.
+/// The tooltip chip under an action button.
+fn action_tip(tip: &'static str) -> Element<Panel> {
+    panel()
+        .padding_xy(Size {
+            width: 8.0,
+            height: 4.0,
+        })
+        .background(super::kage_palette::KAGE_RAISED)
+        .border(1.0)
+        .border_color(super::kage_palette::KAGE_LINE)
+        .corner_radius(6.0)
+        .child(label(tip).text_size(11.0).text_color(ColorToken::TEXT))
+}
+
+/// The strip under a user bubble: Copy, Edit, Fork and Rewind as icon
+/// buttons, shown while the pointer rests anywhere on the row.
 ///
-/// The buttons are small text chips, shown while the pointer rests on the
-/// bubble so a long conversation keeps its quiet look. Copy reaches smudge's
-/// app clipboard through `clipboard::with`, which is a no-op when no app owns
-/// the running code, so the button is honest on a headless frame too.
-fn user_action_strip(text: &str, index: usize, actions: &UserActions) -> AnyElement {
-    let hovered = RwSignal::new(false);
+/// The strip keeps its height while hidden, so the buttons appearing never
+/// move the transcript. Copy reaches smudge's app clipboard through
+/// `clipboard::with`, which is a no-op when no app owns the running code,
+/// so the button is honest on a headless frame too.
+fn user_action_strip(
+    text: &str,
+    index: usize,
+    actions: &UserActions,
+    hovered: RwSignal<bool>,
+) -> AnyElement {
     let copy_text = text.to_owned();
     let edit_text = text.to_owned();
     let edit_composer = actions.composer.clone();
@@ -708,40 +745,42 @@ fn user_action_strip(text: &str, index: usize, actions: &UserActions) -> AnyElem
 
     row()
         .width(pct(100.0))
-        .height(px(18.0))
+        .height(px(USER_ACTION + 4.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
         .justify_content(Justify::End)
-        .gap(Size {
-            width: 4.0,
-            height: 0.0,
-        })
-        .on_hover({
-            let flag = hovered.clone();
-            move |over| flag.set(over)
-        })
         .child(show(
             move || hovered.get(),
             move || {
                 let value = copy_text.clone();
-                let copy = action_button("Copy", move || {
+                let copy = action_button("copy", "Copy", move || {
                     let value = value.clone();
                     smudge::core::clipboard::with(move |clipboard| clipboard.set(value));
                 });
                 let value = edit_text.clone();
                 let edit_composer = edit_composer.clone();
-                let edit = action_button("Edit", move || {
+                let edit = action_button("pencil", "Edit and resend", move || {
                     edit_composer.set(smudge::text::TextDocument::from(value.as_str()));
                 });
                 let fork_store = Rc::clone(&fork_store);
-                let fork = action_button("Fork", move || {
+                let fork = action_button("git-fork", "Fork from here", move || {
                     fork_store.borrow_mut().fork(Some(index));
                 });
                 let rewind_set_index = rewind_set_index.clone();
                 let rewind_set_open = rewind_set_open.clone();
-                let rewind = action_button("Rewind", move || {
+                let rewind = action_button("undo-2", "Rewind to here", move || {
                     rewind_set_index.set(index);
                     rewind_set_open.set(true);
                 });
                 row()
+                    .gap(Size {
+                        width: 2.0,
+                        height: 0.0,
+                    })
                     .child(copy)
                     .child(edit)
                     .child(fork)
@@ -1019,11 +1058,20 @@ pub(super) fn row_head(head: RowHead) -> Element<Panel> {
         .align_items(Align::Center)
         .padding_edges(smudge::core::style::Edges {
             top: 0.0,
-            right: 6.0,
+            right: HOVER_BLEED,
             bottom: 0.0,
             left: 0.0,
-        })
-        .corner_radius(6.0)
+        });
+    let lit = RwSignal::new(false);
+    if expands {
+        line = line
+            .on_hover({
+                let lit = lit.clone();
+                move |over| lit.set(over)
+            })
+            .child(hover_fill(lit));
+    }
+    line = line
         .child(head.lead)
         .child(label(head.verb).text_size(13.0).shrink(0.0));
     if let Some(target) = head.target {
@@ -1046,11 +1094,34 @@ pub(super) fn row_head(head: RowHead) -> Element<Panel> {
         line = line.child(chevron);
     }
     if expands {
-        line = line
-            .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
-            .cursor(Cursor::Pointer);
+        line = line.cursor(Cursor::Pointer);
     }
     line
+}
+
+/// How far a head's hover fill reaches past its glyph on the left and its
+/// chevron on the right, so the glyph keeps the text column's edge.
+const HOVER_BLEED: f32 = 8.0;
+
+/// The fill behind a hovered head, reaching [`HOVER_BLEED`] past its
+/// left edge.
+fn hover_fill(lit: RwSignal<bool>) -> Element<Panel> {
+    panel()
+        .absolute()
+        .inset(smudge::core::style::Edges {
+            top: px(0.0),
+            right: px(0.0),
+            bottom: px(0.0),
+            left: px(-HOVER_BLEED),
+        })
+        .corner_radius(6.0)
+        .background(move || {
+            if lit.get() {
+                smudge::core::theme::ColorValue::from(ColorToken::SURFACE_HOVER)
+            } else {
+                Color::TRANSPARENT.into()
+            }
+        })
 }
 
 /// One item of a head's meta cluster: a rounded mono chip, or faint mono

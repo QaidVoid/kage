@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kage_client::wire::{ContentBlock, NoticeTone, ToolCallContent, TurnReason};
+use kage_client::wire::{ContentBlock, NoticeTone, ToolCallContent, ToolCallStatus, TurnReason};
 use kage_client::{Session, ToolCallItem, TranscriptItem};
 use serde_json::Value;
 use smudge::core::window::Cursor;
@@ -290,7 +290,8 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                         height: 0.0,
                     })
                     .align_items(Align::Center)
-                    .child(rows_view),
+                    .child(rows_view)
+                    .child(working_row(state)),
             )
             .offset(offset)
             .follow_end(following)
@@ -302,6 +303,80 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
             let lines = stream_lines.get();
             lines.last().cloned().unwrap_or_default()
         })))
+}
+
+/// The row at the end of the transcript while a run goes on with nothing
+/// on screen moving: the working cat and what the run is doing.
+fn working_row(state: &AppState) -> impl IntoElement + use<> {
+    let store = Rc::clone(&state.store);
+    let tick = state.engine_tick.clone();
+    for_each(
+        move || {
+            tick.get();
+            let data = store.borrow();
+            data.active_session()
+                .and_then(working_label)
+                .into_iter()
+                .collect::<Vec<_>>()
+        },
+        |caption| *caption,
+        |caption| {
+            row()
+                .width(pct(100.0))
+                .max_width(px(super::bridge::CONTENT_W))
+                .height(px(HEAD_H + 6.0))
+                .padding_edges(smudge::core::style::Edges {
+                    top: 6.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: detail::RAIL_W + 4.0,
+                })
+                .gap(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .accessible_label(caption)
+                .child(brand::working_mark(14.0))
+                .child(
+                    label(caption)
+                        .text_size(13.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                )
+        },
+    )
+    .column()
+    .width(pct(100.0))
+    .align_items(Align::Center)
+}
+
+/// What the working row says, or `None` while nothing runs, an ask waits
+/// on the user, or the newest item already shows the run moving: text or
+/// a thought streams in, or a call runs.
+fn working_label(session: &Session) -> Option<&'static str> {
+    if !(session.running || session.compacting) || !session.permissions.is_empty() {
+        return None;
+    }
+    let moving = match session.items.last() {
+        Some(TranscriptItem::Assistant { .. } | TranscriptItem::Thinking { .. }) => session.running,
+        Some(TranscriptItem::ToolCall(call)) => is_running(call),
+        _ => false,
+    };
+    if moving {
+        None
+    } else if session.compacting {
+        Some("Compacting")
+    } else {
+        Some("Working")
+    }
+}
+
+/// Whether `call` has not finished yet.
+fn is_running(call: &ToolCallItem) -> bool {
+    matches!(
+        call.status,
+        ToolCallStatus::Pending | ToolCallStatus::InProgress
+    )
 }
 
 /// `child` in the transcript's centered column, as wide as the content
@@ -869,7 +944,11 @@ fn tool_card(
     let (verb, target) = tool_title_parts(call);
     let target = if target.is_empty() { subtitle } else { target };
     let mut head = row_head(RowHead {
-        lead: tool_icon(tool_icon_name(&call.title), ColorToken::TEXT_MUTED).into_any(),
+        lead: if is_running(call) {
+            brand::working_mark(14.0).into_any()
+        } else {
+            tool_icon(tool_icon_name(&call.title), ColorToken::TEXT_MUTED).into_any()
+        },
         verb,
         target: (!target.is_empty()).then_some(target),
         meta: meta_chips(call, took),
@@ -1424,4 +1503,63 @@ pub fn pinned_agent_view(
         list = list.child(row_body(session, &row, times, index, None, &fold, None));
     }
     scroll(list).grow(1.0).into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use kage_client::wire::{ToolCallStatus, ToolKind};
+    use kage_client::{Session, ToolCallItem, TranscriptItem};
+
+    use super::working_label;
+
+    fn call(status: ToolCallStatus) -> TranscriptItem {
+        TranscriptItem::ToolCall(ToolCallItem {
+            tool_call_id: "c".to_owned(),
+            title: "read".to_owned(),
+            name: None,
+            locations: None,
+            kind: ToolKind::Read,
+            status,
+            input: None,
+            swarm: None,
+            content: Vec::new(),
+            raw_output: None,
+            took_ms: None,
+        })
+    }
+
+    fn running(items: Vec<TranscriptItem>) -> Session {
+        Session {
+            running: true,
+            items,
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn working_row_shows_while_a_run_waits_on_the_model() {
+        let session = running(vec![call(ToolCallStatus::Completed)]);
+        assert_eq!(working_label(&session), Some("Working"));
+    }
+
+    #[test]
+    fn working_row_hides_while_something_moves_or_nothing_runs() {
+        let streaming = running(vec![TranscriptItem::Assistant {
+            text: "hi".to_owned(),
+        }]);
+        assert_eq!(working_label(&streaming), None, "text streams in");
+        let tool = running(vec![call(ToolCallStatus::InProgress)]);
+        assert_eq!(working_label(&tool), None, "a call runs");
+        let idle = Session::default();
+        assert_eq!(working_label(&idle), None, "no run");
+    }
+
+    #[test]
+    fn working_row_names_a_compaction() {
+        let session = Session {
+            compacting: true,
+            ..Session::default()
+        };
+        assert_eq!(working_label(&session), Some("Compacting"));
+    }
 }

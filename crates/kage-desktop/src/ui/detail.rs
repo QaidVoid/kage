@@ -672,7 +672,7 @@ pub(super) fn cursor_rail(cursor: RwSignal<Option<usize>>, index: usize) -> impl
 }
 
 /// The width the vim cursor rail keeps beside every row.
-const RAIL_W: f32 = 6.0;
+pub(super) const RAIL_W: f32 = 6.0;
 
 /// Whether the plan update at `ix` was just produced by a `todo_list`
 /// call, which already renders the same entries.

@@ -15,7 +15,7 @@ use kage_desktop::ui::theme::theme_for;
 use serde_json::json;
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::{Color, Point, Rect, Size};
-use smudge::core::input::{InputEvent, PointerButton};
+use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge::prelude::*;
 
 fn mount(
@@ -433,5 +433,329 @@ fn permission_buttons_wrap_inside_the_card() {
     assert!(
         last.x1 <= 310.0 && last.y0 > first.y0,
         "last choice clipped: {last:?}"
+    );
+}
+
+/// A connected store whose `_kage/options/list` answer reaches the bridge.
+fn store_with_options() -> Store {
+    let mut store = Store::new("/workspace/home", false);
+    store.set_connect(State::Connected);
+    store.handshake(false);
+    store.take_outgoing();
+    store.absorb(Frame::Success {
+        id: RequestId::Number(1),
+        result: json!({"protocolVersion": 1, "agentInfo": {"name": "kage", "version": "0.1.0"}}),
+    });
+    store.ask_engine_options();
+    let id = store
+        .take_outgoing()
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "_kage/options/list" => Some(id),
+            _ => None,
+        })
+        .expect("the fixture asks for the engine options");
+    store.absorb(Frame::Success {
+        id,
+        result: json!({"options": [
+            {"name": "compaction_threshold", "toml": "loop.compaction_threshold", "doc": "Fraction of the context window that triggers automatic compaction.", "kind": "fraction", "default": 0.8, "value": 0.8, "configured": true},
+            {"name": "agent_max_depth", "toml": "agents.max_depth", "doc": "How deep agents may nest. 0 turns the agent tool off.", "kind": "int", "min": 0, "max": 3, "default": 1, "value": 1}
+        ]}),
+    });
+    store
+}
+
+/// A connected store whose config snapshot holds no tool rules.
+fn store_with_rules() -> Store {
+    let mut store = Store::new("/workspace/home", false);
+    store.set_connect(State::Connected);
+    store.handshake(false);
+    store.take_outgoing();
+    store.absorb(Frame::Success {
+        id: RequestId::Number(1),
+        result: json!({"protocolVersion": 1, "agentInfo": {"name": "kage", "version": "0.1.0"}}),
+    });
+    store.take_outgoing();
+    store.ask_config();
+    let id = store
+        .take_outgoing()
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "_kage/config/get" => Some(id),
+            _ => None,
+        })
+        .expect("the fixture asks for the config");
+    store.absorb(Frame::Success {
+        id,
+        result: json!({"permissions": {"tools": {}}}),
+    });
+    store
+}
+
+/// The button labelled `label` inside the row whose first label is `row`.
+fn button_in_row(app: &App, row: &str, label: &str) -> Rect {
+    let band = bounds(app, row);
+    app.semantics_nodes()
+        .into_iter()
+        .filter(|node| node.label.as_deref() == Some(label))
+        .filter(|node| node.bounds.y0 >= band.y0 && node.bounds.y0 <= band.y0 + 70.0)
+        .map(|node| node.bounds)
+        .max_by(|a, b| a.x1.total_cmp(&b.x1))
+        .unwrap_or_else(|| panic!("the {row} row's {label} button"))
+}
+
+/// The settings dialog mounted over a shell, with its pages filled from
+/// `store`.
+fn settings(state: AppState) -> (App, Rc<AppState>) {
+    state.settings_open.set(true);
+    let (app, state) = mount(state, 1920.0, 1080.0, |state| {
+        settings_modal(state).into_any()
+    });
+    (app, state)
+}
+
+#[test]
+fn a_stepper_press_shows_the_value_it_wrote() {
+    let state = AppState::new(store_with_options());
+    state.settings_section.set(Section::Agents as usize);
+    state.refresh_settings();
+    let (mut app, _) = settings(state);
+
+    let more = button_in_row(&app, "Compact at", "More");
+    click(&mut app, more);
+    let labels: Vec<String> = app
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.label.clone().or(node.value.clone()))
+        .collect();
+    assert!(
+        labels.iter().any(|text| text == "85%"),
+        "the stepper still reads the old value: {labels:?}"
+    );
+}
+
+#[test]
+fn adding_a_rule_rebuilds_the_table_without_reopening_the_page() {
+    let state = AppState::new(store_with_rules());
+    state.settings_section.set(Section::Permissions as usize);
+    state.refresh_settings();
+    let (mut app, state) = settings(state);
+
+    let add = bounds(&app, "Add rule");
+    click(&mut app, add);
+    let field = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            matches!(
+                node.role,
+                smudge::core::semantics::Role::TextInput
+                    | smudge::core::semantics::Role::MultilineTextInput
+            )
+        })
+        .expect("the rule field opens");
+    click(&mut app, field.bounds);
+    app.handle_event(InputEvent::ImeCommit {
+        text: "shell".to_owned(),
+    });
+    app.handle_event(InputEvent::Key(KeyEvent {
+        key: Key::Enter,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::default(),
+        text: None,
+    }));
+    settle(&mut app);
+
+    let pending = state.store.borrow_mut().take_outgoing();
+    let write_id = pending
+        .iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "_kage/config/set" => Some(id.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no config write: {pending:?}"));
+    state.store.borrow_mut().absorb(Frame::Success {
+        id: write_id,
+        result: json!({"permissions": {"tools": {"shell": {"default": "ask"}}}}),
+    });
+    state.refresh_settings();
+    settle(&mut app);
+
+    let labels: Vec<String> = app
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.label.clone().or(node.value.clone()))
+        .collect();
+    assert!(
+        labels.iter().any(|text| text == "shell"),
+        "the new rule is invisible until the page is reopened: {labels:?}"
+    );
+}
+
+#[test]
+fn restoring_an_archived_session_clears_its_row() {
+    let mut store = Store::new("/workspace/home", false);
+    store.update_prefs(|prefs| {
+        prefs.archived.insert("s1".to_owned());
+    });
+    let state = AppState::new(store);
+    state.settings_section.set(Section::Archived as usize);
+    let (mut app, state) = settings(state);
+
+    let restore = bounds(&app, "Restore");
+    click(&mut app, restore);
+    // A preference write wakes the engine tick the pump bumps.
+    state
+        .engine_tick
+        .update(|tick| *tick = tick.wrapping_add(1));
+    settle(&mut app);
+
+    let labels: Vec<String> = app
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.label.clone().or(node.value.clone()))
+        .collect();
+    assert!(
+        !labels.iter().any(|text| text == "Restore"),
+        "the restored session is still listed: {labels:?}"
+    );
+}
+
+#[test]
+fn saving_a_provider_closes_the_form_once_the_write_lands() {
+    let state = AppState::new(store_with_options());
+    state.settings_section.set(Section::Providers as usize);
+    state.refresh_settings();
+    let (mut app, state) = settings(state);
+
+    let add = bounds(&app, "Add provider");
+    click(&mut app, add);
+    let custom = bounds(&app, "Custom provider");
+    click(&mut app, custom);
+    let field = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            matches!(
+                node.role,
+                smudge::core::semantics::Role::TextInput
+                    | smudge::core::semantics::Role::MultilineTextInput
+            )
+        })
+        .expect("the provider name field");
+    click(&mut app, field.bounds);
+    app.handle_event(InputEvent::ImeCommit {
+        text: "lab".to_owned(),
+    });
+    settle(&mut app);
+
+    let save = bounds(&app, "Save");
+    click(&mut app, save);
+    let pending = state.store.borrow_mut().take_outgoing();
+    let write_id = pending
+        .iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "_kage/config/set" => Some(id.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no config write: {pending:?}"));
+    let labels: Vec<String> = app
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.label.clone().or(node.value.clone()))
+        .collect();
+    assert!(
+        labels.iter().any(|text| text == "Save"),
+        "the form closed before the engine answered: {labels:?}"
+    );
+
+    state.store.borrow_mut().absorb(Frame::Success {
+        id: write_id,
+        result: json!({"providers": {"custom": {"lab": {"base_url": "http://lab:8080", "api_key_env": "LAB_KEY"}}}}),
+    });
+    state.refresh_settings();
+    settle(&mut app);
+
+    let labels: Vec<String> = app
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.label.clone().or(node.value.clone()))
+        .collect();
+    assert!(
+        !labels.iter().any(|text| text == "Save"),
+        "the saved form stayed open: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|text| text == "Add provider"),
+        "the provider list did not return: {labels:?}"
+    );
+}
+
+#[test]
+fn saving_an_mcp_server_closes_the_form_once_the_write_lands() {
+    let state = AppState::new(store_with_rules());
+    state.settings_section.set(Section::Mcp as usize);
+    state.refresh_settings();
+    let (mut app, state) = settings(state);
+
+    let add = bounds(&app, "Add server");
+    click(&mut app, add);
+    let field = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            matches!(
+                node.role,
+                smudge::core::semantics::Role::TextInput
+                    | smudge::core::semantics::Role::MultilineTextInput
+            )
+        })
+        .expect("the server name field");
+    click(&mut app, field.bounds);
+    app.handle_event(InputEvent::ImeCommit {
+        text: "lab".to_owned(),
+    });
+    settle(&mut app);
+
+    let save = bounds(&app, "Save");
+    click(&mut app, save);
+    let pending = state.store.borrow_mut().take_outgoing();
+    let write_id = pending
+        .iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "_kage/config/set" => Some(id.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no config write: {pending:?}"));
+    let labels: Vec<String> = app
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.label.clone().or(node.value.clone()))
+        .collect();
+    assert!(
+        labels.iter().any(|text| text == "Save"),
+        "the form closed before the engine answered: {labels:?}"
+    );
+
+    state.store.borrow_mut().absorb(Frame::Success {
+        id: write_id,
+        result: json!({"mcp": {"servers": {"lab": {"command": "lab-server"}}}}),
+    });
+    state.refresh_settings();
+    settle(&mut app);
+
+    let labels: Vec<String> = app
+        .semantics_nodes()
+        .into_iter()
+        .filter_map(|node| node.label.clone().or(node.value.clone()))
+        .collect();
+    assert!(
+        !labels.iter().any(|text| text == "Save"),
+        "the saved form stayed open: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|text| text == "lab"),
+        "the server list did not return: {labels:?}"
     );
 }

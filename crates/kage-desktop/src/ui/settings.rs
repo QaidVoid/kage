@@ -1218,7 +1218,18 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
         .into_any(),
         Section::Connection => connection(store).into_any(),
         Section::Keyboard => keyboard(store).into_any(),
-        Section::Archived => archived(store).into_any(),
+        Section::Archived => {
+            let tick = handles.engine_tick.clone();
+            let key_store = Rc::clone(store);
+            rebuild_on(
+                move || format!("{}|{:?}", tick.get(), key_store.borrow().prefs().archived),
+                {
+                    let archived_store = Rc::clone(store);
+                    move || archived(&archived_store)
+                },
+            )
+            .into_any()
+        }
         Section::About => about(store).into_any(),
     };
     column()
@@ -1264,6 +1275,29 @@ fn commit<T: Clone + PartialEq + 'static>(source: RwSignal<T>, write: impl Fn(T)
         };
         if changed {
             write(value);
+        }
+    });
+}
+
+/// Closes a settings form once its write lands, leaving a refusal in the
+/// form's own status line.
+///
+/// `ready` names the signals that change when the engine answers, so the
+/// effect re-reads the outcome. The effect is owned by the form's current
+/// owner and dies with it.
+fn close_when_saved(
+    editing: RwSignal<bool>,
+    save: RwSignal<Option<u64>>,
+    ready: impl Fn() + 'static,
+    outcome: impl Fn(u64) -> Option<Result<(), String>> + 'static,
+) {
+    let _effect = RenderEffect::new(move || {
+        let request = save.get();
+        ready();
+        if let Some(request) = request
+            && outcome(request) == Some(Ok(()))
+        {
+            editing.set(false);
         }
     });
 }
@@ -1929,7 +1963,6 @@ fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Eleme
         let value = value.clone();
         move || stepper_display(&name, value.get())
     };
-    let text = shown();
     let minus = value.clone();
     let plus = value.clone();
     row()
@@ -1943,12 +1976,12 @@ fn number_stepper(name: &str, value: RwSignal<f64>, bounds: (f64, f64)) -> Eleme
         .child(step_button("Less", minus, -step, bounds))
         .child(
             panel()
-                .width(px(64.0))
+                .min_width(px(64.0))
                 .grow(1.0)
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
                 .child(
-                    mono_text(text, 12.0)
+                    mono_text(shown, 12.0)
                         .text_color(KAGE_INK)
                         .max_lines(Some(1)),
                 ),
@@ -2001,8 +2034,8 @@ fn step_button(
 }
 
 /// A monospace value, as paths, keys and numbers read.
-fn mono_text(text: impl Into<String>, size: f32) -> Element<Label> {
-    label(text.into())
+fn mono_text(text: impl Into<Value<String>>, size: f32) -> Element<Label> {
+    label(text)
         .text_size(size)
         .family(FontFamily::from(GenericFamily::Monospace))
 }
@@ -2297,19 +2330,30 @@ impl ProviderPanel {
             self.store.borrow_mut().save_key(&id, Some(pasted));
         }
         self.save.set(Some(request));
-        self.editing.set(false);
     }
 
     fn delete(&self) {
         let id = self.id.get();
         let path = super::settings_data::provider_path(&id, self.registered.get());
         let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        self.store.borrow_mut().config_set(&path_refs, None);
+        let request = self.store.borrow_mut().config_set(&path_refs, None);
         self.store.borrow_mut().save_key(&id, None);
-        self.editing.set(false);
+        self.save.set(Some(request));
     }
 
     fn view(&self) -> AnyElement {
+        close_when_saved(
+            self.editing.clone(),
+            self.save.clone(),
+            {
+                let providers = self.providers.clone();
+                move || providers.with(|_| ())
+            },
+            {
+                let store = Rc::clone(&self.store);
+                move |request| store.borrow().write_outcome(request).cloned()
+            },
+        );
         let this = self.clone();
         column()
             .width(pct(100.0))
@@ -2623,37 +2667,44 @@ impl ProviderPanel {
         let this = self.clone();
         let new = self.id.get().is_empty();
         let registered = self.registered.get();
-        let id = self.id.get();
         let test = {
             let this = self.clone();
             move || {
-                this.providers.with(|_| ());
-                let Some(request) = this.test.get() else {
-                    return label(String::new());
-                };
-                let text = match this.store.borrow().test_result(request) {
-                    None => "Testing the connection\u{2026}".to_owned(),
-                    Some(result) if result.ok => {
-                        format!("Connected: {} models", result.models.len())
+                let this = this.clone();
+                label(move || {
+                    let request = this.test.get();
+                    this.providers.with(|_| ());
+                    let Some(request) = request else {
+                        return String::new();
+                    };
+                    match this.store.borrow().test_result(request) {
+                        None => "Testing the connection\u{2026}".to_owned(),
+                        Some(result) if result.ok => {
+                            format!("Connected: {} models", result.models.len())
+                        }
+                        Some(result) => format!("Failed: {}", result.message),
                     }
-                    Some(result) => format!("Failed: {}", result.message),
-                };
-                label(text).text_size(11.0)
+                })
+                .text_size(11.0)
             }
         };
         let saved = {
             let this = self.clone();
             move || {
-                this.providers.with(|_| ());
-                let Some(request) = this.save.get() else {
-                    return label(String::new());
-                };
-                let text = match this.store.borrow().write_outcome(request) {
-                    None => "Saving\u{2026}".to_owned(),
-                    Some(Ok(())) => "Saved.".to_owned(),
-                    Some(Err(why)) => format!("Not saved: {why}"),
-                };
-                label(text).text_size(11.0)
+                let this = this.clone();
+                label(move || {
+                    let request = this.save.get();
+                    this.providers.with(|_| ());
+                    let Some(request) = request else {
+                        return String::new();
+                    };
+                    match this.store.borrow().write_outcome(request) {
+                        None => "Saving\u{2026}".to_owned(),
+                        Some(Ok(())) => "Saved.".to_owned(),
+                        Some(Err(why)) => format!("Not saved: {why}"),
+                    }
+                })
+                .text_size(11.0)
             }
         };
         let back = self.editing.clone();
@@ -2671,6 +2722,7 @@ impl ProviderPanel {
         };
         let error = self.error.clone();
         let key_from = self.key_from.clone();
+        let title_this = self.clone();
 
         column()
             .width(pct(100.0))
@@ -2686,11 +2738,17 @@ impl ProviderPanel {
                         height: 0.0,
                     })
                     .child(
-                        label(if new {
-                            "New provider".to_owned()
-                        } else {
-                            let title = self.title.get();
-                            if title.is_empty() { id.clone() } else { title }
+                        label(move || {
+                            let title = title_this.title.get();
+                            if !title.is_empty() {
+                                return title;
+                            }
+                            let id = title_this.id.get();
+                            if id.is_empty() {
+                                "New provider".to_owned()
+                            } else {
+                                id
+                            }
                         })
                         .text_size(13.0)
                         .weight(FontWeight::SEMI_BOLD)
@@ -3136,6 +3194,7 @@ fn mcp(
         headers: headers.clone(),
         disabled: disabled.clone(),
         save: save.clone(),
+        servers: servers.clone(),
     };
 
     let waiting = config_ready.clone();
@@ -3367,6 +3426,8 @@ struct McpPanel {
     headers: RwSignal<String>,
     disabled: RwSignal<bool>,
     save: RwSignal<Option<u64>>,
+    /// The bridge's server list, read only as the refresh tick.
+    servers: RwSignal<Vec<McpRow>>,
 }
 
 impl McpPanel {
@@ -3445,21 +3506,39 @@ impl McpPanel {
     }
 
     fn form(&self) -> AnyElement {
+        close_when_saved(
+            self.editing.clone(),
+            self.save.clone(),
+            {
+                let servers = self.servers.clone();
+                move || servers.with(|_| ())
+            },
+            {
+                let store = Rc::clone(&self.store);
+                move |request| store.borrow().write_outcome(request).cloned()
+            },
+        );
         let id = self.name.get();
         let new = id.is_empty();
         let show_transport = self.transport.clone();
+        let title_name = self.name.clone();
         let save_line = {
             let this = self.clone();
             move || {
-                let Some(request) = this.save.get() else {
-                    return label(String::new());
-                };
-                let text = match this.store.borrow().write_outcome(request) {
-                    None => "Saving\u{2026}".to_owned(),
-                    Some(Ok(())) => "Saved.".to_owned(),
-                    Some(Err(why)) => format!("Not saved: {why}"),
-                };
-                label(text).text_size(11.0)
+                let this = this.clone();
+                label(move || {
+                    let request = this.save.get();
+                    this.servers.with(|_| ());
+                    let Some(request) = request else {
+                        return String::new();
+                    };
+                    match this.store.borrow().write_outcome(request) {
+                        None => "Saving\u{2026}".to_owned(),
+                        Some(Ok(())) => "Saved.".to_owned(),
+                        Some(Err(why)) => format!("Not saved: {why}"),
+                    }
+                })
+                .text_size(11.0)
             }
         };
         let do_save = {
@@ -3508,17 +3587,17 @@ impl McpPanel {
                     Some(serde_json::Value::Object(entry)),
                 );
                 this.save.set(Some(request));
-                this.editing.set(false);
             }
         };
         let do_delete = {
             let this = self.clone();
             move || {
                 let name = this.name.get();
-                this.store
+                let request = this
+                    .store
                     .borrow_mut()
                     .config_set(&["mcp", "servers", &name], None);
-                this.editing.set(false);
+                this.save.set(Some(request));
             }
         };
         let back = self.editing.clone();
@@ -3532,10 +3611,13 @@ impl McpPanel {
                 row()
                     .align_items(Align::Center)
                     .child(
-                        label(if new {
-                            "New MCP server".to_owned()
-                        } else {
-                            id.clone()
+                        label(move || {
+                            let name = title_name.get();
+                            if name.is_empty() {
+                                "New MCP server".to_owned()
+                            } else {
+                                name
+                            }
                         })
                         .text_size(13.0)
                         .weight(FontWeight::SEMI_BOLD)
@@ -3774,12 +3856,37 @@ fn permissions(
         }
     };
 
+    let table_key = {
+        let rules = rules.clone();
+        let store = Rc::clone(store);
+        let adding = adding.clone();
+        move || {
+            let mcp = store
+                .borrow()
+                .config()
+                .and_then(|config| config.get("permissions"))
+                .and_then(|permissions| permissions.get("mcp"))
+                .map(serde_json::Value::to_string)
+                .unwrap_or_default();
+            format!("{:?}|{}|{mcp}", rules.get(), adding.get())
+        }
+    };
+    let table_store = Rc::clone(store);
+    let table_rules = rules.clone();
+    let table_adding = adding.clone();
     content
         .child(settings_action_group("Tool rules", "Add rule", add_button))
-        .child(rules_table(store, rules, {
-            let adding = adding.clone();
-            move || adding.get()
-        }, field_row))
+        .child(rebuild_on(table_key, move || {
+            rules_table(
+                &table_store,
+                &table_rules,
+                {
+                    let adding = table_adding.clone();
+                    move || adding.get()
+                },
+                field_row.clone(),
+            )
+        }))
         .child(note(
             "Rules are saved to config.toml under [permissions] and apply to sessions opened after. Deny beats allow, and the mode decides what no rule matches.",
         ))

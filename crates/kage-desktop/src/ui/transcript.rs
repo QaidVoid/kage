@@ -659,7 +659,7 @@ fn user_bubble(text: String, steered: bool) -> AnyElement {
             USER_BUBBLE_BACKGROUND
         })
         .corner_radius(12.0)
-        .child(label(text).text_color(ColorToken::TEXT));
+        .child(selectable_text(text));
     if steered {
         bubble = bubble.border(1.0).border_color(ColorToken::BORDER);
     }
@@ -668,6 +668,21 @@ fn user_bubble(text: String, steered: bool) -> AnyElement {
         .justify_content(Justify::End)
         .child(bubble)
         .into_any()
+}
+
+/// `text` as one selectable block, so a drag over it selects and copy
+/// takes it.
+fn selectable_text(text: String) -> Element<Panel> {
+    let copied = text.clone();
+    selection_scope(
+        || Rc::from([0_u8]),
+        move |_| copied.clone(),
+        move || {
+            label(text.clone())
+                .text_color(ColorToken::TEXT)
+                .selectable(0_u8)
+        },
+    )
 }
 
 /// The labels of the user message action strip, in the order they draw.

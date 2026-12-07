@@ -693,15 +693,19 @@ fn configure(app: &mut App, state: &AppState, options: &Options) {
     let appearance_dark = state.system_dark.clone();
     #[cfg(target_os = "linux")]
     crate::appearance::follow(appearance_dark.clone());
+    let dark_pick = state.system_dark_theme.clone();
+    let light_pick = state.system_light_theme.clone();
     app.bind_theme(move || {
-        let choice = theme_choice.get();
         let dark = appearance_dark.get();
-        let name = match choice {
+        let name = match theme_choice.get() {
             ThemeChoice::Named(name) => name,
-            ThemeChoice::System if dark => "kage-shadow".to_owned(),
-            ThemeChoice::System => "kage-dawn".to_owned(),
+            ThemeChoice::System => {
+                let pick = if dark { &dark_pick } else { &light_pick };
+                settings::SYSTEM_THEME_NAMES[pick.get().min(settings::SYSTEM_THEME_NAMES.len() - 1)]
+                    .to_owned()
+            }
         };
-        theme::theme_with(&name, dark)
+        theme::theme_with(&name, theme::mode_of(&name).unwrap_or(dark))
     });
 
     let streamed = Rc::new(Cell::new(0));

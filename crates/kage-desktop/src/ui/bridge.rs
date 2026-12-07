@@ -295,6 +295,9 @@ pub struct AppState {
     pub tool_rules: RwSignal<Vec<ToolRuleRow>>,
     /// The installed plugins and the grants config.toml gives them.
     pub plugins: RwSignal<Vec<PluginRow>>,
+    /// Counts the engine events applied to the store. A view that reads
+    /// store data with no signal of its own tracks this to redraw.
+    pub engine_tick: RwSignal<u64>,
     /// The plugin directory the engine uses.
     pub plugin_dir: RwSignal<Option<String>>,
     /// Whether the engine's config snapshot has arrived yet.
@@ -441,6 +444,7 @@ impl AppState {
             permission_mode: RwSignal::new(None),
             tool_rules: RwSignal::new(Vec::new()),
             plugins: RwSignal::new(Vec::new()),
+            engine_tick: RwSignal::new(0),
             plugin_dir: RwSignal::new(None),
             config_ready: RwSignal::new(false),
             connect: RwSignal::new(connect),
@@ -495,8 +499,13 @@ impl AppState {
         if !snapshot.connection.is_empty() {
             self.connection.set(snapshot.connection);
         }
-        apply_event_to_store(&mut self.store.borrow_mut(), event);
+        {
+            let mut store = self.store.borrow_mut();
+            apply_event_to_store(&mut store, event);
+            store.ask_config_at_boot();
+        }
         self.refresh_all();
+        self.engine_tick.update(|tick| *tick = tick.wrapping_add(1));
     }
 
     /// Reads the titles of the store's sessions, oldest first.
@@ -551,6 +560,15 @@ impl AppState {
                 })
                 .collect(),
         );
+        for (dark, pick) in [
+            (true, &self.system_dark_theme),
+            (false, &self.system_light_theme),
+        ] {
+            let index = super::settings::system_theme_index(dark, store.system_theme(dark));
+            if pick.get() != index {
+                pick.set(index);
+            }
+        }
         let config = store.config();
         self.config_ready.set(config.is_some());
         let Some(config) = config else {
@@ -1182,6 +1200,8 @@ pub struct SettingsState {
     pub tool_rules: RwSignal<Vec<ToolRuleRow>>,
     /// The installed plugins and their grants.
     pub plugins: RwSignal<Vec<PluginRow>>,
+    /// Counts the engine events applied to the store.
+    pub engine_tick: RwSignal<u64>,
     /// The engine's plugin directory, when the snapshot names one.
     pub plugin_dir: RwSignal<Option<String>>,
     /// Whether the config snapshot has arrived.
@@ -1301,6 +1321,7 @@ impl AppState {
             permission_mode: self.permission_mode.clone(),
             tool_rules: self.tool_rules.clone(),
             plugins: self.plugins.clone(),
+            engine_tick: self.engine_tick.clone(),
             plugin_dir: self.plugin_dir.clone(),
             config_ready: self.config_ready.clone(),
             system_dark_theme: self.system_dark_theme.clone(),

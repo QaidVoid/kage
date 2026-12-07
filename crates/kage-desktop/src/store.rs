@@ -230,6 +230,8 @@ pub struct Store {
     /// The `_kage/options/list` request in flight, until it answers or
     /// fails.
     options_request: Option<u64>,
+    /// Whether [`Store::ask_config_at_boot`] asked on this connection.
+    boot_config_asked: bool,
     /// Why the last options ask failed, until a fresh answer arrives.
     options_error: Option<String>,
     /// The models the engine can run, from `_kage/models/list`.
@@ -305,6 +307,7 @@ impl Store {
             config: None,
             engine_options: None,
             options_request: None,
+            boot_config_asked: false,
             options_error: None,
             writes: HashMap::new(),
             tests: HashMap::new(),
@@ -635,6 +638,7 @@ impl Store {
             self.settle_opening(&changes);
         }
         if changes.contains(&Change::Connection) {
+            self.boot_config_asked = false;
             self.gate = gate::check(self.client.state());
             self.gate_dismissed = false;
             if self.state().external_sessions {
@@ -1338,6 +1342,17 @@ impl Store {
             .as_ref()?
             .parent_session_id
             .as_deref()
+    }
+
+    /// Asks for the configuration snapshot once per connection, after the
+    /// handshake, so settings kept in config.toml such as the System theme
+    /// picks apply from the start. A recording is never asked.
+    pub fn ask_config_at_boot(&mut self) {
+        if self.replay || self.boot_config_asked || self.state().capabilities.is_none() {
+            return;
+        }
+        self.boot_config_asked = true;
+        self.ask_config();
     }
 
     /// Asks the engine for its configuration snapshot, read for the

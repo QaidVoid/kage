@@ -22,14 +22,14 @@ use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
-use smudge::widgets::{ImageExt, switch};
+use smudge::widgets::ImageExt;
 
 use super::StoreCell;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DANGER, KAGE_DANGER_BD, KAGE_DANGER_SOFT,
     KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_LINE_STRONG,
     KAGE_MUTED, KAGE_OK, KAGE_OK_BD, KAGE_OK_SOFT, KAGE_RAISED, KAGE_SELECTED, KAGE_SIDEBAR,
-    KAGE_SUBTLE, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
+    KAGE_SUBTLE, KAGE_SUNKEN, KAGE_WARN, KAGE_WARN_BD, KAGE_WARN_SOFT,
 };
 use crate::prefs::Prefs;
 use crate::theme::ThemeChoice;
@@ -961,7 +961,13 @@ fn settings_action_group(
     action: &str,
     on_press: impl Fn() + 'static,
 ) -> Element<Panel> {
+    let glyph = match action {
+        "Cancel" => include_str!("../../assets/icons/x.svg"),
+        "Refresh" => include_str!("../../assets/icons/refresh-cw.svg"),
+        _ => include_str!("../../assets/icons/plus.svg"),
+    };
     column()
+        .width(pct(100.0))
         .padding_edges(Edges {
             top: 22.0,
             right: 0.0,
@@ -974,6 +980,7 @@ fn settings_action_group(
         })
         .child(
             row()
+                .width(pct(100.0))
                 .height(px(26.0))
                 .align_items(Align::Center)
                 .child(
@@ -983,7 +990,36 @@ fn settings_action_group(
                         .text_color(KAGE_INK_STRONG)
                         .grow(1.0),
                 )
-                .child(button(action).cursor(Cursor::Pointer).on_press(on_press)),
+                .child(
+                    panel()
+                        .row()
+                        .shrink(0.0)
+                        .height(px(26.0))
+                        .padding_xy(Size {
+                            width: 9.0,
+                            height: 0.0,
+                        })
+                        .gap(Size {
+                            width: 6.0,
+                            height: 0.0,
+                        })
+                        .align_items(Align::Center)
+                        .corner_radius(8.0)
+                        .border(1.0)
+                        .border_color(KAGE_LINE)
+                        .hover(|patch| patch.background(KAGE_FILL_HOVER))
+                        .focusable()
+                        .role(Role::Button)
+                        .accessible_label(action.to_owned())
+                        .cursor(Cursor::Pointer)
+                        .on_press(on_press)
+                        .child(settings_icon(glyph, ColorValue::from(KAGE_MUTED)))
+                        .child(
+                            label(action.to_owned())
+                                .text_size(12.0)
+                                .text_color(KAGE_INK),
+                        ),
+                ),
         )
 }
 
@@ -1146,7 +1182,13 @@ fn page_content(index: usize, handles: &super::bridge::SettingsState) -> AnyElem
         Section::Permissions => {
             permissions(store, &handles.permission_mode, &handles.tool_rules).into_any()
         }
-        Section::Plugins => plugins(store, &handles.plugin_dir, &handles.plugins).into_any(),
+        Section::Plugins => plugins(
+            store,
+            &handles.plugin_dir,
+            &handles.plugins,
+            &handles.engine_tick,
+        )
+        .into_any(),
         Section::Connection => connection(store).into_any(),
         Section::Keyboard => keyboard(store).into_any(),
         Section::Archived => archived(store).into_any(),
@@ -1206,25 +1248,146 @@ fn settings_row(
     control: impl IntoElement,
 ) -> Element<Panel> {
     row()
+        .width(pct(100.0))
         .wrap(true)
+        .align_items(Align::Center)
         .gap(Size {
-            width: 12.0,
-            height: 4.0,
+            width: 16.0,
+            height: 8.0,
         })
+        .padding_xy(Size {
+            width: 16.0,
+            height: 12.0,
+        })
+        .border_edges(Edges {
+            top: 1.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .border_color(KAGE_SUBTLE)
         .child(
             column()
                 .width(px(200.0))
                 .max_width(pct(100.0))
-                .child(label(name.into()))
-                .child(label(hint.into()).text_color(ColorToken::TEXT_MUTED)),
+                .gap(Size {
+                    width: 0.0,
+                    height: 2.0,
+                })
+                .child(label(name.into()).text_size(13.0).text_color(KAGE_INK))
+                .child(note(hint).text_size(12.0)),
         )
         .child(
             column()
                 .basis(px(160.0))
                 .grow(1.0)
                 .min_width(px(0.0))
+                .align_items(Align::Start)
                 .child(control),
         )
+}
+
+/// The Plugins page's summary of which installed plugins load.
+fn loaded_line(snapshot: &super::settings_data::Snapshot) -> String {
+    if !snapshot.plugins.enabled.is_empty() {
+        format!(
+            "Only these load: {} (a deprecated allowlist; switching a plugin moves the rest to the disabled list)",
+            snapshot.plugins.enabled.join(", ")
+        )
+    } else if snapshot.plugins.disabled.is_empty() {
+        "Every plugin in the directory loads".to_owned()
+    } else {
+        format!(
+            "Every plugin loads but {}",
+            snapshot.plugins.disabled.join(", ")
+        )
+    }
+}
+
+/// Builds `build` again each time `key` returns a new value. A view that
+/// reads store data with no signal of its own keys on the signals and the
+/// store values it shows, so it redraws when they move.
+fn rebuild_on(
+    key: impl Fn() -> String + 'static,
+    build: impl Fn() -> AnyElement + 'static,
+) -> Element<Slot> {
+    for_each(move || vec![key()], String::clone, move |_| build())
+        .column()
+        .width(pct(100.0))
+}
+
+/// How a settings form button reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Press {
+    /// A quiet outlined button.
+    Plain,
+    /// The form's main action, on the accent.
+    Primary,
+    /// A destructive action, in the danger tone.
+    Danger,
+}
+
+/// A 28px pill button for the settings forms, painted in the kage palette
+/// for its `kind`.
+fn form_button(
+    text: impl Into<String>,
+    kind: Press,
+    on_press: impl FnMut() + 'static,
+) -> Element<Panel> {
+    let text = text.into();
+    let (ink, fill, line) = match kind {
+        Press::Plain => (
+            ColorValue::from(KAGE_INK),
+            ColorValue::from(KAGE_FILL),
+            ColorValue::from(KAGE_LINE),
+        ),
+        Press::Primary => (
+            ColorValue::from(ColorToken::ACCENT_TEXT),
+            ColorValue::from(KAGE_ACCENT),
+            ColorValue::from(KAGE_ACCENT),
+        ),
+        Press::Danger => (
+            ColorValue::from(KAGE_DANGER),
+            ColorValue::from(KAGE_DANGER_SOFT),
+            ColorValue::from(KAGE_DANGER_BD),
+        ),
+    };
+    panel()
+        .shrink(0.0)
+        .height(px(28.0))
+        .padding_xy(Size {
+            width: 12.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .corner_radius(8.0)
+        .border(1.0)
+        .border_color(line)
+        .background(fill)
+        .hover(|patch| patch.opacity(0.85))
+        .focusable()
+        .role(Role::Button)
+        .accessible_label(text.clone())
+        .cursor(Cursor::Pointer)
+        .on_press(on_press)
+        .child(label(text).text_size(12.5).text_color(ink))
+}
+
+/// Frames a settings text field: a sunken fill and a hairline that turns
+/// to the accent while the field has focus.
+fn framed<W: smudge::core::widget::Widget>(field: Element<W>) -> Element<W> {
+    field
+        .width(pct(100.0))
+        .padding_xy(Size {
+            width: 10.0,
+            height: 6.0,
+        })
+        .background(KAGE_SUNKEN)
+        .border(1.0)
+        .border_color(KAGE_LINE)
+        .corner_radius(8.0)
+        .focused(|patch| patch.border_color(KAGE_ACCENT))
 }
 
 /// The asymmetric sidebar and canvas in each theme preview.
@@ -1326,6 +1489,7 @@ fn settings_group(title: &str, content: impl IntoElement) -> Element<Panel> {
 /// A settings group surface, with the rows' hairlines clipped to its corners.
 fn settings_box() -> Element<Panel> {
     column()
+        .width(pct(100.0))
         .background(ColorToken::SURFACE)
         .border(1.0)
         .border_color(KAGE_SUBTLE)
@@ -1384,19 +1548,11 @@ fn preference_row_badged(
         .child(control)
 }
 
-/// The whole preference row toggles its trailing switch.
-fn preference_toggle(store: &Rc<StoreCell>, spec: GeneralToggle, prefs: &Prefs) -> Element<Panel> {
-    let value = RwSignal::new(toggle_value(prefs, spec.label));
-    let store = Rc::clone(store);
-    commit(value.clone(), move |on| {
-        let mut store = store.borrow_mut();
-        store.update_prefs(|prefs| set_toggle_value(prefs, spec.label, on));
-        crate::prefs::save(store.prefs());
-    });
+/// The 36x20 track and knob of a switch, on the accent while `value`
+/// holds. It draws only; the caller owns the press.
+fn switch_track(value: RwSignal<bool>) -> Element<Panel> {
     let side = value.clone();
-    let track = value.clone();
-    let checked = value.clone();
-    let indicator = row()
+    row()
         .width(px(36.0))
         .height(px(20.0))
         .shrink(0.0)
@@ -1410,7 +1566,7 @@ fn preference_toggle(store: &Rc<StoreCell>, spec: GeneralToggle, prefs: &Prefs) 
             }
         })
         .background(move || {
-            ColorValue::from(if track.get() {
+            ColorValue::from(if value.get() {
                 ColorToken::ACCENT
             } else {
                 KAGE_FILL_HOVER
@@ -1423,7 +1579,33 @@ fn preference_toggle(store: &Rc<StoreCell>, spec: GeneralToggle, prefs: &Prefs) 
                 .height(px(16.0))
                 .corner_radius(8.0)
                 .background(Color::WHITE),
-        );
+        )
+}
+
+/// A switch named `name` that flips `value` when pressed.
+fn toggle_switch(name: &str, value: RwSignal<bool>) -> Element<Panel> {
+    let checked = value.clone();
+    let flip = value.clone();
+    switch_track(value)
+        .role(Role::Switch)
+        .accessible_label(name.to_owned())
+        .accessible_checked(move || Checked::from(checked.get()))
+        .focusable()
+        .cursor(Cursor::Pointer)
+        .on_press(move || flip.update(|on| *on = !*on))
+}
+
+/// The whole preference row toggles its trailing switch.
+fn preference_toggle(store: &Rc<StoreCell>, spec: GeneralToggle, prefs: &Prefs) -> Element<Panel> {
+    let value = RwSignal::new(toggle_value(prefs, spec.label));
+    let store = Rc::clone(store);
+    commit(value.clone(), move |on| {
+        let mut store = store.borrow_mut();
+        store.update_prefs(|prefs| set_toggle_value(prefs, spec.label, on));
+        crate::prefs::save(store.prefs());
+    });
+    let checked = value.clone();
+    let indicator = switch_track(value.clone());
     preference_row(spec.label, spec.description, indicator)
         .role(Role::Switch)
         .accessible_label(spec.label)
@@ -1456,6 +1638,18 @@ fn general(
     });
     for (index, swatch) in THEME_SWATCHES.iter().copied().enumerate() {
         cards = cards.child(theme_card(swatch, index, theme.clone()));
+    }
+    for (dark, pick) in [(true, system_dark), (false, system_light)] {
+        let store = Rc::clone(store);
+        commit(pick.clone(), move |index| {
+            let name = system_theme_pick(dark, index);
+            let name = (!name.is_empty()).then_some(name);
+            let mut store = store.borrow_mut();
+            let stored = store.system_theme(dark).filter(|stored| !stored.is_empty());
+            if stored != name.as_deref() {
+                store.set_system_theme(dark, name.as_deref());
+            }
+        });
     }
     let theme_select = |name: &'static str, hint, selected: RwSignal<usize>| {
         preference_row(name, hint, theme_select_control(name, selected))
@@ -1512,15 +1706,15 @@ fn agents(
     column()
         .child(show(
             move || {
-                waiting.read(|options| options.is_empty())
-                    && waiting_error.read(Option::is_none)
+                waiting.with(|options| options.is_empty())
+                    && waiting_error.with(Option::is_none)
             },
             || note("Reading the engine's options\u{2026}"),
         ))
         .child(show(
             move || {
-                let failed = build_condition_error.read(Option::is_some);
-                failed && build_condition.read(|options| options.is_empty())
+                let failed = build_condition_error.with(Option::is_some);
+                failed && build_condition.with(|options| options.is_empty())
             },
             move || {
                 let why = failed_view.get().unwrap_or_default();
@@ -1546,16 +1740,14 @@ fn agents(
                             .text_color(ColorToken::TEXT),
                     )
                     .child(
-                        button("Try again")
-                            .cursor(Cursor::Pointer)
-                            .on_press(move || retry_store.borrow_mut().ask_engine_options()),
+                        form_button("Try again", Press::Plain, move || retry_store.borrow_mut().ask_engine_options()),
                     )
             },
         ))
         .child(show(
-            move || !rows_condition.read(|options| options.is_empty()),
+            move || !rows_condition.with(|options| options.is_empty()),
             move || {
-                let list = build_rows.read(|options| options.clone());
+                let list = build_rows.with(|options| options.clone());
                 let find = |name: &str| {
                     list.iter()
                         .find(|option| option.name == name)
@@ -1813,6 +2005,11 @@ struct ProviderPanel {
     logos: RwSignal<HashMap<String, ProviderLogo>>,
     editing: RwSignal<bool>,
     id: RwSignal<String>,
+    /// The provider's display name, for the form's title.
+    title: RwSignal<String>,
+    /// The key variable kage reads for a registered provider, shown as the
+    /// variable field's placeholder.
+    env_hint: RwSignal<String>,
     registered: RwSignal<bool>,
     kind: RwSignal<String>,
     url: RwSignal<String>,
@@ -1843,6 +2040,8 @@ impl ProviderPanel {
             logos,
             editing: RwSignal::new(false),
             id: RwSignal::new(String::new()),
+            title: RwSignal::new(String::new()),
+            env_hint: RwSignal::new(String::new()),
             registered: RwSignal::new(false),
             kind: RwSignal::new("openai".to_owned()),
             url: RwSignal::new(String::new()),
@@ -1872,7 +2071,7 @@ impl ProviderPanel {
 
     /// The rows to draw, after the bridge's list refreshes.
     fn detail_rows(&self) -> Vec<super::settings_data::ProviderRow> {
-        self.providers.read(|_| ());
+        self.providers.with(|_| ());
         super::settings_data::provider_rows(&self.snapshot(), None)
     }
 
@@ -1926,10 +2125,13 @@ impl ProviderPanel {
             )
         };
         self.registered.set(!row.custom);
+        self.title.set(row.label.clone());
+        self.env_hint.set(row.key_env.clone().unwrap_or_default());
+        self.key_from
+            .set(if row.needs_key() { "paste" } else { "env" }.to_owned());
         self.id.set(row.id);
         self.kind.set(kind);
         self.url.set(url);
-        self.key_from.set("env".to_owned());
         self.key_env.set(env);
         self.headers.set(headers);
         self.models.set(models);
@@ -2083,36 +2285,44 @@ impl ProviderPanel {
     fn view(&self) -> AnyElement {
         let this = self.clone();
         column()
+            .width(pct(100.0))
             .gap(Size {
                 width: 0.0,
                 height: 10.0,
             })
-            .child(show(
-                {
-                    let editing = self.editing.clone();
-                    move || !editing.get()
-                },
-                {
-                    let this = this.clone();
-                    move || this.list()
-                },
-            ))
-            .child(show(
-                {
-                    let editing = self.editing.clone();
-                    move || editing.get()
-                },
-                {
-                    let this = this.clone();
-                    move || this.form()
-                },
-            ))
+            .child(
+                show(
+                    {
+                        let editing = self.editing.clone();
+                        move || !editing.get()
+                    },
+                    {
+                        let this = this.clone();
+                        move || this.list()
+                    },
+                )
+                .width(pct(100.0)),
+            )
+            .child(
+                show(
+                    {
+                        let editing = self.editing.clone();
+                        move || editing.get()
+                    },
+                    {
+                        let this = this.clone();
+                        move || this.form()
+                    },
+                )
+                .width(pct(100.0)),
+            )
             .into_any()
     }
 
     fn list(&self) -> AnyElement {
         let this = self.clone();
         column()
+            .width(pct(100.0))
             .gap(Size {
                 width: 0.0,
                 height: 8.0,
@@ -2150,55 +2360,60 @@ impl ProviderPanel {
 
     fn groups(&self) -> AnyElement {
         let this = self.clone();
-        let mut list = column().gap(Size {
+        let mut list = column().width(pct(100.0)).gap(Size {
             width: 0.0,
             height: 8.0,
         });
         for (title, needs) in [("Ready", false), ("Needs a key", true)] {
-            list = list.child(show(
-                {
-                    let this = this.clone();
-                    move || {
-                        this.detail_rows()
-                            .iter()
-                            .any(|row| row.needs_key() == needs)
-                    }
-                },
-                {
-                    let this = this.clone();
-                    move || {
-                        let count = {
-                            let this = this.clone();
-                            move || {
-                                this.detail_rows()
-                                    .iter()
-                                    .filter(|row| row.needs_key() == needs)
-                                    .count()
-                            }
-                        };
-                        let rows = {
-                            let this = this.clone();
-                            move || {
-                                this.detail_rows()
-                                    .into_iter()
-                                    .filter(|row| row.needs_key() == needs)
-                                    .collect::<Vec<_>>()
-                            }
-                        };
-                        column()
-                            .gap(Size {
-                                width: 0.0,
-                                height: 0.0,
-                            })
-                            .child(subgroup(format!("{title} \u{b7} {}", count())))
-                            .child(settings_box().child(for_each(rows, |row| row.id.clone(), {
+            list = list.child(
+                show(
+                    {
+                        let this = this.clone();
+                        move || {
+                            this.detail_rows()
+                                .iter()
+                                .any(|row| row.needs_key() == needs)
+                        }
+                    },
+                    {
+                        let this = this.clone();
+                        move || {
+                            let count = {
                                 let this = this.clone();
-                                move |entry| this.row(entry)
-                            })))
-                            .child(panel().height(px(6.0)))
-                    }
-                },
-            ));
+                                move || {
+                                    this.detail_rows()
+                                        .iter()
+                                        .filter(|row| row.needs_key() == needs)
+                                        .count()
+                                }
+                            };
+                            let rows = {
+                                let this = this.clone();
+                                move || {
+                                    this.detail_rows()
+                                        .into_iter()
+                                        .filter(|row| row.needs_key() == needs)
+                                        .collect::<Vec<_>>()
+                                }
+                            };
+                            column()
+                                .width(pct(100.0))
+                                .child(subgroup(format!("{title} \u{b7} {}", count())))
+                                .child(
+                                    settings_box().child(
+                                        for_each(rows, |row| row.id.clone(), {
+                                            let this = this.clone();
+                                            move |entry| this.row(entry)
+                                        })
+                                        .column(),
+                                    ),
+                                )
+                                .child(panel().height(px(6.0)))
+                        }
+                    },
+                )
+                .width(pct(100.0)),
+            );
         }
         list.into_any()
     }
@@ -2207,21 +2422,37 @@ impl ProviderPanel {
         let this = self.clone();
         let protocol = entry.protocol.clone().unwrap_or_default();
         let has_protocol = entry.protocol.is_some();
+        let needs_key = entry.needs_key();
+        let runnable = self
+            .store
+            .borrow()
+            .models()
+            .and_then(|catalog| catalog.iter().find(|provider| provider.id == entry.id))
+            .map_or(entry.models.len(), |provider| provider.models.len());
         let meta = {
             let mut parts = Vec::new();
+            if needs_key {
+                parts.push(
+                    entry
+                        .key_env
+                        .clone()
+                        .unwrap_or_else(|| "API key".to_owned()),
+                );
+            }
             if let Some(url) = &entry.base_url {
                 parts.push(url.clone());
             }
-            parts.push(match entry.models.len() {
-                0 => "no models listed".to_owned(),
-                1 => "1 model".to_owned(),
-                n => format!("{n} models"),
-            });
+            match runnable {
+                0 => {}
+                1 => parts.push("1 model".to_owned()),
+                n => parts.push(format!("{n} models")),
+            }
             if !entry.headers.is_empty() {
                 parts.push(format!("headers: {}", entry.headers.join(", ")));
             }
             parts.join(" \u{b7} ")
         };
+        let has_meta = !meta.is_empty();
         let key_line = entry.key_line();
         let key_tone = Tone::key(&entry);
         let label_text = entry.label.clone();
@@ -2277,14 +2508,32 @@ impl ProviderPanel {
                                 || small_badge("config.toml".to_owned(), Tone::plain()),
                             )),
                     )
-                    .child(
-                        label(meta)
-                            .text_size(12.0)
-                            .max_lines(Some(1))
-                            .text_color(KAGE_MUTED),
-                    ),
+                    .child(show(
+                        move || has_meta,
+                        move || {
+                            mono_text(meta.clone(), 11.5)
+                                .max_lines(Some(1))
+                                .text_color(KAGE_FAINT)
+                        },
+                    )),
             )
-            .child(small_badge(key_line, key_tone))
+            .child(if needs_key {
+                row()
+                    .shrink(0.0)
+                    .gap(Size {
+                        width: 4.0,
+                        height: 0.0,
+                    })
+                    .align_items(Align::Center)
+                    .child(label("Add key").text_size(12.0).text_color(KAGE_MUTED))
+                    .child(settings_icon(
+                        include_str!("../../assets/icons/chevron-right.svg"),
+                        ColorValue::from(KAGE_FAINT),
+                    ))
+                    .into_any()
+            } else {
+                small_badge(key_line, key_tone).into_any()
+            })
             .into_any()
     }
 
@@ -2351,7 +2600,7 @@ impl ProviderPanel {
         let test = {
             let this = self.clone();
             move || {
-                this.providers.read(|_| ());
+                this.providers.with(|_| ());
                 let Some(request) = this.test.get() else {
                     return label(String::new());
                 };
@@ -2368,7 +2617,7 @@ impl ProviderPanel {
         let saved = {
             let this = self.clone();
             move || {
-                this.providers.read(|_| ());
+                this.providers.with(|_| ());
                 let Some(request) = this.save.get() else {
                     return label(String::new());
                 };
@@ -2413,103 +2662,97 @@ impl ProviderPanel {
                         label(if new {
                             "New provider".to_owned()
                         } else {
-                            format!("Provider {id}")
+                            let title = self.title.get();
+                            if title.is_empty() { id.clone() } else { title }
                         })
-                        .weight(FontWeight::SEMI_BOLD),
+                        .text_size(13.0)
+                        .weight(FontWeight::SEMI_BOLD)
+                        .text_color(KAGE_INK_STRONG),
                     )
                     .child(spacer().grow(1.0))
-                    .child(
-                        button("Back")
-                            .cursor(Cursor::Pointer)
-                            .on_press(move || back.set(false)),
-                    ),
+                    .child(form_button("Back", Press::Plain, move || back.set(false))),
             )
-            .child(show(move || new, {
-                let id = self.id.clone();
-                move || {
-                    settings_row(
-                        "Name",
-                        "The id in config.toml and model names.",
-                        text_input(id.clone()),
-                    )
-                }
-            }))
-            .child(settings_row(
-                "API protocol",
-                "How the endpoint speaks.",
-                row()
-                    .gap(Size {
-                        width: 6.0,
-                        height: 0.0,
-                    })
-                    .child(segment("openai", self.kind.clone()))
-                    .child(segment("anthropic", self.kind.clone()))
-                    .child(segment("gemini", self.kind.clone())),
-            ))
-            .child(settings_row(
-                "Base URL",
-                "The endpoint root.",
-                text_input(self.url.clone()),
-            ))
-            .child(settings_row(
-                "Key source",
-                "An environment variable, a key typed once, or none.",
-                row()
-                    .gap(Size {
-                        width: 6.0,
-                        height: 0.0,
-                    })
-                    .child(segment("env", key_from.clone()))
-                    .child(segment("paste", key_from.clone()))
-                    .child(segment("none", key_from)),
-            ))
-            .child(show(
-                {
-                    let this = this.clone();
-                    move || this.key_from.get() == "env"
-                },
-                {
-                    let env = self.key_env.clone();
-                    move || {
-                        settings_row(
-                            "API key variable",
-                            "Read from the engine's environment.",
-                            text_input(env.clone()),
-                        )
-                    }
-                },
-            ))
-            .child(show(
-                {
-                    let this = this.clone();
-                    move || this.key_from.get() == "paste"
-                },
-                {
-                    let key = self.key.clone();
-                    move || {
-                        settings_row(
-                            "API key",
-                            "Stored in the engine's credential store.",
-                            text_input(key.clone()).password(true),
-                        )
-                    }
-                },
-            ))
-            .child(settings_row(
-                "Headers",
-                "One Name: value per line.",
-                text_area(self.headers.clone()).min_lines(2),
-            ))
-            .child(show(move || !registered, {
-                let models = self.models.clone();
-                move || {
-                    settings_row(
-                        "Models",
-                        "One per line: id | name | context.",
-                        text_area(models.clone()).min_lines(2),
-                    )
-                }
-            }))
+            .child(
+                settings_box()
+                    .child(show(move || new, {
+                        let id = self.id.clone();
+                        move || {
+                            settings_row(
+                                "Name",
+                                "The id in config.toml and model names.",
+                                framed(text_input(id.clone())),
+                            )
+                        }
+                    }))
+                    .child(show(move || !registered, {
+                        let kind = self.kind.clone();
+                        move || {
+                            settings_row(
+                                "API protocol",
+                                "How the endpoint speaks.",
+                                segments(&["openai", "anthropic", "gemini"], kind.clone()),
+                            )
+                        }
+                    }))
+                    .child(settings_row(
+                        "Base URL",
+                        "The endpoint root.",
+                        framed(text_input(self.url.clone())),
+                    ))
+                    .child(settings_row(
+                        "Key source",
+                        "An environment variable, a key typed once, or none.",
+                        segments(&["env", "paste", "none"], key_from),
+                    ))
+                    .child(show(
+                        {
+                            let this = this.clone();
+                            move || this.key_from.get() == "env"
+                        },
+                        {
+                            let env = self.key_env.clone();
+                            let hint = self.env_hint.clone();
+                            move || {
+                                settings_row(
+                                    "API key variable",
+                                    "Read from the engine's environment.",
+                                    framed(text_input(env.clone()).placeholder(hint.get())),
+                                )
+                            }
+                        },
+                    ))
+                    .child(show(
+                        {
+                            let this = this.clone();
+                            move || this.key_from.get() == "paste"
+                        },
+                        {
+                            let key = self.key.clone();
+                            move || {
+                                settings_row(
+                                    "API key",
+                                    "Stored in the engine's credential store.",
+                                    framed(text_input(key.clone()).password(true)),
+                                )
+                            }
+                        },
+                    ))
+                    .child(settings_row(
+                        "Headers",
+                        "One Name: value per line.",
+                        framed(text_area(self.headers.clone()).min_lines(2)),
+                    ))
+                    .child(show(move || !registered, {
+                        let models = self.models.clone();
+                        move || {
+                            settings_row(
+                                "Models",
+                                "One per line: id | name | context.",
+                                framed(text_area(models.clone()).min_lines(2)),
+                            )
+                        }
+                    })),
+            )
             .child(show(
                 {
                     let error = error.clone();
@@ -2521,30 +2764,31 @@ impl ProviderPanel {
                         .text_color(ColorToken::ERROR)
                 },
             ))
-            .child(test())
-            .child(saved())
+            .child(show(
+                {
+                    let test = self.test.clone();
+                    let save = self.save.clone();
+                    move || test.get().is_some() || save.get().is_some()
+                },
+                move || column().child(test()).child(saved()),
+            ))
             .child(
                 row()
                     .gap(Size {
                         width: 8.0,
                         height: 0.0,
                     })
-                    .child(
-                        button("Test connection")
-                            .cursor(Cursor::Pointer)
-                            .on_press(do_test.clone()),
-                    )
-                    .child(
-                        button("Save")
-                            .primary()
-                            .cursor(Cursor::Pointer)
-                            .on_press(do_save.clone()),
-                    )
+                    .child(form_button(
+                        "Test connection",
+                        Press::Plain,
+                        do_test.clone(),
+                    ))
+                    .child(form_button("Save", Press::Primary, do_save.clone()))
                     .child(show(move || !new, {
                         let do_delete = do_delete.clone();
                         move || {
                             let pressed = do_delete.clone();
-                            button("Delete").cursor(Cursor::Pointer).on_press(pressed)
+                            form_button("Delete", Press::Danger, pressed)
                         }
                     })),
             )
@@ -2682,37 +2926,37 @@ impl ProviderPanel {
         let delete_store = Rc::clone(&self.store);
         let delete_name = self.acp_open.clone();
         column()
+            .width(pct(100.0))
             .gap(Size {
                 width: 0.0,
-                height: 6.0,
+                height: 10.0,
             })
-            .padding(px(8.0))
-            .border(1.0)
-            .border_color(ColorToken::BORDER)
-            .corner_radius(6.0)
             .child(label(format!("ACP agent {name}")).weight(FontWeight::SEMI_BOLD))
-            .child(settings_row(
-                "Command",
-                "The executable.",
-                text_input(command.clone()),
-            ))
-            .child(settings_row(
-                "Args",
-                "Separated by spaces.",
-                text_input(args.clone()),
-            ))
-            .child(settings_row(
-                "Env",
-                "One KEY=value per line.",
-                text_area(env.clone()).min_lines(2),
-            ))
+            .child(
+                settings_box()
+                    .child(settings_row(
+                        "Command",
+                        "The executable.",
+                        framed(text_input(command.clone()).placeholder("command")),
+                    ))
+                    .child(settings_row(
+                        "Args",
+                        "Separated by spaces.",
+                        framed(text_input(args.clone())),
+                    ))
+                    .child(settings_row(
+                        "Env",
+                        "One KEY=value per line.",
+                        framed(text_area(env.clone()).min_lines(2)),
+                    )),
+            )
             .child(
                 row()
                     .gap(Size {
                         width: 8.0,
                         height: 0.0,
                     })
-                    .child(button("Save").primary().cursor(Cursor::Pointer).on_press({
+                    .child(form_button("Save", Press::Primary, {
                         let command = command.clone();
                         let args = args.clone();
                         let env = env.clone();
@@ -2739,38 +2983,70 @@ impl ProviderPanel {
                                 .config_set(&["acp", "agents", &agent], Some(entry));
                         }
                     }))
-                    .child(button("Delete").cursor(Cursor::Pointer).on_press(move || {
+                    .child(form_button("Delete", Press::Danger, move || {
                         let agent = delete_name.get().unwrap_or_default();
                         delete_store
                             .borrow_mut()
                             .config_set(&["acp", "agents", &agent], None);
                     }))
-                    .child(
-                        button("Cancel")
-                            .cursor(Cursor::Pointer)
-                            .on_press(move || close_name.set(None)),
-                    ),
+                    .child(form_button("Cancel", Press::Plain, move || {
+                        close_name.set(None)
+                    })),
             )
             .into_any()
     }
 }
 
-/// A one-of-N chip: accented when `selected` holds `value`, plain else,
-/// and pressing it writes `value` into `selected`.
-fn segment(value: &'static str, selected: RwSignal<String>) -> impl IntoElement {
-    let chosen = selected.clone();
-    let picked = selected.clone();
-    let is_on = move || chosen.get() == value;
-    button(value)
-        .cursor(Cursor::Pointer)
-        .on_press(move || picked.set(value.to_owned()))
-        .background(move || {
-            ColorValue::from(if is_on() {
-                ColorToken::SURFACE_HOVER
-            } else {
-                ColorToken::SURFACE
-            })
+/// A one-of-N segmented control over `values`: the picked value sits on
+/// a raised chip, and pressing another writes it into `selected`.
+fn segments(values: &[&'static str], selected: RwSignal<String>) -> Element<Panel> {
+    let mut group = row()
+        .height(px(OPTION_CONTROL_HEIGHT))
+        .shrink(0.0)
+        .padding(px(2.0))
+        .gap(Size {
+            width: 2.0,
+            height: 0.0,
         })
+        .background(KAGE_FILL)
+        .corner_radius(8.0);
+    for &value in values {
+        let picked = selected.clone();
+        let is_on = {
+            let selected = selected.clone();
+            move || selected.get() == value
+        };
+        let fill = is_on.clone();
+        let ink = is_on.clone();
+        group = group.child(
+            panel()
+                .height(px(24.0))
+                .padding_xy(Size {
+                    width: 10.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .justify_content(Justify::Center)
+                .corner_radius(6.0)
+                .background(move || {
+                    if fill() {
+                        ColorValue::from(KAGE_RAISED)
+                    } else {
+                        ColorValue::from(Color::TRANSPARENT)
+                    }
+                })
+                .role(Role::RadioButton)
+                .accessible_label(value)
+                .accessible_selected(is_on)
+                .focusable()
+                .cursor(Cursor::Pointer)
+                .on_press(move || picked.set(value.to_owned()))
+                .child(label(value).text_size(12.0).text_color(move || {
+                    ColorValue::from(if ink() { KAGE_INK_STRONG } else { KAGE_MUTED })
+                })),
+        );
+    }
+    group
 }
 
 /// A 30px rounded chip, as the provider chooser lists what a new provider
@@ -2838,7 +3114,7 @@ fn mcp(
     let waiting = config_ready.clone();
     let ready = config_ready.clone();
     let store_cell = Rc::clone(store);
-    let mut content = column().gap(Size {
+    let mut content = column().width(pct(100.0)).gap(Size {
         width: 0.0,
         height: 8.0,
     });
@@ -2856,9 +3132,10 @@ fn mcp(
             let handle = handle.clone();
             let servers = servers.clone();
             move || {
-                let list = servers.read(|servers| servers.clone());
+                let servers = servers.clone();
                 let add = handle.clone();
                 let mut page = column()
+                    .width(pct(100.0))
                     .gap(Size {
                         width: 0.0,
                         height: 8.0,
@@ -2875,15 +3152,25 @@ fn mcp(
                         add.save.set(None);
                         add.editing.set(true);
                     }));
-                if list.is_empty() {
-                    page = page.child(note("No MCP servers configured yet."));
-                } else {
-                    let mut rows = settings_box();
-                    for server in list {
-                        rows = rows.child(server_row(&handle, server));
-                    }
-                    page = page.child(rows);
-                }
+                let rows_handle = handle.clone();
+                page = page.child(
+                    for_each(
+                        move || vec![servers.get()],
+                        |list| format!("{list:?}"),
+                        move |list: Vec<McpRow>| {
+                            if list.is_empty() {
+                                return note("No MCP servers configured yet.").into_any();
+                            }
+                            let mut rows = settings_box();
+                            for server in list {
+                                rows = rows.child(server_row(&rows_handle, server));
+                            }
+                            rows.into_any()
+                        },
+                    )
+                    .column()
+                    .width(pct(100.0)),
+                );
                 let sampling = store_cell
                     .borrow()
                     .config()
@@ -2998,6 +3285,47 @@ fn status_dot(color: ColorToken) -> Element<Panel> {
         .background(color)
 }
 
+/// Common MCP servers a new entry can start from.
+const MCP_PRESETS: [(&str, McpPreset); 5] = [
+    (
+        "Filesystem",
+        McpPreset::Stdio(
+            "filesystem",
+            "npx",
+            &["-y", "@modelcontextprotocol/server-filesystem", "."],
+        ),
+    ),
+    (
+        "GitHub",
+        McpPreset::Http("github", "https://api.githubcopilot.com/mcp/"),
+    ),
+    (
+        "Context7",
+        McpPreset::Http("context7", "https://mcp.context7.com/mcp"),
+    ),
+    (
+        "Playwright",
+        McpPreset::Stdio("playwright", "npx", &["@playwright/mcp@latest"]),
+    ),
+    (
+        "SQLite",
+        McpPreset::Stdio(
+            "sqlite",
+            "uvx",
+            &["mcp-server-sqlite", "--db-path", "./db.sqlite"],
+        ),
+    ),
+];
+
+/// What an MCP preset fills in.
+#[derive(Debug, Clone, Copy)]
+enum McpPreset {
+    /// A stdio server: name, command and arguments.
+    Stdio(&'static str, &'static str, &'static [&'static str]),
+    /// An http server: name and URL.
+    Http(&'static str, &'static str),
+}
+
 /// The handles the MCP editor shares, cloned into each closure.
 #[derive(Clone)]
 struct McpPanel {
@@ -3015,6 +3343,39 @@ struct McpPanel {
 }
 
 impl McpPanel {
+    /// The "Start from" chips of a new server: each fills the form with a
+    /// common server's transport, command and arguments or URL.
+    fn presets(&self) -> Element<Panel> {
+        let mut chips = row().wrap(true).gap(Size {
+            width: 6.0,
+            height: 6.0,
+        });
+        for (title, preset) in MCP_PRESETS {
+            let this = self.clone();
+            chips = chips.child(pick_chip(title, move || match preset {
+                McpPreset::Stdio(name, command, args) => {
+                    this.name.set(name.to_owned());
+                    this.transport.set("stdio".to_owned());
+                    this.command.set(command.to_owned());
+                    this.args.set(args.join(" "));
+                }
+                McpPreset::Http(name, url) => {
+                    this.name.set(name.to_owned());
+                    this.transport.set("http".to_owned());
+                    this.url.set(url.to_owned());
+                }
+            }));
+        }
+        column()
+            .width(pct(100.0))
+            .gap(Size {
+                width: 0.0,
+                height: 6.0,
+            })
+            .child(subgroup("Start from"))
+            .child(chips)
+    }
+
     /// Opens server `id`'s entry, or a blank one for a new server.
     fn open(&self, id: &str) {
         let entry = self
@@ -3135,14 +3496,11 @@ impl McpPanel {
         };
         let back = self.editing.clone();
         column()
+            .width(pct(100.0))
             .gap(Size {
                 width: 0.0,
-                height: 6.0,
+                height: 10.0,
             })
-            .padding(px(8.0))
-            .border(1.0)
-            .border_color(ColorToken::BORDER)
-            .corner_radius(6.0)
             .child(
                 row()
                     .align_items(Align::Center)
@@ -3150,98 +3508,91 @@ impl McpPanel {
                         label(if new {
                             "New MCP server".to_owned()
                         } else {
-                            format!("MCP server {id}")
+                            id.clone()
                         })
-                        .weight(FontWeight::SEMI_BOLD),
+                        .text_size(13.0)
+                        .weight(FontWeight::SEMI_BOLD)
+                        .text_color(KAGE_INK_STRONG),
                     )
                     .child(spacer().grow(1.0))
-                    .child(
-                        button("Back")
-                            .cursor(Cursor::Pointer)
-                            .on_press(move || back.set(false)),
-                    ),
+                    .child(form_button("Back", Press::Plain, move || back.set(false))),
             )
-            .child(settings_row(
-                "Name",
-                "The key under [mcp.servers].",
-                text_input(self.name.clone()),
-            ))
-            .child(settings_row(
-                "Transport",
-                "How the client reaches the server.",
-                row()
-                    .gap(Size {
-                        width: 6.0,
-                        height: 0.0,
-                    })
-                    .child(segment("stdio", self.transport.clone()))
-                    .child(segment("http", self.transport.clone())),
-            ))
-            .child(show(
-                {
-                    let transport = show_transport.clone();
-                    move || transport.get() == "stdio"
-                },
-                {
-                    let command = self.command.clone();
-                    let args = self.args.clone();
-                    let env = self.env.clone();
-                    move || {
-                        column()
-                            .gap(Size {
-                                width: 0.0,
-                                height: 6.0,
-                            })
-                            .child(settings_row(
-                                "Command",
-                                "The executable that starts the server.",
-                                text_input(command.clone()),
-                            ))
-                            .child(settings_row(
-                                "Args",
-                                "Separated by spaces.",
-                                text_input(args.clone()),
-                            ))
-                            .child(settings_row(
-                                "Env",
-                                "One KEY=value per line.",
-                                text_area(env.clone()).min_lines(2),
-                            ))
-                    }
-                },
-            ))
-            .child(show(
-                {
-                    let transport = show_transport.clone();
-                    move || transport.get() == "http"
-                },
-                {
-                    let url = self.url.clone();
-                    let headers = self.headers.clone();
-                    move || {
-                        column()
-                            .gap(Size {
-                                width: 0.0,
-                                height: 6.0,
-                            })
-                            .child(settings_row(
-                                "URL",
-                                "The endpoint.",
-                                text_input(url.clone()),
-                            ))
-                            .child(settings_row(
-                                "Headers",
-                                "One Name: value per line.",
-                                text_area(headers.clone()).min_lines(2),
-                            ))
-                    }
-                },
-            ))
-            .child(settings_row(
-                "Disabled",
-                "Configured but not started.",
-                switch("disabled", self.disabled.clone()),
-            ))
+            .child(show(move || new, {
+                let this = self.clone();
+                move || this.presets()
+            }))
+            .child(
+                settings_box()
+                    .child(settings_row(
+                        "Name",
+                        "The key under [mcp.servers]; tools show as name__tool.",
+                        framed(text_input(self.name.clone()).placeholder("server-name")),
+                    ))
+                    .child(settings_row(
+                        "Transport",
+                        "How the client reaches the server.",
+                        segments(&["stdio", "http"], self.transport.clone()),
+                    ))
+                    .child(show(
+                        {
+                            let transport = show_transport.clone();
+                            move || transport.get() == "stdio"
+                        },
+                        {
+                            let command = self.command.clone();
+                            let args = self.args.clone();
+                            let env = self.env.clone();
+                            move || {
+                                column()
+                                    .width(pct(100.0))
+                                    .child(settings_row(
+                                        "Command",
+                                        "The executable that starts the server.",
+                                        framed(text_input(command.clone()).placeholder("command")),
+                                    ))
+                                    .child(settings_row(
+                                        "Args",
+                                        "Separated by spaces.",
+                                        framed(text_input(args.clone())),
+                                    ))
+                                    .child(settings_row(
+                                        "Env",
+                                        "One KEY=value per line.",
+                                        framed(text_area(env.clone()).min_lines(2)),
+                                    ))
+                            }
+                        },
+                    ))
+                    .child(show(
+                        {
+                            let transport = show_transport.clone();
+                            move || transport.get() == "http"
+                        },
+                        {
+                            let url = self.url.clone();
+                            let headers = self.headers.clone();
+                            move || {
+                                column()
+                                    .width(pct(100.0))
+                                    .child(settings_row(
+                                        "URL",
+                                        "The endpoint.",
+                                        framed(text_input(url.clone()).placeholder("https://")),
+                                    ))
+                                    .child(settings_row(
+                                        "Headers",
+                                        "One Name: value per line.",
+                                        framed(text_area(headers.clone()).min_lines(2)),
+                                    ))
+                            }
+                        },
+                    ))
+                    .child(settings_row(
+                        "Disabled",
+                        "Configured but not started.",
+                        toggle_switch("Disabled", self.disabled.clone()),
+                    )),
+            )
             .child(save_line())
             .child(
                 row()
@@ -3249,17 +3600,12 @@ impl McpPanel {
                         width: 8.0,
                         height: 0.0,
                     })
-                    .child(
-                        button("Save")
-                            .primary()
-                            .cursor(Cursor::Pointer)
-                            .on_press(do_save.clone()),
-                    )
+                    .child(form_button("Save", Press::Primary, do_save.clone()))
                     .child(show(move || !new, {
                         let do_delete = do_delete.clone();
                         move || {
                             let pressed = do_delete.clone();
-                            button("Delete").cursor(Cursor::Pointer).on_press(pressed)
+                            form_button("Delete", Press::Danger, pressed)
                         }
                     })),
             )
@@ -3393,7 +3739,7 @@ fn permissions(
                 .child(panel().width(px(180.0)).shrink(0.0).child(make_field()))
                 .child(label("Then Enter").text_size(12.0).text_color(KAGE_MUTED))
                 .child(spacer().grow(1.0))
-                .child(button("Cancel").cursor(Cursor::Pointer).on_press({
+                .child(form_button("Cancel", Press::Plain, {
                     let adding = adding.clone();
                     move || adding.set(false)
                 }))
@@ -3985,6 +4331,7 @@ fn plugins(
     store: &Rc<StoreCell>,
     plugin_dir: &RwSignal<Option<String>>,
     plugins: &RwSignal<Vec<PluginRow>>,
+    engine_tick: &RwSignal<u64>,
 ) -> AnyElement {
     let dir = plugin_dir.read(|dir| dir.clone()).unwrap_or_else(|| {
         std::path::Path::new(&crate::prefs::display_config_dir())
@@ -3992,23 +4339,18 @@ fn plugins(
             .to_string_lossy()
             .into_owned()
     });
-    let snapshot = store
-        .borrow()
-        .config()
-        .map(super::settings_data::Snapshot::parse)
-        .unwrap_or_default();
-    let loaded = if !snapshot.plugins.enabled.is_empty() {
-        format!(
-            "Only these load: {} (a deprecated allowlist; switching a plugin moves the rest to the disabled list)",
-            snapshot.plugins.enabled.join(", ")
-        )
-    } else if snapshot.plugins.disabled.is_empty() {
-        "Every plugin in the directory loads".to_owned()
-    } else {
-        format!(
-            "Every plugin loads but {}",
-            snapshot.plugins.disabled.join(", ")
-        )
+    let loaded = {
+        let store = Rc::clone(store);
+        let plugins = plugins.clone();
+        move || {
+            plugins.with(|_| ());
+            let snapshot = store
+                .borrow()
+                .config()
+                .map(super::settings_data::Snapshot::parse)
+                .unwrap_or_default();
+            loaded_line(&snapshot)
+        }
     };
     let source = RwSignal::new(String::new());
     let installing = RwSignal::new(false);
@@ -4117,20 +4459,15 @@ fn plugins(
                         .placeholder("https://example.com/clock.lua")
                         .width(px(300.0)),
                 )
-                .child(
-                    button("Install")
-                        .primary()
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            let text = source.get();
-                            if !text.trim().is_empty() {
-                                let request = store.borrow_mut().install_plugin(&text, false);
-                                install_id.set(Some(request));
-                                source.set(String::new());
-                            }
-                        }),
-                )
-                .child(button("Cancel").cursor(Cursor::Pointer).on_press({
+                .child(form_button("Install", Press::Primary, move || {
+                    let text = source.get();
+                    if !text.trim().is_empty() {
+                        let request = store.borrow_mut().install_plugin(&text, false);
+                        install_id.set(Some(request));
+                        source.set(String::new());
+                    }
+                }))
+                .child(form_button("Cancel", Press::Plain, {
                     let close = installing.clone();
                     move || close.set(false)
                 }))
@@ -4155,14 +4492,14 @@ fn plugins(
         },
     ));
     let outcome_store = Rc::clone(store);
-    let outcome_tick = plugins.clone();
+    let outcome_tick = engine_tick.clone();
     content = content.child(show(
         {
             let install_id = install_id.clone();
             move || install_id.get().is_some()
         },
         move || {
-            outcome_tick.read(|_| ());
+            outcome_tick.with(|_| ());
             let Some(request) = install_id.get() else {
                 return label(String::new());
             };
@@ -4177,10 +4514,10 @@ fn plugins(
 
     // The plugin rows: name, version, load state, the grant chips and a
     // remove button. The grants open under the row.
-    let rows_tick = plugins.clone();
     let list_open = open_plugin.clone();
+    let list_store = Rc::clone(store);
     let list = move || {
-        rows_tick.read(|_| ());
+        let store = &list_store;
         let snapshot = store
             .borrow()
             .config()
@@ -4281,7 +4618,7 @@ fn plugins(
                                 .text_color(KAGE_MUTED),
                         ),
                 )
-                .child(switch("loads", switch_value.clone()));
+                .child(toggle_switch(&name, switch_value.clone()));
             if expanded {
                 let mut chips = row()
                     .wrap(true)
@@ -4334,11 +4671,9 @@ fn plugins(
                             )
                             .child(chips)
                             .child(
-                                button("Remove plugin")
-                                    .cursor(Cursor::Pointer)
-                                    .on_press(move || {
+                                row().child(form_button("Remove plugin", Press::Danger, move || {
                                         remove_store.borrow_mut().remove_plugin(&remove_name);
-                                    }),
+                                    })),
                             ),
                     );
             }
@@ -4367,15 +4702,60 @@ fn plugins(
         }
         rows.into_any()
     };
-    content = content.child(list());
-    content = content.child(kura_section(
-        store,
-        &snapshot,
-        registry_request,
-        registry_filter,
-        open_plugin.clone(),
-        registry_install,
-    ));
+    let list_key = {
+        let plugins = plugins.clone();
+        let open = open_plugin.clone();
+        move || format!("{:?}|{:?}", plugins.get(), open.get())
+    };
+    content = content.child(rebuild_on(list_key, list));
+    let refresh = registry_request.clone();
+    let refresh_store = Rc::clone(store);
+    content = content
+        .child(settings_action_group("From kura", "Refresh", move || {
+            refresh.set(Some(refresh_store.borrow_mut().ask_registry(true)));
+        }))
+        .child(framed(
+            text_input(registry_filter.clone()).placeholder("Filter packages"),
+        ));
+    let kura_key = {
+        let store = Rc::clone(store);
+        let tick = engine_tick.clone();
+        let plugins = plugins.clone();
+        let request = registry_request.clone();
+        let filter = registry_filter.clone();
+        let open = open_plugin.clone();
+        let install = registry_install.clone();
+        move || {
+            tick.get();
+            let data = store.borrow();
+            let read = request.get().map(|id| data.registry(id).map(Result::is_ok));
+            let installed = install
+                .get()
+                .map(|(name, id)| (name, data.registry_install(id).map(Result::is_ok)));
+            format!(
+                "{read:?}|{}|{:?}|{installed:?}|{}",
+                filter.get(),
+                open.get(),
+                plugins.with(Vec::len)
+            )
+        }
+    };
+    let kura_store = Rc::clone(store);
+    content = content.child(rebuild_on(kura_key, move || {
+        let snapshot = kura_store
+            .borrow()
+            .config()
+            .map(super::settings_data::Snapshot::parse)
+            .unwrap_or_default();
+        kura_section(
+            &kura_store,
+            &snapshot,
+            registry_request.clone(),
+            registry_filter.clone(),
+            open_plugin.clone(),
+            registry_install.clone(),
+        )
+    }));
     content
         .child(note(
             "Lua plugins load from the plugin directory when a session opens, so a change applies to the next session. Blocks and widgets a plugin draws carry its name as an owner badge.",
@@ -4430,9 +4810,9 @@ fn grant_chip(cap: &'static str, granted: bool, on_press: impl Fn() + 'static) -
         .child(mono_text(cap, 12.0).text_color(ink).max_lines(Some(1)))
 }
 
-/// The plugin registry's packages: a filter, one expandable row per
-/// package with its install button, and the outcome of the last install.
-/// A registry the engine does not answer reads as a faint note.
+/// The plugin registry's packages matching the filter: one expandable row
+/// per package with its install button, and the outcome of the last
+/// install. A registry the engine does not answer reads as a faint note.
 #[allow(clippy::too_many_arguments)]
 fn kura_section(
     store: &Rc<StoreCell>,
@@ -4442,16 +4822,10 @@ fn kura_section(
     registry_open: RwSignal<Option<String>>,
     registry_install: RwSignal<Option<(String, u64)>>,
 ) -> AnyElement {
-    let refresh = registry_request.clone();
-    let refresh_store = Rc::clone(store);
-    let mut section = column()
-        .gap(Size {
-            width: 0.0,
-            height: 8.0,
-        })
-        .child(settings_action_group("From kura", "Refresh", move || {
-            refresh.set(Some(refresh_store.borrow_mut().ask_registry(true)));
-        }));
+    let mut section = column().width(pct(100.0)).gap(Size {
+        width: 0.0,
+        height: 8.0,
+    });
     let Some(read) = registry_request
         .get()
         .and_then(|id| store.borrow().registry(id).cloned())
@@ -4463,11 +4837,6 @@ fn kura_section(
     let Ok(result) = read else {
         return section.child(note("Registry unavailable.")).into_any();
     };
-    section = section.child(
-        text_input(registry_filter.clone())
-            .placeholder("Filter packages")
-            .grow(1.0),
-    );
     let filter = registry_filter.get();
     let packages: Vec<_> = result
         .packages
@@ -4528,13 +4897,11 @@ fn kura_section(
                             height: 6.0,
                         })
                         .child(label(why).text_size(12.0).text_color(ColorToken::ERROR))
-                        .child(button("Replace anyway").cursor(Cursor::Pointer).on_press(
-                            move || {
-                                let request =
-                                    retry_store.borrow_mut().install_package(&retry_name, true);
-                                retry_install.set(Some((retry_outcome_name.clone(), request)));
-                            },
-                        ))
+                        .child(form_button("Replace anyway", Press::Plain, move || {
+                            let request =
+                                retry_store.borrow_mut().install_package(&retry_name, true);
+                            retry_install.set(Some((retry_outcome_name.clone(), request)));
+                        }))
                         .into_any()
                 }
                 Some(Ok(done)) => {
@@ -4994,7 +5361,7 @@ fn archived(store: &Rc<StoreCell>) -> AnyElement {
                                 .max_lines(Some(1)),
                         ),
                 )
-                .child(button("Restore").cursor(Cursor::Pointer).on_press(move || {
+                .child(form_button("Restore", Press::Plain, move || {
                     store.borrow_mut().restore(&restore_id);
                 })),
         );
@@ -5112,7 +5479,7 @@ fn logo_tile(id: &str, logos: &RwSignal<HashMap<String, ProviderLogo>>) -> AnyEl
     let item_id = id.clone();
     let fallback_id = id.clone();
     for_each(
-        move || vec![read.read(|map| map.get(&item_id).cloned())],
+        move || vec![read.with(|map| map.get(&item_id).cloned())],
         |_| "logo".to_owned(),
         move |logo: Option<ProviderLogo>| match logo {
             Some(ProviderLogo::Ready(source)) => panel()

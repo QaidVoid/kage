@@ -89,12 +89,18 @@ fn soft(name: &str, role_name: &str, alpha: u8) -> Color {
 /// Kimi light are light, and an unknown name falls back to dark.
 #[must_use]
 pub fn theme_for_name(name: &str) -> Theme {
-    let dark = match name {
-        "kage-shadow" | "kimi-dark" => true,
-        "kage-dawn" | "kimi-light" => false,
-        _ => true,
-    };
-    theme_with(name, dark)
+    theme_with(name, mode_of(name).unwrap_or(true))
+}
+
+/// Whether the bundled theme `name` is dark, or `None` for a name the
+/// bundled list does not know.
+#[must_use]
+pub fn mode_of(name: &str) -> Option<bool> {
+    match name {
+        "kage-shadow" | "kimi-dark" => Some(true),
+        "kage-dawn" | "kimi-light" => Some(false),
+        _ => None,
+    }
 }
 
 /// Builds the smudge theme for `name`, with `dark` settling the base of a

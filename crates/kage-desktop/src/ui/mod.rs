@@ -31,6 +31,7 @@ pub mod setup;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
+pub mod tool_output;
 pub mod topbar;
 pub mod transcript;
 pub mod vim;

@@ -2715,6 +2715,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "similar 3.2.1",
  "smudge",
  "smudge-cpu",
  "toml 1.2.3+spec-1.1.0",

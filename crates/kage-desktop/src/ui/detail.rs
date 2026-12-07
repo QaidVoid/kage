@@ -18,7 +18,7 @@ use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::time::Duration;
 
-use kage_client::wire::{PermissionOptionKind, QuestionPrompt, SubagentState, ToolCallContent};
+use kage_client::wire::{PermissionOptionKind, QuestionPrompt, SubagentState};
 use kage_client::{
     PermissionAsk, PermissionDecision, RequestId, SUBJECT_KEYS, Session, Subagent, ToolCallItem,
     TranscriptItem,
@@ -26,7 +26,7 @@ use kage_client::{
 use serde_json::Value;
 use smudge::core::window::Cursor;
 use smudge::markdown::{
-    DiffParseError, DiffView, MarkdownSource, diff_view, diff_view_from_unified, markdown_blocks,
+    DiffParseError, DiffView, MarkdownSource, diff_view_from_unified, markdown_blocks,
 };
 use smudge::prelude::*;
 
@@ -105,8 +105,6 @@ pub(super) fn fold_icon(open: impl Fn() -> bool + 'static, tint: ColorToken) -> 
         .child(image(source).tint(tint).width(px(14.0)).height(px(14.0)))
 }
 
-/// The height a diff view gets before it scrolls inside itself.
-const DIFF_HEIGHT: f32 = 320.0;
 /// The height a plan document gets before it scrolls inside itself.
 const PLAN_HEIGHT: f32 = 420.0;
 /// The gap between the parts of one detail card.
@@ -565,12 +563,7 @@ fn has_detail(session: &Session, item: &TranscriptItem) -> bool {
                 .agents
                 .values()
                 .any(|agent| agent.tool_call_id.as_deref() == Some(call.tool_call_id.as_str())),
-            _ => {
-                call.content
-                    .iter()
-                    .any(|content| matches!(content, ToolCallContent::Diff(_)))
-                    || (is_unified_diff(&call.text()) && parse_unified(&call.text()).is_ok())
-            }
+            _ => false,
         },
         TranscriptItem::Plan { .. } => true,
         _ => false,
@@ -687,7 +680,7 @@ fn tool_detail(
         )),
         "todo_list" => todos_of_call(call).map(|todos| todo_row(view, index, &todos)),
         "agent" | "swarm" => agent_cards(data, session, store, view, index, call),
-        _ => diff_row(view, index, call),
+        _ => None,
     }
 }
 
@@ -1397,120 +1390,8 @@ fn short_tokens(n: u64) -> String {
     }
 }
 
-/// The diff row of a tool call, when it carries or shows a diff.
-fn diff_row(view: &DetailState, index: usize, call: &ToolCallItem) -> Option<AnyElement> {
-    let mut entries: Vec<(String, String, String)> = Vec::new();
-    for content in &call.content {
-        if let ToolCallContent::Diff(diff) = content {
-            entries.push((
-                diff.path.clone(),
-                diff.old_text.clone().unwrap_or_default(),
-                diff.new_text.clone(),
-            ));
-        }
-    }
-    let text = if entries.is_empty() {
-        let text = call.text();
-        if !is_unified_diff(&text) {
-            return None;
-        }
-        Some(text)
-    } else {
-        None
-    };
-
-    let fold = view.fold.clone();
-    let fold_open = view.fold.clone();
-    let cursor = view.cursor.clone();
-    let open = move || fold_open.get().is_open(index);
-    let title = diff_title(call);
-    let mut card = panel()
-        .column()
-        .gap(CARD_GAP)
-        .padding(px(8.0))
-        .background(ColorToken::SURFACE)
-        .corner_radius(6.0)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .child(
-            row()
-                .gap(ROW_GAP)
-                .align_items(Align::Center)
-                .child(
-                    button("")
-                        .child(fold_icon(open.clone(), ColorToken::TEXT_MUTED))
-                        .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            cursor.set(Some(index));
-                            fold.update(|state| state.toggle(index));
-                        }),
-                )
-                .child(label(title).weight(FontWeight::SEMI_BOLD)),
-        );
-    let fold_body = view.fold.clone();
-    card = card.child(show(
-        move || fold_body.get().is_open(index),
-        move || diff_bodies(&entries, text.as_deref()),
-    ));
-    Some(card.into_any())
-}
-
-/// The diff views of one row: one per structured change, else the one
-/// unified patch the call carried as text.
-fn diff_bodies(entries: &[(String, String, String)], text: Option<&str>) -> AnyElement {
-    let mut bodies = column().gap(CARD_GAP);
-    if entries.is_empty() {
-        if let Some(text) = text
-            && let Ok(parsed) = parse_unified(text)
-        {
-            bodies = bodies.child(parsed.wrap(true).height(px(DIFF_HEIGHT)));
-        }
-        return bodies.into_any();
-    }
-    for (path, old, new) in entries {
-        bodies = bodies.child(
-            column()
-                .gap(Size {
-                    width: 0.0,
-                    height: 4.0,
-                })
-                .child(
-                    label(path.clone())
-                        .weight(FontWeight::SEMI_BOLD)
-                        .text_color(ColorToken::TEXT_MUTED),
-                )
-                .child(
-                    diff_view(old, new)
-                        .language(language_for(path))
-                        .wrap(true)
-                        .height(px(DIFF_HEIGHT)),
-                ),
-        );
-    }
-    bodies.into_any()
-}
-
-/// The title of a diff row.
-fn diff_title(call: &ToolCallItem) -> String {
-    let path = call
-        .input
-        .as_ref()
-        .and_then(|input| input.get("path"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if path.is_empty() {
-        if call.title.is_empty() {
-            "Change".to_owned()
-        } else {
-            call.title.clone()
-        }
-    } else {
-        format!("{} {path}", call.title)
-    }
-}
-
 /// The grammar name for a path's extension.
-fn language_for(path: &str) -> String {
+pub(super) fn language_for(path: &str) -> String {
     let extension = path.rsplit_once('.').map(|(_, extension)| extension);
     match extension {
         Some("rs") => "rust",

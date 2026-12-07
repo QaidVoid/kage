@@ -167,7 +167,42 @@ fn fixture_store() -> Store {
             "kind": "edit",
             "status": "completed",
             "rawInput": {"path": "/workspace/home/src/main.rs"},
+            "content": [{
+                "type": "diff",
+                "path": "/workspace/home/src/main.rs",
+                "oldText": "    let n: Option<String> = None;\n    println!(\"{n}\");",
+                "newText": "    let n: Option<String> = None;\n    match n {\n        Some(n) => println!(\"{n}\"),\n        None => println!(\"none\"),\n    }",
+            }],
             "_meta": {"kage": {"durationMs": 800}},
+        }),
+    );
+    push(
+        &mut store,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "shell-1",
+            "title": "shell",
+            "kind": "execute",
+            "status": "completed",
+            "rawInput": {"command": "grep -n Option src/main.rs"},
+            "content": [{"type": "content", "content": {"type": "text", "text": "1:\tlet value1: Option<String> = None;\n2:\tlet value2: Option<String> = None;\n3:\tlet value3: Option<String> = None;\n4:\tlet value4: Option<String> = None;\n5:\tlet value5: Option<String> = None;\n6:\tlet value6: Option<String> = None;\n7:\tlet value7: Option<String> = None;\n8:\tlet value8: Option<String> = None;\n9:\tlet value9: Option<String> = None;\n10:\tlet value10: Option<String> = None;\n11:\tlet value11: Option<String> = None;\n12:\tlet value12: Option<String> = None;\n13:\tlet value13: Option<String> = None;\n14:\tlet value14: Option<String> = None;\n15:\tlet value15: Option<String> = None;\n16:\tlet value16: Option<String> = None;\n17:\tlet value17: Option<String> = None;\n18:\tlet value18: Option<String> = None;\n19:\tlet value19: Option<String> = None;\n20:\tlet value20: Option<String> = None;"}}],
+            "_meta": {"kage": {"durationMs": 120}},
+        }),
+    );
+    push(
+        &mut store,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "search-1",
+            "title": "web_search",
+            "kind": "fetch",
+            "status": "completed",
+            "rawInput": {"query": "rust option match"},
+            "rawOutput": {"results": [
+                {"title": "Option in std::option", "url": "https://doc.rust-lang.org/std/option/", "snippet": "Optional values. Type Option represents an optional value."},
+                {"title": "Pattern matching on Option", "url": "https://doc.rust-lang.org/book/ch06-02-match.html", "snippet": "The match control flow construct."}
+            ]},
+            "content": [{"type": "content", "content": {"type": "text", "text": "2 results"}}],
         }),
     );
     push(
@@ -598,6 +633,20 @@ fn capture_all_states() {
     );
     state.settings_open.set(false);
     settle(&mut app);
+
+    // 26: the edit, shell and search rows opened to their detail boxes.
+    for row in ["Edited", "Ran", "Searched the web"] {
+        let at = center(bounds_of(&app, row));
+        click(&mut app, at);
+        settle(&mut app);
+    }
+    snap(&mut app, "26-tool-details");
+
+    // 27: the shell row's tail and its earlier-lines footer.
+    let at = center(bounds_of(&app, "Ran"));
+    click(&mut app, at);
+    settle(&mut app);
+    snap(&mut app, "27-shell-detail");
 }
 
 /// The pointer shows the hand over the composer pills and the arrow over

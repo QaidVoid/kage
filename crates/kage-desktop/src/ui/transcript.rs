@@ -33,6 +33,7 @@ use super::brand;
 use super::bridge::{AppState, TranscriptRow};
 use super::detail::{self, TodoState, todos_of_call};
 use super::images;
+use super::tool_output::{self, ToolJumps};
 use crate::timing::SessionTimes;
 
 /// The width an image in the transcript is shown at, in logical pixels.
@@ -62,246 +63,262 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
         .min_height(px(0.0))
         .padding_edges(smudge::core::style::Edges {
             top: 2.0,
-            right: 12.0,
+            right: 0.0,
             bottom: 12.0,
-            left: 12.0,
+            left: 0.0,
+        })
+        .gap(Size {
+            width: 0.0,
+            height: 8.0,
+        })
+        .child(centered(show(move || find_open.get(), {
+            let value = find_text.clone();
+            let typing = find_typing.clone();
+            move || {
+                let typing = typing.clone();
+                row()
+                    .gap(Size {
+                        width: 8.0,
+                        height: 0.0,
+                    })
+                    .child(label("Find"))
+                    .child(
+                        text_input(value.clone())
+                            .grow(1.0)
+                            .on_focus(move |focused| typing.set(focused)),
+                    )
+            }
+        })))
+        .child(centered(for_each(
+            {
+                let store = Rc::clone(&state.store);
+                let rows = rows.clone();
+                move || {
+                    // Re-read the ask list whenever a refresh lands, and key
+                    // the card by the ask itself so answering one ask mounts
+                    // the next instead of leaving the old card on screen.
+                    rows.with(|_| ());
+                    let data = store.borrow();
+                    data.active_asks()
+                        .first()
+                        .map(|(_, ask)| (ask.request_id.clone(), format!("{ask:?}")))
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                }
+            },
+            |(request, shape)| (request.clone(), shape.clone()),
+            {
+                let store = Rc::clone(&state.store);
+                let rows = rows.clone();
+                let lines = state.transcript_lines.clone();
+                let detail = detail.clone();
+                move |_| {
+                    detail::approval_card(&store, &rows, &lines, &detail)
+                        .unwrap_or_else(|| column().into_any())
+                }
+            },
+        )))
+        .child({
+            // Tail-follow: a new row keeps the view pinned to the
+            // end until the user scrolls up, then the scrollbar's
+            // own position holds until they return.
+            let following = RwSignal::new(true);
+            let offset = RwSignal::new(0.0_f32);
+            let rows_view = for_each(
+                {
+                    let store = Rc::clone(&state.store);
+                    let versions = RefCell::new(RowVersions::default());
+                    move || {
+                        let data = store.borrow();
+                        let mut versions = versions.borrow_mut();
+                        let session = data.active_session();
+                        let times = session.and_then(|s| data.timings(&s.id));
+                        versions.follow(session);
+                        rows.with(|rows| {
+                            rows.iter()
+                                .enumerate()
+                                .filter(|(index, _)| {
+                                    session.is_none_or(|session| {
+                                        !draws_nothing(session, *index, times)
+                                    })
+                                })
+                                .map(|(index, row)| {
+                                    let version = session.map_or(0, |session| {
+                                        versions.key(session, index, row, times)
+                                    });
+                                    (index, row.clone(), version)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    }
+                },
+                |(index, _, version)| (*index, *version),
+                {
+                    let store = Rc::clone(&state.store);
+                    let rows_signal = state.transcript_rows.clone();
+                    let lines_signal = state.transcript_lines.clone();
+                    let detail = detail.clone();
+                    let matches = find_matches.clone();
+                    let current = find_current.clone();
+                    let actions = UserActions {
+                        store: Rc::clone(&state.store),
+                        composer: state.composer_text.clone(),
+                        rewind_open: state.rewind_dialog_open.clone(),
+                        rewind_index: state.rewind_index.clone(),
+                        fold: detail.fold.clone(),
+                    };
+                    let jumps = ToolJumps {
+                        store: Rc::clone(&state.store),
+                        open: state.workbench_open.clone(),
+                        tab: state.workbench_tab.clone(),
+                        selected: state.workbench_selected.clone(),
+                    };
+                    move |(index, item, _version)| {
+                        let tint = {
+                            let matches = matches.clone();
+                            let current = current.clone();
+                            move || {
+                                matches.with(|matches| {
+                                    if super::find::is_current(matches, current.get(), index) {
+                                        ColorToken::SURFACE_SELECTED.into()
+                                    } else if super::find::is_match(matches, index) {
+                                        ColorToken::SURFACE_HOVER.into()
+                                    } else {
+                                        Color::TRANSPARENT.into()
+                                    }
+                                })
+                            }
+                        };
+                        let reveal = {
+                            let matches = matches.clone();
+                            let current = current.clone();
+                            move || {
+                                matches.with(|matches| {
+                                    super::find::is_current(matches, current.get(), index)
+                                        .then_some(smudge::core::geometry::Rect::new(
+                                            0.0, 0.0, 1.0, 1.0,
+                                        ))
+                                })
+                            }
+                        };
+                        if let Some(detail_row) = detail::row_for_item(
+                            &store,
+                            &rows_signal,
+                            &lines_signal,
+                            &detail,
+                            index,
+                        ) {
+                            return panel()
+                                .width(pct(100.0))
+                                .reveal(reveal)
+                                .background(tint)
+                                .child(detail_row)
+                                .into_any();
+                        }
+                        let data = store.borrow();
+                        let media = media_entries(&data, index);
+                        let media_only = is_media_item(&data, index);
+                        let session = data.active_session();
+                        let times = session.and_then(|session| data.timings(&session.id));
+                        let mut body = column().grow(1.0).gap(Size {
+                            width: 0.0,
+                            height: 6.0,
+                        });
+                        if !media_only {
+                            if let Some(session) =
+                                session.filter(|session| index < session.items.len())
+                            {
+                                body = body.child(row_body(
+                                    session,
+                                    &item,
+                                    times,
+                                    index,
+                                    Some(&actions),
+                                    &actions.fold,
+                                    Some(&jumps),
+                                ));
+                            } else {
+                                body = body.child(match item {
+                                    TranscriptRow::Plain(text) => panel()
+                                        .width(pct(100.0))
+                                        .column()
+                                        .child(label(text))
+                                        .into_any(),
+                                    TranscriptRow::Markdown(source) => panel()
+                                        .width(pct(100.0))
+                                        .column()
+                                        .child(markdown_blocks(&source, markdown_options()))
+                                        .into_any(),
+                                });
+                            }
+                        }
+                        for (mime, data) in media {
+                            body = body.child(media_view(mime, data));
+                        }
+                        // Detail rows carry their own rail; a plain row
+                        // gets one here so the vim cursor marks it too.
+                        let marked = row()
+                            .width(pct(100.0))
+                            .gap(Size {
+                                width: 4.0,
+                                height: 0.0,
+                            })
+                            .align_items(Align::Start)
+                            .child(detail::cursor_rail(detail.cursor.clone(), index))
+                            .child(body);
+                        panel()
+                            .width(pct(100.0))
+                            .reveal(reveal)
+                            .background(tint)
+                            .child(marked)
+                            .into_any()
+                    }
+                },
+            )
+            .column()
+            .width(pct(100.0))
+            .max_width(px(super::bridge::CONTENT_W))
+            .gap(Size {
+                width: 0.0,
+                height: 6.0,
+            });
+            scroll(
+                column()
+                    .width(pct(100.0))
+                    .padding_xy(Size {
+                        width: 12.0,
+                        height: 0.0,
+                    })
+                    .align_items(Align::Center)
+                    .child(rows_view),
+            )
+            .offset(offset)
+            .follow_end(following)
+            .width(pct(100.0))
+            .grow(1.0)
+            .min_height(px(0.0))
+        })
+        .child(centered(label(move || {
+            let lines = stream_lines.get();
+            lines.last().cloned().unwrap_or_default()
+        })))
+}
+
+/// `child` in the transcript's centered column, as wide as the content
+/// measure allows, with the pane's side gutters.
+fn centered(child: impl IntoElement) -> Element<Panel> {
+    column()
+        .width(pct(100.0))
+        .padding_xy(Size {
+            width: 12.0,
+            height: 0.0,
         })
         .align_items(Align::Center)
         .child(
             column()
                 .width(pct(100.0))
                 .max_width(px(super::bridge::CONTENT_W))
-                .grow(1.0)
-                .min_height(px(0.0))
-                .gap(Size {
-                    width: 0.0,
-                    height: 8.0,
-                })
-                .child(show(move || find_open.get(), {
-                    let value = find_text.clone();
-                    let typing = find_typing.clone();
-                    move || {
-                        let typing = typing.clone();
-                        row()
-                            .gap(Size {
-                                width: 8.0,
-                                height: 0.0,
-                            })
-                            .child(label("Find"))
-                            .child(
-                                text_input(value.clone())
-                                    .grow(1.0)
-                                    .on_focus(move |focused| typing.set(focused)),
-                            )
-                    }
-                }))
-                .child(for_each(
-                    {
-                        let store = Rc::clone(&state.store);
-                        let rows = rows.clone();
-                        move || {
-                            // Re-read the ask list whenever a refresh lands, and key
-                            // the card by the ask itself so answering one ask mounts
-                            // the next instead of leaving the old card on screen.
-                            rows.with(|_| ());
-                            let data = store.borrow();
-                            data.active_asks()
-                                .first()
-                                .map(|(_, ask)| (ask.request_id.clone(), format!("{ask:?}")))
-                                .into_iter()
-                                .collect::<Vec<_>>()
-                        }
-                    },
-                    |(request, shape)| (request.clone(), shape.clone()),
-                    {
-                        let store = Rc::clone(&state.store);
-                        let rows = rows.clone();
-                        let lines = state.transcript_lines.clone();
-                        let detail = detail.clone();
-                        move |_| {
-                            detail::approval_card(&store, &rows, &lines, &detail)
-                                .unwrap_or_else(|| column().into_any())
-                        }
-                    },
-                ))
-                .child({
-                    // Tail-follow: a new row keeps the view pinned to the
-                    // end until the user scrolls up, then the scrollbar's
-                    // own position holds until they return.
-                    let following = RwSignal::new(true);
-                    let offset = RwSignal::new(0.0_f32);
-                    scroll(
-                        for_each(
-                            {
-                                let store = Rc::clone(&state.store);
-                                let versions = RefCell::new(RowVersions::default());
-                                move || {
-                                    let data = store.borrow();
-                                    let mut versions = versions.borrow_mut();
-                                    let session = data.active_session();
-                                    let times = session.and_then(|s| data.timings(&s.id));
-                                    versions.follow(session);
-                                    rows.with(|rows| {
-                                        rows.iter()
-                                            .enumerate()
-                                            .filter(|(index, _)| {
-                                                session.is_none_or(|session| {
-                                                    !draws_nothing(session, *index, times)
-                                                })
-                                            })
-                                            .map(|(index, row)| {
-                                                let version = session.map_or(0, |session| {
-                                                    versions.key(session, index, row, times)
-                                                });
-                                                (index, row.clone(), version)
-                                            })
-                                            .collect::<Vec<_>>()
-                                    })
-                                }
-                            },
-                            |(index, _, version)| (*index, *version),
-                            {
-                                let store = Rc::clone(&state.store);
-                                let rows_signal = state.transcript_rows.clone();
-                                let lines_signal = state.transcript_lines.clone();
-                                let detail = detail.clone();
-                                let matches = find_matches.clone();
-                                let current = find_current.clone();
-                                let actions = UserActions {
-                                    store: Rc::clone(&state.store),
-                                    composer: state.composer_text.clone(),
-                                    rewind_open: state.rewind_dialog_open.clone(),
-                                    rewind_index: state.rewind_index.clone(),
-                                    fold: detail.fold.clone(),
-                                };
-                                move |(index, item, _version)| {
-                                    let tint = {
-                                        let matches = matches.clone();
-                                        let current = current.clone();
-                                        move || {
-                                            matches.with(|matches| {
-                                                if super::find::is_current(
-                                                    matches,
-                                                    current.get(),
-                                                    index,
-                                                ) {
-                                                    ColorToken::SURFACE_SELECTED.into()
-                                                } else if super::find::is_match(matches, index) {
-                                                    ColorToken::SURFACE_HOVER.into()
-                                                } else {
-                                                    Color::TRANSPARENT.into()
-                                                }
-                                            })
-                                        }
-                                    };
-                                    let reveal = {
-                                        let matches = matches.clone();
-                                        let current = current.clone();
-                                        move || {
-                                            matches.with(|matches| {
-                                                super::find::is_current(
-                                                    matches,
-                                                    current.get(),
-                                                    index,
-                                                )
-                                                .then_some(smudge::core::geometry::Rect::new(
-                                                    0.0, 0.0, 1.0, 1.0,
-                                                ))
-                                            })
-                                        }
-                                    };
-                                    if let Some(detail_row) = detail::row_for_item(
-                                        &store,
-                                        &rows_signal,
-                                        &lines_signal,
-                                        &detail,
-                                        index,
-                                    ) {
-                                        return panel()
-                                            .width(pct(100.0))
-                                            .reveal(reveal)
-                                            .background(tint)
-                                            .child(detail_row)
-                                            .into_any();
-                                    }
-                                    let data = store.borrow();
-                                    let media = media_entries(&data, index);
-                                    let media_only = is_media_item(&data, index);
-                                    let session = data.active_session();
-                                    let times =
-                                        session.and_then(|session| data.timings(&session.id));
-                                    let mut body = column().grow(1.0).gap(Size {
-                                        width: 0.0,
-                                        height: 6.0,
-                                    });
-                                    if !media_only {
-                                        if let Some(session) =
-                                            session.filter(|session| index < session.items.len())
-                                        {
-                                            body = body.child(row_body(
-                                                session,
-                                                &item,
-                                                times,
-                                                index,
-                                                Some(&actions),
-                                                &actions.fold,
-                                            ));
-                                        } else {
-                                            body = body.child(match item {
-                                                TranscriptRow::Plain(text) => panel()
-                                                    .width(pct(100.0))
-                                                    .column()
-                                                    .child(label(text))
-                                                    .into_any(),
-                                                TranscriptRow::Markdown(source) => panel()
-                                                    .width(pct(100.0))
-                                                    .column()
-                                                    .child(markdown_blocks(
-                                                        &source,
-                                                        markdown_options(),
-                                                    ))
-                                                    .into_any(),
-                                            });
-                                        }
-                                    }
-                                    for (mime, data) in media {
-                                        body = body.child(media_view(mime, data));
-                                    }
-                                    // Detail rows carry their own rail; a plain row
-                                    // gets one here so the vim cursor marks it too.
-                                    let marked = row()
-                                        .width(pct(100.0))
-                                        .gap(Size {
-                                            width: 4.0,
-                                            height: 0.0,
-                                        })
-                                        .align_items(Align::Start)
-                                        .child(detail::cursor_rail(detail.cursor.clone(), index))
-                                        .child(body);
-                                    panel()
-                                        .width(pct(100.0))
-                                        .reveal(reveal)
-                                        .background(tint)
-                                        .child(marked)
-                                        .into_any()
-                                }
-                            },
-                        )
-                        .column()
-                        .gap(Size {
-                            width: 0.0,
-                            height: 6.0,
-                        }),
-                    )
-                    .offset(offset)
-                    .follow_end(following)
-                    .grow(1.0)
-                    .min_height(px(0.0))
-                })
-                .child(label(move || {
-                    let lines = stream_lines.get();
-                    lines.last().cloned().unwrap_or_default()
-                })),
+                .child(child),
         )
 }
 
@@ -409,6 +426,7 @@ fn row_body(
     index: usize,
     actions: Option<&UserActions>,
     fold: &RwSignal<detail::FoldState>,
+    jumps: Option<&ToolJumps>,
 ) -> AnyElement {
     match &session.items[index] {
         TranscriptItem::User { content, steered } => {
@@ -441,9 +459,13 @@ fn row_body(
             index,
             fold,
         ),
-        TranscriptItem::ToolCall(call) => {
-            tool_card(call, times.and_then(|times| times.tool(index)), index, fold)
-        }
+        TranscriptItem::ToolCall(call) => tool_card(
+            call,
+            times.and_then(|times| times.tool(index)),
+            index,
+            fold,
+            jumps,
+        ),
         TranscriptItem::TurnEnd {
             reason,
             at,
@@ -817,31 +839,26 @@ pub fn tool_icon_name(title: &str) -> &'static str {
     }
 }
 
-/// The shell output lines shown before the rest folds behind a footer.
-pub const SHELL_TAIL: usize = 40;
-/// The tallest an expanded output box grows before it scrolls.
-pub const OUTPUT_MAX_H: f32 = 320.0;
-
 /// A tool call as a plain row: a small icon, the title and its metadata
 /// chips at the right. No card border; the surface appears only on hover,
 /// as in the egui baseline.
 ///
-/// A call with output text expands to a scrollable output box under the
-/// head, its state kept in the transcript's fold set by row index so a
-/// streaming rebuild does not close it. A shell call keeps only its tail
-/// visible until the earlier-lines footer is pressed, as in the egui shell.
+/// A call with output expands to its detail box under the head, its state
+/// kept in the transcript's fold set by row index so a streaming rebuild
+/// does not close it. A running shell call with output stays open.
 fn tool_card(
     call: &ToolCallItem,
     took: Option<Duration>,
     index: usize,
     fold: &RwSignal<detail::FoldState>,
+    jumps: Option<&ToolJumps>,
 ) -> AnyElement {
     let subtitle = tool_card_subtitle(call);
-    let output = call.text();
-    let expandable = !output.is_empty();
+    let expandable = tool_output::has_output(call);
+    let live = tool_output::is_live_shell(call);
     let open = {
         let fold = fold.clone();
-        move || fold.get().is_open(index)
+        move || live || fold.get().is_open(index)
     };
     let toggle = {
         let fold = fold.clone();
@@ -860,85 +877,18 @@ fn tool_card(
         head = head
             .focusable()
             .accessible_label(format!("{} output", call.title))
-            .on_press(toggle.clone());
+            .on_press(toggle);
     }
-    let mut body = column()
-        .width(pct(100.0))
-        .gap(Size {
-            width: 0.0,
-            height: 4.0,
-        })
-        .child(head.into_any());
+    let mut body = column().width(pct(100.0)).child(head.into_any());
     if expandable {
-        let full = RwSignal::new(false);
-        let all = output.clone();
-        let shown = {
-            let full = full.clone();
-            let all = all.clone();
-            move || {
-                if full.get() || !all.lines().count().gt(&SHELL_TAIL) {
-                    all.clone()
-                } else {
-                    let lines: Vec<&str> = all.lines().collect();
-                    lines[lines.len() - SHELL_TAIL..].join("\n")
-                }
-            }
-        };
-        let hidden: Rc<dyn Fn() -> Option<usize>> = {
-            let all = all.clone();
-            let full = full.clone();
-            Rc::new(move || {
-                if full.get() {
-                    return None;
-                }
-                let hidden = all.lines().count().saturating_sub(SHELL_TAIL);
-                (hidden > 0).then_some(hidden)
+        let call = call.clone();
+        let jumps = jumps.cloned();
+        body = body.child(
+            show(open, move || {
+                tool_output::tool_output(&call, jumps.as_ref())
             })
-        };
-        let expand_more = full.clone();
-        body = body.child(show(
-            {
-                let open = open.clone();
-                move || open()
-            },
-            move || {
-                let expand_more = expand_more.clone();
-                let hidden = hidden.clone();
-                column()
-                    .width(pct(100.0))
-                    .gap(Size {
-                        width: 0.0,
-                        height: 2.0,
-                    })
-                    .child(
-                        panel()
-                            .width(pct(100.0))
-                            .padding(px(8.0))
-                            .background(ColorToken::SURFACE_HOVER)
-                            .corner_radius(6.0)
-                            .child(scroll(label(shown.clone())).max_height(px(OUTPUT_MAX_H))),
-                    )
-                    .child(show(
-                        {
-                            let hidden = Rc::clone(&hidden);
-                            move || hidden().is_some()
-                        },
-                        {
-                            let hidden = Rc::clone(&hidden);
-                            move || {
-                                let expand_more = expand_more.clone();
-                                let hidden = Rc::clone(&hidden);
-                                let caption = Rc::clone(&hidden);
-                                button(move || {
-                                    format!("{} earlier lines", caption().unwrap_or_default())
-                                })
-                                .cursor(Cursor::Pointer)
-                                .on_press(move || expand_more.set(true))
-                            }
-                        },
-                    ))
-            },
-        ));
+            .width(pct(100.0)),
+        );
     }
     body.into_any()
 }
@@ -1424,7 +1374,7 @@ pub fn pinned_agent_view(
             TranscriptItem::User { content, .. } => TranscriptRow::Plain(user_bubble_text(content)),
             _ => TranscriptRow::Plain(String::new()),
         };
-        list = list.child(row_body(session, &row, times, index, None, &fold));
+        list = list.child(row_body(session, &row, times, index, None, &fold, None));
     }
     scroll(list).grow(1.0).into_any()
 }

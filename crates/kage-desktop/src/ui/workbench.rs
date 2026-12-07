@@ -536,7 +536,7 @@ fn terminal_line(call: &ToolCallItem) -> TerminalLine {
         .to_owned();
     let text = call.text();
     let (body, framed_exit) = shell_text(&text);
-    let (output, hidden) = tail(&strip_ansi(body));
+    let (output, hidden) = tail(&super::tool_output::strip_ansi(body));
     let exit = call
         .raw_output
         .as_ref()
@@ -560,38 +560,6 @@ fn terminal_line(call: &ToolCallItem) -> TerminalLine {
         exit,
         phase,
     }
-}
-
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                let mut escaped = false;
-                for c in chars.by_ref() {
-                    if c == '\u{7}' || (escaped && c == '\\') {
-                        break;
-                    }
-                    escaped = c == '\u{1b}';
-                }
-            }
-            Some(other) => out.push(other),
-            None => {}
-        }
-    }
-    out
 }
 
 /// One fetched page's facts, collected from the transcript.
@@ -1346,7 +1314,7 @@ fn fetched_body(session: &Session) -> AnyElement {
     let Some(page) = fetch_entries(&session.items).pop() else {
         return empty(EmptyKind::NoFetches, "globe").into_any();
     };
-    let text = strip_ansi(&page.text);
+    let text = super::tool_output::strip_ansi(&page.text);
     let title = text
         .lines()
         .find_map(|line| line.trim().strip_prefix("# "))

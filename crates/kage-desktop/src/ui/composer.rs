@@ -12,6 +12,7 @@ use kage_client::wire::NoticeTone;
 use kage_client::{Session, TranscriptItem};
 use smudge::core::element::{Layer, Placement, Value};
 use smudge::core::input::{Handled, Key};
+use smudge::core::semantics::Role;
 use smudge::core::style::Edges;
 use smudge::core::theme::ColorValue;
 use smudge::core::window::Cursor;
@@ -22,13 +23,13 @@ use smudge::text::{FontFamily, GenericFamily, TextAreaExt, TextDocument, text_ar
 use super::StoreCell;
 use super::brand;
 use super::bridge::AppState;
-use super::detail::{TodoState, todos_of_call, todos_of_plan};
+use super::detail::{TodoRow, TodoState, todos_of_call, todos_of_plan};
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_COMPOSER_BG,
     KAGE_COMPOSER_FOCUS_LINE, KAGE_COMPOSER_LINE, KAGE_DONE, KAGE_DONE_BD, KAGE_DONE_SOFT,
     KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE,
-    KAGE_MUTED, KAGE_SEND_BG, KAGE_SEND_BG_OFF, KAGE_SEND_ICON, KAGE_SEND_ICON_OFF, KAGE_SUBTLE,
-    KAGE_WARN, KAGE_WARN_SOFT,
+    KAGE_LINE_STRONG, KAGE_MUTED, KAGE_OK, KAGE_RAISED, KAGE_SEND_BG, KAGE_SEND_BG_OFF,
+    KAGE_SEND_ICON, KAGE_SEND_ICON_OFF, KAGE_SUBTLE, KAGE_WARN, KAGE_WARN_SOFT,
 };
 use super::pickers::{
     PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
@@ -834,10 +835,21 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         let _ = progress_rows.get();
         let data = progress_store.borrow();
         let session = data.active_session()?;
-        let (done, total) = todos_from_session(session).unwrap_or((0, 0));
+        let (done, total) = latest_todos(session).map_or((0, 0), |todos| todo_counts(&todos));
         progress_chip_text(done, total, session.running)
     };
     let progress_when = progress_text.clone();
+    let progress_open = RwSignal::new(false);
+    let checklist_store = Rc::clone(&store);
+    let checklist_rows = rows.clone();
+    let checklist_todos = move || {
+        let _ = checklist_rows.get();
+        checklist_store
+            .borrow()
+            .active_session()
+            .and_then(latest_todos)
+            .unwrap_or_default()
+    };
 
     // The toolbar's labels read the store on each refresh, like the progress
     // chip, so a permission or model change shows without a rebuild.
@@ -1316,40 +1328,18 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                     height: 6.0,
                 })
                 .child(active_chips(state, &rows))
+                .child(show(
+                    {
+                        let open = progress_open.clone();
+                        let todos = checklist_todos.clone();
+                        move || open.get() && !todos().is_empty()
+                    },
+                    move || progress_card(checklist_todos.clone()),
+                ))
                 .child(show(move || progress_when().is_some(), {
                     let progress_text = progress_text.clone();
-                    move || {
-                        let progress_text = progress_text.clone();
-                        row().child(
-                            panel()
-                                .row()
-                                .gap(Size {
-                                    width: 6.0,
-                                    height: 0.0,
-                                })
-                                .align_items(Align::Center)
-                                .padding_xy(Size {
-                                    width: 10.0,
-                                    height: 4.0,
-                                })
-                                .background(ColorToken::SURFACE)
-                                .border(1.0)
-                                .border_color(ColorToken::BORDER)
-                                .corner_radius(12.0)
-                                .child(icon("list-todo", ColorToken::ACCENT, 14.0))
-                                .child(
-                                    label(move || progress_text().unwrap_or_default())
-                                        .text_size(12.0),
-                                )
-                                .child(
-                                    panel()
-                                        .width(px(20.0))
-                                        .height(px(4.0))
-                                        .background(Color::rgb(120, 190, 130))
-                                        .corner_radius(2.0),
-                                ),
-                        )
-                    }
+                    let open = progress_open.clone();
+                    move || progress_chip(progress_text.clone(), open.clone())
                 }))
                 .child(
                     panel()
@@ -1576,32 +1566,122 @@ pub fn cost_gauge_label(fill: f64) -> String {
     format!("{:.0}%", fill * 100.0)
 }
 
-/// The newest todo progress of `session`.
-fn todos_from_session(session: &Session) -> Option<(usize, usize)> {
-    for item in session.items.iter().rev() {
-        if let TranscriptItem::ToolCall(call) = item
-            && let Some(todos) = todos_of_call(call)
-        {
-            if todos.is_empty() {
-                continue;
-            }
-            let done = todos
-                .iter()
-                .filter(|todo| todo.state == TodoState::Done)
-                .count();
-            return Some((done, todos.len()));
-        }
-    }
-    let todos = todos_of_plan(session.plan.as_deref()?);
-    if todos.is_empty() {
-        return None;
-    }
+/// The newest todo list of a session: its last todo call's, else the
+/// session plan's.
+fn latest_todos(session: &Session) -> Option<Vec<TodoRow>> {
+    let from_call = session.items.iter().rev().find_map(|item| match item {
+        TranscriptItem::ToolCall(call) => todos_of_call(call).filter(|todos| !todos.is_empty()),
+        _ => None,
+    });
+    from_call
+        .or_else(|| Some(todos_of_plan(session.plan.as_deref()?)))
+        .filter(|todos| !todos.is_empty())
+}
+
+/// How many of `todos` are done, and how many there are.
+fn todo_counts(todos: &[TodoRow]) -> (usize, usize) {
     let done = todos
         .iter()
         .filter(|todo| todo.state == TodoState::Done)
         .count();
-    Some((done, todos.len()))
+    (done, todos.len())
 }
+
+/// The width of the progress chip's mini bar.
+const TODO_BAR_W: f32 = 36.0;
+
+/// The progress pill over the composer: the count, a mini bar of the done
+/// share, and a press that opens the checklist above it.
+fn progress_chip(
+    text: impl Fn() -> Option<String> + Clone + 'static,
+    open: RwSignal<bool>,
+) -> Element<Panel> {
+    let share = {
+        let text = text.clone();
+        move || {
+            let fraction = text()
+                .and_then(|text| {
+                    let (done, total) = text.rsplit_once(' ')?.1.split_once('/')?;
+                    let done: f32 = done.parse().ok()?;
+                    let total: f32 = total.parse().ok()?;
+                    (total > 0.0).then(|| done / total)
+                })
+                .unwrap_or(0.0);
+            px(TODO_BAR_W * fraction)
+        }
+    };
+    let toggle = open.clone();
+    row().child(
+        panel()
+            .row()
+            .gap(Size {
+                width: 6.0,
+                height: 0.0,
+            })
+            .align_items(Align::Center)
+            .padding_xy(Size {
+                width: 10.0,
+                height: 4.0,
+            })
+            .background(ColorToken::SURFACE)
+            .border(1.0)
+            .border_color(move || {
+                ColorValue::from(if open.get() {
+                    KAGE_LINE_STRONG
+                } else {
+                    ColorToken::BORDER
+                })
+            })
+            .corner_radius(12.0)
+            .hover(|patch| patch.background(KAGE_HOVER))
+            .role(Role::Button)
+            .accessible_label("Show progress")
+            .focusable()
+            .cursor(Cursor::Pointer)
+            .on_press(move || toggle.update(|open| *open = !*open))
+            .child(icon("list-todo", ColorToken::ACCENT, 14.0))
+            .child(label(move || text().unwrap_or_default()).text_size(12.0))
+            .child(
+                row()
+                    .width(px(TODO_BAR_W))
+                    .height(px(4.0))
+                    .background(KAGE_FILL_HOVER)
+                    .corner_radius(2.0)
+                    .child(
+                        panel()
+                            .width(share)
+                            .height(pct(100.0))
+                            .background(KAGE_OK)
+                            .corner_radius(2.0),
+                    ),
+            ),
+    )
+}
+
+/// The checklist the progress chip opens: the session's newest todos in a
+/// raised card above the chip.
+fn progress_card(todos: impl Fn() -> Vec<TodoRow> + 'static) -> Element<Slot> {
+    for_each(
+        move || vec![todos()],
+        |todos| format!("{todos:?}"),
+        |todos: Vec<TodoRow>| {
+            panel()
+                .column()
+                .width(px(PROGRESS_CARD_W))
+                .max_width(pct(100.0))
+                .background(KAGE_RAISED)
+                .border(1.0)
+                .border_color(KAGE_LINE)
+                .corner_radius(12.0)
+                .clip(true)
+                .child(super::detail::todo_checklist(&todos))
+        },
+    )
+    .column()
+}
+
+/// The width of the progress chip's checklist card.
+const PROGRESS_CARD_W: f32 = 420.0;
 
 /// One active-mode chip, in the egui shell's tones: a 26px pill on the
 /// mode's soft tint with its icon, label and tone-colored text, that

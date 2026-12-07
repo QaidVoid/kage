@@ -1,7 +1,7 @@
-//! The detail box an expanded tool row opens, as the egui transcript drew
-//! it: a framed well with an optional head naming the file, command or
-//! page, the call's output in a highlighted mono body that scrolls past
-//! [`OUTPUT_MAX_H`], and an optional footer.
+//! The detail box an expanded tool row opens: a framed well with an
+//! optional head naming the file, command or page, the call's output in a
+//! highlighted mono body that scrolls past [`OUTPUT_MAX_H`], and an
+//! optional footer.
 
 use std::rc::Rc;
 
@@ -26,8 +26,6 @@ use super::kage_palette::{
 pub const SHELL_TAIL: usize = 12;
 /// The tallest a detail body grows before it scrolls.
 pub const OUTPUT_MAX_H: f32 = 320.0;
-/// The left indent of a detail box under its row head.
-const DETAIL_INDENT: f32 = 22.0;
 /// The mono size of a detail body.
 const DETAIL_SIZE: f32 = 12.0;
 /// One mono line of a detail body.
@@ -73,7 +71,7 @@ pub fn is_live_shell(call: &ToolCallItem) -> bool {
     call.title == "shell" && call.status == ToolCallStatus::InProgress && !call.text().is_empty()
 }
 
-/// The detail box of one call, indented under its head.
+/// The detail box of one call, under its head.
 pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement {
     let path = input_str(call, "path");
     let entries = diff_entries(call);
@@ -139,6 +137,11 @@ pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement
         };
         detail_box(head, code_body(&output, &language, call.title != "read"))
     };
+    under_head(detail)
+}
+
+/// `detail` under its row head, flush with the head's left edge.
+pub fn under_head(detail: impl IntoElement) -> AnyElement {
     panel()
         .column()
         .width(pct(100.0))
@@ -146,7 +149,7 @@ pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement
             top: 2.0,
             right: 0.0,
             bottom: 4.0,
-            left: DETAIL_INDENT,
+            left: 0.0,
         })
         .child(detail)
         .into_any()
@@ -193,7 +196,7 @@ fn shell_detail(command: &str, output: &str) -> Element<Panel> {
 }
 
 /// The framed well every detail draws in.
-fn detail_box(head: Option<Element<Panel>>, body: AnyElement) -> Element<Panel> {
+pub fn detail_box(head: Option<Element<Panel>>, body: AnyElement) -> Element<Panel> {
     let mut frame = panel()
         .column()
         .width(pct(100.0))

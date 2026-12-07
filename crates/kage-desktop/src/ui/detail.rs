@@ -16,7 +16,6 @@ use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
-use std::time::Duration;
 
 use kage_client::wire::{PermissionOptionKind, QuestionPrompt, SubagentState};
 use kage_client::{
@@ -24,11 +23,17 @@ use kage_client::{
     TranscriptItem,
 };
 use serde_json::Value;
+use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
 use smudge::markdown::{
     DiffParseError, DiffView, MarkdownSource, diff_view_from_unified, markdown_blocks,
 };
 use smudge::prelude::*;
+use smudge::text::{Span, SpanStyle, rich_text};
+
+use super::kage_palette::{
+    KAGE_ACCENT, KAGE_DANGER, KAGE_FILL, KAGE_GHOST, KAGE_INK, KAGE_INK_STRONG, KAGE_MUTED, KAGE_OK,
+};
 
 use crate::store::{EXIT_PLAN_TOOL, PlanChoice, Store, plan_review};
 
@@ -192,6 +197,19 @@ pub struct DetailState {
     pub typing: RwSignal<bool>,
     /// The row the vim cursor rail points at.
     pub cursor: RwSignal<Option<usize>>,
+    /// The workbench signals an agent card opens a member through.
+    pub agent_jump: AgentJump,
+}
+
+/// The workbench signals that show one subagent's transcript.
+#[derive(Clone)]
+pub struct AgentJump {
+    /// Whether the workbench pane shows.
+    pub open: RwSignal<bool>,
+    /// The open workbench tab.
+    pub tab: RwSignal<usize>,
+    /// The subagent the workbench pins.
+    pub agent: RwSignal<Option<String>>,
 }
 
 impl DetailState {
@@ -206,6 +224,11 @@ impl DetailState {
             picks: RwSignal::new(Vec::new()),
             typing: RwSignal::new(false),
             cursor: RwSignal::new(None),
+            agent_jump: AgentJump {
+                open: RwSignal::new(false),
+                tab: RwSignal::new(0),
+                agent: RwSignal::new(None),
+            },
         }
     }
 
@@ -219,6 +242,12 @@ impl DetailState {
             cursor,
             ..Self::new()
         }
+    }
+
+    /// Opens agent members in the app's own workbench.
+    #[must_use]
+    pub fn with_agent_jump(self, agent_jump: AgentJump) -> Self {
+        Self { agent_jump, ..self }
     }
 
     /// The row the cursor rail marks.
@@ -549,6 +578,8 @@ pub fn row_for_item(
             |signature| *signature,
             move |_| build_detail(&build_store, &build_rows, &build_lines, &build_view, index),
         )
+        .column()
+        .width(pct(100.0))
         .into_any(),
     )
 }
@@ -679,7 +710,7 @@ fn tool_detail(
             data, session, store, rows, lines, view, index, call,
         )),
         "todo_list" => todos_of_call(call).map(|todos| todo_row(view, index, &todos)),
-        "agent" | "swarm" => agent_cards(data, session, store, view, index, call),
+        "agent" | "swarm" => super::agent_card::agent_card(data, session, store, view, index, call),
         _ => None,
     }
 }
@@ -714,7 +745,6 @@ fn plan_card(
 
     let fold = view.fold.clone();
     let fold_open = view.fold.clone();
-    let cursor = view.cursor.clone();
     let open = move || fold_open.get().is_open(index);
 
     let mut card = panel()
@@ -733,10 +763,7 @@ fn plan_card(
                     button("")
                         .child(fold_icon(open.clone(), ColorToken::TEXT_MUTED))
                         .cursor(Cursor::Pointer)
-                        .on_press(move || {
-                            cursor.set(Some(index));
-                            fold.update(|state| state.toggle(index));
-                        }),
+                        .on_press(move || fold.update(|state| state.toggle(index))),
                 )
                 .child(label(title).weight(FontWeight::SEMI_BOLD))
                 .child(spacer().grow(1.0))
@@ -899,440 +926,145 @@ fn todo_row(view: &DetailState, index: usize, todos: &[TodoRow]) -> AnyElement {
         .iter()
         .filter(|todo| todo.state == TodoState::Done)
         .count();
+    let complete = done == todos.len() && !todos.is_empty();
+    let current = todos
+        .iter()
+        .find(|todo| todo.state == TodoState::Running)
+        .map(|todo| todo.text.clone());
     let fold = view.fold.clone();
     let fold_open = view.fold.clone();
-    let cursor = view.cursor.clone();
     let open = move || fold_open.get().is_open(index);
-    let toggle = {
-        let fold = fold.clone();
-        move || {
-            cursor.set(Some(index));
-            fold.update(|state| state.toggle(index));
-        }
-    };
+    let count = format!("{done}/{}", todos.len());
     let mut card = column().width(pct(100.0)).child(
         super::transcript::row_head(super::transcript::RowHead {
             lead: todo_icon().into_any(),
             verb: "Updated todos".to_owned(),
-            target: Some("Patch".to_owned()),
-            meta: vec![super::transcript::Meta::Chip(format!(
-                "{done}/{}",
-                todos.len()
-            ))],
+            target: if complete {
+                Some("all done".to_owned())
+            } else {
+                current
+            },
+            meta: vec![if complete {
+                super::transcript::Meta::Good(count)
+            } else {
+                super::transcript::Meta::Chip(count)
+            }],
             open: Some(Rc::new(open)),
         })
         .focusable()
         .accessible_label("Toggle todos")
-        .on_press(toggle),
+        .on_press(move || fold.update(|state| state.toggle(index))),
     );
     let fold_list = view.fold.clone();
     let entries = todos.to_vec();
-    card = card.child(show(
-        move || fold_list.get().is_open(index),
-        move || todo_list(&entries),
-    ));
+    card = card.child(
+        show(
+            move || fold_list.get().is_open(index),
+            move || todo_list(&entries),
+        )
+        .width(pct(100.0)),
+    );
     card.into_any()
 }
 
-/// The entries of a todo list, one line each.
+/// The todos in a framed well under their row head.
 fn todo_list(todos: &[TodoRow]) -> AnyElement {
-    let mut list = column().gap(Size {
-        width: 0.0,
-        height: 4.0,
-    });
-    for todo in todos {
-        let color = match todo.state {
-            TodoState::Done => ColorToken::TEXT_MUTED,
-            TodoState::Running => ColorToken::ACCENT,
-            TodoState::Failed => ColorToken::ERROR,
-            TodoState::Pending => ColorToken::TEXT,
-        };
-        list =
-            list.child(label(format!("{} {}", todo.state.marker(), todo.text)).text_color(color));
-    }
-    list.into_any()
+    super::tool_output::under_head(super::tool_output::detail_box(
+        None,
+        todo_checklist(todos).into_any(),
+    ))
 }
 
-/// The card an `agent` or `swarm` call renders as, once the engine
-/// announced the children it started; a head with the live counts and a
-/// progress bar (or the constellation dots), and while it is open the
-/// member rows and a footer with the prompt template, the summary and a
-/// retry for the failed members.
-#[allow(clippy::too_many_arguments)]
-fn agent_cards(
-    data: &Store,
-    session: &Session,
-    store: &Rc<StoreCell>,
-    view: &DetailState,
-    index: usize,
-    call: &ToolCallItem,
-) -> Option<AnyElement> {
-    let mut children: Vec<(&String, &Subagent)> = session
-        .agents
+/// A progress bar across the top, then one line per todo with its state
+/// glyph. Done todos read struck through and muted, and the running one
+/// stands out.
+pub(super) fn todo_checklist(todos: &[TodoRow]) -> Element<Panel> {
+    let done = todos
         .iter()
-        .filter(|(_, agent)| agent.tool_call_id.as_deref() == Some(call.tool_call_id.as_str()))
-        .collect();
-    if children.is_empty() {
-        return None;
-    }
-    children.sort_by_key(|(_, agent)| agent.swarm.as_ref().map(|swarm| swarm.index));
-
-    let total = children.len();
-    let phases: Vec<AgentPhase> = children
-        .iter()
-        .map(|(_, agent)| AgentPhase::of(agent))
-        .collect();
-    let done = phases
-        .iter()
-        .filter(|phase| **phase == AgentPhase::Done)
+        .filter(|todo| todo.state == TodoState::Done)
         .count();
-    let failed = phases
-        .iter()
-        .filter(|phase| **phase == AgentPhase::Failed)
-        .count();
-    let cancelled = phases
-        .iter()
-        .filter(|phase| **phase == AgentPhase::Cancelled)
-        .count();
-    let running = phases
-        .iter()
-        .filter(|phase| **phase == AgentPhase::Running)
-        .count();
-    let paused = phases
-        .iter()
-        .filter(|phase| **phase == AgentPhase::Paused)
-        .count();
-    let ended = done + failed + cancelled;
-
-    let description = call
-        .input
-        .as_ref()
-        .and_then(|input| input.get("description"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let title = if description.is_empty() {
-        super::transcript::tool_card_title(call)
+    let share = if todos.is_empty() {
+        0.0
     } else {
-        description
+        done as f32 / todos.len() as f32 * 100.0
     };
-
-    let head_line = row()
-        .gap(ROW_GAP)
-        .align_items(Align::Center)
-        .child(label("\u{2726}").text_color(ColorToken::ACCENT))
+    let fill = if done == todos.len() {
+        KAGE_OK
+    } else {
+        KAGE_ACCENT
+    };
+    let bar = row()
+        .width(pct(100.0))
+        .height(px(3.0))
+        .corner_radius(1.5)
+        .background(KAGE_FILL)
         .child(
-            label(title)
-                .weight(FontWeight::SEMI_BOLD)
-                .max_lines(Some(1))
-                .text_color(ColorToken::TEXT),
-        )
-        .child(spacer().grow(1.0))
-        .child(label(format!("{total} agents")).text_color(ColorToken::TEXT_MUTED));
-
-    let mut tally = vec![format!("{ended} / {total}")];
-    if running > 0 {
-        tally.push(format!("{running} running"));
-    }
-    if paused > 0 {
-        tally.push(format!("{paused} limited"));
-    }
-    let tally_line = label(tally.join(", "))
-        .text_size(11.0)
-        .text_color(ColorToken::TEXT_MUTED);
-
-    let progress = if data.constellation() {
-        let dots = row()
-            .gap(Size {
-                width: 3.0,
-                height: 0.0,
-            })
-            .align_items(Align::Center);
-        let dots = children.iter().zip(&phases).fold(dots, |dots, (_, phase)| {
-            dots.child(
-                panel()
-                    .width(px(6.0))
-                    .height(px(6.0))
-                    .corner_radius(3.0)
-                    .background(phase_color(*phase)),
-            )
-        });
-        dots.into_any()
-    } else {
-        #[allow(clippy::cast_precision_loss)]
-        let fraction = if total == 0 {
-            0.0
-        } else {
-            ended as f32 / total as f32
-        };
-        panel()
-            .grow(1.0)
-            .height(px(4.0))
-            .corner_radius(2.0)
-            .background(ColorToken::SURFACE_HOVER)
-            .child(
-                panel()
-                    .width(pct(fraction * 100.0))
-                    .height(pct(100.0))
-                    .corner_radius(2.0)
-                    .background(phase_color(AgentPhase::Done)),
-            )
-            .into_any()
-    };
-
-    // The member rows and the footer show while the card is open, folded
-    // like the other detail rows.
-    let fold = view.fold.clone();
-    let fold_toggle = view.fold.clone();
-    let open = move || fold.get().is_open(index);
-    let head_press = {
-        let fold_toggle = fold_toggle.clone();
-        move || fold_toggle.update(|state| state.toggle(index))
-    };
-
-    let cursor = view.cursor.clone();
-    struct MemberRowData {
-        number: u32,
-        item: String,
-        phase: AgentPhase,
-        meta: String,
-        latest: Option<String>,
-    }
-    let member_rows: Vec<MemberRowData> = children
-        .iter()
-        .zip(&phases)
-        .map(|((id, agent), phase)| {
-            let item = agent
-                .swarm
-                .as_ref()
-                .map(|swarm| swarm.item.clone())
-                .or_else(|| agent.name.clone())
-                .unwrap_or_else(|| "agent".to_owned());
-            let latest = member_latest_line(data, id).map(|line| truncate_chars(&line, 72));
-            let elapsed = data
-                .timings(&session.id)
-                .and_then(|times| times.agent(id))
-                .or_else(|| {
-                    agent
-                        .usage
-                        .as_ref()
-                        .and_then(|usage| usage.run_ms)
-                        .map(std::time::Duration::from_millis)
-                });
-            let tokens = agent
-                .usage
-                .as_ref()
-                .map(|usage| usage.input + usage.output)
-                .or_else(|| data.state().session(id).map(|child| child.usage.used))
-                .filter(|used| *used > 0);
-            let mut meta = vec![phase.label().to_owned()];
-            if let Some(elapsed) = elapsed {
-                meta.push(crate::clock::span(elapsed));
-            }
-            if let Some(tokens) = tokens {
-                meta.push(format!("{} tok", short_tokens(tokens)));
-            }
-            MemberRowData {
-                number: agent
-                    .swarm
-                    .as_ref()
-                    .map(|swarm| swarm.index + 1)
-                    .unwrap_or(0),
-                item,
-                phase: *phase,
-                meta: meta.join(" \u{b7} "),
-                latest,
-            }
+            panel()
+                .width(pct(share))
+                .height(pct(100.0))
+                .corner_radius(1.5)
+                .background(fill),
+        );
+    let mut list = column()
+        .width(pct(100.0))
+        .padding_edges(Edges {
+            top: 12.0,
+            right: 12.0,
+            bottom: 8.0,
+            left: 12.0,
         })
-        .collect();
-    let failed_ids: Vec<String> = children
-        .iter()
-        .zip(&phases)
-        .filter(|(_, phase)| **phase == AgentPhase::Failed)
-        .map(|((id, _), _)| (*id).clone())
-        .collect();
-    let template = call
-        .swarm
-        .as_ref()
-        .and_then(|swarm| swarm.template.as_ref())
-        .filter(|template| !template.trim().is_empty())
-        .cloned();
-    let mut summary = vec![];
-    if done > 0 {
-        summary.push(format!("{done} finished"));
-    }
-    if failed > 0 {
-        summary.push(format!("{failed} failed"));
-    }
-    if cancelled > 0 {
-        summary.push(format!("{cancelled} aborted"));
-    }
-    if let Some(took) = call.took_ms {
-        summary.push(crate::clock::span(Duration::from_millis(took)));
-    }
-    if summary.is_empty() {
-        summary.push("no member has ended yet".to_owned());
-    }
-    let summary = summary.join(", ");
-
-    let mut card = panel()
-        .column()
-        .gap(CARD_GAP)
-        .padding(px(10.0))
-        .background(ColorToken::SURFACE)
-        .corner_radius(6.0)
-        .border(1.0)
-        .border_color(ColorToken::BORDER)
-        .focusable()
-        .cursor(Cursor::Pointer)
-        .accessible_label(format!("{total} agents"))
-        .on_press(head_press)
-        .child(head_line.into_any())
-        .child(tally_line)
-        .child(progress);
-    card = card.child(show(open, {
-        let cursor = cursor.clone();
-        let retry_store = Rc::clone(store);
-        move || {
-            let mut members = column().gap(Size {
-                width: 0.0,
-                height: 2.0,
-            });
-            for member in &member_rows {
-                let row_cursor = cursor.clone();
-                let mut line = row()
-                    .gap(ROW_GAP)
-                    .align_items(Align::Center)
-                    .child(
-                        panel()
-                            .width(px(6.0))
-                            .height(px(6.0))
-                            .corner_radius(3.0)
-                            .background(phase_color(member.phase)),
-                    )
-                    .child(label(format!("{}.", member.number)))
-                    .child(
-                        label(member.item.clone())
-                            .max_lines(Some(1))
-                            .text_color(ColorToken::TEXT),
-                    )
-                    .child(spacer().grow(1.0))
-                    .child(label(member.meta.clone()).text_color(ColorToken::TEXT_MUTED));
-                if let Some(latest) = &member.latest {
-                    line = line.child(
-                        label(latest.clone())
-                            .max_lines(Some(1))
-                            .text_size(11.0)
-                            .text_color(ColorToken::TEXT_MUTED),
-                    );
+        .child(bar)
+        .child(panel().height(px(6.0)));
+    for todo in todos {
+        let (glyph, tint) = match todo.state {
+            TodoState::Done => ("circle-check", KAGE_OK),
+            TodoState::Running => ("loader-circle", KAGE_ACCENT),
+            TodoState::Failed => ("circle-x", KAGE_DANGER),
+            TodoState::Pending => ("circle", KAGE_GHOST),
+        };
+        let style = SpanStyle {
+            color: Some(
+                match todo.state {
+                    TodoState::Done => KAGE_MUTED,
+                    TodoState::Running => KAGE_INK_STRONG,
+                    TodoState::Failed => KAGE_DANGER,
+                    TodoState::Pending => KAGE_INK,
                 }
-                members = members.child(
-                    panel()
-                        .column()
-                        .gap(Size {
-                            width: 0.0,
-                            height: 2.0,
-                        })
-                        .padding(px(8.0))
-                        .background(ColorToken::SURFACE)
-                        .corner_radius(6.0)
-                        .border(1.0)
-                        .border_color(ColorToken::BORDER)
-                        .focusable()
-                        .on_focus(move |focused| {
-                            if focused {
-                                row_cursor.set(Some(index));
-                            }
-                        })
-                        .child(line),
-                );
-            }
-
-            let mut footer = column().gap(Size {
-                width: 0.0,
-                height: 6.0,
-            });
-            if let Some(template) = &template {
-                footer = footer
-                    .child(
-                        label("Prompt template")
-                            .text_size(11.0)
-                            .weight(FontWeight::SEMI_BOLD)
-                            .text_color(ColorToken::TEXT_MUTED),
-                    )
-                    .child(
-                        label(template.clone())
-                            .text_size(11.5)
-                            .text_color(ColorToken::TEXT_MUTED),
-                    );
-            }
-            footer = footer.child(
-                row()
-                    .gap(ROW_GAP)
-                    .align_items(Align::Center)
-                    .child(label(summary.clone()).text_color(ColorToken::TEXT_MUTED))
-                    .child(spacer().grow(1.0))
-                    .child(show(move || failed > 0, {
-                        let retry_store = Rc::clone(&retry_store);
-                        let failed_ids = failed_ids.clone();
-                        move || {
-                            let retry_store = Rc::clone(&retry_store);
-                            let failed_ids = failed_ids.clone();
-                            button(format!("Retry {failed}"))
-                                .cursor(Cursor::Pointer)
-                                .on_press(move || {
-                                    retry_store.borrow_mut().resume_swarm(&failed_ids);
-                                })
-                        }
-                    })),
-            );
-            column()
-                .gap(CARD_GAP)
-                .child(members)
-                .child(footer)
-                .into_any()
-        }
-    }));
-    Some(card.into_any())
+                .into(),
+            ),
+            weight: (todo.state == TodoState::Running).then_some(FontWeight::MEDIUM),
+            strikethrough: todo.state == TodoState::Done,
+            ..SpanStyle::default()
+        };
+        list = list.child(
+            row()
+                .width(pct(100.0))
+                .min_height(px(26.0))
+                .gap(Size {
+                    width: 10.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .child(state_glyph(glyph, tint))
+                .child(
+                    rich_text(Rc::from([Span::new(todo.text.clone(), style)]))
+                        .text_size(13.0)
+                        .grow(1.0)
+                        .min_width(px(0.0)),
+                ),
+        );
+    }
+    list
 }
 
-/// The fill a member's phase paints: the running and finished members in
-/// the progress green, the stuck and failed ones in the warning and danger
-/// tones, and the waiting ones muted.
-fn phase_color(phase: AgentPhase) -> smudge::core::theme::ColorValue {
-    use smudge::core::theme::ColorValue;
-    match phase {
-        AgentPhase::Queued => ColorValue::from(Color::rgb(122, 122, 134)),
-        AgentPhase::Running => ColorValue::from(Color::rgb(120, 190, 130)),
-        AgentPhase::Paused => ColorValue::from(Color::rgb(210, 160, 70)),
-        AgentPhase::Done => ColorValue::from(Color::rgb(120, 190, 130)),
-        AgentPhase::Failed => ColorValue::from(Color::rgb(210, 90, 80)),
-        AgentPhase::Cancelled => ColorValue::from(Color::rgb(122, 122, 134)),
-    }
-}
-
-/// The last thing member session `id` said: its latest assistant line or
-/// the tool it last ran, for the member row's preview.
-fn member_latest_line(data: &Store, id: &str) -> Option<String> {
-    let session = data.state().session(id)?;
-    let last = session.items.last()?;
-    match last {
-        TranscriptItem::Assistant { text, .. } => {
-            let line = text.lines().next().unwrap_or(text);
-            Some(line.to_owned())
-        }
-        TranscriptItem::ToolCall(call) => Some(super::transcript::tool_card_title(call)),
-        _ => None,
-    }
-}
-
-/// Cuts `text` to `max` characters with an ellipsis.
-fn truncate_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_owned();
-    }
-    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
-    format!("{cut}\u{2026}")
+/// A 14px state glyph in `tint`.
+fn state_glyph(name: &'static str, tint: ColorToken) -> impl IntoElement {
+    let source = super::brand::icon_image(name);
+    image(move || source.image())
+        .tint(tint)
+        .width(px(14.0))
+        .height(px(14.0))
+        .shrink(0.0)
 }
 
 /// The phase a subagent stands in.
@@ -1377,16 +1109,6 @@ impl AgentPhase {
             Self::Failed => "Error",
             Self::Cancelled => "Cancelled",
         }
-    }
-}
-
-/// A short token count: `840`, `2.3k`, `1.2M`.
-fn short_tokens(n: u64) -> String {
-    #[allow(clippy::cast_precision_loss)]
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..1_000_000 => format!("{:.1}k", n as f64 / 1_000.0),
-        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
     }
 }
 

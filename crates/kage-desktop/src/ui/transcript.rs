@@ -744,6 +744,8 @@ pub enum Meta {
     Chip(String),
     /// Quiet mono text, such as a duration.
     Faint(String),
+    /// A chip in the success tint, such as a finished todo list.
+    Good(String),
 }
 
 /// The meta cluster a tool row carries: line counts and todo progress as
@@ -995,6 +997,17 @@ fn meta_view(meta: Meta) -> AnyElement {
         Meta::Faint(text) => mono(text)
             .text_color(super::kage_palette::KAGE_FAINT)
             .into_any(),
+        Meta::Good(text) => panel()
+            .height(px(20.0))
+            .align_items(Align::Center)
+            .padding_xy(Size {
+                width: 7.0,
+                height: 0.0,
+            })
+            .background(super::kage_palette::KAGE_OK_SOFT)
+            .corner_radius(10.0)
+            .child(mono(text).text_color(super::kage_palette::KAGE_OK))
+            .into_any(),
     }
 }
 
@@ -1068,18 +1081,52 @@ fn thinking_row(
             .accessible_label("Thought")
             .on_press(toggle),
         )
-        .child(show(open, move || {
-            label(text.clone())
-                .text_size(12.5)
-                .text_color(ColorToken::TEXT_MUTED)
-                .padding_edges(smudge::core::style::Edges {
-                    top: 2.0,
-                    right: 6.0,
-                    bottom: 6.0,
-                    left: 22.0,
-                })
-        }))
+        .child(show(open, move || thought_body(text.clone())))
         .into_any()
+}
+
+/// An open thought: its text beside a rule under the head's glyph, in a
+/// scroller capped at [`tool_output::OUTPUT_MAX_H`] that keeps the newest
+/// line in view while the thought streams.
+fn thought_body(text: String) -> Element<Panel> {
+    let following = RwSignal::new(true);
+    panel()
+        .column()
+        .width(pct(100.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 2.0,
+            right: 0.0,
+            bottom: 6.0,
+            left: 6.0,
+        })
+        .child(
+            panel()
+                .column()
+                .width(pct(100.0))
+                .border_edges(smudge::core::style::Edges {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 2.0,
+                })
+                .border_color(super::kage_palette::KAGE_SUBTLE)
+                .child(
+                    scroll(
+                        label(text)
+                            .text_size(12.5)
+                            .text_color(ColorToken::TEXT_MUTED)
+                            .padding_edges(smudge::core::style::Edges {
+                                top: 2.0,
+                                right: 12.0,
+                                bottom: 2.0,
+                                left: 14.0,
+                            }),
+                    )
+                    .follow_end(following)
+                    .max_height(px(tool_output::OUTPUT_MAX_H))
+                    .width(pct(100.0)),
+                ),
+        )
 }
 
 /// A notice in the tone it was sent with.

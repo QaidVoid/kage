@@ -393,6 +393,14 @@ impl AppState {
         let project_name = project_name_from(store.session_dir());
         let projects = store.projects();
         let vim_cursor = RwSignal::new(None);
+        let workbench_open = RwSignal::new(false);
+        let workbench_tab = RwSignal::new(0);
+        let workbench_agent = RwSignal::new(None);
+        let agent_jump = super::detail::AgentJump {
+            open: workbench_open.clone(),
+            tab: workbench_tab.clone(),
+            agent: workbench_agent.clone(),
+        };
         Self {
             row: RwSignal::new(String::new()),
             connection: RwSignal::new(String::new()),
@@ -410,7 +418,7 @@ impl AppState {
             system_light_theme: RwSignal::new(1),
             system_dark: RwSignal::new(true),
             sidebar_open: RwSignal::new(true),
-            workbench_open: RwSignal::new(false),
+            workbench_open,
             find_text: RwSignal::new(String::new()),
             find_query: RwSignal::new(String::new()),
             find_panel_open: RwSignal::new(false),
@@ -419,13 +427,13 @@ impl AppState {
             transcript_lines: RwSignal::new(Vec::new()),
             transcript_rows: RwSignal::new(Vec::new()),
             stream_lines: RwSignal::new(Vec::new()),
-            workbench_tab: RwSignal::new(0),
+            workbench_tab,
             sidebar_ratio: RwSignal::new(DEFAULT_SIDEBAR_RATIO),
             workbench_ratio: RwSignal::new(DEFAULT_WORKBENCH_RATIO),
             workbench_folds: RwSignal::new(HashSet::new()),
             workbench_selected: RwSignal::new(None),
             workbench_listing_asked: RwSignal::new(None),
-            workbench_agent: RwSignal::new(None),
+            workbench_agent,
             goal_dialog_open: RwSignal::new(false),
             swarm_dialog_open: RwSignal::new(false),
             rewind_dialog_open: RwSignal::new(false),
@@ -467,7 +475,7 @@ impl AppState {
             vim_command_open: RwSignal::new(false),
             vim_command: RwSignal::new(String::new()),
             vim: Rc::new(RefCell::new(Vim::new())),
-            detail: DetailState::with_cursor(vim_cursor),
+            detail: DetailState::with_cursor(vim_cursor).with_agent_jump(agent_jump),
             composer_focus: FocusTarget::default(),
             help_open: RwSignal::new(false),
             esc_armed: RwSignal::new(None),

@@ -12,6 +12,7 @@
 //! into an async channel; a pump thread forwards them into a smudge channel,
 //! whose handler applies them to the signals and the store on the next frame.
 
+pub mod agent_card;
 pub mod brand;
 pub mod bridge;
 pub mod composer;

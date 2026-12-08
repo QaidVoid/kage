@@ -1562,3 +1562,21 @@ fn a_session_another_kage_records_reads_read_only_until_it_is_let_go() {
     assert!(released.contains(&Change::Released { id: "s1".into() }));
     assert_eq!(client.state().session("s1").unwrap().read_only, None);
 }
+
+#[test]
+fn a_failed_load_of_an_unopened_session_keeps_its_directory() {
+    let mut client = opened();
+    let (request, _) = client.load_session("rec", "/srv/other", &[], None);
+    client.handle(Frame::Failure {
+        id: n(request),
+        error: kage_client::RpcError {
+            code: -32603,
+            message: "locked".into(),
+            data: None,
+        },
+    });
+    assert_eq!(
+        client.state().session("rec").unwrap().cwd.as_deref(),
+        Some("/srv/other")
+    );
+}

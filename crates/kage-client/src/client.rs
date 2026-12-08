@@ -1541,7 +1541,8 @@ impl Client {
         // that was in flight answers on the old connection, which is
         // gone, so the session reads idle until the replay says
         // otherwise. A failed open puts the replaced session back,
-        // reading idle with it.
+        // reading idle with it, in the directory the open named when
+        // the replaced one had none.
         self.attempts.remove(session_id);
         let session = self.session_mut(session_id);
         let snapshot = Box::new(session.clone());
@@ -2242,7 +2243,11 @@ impl Client {
                     let session = self.session_mut(&session_id);
                     let draft = session.draft.take();
                     let queue = std::mem::take(&mut session.queue);
+                    let asked_cwd = session.cwd.take();
                     *session = *snapshot;
+                    if session.cwd.is_none() {
+                        session.cwd = asked_cwd;
+                    }
                     session.draft = draft;
                     session.queue = queue;
                     session.running = false;

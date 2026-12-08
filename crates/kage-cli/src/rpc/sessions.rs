@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kage_acp::acp::{
-    CompactionPhase, CompactionUpdate, ContentBlock, ListSessionsRequest, ListSessionsResponse,
-    McpServer, NoticeTone, NoticeUpdate, PromptRef, SessionConfigOption, SessionExportResponse,
-    SessionForkRequest, SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse,
-    SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate, SessionUpdate,
-    SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate, ToolCallStatus,
-    ToolCallUpdate, TurnPhase, TurnReason, TurnUpdate,
+    CompactionPhase, CompactionUpdate, ConfigOptionUpdate, ContentBlock, ListSessionsRequest,
+    ListSessionsResponse, McpServer, NoticeTone, NoticeUpdate, PromptRef, SessionConfigOption,
+    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
+    SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate,
+    SessionUpdate, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate,
+    ToolCallStatus, ToolCallUpdate, TurnPhase, TurnReason, TurnUpdate,
 };
 use kage_acp::agent::AgentPeer;
 use kage_acp::agent::{PromptContext, send_update};
@@ -32,6 +32,7 @@ use kage_session::{
     EntryId, ReplayResult, SessionEntry, SessionError, SessionReader, SessionWriter,
 };
 
+use super::Host;
 use super::live::Live;
 
 use super::SessionSettings;
@@ -314,6 +315,9 @@ impl super::CliAcpAgent {
     ) -> Result<Vec<SessionConfigOption>, RpcError> {
         let bytes = std::fs::metadata(path).map_or(0, |meta| meta.len());
         let replay = replay_native(path)?;
+        let providers = self.host.providers();
+        let usage = held_usage(&replay, &providers.registry);
+        let settings = super::options::Settings::recorded(&replay, &providers.registry);
         let limit = self.history_window.load(Ordering::SeqCst);
         let start = replay.timeline.len() - window(&replay.timeline, limit).0.len();
         let notice = SessionUpdate::Notice(NoticeUpdate {
@@ -336,9 +340,13 @@ impl super::CliAcpAgent {
                     }));
                 }
             }
-            let _ = ctx.update(notice);
+            for update in std::iter::once(notice).chain(usage) {
+                let _ = ctx.update(update);
+            }
         } else {
-            let _ = send_update(&self.peer, client_id, notice);
+            for update in std::iter::once(notice).chain(usage) {
+                let _ = send_update(&self.peer, client_id, update);
+            }
         }
         let shown = Followed {
             bytes,
@@ -351,19 +359,21 @@ impl super::CliAcpAgent {
             .len(),
             last: replay.timeline.last().cloned(),
             title: replay.title,
+            settings: settings.clone(),
         };
         let (stop, stopped) = crossbeam_channel::bounded(0);
         lock(&self.ids)
             .read_only
             .insert(client_id.to_owned(), Some(stop));
         follow_held(
+            Arc::clone(&self.host),
             self.peer.clone(),
             client_id.to_owned(),
             path.to_path_buf(),
             shown,
             stopped,
         );
-        Ok(Vec::new())
+        Ok(config_options(&self.host.models(), &settings))
     }
 
     /// Announces the finished agents the recorded session `root`
@@ -881,16 +891,19 @@ struct Followed {
     /// The last timeline item the file held, which a longer file must
     /// still hold in place unless it was rewritten.
     last: Option<TimelineItem>,
+    /// The recorded settings the view shows.
+    settings: super::options::Settings,
 }
 
 impl Followed {
     /// The updates for what the file at `path` recorded since it was last
     /// read: the tail of the replay from `start` past the updates already
     /// sent, which works because a replay of a longer file starts with
-    /// the updates of the shorter one. `None` once the file no longer
+    /// the updates of the shorter one, then the recorded settings when
+    /// they changed, the usage and a changed title. `None` once the file no longer
     /// extends what was shown, such as after a rewind, even one a longer
     /// turn followed.
-    fn advance(&mut self, path: &Path) -> Option<Vec<SessionUpdate>> {
+    fn advance(&mut self, path: &Path, host: &Host) -> Option<Vec<SessionUpdate>> {
         let bytes = std::fs::metadata(path).map_or(self.bytes, |meta| meta.len());
         if bytes == self.bytes {
             return Some(Vec::new());
@@ -909,6 +922,15 @@ impl Followed {
         self.bytes = bytes;
         self.records = timeline.len();
         self.last = timeline.last().cloned();
+        let registry = &host.providers().registry;
+        let settings = super::options::Settings::recorded(&replay, registry);
+        if settings != self.settings {
+            fresh.push(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
+                config_options: config_options(&host.models(), &settings),
+            }));
+            self.settings = settings;
+        }
+        fresh.extend(held_usage(&replay, registry));
         if replay.title != self.title {
             self.title.clone_from(&replay.title);
             fresh.push(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
@@ -928,6 +950,7 @@ impl Followed {
 /// then stops; a rewritten file ends the view with a plain notice. A
 /// view whose thread cannot start shows the file as it was.
 fn follow_held(
+    host: Arc<Host>,
     peer: AgentPeer,
     client_id: String,
     path: PathBuf,
@@ -942,7 +965,7 @@ fn follow_held(
                 recv(tick) -> _ => {}
             }
             let released = !kage_session::is_locked(&path);
-            let (mut updates, end) = match shown.advance(&path) {
+            let (mut updates, end) = match shown.advance(&path, &host) {
                 Some(updates) => (updates, released.then(released_notice)),
                 None => (Vec::new(), Some(rewritten_notice())),
             };
@@ -961,6 +984,20 @@ fn follow_held(
     let _ = std::thread::Builder::new()
         .name("kage-follow".into())
         .spawn(follow);
+}
+
+/// The context fill and cost of the recorded session `replay`, priced
+/// with `registry` where no cost was recorded, against its model's
+/// context window, or the window a live session assumes when `registry`
+/// knows none.
+fn held_usage(
+    replay: &ReplayResult,
+    registry: &kage_provider::ProviderRegistry,
+) -> Option<SessionUpdate> {
+    let mut usage = crate::engine::usage_from_replay(replay, registry);
+    usage.context_window = crate::runtime_env::context_window_for(registry, &replay.model)
+        .unwrap_or(kage_loop::DEFAULT_CONTEXT_WINDOW);
+    super::bridge::usage_update(&usage)
 }
 
 /// The notice that the process recording a read-only session let it go.

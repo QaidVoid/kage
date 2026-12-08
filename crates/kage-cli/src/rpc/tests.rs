@@ -166,6 +166,7 @@ impl kage_provider::Provider for Listed {
                 id: id.into(),
                 name: format!("Mock {id}"),
                 input: self.input,
+                context: Some(WINDOW),
                 ..kage_provider::ProviderModel::default()
             })
             .into()
@@ -7335,21 +7336,40 @@ fn a_session_another_kage_records_loads_to_read_and_follows_it() {
     initialize(&h.client);
 
     let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
-    h.client.request("session/load", params).unwrap();
-    let shown = updates_until(&h.inbox, &session, "_kage/notice");
+    let loaded = h.client.request("session/load", params).unwrap();
+    let model = loaded["configOptions"]
+        .as_array()
+        .and_then(|options| options.iter().find(|option| option["id"] == "model"))
+        .unwrap_or_else(|| panic!("the recorded settings show: {loaded}"));
+    assert_eq!(model["currentValue"], "mock/m");
+    let shown = updates_until(&h.inbox, &session, "usage_update");
+    assert_eq!(
+        shown.last().unwrap()["update"]["size"],
+        WINDOW,
+        "{shown:#?}"
+    );
     assert!(
         shown
             .iter()
             .any(|p| p["update"]["content"]["text"] == "first reply"),
         "{shown:#?}"
     );
-    assert_eq!(
-        shown.last().unwrap()["update"]["kind"],
-        READ_ONLY_NOTICE_KIND
+    assert!(
+        shown
+            .iter()
+            .any(|p| p["update"]["kind"] == READ_ONLY_NOTICE_KIND),
+        "{shown:#?}"
     );
     let refused = prompt_async(&h.client, &session, "more")
         .recv_timeout(WAIT)
         .unwrap()
+        .unwrap_err();
+    assert!(refused.to_string().contains("read-only"), "{refused}");
+    let params =
+        serde_json::json!({"sessionId": session, "configId": "model", "value": "mock/other"});
+    let refused = h
+        .client
+        .request("session/set_config_option", params)
         .unwrap_err();
     assert!(refused.to_string().contains("read-only"), "{refused}");
 
@@ -7365,6 +7385,21 @@ fn a_session_another_kage_records_loads_to_read_and_follows_it() {
         .filter_map(|p| p["update"]["content"]["text"].as_str())
         .collect();
     assert_eq!(texts, ["second", "second reply"], "{followed:#?}");
+
+    other
+        .append(&SessionEntry::ModelChange(kage_session::ModelChange {
+            id: EntryId::new(),
+            ts: chrono::Utc::now(),
+            model: "mock/other".to_owned(),
+        }))
+        .unwrap();
+    let changed = updates_until(&h.inbox, &session, "config_option_update");
+    let options = &changed.last().unwrap()["update"]["configOptions"];
+    let model = options
+        .as_array()
+        .and_then(|options| options.iter().find(|option| option["id"] == "model"))
+        .unwrap_or_else(|| panic!("the new model shows: {changed:#?}"));
+    assert_eq!(model["currentValue"], "mock/other");
 
     drop(other);
     let released = updates_until(&h.inbox, &session, "_kage/notice");

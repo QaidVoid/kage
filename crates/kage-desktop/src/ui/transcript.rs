@@ -139,6 +139,11 @@ const ROW_ESTIMATE: f32 = 56.0;
 /// One entry of the transcript's virtual list.
 #[derive(Clone)]
 enum Entry {
+    /// The row above the oldest loaded item while older history exists.
+    /// Mounting it, which the list does as the view comes near it, asks
+    /// for the page before cursor `.0`. A landed page moves the cursor,
+    /// so the row mounts anew and asks again while it is still in view.
+    Older(u64),
     /// Item `index` of the active session, `stable` across older pages
     /// and redrawn when `version` changes.
     Item {
@@ -155,6 +160,7 @@ enum Entry {
 /// version of its look, so a changed item draws anew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum EntryKey {
+    Older(u64),
     Item(i64, u64),
     Working,
 }
@@ -162,6 +168,7 @@ enum EntryKey {
 impl Entry {
     fn key(&self) -> EntryKey {
         match self {
+            Self::Older(cursor) => EntryKey::Older(*cursor),
             Self::Item {
                 stable, version, ..
             } => EntryKey::Item(*stable, *version),
@@ -172,7 +179,7 @@ impl Entry {
     fn place(&self) -> Option<(i64, usize)> {
         match self {
             Self::Item { index, stable, .. } => Some((*stable, *index)),
-            Self::Working => None,
+            Self::Older(_) | Self::Working => None,
         }
     }
 }
@@ -192,8 +199,9 @@ impl PartialEq for EntryList {
 /// its view, with the minimap over its gutter.
 ///
 /// The list follows the end until the user scrolls up, then holds its
-/// place by the row in view. Within a view's height of the top, it asks
-/// for the older page, which lands above the rows without moving them.
+/// place by the row in view. Its first row, while older history exists,
+/// asks for the older page as the view nears it, and the page lands above
+/// the rows without moving them.
 /// The find bar's current match is brought into view through the list.
 fn rows_view(
     state: &AppState,
@@ -220,7 +228,11 @@ fn rows_view(
             let times = session.and_then(|s| data.timings(&s.id));
             versions.follow(session);
             let prepended = session.map_or(0, |session| session.prepended);
-            let mut list = Vec::new();
+            let mut list: Vec<Entry> = session
+                .and_then(|session| session.older)
+                .map(Entry::Older)
+                .into_iter()
+                .collect();
             rows.with(|rows| {
                 list.extend(
                     rows.iter()
@@ -262,29 +274,6 @@ fn rows_view(
             }
         });
     }
-    let near_top = {
-        let scroll = scroll.clone();
-        let store = Rc::clone(&state.store);
-        let entries = entries.clone();
-        Memo::new(move || {
-            entries.with(|_| ());
-            let older = store
-                .borrow()
-                .active_session()
-                .is_some_and(|session| session.older.is_some());
-            older && scroll.viewport() > 0.0 && scroll.offset() < scroll.viewport()
-        })
-    };
-    {
-        let store = Rc::clone(&state.store);
-        let near_top = near_top.clone();
-        RenderEffect::new(move || {
-            if near_top.get() {
-                let store = Rc::clone(&store);
-                smudge::core::timer::after(Duration::ZERO, move || store.borrow_mut().load_older());
-            }
-        });
-    }
     let build = row_builder(state, detail, find_matches, find_current, &geometry);
     let list = virtual_list_keyed_with_scroll(
         {
@@ -310,21 +299,6 @@ fn rows_view(
                 .collect::<Rc<[_]>>()
         }))
     });
-    let loading = row()
-        .absolute()
-        .inset(smudge::core::style::Edges {
-            top: px(8.0),
-            right: px(0.0),
-            bottom: Length::Auto,
-            left: px(0.0),
-        })
-        .justify_content(Justify::Center)
-        .hidden(move || !near_top.get())
-        .child(
-            label("Loading earlier messages")
-                .text_size(12.0)
-                .text_color(ColorToken::TEXT_MUTED),
-        );
     let map = super::minimap::minimap(
         &geometry,
         places,
@@ -337,7 +311,6 @@ fn rows_view(
         .grow(1.0)
         .min_height(px(0.0))
         .child(view)
-        .child(loading)
         .child(map)
 }
 
@@ -346,6 +319,17 @@ fn rows_view(
 fn stable_place(index: usize, prepended: usize) -> i64 {
     let index = i64::try_from(index).unwrap_or(i64::MAX);
     index.saturating_sub(i64::try_from(prepended).unwrap_or(i64::MAX))
+}
+
+/// The row above the oldest loaded item. It asks for the older page on
+/// the frame after it mounts, outside the list's build.
+fn older_row(store: &Rc<StoreCell>) -> impl IntoElement + use<> {
+    let store = Rc::clone(store);
+    smudge::core::timer::after(Duration::ZERO, move || store.borrow_mut().load_older());
+    label("Loading earlier messages")
+        .text_size(12.0)
+        .text_color(ColorToken::TEXT_MUTED)
+        .padding_xy(Size::new(0.0, 8.0))
 }
 
 /// `child` as one row of the transcript list: in the centered column, as
@@ -398,6 +382,7 @@ fn row_builder(
     let geometry = geometry.clone();
     let tick = state.engine_tick.clone();
     move |entry: &Entry| match entry {
+        Entry::Older(_) => list_row(older_row(&store)).into_any(),
         Entry::Working => list_row(working_row(&store, tick.clone())).into_any(),
         Entry::Item {
             index,

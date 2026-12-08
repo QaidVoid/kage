@@ -171,10 +171,12 @@ fn scrolling_to_the_top_of_a_windowed_load_brings_the_older_page_in_place() {
     }));
     app.frame();
     app.frame();
-    assert_eq!(
-        node(&app, "prompt 0").bounds.y0,
-        before.y0,
-        "the rows in view stay where they were"
+    let after = node(&app, "prompt 0").bounds;
+    assert!(
+        (after.y0 - before.y0).abs() < 16.0,
+        "the rows in view stay put, moving only by the measured height of a \
+         landed row above them: {before:?} to {after:?}"
     );
+    assert!(node(&app, "older reply").bounds.y1 <= after.y0);
     assert_eq!(state.lines()[..2], ["older prompt", "older reply"]);
 }

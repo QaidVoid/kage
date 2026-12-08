@@ -679,11 +679,12 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     // Sends the draft, or steers the running turn when `steer` is set and
     // the agent advertises it. A built-in slash command runs in the client
     // first, as the egui shell's `run_builtin` did; the text stays when the
-    // command needed a session that is missing.
+    // command needed a session that is missing. A session another kage
+    // process records takes nothing, and the text stays.
     move |steer: bool| {
         let prompt = text.get().to_string();
         let trimmed = prompt.trim().to_owned();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || store.borrow().active_read_only().is_some() {
             return;
         }
         let mut cleared = true;
@@ -784,6 +785,9 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let placeholder = move || {
         let _ = placeholder_rows.get();
         let data = placeholder_store.borrow();
+        if let Some(reason) = data.active_read_only() {
+            return reason.to_owned();
+        }
         let running = data
             .active_session()
             .is_some_and(|session| session.running || session.in_turn);
@@ -988,7 +992,12 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     };
     let button_empty = {
         let text = button_text.clone();
-        move || text.get().to_string().trim().is_empty()
+        let store = button_store.clone();
+        let rows = button_rows.clone();
+        move || {
+            let _ = rows.get();
+            text.get().to_string().trim().is_empty() || store.borrow().active_read_only().is_some()
+        }
     };
     let stop_running = button_running.clone();
     let stop_empty = button_empty.clone();
@@ -1074,8 +1083,8 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     };
 
     // The send circle colors by its draft: the interrupt square while a run
-    // is in flight over an empty field, the dim arrow over an empty draft,
-    // and the accent circle over text.
+    // is in flight over an empty field, the dim arrow over an empty draft or
+    // a read-only session, and the accent circle over text.
     let send_bg = {
         let running = stop_running.clone();
         let empty = send_empty.clone();

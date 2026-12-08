@@ -667,6 +667,9 @@ impl Store {
             if let Change::AttemptDiscarded { id, removed } = change {
                 self.timings.discard_attempt(id, removed);
             }
+            if let Change::Released { id } = change {
+                self.reopen_released(id);
+            }
             if let Change::Transcript { id } = change
                 && self.active.as_deref() != Some(id.as_str())
                 && self
@@ -829,6 +832,23 @@ impl Store {
             .unwrap_or_else(|| self.cwd.clone());
         let (request, _) = self.client.load_session(&session, &cwd, &[], None);
         self.loads.insert(request, (session, true));
+    }
+
+    /// Loads session `id` again once the kage process that recorded it
+    /// let it go, so it is hosted here and takes prompts, and says so.
+    fn reopen_released(&mut self, id: &str) {
+        let cwd = self
+            .state()
+            .session(id)
+            .and_then(|session| session.cwd.clone())
+            .unwrap_or_else(|| self.cwd.clone());
+        let (request, _) = self.client.load_session(id, &cwd, &[], None);
+        self.loads.insert(request, (id.to_owned(), false));
+        let title = self.display_title(id);
+        self.notes.push(Note::new(
+            NoticeTone::Info,
+            format!("The other kage process closed \"{title}\", so it is open here now."),
+        ));
     }
 
     /// Lands the answer to the user's `session/new`: the session it
@@ -1789,6 +1809,13 @@ impl Store {
     #[must_use]
     pub fn draft(&self, session: &str) -> Option<&str> {
         self.state().draft(session)
+    }
+
+    /// Why the active session is read-only here, when another kage
+    /// process records it.
+    #[must_use]
+    pub fn active_read_only(&self) -> Option<&str> {
+        self.active_session()?.read_only.as_deref()
     }
 
     /// The external ACP agent that owns the active session, if any.
@@ -3265,6 +3292,44 @@ mod tests {
         assert!(
             store.fs_preview("s2").is_none(),
             "the answer carries the session that asked"
+        );
+    }
+
+    #[test]
+    fn a_session_another_kage_records_reads_until_released_then_reloads() {
+        let mut store = welcome_store();
+        store.set_active("rec-1");
+        let (load, ..) = requests(store.take_outgoing()).remove(0);
+        let notice = |kind: &str| Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({
+                "sessionId": "rec-1",
+                "update": {
+                    "sessionUpdate": "_kage/notice",
+                    "tone": "warn",
+                    "text": "held elsewhere",
+                    "kind": kind,
+                },
+            }),
+        };
+        store.absorb(notice(kage_client::wire::READ_ONLY_NOTICE_KIND));
+        store.absorb(Frame::Success {
+            id: load,
+            result: serde_json::json!({}),
+        });
+        assert_eq!(store.active_read_only(), Some("held elsewhere"));
+
+        store.absorb(notice(kage_client::wire::RELEASED_NOTICE_KIND));
+        assert_eq!(store.active_read_only(), None);
+        let sent = requests(store.take_outgoing());
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1, "session/load");
+        assert_eq!(sent[0].2["sessionId"], "rec-1");
+        assert!(
+            store
+                .take_notes()
+                .iter()
+                .any(|note| note.text.contains("open here now"))
         );
     }
 

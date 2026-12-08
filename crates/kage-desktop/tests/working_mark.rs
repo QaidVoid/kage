@@ -144,6 +144,7 @@ fn only_a_live_tail_thought_animates_and_new_chunks_keep_its_orbit() {
     update("agent_thought_chunk", "History without a server duration");
     let build = Rc::clone(&state);
     let (mut app, clock) = mount(move || transcript(&build).into_any());
+    app.frame();
     assert!(cat(app.frame().list).is_none());
     assert!(has_label(&app, "Thought for 1s"));
     assert_eq!(app.next_deadline(), None);

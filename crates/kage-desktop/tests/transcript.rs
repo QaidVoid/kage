@@ -10,6 +10,8 @@ use kage_desktop::ui::theme::theme_for;
 use kage_desktop::ui::transcript::transcript;
 use serde_json::{Value, json};
 use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::geometry::Point;
+use smudge::core::input::InputEvent;
 use smudge::core::semantics::SemanticsNode;
 use smudge::prelude::*;
 
@@ -44,11 +46,15 @@ fn mount() -> (App, Rc<AppState>) {
     (app, state)
 }
 
+/// Applies `value` and lets the view settle: the transcript list mounts
+/// rows once it has measured its viewport, a frame after it first lays
+/// out.
 fn update(app: &mut App, state: &AppState, value: Value) {
     state.apply_event(&Event::Frame(Frame::Notification {
         method: "session/update".to_owned(),
         params: json!({"sessionId": "test", "update": value}),
     }));
+    app.frame();
     app.frame();
 }
 
@@ -109,4 +115,66 @@ fn a_media_row_reports_invalid_base64_without_projecting_the_blob_as_text() {
     );
     node(&app, "image/png: invalid base64 data");
     assert_eq!(state.lines(), vec!["Media (image/png)"]);
+}
+
+#[test]
+fn scrolling_to_the_top_of_a_windowed_load_brings_the_older_page_in_place() {
+    let (mut app, state) = mount();
+    for turn in 0..30 {
+        update(
+            &mut app,
+            &state,
+            json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": format!("prompt {turn}")}}),
+        );
+        text(&mut app, &state, &format!("reply {turn}"));
+    }
+    update(
+        &mut app,
+        &state,
+        json!({"sessionUpdate": "session_info_update", "historyCursor": 10, "historyEnd": 70}),
+    );
+    let _ = state.store.borrow_mut().take_outgoing();
+
+    app.handle_event(InputEvent::PointerMoved {
+        position: Point { x: 400.0, y: 300.0 },
+    });
+    app.handle_event(InputEvent::Wheel {
+        delta: Point {
+            x: 0.0,
+            y: -100_000.0,
+        },
+    });
+    for _ in 0..4 {
+        app.frame();
+    }
+    let asked = state
+        .store
+        .borrow_mut()
+        .take_outgoing()
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, params } if method == "_kage/session/history" => {
+                Some((id, params))
+            }
+            _ => None,
+        })
+        .expect("reaching the top asks for the older page");
+    assert_eq!(asked.1["cursor"], 10);
+    let before = node(&app, "prompt 0").bounds;
+
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: asked.0,
+        result: json!({"updates": [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "older prompt"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "older reply"}},
+        ]}),
+    }));
+    app.frame();
+    app.frame();
+    assert_eq!(
+        node(&app, "prompt 0").bounds.y0,
+        before.y0,
+        "the rows in view stay where they were"
+    );
+    assert_eq!(state.lines()[..2], ["older prompt", "older reply"]);
 }

@@ -14,6 +14,14 @@ session.
 - To install the desktop app, see [desktop client](/guide/install#desktop-client).
 - To serve the browser client, see [web client](/editors/remote#web-client).
 
+## long sessions
+
+Opening a session shows its latest 256 transcript items, so a long
+session opens at once. Scrolling up to the top brings the next older
+256 above what is on screen without moving it, until the start of the
+session. The transcript draws only the rows near the view, so memory
+stays with what is on screen rather than the session's length.
+
 ## settings
 
 Settings opens from the gear at the bottom of the sidebar. Its pages:

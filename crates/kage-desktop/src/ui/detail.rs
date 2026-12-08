@@ -152,6 +152,12 @@ impl FoldState {
         }
     }
 
+    /// Moves every opened row down by `count`, for an older page that
+    /// landed before the rows.
+    fn shift(&mut self, count: usize) {
+        self.expanded = self.expanded.drain().map(|key| key + count).collect();
+    }
+
     /// Closes every row.
     pub fn fold_all(&mut self) {
         self.all_open = false;
@@ -213,6 +219,19 @@ pub struct AgentJump {
 }
 
 impl DetailState {
+    /// Moves every row index these signals hold down by `count`, for an
+    /// older page of `count` items that landed before the rows.
+    pub fn shift(&self, count: usize) {
+        self.fold.update(|fold| fold.shift(count));
+        let down = |row: &mut Option<usize>| {
+            if let Some(row) = row {
+                *row += count;
+            }
+        };
+        self.revise_open.update(down);
+        self.cursor.update(down);
+    }
+
     /// Creates the signals one transcript's detail rows read.
     #[must_use]
     pub fn new() -> Self {

@@ -7,7 +7,7 @@
 //! the transcript overflows its view and the gutter beside the centered
 //! column has room for it, so it never covers a row.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use kage_client::wire::{NoticeTone, ToolCallStatus};
@@ -16,7 +16,7 @@ use smudge::core::input::{ButtonEvent, Handled};
 use smudge::core::style::Edges;
 use smudge::core::widget::Widget;
 use smudge::prelude::*;
-use smudge::widgets::{Painter, canvas};
+use smudge::widgets::{ListScroll, Painter, canvas};
 
 use super::StoreCell;
 use super::kage_palette::{
@@ -112,61 +112,84 @@ pub fn mark(session: &Session, index: usize) -> Option<(Mark, String)> {
     }
 }
 
-/// Where the transcript's rows land and how its scroll view frames them,
-/// as the layout last reported, in the scroll content's paint coordinates.
+/// The transcript list's items in order: each one's place in the load,
+/// which older pages do not move and its height is keyed by, and its
+/// index in the session.
+pub type Entries = Rc<[(i64, usize)]>;
+
+/// Where the transcript's entries land in its virtual list and how its
+/// view frames them. A row the list never mounted counts at the list's
+/// estimate until it shows, and a measured height stays after the row
+/// unmounts, so the miniature covers the whole transcript.
 #[derive(Clone)]
 pub struct Geometry {
-    rows: RwSignal<BTreeMap<usize, (f32, f32)>>,
-    content: RwSignal<Rect>,
+    heights: RwSignal<HashMap<i64, f32>>,
+    estimate: f32,
     view: RwSignal<Rect>,
     strip: RwSignal<Rect>,
-}
-
-impl Default for Geometry {
-    /// An empty record, filled as the tracked nodes lay out.
-    fn default() -> Self {
-        Self {
-            rows: RwSignal::new(BTreeMap::new()),
-            content: RwSignal::new(Rect::default()),
-            view: RwSignal::new(Rect::default()),
-            strip: RwSignal::new(Rect::default()),
-        }
-    }
+    scroll: ListScroll,
 }
 
 impl Geometry {
-    /// Records where the row of item `index` lands, until the row goes.
-    pub fn track_row(&self, index: usize, row: Element<Panel>) -> Element<Panel> {
-        let rows = self.rows.clone();
-        Owner::on_cleanup({
-            let rows = rows.clone();
-            move || rows.update(|rows| _ = rows.remove(&index))
-        });
+    /// An empty record for a list that estimates an unmeasured row at
+    /// `estimate` and scrolls through `scroll`.
+    #[must_use]
+    pub fn new(estimate: f32, scroll: ListScroll) -> Self {
+        Self {
+            heights: RwSignal::new(HashMap::new()),
+            estimate,
+            view: RwSignal::new(Rect::default()),
+            strip: RwSignal::new(Rect::default()),
+            scroll,
+        }
+    }
+
+    /// Forgets every measured height, for a transcript of another
+    /// session, whose places name other items.
+    pub fn clear(&self) {
+        if self.heights.read(|heights| !heights.is_empty()) {
+            self.heights.set(HashMap::new());
+        }
+    }
+
+    /// Records the height of the row of the item at `place` in the load
+    /// whenever it lays out.
+    pub fn track_row(&self, place: i64, row: Element<Panel>) -> Element<Panel> {
+        let heights = self.heights.clone();
         row.on_layout(move |rect| {
-            let span = (rect.y0, rect.y1);
-            if rows.read(|rows| rows.get(&index) != Some(&span)) {
-                rows.update(|rows| _ = rows.insert(index, span));
+            let height = rect.height();
+            if heights.read(|heights| heights.get(&place) != Some(&height)) {
+                heights.update(|heights| _ = heights.insert(place, height));
             }
         })
     }
 
-    /// Records where the scroll content lands.
-    pub fn track_content(&self, content: Element<Panel>) -> Element<Panel> {
-        let signal = self.content.clone();
-        content.on_layout(move |rect| signal.set(rect))
-    }
-
-    /// Records the scroll view's own box.
+    /// Records the list view's own box.
     pub fn track_view<W: Widget>(&self, view: Element<W>) -> Element<W> {
         let signal = self.view.clone();
         view.on_layout(move |rect| signal.set(rect))
     }
 
+    /// Where each item of `entries` starts and ends in the list's content.
+    fn spans(&self, entries: &[(i64, usize)]) -> Vec<(usize, f32, f32)> {
+        self.heights.read(|heights| {
+            let mut top = 0.0;
+            entries
+                .iter()
+                .map(|(place, index)| {
+                    let height = heights.get(place).copied().unwrap_or(self.estimate);
+                    top += height;
+                    (*index, top - height, top)
+                })
+                .collect()
+        })
+    }
+
     /// The content's height and the view's, or `None` while the content
     /// fits the view, which leaves nothing to navigate.
     fn extents(&self) -> Option<(f32, f32)> {
-        let content = self.content.get().height();
-        let view = self.view.get().height();
+        let content = self.scroll.extent();
+        let view = self.scroll.viewport();
         (content > view + 1.0 && view > 0.0).then_some((content, view))
     }
 
@@ -178,7 +201,7 @@ impl Geometry {
 
     /// The minimap's scale from content pixels to its own.
     fn scale(&self) -> f32 {
-        let content = self.content.get().height();
+        let content = self.scroll.extent();
         if content > 0.0 {
             (self.strip.get().height() / content).min(MAX_SCALE)
         } else {
@@ -186,46 +209,33 @@ impl Geometry {
         }
     }
 
-    /// Where the row of item `index` starts and ends in the content.
-    fn span(&self, index: usize) -> Option<(f32, f32)> {
-        let top = self.content.get().y0;
-        self.rows
-            .read(|rows| rows.get(&index).copied())
-            .map(|(y0, y1)| (y0 - top, y1 - top))
-    }
-}
-
-/// The handles the minimap moves the transcript through.
-#[derive(Clone)]
-pub struct Scroll {
-    /// The view's offset, in content pixels.
-    pub offset: RwSignal<f32>,
-    /// Whether the view follows the end.
-    pub following: RwSignal<bool>,
-}
-
-impl Scroll {
     /// Centers the view on the content point `y`, or follows the end when
     /// that lands past it.
-    fn center_on(&self, y: f32, content: f32, view: f32) {
+    fn center_on(&self, y: f32, following: &RwSignal<bool>) {
+        let Some((content, view)) = self.extents() else {
+            return;
+        };
         let end = (content - view).max(0.0);
         let target = (y - view / 2.0).clamp(0.0, end);
         if target >= end - 1.0 {
-            self.following.set(true);
+            following.set(true);
         } else {
-            self.following.set(false);
-            self.offset.set(target);
+            following.set(false);
+            self.scroll.seek(target);
         }
     }
 }
 
-/// The minimap over the transcript's right gutter. `tick` bumps when the
-/// store changes, so the marks and the preference follow it.
+/// The minimap over the transcript's right gutter, drawing `entries` and
+/// moving the list through `geometry`. `following` is the list's follow
+/// signal, and `tick` bumps when the store changes, so the marks and the
+/// preference follow it.
 pub fn minimap(
     geometry: &Geometry,
+    entries: Memo<EntriesRef>,
     store: &Rc<StoreCell>,
     tick: RwSignal<u64>,
-    scroll: &Scroll,
+    following: RwSignal<bool>,
 ) -> Element<Panel> {
     let shows = {
         let geometry = geometry.clone();
@@ -236,15 +246,16 @@ pub fn minimap(
             store.borrow().prefs().rail && geometry.fits() && geometry.extents().is_some()
         }
     };
+    let spans = {
+        let geometry = geometry.clone();
+        Memo::new(move || Spans(Rc::from(entries.with(|entries| geometry.spans(&entries.0)))))
+    };
     let seek = {
         let geometry = geometry.clone();
-        let scroll = scroll.clone();
         move |event: ButtonEvent| {
             let scale = geometry.scale();
-            if let Some((content, view)) = geometry.extents()
-                && scale > 0.0
-            {
-                scroll.center_on(event.position.y / scale, content, view);
+            if scale > 0.0 {
+                geometry.center_on(event.position.y / scale, &following);
             }
         }
     };
@@ -271,20 +282,36 @@ pub fn minimap(
             Handled::Yes
         })
         .on_button_move(seek)
-        .child(miniature(geometry, store, scroll.offset.clone(), hovered))
-        .child(marks(geometry, store, tick))
+        .child(miniature(geometry, &spans, store, hovered))
+        .child(marks(geometry, &spans, store, tick))
 }
+
+/// The transcript list's entries, compared by identity, so a memo that
+/// holds them changes once per rebuild without comparing every entry.
+#[derive(Clone)]
+pub struct EntriesRef(pub Entries);
+
+impl PartialEq for EntriesRef {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Where each drawn item starts and ends in the list's content.
+#[derive(Clone, PartialEq)]
+struct Spans(Rc<[(usize, f32, f32)]>);
 
 /// The canvas that draws the rows in miniature and shades the part on
 /// screen, more strongly while `hovered`.
 fn miniature(
     geometry: &Geometry,
+    spans: &Memo<Spans>,
     store: &Rc<StoreCell>,
-    offset: RwSignal<f32>,
     hovered: RwSignal<bool>,
 ) -> AnyElement {
     let geometry = geometry.clone();
     let store = Rc::clone(store);
+    let spans = spans.clone();
     canvas(move |painter| {
         let theme = painter.theme().clone();
         let width = painter.size().width;
@@ -295,29 +322,30 @@ fn miniature(
         let rows: Vec<(usize, f32, f32, bool)> = {
             let data = store.borrow();
             let session = data.active_session();
-            geometry.rows.read(|rows| {
-                rows.iter()
-                    .map(|(index, (y0, y1))| {
+            spans.with(|spans| {
+                spans
+                    .0
+                    .iter()
+                    .map(|&(index, y0, y1)| {
                         let user = session.is_some_and(|session| {
-                            matches!(session.items.get(*index), Some(TranscriptItem::User { .. }))
+                            matches!(session.items.get(index), Some(TranscriptItem::User { .. }))
                         });
-                        (*index, *y0, *y1, user)
+                        (index, y0, y1, user)
                     })
                     .collect()
             })
         };
-        let top = geometry.content.get().y0;
         for (index, y0, y1, user) in rows {
-            let (y, h) = ((y0 - top) * scale, (y1 - y0) * scale);
+            let (y, h) = (y0 * scale, (y1 - y0) * scale);
             if user {
                 draw_bubble(painter, &theme, y, h);
             } else {
                 draw_lines(painter, &theme, index, y, h);
             }
         }
-        let content = geometry.content.get().height() * scale;
+        let content = geometry.scroll.extent() * scale;
         let frame_h = (view * scale).max(FRAME_MIN).min(content);
-        let frame_y = (offset.get() * scale).clamp(0.0, content - frame_h);
+        let frame_y = (geometry.scroll.offset() * scale).clamp(0.0, content - frame_h);
         let shade = if hovered.get() { 0.9 } else { 0.45 };
         painter.fill_rect(
             Rect::new(0.0, frame_y, width, frame_y + frame_h),
@@ -362,30 +390,38 @@ fn draw_lines(painter: &mut Painter, theme: &Theme, index: usize, y: f32, h: f32
 }
 
 /// The marks, each a target with its tooltip at its row's top.
-fn marks(geometry: &Geometry, store: &Rc<StoreCell>, tick: RwSignal<u64>) -> AnyElement {
+fn marks(
+    geometry: &Geometry,
+    spans: &Memo<Spans>,
+    store: &Rc<StoreCell>,
+    tick: RwSignal<u64>,
+) -> AnyElement {
     let source = {
         let store = Rc::clone(store);
-        let rows = geometry.rows.clone();
+        let spans = spans.clone();
         move || {
             tick.get();
             let data = store.borrow();
             let Some(session) = data.active_session() else {
                 return Vec::new();
             };
-            rows.read(|rows| {
-                rows.keys()
-                    .filter_map(|index| {
-                        mark(session, *index).map(|(kind, text)| (*index, kind, text))
+            spans.with(|spans| {
+                spans
+                    .0
+                    .iter()
+                    .filter_map(|&(index, _, _)| {
+                        mark(session, index).map(|(kind, text)| (index, kind, text))
                     })
                     .collect::<Vec<_>>()
             })
         }
     };
     let geometry = geometry.clone();
+    let spans = spans.clone();
     for_each(
         source,
         |(index, kind, text)| (*index, *kind, text.clone()),
-        move |(index, kind, text)| mark_target(&geometry, index, kind, text),
+        move |(index, kind, text)| mark_target(&geometry, &spans, index, kind, text),
     )
     .absolute()
     .inset(Edges::all(px(0.0)))
@@ -393,15 +429,28 @@ fn marks(geometry: &Geometry, store: &Rc<StoreCell>, tick: RwSignal<u64>) -> Any
 }
 
 /// One mark's pointer target, centered on its row's top, with its bar.
-fn mark_target(geometry: &Geometry, index: usize, kind: Mark, text: String) -> AnyElement {
+fn mark_target(
+    geometry: &Geometry,
+    spans: &Memo<Spans>,
+    index: usize,
+    kind: Mark,
+    text: String,
+) -> AnyElement {
     let (height, color, radius) = mark_shape(kind);
     let place = {
         let geometry = geometry.clone();
+        let spans = spans.clone();
         move || {
             let scale = geometry.scale();
-            let y = geometry.span(index).map_or(0.0, |(y0, _)| y0 * scale);
+            let top = spans.with(|spans| {
+                spans
+                    .0
+                    .iter()
+                    .find(|(at, _, _)| *at == index)
+                    .map_or(0.0, |(_, y0, _)| *y0)
+            });
             Edges {
-                top: px(y - MARK_HIT / 2.0),
+                top: px(top * scale - MARK_HIT / 2.0),
                 right: px(0.0),
                 bottom: Length::Auto,
                 left: px(0.0),

@@ -27,12 +27,14 @@ pub(crate) fn markdown_options() -> MarkdownOptions {
 }
 use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily};
+use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
 
 use super::StoreCell;
 use super::brand;
 use super::bridge::{AppState, TranscriptRow};
 use super::detail::{self, TodoState, todos_of_call};
 use super::images;
+use super::minimap::EntriesRef;
 use super::tool_output::{self, ToolJumps};
 use crate::timing::SessionTimes;
 
@@ -118,224 +120,381 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                 }
             },
         )))
-        .child({
-            // Tail-follow: a new row keeps the view pinned to the
-            // end until the user scrolls up, then the scrollbar's
-            // own position holds until they return.
-            let following = RwSignal::new(true);
-            let offset = RwSignal::new(0.0_f32);
-            let geometry = super::minimap::Geometry::default();
-            let rows_view = for_each(
-                {
-                    let store = Rc::clone(&state.store);
-                    let versions = RefCell::new(RowVersions::default());
-                    move || {
-                        let data = store.borrow();
-                        let mut versions = versions.borrow_mut();
-                        let session = data.active_session();
-                        let times = session.and_then(|s| data.timings(&s.id));
-                        versions.follow(session);
-                        rows.with(|rows| {
-                            rows.iter()
-                                .enumerate()
-                                .filter(|(index, _)| {
-                                    session.is_none_or(|session| {
-                                        !draws_nothing(session, *index, times)
-                                    })
-                                })
-                                .map(|(index, row)| {
-                                    let version = session.map_or(0, |session| {
-                                        versions.key(session, index, row, times)
-                                    });
-                                    (index, row.clone(), version)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                    }
-                },
-                |(index, _, version)| (*index, *version),
-                {
-                    let store = Rc::clone(&state.store);
-                    let rows_signal = state.transcript_rows.clone();
-                    let lines_signal = state.transcript_lines.clone();
-                    let detail = detail.clone();
-                    let matches = find_matches.clone();
-                    let current = find_current.clone();
-                    let actions = UserActions {
-                        store: Rc::clone(&state.store),
-                        composer: state.composer_text.clone(),
-                        rewind_open: state.rewind_dialog_open.clone(),
-                        rewind_index: state.rewind_index.clone(),
-                        fold: detail.fold.clone(),
-                    };
-                    let jumps = ToolJumps {
-                        store: Rc::clone(&state.store),
-                        open: state.workbench_open.clone(),
-                        tab: state.workbench_tab.clone(),
-                        selected: state.workbench_selected.clone(),
-                    };
-                    let geometry = geometry.clone();
-                    move |(index, item, _version)| {
-                        let tint = {
-                            let matches = matches.clone();
-                            let current = current.clone();
-                            move || {
-                                matches.with(|matches| {
-                                    if super::find::is_current(matches, current.get(), index) {
-                                        ColorToken::SURFACE_SELECTED.into()
-                                    } else if super::find::is_match(matches, index) {
-                                        ColorToken::SURFACE_HOVER.into()
-                                    } else {
-                                        Color::TRANSPARENT.into()
-                                    }
-                                })
-                            }
-                        };
-                        let reveal = {
-                            let matches = matches.clone();
-                            let current = current.clone();
-                            move || {
-                                matches.with(|matches| {
-                                    super::find::is_current(matches, current.get(), index)
-                                        .then_some(smudge::core::geometry::Rect::new(
-                                            0.0, 0.0, 1.0, 1.0,
-                                        ))
-                                })
-                            }
-                        };
-                        if let Some(detail_row) = detail::row_for_item(
-                            &store,
-                            &rows_signal,
-                            &lines_signal,
-                            &detail,
-                            index,
-                        ) {
-                            return geometry
-                                .track_row(
-                                    index,
-                                    panel()
-                                        .width(pct(100.0))
-                                        .reveal(reveal)
-                                        .background(tint)
-                                        .child(detail_row),
-                                )
-                                .into_any();
-                        }
-                        let data = store.borrow();
-                        let media = media_entries(&data, index);
-                        let media_only = is_media_item(&data, index);
-                        let session = data.active_session();
-                        let times = session.and_then(|session| data.timings(&session.id));
-                        let mut body = column().grow(1.0).gap(Size {
-                            width: 0.0,
-                            height: 6.0,
-                        });
-                        if !media_only {
-                            if let Some(session) =
-                                session.filter(|session| index < session.items.len())
-                            {
-                                body = body.child(row_body(
-                                    session,
-                                    &item,
-                                    times,
-                                    index,
-                                    Some(&actions),
-                                    &actions.fold,
-                                    Some(&jumps),
-                                ));
-                            } else {
-                                body = body.child(match item {
-                                    TranscriptRow::Plain(text) => panel()
-                                        .width(pct(100.0))
-                                        .column()
-                                        .child(label(text))
-                                        .into_any(),
-                                    TranscriptRow::Markdown(source) => panel()
-                                        .width(pct(100.0))
-                                        .column()
-                                        .child(markdown_blocks(&source, markdown_options()))
-                                        .into_any(),
-                                });
-                            }
-                        }
-                        for (mime, data) in media {
-                            body = body.child(media_view(mime, data));
-                        }
-                        // Detail rows carry their own rail; a plain row
-                        // gets one here so the vim cursor marks it too.
-                        let marked = row()
-                            .width(pct(100.0))
-                            .gap(Size {
-                                width: 4.0,
-                                height: 0.0,
-                            })
-                            .align_items(Align::Start)
-                            .child(detail::cursor_rail(detail.cursor.clone(), index))
-                            .child(body);
-                        geometry
-                            .track_row(
-                                index,
-                                panel()
-                                    .width(pct(100.0))
-                                    .reveal(reveal)
-                                    .background(tint)
-                                    .child(marked),
-                            )
-                            .into_any()
-                    }
-                },
-            )
-            .column()
-            .width(pct(100.0))
-            .max_width(px(super::bridge::CONTENT_W))
-            .gap(Size {
-                width: 0.0,
-                height: 6.0,
-            });
-            let view = geometry
-                .track_view(
-                    scroll(
-                        geometry.track_content(
-                            column()
-                                .width(pct(100.0))
-                                .padding_xy(Size {
-                                    width: 12.0,
-                                    height: 0.0,
-                                })
-                                .align_items(Align::Center)
-                                .child(rows_view)
-                                .child(working_row(state)),
-                        ),
-                    )
-                    .offset(offset.clone())
-                    .follow_end(following.clone()),
-                )
-                .width(pct(100.0))
-                .height(pct(100.0));
-            let map = super::minimap::minimap(
-                &geometry,
-                &state.store,
-                state.engine_tick.clone(),
-                &super::minimap::Scroll { offset, following },
-            );
-            panel()
-                .width(pct(100.0))
-                .grow(1.0)
-                .min_height(px(0.0))
-                .child(view)
-                .child(map)
-        })
+        .child(rows_view(
+            state,
+            &rows,
+            &detail,
+            &find_matches,
+            &find_current,
+        ))
         .child(centered(label(move || {
             let lines = stream_lines.get();
             lines.last().cloned().unwrap_or_default()
         })))
 }
 
+/// The height the transcript list gives a row it has not measured yet.
+const ROW_ESTIMATE: f32 = 56.0;
+
+/// One entry of the transcript's virtual list.
+#[derive(Clone)]
+enum Entry {
+    /// Item `index` of the active session, `stable` across older pages
+    /// and redrawn when `version` changes.
+    Item {
+        index: usize,
+        stable: i64,
+        row: TranscriptRow,
+        version: u64,
+    },
+    /// The working row at the end, shown while a run goes on.
+    Working,
+}
+
+/// What the transcript list keys an entry by: an item's place and the
+/// version of its look, so a changed item draws anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum EntryKey {
+    Item(i64, u64),
+    Working,
+}
+
+impl Entry {
+    fn key(&self) -> EntryKey {
+        match self {
+            Self::Item {
+                stable, version, ..
+            } => EntryKey::Item(*stable, *version),
+            Self::Working => EntryKey::Working,
+        }
+    }
+
+    fn place(&self) -> Option<(i64, usize)> {
+        match self {
+            Self::Item { index, stable, .. } => Some((*stable, *index)),
+            Self::Working => None,
+        }
+    }
+}
+
+/// The transcript list's entries, compared by identity, so the memo that
+/// holds them wakes its readers once per rebuild.
+#[derive(Clone)]
+struct EntryList(Rc<[Entry]>);
+
+impl PartialEq for EntryList {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The transcript's rows as a virtual list that mounts only the rows near
+/// its view, with the minimap over its gutter.
+///
+/// The list follows the end until the user scrolls up, then holds its
+/// place by the row in view. Within a view's height of the top, it asks
+/// for the older page, which lands above the rows without moving them.
+/// The find bar's current match is brought into view through the list.
+fn rows_view(
+    state: &AppState,
+    rows: &RwSignal<Vec<TranscriptRow>>,
+    detail: &detail::DetailState,
+    find_matches: &RwSignal<Vec<usize>>,
+    find_current: &RwSignal<usize>,
+) -> Element<Panel> {
+    let following = RwSignal::new(true);
+    let scroll = ListScroll::new();
+    let geometry = super::minimap::Geometry::new(ROW_ESTIMATE, scroll.clone());
+    let entries = {
+        let store = Rc::clone(&state.store);
+        let rows = rows.clone();
+        let versions = RefCell::new(RowVersions::default());
+        let geometry = geometry.clone();
+        Memo::new(move || {
+            let data = store.borrow();
+            let mut versions = versions.borrow_mut();
+            let session = data.active_session();
+            if versions.session.as_deref() != session.map(|session| session.id.as_str()) {
+                geometry.clear();
+            }
+            let times = session.and_then(|s| data.timings(&s.id));
+            versions.follow(session);
+            let prepended = session.map_or(0, |session| session.prepended);
+            let mut list = Vec::new();
+            rows.with(|rows| {
+                list.extend(
+                    rows.iter()
+                        .enumerate()
+                        .filter(|(index, _)| {
+                            session.is_none_or(|session| !draws_nothing(session, *index, times))
+                        })
+                        .map(|(index, row)| Entry::Item {
+                            index,
+                            stable: stable_place(index, prepended),
+                            row: row.clone(),
+                            version: session
+                                .map_or(0, |session| versions.key(session, index, row, times)),
+                        }),
+                );
+            });
+            list.push(Entry::Working);
+            EntryList(Rc::from(list))
+        })
+    };
+    let reveal = RwSignal::new(None::<EntryKey>);
+    {
+        let entries = entries.clone();
+        let matches = find_matches.clone();
+        let current = find_current.clone();
+        let reveal = reveal.clone();
+        RenderEffect::new(move || {
+            let Some(target) = matches.with(|matches| matches.get(current.get()).copied()) else {
+                return;
+            };
+            let key = entries.with(|entries| {
+                entries.0.iter().find_map(|entry| match entry {
+                    Entry::Item { index, .. } if *index == target => Some(entry.key()),
+                    _ => None,
+                })
+            });
+            if key.is_some() {
+                reveal.set(key);
+            }
+        });
+    }
+    let near_top = {
+        let scroll = scroll.clone();
+        let store = Rc::clone(&state.store);
+        let entries = entries.clone();
+        Memo::new(move || {
+            entries.with(|_| ());
+            let older = store
+                .borrow()
+                .active_session()
+                .is_some_and(|session| session.older.is_some());
+            older && scroll.viewport() > 0.0 && scroll.offset() < scroll.viewport()
+        })
+    };
+    {
+        let store = Rc::clone(&state.store);
+        let near_top = near_top.clone();
+        RenderEffect::new(move || {
+            if near_top.get() {
+                let store = Rc::clone(&store);
+                smudge::core::timer::after(Duration::ZERO, move || store.borrow_mut().load_older());
+            }
+        });
+    }
+    let build = row_builder(state, detail, find_matches, find_current, &geometry);
+    let list = virtual_list_keyed_with_scroll(
+        {
+            let entries = entries.clone();
+            move || entries.with(|entries| Rc::clone(&entries.0))
+        },
+        Entry::key,
+        ROW_ESTIMATE,
+        build,
+        Some(reveal),
+        &scroll,
+    )
+    .follow_end(following.clone())
+    .width(pct(100.0))
+    .height(pct(100.0));
+    let view = geometry.track_view(list);
+    let places = Memo::new(move || {
+        EntriesRef(entries.with(|entries| {
+            entries
+                .0
+                .iter()
+                .filter_map(Entry::place)
+                .collect::<Rc<[_]>>()
+        }))
+    });
+    let loading = row()
+        .absolute()
+        .inset(smudge::core::style::Edges {
+            top: px(8.0),
+            right: px(0.0),
+            bottom: Length::Auto,
+            left: px(0.0),
+        })
+        .justify_content(Justify::Center)
+        .hidden(move || !near_top.get())
+        .child(
+            label("Loading earlier messages")
+                .text_size(12.0)
+                .text_color(ColorToken::TEXT_MUTED),
+        );
+    let map = super::minimap::minimap(
+        &geometry,
+        places,
+        &state.store,
+        state.engine_tick.clone(),
+        following,
+    );
+    panel()
+        .width(pct(100.0))
+        .grow(1.0)
+        .min_height(px(0.0))
+        .child(view)
+        .child(loading)
+        .child(map)
+}
+
+/// Item `index`'s place in the load, which stays the same when `prepended`
+/// grows by the items an older page put before it.
+fn stable_place(index: usize, prepended: usize) -> i64 {
+    let index = i64::try_from(index).unwrap_or(i64::MAX);
+    index.saturating_sub(i64::try_from(prepended).unwrap_or(i64::MAX))
+}
+
+/// `child` as one row of the transcript list: in the centered column, as
+/// wide as the content measure allows, with the gap under it.
+fn list_row(child: impl IntoElement) -> Element<Panel> {
+    column()
+        .width(pct(100.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 0.0,
+            right: 12.0,
+            bottom: 6.0,
+            left: 12.0,
+        })
+        .align_items(Align::Center)
+        .child(
+            column()
+                .width(pct(100.0))
+                .max_width(px(super::bridge::CONTENT_W))
+                .child(child),
+        )
+}
+
+/// The builder the transcript list mounts each entry with.
+fn row_builder(
+    state: &AppState,
+    detail: &detail::DetailState,
+    find_matches: &RwSignal<Vec<usize>>,
+    find_current: &RwSignal<usize>,
+    geometry: &super::minimap::Geometry,
+) -> impl Fn(&Entry) -> AnyElement + use<> {
+    let store = Rc::clone(&state.store);
+    let rows_signal = state.transcript_rows.clone();
+    let lines_signal = state.transcript_lines.clone();
+    let detail = detail.clone();
+    let matches = find_matches.clone();
+    let current = find_current.clone();
+    let actions = UserActions {
+        store: Rc::clone(&state.store),
+        composer: state.composer_text.clone(),
+        rewind_open: state.rewind_dialog_open.clone(),
+        rewind_index: state.rewind_index.clone(),
+        fold: detail.fold.clone(),
+    };
+    let jumps = ToolJumps {
+        store: Rc::clone(&state.store),
+        open: state.workbench_open.clone(),
+        tab: state.workbench_tab.clone(),
+        selected: state.workbench_selected.clone(),
+    };
+    let geometry = geometry.clone();
+    let tick = state.engine_tick.clone();
+    move |entry: &Entry| match entry {
+        Entry::Working => list_row(working_row(&store, tick.clone())).into_any(),
+        Entry::Item {
+            index,
+            stable,
+            row: item,
+            ..
+        } => {
+            let index = *index;
+            let tint = {
+                let matches = matches.clone();
+                let current = current.clone();
+                move || {
+                    matches.with(|matches| {
+                        if super::find::is_current(matches, current.get(), index) {
+                            ColorToken::SURFACE_SELECTED.into()
+                        } else if super::find::is_match(matches, index) {
+                            ColorToken::SURFACE_HOVER.into()
+                        } else {
+                            Color::TRANSPARENT.into()
+                        }
+                    })
+                }
+            };
+            let place = *stable;
+            if let Some(detail_row) =
+                detail::row_for_item(&store, &rows_signal, &lines_signal, &detail, index)
+            {
+                return geometry
+                    .track_row(
+                        place,
+                        list_row(panel().width(pct(100.0)).background(tint).child(detail_row)),
+                    )
+                    .into_any();
+            }
+            let data = store.borrow();
+            let media = media_entries(&data, index);
+            let media_only = is_media_item(&data, index);
+            let session = data.active_session();
+            let times = session.and_then(|session| data.timings(&session.id));
+            let mut body = column().grow(1.0).gap(Size {
+                width: 0.0,
+                height: 6.0,
+            });
+            if !media_only {
+                if let Some(session) = session.filter(|session| index < session.items.len()) {
+                    body = body.child(row_body(
+                        session,
+                        item,
+                        times,
+                        index,
+                        Some(&actions),
+                        &actions.fold,
+                        Some(&jumps),
+                    ));
+                } else {
+                    body = body.child(match item {
+                        TranscriptRow::Plain(text) => panel()
+                            .width(pct(100.0))
+                            .column()
+                            .child(label(text.clone()))
+                            .into_any(),
+                        TranscriptRow::Markdown(source) => panel()
+                            .width(pct(100.0))
+                            .column()
+                            .child(markdown_blocks(source, markdown_options()))
+                            .into_any(),
+                    });
+                }
+            }
+            for (mime, data) in media {
+                body = body.child(media_view(mime, data));
+            }
+            // Detail rows carry their own rail; a plain row
+            // gets one here so the vim cursor marks it too.
+            let marked = row()
+                .width(pct(100.0))
+                .gap(Size {
+                    width: 4.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Start)
+                .child(detail::cursor_rail(detail.cursor.clone(), index))
+                .child(body);
+            geometry
+                .track_row(
+                    place,
+                    list_row(panel().width(pct(100.0)).background(tint).child(marked)),
+                )
+                .into_any()
+        }
+    }
+}
+
 /// The row at the end of the transcript while a run goes on with nothing
 /// on screen moving: the working cat and what the run is doing.
-fn working_row(state: &AppState) -> impl IntoElement + use<> {
-    let store = Rc::clone(&state.store);
-    let tick = state.engine_tick.clone();
+fn working_row(store: &Rc<StoreCell>, tick: RwSignal<u64>) -> impl IntoElement + use<> {
+    let store = Rc::clone(store);
     for_each(
         move || {
             tick.get();
@@ -425,21 +584,30 @@ fn centered(child: impl IntoElement) -> Element<Panel> {
 
 /// Exact item comparison avoids serializing the entire transcript for a key.
 /// In the headless probe, formatting a 2 MiB media row on each text update
-/// added tens of milliseconds to reconciliation in a debug build.
+/// added tens of milliseconds to reconciliation in a debug build. The
+/// versions move with the rows when an older page lands before them, so a
+/// row keeps its key and the list keeps its place.
 #[derive(Default)]
 struct RowVersions {
     session: Option<String>,
-    items: Vec<(RowShape, u64)>,
+    items: Vec<Option<(RowShape, u64)>>,
+    prepended: usize,
     next: u64,
 }
 
 impl RowVersions {
     fn follow(&mut self, session: Option<&Session>) {
         let id = session.map(|session| session.id.as_str());
-        if self.session.as_deref() != id {
+        let prepended = session.map_or(0, |session| session.prepended);
+        if self.session.as_deref() != id || prepended < self.prepended {
             self.session = id.map(str::to_owned);
             self.items.clear();
+            self.prepended = 0;
         }
+        let landed = prepended - self.prepended;
+        self.items
+            .splice(0..0, std::iter::repeat_with(|| None).take(landed));
+        self.prepended = prepended;
         self.items
             .truncate(session.map_or(0, |session| session.items.len()));
     }
@@ -460,7 +628,7 @@ impl RowVersions {
             }
             _ => None,
         };
-        if let Some((shown, key)) = self.items.get(index)
+        if let Some(Some((shown, key))) = self.items.get(index)
             && shown.matches(row, item, thinking)
         {
             return *key;
@@ -471,10 +639,11 @@ impl RowVersions {
             (TranscriptRow::Markdown(source), _) => RowShape::Markdown(Rc::clone(source)),
             (TranscriptRow::Plain(_), _) => RowShape::Item(Box::new(item.clone())),
         };
-        let entry = (shape, self.next);
+        let entry = Some((shape, self.next));
         if let Some(slot) = self.items.get_mut(index) {
             *slot = entry;
         } else {
+            self.items.resize_with(index, || None);
             self.items.push(entry);
         }
         self.next

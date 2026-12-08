@@ -7,7 +7,7 @@
 //! handlers, so no view keeps a borrow across a frame.
 
 use super::StoreCell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -242,6 +242,10 @@ pub struct AppState {
     pub transcript_lines: RwSignal<Vec<String>>,
     /// The rows the transcript view draws, with assistant text as Markdown.
     pub transcript_rows: RwSignal<Vec<TranscriptRow>>,
+    /// How many items older pages had put before the active session's
+    /// loaded ones when the rows were last drawn, so the next refresh
+    /// moves what it keeps by row past the pages that landed since.
+    transcript_prepended: Rc<Cell<usize>>,
     /// Synthetic lines appended by `--stream`, shown beneath the rows.
     pub stream_lines: RwSignal<Vec<String>>,
     /// The index of the open workbench tab.
@@ -427,6 +431,7 @@ impl AppState {
             find_current: RwSignal::new(0),
             transcript_lines: RwSignal::new(Vec::new()),
             transcript_rows: RwSignal::new(Vec::new()),
+            transcript_prepended: Rc::new(Cell::new(0)),
             stream_lines: RwSignal::new(Vec::new()),
             workbench_tab,
             sidebar_ratio: RwSignal::new(DEFAULT_SIDEBAR_RATIO),
@@ -724,13 +729,22 @@ impl AppState {
         let same_session = self.active_session.read(|active| {
             active.as_deref() == store.active_session().map(|session| session.id.as_str())
         });
+        let prepended = store
+            .active_session()
+            .map_or(0, |session| session.prepended);
+        let shift = prepended.saturating_sub(self.transcript_prepended.replace(prepended));
         let rows = if same_session {
+            if shift > 0 {
+                self.detail.shift(shift);
+                self.rewind_index.update(|index| *index += shift);
+            }
             self.transcript_lines.read(|old_lines| {
-                self.transcript_rows
-                    .read(|old_rows| project_transcript_rows(&store, &lines, old_lines, old_rows))
+                self.transcript_rows.read(|old_rows| {
+                    project_transcript_rows(&store, &lines, old_lines, old_rows, shift)
+                })
             })
         } else {
-            project_transcript_rows(&store, &lines, &[], &[])
+            project_transcript_rows(&store, &lines, &[], &[], 0)
         };
         if self.transcript_lines.read(|previous| *previous != lines) {
             self.transcript_lines.set(lines);
@@ -923,17 +937,20 @@ fn transcript_line(item: &TranscriptItem) -> String {
 #[must_use]
 pub fn transcript_rows_from_store(store: &Store) -> Vec<TranscriptRow> {
     let lines = transcript_lines_from_store(store);
-    project_transcript_rows(store, &lines, &[], &[])
+    project_transcript_rows(store, &lines, &[], &[], 0)
 }
 
 /// Keeps history parsed and pushes only the new text of a streaming reply.
 /// A debug-build refresh with 60 historical replies and a 2 MiB media row
-/// took about 47 ms when it rebuilt the transcript on each token.
+/// took about 47 ms when it rebuilt the transcript on each token. The
+/// `old_lines` and `old_rows` sit `shift` rows higher than `lines`, by the
+/// older pages that landed since they were drawn.
 fn project_transcript_rows(
     store: &Store,
     lines: &[String],
     old_lines: &[String],
     old_rows: &[TranscriptRow],
+    shift: usize,
 ) -> Vec<TranscriptRow> {
     let Some(session) = store.active_session() else {
         return Vec::new();
@@ -945,9 +962,11 @@ fn project_transcript_rows(
         .enumerate()
         .map(|(index, (item, line))| match item {
             TranscriptItem::Assistant { text } => {
-                if let Some(old_line) = old_lines.get(index)
+                let old = index.checked_sub(shift);
+                if let Some(old_line) = old.and_then(|old| old_lines.get(old))
                     && let Some(extra) = text.strip_prefix(old_line)
-                    && let Some(TranscriptRow::Markdown(source)) = old_rows.get(index)
+                    && let Some(TranscriptRow::Markdown(source)) =
+                        old.and_then(|old| old_rows.get(old))
                 {
                     if !extra.is_empty() {
                         source.push(extra);

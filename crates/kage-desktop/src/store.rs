@@ -28,6 +28,14 @@ use crate::prefs::Prefs;
 use std::collections::{HashMap, HashSet};
 
 use crate::timing::{SessionTimes, Timings};
+
+/// The most transcript items opening a session replays. Older items
+/// arrive in pages of [`HISTORY_PAGE`] as the view nears the top, so a
+/// long session opens at once and holds only what was scrolled through.
+const HISTORY_WINDOW: u32 = 256;
+
+/// The transcript items one older page brings.
+const HISTORY_PAGE: u32 = 256;
 use crate::transport::{Link, State};
 
 /// A directory read's answer: the providers it lists, or why it failed.
@@ -667,6 +675,9 @@ impl Store {
             if let Change::AttemptDiscarded { id, removed } = change {
                 self.timings.discard_attempt(id, removed);
             }
+            if let Change::Prepended { id, count } = change {
+                self.timings.prepend(id, *count);
+            }
             if let Change::Released { id } = change {
                 self.reopen_released(id);
             }
@@ -970,7 +981,7 @@ impl Store {
                         unconfigured_tools: Some(kage_client::wire::UnconfiguredTools::Allow),
                         plugin_host: false,
                         attempt_output: true,
-                        history_window: None,
+                        history_window: Some(HISTORY_WINDOW),
                     }),
                 }),
                 ..kage_client::wire::ClientCapabilities::default()
@@ -1194,6 +1205,15 @@ impl Store {
                 Some((mime.to_owned(), data.to_owned()))
             }
             _ => None,
+        }
+    }
+
+    /// Asks for the active session's next older page of transcript,
+    /// unless its items start at the session's start or a page is on
+    /// its way.
+    pub fn load_older(&mut self) {
+        if let Some(id) = self.active.clone() {
+            self.client.load_older(&id, HISTORY_PAGE);
         }
     }
 
@@ -3653,7 +3673,7 @@ mod tests {
         let (_, _, params) = requests(frames.clone()).remove(0);
         assert_eq!(
             params["before"],
-            serde_json::json!({"text": "next", "occurrence": 0})
+            serde_json::json!({"text": "next", "occurrence": 0, "later": 0})
         );
         let sent = land_fork(&mut store, frames, "s2");
         assert!(sent.iter().any(|(_, method, _)| method == "session/list"));
@@ -3683,7 +3703,7 @@ mod tests {
         assert_eq!(params["sessionId"], "s1");
         assert_eq!(
             params["before"],
-            serde_json::json!({"text": "again", "occurrence": 1})
+            serde_json::json!({"text": "again", "occurrence": 1, "later": 0})
         );
         store.absorb(Frame::Success {
             id,

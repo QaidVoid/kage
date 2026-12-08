@@ -49,12 +49,34 @@ fn add_conversation(store: &mut Store, id: &str, title: &str, dir: &str) {
     });
 }
 
+/// An engine version long enough to crowd the sidebar header.
+const VERSION_SHOWN: &str = "0.15.2 (abc1234 2026-12-08)";
+
 fn shell() -> (App, Rc<AppState>) {
+    shell_of_engine(None)
+}
+
+/// Mounts the shell on a store whose engine, when `version` is given,
+/// reported that version in its handshake.
+fn shell_of_engine(version: Option<&str>) -> (App, Rc<AppState>) {
     TextSystem::bundled_only().install();
     let mut store = Store::new("/workspace/default", false).with_prefs(Prefs {
         group_by_project: true,
         ..Prefs::default()
     });
+    if let Some(version) = version {
+        store.handshake(false);
+        let (asked, _) = request(store.take_outgoing(), "initialize");
+        store.absorb(Frame::Success {
+            id: asked,
+            result: json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {},
+                "agentInfo": {"name": "kage", "version": version},
+            }),
+        });
+        store.take_outgoing();
+    }
     add_conversation(&mut store, "first", FIRST_PROMPT, "/workspace/front");
     add_conversation(&mut store, "second", SECOND_PROMPT, "/workspace/back");
     store.set_project(None);
@@ -347,4 +369,136 @@ fn opening_new_session_from_a_populated_sidebar_focuses_the_visible_draft() {
     );
     key(&mut app, Key::Character("a".to_owned()));
     assert_eq!(state.composer_text.get().to_string(), "a");
+}
+
+#[test]
+fn the_panel_toggles_draw_their_icons_centered() {
+    let (mut app, _) = shell();
+    let (width, height) = (1100_u32, 760_u32);
+    let mut renderer = smudge_cpu::CpuRenderer::new(width, height);
+    app.set_repaint_mode(RepaintMode::Full);
+    for _ in 0..2 {
+        let output = app.frame();
+        renderer.render(&output);
+    }
+    let pixels = renderer.pixels().to_vec();
+    let at = |x: u32, y: u32| {
+        let i = ((y * width + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    for name in ["panel-right", "Hide sidebar"] {
+        let bounds = app
+            .semantics_nodes()
+            .into_iter()
+            .find(|node| node.label.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name:?}"))
+            .bounds;
+        let (x0, y0) = (bounds.x0.ceil() as u32, bounds.y0.ceil() as u32);
+        let (x1, y1) = (bounds.x1.floor() as u32, bounds.y1.floor() as u32);
+        let ground = at(x0, y0);
+        let ink: Vec<(u32, u32)> = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| at(x, y).iter().zip(ground).any(|(a, b)| a.abs_diff(b) > 40))
+            .collect();
+        assert!(!ink.is_empty(), "{name:?} draws no icon");
+        let span = |pick: fn(&(u32, u32)) -> u32| {
+            let values = ink.iter().map(pick);
+            (values.clone().min().unwrap(), values.max().unwrap())
+        };
+        let (ix0, ix1) = span(|p| p.0);
+        let (iy0, iy1) = span(|p| p.1);
+        let ink_center = ((ix0 + ix1) as f32 / 2.0, (iy0 + iy1) as f32 / 2.0);
+        let box_center = ((x0 + x1 - 1) as f32 / 2.0, (y0 + y1 - 1) as f32 / 2.0);
+        assert!(
+            (ink_center.0 - box_center.0).abs() <= 1.0
+                && (ink_center.1 - box_center.1).abs() <= 1.0,
+            "{name:?} ink centers at {ink_center:?} in a box centered at {box_center:?}"
+        );
+    }
+}
+
+#[test]
+fn a_focused_panel_toggle_shows_its_focus_ring() {
+    let (mut app, _) = shell();
+    let (width, height) = (1100_u32, 760_u32);
+    let mut renderer = smudge_cpu::CpuRenderer::new(width, height);
+    app.set_repaint_mode(RepaintMode::Full);
+    let toggle = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some("panel-right"))
+        .expect("the topbar has its panel toggle");
+    let edge = |renderer: &smudge_cpu::CpuRenderer| {
+        let pixels = renderer.pixels();
+        let (x0, x1) = (
+            toggle.bounds.x0.ceil() as u32,
+            toggle.bounds.x1.floor() as u32,
+        );
+        let y = (toggle.bounds.y0 + toggle.bounds.y1) as u32 / 2;
+        [x0, x1 - 1].map(|x| {
+            let i = ((y * width + x) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        })
+    };
+    for _ in 0..2 {
+        renderer.render(&app.frame());
+    }
+    let resting = edge(&renderer);
+    for _ in 0..100 {
+        if app.focused() == Some(toggle.id) {
+            break;
+        }
+        key(&mut app, Key::Tab);
+    }
+    assert_eq!(app.focused(), Some(toggle.id), "Tab reaches the toggle");
+    for _ in 0..2 {
+        renderer.render(&app.frame());
+    }
+    let focused = edge(&renderer);
+    assert!(
+        resting.iter().zip(focused).all(|(a, b)| a != &b),
+        "both edges change color with the focus: {resting:?} to {focused:?}"
+    );
+}
+
+#[test]
+fn the_sidebar_fills_the_width_its_divider_gives_it() {
+    let (mut app, state) = shell_of_engine(Some(VERSION_SHOWN));
+    state.sidebar_ratio.set(420.0 / 1100.0);
+    app.frame();
+    app.frame();
+    let toggle = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some("Hide sidebar"))
+        .expect("the sidebar header has its toggle")
+        .bounds;
+    assert!(
+        toggle.x1 > 380.0 && toggle.x1 <= 420.0,
+        "the header's right edge follows the divider: {toggle:?}"
+    );
+
+    state.sidebar_ratio.set(200.0 / 1100.0);
+    app.frame();
+    app.frame();
+    let toggle = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.label.as_deref() == Some("Hide sidebar"))
+        .expect("the sidebar header has its toggle")
+        .bounds;
+    assert!(
+        toggle.x1 <= 200.0,
+        "at its narrowest the header still keeps its toggle inside: {toggle:?}"
+    );
+    let version = app
+        .semantics_nodes()
+        .into_iter()
+        .find(|node| node.value.as_deref() == Some(VERSION_SHOWN))
+        .expect("the header shows the engine's version")
+        .bounds;
+    assert!(
+        version.y1 - version.y0 < 20.0,
+        "a long version keeps one line in the header: {version:?}"
+    );
 }

@@ -55,8 +55,7 @@ const PANE_INSET: f32 = 8.0;
 /// The nav action's height, separate from that of a session row.
 const ACTION_HEIGHT: f32 = 34.0;
 
-/// The sidebar's width and the horizontal padding its rows share.
-pub const SIDEBAR_WIDTH: f32 = 270.0;
+/// The horizontal padding the sidebar's rows share.
 pub const PAD_X: f32 = 12.0;
 
 /// Every row's height, as the egui crop draws it.
@@ -1010,8 +1009,8 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
     };
 
     column()
-        .width(px(SIDEBAR_WIDTH))
-        .min_width(px(SIDEBAR_WIDTH))
+        .width(pct(100.0))
+        .min_width(px(0.0))
         .height(pct(100.0))
         .background(KAGE_SIDEBAR)
         .child(
@@ -1031,7 +1030,8 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                     label("kage")
                         .weight(FontWeight::BOLD)
                         .text_size(15.0)
-                        .text_color(KAGE_INK_STRONG),
+                        .text_color(KAGE_INK_STRONG)
+                        .shrink(0.0),
                 )
                 .child({
                     let tick = tick.clone();
@@ -1043,6 +1043,9 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                     .family(FontFamily::from(GenericFamily::Monospace))
                     .text_size(12.0)
                     .text_color(KAGE_FAINT)
+                    .max_lines(Some(1))
+                    .shrink(1.0)
+                    .min_width(px(0.0))
                 })
                 .child(spacer().grow(1.0))
                 .child({

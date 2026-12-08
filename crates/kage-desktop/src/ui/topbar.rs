@@ -25,7 +25,7 @@ use super::brand;
 use super::bridge::AppState;
 use super::kage_palette::{
     KAGE_ACCENT_BD, KAGE_FAINT, KAGE_FILL, KAGE_FILL_HOVER, KAGE_GHOST, KAGE_HOVER, KAGE_INK,
-    KAGE_INK_STRONG, KAGE_LINE, KAGE_MENU, KAGE_MUTED,
+    KAGE_INK_STRONG, KAGE_LINE, KAGE_MENU, KAGE_MUTED, KAGE_SELECTED,
 };
 
 /// The separator between the project and the session title.
@@ -509,10 +509,15 @@ fn square_button_selected(
     selected: impl Fn() -> bool + 'static,
     on_press: impl FnMut() + 'static,
 ) -> impl IntoElement {
-    button("")
+    panel()
         .width(px(GHOST_SIZE))
         .height(px(GHOST_SIZE))
-        .padding(px(0.0))
+        .shrink(0.0)
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .focusable()
+        .activate_on_keys()
+        .role(Role::Button)
         .corner_radius(8.0)
         .background(move || {
             if selected() {
@@ -522,6 +527,10 @@ fn square_button_selected(
             }
         })
         .hover(|patch| patch.background(KAGE_FILL_HOVER))
+        .pressed(|patch| patch.background(KAGE_SELECTED))
+        .border(2.0)
+        .border_color(Color::TRANSPARENT)
+        .focused(|patch| patch.border_color(ColorToken::FOCUS_RING))
         .child(icon(name, 16.0, KAGE_INK))
         .accessible_label(name)
         .cursor(Cursor::Pointer)

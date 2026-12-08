@@ -628,10 +628,13 @@ impl Store {
             Frame::Success { id, .. } | Frame::Failure { id, .. } => id.as_number(),
             _ => None,
         };
-        let succeeded = matches!(frame, Frame::Success { .. });
+        let failure = match &frame {
+            Frame::Failure { error, .. } => Some(error.message.clone()),
+            _ => None,
+        };
         let changes = self.client.handle(frame);
         if let Some(id) = answered {
-            self.settle_load(id, succeeded);
+            self.settle_load(id, failure.as_deref());
         }
         if answered.is_some() && answered == self.opening {
             self.opening = None;
@@ -796,19 +799,24 @@ impl Store {
     /// Settles the store's watch on a `session/load` it issued: a
     /// success stops watching, a first failure re-issues the load
     /// once, and a second failure says the transcript could not be
-    /// restored instead of leaving an empty transcript silently.
-    fn settle_load(&mut self, id: u64, succeeded: bool) {
+    /// restored, with the engine's reason, instead of leaving an empty
+    /// transcript silently. `failure` is the engine's message when the
+    /// load failed.
+    fn settle_load(&mut self, id: u64, failure: Option<&str>) {
         let Some((session, retried)) = self.loads.remove(&id) else {
             return;
         };
-        if succeeded {
+        let Some(reason) = failure else {
             return;
-        }
+        };
         if retried {
             let title = self.display_title(&session);
             self.notes.push(Note::new(
                 NoticeTone::Warn,
-                format!("Loading \"{title}\" failed; the transcript could not be restored."),
+                format!(
+                    "Loading \"{title}\" failed: {}.",
+                    reason.trim_end_matches('.')
+                ),
             ));
             return;
         }
@@ -3311,8 +3319,8 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].tone, NoticeTone::Warn);
         assert!(
-            notes[0].text.contains("could not be restored"),
-            "{}",
+            notes[0].text.ends_with("failed: still down."),
+            "the note gives the engine's reason: {}",
             notes[0].text
         );
     }

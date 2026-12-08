@@ -576,14 +576,18 @@ fn welcome_art_is_dark(theme: &Theme) -> bool {
     u16::from(r) + u16::from(g) + u16::from(b) < 3 * 128
 }
 
+/// The glow behind the welcome screen. Only the variant the theme draws is
+/// decoded, because each one holds 2.25 MiB of pixels.
 fn welcome_glow() -> Element<Canvas> {
-    let shadow = smudge::image::load_image_bytes(crate::assets::WELCOME_GLOW_PNG);
-    let dawn = smudge::image::load_image_bytes(crate::assets::WELCOME_GLOW_DAWN_PNG);
+    let shadow = std::cell::OnceCell::new();
+    let dawn = std::cell::OnceCell::new();
     canvas(move |painter| {
         let source = if welcome_art_is_dark(painter.theme()) {
-            &shadow
+            shadow.get_or_init(|| smudge::image::load_image_bytes(crate::assets::WELCOME_GLOW_PNG))
         } else {
-            &dawn
+            dawn.get_or_init(|| {
+                smudge::image::load_image_bytes(crate::assets::WELCOME_GLOW_DAWN_PNG)
+            })
         };
         if let Some(glow) = source.image() {
             // Draw the pane-width square from the top left. Canvas clips

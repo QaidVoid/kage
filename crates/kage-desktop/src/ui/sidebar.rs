@@ -677,55 +677,166 @@ fn session_row(
         .into_any()
 }
 
-/// The key a group's rows rebuild on: the name and everything its rows
-/// draw. A keyed list keeps a row while its key matches, so the key must
-/// move when the row's content moves.
-#[must_use]
-pub fn group_signature(group: &SessionGroup) -> String {
-    let mut out = group.name.clone();
-    for entry in &group.entries {
-        out.push_str(&format!(
-            "|{}:{}:{}:{:?}:{:?}:{}:{}:{}:{:?}:{}",
-            entry.id,
-            entry.title,
-            entry.project,
-            entry.updated_at,
-            entry.state,
-            entry.active,
-            entry.unread,
-            entry.swarm,
-            entry.parent,
-            entry.pinned
-        ));
-    }
-    out
+/// One entry of the sidebar's session list.
+#[derive(Clone, Debug)]
+enum ListItem {
+    /// A project group's header, with the folder its new sessions open in.
+    Header {
+        name: String,
+        count: usize,
+        dir: Option<String>,
+    },
+    /// The note under an open group without sessions.
+    Empty,
+    /// A session row, with the time its relative age is told from.
+    Row {
+        entry: SessionEntry,
+        place: Place,
+        grouped: bool,
+        now: i64,
+    },
 }
 
-/// One group header and, under it, its rows.
-fn group_view(
-    group: SessionGroup,
+/// What the list keys an item by. A row's key moves whenever anything it
+/// draws does, so the list rebuilds the row then and keeps it otherwise.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ListKey {
+    Header(String, usize, Option<String>),
+    Empty,
+    Row(String, String),
+}
+
+impl ListItem {
+    fn key(&self) -> ListKey {
+        match self {
+            Self::Header { name, count, dir } => ListKey::Header(name.clone(), *count, dir.clone()),
+            Self::Empty => ListKey::Empty,
+            Self::Row {
+                entry,
+                place,
+                grouped,
+                now,
+            } => ListKey::Row(
+                entry.id.clone(),
+                format!(
+                    "{entry:?}{place:?}{grouped}{:?}",
+                    ago(entry.updated_at.as_deref(), *now)
+                ),
+            ),
+        }
+    }
+}
+
+/// The sidebar's list: each group's header while grouping, then, unless
+/// the group is collapsed, its rows in fork order or the empty note.
+fn list_items(
+    groups: Vec<SessionGroup>,
+    grouped: bool,
+    collapsed: &BTreeSet<String>,
+    now: i64,
+) -> Rc<[ListItem]> {
+    let mut items = Vec::new();
+    for group in groups {
+        if grouped {
+            items.push(ListItem::Header {
+                name: group.name.clone(),
+                count: group.count(),
+                dir: group.entries.iter().find_map(|entry| entry.dir.clone()),
+            });
+        }
+        if collapsed.contains(&group.name) {
+            continue;
+        }
+        if group.entries.is_empty() {
+            items.push(ListItem::Empty);
+        }
+        let parents: Vec<Option<&str>> = group
+            .entries
+            .iter()
+            .map(|entry| entry.parent.as_deref())
+            .collect();
+        let ids: Vec<&str> = group
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        for place in forest(&parents, &ids) {
+            items.push(ListItem::Row {
+                entry: group.entries[place.ix].clone(),
+                place,
+                grouped,
+                now,
+            });
+        }
+    }
+    items.into()
+}
+
+/// Draws one item of the session list inside the pane's inset.
+fn list_row(
+    item: &ListItem,
+    collapsed: &RwSignal<BTreeSet<String>>,
+    state: &Rc<AppState>,
+) -> AnyElement {
+    let inner = match item {
+        ListItem::Header { name, count, dir } => group_header(
+            name.clone(),
+            *count,
+            dir.clone(),
+            collapsed.clone(),
+            Rc::clone(state),
+        ),
+        ListItem::Empty => label(EMPTY_GROUP)
+            .text_size(13.0)
+            .text_color(KAGE_FAINT)
+            .padding_edges(Edges {
+                top: 0.0,
+                right: PAD_X,
+                bottom: 4.0,
+                left: PAD_X,
+            })
+            .into_any(),
+        ListItem::Row {
+            entry,
+            place,
+            grouped,
+            now,
+        } => {
+            let id = entry.id.clone();
+            let state = Rc::clone(state);
+            session_row(entry, place, *grouped, *now, move || {
+                state.store.borrow_mut().set_active(id.clone());
+                state.refresh();
+            })
+        }
+    };
+    column()
+        .width(pct(100.0))
+        .padding_xy(Size::new(PANE_INSET, 0.0))
+        .child(inner)
+        .into_any()
+}
+
+/// A group header: the folder, the name, the session count and the button
+/// that opens a new session in the group's folder. A press folds the group.
+fn group_header(
+    name: String,
+    count: usize,
+    dir: Option<String>,
     collapsed: RwSignal<BTreeSet<String>>,
     state: Rc<AppState>,
-    now: i64,
-    grouped: bool,
 ) -> AnyElement {
-    let name = group.name.clone();
-    let entries = group.entries;
-    let count = entries.len();
-    let header_name = name.clone();
-    let open = {
-        let collapsed = collapsed.clone();
-        let name = name.clone();
-        move || !collapsed.get().contains(&name)
-    };
     let closed = {
         let collapsed = collapsed.clone();
         let name = name.clone();
         move || collapsed.get().contains(&name)
     };
+    let expand = {
+        let closed = closed.clone();
+        move || !closed()
+    };
     let toggle = {
-        let collapsed = collapsed.clone();
-        let name = header_name.clone();
+        let name = name.clone();
         move || {
             collapsed.update(|set| {
                 if !set.remove(&name) {
@@ -734,139 +845,68 @@ fn group_view(
             });
         }
     };
-    let add_state = Rc::clone(&state);
-    let add_dir = entries.iter().find_map(|entry| entry.dir.clone());
-    let header_open = open.clone();
-    let make_header = move || {
-        let expand = header_open.clone();
-        let hovered = RwSignal::new(false);
-        let title_hovered = hovered.clone();
-        row()
-            .width(pct(100.0))
-            .focusable()
-            .role(Role::Button)
-            .accessible_label(header_name.clone())
-            .accessible_expanded(expand)
-            .height(px(ROW_HEIGHT))
-            .align_items(Align::Center)
-            .gap(Size {
-                width: ICON_GAP,
-                height: 0.0,
-            })
-            .padding_edges(Edges {
-                top: 0.0,
-                right: PANE_INSET,
-                bottom: 0.0,
-                left: PANE_INSET,
-            })
-            .corner_radius(8.0)
-            .hover(|patch| patch.background(KAGE_HOVER))
-            .on_hover(move |is_hovered| hovered.set(is_hovered))
-            .cursor(Cursor::Pointer)
-            .on_press({
-                let toggle = toggle.clone();
-                move || toggle()
-            })
-            .child(
-                panel()
-                    .width(px(14.0))
-                    .height(px(14.0))
-                    .shrink(0.0)
-                    .child(show(closed.clone(), || icon("folder", 14.0, || KAGE_MUTED)))
-                    .child(show(
-                        {
-                            let closed = closed.clone();
-                            move || !closed()
-                        },
-                        || icon("folder-open", 14.0, || KAGE_MUTED),
-                    )),
-            )
-            .child(
-                label(header_name.clone())
-                    .grow(1.0)
-                    .min_width(px(0.0))
-                    .max_lines(Some(1))
-                    .text_size(13.0)
-                    .text_color(move || {
-                        ColorValue::from(if title_hovered.get() {
-                            KAGE_INK
-                        } else {
-                            KAGE_MUTED
-                        })
-                    }),
-            )
-            .child(
-                label(count.to_string())
-                    .text_size(12.0)
-                    .text_color(KAGE_FAINT),
-            )
-            .child(
-                icon_button(
-                    "plus",
-                    format!("New session in {header_name}"),
-                    22.0,
-                    13.0,
-                    KAGE_FAINT,
-                )
-                .cursor(Cursor::Pointer)
-                .on_press({
-                    let state = Rc::clone(&add_state);
-                    let dir = add_dir.clone();
-                    move || open_new_session(&state, dir.as_deref())
-                }),
-            )
-            .into_any()
-    };
-
-    let rows: Vec<(SessionEntry, Place)> = {
-        let parents: Vec<Option<&str>> = entries
-            .iter()
-            .map(|entry| entry.parent.as_deref())
-            .collect();
-        let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-        forest(&parents, &ids)
-            .into_iter()
-            .map(|place| (entries[place.ix].clone(), place))
-            .collect()
-    };
-    let empty = rows.is_empty();
-    let open_empty = open.clone();
-    column()
+    let hovered = RwSignal::new(false);
+    let title_hovered = hovered.clone();
+    row()
         .width(pct(100.0))
+        .focusable()
+        .role(Role::Button)
+        .accessible_label(name.clone())
+        .accessible_expanded(expand.clone())
+        .height(px(ROW_HEIGHT))
+        .align_items(Align::Center)
+        .gap(Size {
+            width: ICON_GAP,
+            height: 0.0,
+        })
+        .padding_edges(Edges {
+            top: 0.0,
+            right: PANE_INSET,
+            bottom: 0.0,
+            left: PANE_INSET,
+        })
+        .corner_radius(8.0)
+        .hover(|patch| patch.background(KAGE_HOVER))
+        .on_hover(move |is_hovered| hovered.set(is_hovered))
+        .cursor(Cursor::Pointer)
+        .on_press(toggle)
         .child(
-            show(move || grouped, make_header)
-                .column()
-                .width(pct(100.0)),
+            panel()
+                .width(px(14.0))
+                .height(px(14.0))
+                .shrink(0.0)
+                .child(show(closed, || icon("folder", 14.0, || KAGE_MUTED)))
+                .child(show(expand, || icon("folder-open", 14.0, || KAGE_MUTED))),
         )
-        .child(show(
-            move || open_empty() && empty,
-            || {
-                label(EMPTY_GROUP)
-                    .text_size(13.0)
-                    .text_color(KAGE_FAINT)
-                    .padding_edges(smudge::core::style::Edges {
-                        top: 0.0,
-                        right: PAD_X,
-                        bottom: 4.0,
-                        left: PAD_X,
-                    })
-            },
-        ))
         .child(
-            show(open, move || {
-                let mut column = column().width(pct(100.0));
-                for (entry, place) in &rows {
-                    let id = entry.id.clone();
-                    let state = Rc::clone(&state);
-                    column = column.child(session_row(entry, place, grouped, now, move || {
-                        state.store.borrow_mut().set_active(id.clone());
-                        state.refresh();
-                    }));
-                }
-                column
-            })
-            .column()
-            .width(pct(100.0)),
+            label(name.clone())
+                .grow(1.0)
+                .min_width(px(0.0))
+                .max_lines(Some(1))
+                .text_size(13.0)
+                .text_color(move || {
+                    ColorValue::from(if title_hovered.get() {
+                        KAGE_INK
+                    } else {
+                        KAGE_MUTED
+                    })
+                }),
+        )
+        .child(
+            label(count.to_string())
+                .text_size(12.0)
+                .text_color(KAGE_FAINT),
+        )
+        .child(
+            icon_button(
+                "plus",
+                format!("New session in {name}"),
+                22.0,
+                13.0,
+                KAGE_FAINT,
+            )
+            .cursor(Cursor::Pointer)
+            .on_press(move || open_new_session(&state, dir.as_deref())),
         )
         .into_any()
 }
@@ -939,21 +979,25 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
     let tick = titles.clone();
     let collapsed = RwSignal::new(BTreeSet::<String>::new());
 
-    let group_store = Rc::clone(&store);
-    let group_titles = titles.clone();
-    let groups = move || {
-        let _ = group_titles.get();
-        let data = group_store.borrow();
-        let entries = sidebar_entries(&data);
-        // With grouping off the rows are one list under no header, as the
-        // egui sidebar drew them.
-        if data.prefs().group_by_project {
-            group_sessions(&entries, "local")
-        } else {
-            vec![SessionGroup {
-                name: String::new(),
-                entries,
-            }]
+    let items = {
+        let store = Rc::clone(&store);
+        let titles = titles.clone();
+        let collapsed = collapsed.clone();
+        move || {
+            let _ = titles.get();
+            let collapsed = collapsed.get();
+            let data = store.borrow();
+            let entries = sidebar_entries(&data);
+            let grouped = data.prefs().group_by_project;
+            let groups = if grouped {
+                group_sessions(&entries, "local")
+            } else {
+                vec![SessionGroup {
+                    name: String::new(),
+                    entries,
+                }]
+            };
+            list_items(groups, grouped, &collapsed, crate::clock::unix_seconds())
         }
     };
     let grouping = {
@@ -1089,27 +1133,11 @@ pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
                 }),
         )
         .child(
-            scroll(
-                for_each(groups, group_signature, {
-                    let state = Rc::clone(state);
-                    let collapsed = collapsed.clone();
-                    let tick = tick.clone();
-                    let grouping = grouping.clone();
-                    move |group| {
-                        let _ = tick.get();
-                        group_view(
-                            group,
-                            collapsed.clone(),
-                            Rc::clone(&state),
-                            crate::clock::unix_seconds(),
-                            grouping(),
-                        )
-                    }
-                })
-                .column()
-                .width(pct(100.0))
-                .padding_xy(Size::new(PANE_INSET, 0.0)),
-            )
+            virtual_list_keyed(items, ListItem::key, ROW_HEIGHT, {
+                let state = Rc::clone(state);
+                move |item| list_row(item, &collapsed, &state)
+            })
+            .width(pct(100.0))
             .grow(1.0)
             .min_height(px(0.0)),
         )

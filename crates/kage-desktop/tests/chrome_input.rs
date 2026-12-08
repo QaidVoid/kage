@@ -77,6 +77,7 @@ fn shell() -> (App, Rc<AppState>) {
     app.set_window_state(WindowState::default().with_size(size));
     app.set_theme(theme_for(true));
     app.frame();
+    app.frame();
     (app, state)
 }
 

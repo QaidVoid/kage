@@ -232,3 +232,32 @@ fn the_session_list_paints_distinct_normal_hover_and_selected_states() {
         assert_eq!(session_fill(&mut app, second), Some(hover));
     }
 }
+
+#[test]
+fn a_long_session_list_mounts_only_the_rows_in_view_and_scrolls_to_the_last() {
+    let (mut app, _state) = shell(400, 760.0, true);
+    let rows = |app: &App| {
+        app.semantics_nodes()
+            .into_iter()
+            .filter(|node| {
+                node.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Session "))
+            })
+            .count()
+    };
+    assert!(rows(&app) < 60, "{} rows mounted", rows(&app));
+    app.handle_event(InputEvent::PointerMoved {
+        position: Point { x: 110.0, y: 320.0 },
+    });
+    app.handle_event(InputEvent::Wheel {
+        delta: Point {
+            x: 0.0,
+            y: 100_000.0,
+        },
+    });
+    app.frame();
+    app.frame();
+    button_bounds(&app, "Session 399");
+    assert!(rows(&app) < 60, "{} rows mounted", rows(&app));
+}

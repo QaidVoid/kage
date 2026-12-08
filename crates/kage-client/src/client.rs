@@ -1346,6 +1346,45 @@ impl Client {
         )
     }
 
+    /// Drops the transcript of the top-level session `session_id` while
+    /// nothing in it is under way: no run, no turn, no ask, no queued
+    /// prompt, no working agent and no request of this client. The
+    /// session stays open and keeps taking updates; a load of it brings
+    /// the transcript back. Returns whether it dropped anything.
+    pub fn unload(&mut self, session_id: &str) -> bool {
+        let busy = self
+            .pending
+            .values()
+            .any(|pending| pending_session(pending) == Some(session_id));
+        let Some(session) = self.state.sessions.get_mut(session_id) else {
+            return false;
+        };
+        let idle = !busy
+            && session.parent.is_none()
+            && !session.running
+            && !session.in_turn
+            && !session.compacting
+            && session.permissions.is_empty()
+            && session.queue.is_empty()
+            && session.agents.values().all(|agent| {
+                matches!(
+                    agent.state,
+                    Some(
+                        SubagentState::Completed | SubagentState::Failed | SubagentState::Cancelled
+                    )
+                )
+            });
+        if !idle || session.unloaded {
+            return false;
+        }
+        session.items = Vec::new();
+        session.older = None;
+        session.prepended = 0;
+        session.unloaded = true;
+        self.attempts.remove(session_id);
+        true
+    }
+
     /// Asks for the next older page of `session_id`'s transcript, the
     /// `limit` items before the oldest one shown, unless the session
     /// starts at its first item or a page is on its way. The page lands

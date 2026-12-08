@@ -1654,3 +1654,42 @@ fn older_pages_land_before_a_windowed_load_until_the_start() {
     assert_eq!((session.older, session.prepended), (None, 3));
     assert_eq!(client.load_older("s1", 2), None, "the start was reached");
 }
+
+#[test]
+fn unloading_drops_an_idle_transcript_but_keeps_one_with_work_under_way() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}),
+    ));
+    client.handle(Frame::Request {
+        id: n(70),
+        method: "session/request_permission".into(),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "call", "title": "shell"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+        }),
+    });
+    assert!(!client.unload("s1"), "an open ask keeps the transcript");
+    assert_eq!(client.state().session("s1").unwrap().items.len(), 1);
+
+    client.reply_permission("s1", n(70), &kage_client::PermissionDecision::Allow);
+    let _ = client.take_outgoing();
+    assert!(
+        client.unload("s1"),
+        "an idle session lets go of its transcript"
+    );
+    let session = client.state().session("s1").unwrap();
+    assert!(session.items.is_empty() && session.unloaded);
+    assert!(
+        !client.unload("s1"),
+        "an unloaded session has nothing left to drop"
+    );
+
+    client.load_session("s1", "/srv/proj", &[], None);
+    assert!(
+        !client.state().session("s1").unwrap().unloaded,
+        "a load brings the transcript back"
+    );
+}

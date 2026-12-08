@@ -22,6 +22,11 @@ session opens at once. Scrolling up to the top brings the next older
 session. The transcript draws only the rows near the view, so memory
 stays with what is on screen rather than the session's length.
 
+A session you switch away from while nothing in it is under way lets
+go of its transcript. It stays open and its sidebar row keeps up with
+it, and coming back to it loads its latest 256 items again, with
+anything that happened in it meanwhile.
+
 ## settings
 
 Settings opens from the gear at the bottom of the sidebar. Its pages:

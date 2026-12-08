@@ -208,6 +208,9 @@ pub struct Store {
     template_session: Option<String>,
     /// Sessions whose transcript moved while another one showed.
     unread: std::collections::HashSet<String>,
+    /// The first-prompt name of each untitled session whose transcript
+    /// was let go, which the name was read from.
+    prompt_names: HashMap<String, String>,
     /// The client's own preferences.
     prefs: Prefs,
     /// Bumped on every preferences change, so the shell stores each
@@ -308,6 +311,7 @@ impl Store {
             prefs: Prefs::default(),
             prefs_rev: 0,
             unread: std::collections::HashSet::new(),
+            prompt_names: HashMap::new(),
             fs_listing: None,
             fs_reading: None,
             fs_preview: None,
@@ -582,20 +586,44 @@ impl Store {
         {
             return;
         }
-        let known = self.state().session(&id).is_some();
-        if !known {
-            let cwd = self
-                .state()
-                .directory
-                .iter()
-                .find(|info| info.session_id == id)
-                .map(|info| info.cwd.clone())
+        if self.active.as_deref() != Some(id.as_str()) {
+            self.leave_active();
+        }
+        let session = self.state().session(&id);
+        if session.is_none_or(|session| session.unloaded) {
+            let cwd = session
+                .and_then(|session| session.cwd.clone())
+                .or_else(|| {
+                    self.state()
+                        .directory
+                        .iter()
+                        .find(|info| info.session_id == id)
+                        .map(|info| info.cwd.clone())
+                })
                 .unwrap_or_else(|| self.cwd.clone());
             let (request, _) = self.client.load_session(&id, &cwd, &[], None);
             self.loads.insert(request, (id.clone(), false));
         }
         self.unread.remove(&id);
         self.active = Some(id);
+    }
+
+    /// Lets go of the active session's transcript when the user leaves
+    /// it idle, so a session in the background holds only what its
+    /// sidebar row shows and keeps taking updates. Coming back to it
+    /// loads its latest window again, which also replays what happened
+    /// in it meanwhile.
+    fn leave_active(&mut self) {
+        let Some(id) = self.active.clone() else {
+            return;
+        };
+        let name = self.display_title(&id);
+        if self.client.unload(&id) {
+            self.timings.forget(&id);
+            if self.session_title(&id).is_none() {
+                self.prompt_names.insert(id, name);
+            }
+        }
     }
 
     /// Whether session `id` moved since the user last looked at it.
@@ -608,6 +636,7 @@ impl Store {
     /// next prompt opens the session it rides on. This is what the
     /// New session control does, as the web client's does.
     pub fn show_welcome(&mut self) {
+        self.leave_active();
         self.active = None;
         self.pending_prompt = None;
         self.opening = None;
@@ -705,6 +734,7 @@ impl Store {
                     // with it instead of leaking.
                     self.timings.forget(id);
                     self.unread.remove(id);
+                    self.prompt_names.remove(id);
                 }
             }
         }
@@ -1286,6 +1316,7 @@ impl Store {
         let (request, _) = self.client.load_session(to, &cwd, &[], None);
         self.loads.insert(request, (to.to_owned(), false));
         self.unread.remove(to);
+        self.leave_active();
         self.active = Some(to.to_owned());
     }
 
@@ -1746,6 +1777,9 @@ impl Store {
     pub fn display_title(&self, id: &str) -> String {
         if let Some(title) = self.session_title(id) {
             return title.to_owned();
+        }
+        if let Some(name) = self.prompt_names.get(id) {
+            return name.clone();
         }
         self.state()
             .session(id)
@@ -2599,6 +2633,60 @@ mod tests {
         let outgoing = store.take_outgoing();
         assert!(matches!(&outgoing[0], Frame::Notification { method, .. }
             if method == "session/cancel"));
+    }
+
+    #[test]
+    fn leaving_an_idle_session_drops_its_transcript_until_it_is_shown_again() {
+        let mut store = Store::new("/w", false);
+        store.set_connect(State::Connected);
+        run_commands(&mut store);
+        let _ = store.take_outgoing();
+        store.absorb(init_answer(Some("0.1.0"), true, true));
+        let _ = store.take_outgoing();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        for id in ["s1", "s2"] {
+            store.absorb(Frame::Notification {
+                method: "session/update".to_owned(),
+                params: serde_json::json!({"sessionId": id, "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "reply"},
+                }}),
+            });
+        }
+        let items = |store: &Store, id: &str| store.state().session(id).unwrap().items.len();
+        let loads = |outgoing: &[Frame], id: &str| {
+            outgoing.iter().any(|frame| {
+                matches!(frame, Frame::Request { method, params, .. }
+                    if method == "session/load" && params["sessionId"] == id)
+            })
+        };
+
+        store.set_active("s1");
+        assert_eq!(
+            items(&store, "s2"),
+            0,
+            "the idle session let go of its rows"
+        );
+        assert!(store.prompt("keep working"));
+        let _ = store.take_outgoing();
+
+        store.set_active("s2");
+        assert!(
+            loads(&store.take_outgoing(), "s2"),
+            "coming back loads the latest window"
+        );
+        assert_eq!(
+            items(&store, "s1"),
+            2,
+            "a session with a run under way stays"
+        );
+
+        store.set_active("s1");
+        assert!(
+            !loads(&store.take_outgoing(), "s1"),
+            "a session that stayed needs no load"
+        );
     }
 
     #[test]

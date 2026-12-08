@@ -247,6 +247,9 @@ pub struct Session {
     /// so `index - prepended` names an item the same way before and after
     /// a page lands.
     pub prepended: usize,
+    /// Whether [`crate::Client::unload`] dropped the transcript, which a
+    /// load of the session brings back.
+    pub unloaded: bool,
 }
 
 impl Session {

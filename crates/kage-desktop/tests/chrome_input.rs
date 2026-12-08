@@ -181,7 +181,7 @@ fn sidebar_search_opens_a_fresh_palette_and_switches_sessions() {
     click_right_of(&mut app, SECOND_PROMPT, 270.0);
     assert!(!state.palette_open.get());
     assert_eq!(state.active_session.get().as_deref(), Some("second"));
-    assert!(state.store.borrow_mut().take_outgoing().is_empty());
+    assert_only_reloads(&state, "second");
 
     click_at(&mut app, 56.0, 81.0);
     assert!(state.palette_open.get());
@@ -196,11 +196,23 @@ fn sidebar_search_opens_a_fresh_palette_and_switches_sessions() {
 }
 
 #[test]
-fn clicking_a_sidebar_session_switches_an_open_transcript_without_rpc() {
+fn clicking_a_sidebar_session_switches_to_it_and_only_reloads_its_window() {
     let (mut app, state) = shell();
     click(&mut app, SECOND_PROMPT);
     assert_eq!(state.active_session.get().as_deref(), Some("second"));
-    assert!(state.store.borrow_mut().take_outgoing().is_empty());
+    assert_only_reloads(&state, "second");
+}
+
+/// Asserts that the switch to the idle session `id`, which let go of its
+/// transcript when it was left, sent nothing but the load that brings it
+/// back.
+fn assert_only_reloads(state: &AppState, id: &str) {
+    let outgoing = state.store.borrow_mut().take_outgoing();
+    assert!(
+        matches!(outgoing.as_slice(), [Frame::Request { method, params, .. }]
+            if method == "session/load" && params["sessionId"] == id),
+        "{outgoing:?}"
+    );
 }
 
 #[test]

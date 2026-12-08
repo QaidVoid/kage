@@ -174,7 +174,10 @@ instance lock.
 The TUI uses the shared host too, and a private host inside its own
 process with `--standalone`, `[host] share = false`, a host of
 another kage version, one that cannot start, or where the shared host
-cannot run.
+cannot run. When the host is unavailable, for example because a sandbox
+hides its socket, the TUI says so in a notice at startup. Its sessions
+are then closed to other clients, such as the desktop app, while it
+runs.
 
 ## the session environment
 

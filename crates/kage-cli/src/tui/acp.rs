@@ -5330,11 +5330,15 @@ fn plugin_dialog(ask: &DialogAsk, reply: mpsc::Sender<Option<Value>>) -> Option<
 /// false`, a client configuration override, `KAGE_HTTP_DUMP`, a host
 /// of another version, a host that cannot be started, or a platform
 /// without the socket rules the shared one out.
-fn choose_upstream(standalone: bool, workdir: &Path) -> Upstream {
+///
+/// A host that could not be reached also returns a notice for the TUI,
+/// since the fallback was not asked for and its sessions are then closed
+/// to every other client.
+fn choose_upstream(standalone: bool, workdir: &Path) -> (Upstream, Option<String>) {
     #[cfg(not(unix))]
     {
         let _ = (standalone, workdir);
-        return Upstream::Private;
+        return (Upstream::Private, None);
     }
     #[cfg(unix)]
     {
@@ -5343,14 +5347,17 @@ fn choose_upstream(standalone: bool, workdir: &Path) -> Upstream {
             || kage_provider::dump::active()
             || kage_core::config::Config::env_overrides_active(workdir)
         {
-            return Upstream::Private;
+            return (Upstream::Private, None);
         }
         match crate::host_client::connect() {
-            Ok(stream) => Upstream::Host(stream),
-            Err(error) => {
-                eprintln!("kage: {error}; using a private host");
-                Upstream::Private
-            }
+            Ok(stream) => (Upstream::Host(stream), None),
+            Err(error) => (
+                Upstream::Private,
+                Some(format!(
+                    "Using a private engine because the shared host is unavailable: \
+                     {error}. Other kage clients cannot open this session while it runs."
+                )),
+            ),
         }
     }
 }
@@ -5480,7 +5487,7 @@ pub(crate) fn run(
         eprintln!("{}", crate::NO_MODEL_MESSAGE);
         return ExitCode::from(1);
     }
-    let notices = start_notices(
+    let mut notices = start_notices(
         &registry,
         model.is_none().then_some(shown_model.as_str()),
         chrono::Utc::now(),
@@ -5493,7 +5500,14 @@ pub(crate) fn run(
     store.set_host_log(crate::host_client::diag_log());
     let (frames_tx, frames_rx) = crossbeam_channel::unbounded();
     let upstream = match upstream {
-        Upstream::Decide { standalone } => choose_upstream(standalone, &workdir),
+        Upstream::Decide { standalone } => {
+            let (upstream, fallback) = choose_upstream(standalone, &workdir);
+            if let Some(note) = fallback {
+                lock(&sink).log(kage_plugin::LogLevel::Warn, &note);
+                notices.push((NoticeLevel::Warning, note));
+            }
+            upstream
+        }
         upstream => upstream,
     };
     #[cfg(unix)]
@@ -8756,7 +8770,7 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             assert!(matches!(
                 choose_upstream(false, Path::new(".")),
-                Upstream::Private
+                (Upstream::Private, None)
             ));
             return;
         }

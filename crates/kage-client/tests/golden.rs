@@ -1512,8 +1512,8 @@ fn a_fork_names_its_prompt_by_text_and_occurrence() {
         .unwrap();
     let before = session.prompt_ref(last).unwrap();
     assert_eq!(
-        (before.text.as_deref(), before.occurrence),
-        (Some("again"), 1)
+        (before.text.as_deref(), before.occurrence, before.later),
+        (Some("again"), 1, Some(0))
     );
     assert_eq!(session.prompt_ref(last + 1), None);
 
@@ -1525,7 +1525,7 @@ fn a_fork_names_its_prompt_by_text_and_occurrence() {
     assert_eq!(method, "_kage/session/fork");
     assert_eq!(
         params,
-        &serde_json::json!({"sessionId": "s1", "before": {"text": "again", "occurrence": 1}})
+        &serde_json::json!({"sessionId": "s1", "before": {"text": "again", "occurrence": 1, "later": 0}})
     );
     let changes = client.handle(Frame::Success {
         id: n(id),

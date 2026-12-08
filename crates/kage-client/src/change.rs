@@ -30,6 +30,14 @@ pub enum Change {
         /// The session that was let go.
         id: String,
     },
+    /// An older page of session `id`'s transcript landed before its
+    /// items, so every index a host keeps for it moved up by `count`.
+    Prepended {
+        /// The session the page belongs to.
+        id: String,
+        /// How many items the page added at the front.
+        count: usize,
+    },
     /// Provisional provider output was removed. Hosts must remap
     /// transcript-indexed state before handling the following transcript change.
     AttemptDiscarded {
@@ -284,7 +292,8 @@ impl Change {
             | Self::Permission { id }
             | Self::AnsweredElsewhere { id, .. }
             | Self::Agents { id }
-            | Self::Released { id } => Some(id),
+            | Self::Released { id }
+            | Self::Prepended { id, .. } => Some(id),
             Self::Unknown { session_id, .. } => session_id.as_deref(),
             Self::Fs { session_id, .. }
             | Self::Exported { session_id, .. }

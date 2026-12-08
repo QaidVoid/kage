@@ -2713,6 +2713,13 @@ fn session_fork_copies_up_to_the_named_prompt_and_links_its_parent() {
     assert_eq!(history(second), 4, "copies the two turns before it");
     let first = fork(serde_json::json!({ "text": "again" })).unwrap();
     assert_eq!(history(first["sessionId"].as_str().unwrap()), 0);
+    let counted_back =
+        fork(serde_json::json!({ "text": "again", "occurrence": 0, "later": 0 })).unwrap();
+    assert_eq!(
+        history(counted_back["sessionId"].as_str().unwrap()),
+        4,
+        "a later count names the prompt from the end, whatever occurrence says"
+    );
     let whole = fork(serde_json::Value::Null).unwrap();
     assert_eq!(history(whole["sessionId"].as_str().unwrap()), 6);
     let missing = fork(serde_json::json!({ "text": "never" })).unwrap_err();

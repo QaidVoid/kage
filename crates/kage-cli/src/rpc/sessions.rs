@@ -543,22 +543,31 @@ pub(super) fn prompt_entry(path: &Path, before: &PromptRef) -> Result<EntryId, R
 }
 
 /// The entry of the prompt `before` names among the ancestry of
-/// `tree`'s head. The turns an undo or rewind dropped are not counted,
-/// as a client shows only the conversation.
+/// `tree`'s head, counted from the end when `before` says how many
+/// same prompts came later, else from the start. The turns an undo or
+/// rewind dropped are not counted, as a client shows only the
+/// conversation.
 fn prompt_in(tree: &kage_session::SessionTree, before: &PromptRef) -> Result<EntryId, RpcError> {
-    let mut seen = 0;
-    for entry in tree.ancestry(tree.head()) {
-        if let SessionEntry::Message(m) = entry
-            && m.message.role == Role::User
-            && prompt_text(&m.message) == before.text.as_deref()
-        {
-            if seen == before.occurrence {
-                return Ok(entry.id());
-            }
-            seen += 1;
-        }
-    }
-    Err(RpcError::new(-32602, "the session has no such prompt"))
+    let ancestry = tree.ancestry(tree.head());
+    let same = |entry: &&&SessionEntry| {
+        matches!(entry, SessionEntry::Message(m)
+            if m.message.role == Role::User
+                && prompt_text(&m.message) == before.text.as_deref())
+    };
+    let found = match before.later {
+        Some(later) => ancestry
+            .iter()
+            .rev()
+            .filter(same)
+            .nth(usize::try_from(later).unwrap_or(usize::MAX)),
+        None => ancestry
+            .iter()
+            .filter(same)
+            .nth(usize::try_from(before.occurrence).unwrap_or(usize::MAX)),
+    };
+    found
+        .map(|entry| entry.id())
+        .ok_or_else(|| RpcError::new(-32602, "the session has no such prompt"))
 }
 
 /// The first text block of a user message: the prompt as typed, ahead

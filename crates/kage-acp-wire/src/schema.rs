@@ -671,6 +671,12 @@ pub struct PromptRef {
     /// the same text.
     #[serde(default)]
     pub occurrence: u32,
+    /// How many later prompts of the session were the same kind with the
+    /// same text. A client that shows only the session's latest window
+    /// knows every later prompt but not every earlier one, so the agent
+    /// counts from the end when this is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<u32>,
 }
 
 /// `_kage/session/fork` request params.

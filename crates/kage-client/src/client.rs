@@ -169,6 +169,7 @@ enum Pending {
     },
     History {
         session_id: String,
+        cursor: Option<u64>,
     },
     Rewind {
         session_id: String,
@@ -280,7 +281,7 @@ fn pending_session(pending: &Pending) -> Option<&str> {
         | Pending::Undo { session_id }
         | Pending::Prompts { session_id }
         | Pending::Usage { session_id }
-        | Pending::History { session_id }
+        | Pending::History { session_id, .. }
         | Pending::Rewind { session_id }
         | Pending::Delete { session_id }
         | Pending::Export { session_id }
@@ -1340,8 +1341,22 @@ impl Client {
             }),
             Pending::History {
                 session_id: session_id.to_owned(),
+                cursor,
             },
         )
+    }
+
+    /// Asks for the next older page of `session_id`'s transcript, the
+    /// `limit` items before the oldest one shown, unless the session
+    /// starts at its first item or a page is on its way. The page lands
+    /// before the items and reports [`Change::Prepended`]. Returns the
+    /// request's id when it asked.
+    pub fn load_older(&mut self, session_id: &str, limit: u32) -> Option<u64> {
+        let cursor = self.state.sessions.get(session_id)?.older?;
+        let asked = self.pending.values().any(|pending| {
+            matches!(pending, Pending::History { session_id: id, .. } if id == session_id)
+        });
+        (!asked).then(|| self.session_history(session_id, Some(cursor), limit))
     }
 
     /// Drops the prompt of `session_id` that `before` names, else the
@@ -1869,6 +1884,12 @@ impl Client {
                 }
             },
             Pending::Close { session_id } => self.apply_close(&session_id, id),
+            Pending::History { session_id, cursor } => {
+                match answer::<SessionHistoryResponse>(id, result, "_kage/session/history result") {
+                    Err(failed) => failed,
+                    Ok(page) => self.apply_history_page(id, session_id, cursor, page),
+                }
+            }
             Pending::Delete { session_id } => {
                 self.state
                     .directory
@@ -1894,7 +1915,6 @@ impl Client {
             | Pending::Undo { .. }
             | Pending::Prompts { .. }
             | Pending::Usage { .. }
-            | Pending::History { .. }
             | Pending::Rewind { .. }
             | Pending::Fork { .. }
             | Pending::Export { .. }
@@ -2342,6 +2362,7 @@ impl Client {
                 self.session_mut(session_id).read_only = None;
                 vec![Change::Session { id: id() }, Change::Released { id: id() }]
             }
+            Some(kage_acp_wire::HISTORY_NOTICE_KIND) => vec![Change::Session { id: id() }],
             _ => self.apply_transcript_update(session_id, SessionUpdate::Notice(notice)),
         }
     }
@@ -2391,6 +2412,9 @@ impl Client {
                 let session = self.session_mut(session_id);
                 if update.title.is_some() {
                     session.title = update.title;
+                }
+                if let Some(cursor) = update.history_cursor {
+                    session.older = (cursor > 0).then_some(cursor);
                 }
                 if update.updated_at.is_some() {
                     session.updated_at = update.updated_at;
@@ -2443,6 +2467,50 @@ impl Client {
 }
 
 impl Client {
+    /// Lands the older page `page` of `session_id`, which request `id`
+    /// asked for before `cursor`, ahead of the session's items when the
+    /// session still starts there, and reports it as
+    /// [`Change::HistoryPage`] either way.
+    fn apply_history_page(
+        &mut self,
+        id: u64,
+        session_id: String,
+        cursor: Option<u64>,
+        page: SessionHistoryResponse,
+    ) -> Vec<Change> {
+        let mut changes = Vec::new();
+        if let Some(session) = self.state.sessions.get_mut(&session_id)
+            && cursor.is_some()
+            && session.older == cursor
+        {
+            let mut older = Session::new(&session_id);
+            for update in page.updates.iter().cloned() {
+                apply_item(&mut older, update, true);
+            }
+            let count = older.items.len();
+            session.items.splice(0..0, older.items);
+            session.older = page.cursor;
+            session.prepended += count;
+            if let Some(attempt) = self.attempts.get_mut(&session_id) {
+                attempt.items = attempt.items.iter().map(|ix| ix + count).collect();
+            }
+            changes.push(Change::Prepended {
+                id: session_id.clone(),
+                count,
+            });
+            changes.push(Change::Transcript {
+                id: session_id.clone(),
+            });
+        }
+        changes.push(Change::HistoryPage {
+            request: id,
+            session_id,
+            updates: page.updates,
+            cursor: page.cursor,
+        });
+        changes
+    }
+
     fn apply_message(&mut self, session_id: &str, message: &kage_acp_wire::MessageUpdate) {
         match message.phase {
             MessagePhase::Start => {
@@ -2663,6 +2731,8 @@ impl Client {
         self.attempts.remove(session_id);
         let session = self.session_mut(session_id);
         session.items.clear();
+        session.older = None;
+        session.prepended = 0;
         session.agents.clear();
         session.plan = None;
         session.last_stop = None;
@@ -2983,17 +3053,6 @@ fn session_op_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 Ok(report) => vec![Change::Usage {
                     session_id,
                     report: Box::new(report),
-                }],
-            }
-        }
-        Pending::History { session_id } => {
-            match answer::<SessionHistoryResponse>(id, result, "_kage/session/history result") {
-                Err(failed) => failed,
-                Ok(page) => vec![Change::HistoryPage {
-                    request: id,
-                    session_id,
-                    updates: page.updates,
-                    cursor: page.cursor,
                 }],
             }
         }

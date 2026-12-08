@@ -1580,3 +1580,77 @@ fn a_failed_load_of_an_unopened_session_keeps_its_directory() {
         Some("/srv/other")
     );
 }
+
+#[test]
+fn older_pages_land_before_a_windowed_load_until_the_start() {
+    let mut client = opened();
+    let chunk = |text: &str| {
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text},
+        })
+    };
+    let prompt = |text: &str| {
+        json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": text},
+        })
+    };
+    client.handle(update(
+        "s1",
+        &json!({
+            "sessionUpdate": "_kage/notice",
+            "tone": "info",
+            "text": "2 earlier prompts and their replies are not shown",
+            "kind": kage_acp_wire::HISTORY_NOTICE_KIND,
+        }),
+    ));
+    client.handle(update("s1", &prompt("third")));
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "session_info_update", "historyCursor": 4, "historyEnd": 6}),
+    ));
+    let session = client.state().session("s1").unwrap();
+    assert_eq!(session.older, Some(4));
+    assert_eq!(
+        session.items.len(),
+        1,
+        "the notice is no item: {:?}",
+        session.items
+    );
+
+    let asked = client.load_older("s1", 2).expect("an older page exists");
+    assert_eq!(client.load_older("s1", 2), None, "one page at a time");
+    let _ = client.take_outgoing();
+    let changes = client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({
+            "updates": [prompt("second"), chunk("second reply")],
+            "cursor": 2,
+        }),
+    });
+    assert!(changes.contains(&Change::Prepended {
+        id: "s1".into(),
+        count: 2,
+    }));
+    let session = client.state().session("s1").unwrap();
+    assert!(
+        matches!(&session.items[..], [
+            TranscriptItem::User { content, .. },
+            TranscriptItem::Assistant { text },
+            TranscriptItem::User { .. },
+        ] if texts(content) == ["second"] && text == "second reply"),
+        "{:?}",
+        session.items
+    );
+    assert_eq!((session.older, session.prepended), (Some(2), 2));
+
+    let asked = client.load_older("s1", 2).unwrap();
+    client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({"updates": [prompt("first")]}),
+    });
+    let session = client.state().session("s1").unwrap();
+    assert_eq!((session.older, session.prepended), (None, 3));
+    assert_eq!(client.load_older("s1", 2), None, "the start was reached");
+}

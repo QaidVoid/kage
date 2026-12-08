@@ -239,6 +239,14 @@ pub struct Session {
     /// Why the session is read-only here, as the agent's read-only notice
     /// put it: another kage process records it, so it takes no prompts.
     pub read_only: Option<String>,
+    /// The cursor of the next older page of the transcript, which the
+    /// load left out to open quickly, or `None` when `items` start at the
+    /// session's start. [`crate::Client::load_older`] fetches that page.
+    pub older: Option<u64>,
+    /// How many items older pages put before the ones the load brought,
+    /// so `index - prepended` names an item the same way before and after
+    /// a page lands.
+    pub prepended: usize,
 }
 
 impl Session {
@@ -281,8 +289,9 @@ impl Session {
 
     /// The prompt at transcript `index` as the agent finds it again:
     /// its first text block, when the prompt has one, and how many
-    /// earlier prompts were the same kind with the same text. `None`
-    /// when the item is not a prompt.
+    /// earlier and later prompts were the same kind with the same text.
+    /// The later count holds even when older history is not loaded, so
+    /// the agent prefers it. `None` when the item is not a prompt.
     #[must_use]
     pub fn prompt_ref(&self, index: usize) -> Option<PromptRef> {
         let item = self.items.get(index)?;
@@ -290,14 +299,18 @@ impl Session {
             return None;
         }
         let text = prompt_text(item);
-        let occurrence = self.items[..index]
-            .iter()
-            .filter(|earlier| matches!(earlier, TranscriptItem::User { .. }))
-            .filter(|earlier| prompt_text(earlier) == text)
-            .count();
+        let same = |items: &[TranscriptItem]| {
+            let count = items
+                .iter()
+                .filter(|other| matches!(other, TranscriptItem::User { .. }))
+                .filter(|other| prompt_text(other) == text)
+                .count();
+            u32::try_from(count).unwrap_or(u32::MAX)
+        };
         Some(PromptRef {
             text: text.map(str::to_owned),
-            occurrence: u32::try_from(occurrence).unwrap_or(u32::MAX),
+            occurrence: same(&self.items[..index]),
+            later: Some(same(&self.items[index + 1..])),
         })
     }
 

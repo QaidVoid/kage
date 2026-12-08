@@ -2796,6 +2796,7 @@ impl Pump {
             | Change::KeySaved { .. }
             | Change::Options { .. }
             | Change::Plugins { .. }
+            | Change::Prepended { .. }
             | Change::ProviderDirectory { .. }
             | Change::Registry { .. }
             | Change::RegistryInstalled { .. }

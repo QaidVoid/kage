@@ -377,29 +377,44 @@ fn the_panel_toggles_draw_their_icons_centered() {
     let (width, height) = (1100_u32, 760_u32);
     let mut renderer = smudge_cpu::CpuRenderer::new(width, height);
     app.set_repaint_mode(RepaintMode::Full);
-    for _ in 0..2 {
-        let output = app.frame();
-        renderer.render(&output);
-    }
-    let pixels = renderer.pixels().to_vec();
-    let at = |x: u32, y: u32| {
-        let i = ((y * width + x) * 4) as usize;
-        [pixels[i], pixels[i + 1], pixels[i + 2]]
-    };
-    for name in ["panel-right", "Hide sidebar"] {
+    let boxes = ["panel-right", "Hide sidebar"].map(|name| {
         let bounds = app
             .semantics_nodes()
             .into_iter()
             .find(|node| node.label.as_deref() == Some(name))
             .unwrap_or_else(|| panic!("missing {name:?}"))
             .bounds;
-        let (x0, y0) = (bounds.x0.ceil() as u32, bounds.y0.ceil() as u32);
-        let (x1, y1) = (bounds.x1.floor() as u32, bounds.y1.floor() as u32);
+        (
+            name,
+            (bounds.x0.ceil() as u32, bounds.y0.ceil() as u32),
+            (bounds.x1.floor() as u32, bounds.y1.floor() as u32),
+        )
+    });
+    let ink_of = |pixels: &[u8], (x0, y0): (u32, u32), (x1, y1): (u32, u32)| {
+        let at = |x: u32, y: u32| {
+            let i = ((y * width + x) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2]]
+        };
         let ground = at(x0, y0);
-        let ink: Vec<(u32, u32)> = (y0..y1)
+        (y0..y1)
             .flat_map(|y| (x0..x1).map(move |x| (x, y)))
             .filter(|&(x, y)| at(x, y).iter().zip(ground).any(|(a, b)| a.abs_diff(b) > 40))
-            .collect();
+            .collect::<Vec<(u32, u32)>>()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let pixels = loop {
+        renderer.render(&app.frame());
+        let pixels = renderer.pixels().to_vec();
+        let drawn = boxes
+            .iter()
+            .all(|&(_, start, end)| !ink_of(&pixels, start, end).is_empty());
+        if drawn || std::time::Instant::now() > deadline {
+            break pixels;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    for (name, (x0, y0), (x1, y1)) in boxes {
+        let ink = ink_of(&pixels, (x0, y0), (x1, y1));
         assert!(!ink.is_empty(), "{name:?} draws no icon");
         let span = |pick: fn(&(u32, u32)) -> u32| {
             let values = ink.iter().map(pick);

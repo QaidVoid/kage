@@ -98,6 +98,7 @@ pub fn pick(prompt: &str, items: &[PickItem]) -> Result<Option<String>, TuiError
     let mut sorted = items.to_vec();
     sorted.sort_by_cached_key(|item| item.label.to_lowercase());
     let mut stdout = io::stdout();
+    crate::terminal::keep_blocking();
     terminal::enable_raw_mode()?;
     let _restore = TtyRestore::new();
     execute!(stdout, cursor::Hide)?;
@@ -134,6 +135,7 @@ fn run(out: &mut io::Stdout, prompt: &str, items: &[PickItem]) -> Result<Option<
     let mut prev_lines: usize = 0;
 
     loop {
+        crate::terminal::keep_blocking();
         let filtered = filter(items, &search);
         if selected >= filtered.len() {
             selected = filtered.len().saturating_sub(1);

@@ -135,6 +135,7 @@ impl Tui {
     /// the terminal until the returned [`Tui`] is dropped.
     pub fn enter() -> Result<Self, TuiError> {
         install_panic_hook();
+        keep_blocking();
         let terminal = ratatui::try_init()?;
         let bracketed_paste_active = match execute!(io::stdout(), EnableBracketedPaste) {
             Ok(()) => {
@@ -238,6 +239,7 @@ impl Tui {
     pub fn resume(&mut self) -> Result<(), TuiError> {
         let mut suspended = self.suspended;
         restore_suspended(&mut suspended, || {
+            keep_blocking();
             ratatui::crossterm::terminal::enable_raw_mode()?;
             let _ = execute!(io::stdout(), EnterAlternateScreen);
             if self.bracketed_paste_active && execute!(io::stdout(), EnableBracketedPaste).is_ok() {
@@ -275,8 +277,32 @@ fn restore_suspended(
     Ok(())
 }
 
+/// Clear `O_NONBLOCK` on `fd`. The flag lives on the terminal's open
+/// file description, which every process on the tty shares, so a
+/// program that sets it (Node and Electron apps do) makes kage's next
+/// write fail with `EAGAIN`.
+#[cfg(unix)]
+fn clear_nonblocking(fd: impl std::os::fd::AsFd) {
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    let Ok(bits) = fcntl(&fd, FcntlArg::F_GETFL) else {
+        return;
+    };
+    let flags = OFlag::from_bits_truncate(bits);
+    if flags.contains(OFlag::O_NONBLOCK) {
+        let _ = fcntl(&fd, FcntlArg::F_SETFL(flags - OFlag::O_NONBLOCK));
+    }
+}
+
+/// Put the terminal back in blocking mode if another program on the
+/// same tty switched it to non-blocking.
+pub(crate) fn keep_blocking() {
+    #[cfg(unix)]
+    clear_nonblocking(io::stdout());
+}
+
 impl Drop for Tui {
     fn drop(&mut self) {
+        keep_blocking();
         // Reset the DECSCUSR cursor shape we may have pushed (block
         // in Normal, bar in Insert) so the user's shell prompt
         // doesn't inherit it.
@@ -734,6 +760,17 @@ mod tests {
         assert!(suspended, "a failed restore must stay suspended");
         restore_suspended(&mut suspended, || Ok(())).expect("the retry restores");
         assert!(!suspended, "a successful restore clears the flag");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_nonblocking_terminal_is_made_blocking_again() {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        let (_read, write) = nix::unistd::pipe().expect("a pipe opens");
+        fcntl(&write, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).expect("the flag sets");
+        super::clear_nonblocking(&write);
+        let bits = fcntl(&write, FcntlArg::F_GETFL).expect("the flags read");
+        assert!(!OFlag::from_bits_truncate(bits).contains(OFlag::O_NONBLOCK));
     }
 
     /// Sanity check: ratatui can render a widget through `TestBackend`.

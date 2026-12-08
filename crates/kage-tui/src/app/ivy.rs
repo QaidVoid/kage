@@ -1,7 +1,7 @@
 //! The inline band and its key dispatch.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use ratatui::crossterm::event::KeyEvent;
 
@@ -397,7 +397,12 @@ pub(crate) fn candidate_value(candidate: &Candidate) -> String {
 }
 
 fn open_path(path: &Path, reveal: bool) -> bool {
-    match open_command(path, reveal).spawn() {
+    let spawned = open_command(path, reveal)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
         Ok(mut child) => {
             std::thread::spawn(move || {
                 let _ = child.wait();

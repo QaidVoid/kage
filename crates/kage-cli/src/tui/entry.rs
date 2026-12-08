@@ -1,6 +1,7 @@
 //! Interactive TUI entry point: `run_tui`.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 
 use super::*;
 
@@ -146,7 +147,7 @@ impl Frontend {
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("kage: tui error: {e}");
+                let _ = writeln!(std::io::stderr(), "kage: tui error: {e}");
                 ExitCode::from(1)
             }
         }
@@ -294,7 +295,8 @@ fn wire_sessions(
 /// transcript `transcript_on_exit` asks for at `width`, then the
 /// session file when this run recorded one. Nothing runs any more, so
 /// live text is finished and unfinished tool calls and agent cards read
-/// as interrupted.
+/// as interrupted. Write errors are dropped, so a terminal that went
+/// away or turned non-blocking cannot panic the exit.
 fn print_exit_summary(
     buffer: &kage_tui::SharedBuffer,
     width: u16,
@@ -313,13 +315,14 @@ fn print_exit_summary(
         buffer.interrupt_running_tools();
         kage_tui::transcript::render(&mut buffer, width, scope)
     };
+    let mut out = std::io::stdout().lock();
     if !transcript.is_empty() {
-        println!("{transcript}\n");
+        let _ = writeln!(out, "{transcript}\n");
     }
     if let Some(path) = saved_session(session, recorded) {
-        println!("session saved to {}", path.display());
+        let _ = writeln!(out, "session saved to {}", path.display());
         if let Some(id) = crate::engine::session_id_of(path) {
-            println!("resume it with `kage resume {id}`");
+            let _ = writeln!(out, "resume it with `kage resume {id}`");
         }
     }
 }

@@ -370,6 +370,7 @@ impl App {
     }
 
     pub(crate) fn draw(&mut self, tui: &mut Tui) -> Result<(), TuiError> {
+        crate::terminal::keep_blocking();
         self.sync_cursor_style();
         self.paint(tui.terminal())
     }

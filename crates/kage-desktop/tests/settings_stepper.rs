@@ -148,25 +148,26 @@ fn click_at(app: &mut App, at: Point) {
     release_at(app, at);
 }
 
-fn key(app: &mut App, which: Key, control: bool) {
+/// Presses and releases `which`, holding the platform's command key when
+/// `command` is set: Cmd on macOS and Ctrl elsewhere.
+fn key(app: &mut App, which: Key, command: bool) {
+    let modifiers = Modifiers {
+        control: command && !cfg!(target_os = "macos"),
+        meta: command && cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
     app.handle_event(InputEvent::Key(KeyEvent {
         key: which.clone(),
         pressed: true,
         repeat: false,
-        modifiers: Modifiers {
-            control,
-            ..Modifiers::default()
-        },
+        modifiers,
         text: None,
     }));
     app.handle_event(InputEvent::Key(KeyEvent {
         key: which,
         pressed: false,
         repeat: false,
-        modifiers: Modifiers {
-            control,
-            ..Modifiers::default()
-        },
+        modifiers,
         text: None,
     }));
     app.frame();

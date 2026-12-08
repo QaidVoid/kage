@@ -245,7 +245,7 @@ pub struct AppState {
     /// How many items older pages had put before the active session's
     /// loaded ones when the rows were last drawn, so the next refresh
     /// moves what it keeps by row past the pages that landed since.
-    transcript_prepended: Rc<Cell<usize>>,
+    pub(super) transcript_prepended: Rc<Cell<usize>>,
     /// Synthetic lines appended by `--stream`, shown beneath the rows.
     pub stream_lines: RwSignal<Vec<String>>,
     /// The index of the open workbench tab.
@@ -733,9 +733,16 @@ impl AppState {
             .active_session()
             .map_or(0, |session| session.prepended);
         let shift = prepended.saturating_sub(self.transcript_prepended.replace(prepended));
+        let landed_matches = if same_session && shift > 0 {
+            let query = self.find_query.read(Clone::clone);
+            find::find_matches(&lines[..shift.min(lines.len())], &query).len()
+        } else {
+            0
+        };
         let rows = if same_session {
             if shift > 0 {
                 self.detail.shift(shift);
+                self.vim.borrow_mut().set_cursor(self.detail.cursor());
                 self.rewind_index.update(|index| *index += shift);
             }
             self.transcript_lines.read(|old_lines| {
@@ -748,6 +755,10 @@ impl AppState {
         };
         if self.transcript_lines.read(|previous| *previous != lines) {
             self.transcript_lines.set(lines);
+        }
+        if landed_matches > 0 {
+            self.find_current
+                .update(|current| *current += landed_matches);
         }
         self.transcript_rows.set(rows);
         self.active_session

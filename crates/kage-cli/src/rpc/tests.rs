@@ -6624,11 +6624,16 @@ fn attaching_mid_turn_shows_the_file_then_the_flight_then_the_rest() {
     let updates = updates_until(&c2.inbox, &h.session, "tool_call");
     assert_eq!(
         update_kinds(&updates),
-        ["user_message_chunk", "agent_message_chunk", "tool_call"]
+        [
+            "user_message_chunk",
+            "_kage/run",
+            "agent_message_chunk",
+            "tool_call"
+        ]
     );
     assert_eq!(chunk_texts(&updates), ["Hel"]);
-    assert_eq!(updates[2]["update"]["toolCallId"], "call_1");
-    assert_eq!(updates[2]["update"]["status"], "pending");
+    assert_eq!(updates[3]["update"]["toolCallId"], "call_1");
+    assert_eq!(updates[3]["update"]["status"], "pending");
 
     h.release.send(()).unwrap();
     let mut asked = Vec::new();
@@ -6662,6 +6667,42 @@ fn attaching_mid_turn_shows_the_file_then_the_flight_then_the_rest() {
         })
         .count();
     assert_eq!(announced, 1, "the tool call was announced twice");
+}
+
+#[test]
+fn a_kage_client_attaching_mid_run_hears_the_run_began() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve_paused(
+        vec![
+            Ok(ProviderEvent::MessageStart),
+            Ok(ProviderEvent::TextDelta {
+                delta: "Hel".into(),
+            }),
+        ],
+        vec![Ok(ProviderEvent::MessageEnd {
+            stop_reason: CoreStopReason::EndTurn,
+            usage: TokenUsage::default(),
+        })],
+        vec![text_turn("titled")],
+        dir.path(),
+        dir.path(),
+    );
+    let prompt_end = prompt_async(&h.client, &h.session, "go");
+    until(|| h.paused.is_parked());
+
+    let c2 = connect(&h.host);
+    as_kage_client(&c2);
+    c2.client.request("session/load", h.resume.clone()).unwrap();
+    let updates = updates_until(&c2.inbox, &h.session, "agent_message_chunk");
+    assert!(
+        updates
+            .iter()
+            .any(|p| p["update"]
+                == serde_json::json!({"sessionUpdate": "_kage/run", "phase": "start"})),
+        "{updates:#?}"
+    );
+    h.release.send(()).unwrap();
+    prompt_end.recv_timeout(WAIT).unwrap().unwrap();
 }
 
 #[test]
@@ -6704,7 +6745,12 @@ fn an_ask_opened_before_attach_is_re_asked_of_a_late_connection() {
     let (ask_2, params) = until_ask(&c2.inbox, &mut updates);
     assert_eq!(
         update_kinds(&updates),
-        ["user_message_chunk", "session_info_update", "usage_update"]
+        [
+            "user_message_chunk",
+            "_kage/run",
+            "session_info_update",
+            "usage_update"
+        ]
     );
     assert_eq!(params["sessionId"], h.session);
     assert_eq!(params["toolCall"]["toolCallId"], "call_1");

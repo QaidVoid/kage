@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kage_acp::acp::{
-    MessagePhase, MessageUpdate, SessionConfigOption, SessionInfoUpdate, SessionUpdate,
-    ShellUpdate, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate,
-    SubagentUsage, ToolCallUpdate,
+    MessagePhase, MessageUpdate, RunPhase, RunUpdate, SessionConfigOption, SessionInfoUpdate,
+    SessionUpdate, ShellUpdate, SubagentSessionCapabilities, SubagentState, SubagentSwarm,
+    SubagentUpdate, SubagentUsage, ToolCallUpdate,
 };
 use kage_acp::agent::{PromptContext, send_update};
 use kage_core::protocol::{
@@ -1002,7 +1002,7 @@ impl Live {
 
 impl CliAcpAgent {
     /// Attaches to the hosted session `id`: replays its file, then the
-    /// turn in flight, the title, the live subagents and the open asks,
+    /// run and turn in flight, the title, the live subagents and the open asks,
     /// all inside `hold_events` so no envelope slips between the file
     /// and the snapshot. `replay_file` is false for `session/resume`,
     /// which shows no history. Returns the session's config options.
@@ -1042,6 +1042,7 @@ impl CliAcpAgent {
             }
             self.announce_restored(path, id, &replay, ctx);
         }
+        self.announce_run(id, ctx);
         let flight = if snap
             .flight_message
             .is_some_and(|message| file_ids.contains(&message))
@@ -1125,6 +1126,21 @@ impl CliAcpAgent {
             queued,
         });
         Ok(())
+    }
+
+    /// Tells an attaching client that session `id` has a run in flight,
+    /// whichever client started it, so it knows the session is busy
+    /// between the run's turns too.
+    fn announce_run(&self, id: SessionId, ctx: Option<&PromptContext>) {
+        if let Some(ctx) = ctx
+            && lock(&self.host.live).run_in_flight(id)
+        {
+            let _ = ctx.update(SessionUpdate::Run(RunUpdate {
+                phase: RunPhase::Start,
+                stop_reason: None,
+                error: None,
+            }));
+        }
     }
 
     /// Replays a live stream and retains its tool and attempt ownership.

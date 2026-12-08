@@ -2380,6 +2380,7 @@ fn a_rejected_web_rebind_keeps_the_active_endpoint_and_reports_it() {
     assert!(terminate(&mut host.0).success());
 }
 
+#[cfg(target_os = "linux")]
 fn seed_terminal_media(env: &Env) -> (kage_core::SessionId, PathBuf) {
     let id = kage_core::SessionId::new();
     let source = env
@@ -2436,6 +2437,7 @@ fn seed_terminal_media(env: &Env) -> (kage_core::SessionId, PathBuf) {
     (id, source)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn terminal_media_saves_and_clone_adoption_match_on_shared_and_private_hosts() {
     for standalone in [false, true] {

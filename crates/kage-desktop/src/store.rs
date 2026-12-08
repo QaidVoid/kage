@@ -1836,6 +1836,16 @@ impl Store {
         true
     }
 
+    /// Whether the active session is read-only here, saying why when it
+    /// is: another kage process records it and owns its settings.
+    fn refuse_read_only(&mut self) -> bool {
+        let Some(reason) = self.active_read_only().map(str::to_owned) else {
+            return false;
+        };
+        self.note(NoticeTone::Warn, reason);
+        true
+    }
+
     /// Sets one config option of the active session, by option id.
     /// Reports whether a session is open to carry it.
     pub fn set_option(&mut self, id: &str, value: &str) -> bool {
@@ -1843,7 +1853,7 @@ impl Store {
             self.hold_option(id, value);
             return true;
         };
-        if self.refuse_external() {
+        if self.refuse_external() || self.refuse_read_only() {
             return false;
         }
         if id == "model" && value.starts_with("acp:") {
@@ -3318,6 +3328,9 @@ mod tests {
             result: serde_json::json!({}),
         });
         assert_eq!(store.active_read_only(), Some("held elsewhere"));
+        assert!(!store.set_option("model", "other/m"), "settings stay put");
+        assert!(requests(store.take_outgoing()).is_empty());
+        let _ = store.take_notes();
 
         store.absorb(notice(kage_client::wire::RELEASED_NOTICE_KIND));
         assert_eq!(store.active_read_only(), None);

@@ -223,6 +223,9 @@ pub struct Session {
     pub running: bool,
     /// Whether a `_kage/turn` started and has not ended yet.
     pub in_turn: bool,
+    /// Whether a `_kage/run` started and has not ended yet, whichever
+    /// client prompted it. A run spans every turn it takes.
+    pub in_run: bool,
     /// Whether the agent is summarizing older turns right now: a
     /// `_kage/compaction_started` opened and no `_kage/compaction`
     /// has closed it yet.
@@ -247,8 +250,11 @@ pub struct Session {
     /// so `index - prepended` names an item the same way before and after
     /// a page lands.
     pub prepended: usize,
-    /// Whether [`crate::Client::unload`] dropped the transcript, which a
-    /// load of the session brings back.
+    /// Whether [`crate::Client::unload`] dropped the transcript, which
+    /// [`crate::Client::reload`] brings back. Updates still keep the rest
+    /// of the session current, and the items they carry collect from
+    /// empty, so a run streaming meanwhile shows whole until it ends and
+    /// the latest window can come back.
     pub unloaded: bool,
 }
 

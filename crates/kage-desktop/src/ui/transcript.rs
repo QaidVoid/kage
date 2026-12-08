@@ -46,6 +46,11 @@ const MEDIA_WIDTH: f32 = 320.0;
 /// The topbar breadcrumb is the only heading. The rows come from the
 /// transcript signal, which the bridge refreshes after each store mutation.
 /// The find bar filters rows by substring when Ctrl+F opened it.
+///
+/// The view scrolls to the current match whenever the bar steps, even onto
+/// the row it showed last. When the matches themselves change, as a row
+/// streams in or an older page lands, it scrolls only if the current match
+/// is now another row, so a refresh never pulls the reader back.
 #[must_use]
 pub fn transcript(state: &AppState) -> impl IntoElement {
     let rows = state.transcript_rows.clone();
@@ -217,12 +222,15 @@ fn rows_view(
         let store = Rc::clone(&state.store);
         let rows = rows.clone();
         let versions = RefCell::new(RowVersions::default());
+        let epoch = Cell::new(0);
         let geometry = geometry.clone();
         Memo::new(move || {
             let data = store.borrow();
             let mut versions = versions.borrow_mut();
             let session = data.active_session();
-            if versions.session.as_deref() != session.map(|session| session.id.as_str()) {
+            let replaced = epoch.replace(data.transcript_epoch()) != data.transcript_epoch();
+            if replaced || versions.session.as_deref() != session.map(|session| session.id.as_str())
+            {
                 geometry.clear();
             }
             let times = session.and_then(|s| data.timings(&s.id));
@@ -260,20 +268,30 @@ fn rows_view(
         let current = find_current.clone();
         let reveal = reveal.clone();
         let revealed = Cell::new(None::<EntryKey>);
+        let seen = RefCell::new(Vec::<usize>::new());
         RenderEffect::new(move || {
-            let Some(target) = matches.with(|matches| matches.get(current.get()).copied()) else {
+            let (target, stepped) = matches.with(|matches| {
+                let stepped = *seen.borrow() == *matches;
+                if !stepped {
+                    seen.replace(matches.clone());
+                }
+                (matches.get(current.get()).copied(), stepped)
+            });
+            let Some(target) = target else {
                 revealed.set(None);
                 return;
             };
-            let key = entries.read(|entries| {
+            let Some(key) = entries.read(|entries| {
                 entries.0.iter().find_map(|entry| match entry {
                     Entry::Item { index, .. } if *index == target => Some(entry.key()),
                     _ => None,
                 })
-            });
-            if key.is_some() && revealed.get() != key {
-                revealed.set(key);
-                reveal.set(key);
+            }) else {
+                return;
+            };
+            if stepped || revealed.get() != Some(key) {
+                revealed.set(Some(key));
+                reveal.set(Some(key));
             }
         });
     }

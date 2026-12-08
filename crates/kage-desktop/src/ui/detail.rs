@@ -158,6 +158,12 @@ impl FoldState {
         self.expanded = self.expanded.drain().map(|key| key + count).collect();
     }
 
+    /// Forgets the rows opened one by one, keeping whether every row is
+    /// open, which names no row.
+    fn forget_rows(&mut self) {
+        self.expanded.clear();
+    }
+
     /// Closes every row.
     pub fn fold_all(&mut self) {
         self.all_open = false;
@@ -230,6 +236,14 @@ impl DetailState {
         };
         self.revise_open.update(down);
         self.cursor.update(down);
+    }
+
+    /// Forgets every row index these signals hold, for a transcript
+    /// that is not the one they were set on.
+    pub fn start_over(&self) {
+        self.fold.update(FoldState::forget_rows);
+        self.revise_open.set(None);
+        self.cursor.set(None);
     }
 
     /// Creates the signals one transcript's detail rows read.

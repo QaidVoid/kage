@@ -59,7 +59,13 @@ fn shell() -> (App, Rc<AppState>) {
     add_conversation(&mut store, "second", SECOND_PROMPT, "/workspace/back");
     store.set_project(None);
     store.set_active("first");
-    store.take_outgoing();
+    let (reload, _) = request(store.take_outgoing(), "_kage/session/history");
+    store.absorb(Frame::Success {
+        id: reload,
+        result: json!({"updates": [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": FIRST_PROMPT}},
+        ]}),
+    });
     let state = Rc::new(AppState::new(store));
     state.refresh();
     state.splash.set(Splash::Gone);
@@ -204,13 +210,13 @@ fn clicking_a_sidebar_session_switches_to_it_and_only_reloads_its_window() {
 }
 
 /// Asserts that the switch to the idle session `id`, which let go of its
-/// transcript when it was left, sent nothing but the load that brings it
-/// back.
+/// transcript when it was left, sent nothing but the ask for its latest
+/// window.
 fn assert_only_reloads(state: &AppState, id: &str) {
     let outgoing = state.store.borrow_mut().take_outgoing();
     assert!(
         matches!(outgoing.as_slice(), [Frame::Request { method, params, .. }]
-            if method == "session/load" && params["sessionId"] == id),
+            if method == "_kage/session/history" && params["sessionId"] == id),
         "{outgoing:?}"
     );
 }

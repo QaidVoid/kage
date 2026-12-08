@@ -1656,7 +1656,7 @@ fn older_pages_land_before_a_windowed_load_until_the_start() {
 }
 
 #[test]
-fn unloading_drops_an_idle_transcript_but_keeps_one_with_work_under_way() {
+fn unloading_drops_an_idle_transcript_and_reloading_brings_back_its_window() {
     let mut client = opened();
     client.handle(update(
         "s1",
@@ -1687,9 +1687,182 @@ fn unloading_drops_an_idle_transcript_but_keeps_one_with_work_under_way() {
         "an unloaded session has nothing left to drop"
     );
 
-    client.load_session("s1", "/srv/proj", &[], None);
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "later"}}),
+    ));
+    client.handle(Frame::Request {
+        id: n(71),
+        method: "session/request_permission".into(),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "call2", "title": "shell"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+        }),
+    });
+    let session = client.state().session("s1").unwrap();
     assert!(
-        !client.state().session("s1").unwrap().unloaded,
-        "a load brings the transcript back"
+        session.items.len() == 1 && session.permissions.len() == 1,
+        "an unloaded session keeps its asks and collects what arrives"
     );
+
+    let asked = client
+        .reload("s1", 256)
+        .expect("an unloaded session reloads");
+    assert_eq!(client.reload("s1", 256), None, "one reload at a time");
+    assert!(client.take_outgoing().iter().any(|frame| matches!(frame,
+        Frame::Request { method, params, .. }
+            if method == "_kage/session/history" && params["cursor"] == u64::MAX)));
+    let changes = client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({
+            "updates": [
+                {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "go"}},
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done later"}},
+                {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "next"}},
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "streaming done"}},
+            ],
+            "cursor": 7,
+        }),
+    });
+    assert!(changes.contains(&Change::Transcript { id: "s1".into() }));
+    let session = client.state().session("s1").unwrap();
+    assert!(!session.unloaded);
+    assert!(
+        matches!(&session.items[..], [
+            TranscriptItem::User { .. },
+            TranscriptItem::Assistant { text: done },
+            TranscriptItem::User { content, .. },
+            TranscriptItem::Assistant { text: streaming },
+        ] if done == "done later" && texts(content) == ["next"] && streaming == "streaming done"),
+        "the recorded window replaces what streamed meanwhile: {:?}",
+        session.items
+    );
+    assert_eq!((session.older, session.prepended), (Some(7), 0));
+    assert_eq!(
+        session.permissions.len(),
+        1,
+        "the ask that arrived meanwhile survives the reload"
+    );
+    assert_eq!(client.reload("s1", 256), None, "a loaded session stays");
+}
+
+#[test]
+fn a_failed_reload_can_be_asked_again() {
+    let mut client = opened();
+    assert!(client.unload("s1"));
+    let asked = client.reload("s1", 256).unwrap();
+    client.handle(Frame::Failure {
+        id: n(asked),
+        error: kage_client::RpcError::new(-32603, "gone"),
+    });
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "after"}}),
+    ));
+    let session = client.state().session("s1").unwrap();
+    assert!(session.unloaded && session.items.len() == 1);
+    assert!(client.reload("s1", 256).is_some());
+}
+
+#[test]
+fn a_window_read_before_a_rewind_does_not_land_over_it() {
+    let mut client = opened();
+    assert!(client.unload("s1"));
+    let asked = client.reload("s1", 256).unwrap();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/session_replaced"}),
+    ));
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "kept"}}),
+    ));
+    client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({"updates": [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "kept"}},
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "rewound away"}},
+        ]}),
+    });
+    let session = client.state().session("s1").unwrap();
+    assert!(!session.unloaded, "the replay is the session's window");
+    assert_eq!(session.items.len(), 1, "{:?}", session.items);
+}
+
+#[test]
+fn a_session_of_an_external_agent_keeps_its_transcript() {
+    let mut client = opened();
+    let asked = client.new_session_with_external_agent("/srv/proj", &[], "other");
+    client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({"sessionId": "x1"}),
+    });
+    client.handle(update(
+        "x1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+    ));
+    assert!(
+        !client.unload("x1"),
+        "kage records no pages to bring it back from"
+    );
+    assert_eq!(client.state().session("x1").unwrap().items.len(), 1);
+}
+
+#[test]
+fn a_window_that_lands_during_a_run_waits_for_the_run_to_end() {
+    let mut client = opened();
+    assert!(client.unload("s1"));
+    let asked = client.reload("s1", 256).unwrap();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/turn", "phase": "start"}),
+    ));
+    client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({"updates": [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old"}},
+        ]}),
+    });
+    let session = client.state().session("s1").unwrap();
+    assert!(session.unloaded && session.items.is_empty());
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/turn", "phase": "end"}),
+    ));
+    assert!(client.reload("s1", 256).is_some());
+}
+
+#[test]
+fn an_unloaded_session_collects_a_run_until_it_is_over() {
+    let mut client = opened();
+    assert!(client.unload("s1"));
+    for value in [
+        json!({"sessionUpdate": "_kage/run", "phase": "start"}),
+        json!({"sessionUpdate": "_kage/turn", "phase": "start"}),
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "next"}}),
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "streaming"}}),
+        json!({"sessionUpdate": "_kage/turn", "phase": "end", "reason": "tool_calls"}),
+    ] {
+        client.handle(update("s1", &value));
+    }
+    let session = client.state().session("s1").unwrap();
+    assert_eq!(session.items.len(), 3, "{:?}", session.items);
+    assert_eq!(
+        client.reload("s1", 256),
+        None,
+        "between the turns of a run another client drives, the window waits"
+    );
+    assert!(!client.unload("s1"), "the run is still under way");
+
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/run", "phase": "end", "stopReason": "end_turn"}),
+    ));
+    assert!(
+        client.unload("s1"),
+        "what the run collected goes once it ends"
+    );
+    assert!(client.state().session("s1").unwrap().items.is_empty());
+    assert!(client.reload("s1", 256).is_some());
 }

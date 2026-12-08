@@ -170,6 +170,9 @@ enum Pending {
     History {
         session_id: String,
         cursor: Option<u64>,
+        /// Whether the page lands in the session's items, as pages
+        /// [`Client::load_older`] and [`Client::reload`] ask for do.
+        lands: bool,
     },
     Rewind {
         session_id: String,
@@ -1331,7 +1334,20 @@ impl Client {
     /// Asks for one older page of `session_id`'s transcript, ending
     /// before `cursor` or at the tail when `cursor` is `None`. The page
     /// arrives as [`Change::HistoryPage`].
+    ///
+    /// The session's items stay as they are, for a host that keeps its
+    /// own pages.
     pub fn session_history(&mut self, session_id: &str, cursor: Option<u64>, limit: u32) -> u64 {
+        self.ask_history(session_id, cursor, limit, false)
+    }
+
+    fn ask_history(
+        &mut self,
+        session_id: &str,
+        cursor: Option<u64>,
+        limit: u32,
+        lands: bool,
+    ) -> u64 {
         self.request(
             "_kage/session/history",
             params(&SessionHistoryRequest {
@@ -1342,15 +1358,19 @@ impl Client {
             Pending::History {
                 session_id: session_id.to_owned(),
                 cursor,
+                lands,
             },
         )
     }
 
     /// Drops the transcript of the top-level session `session_id` while
     /// nothing in it is under way: no run, no turn, no ask, no queued
-    /// prompt, no working agent and no request of this client. The
-    /// session stays open and keeps taking updates; a load of it brings
-    /// the transcript back. Returns whether it dropped anything.
+    /// prompt, no working agent and no request of this client. A session
+    /// of an external agent keeps its transcript, since only kage records
+    /// pages to bring it back from. The session stays open and keeps
+    /// taking updates, and [`Client::reload`] brings the transcript back.
+    /// Items a run collected after an earlier unload drop the same way
+    /// once that run is over. Returns whether it dropped anything.
     pub fn unload(&mut self, session_id: &str) -> bool {
         let busy = self
             .pending
@@ -1361,9 +1381,8 @@ impl Client {
         };
         let idle = !busy
             && session.parent.is_none()
-            && !session.running
-            && !session.in_turn
-            && !session.compacting
+            && session.external_agent.is_none()
+            && is_idle(session)
             && session.permissions.is_empty()
             && session.queue.is_empty()
             && session.agents.values().all(|agent| {
@@ -1374,7 +1393,7 @@ impl Client {
                     )
                 )
             });
-        if !idle || session.unloaded {
+        if !idle || (session.unloaded && session.items.is_empty()) {
             return false;
         }
         session.items = Vec::new();
@@ -1383,6 +1402,23 @@ impl Client {
         session.unloaded = true;
         self.attempts.remove(session_id);
         true
+    }
+
+    /// Asks for the latest window of `limit` items of `session_id`, which
+    /// [`Client::unload`] let go of, unless one is on its way or a run is
+    /// under way. The window replaces the items and reports
+    /// [`Change::Transcript`], while the rest of the session's state,
+    /// kept current all along, stays as it is. A window that lands while
+    /// a run goes on is dropped, since the engine records a message only
+    /// once it ends, so the host asks again when the run is over. Returns
+    /// the request's id when it asked.
+    pub fn reload(&mut self, session_id: &str, limit: u32) -> Option<u64> {
+        let session = self.state.sessions.get(session_id)?;
+        let unloaded = session.unloaded && is_idle(session);
+        let asked = self.pending.values().any(|pending| {
+            matches!(pending, Pending::History { session_id: id, .. } if id == session_id)
+        });
+        (unloaded && !asked).then(|| self.ask_history(session_id, Some(TAIL), limit, true))
     }
 
     /// Asks for the next older page of `session_id`'s transcript, the
@@ -1395,7 +1431,7 @@ impl Client {
         let asked = self.pending.values().any(|pending| {
             matches!(pending, Pending::History { session_id: id, .. } if id == session_id)
         });
-        (!asked).then(|| self.session_history(session_id, Some(cursor), limit))
+        (!asked).then(|| self.ask_history(session_id, Some(cursor), limit, true))
     }
 
     /// Drops the prompt of `session_id` that `before` names, else the
@@ -1923,12 +1959,15 @@ impl Client {
                 }
             },
             Pending::Close { session_id } => self.apply_close(&session_id, id),
-            Pending::History { session_id, cursor } => {
-                match answer::<SessionHistoryResponse>(id, result, "_kage/session/history result") {
-                    Err(failed) => failed,
-                    Ok(page) => self.apply_history_page(id, session_id, cursor, page),
-                }
-            }
+            Pending::History {
+                session_id,
+                cursor,
+                lands,
+            } => match answer::<SessionHistoryResponse>(id, result, "_kage/session/history result")
+            {
+                Err(failed) => failed,
+                Ok(page) => self.apply_history_page(id, session_id, cursor, lands, page),
+            },
             Pending::Delete { session_id } => {
                 self.state
                     .directory
@@ -2310,6 +2349,7 @@ impl Client {
                     session.draft = draft;
                     session.queue = queue;
                     session.running = false;
+                    session.in_run = false;
                     session.in_turn = false;
                     session.compacting = false;
                     changes.extend(opened_changes(&session_id));
@@ -2361,7 +2401,8 @@ impl Client {
                 .checked_sub(1)
                 .is_some_and(|ix| attempt.items.contains(&ix))
         });
-        if !apply_item(self.session_mut(session_id), update, merge) {
+        let session = self.session_mut(session_id);
+        if !apply_item(session, update, merge) {
             return Vec::new();
         }
         if let Some(attempt) = self.attempts.get_mut(session_id) {
@@ -2487,13 +2528,17 @@ impl Client {
                 }]
             }
             SessionUpdate::SessionReplaced(replaced) => self.replace_session(session_id, replaced),
+            SessionUpdate::Run(run) => {
+                self.session_mut(session_id).in_run = run.phase == kage_acp_wire::RunPhase::Start;
+                vec![Change::Session {
+                    id: session_id.into(),
+                }]
+            }
             // Not shown yet: the desktop runs no user shell commands, takes
-            // nothing back from a queue, reads MCP status per server and
-            // follows a run through its turns.
+            // nothing back from a queue and reads MCP status per server.
             SessionUpdate::Shell(_)
             | SessionUpdate::PromptWithdrawn(_)
-            | SessionUpdate::McpServers(_)
-            | SessionUpdate::Run(_) => Vec::new(),
+            | SessionUpdate::McpServers(_) => Vec::new(),
             SessionUpdate::Unknown => {
                 log::debug!("a session/update of an unknown kind arrived");
                 vec![Change::Unknown {
@@ -2506,19 +2551,22 @@ impl Client {
 }
 
 impl Client {
-    /// Lands the older page `page` of `session_id`, which request `id`
-    /// asked for before `cursor`, ahead of the session's items when the
-    /// session still starts there, and reports it as
-    /// [`Change::HistoryPage`] either way.
+    /// Reports the page `page` of `session_id`, which request `id` asked
+    /// for before `cursor`, as [`Change::HistoryPage`]. A page that
+    /// `lands` goes ahead of the session's items when the session still
+    /// starts at `cursor`, or replaces the items of an unloaded session
+    /// when it is the latest one.
     fn apply_history_page(
         &mut self,
         id: u64,
         session_id: String,
         cursor: Option<u64>,
+        lands: bool,
         page: SessionHistoryResponse,
     ) -> Vec<Change> {
         let mut changes = Vec::new();
         if let Some(session) = self.state.sessions.get_mut(&session_id)
+            && lands
             && cursor.is_some()
             && session.older == cursor
         {
@@ -2537,6 +2585,23 @@ impl Client {
                 id: session_id.clone(),
                 count,
             });
+            changes.push(Change::Transcript {
+                id: session_id.clone(),
+            });
+        } else if let Some(session) = self.state.sessions.get_mut(&session_id)
+            && lands
+            && cursor == Some(TAIL)
+            && session.unloaded
+            && is_idle(session)
+        {
+            let mut latest = Session::new(&session_id);
+            for update in page.updates.iter().cloned() {
+                apply_item(&mut latest, update, true);
+            }
+            session.items = latest.items;
+            session.older = page.cursor;
+            session.unloaded = false;
+            self.attempts.remove(&session_id);
             changes.push(Change::Transcript {
                 id: session_id.clone(),
             });
@@ -2770,6 +2835,7 @@ impl Client {
         self.attempts.remove(session_id);
         let session = self.session_mut(session_id);
         session.items.clear();
+        session.unloaded = false;
         session.older = None;
         session.prepended = 0;
         session.agents.clear();
@@ -2780,6 +2846,9 @@ impl Client {
             session.title = replaced.title;
         }
         vec![
+            Change::Replaced {
+                id: session_id.into(),
+            },
             Change::Transcript {
                 id: session_id.into(),
             },
@@ -2791,6 +2860,15 @@ impl Client {
             },
         ]
     }
+}
+
+/// A history cursor past every item, which asks for the latest page.
+const TAIL: u64 = u64::MAX;
+
+/// Whether no run, turn or compaction of `session` is under way, so its
+/// recorded file holds everything it shows.
+fn is_idle(session: &Session) -> bool {
+    !session.running && !session.in_run && !session.in_turn && !session.compacting
 }
 
 /// Whether an item can still be withdrawn with a failed provider message.

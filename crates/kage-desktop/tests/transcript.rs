@@ -51,12 +51,52 @@ fn mount() -> (App, Rc<AppState>) {
 /// rows once it has measured its viewport, a frame after it first lays
 /// out.
 fn update(app: &mut App, state: &AppState, value: Value) {
+    update_in(app, state, "test", value);
+}
+
+fn update_in(app: &mut App, state: &AppState, session: &str, value: Value) {
     state.apply_event(&Event::Frame(Frame::Notification {
         method: "session/update".to_owned(),
-        params: json!({"sessionId": "test", "update": value}),
+        params: json!({"sessionId": session, "update": value}),
     }));
     app.frame();
     app.frame();
+}
+
+/// Fills `session` with `first` and then 30 turns below it, so the tail
+/// shown leaves `first` far out of view.
+fn bury(app: &mut App, state: &AppState, session: &str, first: &str) {
+    let message = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+    update_in(app, state, session, message("agent_message_chunk", first));
+    for turn in 0..30 {
+        let prompt = format!("prompt {turn}");
+        update_in(app, state, session, message("user_message_chunk", &prompt));
+        let reply = format!("reply {turn}");
+        update_in(app, state, session, message("agent_message_chunk", &reply));
+    }
+}
+
+fn scroll_to_the_end(app: &mut App) {
+    app.handle_event(InputEvent::PointerMoved {
+        position: Point { x: 400.0, y: 300.0 },
+    });
+    app.handle_event(InputEvent::Wheel {
+        delta: Point {
+            x: 0.0,
+            y: 100_000.0,
+        },
+    });
+    for _ in 0..3 {
+        app.frame();
+    }
+}
+
+fn in_view(app: &App, text: &str) -> bool {
+    app.semantics_nodes().into_iter().any(|node| {
+        (node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+            && node.bounds.y1 > 0.0
+            && node.bounds.y0 < 600.0
+    })
 }
 
 fn text(app: &mut App, state: &AppState, text: &str) {
@@ -268,4 +308,163 @@ fn the_find_counter_stays_on_its_match_as_an_older_page_lands() {
         "reply 2",
         "the counter keeps the match it showed"
     );
+}
+
+fn history_ask(state: &AppState) -> kage_client::RequestId {
+    state
+        .store
+        .borrow_mut()
+        .take_outgoing()
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, .. } if method == "_kage/session/history" => Some(id),
+            _ => None,
+        })
+        .expect("the window is asked for")
+}
+
+#[test]
+fn a_window_brought_back_forgets_the_rows_opened_and_the_cursor() {
+    let (mut app, state) = mount();
+    update(
+        &mut app,
+        &state,
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "go"}}),
+    );
+    text(&mut app, &state, "reply");
+    {
+        let mut store = state.store.borrow_mut();
+        store.new_session();
+        let opening = store
+            .take_outgoing()
+            .into_iter()
+            .find_map(|frame| match frame {
+                Frame::Request { id, method, .. } if method == "session/new" => Some(id),
+                _ => None,
+            })
+            .expect("the second session opens");
+        store.absorb(Frame::Success {
+            id: opening,
+            result: json!({"sessionId": "other"}),
+        });
+        store.set_active("test");
+    }
+    state.refresh();
+    app.frame();
+    let asked = history_ask(&state);
+    state.detail.fold.update(|fold| fold.toggle(1));
+    state.detail.set_cursor(Some(1));
+    state.vim.borrow_mut().set_cursor(Some(1));
+    state.rewind_index.set(1);
+    state.rewind_dialog_open.set(true);
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: asked,
+        result: json!({"updates": [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "earlier"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "answer"}},
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "go"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "reply"}},
+        ]}),
+    }));
+    app.frame();
+    assert_eq!(state.lines()[..2], ["earlier", "answer"]);
+    assert!(
+        !state.detail.fold.get().is_open(1),
+        "the row opened was another item"
+    );
+    assert_eq!(state.detail.cursor(), None);
+    assert_eq!(state.vim.borrow().cursor(), None);
+    assert!(
+        !state.rewind_dialog_open.get(),
+        "a rewind named by the old index would drop the wrong prompt"
+    );
+}
+
+#[test]
+fn a_page_landing_with_no_match_shown_keeps_the_counter_at_the_first() {
+    let (mut app, state) = mount();
+    for turn in 0..3 {
+        update(
+            &mut app,
+            &state,
+            json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": format!("prompt {turn}")}}),
+        );
+        text(&mut app, &state, &format!("reply {turn}"));
+    }
+    update(
+        &mut app,
+        &state,
+        json!({"sessionUpdate": "session_info_update", "historyCursor": 10, "historyEnd": 16}),
+    );
+    state.find_query.set("older".to_owned());
+    state.store.borrow_mut().load_older();
+    let asked = history_ask(&state);
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: asked,
+        result: json!({"updates": [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "older one"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "older two"}},
+        ]}),
+    }));
+    app.frame();
+    assert_eq!(state.find_current.get(), 0);
+}
+
+#[test]
+fn stepping_onto_the_only_match_brings_it_back_into_view() {
+    let (mut app, state) = mount();
+    bury(&mut app, &state, "test", "the needle");
+    let in_view = |app: &App| in_view(app, "the needle");
+    assert!(!in_view(&app), "the tail is shown, not the first row");
+    state.find_matches.set(vec![0]);
+    state.find_current.set(0);
+    for _ in 0..3 {
+        app.frame();
+    }
+    assert!(in_view(&app), "the first step reveals the match");
+
+    scroll_to_the_end(&mut app);
+    assert!(!in_view(&app));
+    state.find_current.set(0);
+    for _ in 0..3 {
+        app.frame();
+    }
+    assert!(in_view(&app), "stepping again brings it back");
+}
+
+#[test]
+fn a_match_in_another_session_is_shown_though_it_sits_where_the_last_did() {
+    let (mut app, state) = mount();
+    bury(&mut app, &state, "test", "the needle");
+    state.find_matches.set(vec![0]);
+    state.find_current.set(0);
+    app.frame();
+    app.frame();
+    assert!(in_view(&app, "the needle"));
+
+    let opened = {
+        let mut store = state.store.borrow_mut();
+        store.new_session();
+        store
+            .take_outgoing()
+            .into_iter()
+            .find_map(|frame| match frame {
+                Frame::Request { id, method, .. } if method == "session/new" => Some(id),
+                _ => None,
+            })
+            .expect("the session open is sent")
+    };
+    state.apply_event(&Event::Frame(Frame::Success {
+        id: opened,
+        result: json!({"sessionId": "other"}),
+    }));
+    bury(&mut app, &state, "other", "the other needle");
+    scroll_to_the_end(&mut app);
+    assert!(!in_view(&app, "the other needle"));
+    state.find_matches.set(vec![0, 2]);
+    state.find_current.set(0);
+    for _ in 0..3 {
+        app.frame();
+    }
+    assert!(in_view(&app, "the other needle"));
 }

@@ -246,6 +246,10 @@ pub struct AppState {
     /// loaded ones when the rows were last drawn, so the next refresh
     /// moves what it keeps by row past the pages that landed since.
     pub(super) transcript_prepended: Rc<Cell<usize>>,
+    /// The store's transcript epoch when the rows were last drawn, so a
+    /// refresh after the active session's items were replaced in place
+    /// draws them as another session's.
+    transcript_epoch: Cell<u64>,
     /// Synthetic lines appended by `--stream`, shown beneath the rows.
     pub stream_lines: RwSignal<Vec<String>>,
     /// The index of the open workbench tab.
@@ -432,6 +436,7 @@ impl AppState {
             transcript_lines: RwSignal::new(Vec::new()),
             transcript_rows: RwSignal::new(Vec::new()),
             transcript_prepended: Rc::new(Cell::new(0)),
+            transcript_epoch: Cell::new(0),
             stream_lines: RwSignal::new(Vec::new()),
             workbench_tab,
             sidebar_ratio: RwSignal::new(DEFAULT_SIDEBAR_RATIO),
@@ -726,19 +731,28 @@ impl AppState {
         let store = self.store.borrow();
         self.session_titles.set(session_titles_from_store(&store));
         let lines = transcript_lines_from_store(&store);
-        let same_session = self.active_session.read(|active| {
-            active.as_deref() == store.active_session().map(|session| session.id.as_str())
-        });
+        let epoch = store.transcript_epoch();
+        let same_epoch = self.transcript_epoch.replace(epoch) == epoch;
+        let same_session = same_epoch
+            && self.active_session.read(|active| {
+                active.as_deref() == store.active_session().map(|session| session.id.as_str())
+            });
+        if !same_session {
+            self.detail.start_over();
+            self.vim.borrow_mut().set_cursor(None);
+            self.rewind_dialog_open.set(false);
+        }
         let prepended = store
             .active_session()
             .map_or(0, |session| session.prepended);
         let shift = prepended.saturating_sub(self.transcript_prepended.replace(prepended));
-        let landed_matches = if same_session && shift > 0 {
-            let query = self.find_query.read(Clone::clone);
-            find::find_matches(&lines[..shift.min(lines.len())], &query).len()
-        } else {
-            0
-        };
+        let landed_matches =
+            if same_session && shift > 0 && self.find_matches.read(|matches| !matches.is_empty()) {
+                let query = self.find_query.read(Clone::clone);
+                find::find_matches(&lines[..shift.min(lines.len())], &query).len()
+            } else {
+                0
+            };
         let rows = if same_session {
             if shift > 0 {
                 self.detail.shift(shift);

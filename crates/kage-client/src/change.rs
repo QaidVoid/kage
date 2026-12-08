@@ -78,6 +78,14 @@ pub enum Change {
         /// The wire method the frame arrived on.
         method: String,
     },
+    /// Session `id`'s conversation was replaced in place, by an undo or
+    /// a rewind from any client: its items were dropped and the replay
+    /// that follows rebuilds them, so every index a host keeps for them
+    /// names another item now.
+    Replaced {
+        /// The session whose conversation was replaced.
+        id: String,
+    },
     /// A session's agent tree changed.
     Agents {
         /// The session whose subagents moved.
@@ -293,6 +301,7 @@ impl Change {
             | Self::AnsweredElsewhere { id, .. }
             | Self::Agents { id }
             | Self::Released { id }
+            | Self::Replaced { id }
             | Self::Prepended { id, .. } => Some(id),
             Self::Unknown { session_id, .. } => session_id.as_deref(),
             Self::Fs { session_id, .. }

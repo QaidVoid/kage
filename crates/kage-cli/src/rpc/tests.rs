@@ -8991,6 +8991,20 @@ fn a_load_reports_where_its_opening_window_began_across_later_growth() {
         )
         .unwrap();
     assert_eq!(prompts(&first), ["prompt 2", "prompt 3"]);
+
+    let latest = windowed
+        .client
+        .request(
+            "_kage/session/history",
+            serde_json::json!({"sessionId": source, "cursor": u64::MAX, "limit": 4}),
+        )
+        .unwrap();
+    assert_eq!(
+        prompts(&latest),
+        ["prompt 6", "prompt 7"],
+        "a cursor past the end asks for the latest page, later growth included"
+    );
+    assert_eq!(latest["cursor"].as_u64(), Some(12));
 }
 
 /// Initializes `c` as a kage client, which understands kage-only updates.

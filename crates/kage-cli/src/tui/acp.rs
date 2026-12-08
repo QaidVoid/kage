@@ -2797,6 +2797,7 @@ impl Pump {
             | Change::Options { .. }
             | Change::Plugins { .. }
             | Change::Prepended { .. }
+            | Change::Replaced { .. }
             | Change::ProviderDirectory { .. }
             | Change::Registry { .. }
             | Change::RegistryInstalled { .. }

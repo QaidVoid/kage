@@ -175,9 +175,20 @@ The TUI uses the shared host too, and a private host inside its own
 process with `--standalone`, `[host] share = false`, a host of
 another kage version, one that cannot start, or where the shared host
 cannot run. When the host is unavailable, for example because a sandbox
-hides its socket, the TUI says so in a notice at startup. Its sessions
-are then closed to other clients, such as the desktop app, while it
-runs.
+hides its socket, the TUI says so in a notice at startup. Other
+clients, such as the desktop app, can then only
+[read its sessions](#sessions-another-kage-records) while it runs.
+
+## sessions another kage records
+
+A kage process with a private engine locks the session it records, so
+the shared host cannot host it too. Loading such a session from a
+client of the shared host, such as the desktop app, shows it
+read-only: the transcript keeps up with what the other process
+records, and prompts are refused. Once that process lets the session
+go, the desktop app and the TUI load it again, and it takes prompts.
+A load with `--no-record` is refused instead, since it asked to run
+prompts.
 
 ## the session environment
 

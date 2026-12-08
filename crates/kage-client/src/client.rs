@@ -16,15 +16,16 @@ use kage_acp_wire::{
     CancelNotification, ClientCapabilities, CloseSessionRequest, CompactionPhase, ConfigGetRequest,
     ContentBlock, FsOp, FsRequest, Implementation, InitializeRequest, KageMeta,
     ListSessionsRequest, LoadSessionRequest, McpRestartRequest, McpServer, MessagePhase,
-    ModelsResponse, NewSessionKage, NewSessionMeta, NewSessionRequest, OptionSetRequest,
-    OptionsResponse, PROTOCOL_VERSION, PermissionOptionKind, PermissionOutcome, PlanReview,
-    PromptDelivery, PromptRef, PromptRequest, PromptResponse, QuestionMeta, RequestMeta,
-    RequestPermissionRequest, RequestPermissionResult, ResumeSessionRequest, SelectedOption,
-    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
-    SessionHistoryResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
-    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
-    SetSessionConfigOptionRequest, ShellRequest, SubagentState, SubagentUpdate, SwarmResumeRequest,
-    UiCommandRequest, UiDialogRequest, UiKeymapRequest, UiSnapshot, UiUpdate,
+    ModelsResponse, NewSessionKage, NewSessionMeta, NewSessionRequest, NoticeUpdate,
+    OptionSetRequest, OptionsResponse, PROTOCOL_VERSION, PermissionOptionKind, PermissionOutcome,
+    PlanReview, PromptDelivery, PromptRef, PromptRequest, PromptResponse, QuestionMeta,
+    RequestMeta, RequestPermissionRequest, RequestPermissionResult, ResumeSessionRequest,
+    SelectedOption, SessionExportResponse, SessionForkRequest, SessionForkResponse,
+    SessionHistoryRequest, SessionHistoryResponse, SessionNotification, SessionPromptsResponse,
+    SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
+    SessionUsageResponse, SetSessionConfigOptionRequest, ShellRequest, SubagentState,
+    SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiDialogRequest, UiKeymapRequest,
+    UiSnapshot, UiUpdate,
 };
 
 use crate::change::Change;
@@ -2319,15 +2320,36 @@ impl Client {
         changes
     }
 
+    /// Applies a notice: the read-only notice also marks the session
+    /// read-only, and the released one clears the mark and reports
+    /// [`Change::Released`] instead of joining the transcript.
+    fn apply_notice(&mut self, session_id: &str, notice: NoticeUpdate) -> Vec<Change> {
+        let id = || session_id.to_owned();
+        match notice.kind.as_deref() {
+            Some(kage_acp_wire::READ_ONLY_NOTICE_KIND) => {
+                self.session_mut(session_id).read_only = Some(notice.text.clone());
+                let mut changes =
+                    self.apply_transcript_update(session_id, SessionUpdate::Notice(notice));
+                changes.push(Change::Session { id: id() });
+                changes
+            }
+            Some(kage_acp_wire::RELEASED_NOTICE_KIND) => {
+                self.session_mut(session_id).read_only = None;
+                vec![Change::Session { id: id() }, Change::Released { id: id() }]
+            }
+            _ => self.apply_transcript_update(session_id, SessionUpdate::Notice(notice)),
+        }
+    }
+
     fn apply_update(&mut self, session_id: &str, update: SessionUpdate) -> Vec<Change> {
         match update {
+            SessionUpdate::Notice(notice) => self.apply_notice(session_id, notice),
             SessionUpdate::UserMessageChunk(_)
             | SessionUpdate::AgentMessageChunk(_)
             | SessionUpdate::AgentThoughtChunk(_)
             | SessionUpdate::ToolCall(_)
             | SessionUpdate::ToolCallUpdate(_)
             | SessionUpdate::Plan(_)
-            | SessionUpdate::Notice(_)
             | SessionUpdate::Compaction(_) => self.apply_transcript_update(session_id, update),
             SessionUpdate::AvailableCommandsUpdate(update) => {
                 self.session_mut(session_id).commands = update.available_commands;

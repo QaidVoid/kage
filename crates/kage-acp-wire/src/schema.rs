@@ -3099,6 +3099,14 @@ pub enum NoticeTone {
 /// so a later page can remove it once it is wrong.
 pub const HISTORY_NOTICE_KIND: &str = "kage:history_notice";
 
+/// The kind of the notice on a loaded session that another kage process
+/// records: the client shows it read-only, and prompts to it are refused.
+pub const READ_ONLY_NOTICE_KIND: &str = "kage:read_only";
+
+/// The kind of the notice on a read-only session whose recording process
+/// let it go: loading it again hosts it for this client.
+pub const RELEASED_NOTICE_KIND: &str = "kage:released";
+
 /// A `_kage/notice` update: a contextual message or transient notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

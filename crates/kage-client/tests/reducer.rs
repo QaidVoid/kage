@@ -1528,3 +1528,37 @@ fn a_late_close_answer_keeps_a_replayed_grandchild_of_the_reopened_child() {
         grandchild.items
     );
 }
+
+#[test]
+fn a_session_another_kage_records_reads_read_only_until_it_is_let_go() {
+    let mut client = opened();
+    let marked = client.handle(update(
+        "s1",
+        &json!({
+            "sessionUpdate": "_kage/notice",
+            "tone": "warn",
+            "text": "held elsewhere",
+            "kind": kage_acp_wire::READ_ONLY_NOTICE_KIND,
+        }),
+    ));
+    let session = client.state().session("s1").unwrap();
+    assert_eq!(session.read_only.as_deref(), Some("held elsewhere"));
+    assert!(
+        matches!(&session.items[..], [TranscriptItem::Notice { text, .. }] if text == "held elsewhere"),
+        "the notice still shows: {:?}",
+        session.items
+    );
+    assert!(!marked.contains(&Change::Released { id: "s1".into() }));
+
+    let released = client.handle(update(
+        "s1",
+        &json!({
+            "sessionUpdate": "_kage/notice",
+            "tone": "info",
+            "text": "let go",
+            "kind": kage_acp_wire::RELEASED_NOTICE_KIND,
+        }),
+    ));
+    assert!(released.contains(&Change::Released { id: "s1".into() }));
+    assert_eq!(client.state().session("s1").unwrap().read_only, None);
+}

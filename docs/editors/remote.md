@@ -175,9 +175,11 @@ the same way as in `kage rpc`.
 ## the TUI and a session serve hosts
 
 A session open in `kage serve` is locked to it, so another kage
-process cannot append to its file. `kage resume <id>` (or
-`kage resume --last`) on such a session fails with a message saying
-the session is locked by another kage process. Several clients on
+process cannot append to its file. Clients of the shared host, such
+as the desktop app and the TUI, show such a session
+[read-only](/guide/shared-host#sessions-another-kage-records). A TUI
+with a private engine fails instead, with a message saying the
+session is locked by another kage process. Several clients on
 one session are the [shared host](/guide/shared-host)'s work instead:
 there the session is hosted once, and the TUI, editors and the web
 client attach to it live.

@@ -10,6 +10,7 @@ use kage_acp::acp::{
     ContentBlock, EmbeddedResource, McpServer, NewSessionKage, SessionBackground, SessionOpt,
     SessionUpdate, ToolCallStatus, ToolKind,
 };
+use kage_client::wire::{READ_ONLY_NOTICE_KIND, RELEASED_NOTICE_KIND};
 use kage_core::agents::AgentDefs;
 use kage_core::config::{McpServer as McpSpec, PluginsConfig};
 use kage_core::environment::Environment;
@@ -7313,6 +7314,115 @@ fn an_agent_session_loads_to_read_and_refuses_prompts() {
         .map(|(id, _)| id.to_string())
         .collect();
     assert!(!hosted.contains(&child), "{hosted:?}");
+}
+
+#[test]
+fn a_session_another_kage_records_loads_to_read_and_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let session = record(
+        dir.path(),
+        &cwd,
+        "mock/m",
+        1,
+        &[
+            message(Role::User, vec![text("first")], None),
+            message(Role::Assistant, vec![text("first reply")], None),
+        ],
+    );
+    let mut other = SessionWriter::open(dir.path().join(format!("{session}.jsonl"))).unwrap();
+    let h = serve(vec![text_turn("never")], dir.path(), dir.path());
+    initialize(&h.client);
+
+    let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+    h.client.request("session/load", params).unwrap();
+    let shown = updates_until(&h.inbox, &session, "_kage/notice");
+    assert!(
+        shown
+            .iter()
+            .any(|p| p["update"]["content"]["text"] == "first reply"),
+        "{shown:#?}"
+    );
+    assert_eq!(
+        shown.last().unwrap()["update"]["kind"],
+        READ_ONLY_NOTICE_KIND
+    );
+    let refused = prompt_async(&h.client, &session, "more")
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap_err();
+    assert!(refused.to_string().contains("read-only"), "{refused}");
+
+    other
+        .append(&message(Role::User, vec![text("second")], None))
+        .unwrap();
+    other
+        .append(&message(Role::Assistant, vec![text("second reply")], None))
+        .unwrap();
+    let followed = updates_until(&h.inbox, &session, "agent_message_chunk");
+    let texts: Vec<_> = followed
+        .iter()
+        .filter_map(|p| p["update"]["content"]["text"].as_str())
+        .collect();
+    assert_eq!(texts, ["second", "second reply"], "{followed:#?}");
+
+    drop(other);
+    let released = updates_until(&h.inbox, &session, "_kage/notice");
+    assert_eq!(
+        released.last().unwrap()["update"]["kind"],
+        RELEASED_NOTICE_KIND
+    );
+    assert_eq!(h.mock.call_count(), 0, "nothing ran");
+}
+
+#[test]
+fn a_read_only_view_stops_when_the_other_kage_rewrites_what_it_showed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let first = message(Role::User, vec![text("first")], None);
+    let SessionEntry::Message(MessageEntry { id: first_id, .. }) = &first else {
+        unreachable!("message makes a message entry");
+    };
+    let first_id = *first_id;
+    let session = record(
+        dir.path(),
+        &cwd,
+        "mock/m",
+        1,
+        &[
+            first,
+            message(Role::Assistant, vec![text("first reply")], None),
+        ],
+    );
+    let mut other = SessionWriter::open(dir.path().join(format!("{session}.jsonl"))).unwrap();
+    let h = serve(vec![text_turn("never")], dir.path(), dir.path());
+    initialize(&h.client);
+    let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+    h.client.request("session/load", params).unwrap();
+    updates_until(&h.inbox, &session, "_kage/notice");
+
+    other
+        .append(&SessionEntry::Branch(kage_session::BranchEntry {
+            id: EntryId::new(),
+            ts: chrono::Utc::now(),
+            at: first_id,
+        }))
+        .unwrap();
+    other
+        .append(&message(Role::Assistant, vec![text("another reply")], None))
+        .unwrap();
+    let ended = updates_until(&h.inbox, &session, "_kage/notice");
+    let notice = &ended.last().unwrap()["update"];
+    assert!(
+        notice["text"].as_str().unwrap().contains("rewrote"),
+        "{ended:#?}"
+    );
+    assert!(
+        ended
+            .iter()
+            .all(|p| p["update"]["content"]["text"] != "another reply"),
+        "the rewritten turn is not shown as if it followed: {ended:#?}"
+    );
 }
 
 #[test]

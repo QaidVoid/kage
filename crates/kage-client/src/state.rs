@@ -236,6 +236,9 @@ pub struct Session {
     /// The composer text the user typed here and has not sent, kept
     /// across switches away from the session.
     pub draft: Option<String>,
+    /// Why the session is read-only here, as the agent's read-only notice
+    /// put it: another kage process records it, so it takes no prompts.
+    pub read_only: Option<String>,
 }
 
 impl Session {

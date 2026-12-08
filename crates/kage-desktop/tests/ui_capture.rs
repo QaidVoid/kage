@@ -335,6 +335,26 @@ fn answer_pending(store: &mut Store) {
                         ]}
                     ]}),
                 }),
+                "_kage/providers/directory" => store.absorb(Frame::Success {
+                    id,
+                    result: json!({"providers": [
+                        {"id": "moonshot", "name": "Moonshot AI", "api": "https://api.moonshot.ai/v1", "env": ["MOONSHOT_API_KEY"], "kind": "openai", "models": [
+                            {"id": "kimi-k2", "name": "Kimi K2", "context": 256000, "cost": {"input": 0.6, "output": 2.5}},
+                            {"id": "kimi-k2-thinking", "name": "Kimi K2 Thinking", "context": 256000, "reasoning": true},
+                            {"id": "moonshot-v1-8k", "name": "Moonshot v1 8k", "context": 8000}
+                        ]},
+                        {"id": "deepinfra", "name": "Deep Infra", "api": "https://api.deepinfra.com/v1/openai", "env": ["DEEPINFRA_API_KEY"], "models": [
+                            {"id": "meta-llama/Llama-4", "name": "Llama 4", "context": 128000}
+                        ]}
+                    ]}),
+                }),
+                "_kage/config/test" => store.absorb(Frame::Failure {
+                    id,
+                    error: kage_client::RpcError::new(
+                        -32603,
+                        "no key: MOONSHOT_API_KEY is not set and no key is saved for moonshot",
+                    ),
+                }),
                 _ => Vec::new(),
             };
         }
@@ -528,6 +548,32 @@ fn capture_all_states() {
         state.refresh_settings();
         settle(&mut app);
         snap(&mut app, name);
+        if index == 2 {
+            let add = center(bounds_of(&app, "Add provider"));
+            click(&mut app, add);
+            settle(&mut app);
+            snap(&mut app, "13b-settings-add-provider");
+            let models_dev = center(bounds_of(&app, "From models.dev"));
+            click(&mut app, models_dev);
+            answer_pending(&mut state.store.borrow_mut());
+            state.refresh_settings();
+            settle(&mut app);
+            snap(&mut app, "13c-settings-directory");
+            let moonshot = center(bounds_of(&app, "Moonshot AI"));
+            click(&mut app, moonshot);
+            snap(&mut app, "13d-settings-directory-models");
+            let import = center(bounds_of(&app, "Import"));
+            click(&mut app, import);
+            snap(&mut app, "13e-settings-imported-form");
+            let test = center(bounds_of(&app, "Test connection"));
+            click(&mut app, test);
+            answer_pending(&mut state.store.borrow_mut());
+            state.refresh_settings();
+            settle(&mut app);
+            snap(&mut app, "13f-settings-test-failed");
+            let back = center(bounds_of(&app, "Back"));
+            click(&mut app, back);
+        }
     }
 
     // 11: the dark theme's select open on General. `bounds_of` matches the

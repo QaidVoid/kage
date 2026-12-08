@@ -1,0 +1,366 @@
+//! The Model Providers page, driven through the mounted shell: what it
+//! lists, what the chooser offers, and an import from a directory.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use kage_client::Frame;
+use kage_desktop::store::Store;
+use kage_desktop::transport::State;
+use kage_desktop::ui::bridge::AppState;
+use kage_desktop::ui::overlays::Splash;
+use kage_desktop::ui::root_view;
+use kage_desktop::ui::theme::theme_for;
+use serde_json::{Value, json};
+use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::geometry::{Color, Point, Rect, Size};
+use smudge::core::input::{InputEvent, PointerButton};
+use smudge::prelude::*;
+
+thread_local! {
+    /// The test engine's config, which `_kage/config/set` writes change.
+    static CONFIG: RefCell<Value> = RefCell::new(json!({
+        "providerKeys": {
+            "zai": {"env": "ZAI_API_KEY", "source": "env", "name": "Z.ai"},
+            "openai": {"env": "OPENAI_API_KEY", "source": "missing", "name": "OpenAI"},
+            "ollama": {"env": "", "source": "unneeded", "name": "Ollama"},
+            "moon": {"env": "MOON_KEY", "source": "env", "name": "Moon"},
+            "lab": {"env": "", "source": "unneeded", "name": "Lab"}
+        },
+        "providers": {"custom": {"lab": {
+            "base_url": "http://lab:11434/v1",
+            "api_key_env": "",
+            "models": [{"id": "old", "name": "Old"}]
+        }, "moon": {
+            "display_name": "Moon",
+            "kind": "openai",
+            "base_url": "https://moon/v1",
+            "api_key_env": "MOON_KEY",
+            "tool_use": true,
+            "models": [{"id": "m1", "name": "One", "max_output": 8000, "cost": {"input": 1.0, "output": 2.0}}]
+        }}},
+        "acp": {"agents": {}}
+    }));
+}
+
+/// Writes `value` at `path` of the test engine's config, or removes it.
+fn write_config(path: &[Value], value: Option<Value>) {
+    CONFIG.with(|config| {
+        let mut config = config.borrow_mut();
+        let (last, parents) = path.split_last().expect("a write names a path");
+        let mut at = &mut *config;
+        for part in parents {
+            at = at
+                .as_object_mut()
+                .expect("a table")
+                .entry(part.as_str().expect("a key"))
+                .or_insert_with(|| json!({}));
+        }
+        let table = at.as_object_mut().expect("a table");
+        let key = last.as_str().expect("a key").to_owned();
+        match value {
+            Some(value) => {
+                table.insert(key, value);
+            }
+            None => {
+                table.remove(&key);
+            }
+        }
+    });
+}
+
+/// Answers what the engine would: the config snapshot, a directory of
+/// one provider, a refused connection test, and config writes, which
+/// land in the snapshot. Returns the `_kage/config/set` writes it saw.
+fn answer(store: &mut Store) -> Vec<Value> {
+    let mut writes = Vec::new();
+    loop {
+        let pending = store.take_outgoing();
+        if pending.is_empty() {
+            return writes;
+        }
+        for frame in pending {
+            let Frame::Request { id, method, params } = frame else {
+                continue;
+            };
+            let result = match method.as_str() {
+                "_kage/config/get" => CONFIG.with(|config| config.borrow().clone()),
+                "_kage/providers/directory" => json!({"providers": [
+                    {"id": "Moon.AI", "name": "Moon AI", "api": "https://moon/v1", "env": ["MOON_KEY"], "models": [
+                        {"id": "m1", "name": "One", "context": 128000, "cost": {"input": 1.0, "output": 2.0}},
+                        {"id": "m2", "name": "Two"}
+                    ]},
+                    {"id": "moon", "name": "Moon Again", "api": "https://moon/v2", "models": [
+                        {"id": "m9", "name": "Nine"}
+                    ]}
+                ]}),
+                "_kage/config/test" if params["provider"]["id"] == "lab" => json!({
+                    "ok": true,
+                    "message": "",
+                    "millis": 5,
+                    "models": [
+                        {"id": "qwen3"},
+                        {"id": "llama4", "name": "Llama 4", "context": 128000}
+                    ]
+                }),
+                "_kage/config/test" => {
+                    store.absorb(Frame::Failure {
+                        id,
+                        error: kage_client::RpcError::new(-32603, TEST_FAILURE),
+                    });
+                    continue;
+                }
+                "_kage/config/set" => {
+                    let path = params["path"].as_array().cloned().unwrap_or_default();
+                    write_config(
+                        &path,
+                        Some(params["value"].clone()).filter(|v| !v.is_null()),
+                    );
+                    writes.push(params);
+                    CONFIG.with(|config| config.borrow().clone())
+                }
+                _ => continue,
+            };
+            store.absorb(Frame::Success { id, result });
+        }
+    }
+}
+
+/// A refusal long enough to wrap, as a missing key reads.
+const TEST_FAILURE: &str =
+    "no key: ZAI_CODING_API_KEY is not set and no key is saved for zai-coding-plan";
+
+fn mount() -> (App, Rc<AppState>) {
+    TextSystem::bundled_only().install();
+    let mut store = Store::new("/w", false);
+    store.set_connect(State::Connected);
+    store.handshake(false);
+    store.take_outgoing();
+    store.absorb(Frame::Success {
+        id: kage_client::RequestId::Number(1),
+        result: json!({"protocolVersion": 1, "agentCapabilities": {}, "agentInfo": {"name": "kage", "version": "0.1.0"}}),
+    });
+    store.take_outgoing();
+    let state = Rc::new(AppState::new(store));
+    state.refresh();
+    state.splash.set(Splash::Gone);
+    let mounted = Rc::clone(&state);
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size::new(1400.0, 1000.0),
+            scale: 1.0,
+            clear_color: Color::WHITE,
+            repaint: RepaintMode::Damage,
+        },
+        move || root_view(&mounted),
+    );
+    app.set_theme(theme_for(true));
+    state.settings_open.set(true);
+    state.settings_section.set(2);
+    state.open_settings();
+    sync(&mut app, &state);
+    (app, state)
+}
+
+/// Lets the engine answer, then settles the frames that follow.
+fn sync(app: &mut App, state: &AppState) -> Vec<Value> {
+    let writes = answer(&mut state.store.borrow_mut());
+    state.refresh();
+    for _ in 0..4 {
+        app.frame();
+    }
+    writes
+}
+
+fn find(app: &App, text: &str) -> Option<Rect> {
+    app.semantics_nodes()
+        .into_iter()
+        .filter(|node| node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+        .map(|node| node.bounds)
+        .max_by_key(|bounds| (bounds.width() * bounds.height()) as i64)
+}
+
+fn click(app: &mut App, state: &AppState, text: &str) -> Vec<Value> {
+    let rect = find(app, text).unwrap_or_else(|| panic!("missing {text:?}"));
+    let position = Point {
+        x: (rect.x0 + rect.x1) / 2.0,
+        y: (rect.y0 + rect.y1) / 2.0,
+    };
+    app.handle_event(InputEvent::PointerMoved { position });
+    app.handle_event(InputEvent::PointerDown {
+        position,
+        button: PointerButton::Primary,
+    });
+    app.handle_event(InputEvent::PointerUp {
+        position,
+        button: PointerButton::Primary,
+    });
+    sync(app, state)
+}
+
+#[test]
+fn only_a_provider_with_its_key_is_listed_and_the_rest_are_offered() {
+    let (mut app, state) = mount();
+    assert!(find(&app, "Z.ai").is_some());
+    assert!(find(&app, "OpenAI").is_none(), "no key, so not set up");
+    assert!(find(&app, "Ollama").is_none(), "never configured");
+
+    click(&mut app, &state, "Add provider");
+    assert!(find(&app, "OpenAI").is_some());
+    assert!(find(&app, "Ollama").is_some());
+    assert!(find(&app, "Z.ai").is_none(), "already set up");
+    for offered in [
+        "From models.dev",
+        "api.json",
+        "Local server (Ollama)",
+        "Custom",
+        "ACP agent",
+    ] {
+        assert!(find(&app, offered).is_some(), "{offered} is offered");
+    }
+}
+
+#[test]
+fn importing_from_a_directory_saves_the_picked_models_with_their_prices() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Add provider");
+    click(&mut app, &state, "From models.dev");
+    click(&mut app, &state, "Moon AI");
+    click(&mut app, &state, "Two");
+    click(&mut app, &state, "Import");
+    let writes = click(&mut app, &state, "Save");
+
+    let write = writes
+        .iter()
+        .find(|write| write["path"] == json!(["providers", "custom", "moon-ai"]))
+        .unwrap_or_else(|| panic!("the import is saved: {writes:?}"));
+    let entry = &write["value"];
+    assert_eq!(entry["display_name"], "Moon AI");
+    assert_eq!(entry["base_url"], "https://moon/v1");
+    assert_eq!(entry["api_key_env"], "MOON_KEY");
+    assert_eq!(
+        entry["models"],
+        json!([{"id": "m1", "name": "One", "context": 128000, "cost": {"input": 1.0, "output": 2.0}}])
+    );
+}
+
+#[test]
+fn a_failed_connection_test_says_why_below_the_form_without_covering_its_buttons() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Z.ai");
+    click(&mut app, &state, "Test connection");
+
+    let failure = format!("Failed: {TEST_FAILURE}");
+    let said = find(&app, &failure).expect("the refusal is shown, not a test left running");
+    for button in ["Test connection", "Save"] {
+        let button = find(&app, button).expect("the form keeps its buttons");
+        assert!(
+            said.y1 <= button.y0 || said.y0 >= button.y1,
+            "the reason {said:?} overlaps {button:?}"
+        );
+    }
+    assert!(
+        said.y1 - said.y0 < 20.0,
+        "the reason reads across the form, not wrapped down a narrow column: {said:?}"
+    );
+}
+
+#[test]
+fn saving_a_provider_keeps_what_its_form_does_not_show() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Moon");
+    let writes = click(&mut app, &state, "Save");
+
+    let write = writes
+        .iter()
+        .find(|write| write["path"] == json!(["providers", "custom", "moon"]))
+        .unwrap_or_else(|| panic!("the provider is saved: {writes:?}"));
+    let entry = &write["value"];
+    assert_eq!(entry["display_name"], "Moon");
+    assert_eq!(
+        entry["models"],
+        json!([{"id": "m1", "name": "One", "max_output": 8000, "cost": {"input": 1.0, "output": 2.0}}])
+    );
+    assert!(
+        entry.get("tool_use").is_none(),
+        "a default the snapshot names is not pinned in the file: {entry}"
+    );
+}
+
+#[test]
+fn a_new_acp_agent_needs_a_name_and_lists_once_saved() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Add provider");
+    click(&mut app, &state, "ACP agent");
+    let writes = click(&mut app, &state, "Save");
+    assert!(writes.is_empty(), "nothing is saved without a name");
+    assert!(
+        find(
+            &app,
+            "Name the agent with letters, digits, dashes or underscores."
+        )
+        .is_some(),
+        "the form says why"
+    );
+
+    click(&mut app, &state, "Claude Code");
+    let writes = click(&mut app, &state, "Save");
+    let write = writes
+        .iter()
+        .find(|write| write["path"] == json!(["acp", "agents", "claude"]))
+        .unwrap_or_else(|| panic!("the agent is saved: {writes:?}"));
+    assert_eq!(write["value"]["command"], "npx");
+    assert_eq!(
+        write["value"]["args"],
+        json!(["-y", "@agentclientprotocol/claude-agent-acp"])
+    );
+    sync(&mut app, &state);
+    assert!(find(&app, "New ACP agent").is_none(), "the form closed");
+    assert!(
+        find(&app, "acp:claude").is_some(),
+        "the list shows the agent"
+    );
+}
+
+#[test]
+fn an_import_under_a_name_already_taken_is_refused() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Add provider");
+    click(&mut app, &state, "From models.dev");
+    click(&mut app, &state, "Moon Again");
+    click(&mut app, &state, "Import");
+    let writes = click(&mut app, &state, "Save");
+    assert!(
+        writes.is_empty(),
+        "the saved moon is not merged over: {writes:?}"
+    );
+    assert!(
+        find(
+            &app,
+            "A provider named moon already exists. Pick another name, or edit that one."
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn a_keyless_provider_stays_keyless_and_takes_the_models_its_test_found() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "lab");
+    click(&mut app, &state, "Test connection");
+    click(&mut app, &state, "Use the 2 models it serves");
+    let writes = click(&mut app, &state, "Save");
+
+    let write = writes
+        .iter()
+        .find(|write| write["path"] == json!(["providers", "custom", "lab"]))
+        .unwrap_or_else(|| panic!("the provider is saved: {writes:?}"));
+    assert_eq!(write["value"]["api_key_env"], "", "still needs no key");
+    assert_eq!(
+        write["value"]["models"],
+        json!([
+            {"id": "qwen3", "name": "qwen3"},
+            {"id": "llama4", "name": "Llama 4", "context": 128000}
+        ])
+    );
+}

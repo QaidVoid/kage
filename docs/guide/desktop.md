@@ -38,7 +38,7 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 | --- | --- |
 | General | Theme, input, chat and session preferences, below |
 | Agent & Sessions | Thinking default, compaction and the subagent and swarm limits, written to the user `config.toml` |
-| Model Providers | Built-in, custom and ACP providers, and adding one |
+| Model Providers | The providers that are set up and the ACP agents, and adding one: a known provider given its key, an import from models.dev or an `api.json` directory, a local server, a custom endpoint or an ACP agent |
 | MCP Servers | The configured MCP servers with their live status, and editing them |
 | Permissions | The permission mode and the allow, ask and deny rules |
 | Plugins | The installed Lua plugins, and installing one |

@@ -38,6 +38,8 @@ use crate::theme::ThemeChoice;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::stdio::engine_program;
 
+mod directory;
+
 use super::brand;
 use super::bridge::{AppState, McpRow, OptionRow, PluginRow, ProviderRow, ToolRuleRow};
 #[cfg(not(target_arch = "wasm32"))]
@@ -1033,7 +1035,7 @@ fn small_badge(text: impl Into<String>, tone: Tone) -> Element<Panel> {
 }
 
 /// The two-letter tile a name without a mark leads with.
-fn initials_tile(text: &str) -> Element<Panel> {
+fn initials_tile(text: &str, size: f32) -> Element<Panel> {
     let letters: String = text
         .chars()
         .filter(char::is_ascii_alphabetic)
@@ -1042,15 +1044,15 @@ fn initials_tile(text: &str) -> Element<Panel> {
         .to_uppercase();
     panel()
         .shrink(0.0)
-        .width(px(28.0))
-        .height(px(28.0))
+        .width(px(size))
+        .height(px(size))
         .align_items(Align::Center)
         .justify_content(Justify::Center)
         .background(KAGE_FILL)
-        .corner_radius(8.0)
+        .corner_radius(size * 0.28)
         .child(
             label(letters)
-                .text_size(10.5)
+                .text_size(size * 0.375)
                 .weight(FontWeight::BOLD)
                 .text_color(KAGE_MUTED),
         )
@@ -1377,7 +1379,7 @@ fn commit<T: Clone + PartialEq + 'static>(source: RwSignal<T>, write: impl Fn(T)
 /// effect re-reads the outcome. The effect is owned by the form's current
 /// owner and dies with it.
 fn close_when_saved(
-    editing: RwSignal<bool>,
+    close: impl Fn() + 'static,
     save: RwSignal<Option<u64>>,
     ready: impl Fn() + 'static,
     outcome: impl Fn(u64) -> Option<Result<(), String>> + 'static,
@@ -1388,7 +1390,7 @@ fn close_when_saved(
         if let Some(request) = request
             && outcome(request) == Some(Ok(()))
         {
-            editing.set(false);
+            close();
         }
     });
 }
@@ -2342,7 +2344,20 @@ struct ProviderPanel {
     test: RwSignal<Option<u64>>,
     save: RwSignal<Option<u64>>,
     choosing: RwSignal<bool>,
+    /// Whether the form adds a provider the config does not hold yet.
+    fresh: RwSignal<bool>,
+    /// The table a new provider starts from, as a directory import or the
+    /// local server preset fills it.
+    start: RwSignal<serde_json::Map<String, serde_json::Value>>,
+    /// The provider directory picker.
+    directory: directory::Picker,
     acp_open: RwSignal<Option<String>>,
+    /// The name a new ACP agent is saved under.
+    acp_name: RwSignal<String>,
+    /// Why the ACP agent form cannot save.
+    acp_error: RwSignal<Option<String>>,
+    /// The ACP agent write in flight, to close the form once it lands.
+    acp_save: RwSignal<Option<u64>>,
     acp_command: RwSignal<String>,
     acp_args: RwSignal<String>,
     acp_env: RwSignal<String>,
@@ -2374,7 +2389,13 @@ impl ProviderPanel {
             test: RwSignal::new(None),
             save: RwSignal::new(None),
             choosing: RwSignal::new(false),
+            fresh: RwSignal::new(false),
+            start: RwSignal::new(serde_json::Map::new()),
+            directory: directory::Picker::new(),
             acp_open: RwSignal::new(None),
+            acp_name: RwSignal::new(String::new()),
+            acp_error: RwSignal::new(None),
+            acp_save: RwSignal::new(None),
             acp_command: RwSignal::new(String::new()),
             acp_args: RwSignal::new(String::new()),
             acp_env: RwSignal::new(String::new()),
@@ -2447,19 +2468,110 @@ impl ProviderPanel {
         self.registered.set(!row.custom);
         self.title.set(row.label.clone());
         self.env_hint.set(row.key_env.clone().unwrap_or_default());
-        self.key_from
-            .set(if row.needs_key() { "paste" } else { "env" }.to_owned());
+        self.key_from.set(
+            match row.key_source.as_deref() {
+                Some("missing") => "paste",
+                Some("unneeded") => "none",
+                _ => "env",
+            }
+            .to_owned(),
+        );
         self.id.set(row.id);
         self.kind.set(kind);
         self.url.set(url);
         self.key_env.set(env);
         self.headers.set(headers);
         self.models.set(models);
+        self.fresh.set(false);
+        self.start.set(serde_json::Map::new());
         self.key.set(String::new());
         self.error.set(None);
         self.test.set(None);
         self.save.set(None);
         self.editing.set(true);
+    }
+
+    /// Opens the form on a custom provider the config does not hold yet,
+    /// named `id` and filled from `entry`, the `[providers.custom.<id>]`
+    /// table it starts from. Saving keeps what the form does not show of
+    /// `entry`, such as its display name and model prices.
+    fn open_new(&self, id: &str, entry: serde_json::Map<String, serde_json::Value>) {
+        let text = |key: &str| {
+            entry
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let env = entry.get("api_key_env").and_then(serde_json::Value::as_str);
+        self.registered.set(false);
+        self.fresh.set(true);
+        self.title.set(text("display_name"));
+        self.env_hint.set(if id.is_empty() {
+            String::new()
+        } else {
+            format!("{}_API_KEY", id.to_uppercase())
+        });
+        self.key_from
+            .set(if env == Some("") { "none" } else { "env" }.to_owned());
+        self.key_env.set(env.unwrap_or_default().to_owned());
+        self.id.set(id.to_owned());
+        self.kind.set(
+            entry
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("openai")
+                .to_owned(),
+        );
+        self.url.set(text("base_url"));
+        self.headers.set(String::new());
+        self.models.set(super::settings_data::model_lines(
+            entry
+                .get("models")
+                .and_then(serde_json::Value::as_array)
+                .map_or(&[], Vec::as_slice),
+        ));
+        self.start.set(entry);
+        self.key.set(String::new());
+        self.error.set(None);
+        self.test.set(None);
+        self.save.set(None);
+        self.choosing.set(false);
+        self.editing.set(true);
+    }
+
+    /// Opens the ACP agent form on agent `name`, a new one when empty,
+    /// filled with its command, arguments and environment lines.
+    fn open_agent(&self, name: &str, command: &str, args: &str, env: &str) {
+        self.acp_name.set(String::new());
+        self.acp_command.set(command.to_owned());
+        self.acp_args.set(args.to_owned());
+        self.acp_env.set(env.to_owned());
+        self.acp_error.set(None);
+        self.acp_save.set(None);
+        self.choosing.set(false);
+        self.acp_open.set(Some(name.to_owned()));
+    }
+
+    /// The model lines a successful connection test found, when it found
+    /// any, for a custom provider to take instead of typing them.
+    fn tested_models(&self) -> Option<String> {
+        self.providers.with(|_| ());
+        let request = self.test.get()?;
+        let store = self.store.borrow();
+        let result = store.test_result(request).filter(|result| result.ok)?;
+        let lines: Vec<String> = result
+            .models
+            .iter()
+            .map(|model| {
+                let name = model.name.as_deref().unwrap_or(&model.id);
+                match model.context {
+                    Some(context) => format!("{} | {name} | {context}", model.id),
+                    None => format!("{} | {name}", model.id),
+                }
+            })
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     fn parsed_headers(&self) -> std::collections::BTreeMap<String, String> {
@@ -2510,18 +2622,24 @@ impl ProviderPanel {
             return;
         }
         let path = super::settings_data::provider_path(&id, registered);
-        let existing = self
+        let saved = self
             .store
             .borrow()
             .config()
-            .and_then(|config| {
-                path.iter()
-                    .skip(1)
-                    .try_fold(config, |at, part| at.get(part))
-            })
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-        let mut entry = existing.as_object().cloned().unwrap_or_default();
+            .and_then(|config| path.iter().try_fold(config, |at, part| at.get(part)))
+            .and_then(|existing| existing.as_object().cloned());
+        let fresh = self.fresh.get();
+        if fresh && !registered && saved.is_some() {
+            self.error.set(Some(format!(
+                "A provider named {id} already exists. Pick another name, or edit that one."
+            )));
+            return;
+        }
+        let mut entry = if fresh {
+            self.start.get()
+        } else {
+            saved.unwrap_or_default()
+        };
         fn put(
             entry: &mut serde_json::Map<String, serde_json::Value>,
             name: &str,
@@ -2559,25 +2677,16 @@ impl ProviderPanel {
         );
         if !registered {
             put(&mut entry, "kind", Some(serde_json::json!(self.kind.get())));
-            let parsed: Vec<serde_json::Value> = self
-                .models
-                .get()
-                .lines()
-                .filter_map(|line| {
-                    let mut parts = line.split('|').map(str::trim);
-                    let id = parts.next().filter(|id| !id.is_empty())?;
-                    let mut model = serde_json::json!({ "id": id });
-                    if let Some(name) = parts.next().filter(|name| !name.is_empty()) {
-                        model["name"] = serde_json::json!(name);
-                    }
-                    if let Some(context) = parts.next().and_then(|c| c.parse::<u64>().ok()) {
-                        model["context"] = serde_json::json!(context);
-                    }
-                    Some(model)
-                })
-                .collect();
+            let parsed = super::settings_data::model_entries(
+                &self.models.get(),
+                entry
+                    .get("models")
+                    .and_then(serde_json::Value::as_array)
+                    .map_or(&[], Vec::as_slice),
+            );
             put(&mut entry, "models", Some(serde_json::json!(parsed)));
         }
+        super::settings_data::drop_snapshot_defaults(&mut entry);
         let value = if entry.is_empty() {
             None
         } else {
@@ -2603,7 +2712,10 @@ impl ProviderPanel {
 
     fn view(&self) -> AnyElement {
         close_when_saved(
-            self.editing.clone(),
+            {
+                let editing = self.editing.clone();
+                move || editing.set(false)
+            },
             self.save.clone(),
             {
                 let providers = self.providers.clone();
@@ -2625,11 +2737,40 @@ impl ProviderPanel {
                 show(
                     {
                         let editing = self.editing.clone();
-                        move || !editing.get()
+                        let picking = self.directory.open.clone();
+                        let agent = self.acp_open.clone();
+                        move || !editing.get() && picking.get().is_none() && agent.get().is_none()
                     },
                     {
                         let this = this.clone();
                         move || this.list()
+                    },
+                )
+                .width(pct(100.0)),
+            )
+            .child(
+                show(
+                    {
+                        let editing = self.editing.clone();
+                        let picking = self.directory.open.clone();
+                        move || !editing.get() && picking.get().is_some()
+                    },
+                    {
+                        let this = this.clone();
+                        move || this.picker()
+                    },
+                )
+                .width(pct(100.0)),
+            )
+            .child(
+                show(
+                    {
+                        let agent = self.acp_open.clone();
+                        move || agent.get().is_some()
+                    },
+                    {
+                        let this = this.clone();
+                        move || this.acp_form()
                     },
                 )
                 .width(pct(100.0)),
@@ -2683,9 +2824,27 @@ impl ProviderPanel {
                     move || this.chooser()
                 },
             ))
-            .child(this.groups())
-            .child(this.acp_section())
-            .child(note("Providers kage registers itself become usable with a key; edits to them are saved as overrides. Custom providers are saved whole under [providers.custom] in config.toml. Keys stay with the engine."))
+            .child(show(
+                {
+                    let choosing = self.choosing.clone();
+                    move || !choosing.get()
+                },
+                {
+                    let this = this.clone();
+                    move || {
+                        column()
+                            .width(pct(100.0))
+                            .gap(Size {
+                                width: 0.0,
+                                height: 8.0,
+                            })
+                            .child(this.groups())
+                            .child(this.empty_note())
+                            .child(this.acp_section())
+                            .child(note("Providers kage registers itself become usable with a key; edits to them are saved as overrides. Custom providers are saved whole under [providers.custom] in config.toml. Keys stay with the engine."))
+                    }
+                },
+            ))
             .into_any()
     }
 
@@ -2788,7 +2947,7 @@ impl ProviderPanel {
         let key_tone = Tone::key(&entry);
         let label_text = entry.label.clone();
         let custom = entry.custom;
-        let tile = logo_tile(&entry.id, &self.logos);
+        let tile = logo_tile(&entry.id, &self.logos, 28.0);
         row()
             .width(pct(100.0))
             .padding_xy(Size {
@@ -2868,36 +3027,58 @@ impl ProviderPanel {
             .into_any()
     }
 
-    fn chooser(&self) -> AnyElement {
+    /// The note shown while no provider is set up and no agent listed.
+    fn empty_note(&self) -> AnyElement {
         let this = self.clone();
+        show(
+            move || this.detail_rows().is_empty() && this.snapshot().acp.agents.is_empty(),
+            || note("No providers set up yet."),
+        )
+        .into_any()
+    }
+
+    /// What a new provider can start from: a registered provider not set
+    /// up yet, a directory to import from, or an endpoint of the user's.
+    fn chooser(&self) -> AnyElement {
         let snapshot = self.snapshot();
         let known: Vec<String> = self.detail_rows().into_iter().map(|row| row.id).collect();
-        let mut chips = row().wrap(true).gap(Size {
-            width: 6.0,
-            height: 6.0,
-        });
+        let mut registered = chip_row();
         for (id, key) in &snapshot.provider_keys {
-            if known.contains(id) {
+            if known.contains(id) || snapshot.providers.custom.contains_key(id) {
                 continue;
             }
-            let chip = super::settings_data::ProviderRow {
+            let row = super::settings_data::ProviderRow {
                 id: id.clone(),
                 label: key.name.clone().unwrap_or_else(|| id.clone()),
                 protocol: None,
                 base_url: None,
-                key_env: Some(key.env.clone()),
+                key_env: Some(key.env.clone()).filter(|env| !env.is_empty()),
                 key_source: Some(key.source.clone()),
                 headers: Vec::new(),
                 models: Vec::new(),
                 custom: false,
             };
-            let open = this.clone();
-            let name = key.name.clone().unwrap_or_else(|| id.clone());
-            chips = chips.child(pick_chip(name, move || open.open(chip.clone())));
+            let this = self.clone();
+            let name = row.label.clone();
+            registered = registered.child(pick_chip(
+                Some(logo_tile(id, &self.logos, 20.0)),
+                name,
+                move || {
+                    this.open(row.clone());
+                    this.fresh.set(true);
+                    this.choosing.set(false);
+                },
+            ));
         }
-        let open = this.clone();
+        let models_dev = self.clone();
+        let api_json = self.clone();
+        let local = self.clone();
+        let custom = self.clone();
+        let agent = self.clone();
         let cancel = self.choosing.clone();
+        let icon = |svg: &'static str| Some(settings_icon(svg, KAGE_MUTED).into_any());
         column()
+            .width(pct(100.0))
             .gap(Size {
                 width: 0.0,
                 height: 8.0,
@@ -2906,31 +3087,60 @@ impl ProviderPanel {
                 cancel.set(false)
             }))
             .child(note("A provider kage knows: give it a key."))
-            .child(chips)
-            .child(pick_chip("Custom provider", move || {
-                open.open(super::settings_data::ProviderRow {
-                    id: String::new(),
-                    label: String::new(),
-                    protocol: None,
-                    base_url: None,
-                    key_env: None,
-                    key_source: None,
-                    headers: Vec::new(),
-                    models: Vec::new(),
-                    custom: true,
-                });
-            }))
+            .child(registered)
+            .child(note("Or import one from a directory."))
+            .child(
+                chip_row()
+                    .child(pick_chip(
+                        icon(include_str!("../../assets/icons/globe.svg")),
+                        "From models.dev",
+                        move || {
+                            models_dev.choosing.set(false);
+                            models_dev.open_directory(false);
+                        },
+                    ))
+                    .child(pick_chip(
+                        icon(include_str!("../../assets/icons/file.svg")),
+                        "api.json",
+                        move || {
+                            api_json.choosing.set(false);
+                            api_json.open_directory(true);
+                        },
+                    )),
+            )
+            .child(note("Or an endpoint of your own."))
+            .child(
+                chip_row()
+                    .child(pick_chip(None, "Local server (Ollama)", move || {
+                        let mut entry = serde_json::Map::new();
+                        entry.insert(
+                            "base_url".to_owned(),
+                            serde_json::json!("http://localhost:11434/v1"),
+                        );
+                        entry.insert("api_key_env".to_owned(), serde_json::json!(""));
+                        local.open_new("local", entry);
+                    }))
+                    .child(pick_chip(None, "Custom", move || {
+                        custom.open_new("", serde_json::Map::new());
+                    }))
+                    .child(pick_chip(
+                        icon(include_str!("../../assets/icons/bot.svg")),
+                        "ACP agent",
+                        move || agent.open_agent("", "", "", ""),
+                    )),
+            )
             .into_any()
     }
 
     fn form(&self) -> AnyElement {
         let this = self.clone();
-        let new = self.id.get().is_empty();
+        let new = self.fresh.get();
         let registered = self.registered.get();
         let test = {
             let this = self.clone();
             move || {
                 let this = this.clone();
+                let tone = this.clone();
                 label(move || {
                     let request = this.test.get();
                     this.providers.with(|_| ());
@@ -2945,7 +3155,24 @@ impl ProviderPanel {
                         Some(result) => format!("Failed: {}", result.message),
                     }
                 })
-                .text_size(11.0)
+                .width(pct(100.0))
+                .text_size(11.5)
+                .text_color({
+                    move || {
+                        tone.providers.with(|_| ());
+                        let outcome = tone.test.get().and_then(|request| {
+                            tone.store
+                                .borrow()
+                                .test_result(request)
+                                .map(|result| result.ok)
+                        });
+                        ColorValue::from(match outcome {
+                            Some(true) => KAGE_OK,
+                            Some(false) => KAGE_DANGER,
+                            None => KAGE_MUTED,
+                        })
+                    }
+                })
             }
         };
         let saved = {
@@ -2964,7 +3191,9 @@ impl ProviderPanel {
                         Some(Err(why)) => format!("Not saved: {why}"),
                     }
                 })
-                .text_size(11.0)
+                .width(pct(100.0))
+                .text_size(11.5)
+                .text_color(KAGE_MUTED)
             }
         };
         let back = self.editing.clone();
@@ -3019,7 +3248,7 @@ impl ProviderPanel {
             )
             .child(
                 settings_box()
-                    .child(show(move || new, {
+                    .child(show(move || new && !registered, {
                         let id = self.id.clone();
                         move || {
                             settings_row(
@@ -3115,7 +3344,44 @@ impl ProviderPanel {
                     let save = self.save.clone();
                     move || test.get().is_some() || save.get().is_some()
                 },
-                move || column().child(test()).child(saved()),
+                move || {
+                    column()
+                        .width(pct(100.0))
+                        .gap(Size {
+                            width: 0.0,
+                            height: 4.0,
+                        })
+                        .child(test())
+                        .child(saved())
+                },
+            ))
+            .child(show(
+                {
+                    let this = this.clone();
+                    move || !registered && this.tested_models().is_some()
+                },
+                {
+                    let this = this.clone();
+                    move || {
+                        let count = this
+                            .tested_models()
+                            .map_or(0, |lines| lines.lines().count());
+                        let fill = this.clone();
+                        row().child(form_button(
+                            if count == 1 {
+                                "Use the 1 model it serves".to_owned()
+                            } else {
+                                format!("Use the {count} models it serves")
+                            },
+                            Press::Plain,
+                            move || {
+                                if let Some(lines) = fill.tested_models() {
+                                    fill.models.set(lines);
+                                }
+                            },
+                        ))
+                    }
+                },
             ))
             .child(
                 row()
@@ -3163,16 +3429,6 @@ impl ProviderPanel {
                         .child(panel().height(px(6.0)))
                 }
             }))
-            .child(show(
-                {
-                    let open = self.acp_open.clone();
-                    move || open.get().is_some()
-                },
-                {
-                    let this = this.clone();
-                    move || this.acp_form()
-                },
-            ))
             .into_any()
     }
 
@@ -3185,10 +3441,7 @@ impl ProviderPanel {
                 .chain(agent.args.iter().cloned())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let open = this.acp_open.clone();
-            let command = this.acp_command.clone();
-            let args = this.acp_args.clone();
-            let env = this.acp_env.clone();
+            let opener = this.clone();
             let id = name.clone();
             let set_command = agent.command.clone();
             let set_args = agent.args.join(" ");
@@ -3198,7 +3451,7 @@ impl ProviderPanel {
                 .map(|(key, value)| format!("{key}={value}"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let tile = logo_tile(&name, &this.logos);
+            let tile = logo_tile(&name, &this.logos, 28.0);
             rows = rows.child(
                 row()
                     .width(pct(100.0))
@@ -3222,12 +3475,7 @@ impl ProviderPanel {
                     .focusable()
                     .accessible_label(format!("acp:{name}"))
                     .cursor(Cursor::Pointer)
-                    .on_press(move || {
-                        command.set(set_command.clone());
-                        args.set(set_args.clone());
-                        env.set(set_env.clone());
-                        open.set(Some(id.clone()));
-                    })
+                    .on_press(move || opener.open_agent(&id, &set_command, &set_args, &set_env))
                     .child(tile)
                     .child(
                         column()
@@ -3260,83 +3508,229 @@ impl ProviderPanel {
         rows.into_any()
     }
 
+    /// Agents a new ACP agent can start from: a label, the name, the
+    /// command and its arguments.
+    const ACP_PRESETS: [(&'static str, &'static str, &'static str, &'static str); 3] = [
+        (
+            "Claude Code",
+            "claude",
+            "npx",
+            "-y @agentclientprotocol/claude-agent-acp",
+        ),
+        ("Codex", "codex", "npx", "-y @zed-industries/codex-acp"),
+        ("Gemini CLI", "gemini", "gemini", "--experimental-acp"),
+    ];
+
+    /// Queues the ACP agent write the form describes, or says why it
+    /// cannot.
+    fn save_agent(&self) {
+        let name = match self.acp_open.get().unwrap_or_default() {
+            name if name.is_empty() => self.acp_name.get().trim().to_owned(),
+            name => name,
+        };
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            self.acp_error.set(Some(
+                "Name the agent with letters, digits, dashes or underscores.".to_owned(),
+            ));
+            return;
+        }
+        let command = self.acp_command.get().trim().to_owned();
+        if command.is_empty() {
+            self.acp_error
+                .set(Some("Set the command that starts the agent.".to_owned()));
+            return;
+        }
+        let mut entry = serde_json::Map::new();
+        entry.insert("command".to_owned(), serde_json::json!(command));
+        let args: Vec<String> = self
+            .acp_args
+            .get()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        if !args.is_empty() {
+            entry.insert("args".to_owned(), serde_json::json!(args));
+        }
+        let env: std::collections::BTreeMap<String, String> = self
+            .acp_env
+            .get()
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
+            .filter(|(key, _)| !key.is_empty())
+            .collect();
+        if !env.is_empty() {
+            entry.insert("env".to_owned(), serde_json::json!(env));
+        }
+        self.acp_error.set(None);
+        let request = self.store.borrow_mut().config_set(
+            &["acp", "agents", &name],
+            Some(serde_json::Value::Object(entry)),
+        );
+        self.acp_save.set(Some(request));
+    }
+
+    /// The chips that fill a new ACP agent from a known one.
+    fn acp_presets(&self) -> Element<Panel> {
+        let mut presets = chip_row();
+        for (title, preset, command, args) in Self::ACP_PRESETS {
+            let this = self.clone();
+            presets = presets.child(pick_chip(None, title, move || {
+                this.acp_name.set(preset.to_owned());
+                this.acp_command.set(command.to_owned());
+                this.acp_args.set(args.to_owned());
+            }));
+        }
+        presets
+    }
+
+    /// The ACP agent form: a new agent's name and presets, then the
+    /// command, arguments and environment, closing once its write lands.
     fn acp_form(&self) -> AnyElement {
+        close_when_saved(
+            {
+                let open = self.acp_open.clone();
+                move || open.set(None)
+            },
+            self.acp_save.clone(),
+            {
+                let providers = self.providers.clone();
+                move || providers.with(|_| ())
+            },
+            {
+                let store = Rc::clone(&self.store);
+                move |request| store.borrow().write_outcome(request).cloned()
+            },
+        );
         let name = self.acp_open.get().unwrap_or_default();
-        let save_name = self.acp_open.clone();
-        let close_name = self.acp_open.clone();
-        let command = self.acp_command.clone();
-        let args = self.acp_args.clone();
-        let env = self.acp_env.clone();
-        let store = Rc::clone(&self.store);
-        let delete_store = Rc::clone(&self.store);
-        let delete_name = self.acp_open.clone();
+        let adding = name.is_empty();
+        let status = {
+            let this = self.clone();
+            move || {
+                this.providers.with(|_| ());
+                if let Some(why) = this.acp_error.get() {
+                    return Some(why);
+                }
+                let request = this.acp_save.get()?;
+                match this.store.borrow().write_outcome(request) {
+                    None => Some("Saving\u{2026}".to_owned()),
+                    Some(Ok(())) => None,
+                    Some(Err(why)) => Some(format!("Not saved: {why}")),
+                }
+            }
+        };
+        let shown = status.clone();
+        let save = self.clone();
+        let delete = self.clone();
+        let back = self.acp_open.clone();
         column()
             .width(pct(100.0))
             .gap(Size {
                 width: 0.0,
                 height: 10.0,
             })
-            .child(label(format!("ACP agent {name}")).weight(FontWeight::SEMI_BOLD))
+            .child(
+                row()
+                    .width(pct(100.0))
+                    .align_items(Align::Center)
+                    .child(
+                        label(if adding {
+                            "New ACP agent".to_owned()
+                        } else {
+                            format!("ACP agent {name}")
+                        })
+                        .text_size(13.0)
+                        .weight(FontWeight::SEMI_BOLD)
+                        .text_color(KAGE_INK_STRONG),
+                    )
+                    .child(spacer().grow(1.0))
+                    .child(form_button("Back", Press::Plain, move || back.set(None))),
+            )
+            .child(show(move || adding, {
+                let presets = self.clone();
+                move || {
+                    column()
+                        .width(pct(100.0))
+                        .gap(Size {
+                            width: 0.0,
+                            height: 8.0,
+                        })
+                        .child(note("Start from a known agent, or fill the fields below."))
+                        .child(presets.acp_presets())
+                }
+            }))
             .child(
                 settings_box()
+                    .child(show(move || adding, {
+                        let name = self.acp_name.clone();
+                        move || {
+                            settings_row(
+                                "Name",
+                                "Picked as acp:<name> in the model list.",
+                                framed(text_input(name.clone())),
+                            )
+                        }
+                    }))
                     .child(settings_row(
                         "Command",
                         "The executable.",
-                        framed(text_input(command.clone()).placeholder("command")),
+                        framed(text_input(self.acp_command.clone()).placeholder("command")),
                     ))
                     .child(settings_row(
                         "Args",
                         "Separated by spaces.",
-                        framed(text_input(args.clone())),
+                        framed(text_input(self.acp_args.clone())),
                     ))
                     .child(settings_row(
                         "Env",
                         "One KEY=value per line.",
-                        framed(text_area(env.clone()).min_lines(2)),
+                        framed(text_area(self.acp_env.clone()).min_lines(2)),
                     )),
             )
+            .child(show(
+                move || shown().is_some(),
+                move || {
+                    let status = status.clone();
+                    let tone = status.clone();
+                    label(move || status().unwrap_or_default())
+                        .width(pct(100.0))
+                        .text_size(11.5)
+                        .text_color(move || {
+                            ColorValue::from(if tone().as_deref() == Some("Saving\u{2026}") {
+                                KAGE_MUTED
+                            } else {
+                                KAGE_DANGER
+                            })
+                        })
+                },
+            ))
             .child(
                 row()
                     .gap(Size {
                         width: 8.0,
                         height: 0.0,
                     })
-                    .child(form_button("Save", Press::Primary, {
-                        let command = command.clone();
-                        let args = args.clone();
-                        let env = env.clone();
+                    .child(form_button("Save", Press::Primary, move || {
+                        save.save_agent()
+                    }))
+                    .child(show(
+                        move || !adding,
                         move || {
-                            let env_map: std::collections::BTreeMap<String, String> = env
-                                .get()
-                                .lines()
-                                .filter_map(|line| line.split_once('='))
-                                .map(|(key, value)| {
-                                    (key.trim().to_owned(), value.trim().to_owned())
-                                })
-                                .collect();
-                            let entry = serde_json::json!({
-                                "command": command.get(),
-                                "args": args
-                                    .get()
-                                    .split_whitespace()
-                                    .collect::<Vec<_>>(),
-                                "env": env_map,
-                            });
-                            let agent = save_name.get().unwrap_or_default();
-                            store
-                                .borrow_mut()
-                                .config_set(&["acp", "agents", &agent], Some(entry));
-                        }
-                    }))
-                    .child(form_button("Delete", Press::Danger, move || {
-                        let agent = delete_name.get().unwrap_or_default();
-                        delete_store
-                            .borrow_mut()
-                            .config_set(&["acp", "agents", &agent], None);
-                    }))
-                    .child(form_button("Cancel", Press::Plain, move || {
-                        close_name.set(None)
-                    })),
+                            let delete = delete.clone();
+                            form_button("Delete", Press::Danger, move || {
+                                let agent = delete.acp_open.get().unwrap_or_default();
+                                let request = delete
+                                    .store
+                                    .borrow_mut()
+                                    .config_set(&["acp", "agents", &agent], None);
+                                delete.acp_save.set(Some(request));
+                            })
+                        },
+                    )),
             )
             .into_any()
     }
@@ -3394,15 +3788,35 @@ fn segments(values: &[&'static str], selected: RwSignal<String>) -> Element<Pane
     group
 }
 
+/// A row of chips that wraps, as the provider chooser lays them out.
+fn chip_row() -> Element<Panel> {
+    row().width(pct(100.0)).wrap(true).gap(Size {
+        width: 6.0,
+        height: 6.0,
+    })
+}
+
 /// A 30px rounded chip, as the provider chooser lists what a new provider
-/// can start from.
-fn pick_chip(label_text: impl Into<String>, on_press: impl Fn() + 'static) -> Element<Panel> {
+/// can start from, led by `lead` when given.
+fn pick_chip(
+    lead: Option<AnyElement>,
+    label_text: impl Into<String>,
+    on_press: impl Fn() + 'static,
+) -> Element<Panel> {
     let text = label_text.into();
-    panel()
+    let padding_left = if lead.is_some() { 6.0 } else { 12.0 };
+    let mut chip = panel()
+        .row()
         .shrink(0.0)
         .height(px(30.0))
-        .padding_xy(Size {
-            width: 12.0,
+        .padding_edges(Edges {
+            top: 0.0,
+            right: 12.0,
+            bottom: 0.0,
+            left: padding_left,
+        })
+        .gap(Size {
+            width: 7.0,
             height: 0.0,
         })
         .align_items(Align::Center)
@@ -3415,13 +3829,16 @@ fn pick_chip(label_text: impl Into<String>, on_press: impl Fn() + 'static) -> El
         .accessible_label(text.clone())
         .focusable()
         .cursor(Cursor::Pointer)
-        .on_press(on_press)
-        .child(
-            label(text)
-                .text_size(13.0)
-                .max_lines(Some(1))
-                .text_color(KAGE_INK),
-        )
+        .on_press(on_press);
+    if let Some(lead) = lead {
+        chip = chip.child(lead);
+    }
+    chip.child(
+        label(text)
+            .text_size(13.0)
+            .max_lines(Some(1))
+            .text_color(KAGE_INK),
+    )
 }
 
 /// MCP Servers: the configured servers with their live status, an editor
@@ -3700,7 +4117,7 @@ impl McpPanel {
         });
         for (title, preset) in MCP_PRESETS {
             let this = self.clone();
-            chips = chips.child(pick_chip(title, move || match preset {
+            chips = chips.child(pick_chip(None, title, move || match preset {
                 McpPreset::Stdio(name, command, args) => {
                     this.name.set(name.to_owned());
                     this.transport.set("stdio".to_owned());
@@ -3767,7 +4184,10 @@ impl McpPanel {
 
     fn form(&self) -> AnyElement {
         close_when_saved(
-            self.editing.clone(),
+            {
+                let editing = self.editing.clone();
+                move || editing.set(false)
+            },
             self.save.clone(),
             {
                 let servers = self.servers.clone();
@@ -5854,7 +6274,7 @@ fn about(store: &Rc<StoreCell>) -> AnyElement {
 /// One provider lead tile: the catalog logo on a white tile while it is
 /// fetched, falling back to the two-letter tile, as the reference led its
 /// provider rows.
-fn logo_tile(id: &str, logos: &RwSignal<HashMap<String, ProviderLogo>>) -> AnyElement {
+fn logo_tile(id: &str, logos: &RwSignal<HashMap<String, ProviderLogo>>, size: f32) -> AnyElement {
     let id = id.to_owned();
     if logos.read(|map| !map.contains_key(&id)) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -5881,19 +6301,19 @@ fn logo_tile(id: &str, logos: &RwSignal<HashMap<String, ProviderLogo>>) -> AnyEl
         move |logo: Option<ProviderLogo>| match logo {
             Some(ProviderLogo::Ready(source)) => panel()
                 .shrink(0.0)
-                .width(px(28.0))
-                .height(px(28.0))
+                .width(px(size))
+                .height(px(size))
                 .align_items(Align::Center)
                 .justify_content(Justify::Center)
                 .background(ColorValue::from(Color::rgb(255, 255, 255)))
-                .corner_radius(8.0)
+                .corner_radius(size * 0.28)
                 .child(
                     image(move || source.image())
-                        .width(px(20.0))
-                        .height(px(20.0)),
+                        .width(px(size * 0.72))
+                        .height(px(size * 0.72)),
                 )
                 .into_any(),
-            _ => initials_tile(&fallback_id).into_any(),
+            _ => initials_tile(&fallback_id, size).into_any(),
         },
     )
     .into_any()

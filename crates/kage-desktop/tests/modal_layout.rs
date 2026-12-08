@@ -629,7 +629,7 @@ fn saving_a_provider_closes_the_form_once_the_write_lands() {
 
     let add = bounds(&app, "Add provider");
     click(&mut app, add);
-    let custom = bounds(&app, "Custom provider");
+    let custom = bounds(&app, "Custom");
     click(&mut app, custom);
     let field = app
         .semantics_nodes()

@@ -269,8 +269,9 @@ pub struct Store {
     /// Config writes by request id: `None` while in flight, then
     /// whether the engine took the write.
     writes: HashMap<u64, Option<Result<(), String>>>,
-    /// Provider tests by request id, once answered.
-    tests: HashMap<u64, kage_client::wire::ConfigTestResult>,
+    /// Provider, MCP and agent tests by request id: `None` while in
+    /// flight, then the result, a failed one when the engine refused.
+    tests: HashMap<u64, Option<kage_client::wire::ConfigTestResult>>,
     /// Directory reads by request id: `None` while in flight, then the
     /// providers, or why the read failed.
     directories: HashMap<u64, Option<DirectoryRead>>,
@@ -868,6 +869,13 @@ impl Store {
                     if let Some(read) = self.directories.get_mut(request) {
                         *read = Some(Err(error.message.clone()));
                     }
+                    if let Some(test) = self.tests.get_mut(request) {
+                        *test = Some(kage_client::wire::ConfigTestResult {
+                            ok: false,
+                            message: error.message.clone(),
+                            ..Default::default()
+                        });
+                    }
                     if let Some(read) = self.folders.get_mut(request) {
                         *read = Some(Err(error.message.clone()));
                     }
@@ -909,7 +917,7 @@ impl Store {
                     self.ask_config();
                 }
                 Change::Tested { request, result } => {
-                    self.tests.insert(*request, result.clone());
+                    self.tests.insert(*request, Some(result.clone()));
                 }
                 Change::KeySaved { .. } => self.ask_config(),
                 Change::Options { options } => {
@@ -1621,14 +1629,18 @@ impl Store {
     /// Asks the engine to list `provider`'s models; the answer lands
     /// under the returned id in [`Store::test_result`].
     pub fn config_test(&mut self, provider: kage_client::wire::ProviderProbe) -> u64 {
-        self.client.config_test(provider)
+        let id = self.client.config_test(provider);
+        self.tests.insert(id, None);
+        id
     }
 
     /// Asks the engine to connect to an MCP server or start an ACP
     /// agent; the answer lands under the returned id in
     /// [`Store::test_result`].
     pub fn config_probe(&mut self, request: &kage_client::wire::ConfigTestRequest) -> u64 {
-        self.client.test(request)
+        let id = self.client.test(request);
+        self.tests.insert(id, None);
+        id
     }
 
     /// Asks the engine for a provider directory: models.dev without
@@ -1709,10 +1721,11 @@ impl Store {
         self.registry_installs.get(&id)?.as_ref()
     }
 
-    /// The answer to provider test `id`, once it arrived.
+    /// The answer to provider test `id`, once it arrived. An engine that
+    /// refused the test answers a failed result carrying its reason.
     #[must_use]
     pub fn test_result(&self, id: u64) -> Option<&kage_client::wire::ConfigTestResult> {
-        self.tests.get(&id)
+        self.tests.get(&id)?.as_ref()
     }
 
     /// Saves `key` as `provider`'s API key in the engine's credential

@@ -299,8 +299,11 @@ impl ProviderRow {
     }
 }
 
-/// The provider rows: custom providers and overrides from the snapshot,
-/// joined with every provider the session's model option offers.
+/// The provider rows: the providers that are set up. Those are the custom
+/// providers and overrides the config holds, the registered providers
+/// whose key the environment or `auth.json` holds, and every provider
+/// the session's model option offers. A registered provider with no key
+/// is not set up, so it is offered to add instead.
 #[must_use]
 pub fn provider_rows(
     snapshot: &Snapshot,
@@ -347,6 +350,9 @@ pub fn provider_rows(
         });
     }
     for (id, key) in &snapshot.provider_keys {
+        if !matches!(key.source.as_str(), "env" | "auth") {
+            continue;
+        }
         push(ProviderRow {
             id: id.clone(),
             label: key.name.clone().unwrap_or_else(|| id.clone()),
@@ -380,6 +386,142 @@ pub fn provider_rows(
         }
     }
     rows
+}
+
+/// The models a provider form's lines describe, one `id | name | context`
+/// per line, as `[[providers.custom.<id>.models]]` entries.
+///
+/// A line whose id `start` already lists keeps that entry's other
+/// fields, such as prices and limits the form does not show.
+#[must_use]
+pub fn model_entries(lines: &str, start: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    lines
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('|').map(str::trim);
+            let id = parts.next().filter(|id| !id.is_empty())?;
+            let mut model = start
+                .iter()
+                .find(|model| model["id"] == id)
+                .and_then(serde_json::Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            model.insert("id".to_owned(), serde_json::json!(id));
+            model.remove("name");
+            model.remove("context");
+            if let Some(name) = parts.next().filter(|name| !name.is_empty()) {
+                model.insert("name".to_owned(), serde_json::json!(name));
+            }
+            if let Some(context) = parts.next().and_then(|c| c.parse::<u64>().ok()) {
+                model.insert("context".to_owned(), serde_json::json!(context));
+            }
+            Some(serde_json::Value::Object(model))
+        })
+        .collect()
+}
+
+/// The form lines for `models`, the inverse of [`model_entries`].
+#[must_use]
+pub fn model_lines(models: &[serde_json::Value]) -> String {
+    models
+        .iter()
+        .filter_map(|model| {
+            let id = model["id"].as_str()?;
+            let name = model["name"].as_str().unwrap_or(id);
+            Some(match model["context"].as_u64() {
+                Some(context) => format!("{id} | {name} | {context}"),
+                None => format!("{id} | {name}"),
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Drops the fields of a provider entry that only restate the engine's
+/// defaults. The config snapshot names every field, defaults too, so an
+/// entry read from it and written back would otherwise pin them.
+pub fn drop_snapshot_defaults(entry: &mut serde_json::Map<String, serde_json::Value>) {
+    for (key, default) in [
+        ("tool_use", true),
+        ("thinking", false),
+        ("caching", false),
+        ("input_includes_cache", false),
+    ] {
+        if entry.get(key) == Some(&serde_json::json!(default)) {
+            entry.remove(key);
+        }
+    }
+}
+
+/// The id and `[providers.custom.<id>]` table that importing `provider`
+/// from a directory starts a form from, carrying the models in `picked`
+/// with their prices and limits.
+#[must_use]
+pub fn directory_entry(
+    provider: &kage_client::wire::DirectoryProvider,
+    picked: &std::collections::BTreeSet<String>,
+) -> (String, serde_json::Map<String, serde_json::Value>) {
+    let id: String = provider
+        .id
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let models: Vec<serde_json::Value> = provider
+        .models
+        .iter()
+        .filter(|model| picked.contains(&model.id))
+        .map(directory_model)
+        .collect();
+    let mut entry = serde_json::Map::new();
+    entry.insert("display_name".into(), serde_json::json!(provider.name));
+    entry.insert(
+        "kind".into(),
+        serde_json::json!(provider.kind.as_deref().unwrap_or("openai")),
+    );
+    if let Some(api) = &provider.api {
+        entry.insert("base_url".into(), serde_json::json!(api));
+    }
+    if let Some(env) = provider.env.first() {
+        entry.insert("api_key_env".into(), serde_json::json!(env));
+    }
+    entry.insert("models".into(), serde_json::Value::Array(models));
+    (id, entry)
+}
+
+/// One `[[providers.custom.<id>.models]]` entry for a directory's `model`.
+fn directory_model(model: &kage_client::wire::DirectoryModel) -> serde_json::Value {
+    let mut entry = serde_json::Map::new();
+    entry.insert("id".into(), serde_json::json!(model.id));
+    entry.insert("name".into(), serde_json::json!(model.name));
+    if let Some(context) = model.context {
+        entry.insert("context".into(), serde_json::json!(context));
+    }
+    if let Some(output) = model.output {
+        entry.insert("max_output".into(), serde_json::json!(output));
+    }
+    if model.reasoning {
+        entry.insert("reasoning".into(), serde_json::json!(true));
+    }
+    if !model.input.is_empty() {
+        entry.insert("input".into(), serde_json::json!(model.input));
+    }
+    if model.produces.iter().any(|kind| kind != "text") {
+        entry.insert("produces".into(), serde_json::json!(model.produces));
+    }
+    if let Some(cost) = &model.cost {
+        let mut prices = serde_json::Map::new();
+        prices.insert("input".into(), serde_json::json!(cost.input));
+        prices.insert("output".into(), serde_json::json!(cost.output));
+        if let Some(read) = cost.cache_read {
+            prices.insert("cache_read".into(), serde_json::json!(read));
+        }
+        if let Some(write) = cost.cache_write {
+            prices.insert("cache_write".into(), serde_json::json!(write));
+        }
+        entry.insert("cost".into(), serde_json::Value::Object(prices));
+    }
+    serde_json::Value::Object(entry)
 }
 
 /// The one provider entry as the config holds it, for the form to edit:
@@ -431,4 +573,94 @@ pub fn toggled_disabled(
     list.sort();
     list.dedup();
     list
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_providers_that_are_set_up_are_listed() {
+        let snapshot = Snapshot::parse(&json!({
+            "providerKeys": {
+                "zai": {"env": "ZAI_API_KEY", "source": "env"},
+                "anthropic": {"env": "ANTHROPIC_API_KEY", "source": "auth"},
+                "openai": {"env": "OPENAI_API_KEY", "source": "missing"},
+                "ollama": {"env": "", "source": "unneeded"},
+                "groq": {"env": "GROQ_API_KEY", "source": "missing"},
+            },
+            "providers": {"groq": {"base_url": "https://proxy.example/v1"}},
+        }));
+        let mut ids: Vec<String> = provider_rows(&snapshot, None)
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["anthropic", "groq", "zai"]);
+    }
+
+    #[test]
+    fn editing_a_model_line_keeps_its_prices() {
+        let start = [json!({
+            "id": "m1",
+            "name": "Old",
+            "context": 1000,
+            "cost": {"input": 1.0, "output": 2.0},
+        })];
+        let models = model_entries("m1 | New\nm2 | Two | 8000", &start);
+        assert_eq!(
+            models,
+            [
+                json!({"id": "m1", "name": "New", "cost": {"input": 1.0, "output": 2.0}}),
+                json!({"id": "m2", "name": "Two", "context": 8000}),
+            ]
+        );
+        assert_eq!(model_lines(&models), "m1 | New\nm2 | Two | 8000");
+    }
+
+    #[test]
+    fn an_import_keeps_the_picked_models_with_their_prices() {
+        use kage_client::wire::{DirectoryCost, DirectoryModel, DirectoryProvider};
+        let provider = DirectoryProvider {
+            id: "Moon.AI".into(),
+            name: "Moon AI".into(),
+            api: Some("https://moon/v1".into()),
+            env: vec!["MOON_KEY".into()],
+            kind: None,
+            models: vec![
+                DirectoryModel {
+                    id: "m1".into(),
+                    name: "One".into(),
+                    context: Some(128_000),
+                    output: Some(8_000),
+                    reasoning: true,
+                    input: vec!["text".into()],
+                    produces: vec!["text".into(), "image".into()],
+                    cost: Some(DirectoryCost {
+                        input: 1.0,
+                        output: 2.0,
+                        cache_read: Some(0.1),
+                        cache_write: None,
+                    }),
+                },
+                DirectoryModel {
+                    id: "m2".into(),
+                    name: "Two".into(),
+                    ..DirectoryModel::default()
+                },
+            ],
+        };
+        let (id, entry) = directory_entry(&provider, &["m1".to_owned()].into());
+        assert_eq!(id, "moon-ai");
+        assert_eq!(entry["kind"], "openai");
+        assert_eq!(entry["api_key_env"], "MOON_KEY");
+        let models = entry["models"].as_array().unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0]["max_output"], 8_000);
+        assert_eq!(models[0]["reasoning"], true);
+        assert_eq!(models[0]["cost"]["cache_read"], 0.1);
+        assert!(models[0]["cost"].get("cache_write").is_none());
+    }
 }

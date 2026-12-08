@@ -1333,18 +1333,16 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .max_width(px(COMPOSER_MAX_WIDTH))
                 .align_items(Align::Start)
                 .child(active_chips(state, &rows))
-                .child(show(
-                    {
-                        let open = progress_open.clone();
-                        let todos = checklist_todos.clone();
-                        move || open.get() && !todos().is_empty()
-                    },
-                    move || above_card(progress_card(checklist_todos.clone())),
-                ))
                 .child(show(move || progress_when().is_some(), {
                     let progress_text = progress_text.clone();
                     let open = progress_open.clone();
-                    move || above_card(progress_chip(progress_text.clone(), open.clone()))
+                    move || {
+                        above_card(progress_chip(
+                            progress_text.clone(),
+                            open.clone(),
+                            checklist_todos.clone(),
+                        ))
+                    }
                 }))
                 .child(
                     panel()
@@ -1590,11 +1588,18 @@ fn todo_counts(todos: &[TodoRow]) -> (usize, usize) {
 const TODO_BAR_W: f32 = 36.0;
 
 /// The progress pill over the composer: the count, a mini bar of the done
-/// share, and a press that opens the checklist above it.
+/// share, and a press that opens the checklist of `todos` in a popup above
+/// it, over the transcript rather than pushing it up. The checklist closes
+/// when the pill goes, so a later pill does not open with it.
 fn progress_chip(
     text: impl Fn() -> Option<String> + Clone + 'static,
     open: RwSignal<bool>,
+    todos: impl Fn() -> Vec<TodoRow> + Clone + 'static,
 ) -> Element<Panel> {
+    Owner::on_cleanup({
+        let open = open.clone();
+        move || open.set(false)
+    });
     let share = {
         let text = text.clone();
         move || {
@@ -1610,6 +1615,7 @@ fn progress_chip(
         }
     };
     let toggle = open.clone();
+    let shown = open.clone();
     row().child(
         panel()
             .row()
@@ -1638,6 +1644,9 @@ fn progress_chip(
             .focusable()
             .cursor(Cursor::Pointer)
             .on_press(move || toggle.update(|open| *open = !*open))
+            .overlay_in(Layer::Popup, shown, Placement::Above, move || {
+                above_card(progress_card(todos.clone())).into_any()
+            })
             .child(icon("list-todo", ColorToken::ACCENT, 14.0))
             .child(label(move || text().unwrap_or_default()).text_size(12.0))
             .child(

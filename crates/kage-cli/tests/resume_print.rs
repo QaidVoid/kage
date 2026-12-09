@@ -68,7 +68,11 @@ impl Provider {
     }
 }
 
+/// Read one request and return its JSON body. Blocking is set first,
+/// because on macOS and Windows a socket accepted from a non-blocking
+/// listener is non-blocking too.
 fn read_request(stream: &TcpStream) -> std::io::Result<Value> {
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();

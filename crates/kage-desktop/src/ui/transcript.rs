@@ -514,7 +514,7 @@ fn item_row(
     let media_only = is_media_item(&data, index);
     let session = data.active_session();
     let times = session.and_then(|session| data.timings(&session.id));
-    let mut body = column().grow(1.0).gap(Size {
+    let mut body = column().grow(1.0).min_width(px(0.0)).gap(Size {
         width: 0.0,
         height: 6.0,
     });

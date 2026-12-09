@@ -468,3 +468,21 @@ fn a_match_in_another_session_is_shown_though_it_sits_where_the_last_did() {
     }
     assert!(in_view(&app, "the other needle"));
 }
+
+#[test]
+fn a_table_wider_than_the_view_scrolls_and_leaves_the_prose_wrapped_in_view() {
+    let (mut app, state) = mount();
+    let prose = "The prose above a wide table wraps at the width of the view, so every line of it stays readable without scrolling sideways.";
+    let wide = "a cell long enough to reach the widest a column may grow before it wraps";
+    text(
+        &mut app,
+        &state,
+        &format!("{prose}\n\n| One | Two |\n|---|---|\n| {wide} | {wide} |\n"),
+    );
+    let bounds = node(&app, prose).bounds;
+    assert!(
+        bounds.x1 <= 800.0,
+        "the prose ends inside the 800 pixel view, not at {}",
+        bounds.x1
+    );
+}

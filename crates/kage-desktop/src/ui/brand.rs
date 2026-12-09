@@ -24,6 +24,20 @@ const TINT_BASE: &str = "#FFFFFF";
 /// The shadow brand mark, embedded from the egui app's asset.
 pub const MARK_SHADOW_BYTES: &[u8] = include_bytes!("../../assets/brand/kage-mark-shadow.svg");
 
+/// Gives the window the kage icon once its pixels decode, for the title
+/// bar and the window switcher. The executable's embedded icon reaches
+/// only the file manager and the taskbar on Windows. Call it under the
+/// app, from the build.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn install_window_icon() {
+    let icon = load_image_bytes(crate::assets::WINDOW_ICON_PNG);
+    let _ = smudge::prelude::RenderEffect::new(move || {
+        if let Some(pixels) = icon.image() {
+            smudge::core::window::set_icon(Some(pixels));
+        }
+    });
+}
+
 /// The white the Lucide strokes are rewritten to before tinting.
 fn tinted(bytes: &'static [u8]) -> Vec<u8> {
     let needle = b"currentColor";

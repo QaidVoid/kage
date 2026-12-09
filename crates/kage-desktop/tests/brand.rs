@@ -157,3 +157,33 @@ fn breadcrumb_formats_the_topbar_crumb() {
     assert_eq!(breadcrumb("", "Only title"), "Only title");
     assert_eq!(TOPBAR_HEIGHT, 48.0);
 }
+
+#[test]
+fn the_window_gets_the_kage_icon_once_it_decodes() {
+    use smudge::core::app::{App, AppConfig, RepaintMode};
+    use smudge::prelude::{Color, IntoElement, Size, panel};
+
+    let mut app = App::new(
+        AppConfig {
+            viewport: Size::new(200.0, 100.0),
+            scale: 1.0,
+            clear_color: Color::WHITE,
+            repaint: RepaintMode::Damage,
+        },
+        || {
+            kage_desktop::ui::brand::install_window_icon();
+            panel().into_any()
+        },
+    );
+    let mut icon = None;
+    for _ in 0..400 {
+        app.frame();
+        if let Some(taken) = app.take_window_icon() {
+            icon = taken;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let icon = icon.expect("the window icon is set once the image decodes");
+    assert_eq!((icon.width(), icon.height()), (256, 256));
+}

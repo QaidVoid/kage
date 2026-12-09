@@ -407,6 +407,8 @@ fn build(state: Rc<AppState>, launch: Launch) -> impl IntoElement {
             "Schibsted Grotesk".to_owned()
         }
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    brand::install_window_icon();
     match theme::code_theme() {
         Ok(theme) => smudge::markdown::provide_code_theme(theme),
         Err(error) => eprintln!("kage-desktop: could not build the code theme: {error}"),

@@ -10,3 +10,7 @@ pub(crate) static WELCOME_GLOW_PNG: &[u8] = include_bytes!("../assets/brand/welc
 /// The welcome screen's glow backdrop, light palette.
 pub(crate) static WELCOME_GLOW_DAWN_PNG: &[u8] =
     include_bytes!("../assets/brand/welcome-glow-dawn.png");
+/// The window icon: the 256 pixel app icon of the freedesktop icon set.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) static WINDOW_ICON_PNG: &[u8] =
+    include_bytes!("../assets/icons/hicolor/256x256/apps/kage.png");

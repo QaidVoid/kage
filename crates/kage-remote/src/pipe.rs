@@ -30,8 +30,17 @@ use crate::head::Head;
 use crate::{IDLE_TIMEOUT, MAX_MESSAGE, OUTGOING_CAP, PING_INTERVAL};
 
 /// How often the reader wakes while the peer is silent, so a dying
-/// connection is noticed without busy-looping.
-const READER_TICK: Duration = Duration::from_secs(5);
+/// connection is noticed without busy-looping. Each wake checks whether
+/// the connection was shut down. A shutdown wakes a blocked receive
+/// everywhere but Windows, so the tick there is short enough that
+/// dropping a connection does not wait for it. Windows calls a socket's
+/// state indeterminate after a receive times out, which the 5 s tick
+/// already relied on, and the shorter tick only makes it more frequent.
+const READER_TICK: Duration = if cfg!(windows) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(5)
+};
 
 /// How long one socket write may make no progress before the peer is
 /// declared gone.
@@ -499,7 +508,11 @@ fn read_loop(
                 break;
             }
             Err(WsError::Io(e))
-                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                if stop.peer_closed.load(Ordering::Acquire) {
+                    break;
+                }
             }
             Err(WsError::Capacity(_)) => {
                 close_oversize(ws);
@@ -959,6 +972,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "a send blocked on Windows is not woken by a shutdown, only by its timeout"
+    )]
     fn a_stalled_write_does_not_block_incoming_drop() {
         let (client, server) = socket_pair();
         server

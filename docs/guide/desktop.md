@@ -50,9 +50,10 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 The About page compares the engine and this client against the public
 releases at most once a day; **Check now** re-runs it, and **Releases**
 opens the releases page in your browser. The app does not install
-updates itself. Download the new archive from the releases page and
-replace the folder you extracted. The engine ships beside the app in
-that archive, so one download updates both.
+updates itself. Download the new build from the releases page. On
+Windows, run the new installer and it upgrades the installed copy in
+place. On other systems, replace the folder you extracted. The engine
+ships beside the app, so one download updates both.
 
 The pages that edit engine options write the user config, as
 [configuration](/guide/config) describes. A project config that sets

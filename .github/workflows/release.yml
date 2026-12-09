@@ -327,50 +327,86 @@ jobs:
             fi
           fi
           if [ "$RUNNER_OS" = "Windows" ]; then
-            7z a "../../dist/$artifact.zip" "$artifact"
+            makensis="$(command -v makensis || true)"
+            if [ -z "$makensis" ]; then
+              makensis="/c/Program Files (x86)/NSIS/makensis.exe"
+            fi
+            [ -x "$makensis" ] || {
+              echo "NSIS is not installed" >&2
+              exit 1
+            }
+            "$makensis" -WX -DVERSION="${TAG#v}" -DSOURCE_DIR="$artifact" kage.nsi
           else
             tar -cJf "../../dist/$artifact.tar.xz" "$artifact"
           fi
 
       # Lists the archive and fails when the bundled engine or the
       # integration files are missing: the freedesktop sidecars on
-      # Linux, the app bundle on macOS. The Windows zip carries the
-      # embedded icon resource instead.
-      - name: Verify archives
+      # Linux, the app bundle on macOS. The Windows installer is run
+      # instead: a silent install into a scratch folder must land both
+      # programs, put the folder on PATH, and uninstall cleanly.
+      - name: Verify artifacts
         run: |
           folder="kage-desktop-${{ matrix.name }}"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            artifact="$folder.zip"
-            listing="$(7z l -slt "../../dist/$artifact" | sed -n 's/^Path = //p' | tr '\\' '/')"
+            setup="../../dist/$folder-setup.exe"
+            [ -s "$setup" ] || {
+              echo "$setup was not built" >&2
+              exit 1
+            }
+            checkdir="$(cygpath -u "$RUNNER_TEMP")/kage-install-check"
+            rm -rf "$checkdir"
+            MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+              "$setup" /S "/D=$(cygpath -w "$checkdir")"
+            for wanted in kage-desktop.exe kage.exe LICENSE README.md uninstall.exe; do
+              [ -f "$checkdir/$wanted" ] || {
+                echo "the installer did not install $wanted" >&2
+                exit 1
+              }
+            done
+            "$checkdir/kage.exe" --version
+            KAGE_CHECK_DIR="$(cygpath -w "$checkdir")" \
+              powershell -NoProfile -Command \
+                '$p=[Environment]::GetEnvironmentVariable("Path","User"); if (($p -split ";") -notcontains $env:KAGE_CHECK_DIR) { exit 1 }'
+            MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+              "$checkdir/uninstall.exe" /S
+            for _ in $(seq 1 60); do
+              [ ! -e "$checkdir/kage.exe" ] && break
+              sleep 1
+            done
+            [ ! -e "$checkdir/kage.exe" ] || {
+              echo "the uninstaller left kage.exe behind" >&2
+              exit 1
+            }
+            KAGE_CHECK_DIR="$(cygpath -w "$checkdir")" \
+              powershell -NoProfile -Command \
+                '$p=[Environment]::GetEnvironmentVariable("Path","User"); if (($p -split ";") -contains $env:KAGE_CHECK_DIR) { exit 1 }'
           else
             artifact="$folder.tar.xz"
             listing="$(tar -tJf "../../dist/$artifact")"
-          fi
-          echo "$listing"
-          check() {
-            echo "$listing" | grep -qx "$folder/$1" || {
-              echo "$artifact is missing $1" >&2
-              exit 1
+            echo "$listing"
+            check() {
+              echo "$listing" | grep -qx "$folder/$1" || {
+                echo "$artifact is missing $1" >&2
+                exit 1
+              }
             }
-          }
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            check kage-desktop.exe
-            check kage.exe
-          elif [ "$RUNNER_OS" = "Linux" ]; then
-            check kage-desktop
-            check kage
-            check share/applications/kage.desktop
-            for size in 16x16 32x32 48x48 64x64 128x128 256x256 512x512; do
-              check "share/icons/hicolor/$size/apps/kage.png"
-            done
-          else
-            check Kage.app/Contents/MacOS/kage-desktop
-            check Kage.app/Contents/MacOS/kage
-            check Kage.app/Contents/Info.plist
-            check Kage.app/Contents/Resources/kage.icns
-            tar -xJf "../../dist/$artifact" -C "$RUNNER_TEMP" \
-              "$folder/Kage.app/Contents/Info.plist"
-            plutil -lint "$RUNNER_TEMP/$folder/Kage.app/Contents/Info.plist"
+            if [ "$RUNNER_OS" = "Linux" ]; then
+              check kage-desktop
+              check kage
+              check share/applications/kage.desktop
+              for size in 16x16 32x32 48x48 64x64 128x128 256x256 512x512; do
+                check "share/icons/hicolor/$size/apps/kage.png"
+              done
+            else
+              check Kage.app/Contents/MacOS/kage-desktop
+              check Kage.app/Contents/MacOS/kage
+              check Kage.app/Contents/Info.plist
+              check Kage.app/Contents/Resources/kage.icns
+              tar -xJf "../../dist/$artifact" -C "$RUNNER_TEMP" \
+                "$folder/Kage.app/Contents/Info.plist"
+              plutil -lint "$RUNNER_TEMP/$folder/Kage.app/Contents/Info.plist"
+            fi
           fi
 
       - name: Subjects

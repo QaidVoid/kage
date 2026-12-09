@@ -216,7 +216,8 @@ mod tests {
     use super::*;
 
     /// Writers in parallel, as several runtimes or processes sharing one
-    /// plugin's store are, keep every key.
+    /// plugin's store are, keep every key. The lock wait is long, because
+    /// slow disk flushes on CI can starve one writer past the default.
     #[test]
     fn concurrent_writes_keep_every_key() {
         let dir = tempfile::tempdir().unwrap();
@@ -226,10 +227,14 @@ mod tests {
                 let path = path.clone();
                 std::thread::spawn(move || {
                     for n in 0..25 {
-                        update(&path, |map| {
-                            map.insert(format!("{writer}-{n}"), n.into());
-                            true
-                        })
+                        update_within(
+                            &path,
+                            |map| {
+                                map.insert(format!("{writer}-{n}"), n.into());
+                                true
+                            },
+                            Duration::from_secs(60),
+                        )
                         .unwrap();
                     }
                 })

@@ -8972,7 +8972,11 @@ fn a_load_reports_where_its_opening_window_began_across_later_growth() {
         1,
         &entries,
     );
-    let h = serve(Vec::new(), sessions, sessions);
+    let h = serve(
+        vec![text_turn("reply"), text_turn("reply")],
+        sessions,
+        sessions,
+    );
     let windowed = h.connect();
     windowed
         .client
@@ -9002,23 +9006,9 @@ fn a_load_reports_where_its_opening_window_began_across_later_growth() {
         "the window ends where the live output began"
     );
 
-    let path = kage_session::find_by_prefix(sessions, &source)
-        .unwrap()
-        .unwrap();
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .unwrap();
     for turn in 6..8 {
-        for entry in [
-            message(Role::User, vec![text(&format!("prompt {turn}"))], None),
-            message(Role::Assistant, vec![text("reply")], None),
-        ] {
-            writeln!(file, "{}", serde_json::to_string(&entry).unwrap()).unwrap();
-        }
+        prompt(&windowed.client, &source, &format!("prompt {turn}"));
     }
-    file.sync_all().unwrap();
-    drop(file);
 
     let prompts = |page: &serde_json::Value| -> Vec<String> {
         page["updates"]

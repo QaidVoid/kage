@@ -191,9 +191,11 @@ pub(crate) fn read_request(conn: &mut std::net::TcpStream) -> String {
 }
 
 /// [`read_request`] as raw bytes, for a multipart body, which is not
-/// UTF-8.
+/// UTF-8. The connection is made blocking first: on Windows one
+/// accepted from a non-blocking listener is non-blocking too.
 #[cfg(test)]
 pub(crate) fn read_request_bytes(conn: &mut std::net::TcpStream) -> Vec<u8> {
+    conn.set_nonblocking(false).unwrap();
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
     while !raw.windows(4).any(|w| w == b"\r\n\r\n") {

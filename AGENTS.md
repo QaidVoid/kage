@@ -74,7 +74,7 @@ These files are generated and committed. Never edit them by hand. Regenerate the
 - Name each test after the behavior it checks, for example `approval_denied_skips_tool_call`.
 - Tests that spawn the `kage` binary must point `HOME` and every `XDG_*` directory at a temporary directory, so they never touch the user's real config or data.
 - Tests that spawn a host must not turn features off with `KAGE_*` environment variables, because a config change makes kage skip the shared host under test. Write the test's `config.toml` instead.
-- `kage-desktop` snapshot tests use `egui_kittest`. Update baselines with `UPDATE_SNAPSHOTS=1 cargo test -p kage-desktop` and review every changed image on purpose. Never accept snapshots blindly.
+- `kage-desktop` UI tests mount the shell headless and check its semantics tree and the pixels `smudge-cpu` renders. There are no committed baselines. To look at the UI, `cargo test -p kage-desktop --test ui_capture -- --ignored --nocapture` writes PNGs of its main states to `target/ui-capture`, or to `UI_CAPTURE_OUT` when set.
 - Memory budgets live in `#[ignore]` tests of `kage-cli` and only mean something in release builds. Run them when a change could grow the host's memory.
 
 ## Validation gates

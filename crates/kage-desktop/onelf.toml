@@ -16,17 +16,18 @@ homepage = "https://github.com/QaidVoid/kage"
 level = 22
 block-size = 262144
 
-# egui draws through glow, so the slimmed Mesa GL stack rides along and
-# the bundle draws on a host with none, such as Alpine. onelf's launch
-# resolver weighs each bundled library against the host's copy and takes
-# the newer.
+# The window draws on the CPU through softbuffer, so no GL stack rides
+# along. onelf's launch resolver weighs each bundled library against the
+# host's copy and takes the newer.
 [bundle]
 strip = true
 scan-dlopen = true
-gl = true
-dri = true
-# winit and kage dlopen these, and the scan does not see them all.
+# The scan does not see every library the window loads at runtime:
+# winit, softbuffer and the text stack open these, and libXrender and
+# freetype come in as their dependencies.
 include = [
+  "libwayland-client.so.0",
+  "libX11-xcb.so.1",
   "libXcursor.so.1",
   "libXi.so.6",
   "libXrender.so.1",
@@ -35,5 +36,5 @@ include = [
   "libfreetype.so.6",
 ]
 # Nothing kage loads needs these. libdecor's GTK plugin would pull in
-# GTK 3, freetype offers harfbuzz, and only Zink would use Vulkan.
-exclude = ["libdecor", "libgtk", "libgdk", "libharfbuzz", "libvulkan"]
+# GTK 3, and freetype offers harfbuzz.
+exclude = ["libdecor", "libgtk", "libgdk", "libharfbuzz"]

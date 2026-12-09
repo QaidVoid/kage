@@ -18,8 +18,6 @@
 //!   re-renders and diffs without writing (the CI drift gate).
 //! * `gen-lua-types`: regenerate `plugins/types/kage.lua`.
 //! * `check-ascii`: the ASCII-only source gate.
-//! * `check-workflows`: fail when the release and nightly workflows
-//!   slim different desktop package sets.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -33,7 +31,6 @@ use kage_provider::catalog::source::{self, SUPPORTED_PROVIDERS, SourceModel, Sou
 
 mod ascii;
 mod luatypes;
-mod workflows;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -66,9 +63,6 @@ enum Command {
     /// Fail if any Rust source carries raw non-ASCII bytes (the CI
     /// ASCII-only gate). Unicode glyphs must use `\u{..}` escapes.
     CheckAscii,
-    /// Fail if the release and nightly workflows slim different
-    /// desktop package sets.
-    CheckWorkflows,
 }
 
 fn main() -> ExitCode {
@@ -105,16 +99,6 @@ fn main() -> ExitCode {
             }
             Err(e) => {
                 eprintln!("xtask: check-ascii failed: {e}");
-                ExitCode::from(1)
-            }
-        },
-        Command::CheckWorkflows => match workflows::run() {
-            Ok(()) => {
-                eprintln!("xtask: release and nightly desktop packages match");
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("xtask: check-workflows failed: {e}");
                 ExitCode::from(1)
             }
         },

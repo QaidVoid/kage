@@ -380,9 +380,12 @@ struct Ids {
     by_engine: HashMap<SessionId, String>,
     /// Announced live subagents, which the client may steer or cancel.
     subagents: HashMap<String, SessionId>,
-    /// Agent sessions the client loaded to read. The engine never
-    /// hosts them for the client, so they take no prompts.
-    read_only: HashSet<String>,
+    /// Sessions the client loaded to read: agent sessions, and ones
+    /// another kage process records. The engine never hosts them for
+    /// the client, so they take no prompts. A view that follows another
+    /// process's file holds the sender its follower stops on when the
+    /// entry goes.
+    read_only: HashMap<String, Option<crossbeam_channel::Sender<()>>>,
     external: HashSet<String>,
     /// Loads and resumes dispatched and not yet finished, by session, so a
     /// later close can stop them from attaching.
@@ -917,14 +920,8 @@ impl CliAcpAgent {
         req: &PromptRequest,
     ) -> Result<(SessionId, Option<Arc<AtomicBool>>), RpcError> {
         let ids = lock(&self.ids);
-        if ids.read_only.contains(&req.session_id) {
-            return Err(RpcError::new(
-                -32602,
-                format!(
-                    "{} is an agent's session; agent sessions are read-only",
-                    req.session_id
-                ),
-            ));
+        if ids.read_only.contains_key(&req.session_id) {
+            return Err(read_only_error(&req.session_id));
         }
         if let Some(id) = ids.by_client.get(&req.session_id) {
             return Ok((*id, None));
@@ -1068,7 +1065,7 @@ impl CliAcpAgent {
     fn close_native(&self, req: &CloseSessionRequest) -> Result<CloseSessionResponse, RpcError> {
         let id = {
             let mut ids = lock(&self.ids);
-            if ids.read_only.remove(&req.session_id) {
+            if ids.read_only.remove(&req.session_id).is_some() {
                 return Ok(CloseSessionResponse {});
             }
             if ids.subagents.contains_key(&req.session_id) {
@@ -1477,6 +1474,9 @@ impl Agent for CliAcpAgent {
             return Ok(SetSessionConfigOptionResponse {
                 config_options: Some(config_options),
             });
+        }
+        if lock(&self.ids).read_only.contains_key(&req.session_id) {
+            return Err(read_only_error(&req.session_id));
         }
         let id = self.engine_id(&req.session_id)?;
         let (commands, config_options) = {
@@ -2098,3 +2098,14 @@ fn stop_reason(last: Option<CoreStopReason>) -> StopReason {
 
 #[cfg(test)]
 mod tests;
+
+/// The error for a prompt or a setting change sent to `session_id`, which
+/// this connection only reads.
+fn read_only_error(session_id: &str) -> RpcError {
+    RpcError::new(
+        -32602,
+        format!(
+            "{session_id} is read-only here: it is an agent's session, or another kage process records it"
+        ),
+    )
+}

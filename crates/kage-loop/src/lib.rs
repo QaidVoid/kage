@@ -21,7 +21,7 @@ mod test_support;
 
 pub use compact::{COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_SUFFIX, force_compact};
 pub use config::{LoopConfig, SteeringMode};
-pub use context::{AgentContext, TokenBudget};
+pub use context::{AgentContext, DEFAULT_CONTEXT_WINDOW, TokenBudget};
 pub use hooks::{CompactionPrep, HookResult, Hooks, NoopHooks, TurnSummary};
 pub use kage_provider::{StreamRequest, ThinkingLevel};
 pub use run::run;

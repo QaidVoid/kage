@@ -1,350 +1,406 @@
-//! The three-panel shell: the sidebar, the chat column and the
-//! workbench, plus the narrow-width overlays.
-//!
-//! The sidebar takes the left column at [`SIDE_W`], the workbench the
-//! right at [`WORKBENCH_W`], and the chat keeps the middle. Both
-//! panels are resizable and collapsible: ctrl-\\ toggles the sidebar,
-//! ctrl-b the workbench. Under the web client's breakpoints the side
-//! panels stop taking a column and float over the content instead
-//! (1180px for the workbench, 860px for the sidebar), which is what
-//! the old shell did.
+//! The top-level layout of the desktop shell.
 
-use crate::theme::{Palette, SIDE_W, SP_4};
+use std::cell::Cell;
+use std::rc::Rc;
 
-/// The default workbench width.
-const WORKBENCH_W: f32 = 460.0;
+use super::kage_palette;
+use smudge::core::input::{Handled, Key, KeyEvent};
+use smudge::prelude::*;
 
-/// The narrowest the chat pane gets when a side panel is dragged wider.
-const CHAT_MIN_W: f32 = 360.0;
+use super::bridge::{AppState, shortcut_for_event};
+use super::composer::{EscStep, composer, esc_step, submit_handler};
+use super::controls::{
+    WORKBENCH_WIDTH, settings_modal, wb_pane, workbench_overlay, workbench_overlays,
+};
+use super::dialogs;
+use super::find;
+use super::overlays;
+use super::palette::palette;
+use super::topbar::{search_panel, topbar};
+use super::transcript::transcript;
+use crate::transport::State;
 
-/// The narrowest the workbench drags to: room for its five tabs as
-/// bare icons beside the close button.
-const WORKBENCH_MIN_W: f32 = 240.0;
-
-/// The web client's breakpoint: at or under it the workbench overlays
-/// instead of taking a column.
-const MID_W: f32 = 1180.0;
-
-/// The web client's narrow breakpoint: at or under it the sidebar takes
-/// no column and floats over the content when shown.
-const NARROW_W: f32 = 860.0;
-
-/// The panel layout state the shell keeps.
-#[derive(Debug, Clone)]
-pub struct Panels {
-    /// Whether the sidebar takes its column.
-    pub sidebar_visible: bool,
-    /// Whether the workbench takes its column.
-    pub workbench_visible: bool,
-    /// Whether the sidebar floats over the content while narrow.
-    pub side_float: bool,
-    /// The viewport width, measured each frame. Wide until measured.
-    pub viewport_width: f32,
-    /// The sidebar's current width, so a re-show keeps the drag.
-    pub sidebar_width: f32,
-    /// The workbench's current width.
-    pub workbench_width: f32,
-    /// The session the shell followed when the sidebar last floated.
-    followed: Option<String>,
-}
-
-impl Default for Panels {
-    fn default() -> Self {
-        Self {
-            sidebar_visible: true,
-            // Closed at first, as the design has it: the workbench is a
-            // panel the user asks for with ctrl-b, and opening it by
-            // default narrows the transcript on every launch.
-            workbench_visible: false,
-            side_float: false,
-            viewport_width: f32::MAX,
-            sidebar_width: SIDE_W,
-            workbench_width: WORKBENCH_W,
-            followed: None,
-        }
-    }
-}
-
-impl Panels {
-    /// Measures the viewport, so the overlays follow the window.
-    pub fn measure(&mut self, width: f32) {
-        self.viewport_width = width;
-    }
-
-    /// Closes the floating sidebar once the followed session changes,
-    /// so picking a row in it shows that session.
-    pub fn follow(&mut self, active: Option<&str>) {
-        if self.followed.as_deref() != active {
-            self.followed = active.map(str::to_owned);
-            self.side_float = false;
-        }
-    }
-
-    /// Toggles the sidebar. Under the narrow breakpoint it floats over
-    /// the content instead of taking a column.
-    pub fn toggle_sidebar(&mut self) {
-        if self.sidebar_floats() {
-            self.side_float = !self.side_float;
-        } else {
-            self.sidebar_visible = !self.sidebar_visible;
-        }
-    }
-
-    /// Toggles the workbench.
-    pub fn toggle_workbench(&mut self) {
-        self.workbench_visible = !self.workbench_visible;
-    }
-
-    /// Whether the workbench overlays rather than takes a column.
-    #[must_use]
-    pub fn workbench_overlays(&self) -> bool {
-        self.viewport_width <= MID_W
-    }
-
-    /// Whether the sidebar floats over the content.
-    #[must_use]
-    pub fn sidebar_floats(&self) -> bool {
-        self.viewport_width <= NARROW_W
-    }
-}
-
-/// The divider between two columns, its own pixel past the panel.
-const DIVIDER_W: f32 = 1.0;
-
-/// Draws `body` on a child that lays out nothing in the panel itself,
-/// so contents wider than the panel never resize it. Only the user's
-/// drag does, and the panel's clip still bounds what the child paints.
-fn contained(ui: &mut egui::Ui, body: &impl Fn(&mut egui::Ui)) {
-    let room = ui.max_rect();
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room));
-    body(&mut child);
-    ui.allocate_rect(room, egui::Sense::hover());
-}
-
-/// Lays out the three panels and calls `chat` for the middle column,
-/// `sidebar` for the left panel's contents and `workbench` for the
-/// right's. Each callback draws inside the panel's frame.
-pub fn show(
-    ui: &mut egui::Ui,
-    panels: &mut Panels,
-    sidebar: impl Fn(&mut egui::Ui),
-    chat: impl FnOnce(&mut egui::Ui),
-    workbench: impl Fn(&mut egui::Ui),
-) {
-    panels.measure(ui.available_width());
-    let narrow = panels.sidebar_floats();
-    let mid = panels.workbench_overlays();
-
-    // Each panel paints its own palette token, the way the old shell
-    // drew them: the sidebar the `sidebar` surface, the workbench the
-    // `well`, and the chat keeps the app background.
-    let palette = Palette::active_of(ui.ctx());
-    // Neither side panel may take the chat's minimum, however wide its
-    // contents ask to be, or the chat collapses and the panel runs
-    // off the window.
-    let width = ui.available_width();
-    let docked = panels.workbench_visible && !mid;
-    let side_min = CHAT_MIN_W.min(SIDE_W);
-    let mut side_taken = 0.0;
-    if panels.sidebar_visible && !narrow {
-        // The reference's sidebar keeps its full width and the divider
-        // takes its own pixel past it, crisp, where egui would draw a
-        // half-pixel line inside the panel.
-        let panel = egui::Panel::left("sidebar")
-            .resizable(true)
-            .show_separator_line(false)
-            .default_size(panels.sidebar_width + DIVIDER_W)
-            .size_range(
-                side_min + DIVIDER_W
-                    ..=(width - CHAT_MIN_W - if docked { WORKBENCH_MIN_W } else { 0.0 })
-                        .max(side_min + DIVIDER_W),
+/// Builds the conversation column: the top bar over the chat, or the
+/// welcome pane when no session is open.
+///
+/// The chat is one column that fills the pane: the transcript takes every
+/// pixel between the chrome and the composer, and the composer sits on the
+/// bottom edge, as the egui shell laid it out.
+fn conversation(state: &Rc<AppState>) -> impl IntoElement + use<> {
+    let welcome = state.welcome_open.clone();
+    let hide_chat = welcome.clone();
+    let chat_show = welcome.clone();
+    let search_app = Rc::clone(state);
+    let chat_app = Rc::clone(state);
+    focus_chat_on_leaving_welcome(state);
+    column()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .grow(1.0)
+        .child(topbar(state))
+        .child(overlays::gate_banner(state))
+        .child(overlays::find_bar(state))
+        .child({
+            let search = state.search_open.clone();
+            show(
+                move || search.get(),
+                move || search_panel(search_app.as_ref()).into_any(),
             )
-            .frame(
-                egui::Frame::side_top_panel(ui.style())
-                    .fill(palette.sidebar)
-                    .stroke(egui::Stroke::NONE)
-                    .inner_margin(egui::Margin {
-                        left: SP_4 as i8,
-                        right: SP_4 as i8 + DIVIDER_W as i8,
-                        top: SP_4 as i8,
-                        bottom: SP_4 as i8,
-                    }),
-            )
-            .show(ui, |ui| contained(ui, &sidebar));
-        let rect = panel.response.rect;
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(rect.right().round() - DIVIDER_W, rect.top()),
-                egui::pos2(rect.right().round(), rect.bottom()),
-            ),
-            0.0,
-            palette.line,
-        );
-        panels.sidebar_width = (rect.width() - DIVIDER_W).max(side_min);
-        side_taken = rect.width();
-    }
-
-    if docked {
-        let panel = egui::Panel::right("workbench")
-            .resizable(true)
-            .show_separator_line(false)
-            .default_size(panels.workbench_width)
-            .size_range(WORKBENCH_MIN_W..=(width - side_taken - CHAT_MIN_W).max(WORKBENCH_MIN_W))
-            .frame(
-                egui::Frame::NONE
-                    .fill(palette.sidebar)
-                    .inner_margin(egui::Margin {
-                        left: DIVIDER_W as i8,
-                        ..Default::default()
-                    }),
-            )
-            .show(ui, |ui| contained(ui, &workbench));
-        let rect = panel.response.rect;
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(rect.left().round(), rect.top()),
-                egui::pos2(rect.left().round() + DIVIDER_W, rect.bottom()),
-            ),
-            0.0,
-            palette.line,
-        );
-        // Here the divider is the panel's own first pixel, as the
-        // reference's handle belongs to the panel after it.
-        panels.workbench_width = rect.width().max(WORKBENCH_MIN_W);
-    }
-
-    // The chat column keeps what is left.
-    egui::CentralPanel::default()
-        .frame(egui::Frame::central_panel(ui.style()).inner_margin(0))
-        .show(ui, |ui| {
-            chat(ui);
-        });
-
-    // The narrow overlays, over the chat column. Each draws into the
-    // screen rect it computes itself: an area's own bounds are last
-    // frame's size, so a panel laid out in them would keep a stale
-    // height.
-    let screen = ui.ctx().content_rect();
-    if narrow && panels.side_float {
-        let width = panels.sidebar_width.min(screen.width() * 0.85);
-        let mut close = false;
-        egui::Area::new(egui::Id::new("side-scrim"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
-            .show(ui.ctx(), |ui| {
-                // The scrim takes the clicks the sidebar does not, so
-                // nothing under it answers while the sidebar floats.
-                let scrim = ui.allocate_rect(screen, egui::Sense::click());
-                ui.painter().rect_filled(
-                    screen,
-                    0.0,
-                    egui::Color32::from_black_alpha((0.3 * 255.0) as u8),
-                );
-                let rect =
-                    egui::Rect::from_min_size(screen.min, egui::vec2(width, screen.height()));
-                ui.painter().add(crate::shapes::shadow(
-                    rect,
-                    egui::CornerRadius::ZERO,
-                    &palette.shadow_2,
-                ));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    egui::Panel::left("side-float")
-                        .resizable(false)
-                        .exact_size(width)
-                        .frame(
-                            egui::Frame::NONE
-                                .fill(palette.sidebar)
-                                .inner_margin(SP_4 as i8),
+        })
+        .child(
+            show(
+                move || !chat_show.get(),
+                move || {
+                    column()
+                        .grow(1.0)
+                        .min_height(px(0.0))
+                        .child(transcript(&chat_app))
+                        .child(
+                            column()
+                                .shrink(0.0)
+                                .padding(px(12.0))
+                                .child(composer(&chat_app)),
                         )
-                        .show(ui, |ui| {
-                            sidebar(ui);
-                        });
-                });
-                let on_sidebar = ui
-                    .input(|i| i.pointer.interact_pos())
-                    .is_some_and(|at| rect.contains(at));
-                close = scrim.clicked() && !on_sidebar;
-            });
-        if close {
-            panels.side_float = false;
-        }
-    }
-
-    if mid && panels.workbench_visible {
-        let width = panels.workbench_width.min(screen.width());
-        let rect =
-            egui::Rect::from_min_max(egui::pos2(screen.right() - width, screen.top()), screen.max);
-        egui::Area::new(egui::Id::new("workbench-float"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(rect.min)
-            .show(ui.ctx(), |ui| {
-                ui.painter().add(crate::shapes::shadow(
-                    rect,
-                    egui::CornerRadius::ZERO,
-                    &palette.shadow_2,
-                ));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    egui::Panel::right("workbench-float-panel")
-                        .resizable(false)
-                        .exact_size(width)
-                        .frame(egui::Frame::NONE.fill(palette.sidebar))
-                        .show(ui, |ui| {
-                            workbench(ui);
-                        });
-                });
-            });
-    }
+                },
+            )
+            .hidden(move || hide_chat.get())
+            .column()
+            .min_height(px(0.0))
+            .grow(1.0),
+        )
+        .child(
+            overlays::welcome_pane(state)
+                .hidden(move || !welcome.get())
+                .column()
+                .min_height(px(0.0))
+                .grow(1.0),
+        )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{CHAT_MIN_W, MID_W, NARROW_W, Panels, SIDE_W, WORKBENCH_W};
+/// Gives the chat composer the keyboard when the welcome pane closes, so
+/// typing goes on where the first prompt was typed.
+fn focus_chat_on_leaving_welcome(state: &AppState) {
+    let welcome = state.welcome_open.clone();
+    let focus = state.composer_focus.clone();
+    let was_open = Cell::new(welcome.read(|open| *open));
+    RenderEffect::new(move || {
+        let open = welcome.get();
+        if was_open.replace(open) && !open {
+            focus.request_focus(None);
+        }
+    });
+}
 
-    #[test]
-    fn the_defaults_match_the_design() {
-        let panels = Panels::default();
-        assert!(panels.sidebar_visible);
-        assert!(!panels.workbench_visible, "closed until asked for");
-        assert_eq!(panels.sidebar_width, SIDE_W);
-        assert_eq!(panels.workbench_width, WORKBENCH_W);
-    }
-
-    #[test]
-    fn the_sidebar_toggles_its_column_while_wide() {
-        let mut panels = Panels::default();
-        panels.measure(1200.0);
-        panels.toggle_sidebar();
-        assert!(!panels.sidebar_visible);
-        assert!(!panels.side_float, "wide takes no float");
-        panels.toggle_sidebar();
-        assert!(panels.sidebar_visible);
-    }
-
-    #[test]
-    fn the_sidebar_floats_while_narrow() {
-        let mut panels = Panels::default();
-        panels.measure(NARROW_W - 1.0);
-        panels.toggle_sidebar();
-        assert!(panels.sidebar_visible, "the column stays, it floats over");
-        assert!(panels.side_float);
-    }
-
-    #[test]
-    fn the_workbench_takes_a_column_only_while_wide() {
-        let mut panels = Panels::default();
-        panels.measure(MID_W + 1.0);
-        panels.toggle_workbench();
-        assert!(panels.workbench_visible);
-        assert!(!panels.workbench_overlays());
-        panels.measure(MID_W - 1.0);
-        assert!(panels.workbench_overlays());
-    }
-
-    /// The design's floor sits above the sidebar's default, so a
-    /// dragged-wide sidebar cannot squeeze the chat to nothing, and
-    /// below both panels together.
-    const _: () = {
-        assert!(CHAT_MIN_W > SIDE_W);
-        assert!(CHAT_MIN_W < WORKBENCH_W + SIDE_W);
+/// Builds the conversation beside the docked workbench, which collapses
+/// while it is closed or floats over a narrow window.
+///
+/// The conversation mounts once, so opening the workbench keeps the
+/// transcript's place.
+fn main_pane(state: &Rc<AppState>) -> impl IntoElement + use<> {
+    let undocked = {
+        let open = state.workbench_open.clone();
+        move || !open.get() || workbench_overlays()
     };
+    split(
+        Direction::Row,
+        conversation(state),
+        wb_pane(state.workbench_handles(), state.workbench_open.clone()),
+    )
+    .ratio(state.workbench_ratio.clone())
+    .min_first(360.0)
+    .min_second(240.0)
+    .collapse_second(undocked)
+    .grow(1.0)
+}
+
+/// Default logical width of the session sidebar.
+const SIDEBAR_WIDTH: f32 = 270.0;
+/// Space occupied by Smudge's split handle.
+const SPLITTER_WIDTH: f32 = 6.0;
+
+/// Retains the pane widths in logical pixels as the window or its sidebar
+/// changes size. The split still writes its ratio while its divider is dragged.
+fn size_split_panes(state: &AppState) {
+    let sidebar = state.sidebar_ratio.clone();
+    let sidebar_visible = state.sidebar_open.clone();
+    let workbench = state.workbench_ratio.clone();
+    let sidebar_span = Cell::new(0.0);
+    let workbench_span = Cell::new(0.0);
+    RenderEffect::new(move || {
+        let width = smudge::core::window::size().width;
+        if width <= 0.0 {
+            return;
+        }
+        let current_sidebar = sidebar.get();
+        let previous_width = sidebar_span.replace(width);
+        let sidebar_px = if previous_width == 0.0 {
+            SIDEBAR_WIDTH
+        } else {
+            current_sidebar * previous_width
+        }
+        .clamp(200.0, (width - SPLITTER_WIDTH - 360.0).max(200.0));
+        let next_sidebar = sidebar_px / width;
+        if (next_sidebar - current_sidebar).abs() > f32::EPSILON {
+            sidebar.set(next_sidebar);
+        }
+
+        if workbench_overlays() {
+            return;
+        }
+        let span = if sidebar_visible.get() {
+            width - sidebar_px - SPLITTER_WIDTH
+        } else {
+            width
+        };
+        let previous_span = workbench_span.replace(span);
+        let current_workbench = workbench.get();
+        let workbench_px = if previous_span == 0.0 {
+            WORKBENCH_WIDTH
+        } else {
+            (1.0 - current_workbench) * previous_span - SPLITTER_WIDTH
+        }
+        .clamp(240.0, (span - SPLITTER_WIDTH - 360.0).max(240.0));
+        let next_workbench = 1.0 - (workbench_px + SPLITTER_WIDTH) / span;
+        if (next_workbench - current_workbench).abs() > f32::EPSILON {
+            workbench.set(next_workbench);
+        }
+    });
+}
+
+/// Builds the whole window: a top bar, the sidebar/conversation split,
+/// the workbench overlay and the modal layer.
+///
+/// The outer split places the sidebar beside the conversation. The
+/// workbench is an overlay anchored to the window's right edge, full
+/// height, so it covers the right part of the transcript when open and
+/// releases all its width when closed.
+#[must_use]
+pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
+    size_split_panes(state);
+    let effect_lines = state.transcript_lines.clone();
+    let effect_query = state.find_query.clone();
+    let effect_matches = state.find_matches.clone();
+    let effect_current = state.find_current.clone();
+    RenderEffect::new(move || {
+        let query = effect_query.get();
+        let found = if query.is_empty() {
+            Vec::new()
+        } else {
+            effect_lines.with(|lines| find::find_matches(lines, &query))
+        };
+        let clamped = found.len().saturating_sub(1);
+        if effect_matches.with(|previous| *previous != found) {
+            effect_matches.set(found);
+        }
+        let current = effect_current.get();
+        if current > clamped {
+            effect_current.set(clamped);
+        }
+    });
+
+    let shortcuts = state.shortcuts();
+    let vim_handles = state.vim_handles();
+    let vim = Rc::clone(&state.vim);
+    let rows = state.transcript_rows.clone();
+    let vim_enabled = state.vim_enabled.clone();
+    let vim_mode = state.vim_mode.clone();
+    let vim_cursor = state.vim_cursor.clone();
+    let vim_command = state.vim_command.clone();
+    let vim_command_open = state.vim_command_open.clone();
+    let connect = state.connect.clone();
+    let help_open = state.help_open.clone();
+    let find_open = state.find_panel_open.clone();
+    let find_text = state.find_query.clone();
+    let legacy_text = state.find_text.clone();
+    let find_matches = state.find_matches.clone();
+    let find_current = state.find_current.clone();
+    let legacy_find = state.find_open.clone();
+
+    let picker_open = state.picker_open.clone();
+    let picker_focus = state.composer_focus.clone();
+    let esc_armed = state.esc_armed.clone();
+    let esc_store = Rc::clone(&state.store);
+    let layer_open = {
+        let state = Rc::clone(state);
+        move || {
+            state.settings_open.get()
+                || state.palette_open.get()
+                || state.find_panel_open.get()
+                || state.search_open.get()
+                || state.rename_open.get()
+                || state.help_open.get()
+                || state.picker_open.get().is_some()
+                || state.gauge_open.get()
+                || state.goal_dialog_open.get()
+                || state.swarm_dialog_open.get()
+                || state.rewind_dialog_open.get()
+                || state.folder_browser_open.get()
+                || state.welcome_project_open.get()
+        }
+    };
+    let capture_layer_open = layer_open.clone();
+    let capture = move |event: &KeyEvent| {
+        if !event.pressed {
+            return Handled::No;
+        }
+        let escape = event.key == Key::Escape && event.modifiers == Default::default();
+        if escape && event.repeat {
+            return Handled::Yes;
+        }
+        if escape && picker_open.get().is_some() {
+            picker_open.set(None);
+            picker_focus.request_focus(None);
+            return Handled::Yes;
+        }
+
+        if escape && find_open.get() {
+            find_open.set(false);
+            legacy_find.set(false);
+            find_text.set(String::new());
+            legacy_text.set(String::new());
+            find_matches.set(Vec::new());
+            find_current.set(0);
+            return Handled::Yes;
+        }
+
+        let settings_open = shortcuts.settings_open.get();
+        let palette_open = shortcuts.palette_open.get();
+        if escape && (palette_open || settings_open) {
+            shortcuts.run("close");
+            return Handled::Yes;
+        }
+
+        if escape && help_open.get() {
+            help_open.set(false);
+            return Handled::Yes;
+        }
+
+        if capture_layer_open() {
+            return Handled::No;
+        }
+
+        // Esc-Esc interrupts a running turn, as it did in the egui shell.
+        // In vim insert mode the first Escape belongs to vim, which leaves
+        // the composer; the next one arms and the one after cancels.
+        if escape
+            && !vim_command_open.get()
+            && !(vim_enabled.get() && vim_mode.get() == super::vim::Mode::Insert)
+        {
+            let running = esc_store
+                .borrow()
+                .active_session()
+                .is_some_and(|session| session.running || session.in_turn);
+            let now = web_time::Instant::now();
+            match esc_step(esc_armed.get(), now, running) {
+                EscStep::Arm => {
+                    esc_armed.set(Some(now));
+                    return Handled::Yes;
+                }
+                EscStep::Cancel => {
+                    esc_armed.set(None);
+                    esc_store.borrow_mut().cancel();
+                    return Handled::Yes;
+                }
+                EscStep::Clear => {
+                    if esc_armed.get().is_some() {
+                        esc_armed.set(None);
+                    }
+                }
+            }
+        }
+
+        if vim_enabled.get() && !matches!(connect.get(), State::Refused(_)) {
+            let total = rows.get().len();
+            let outcome = {
+                let mut machine = vim.borrow_mut();
+                machine.handle(event, total)
+            };
+            if let Some(outcome) = outcome {
+                let (mode, cursor, command, command_open) = {
+                    let machine = vim.borrow();
+                    (
+                        machine.mode(),
+                        machine.cursor(),
+                        machine.command().to_owned(),
+                        machine.command_open(),
+                    )
+                };
+                vim_mode.set(mode);
+                vim_cursor.set(cursor);
+                vim_command.set(command);
+                vim_command_open.set(command_open);
+                vim_handles.apply(outcome);
+                return Handled::Yes;
+            }
+        }
+
+        let shortcut = if cfg!(target_os = "macos") && event.modifiers.meta {
+            let mut command_key = event.clone();
+            command_key.modifiers.control = true;
+            shortcut_for_event(&command_key, settings_open, palette_open)
+        } else {
+            shortcut_for_event(event, settings_open, palette_open)
+        };
+        let Some(command) = shortcut else {
+            return Handled::No;
+        };
+        shortcuts.run(command);
+        Handled::Yes
+    };
+
+    let submit = submit_handler(state);
+    let submit_state = Rc::clone(state);
+    let submit_unhandled = move |event: &KeyEvent| {
+        let modifiers = event.modifiers;
+        if event.pressed
+            && !event.repeat
+            && event.key == Key::Enter
+            && (modifiers.control || modifiers.meta)
+            && !modifiers.shift
+            && !modifiers.alt
+            && !layer_open()
+            && !submit_state.welcome_open.get()
+        {
+            let steer = submit_state.store.borrow().prefs().enter_sends;
+            submit(steer);
+            return Handled::Yes;
+        }
+        Handled::No
+    };
+
+    column()
+        .width(pct(100.0))
+        .height(pct(100.0))
+        .background(kage_palette::KAGE_BG)
+        .focusable()
+        .autofocus()
+        .on_key_capture(capture)
+        .on_key(submit_unhandled)
+        .child({
+            let open = state.sidebar_open.clone();
+            split(
+                Direction::Row,
+                super::sidebar::sidebar(state),
+                main_pane(state),
+            )
+            .ratio(state.sidebar_ratio.clone())
+            .min_first(200.0)
+            .min_second(360.0)
+            .collapse_first(move || !open.get())
+            // The session list scrolls inside the viewport, not the split's intrinsic height.
+            .basis(px(0.0))
+            .min_height(px(0.0))
+            .grow(1.0)
+        })
+        .child(overlays::command_line(state))
+        .child(overlays::vim_modeline(state))
+        .child(overlays::setup_screen(state))
+        .child(overlays::help_overlay(state))
+        .child(overlays::folder_browser(state))
+        .child(overlays::toast_host(state))
+        .child(overlays::splash_overlay(state))
+        .child(settings_modal(state))
+        .child(palette(state))
+        .child(workbench_overlay(state))
+        .child(dialogs::dialogs(state))
 }

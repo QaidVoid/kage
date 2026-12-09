@@ -54,9 +54,6 @@ jobs:
       # plugins/ and man/; Unicode glyphs must be written as
       # `\u{..}` escapes, not raw bytes.
       - run: cargo xtask check-ascii
-      # Keep the release and nightly desktop builds on one slimmed
-      # package set, so a change cannot pass in one channel only.
-      - run: cargo xtask check-workflows
 
   # nextest runs no doctests, and the library example the plugin
   # testing surface documents sits behind its feature. Run the
@@ -88,10 +85,6 @@ jobs:
           - name: workspace
             toolchain: "1.89.0"
             check: cargo +1.89.0 check --workspace --exclude kage-desktop --all-targets --locked
-          # kage-desktop's floor is 1.95, kept from the GPUI days
-          # because that is where the client was written; the egui
-          # stack itself asks for less. The leg still catches anything
-          # in the lockfile that quietly starts needing newer.
           - name: desktop
             toolchain: "1.95.0"
             check: cargo +1.95.0 check -p kage-desktop --all-targets --locked
@@ -123,7 +116,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       # --no-fail-fast so one failing OS surfaces every failure in that
       # leg instead of hiding them behind the first. The desktop job
-      # runs kage-desktop's suite, which needs a software GL stack.
+      # runs kage-desktop's suite.
       - run: cargo nextest run --profile ci --workspace --exclude kage-desktop --all-targets --no-tests=pass --no-fail-fast
 
   # The shared host must stay as small as a private engine, the
@@ -155,47 +148,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - name: Install Linux system packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev libxcb1-dev xvfb
       - run: cargo clippy --locked -p kage-desktop --all-targets -- -D warnings
       - run: cargo build --locked -p kage-desktop
-      # The kittest snapshot probes render through the wgpu backend,
-      # which on a headless Linux runner needs a software GL stack
-      # (mesa's lavapipe) to rasterize the shell and compare it to the
-      # committed baselines. Without it a snapshot comparison fails to
-      # render rather than to compare.
-      - name: Install the software GL stack
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0
-          # The CJK probe lays its line out with a system CJK face.
-          sudo apt-get install -y fonts-noto-cjk
-          # lavapipe must be the only device the runner sees, so the
-          # probes do not depend on whatever driver the image ships.
-          echo "LIBGL_ALWAYS_SOFTWARE=1" >> "$GITHUB_ENV"
-          echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
-      # Every probe target, including the parity rig's snapshot
-      # comparison. The lib unit tests run here too, so this leg is the
-      # desktop suite on all three platforms.
-      - name: Probe run
+      # The lib unit tests and the UI tests, which render on the CPU,
+      # so this leg is the desktop suite on all three platforms.
+      - name: Tests
         run: cargo test --locked -p kage-desktop --all-targets --no-fail-fast
       # The smoke run drives the real event loop, window, list,
       # composer, markdown and the 30 Hz stream on every Linux CI run.
-      # winit needs a display, so it opens under Xvfb; --replay feeds
-      # it the recorded transcript, since a runner has no engine to
-      # attach to.
+      # winit needs a display, so it opens under Xvfb, which is enough
+      # because the window draws on the CPU, and loads xkbcommon-x11 at
+      # runtime. --replay feeds it the recorded transcript, since a
+      # runner has no engine to attach to.
       - name: Smoke run
         if: runner.os == 'Linux'
-        run: xvfb-run -a ./target/debug/kage-desktop --replay --smoke 5000 --stream
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libxkbcommon-x11-0
+          xvfb-run -a ./target/debug/kage-desktop --replay --smoke 5000 --stream
       # The web target compiles on the pinned stable toolchain, and the
       # wasm-bindgen CLI turns the cdylib into the bundle
       # crates/kage-desktop/web/ ships. No nightly anywhere: the old GPUI web build needed
-      # `stdarch_wasm_atomic_wait` from nightly, which the egui stack
+      # `stdarch_wasm_atomic_wait` from nightly, which smudge
       # does not use. The CLI version must equal the pinned crate.
       - name: wasm build
         if: runner.os == 'Linux'

@@ -1,1154 +1,776 @@
-//! The command palette: a modal over the action registry, the agent's
-//! commands and the session directory.
+//! The command palette over the shell's actions, the agent's commands and
+//! the session directory.
 //!
-//! The modal is a plain state machine (open, query, selected row) over
-//! pure row building: [`app_actions`] names what the shell can carry
-//! out, [`palette_entries`] narrows the agent's commands and the
-//! sessions, and [`Registry::rows`] puts both under one query.
+//! The pure helpers here name the rows, narrow them by a query and step the
+//! highlighted row. The smudge view binds those helpers to the palette's
+//! signals: the query field filters, the arrow keys move the highlight,
+//! Enter runs the highlighted row and Escape closes the modal. Running a
+//! row writes the store or the panel signals the action needs.
 //!
-//! The shell's key router owns the nav keys while the palette is open:
-//! up and down call [`Palette::move_selection`], Enter calls
-//! [`Palette::run`] and Escape calls [`Palette::close`]. The query
-//! field inside the modal takes egui's focus, so typing lands in it.
+//! The row list is a live `for_each`, so typing narrows it and the arrow
+//! keys move both the fill and the scroll without reopening the palette.
 
-use crate::icons::PaintSnapped as _;
-use crate::ui::forms::ShowCrisp as _;
-use kage_client::Session;
-use serde_json::Value;
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use crate::theme::{
-    FAMILY_BODY_MEDIUM, FAMILY_BODY_REGULAR, FS_2XS, FS_SM, FS_XS, Palette as Theme, R_LG, R_MD,
-    family,
-};
+use smudge::core::element::Value;
+use smudge::core::element::{Layer, Placement};
+use smudge::core::geometry::Rect;
+use smudge::core::input::{Handled, Key, KeyEvent};
+use smudge::core::semantics::Role;
+use smudge::core::style::Edges;
+use smudge::core::theme::ColorValue;
+use smudge::core::window::Cursor;
+use smudge::prelude::*;
 
-/// The dialog's width, the old palette's 620px.
-const DIALOG_W: f32 = 620.0;
+use super::brand;
+use super::bridge::{AppState, PaletteAction, PaletteCommand, palette_commands};
+use crate::store::Store;
 
-/// The dialog's height cap, the old palette's 520px.
-const DIALOG_MAX_H: f32 = 520.0;
+/// The width of the palette card.
+pub const CARD_W: f32 = 620.0;
+/// The highest the card grows, leaving room for the footer and the edges.
+pub const CARD_MAX_H: f32 = 520.0;
+/// The height of the search row.
+pub const SEARCH_H: f32 = 56.0;
+/// The tallest the list viewport grows: the card's cap minus the search
+/// row, the footer and the two separators. A short window shrinks it, so
+/// the footer always stays on screen below the clipped rows.
+pub const LIST_H: f32 = 428.0;
+/// The share of the window's height above the card.
+pub const TOP_SHARE: f32 = 0.12;
+/// The gap the card keeps from the window's bottom edge.
+pub const EDGE: f32 = 16.0;
+/// The height of the footer row.
+pub const FOOTER_H: f32 = 34.0;
+/// The hint text shown in the empty search field.
+pub const SEARCH_PLACEHOLDER: &str = "Run a command or switch session";
+/// The label of the command section.
+pub const COMMANDS_TITLE: &str = "COMMANDS";
+/// The label of the session section for an empty query.
+pub const RECENT_TITLE: &str = "RECENT SESSIONS";
+/// The label of the session section for a typed query.
+pub const SESSIONS_TITLE: &str = "SESSIONS";
+/// The text shown when no row matches the query.
+pub const EMPTY_TEXT: &str = "Nothing matches";
+/// The three hints in the footer, as key cap and word pairs.
+pub const FOOTER_HINTS: [(&str, &str); 3] = [
+    ("\u{2191}\u{2193}", "move"),
+    ("Enter", "run"),
+    ("Esc", "close"),
+];
+/// The kind word an agent command row carries.
+pub const COMMAND_BADGE: &str = "command";
+/// The kind word a session row the connection holds open carries.
+pub const SESSION_BADGE: &str = "session";
+/// The kind word a session row known only from the directory carries.
+pub const RECORDED_BADGE: &str = "recorded";
 
-/// The space a small window keeps clear around the dialog.
-const EDGE: f32 = 16.0;
-
-/// The list's height cap, the old palette's 420px.
-const LIST_MAX_H: f32 = 420.0;
-
-/// The rows an empty query lists before the rest give way.
-const RECENT_CAP: usize = 5;
-
-/// The rows a query lists, a little wider than the empty list.
-const QUERY_CAP: usize = 8;
-
-/// An app command the palette offers. The shell matches on it; this
-/// module only names the commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    /// Show the welcome pane for a fresh session.
-    NewSession,
-    /// Turn swarm mode on or off.
-    Swarm,
-    /// Turn plan mode on or off.
-    Plan,
-    /// Set or clear the goal.
-    Goal,
-    /// Show or hide the workbench.
-    Workbench,
-    /// Show or hide the sidebar.
-    Sidebar,
-    /// Show the agents list.
-    Agents,
-    /// Show the files the session changed.
-    Changes,
-    /// Open the settings.
-    Settings,
-    /// Open the theme cards.
-    Theme,
+/// The footer text as one line, for a screen reader and for tests.
+#[must_use]
+pub fn footer_text() -> String {
+    FOOTER_HINTS
+        .iter()
+        .map(|(key, word)| format!("{key} {word}"))
+        .collect::<Vec<_>>()
+        .join("  ")
 }
 
-/// One command palette row.
+/// One row the palette lists: an app command, an agent command or a
+/// session to follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PaletteEntry {
+pub enum PaletteRow {
     /// An app command.
-    Action {
-        /// What runs.
-        action: Action,
-        /// The row text.
-        label: String,
-        /// Its shortcut, when it has one.
-        keys: Option<&'static str>,
-    },
-    /// An agent command; running it fills the composer draft with the
-    /// command text, ready for arguments.
-    Command {
+    Command(PaletteCommand),
+    /// An agent command, run by seeding the composer with `/<name> `.
+    AgentCommand {
         /// The command name, without the leading slash.
         name: String,
         /// What the agent described the command as.
         description: String,
     },
-    /// A session; running it follows the session.
+    /// A session row: its id, the text shown for it and whether the
+    /// connection holds it open.
     Session {
-        /// The session id.
         id: String,
-        /// The display title, when the agent set one.
-        title: Option<String>,
-        /// Whether the connection holds the session open.
+        label: String,
         open: bool,
     },
 }
 
-impl PaletteEntry {
-    /// The text the row renders and the query narrows over.
+impl PaletteRow {
+    /// The text the row shows and the query narrows over.
     #[must_use]
     pub fn label(&self) -> String {
         match self {
-            Self::Action { label, .. } => label.clone(),
-            Self::Command { name, .. } => format!("/{name}"),
-            Self::Session { title, .. } => title
-                .clone()
-                .unwrap_or_else(|| "untitled session".to_owned()),
+            Self::Command(command) => command.label.to_owned(),
+            Self::AgentCommand { name, .. } => format!("/{name}"),
+            Self::Session { label, .. } => label.clone(),
         }
     }
 
-    /// The kind word the row carries.
+    /// The keycap text at the row's end, when it has one.
     #[must_use]
-    pub fn badge(&self) -> &'static str {
+    pub fn keys(&self) -> Option<&'static str> {
         match self {
-            Self::Action { .. } | Self::Command { .. } => "command",
-            Self::Session { open: true, .. } => "session",
-            Self::Session { open: false, .. } => "recorded",
+            Self::Command(command) => command.keys,
+            Self::AgentCommand { .. } | Self::Session { .. } => None,
         }
     }
 
-    /// The detail line a row carries beside its label.
+    /// The kind word the row carries when it has no keycap. App commands
+    /// carry nothing: the reference leaves those rows bare.
+    #[must_use]
+    pub fn badge(&self) -> Option<&'static str> {
+        match self {
+            Self::Command(_) => None,
+            Self::AgentCommand { .. } => Some(COMMAND_BADGE),
+            Self::Session { open: true, .. } => Some(SESSION_BADGE),
+            Self::Session { open: false, .. } => Some(RECORDED_BADGE),
+        }
+    }
+
+    /// The detail line under the label, when the row has one.
     #[must_use]
     pub fn detail(&self) -> String {
         match self {
-            Self::Action { .. } => String::new(),
-            Self::Command { description, .. } => description.clone(),
+            Self::Command(_) => String::new(),
+            Self::AgentCommand { description, .. } => description.clone(),
             Self::Session { id, .. } => id.clone(),
         }
     }
+
+    /// The icon the row leads with, as a brand icon name.
+    #[must_use]
+    pub fn icon(&self) -> &'static str {
+        match self {
+            Self::Command(command) => match command.action {
+                PaletteAction::NewSession => "square-pen",
+                PaletteAction::Swarm => "waypoints",
+                PaletteAction::Plan => "list-todo",
+                PaletteAction::Goal => "target",
+                PaletteAction::Workbench => "panel-right",
+                PaletteAction::Sidebar => "panel-left",
+                PaletteAction::Agents => "users",
+                PaletteAction::Changes => "file-diff",
+                PaletteAction::Settings => "settings",
+                PaletteAction::Theme => "moon",
+            },
+            Self::AgentCommand { .. } => "slash",
+            Self::Session { .. } => "message-square",
+        }
+    }
+
+    /// A stable identity across list rebuilds, for the live list's keys.
+    #[must_use]
+    fn key(&self) -> String {
+        match self {
+            Self::Command(command) => format!("command:{}", command.label),
+            Self::AgentCommand { name, .. } => format!("agent:{name}"),
+            Self::Session { id, .. } => format!("session:{id}"),
+        }
+    }
 }
 
-/// The app commands for a palette over `session`: the session ones
-/// only while a session shows, named for the state they flip.
-#[must_use]
-pub fn app_actions(session: Option<&Session>, plan_on: bool) -> Vec<PaletteEntry> {
-    let action = |action, label: &str, keys: Option<&'static str>| PaletteEntry::Action {
-        action,
-        label: label.to_owned(),
-        keys,
-    };
-    let mut out = vec![action(Action::NewSession, "New session", Some("Ctrl N"))];
-    if let Some(session) = session {
-        let swarm = session
-            .config_options
-            .iter()
-            .any(|option| option.id == "swarm" && option.current_value == "on");
-        out.push(action(
-            Action::Swarm,
-            if swarm {
-                "Turn swarm mode off"
-            } else {
-                "Turn swarm mode on"
-            },
-            None,
-        ));
-        out.push(action(
-            Action::Plan,
-            if plan_on {
-                "Turn plan mode off"
-            } else {
-                "Turn plan mode on"
-            },
-            None,
-        ));
-        out.push(action(Action::Goal, "Set goal", None));
-    }
-    out.push(action(
-        Action::Workbench,
-        "Toggle workbench",
-        Some("Ctrl B"),
-    ));
-    out.push(action(Action::Sidebar, "Toggle sidebar", Some("Ctrl \\")));
-    if session.is_some() {
-        out.push(action(Action::Agents, "Show agents", None));
-        out.push(action(Action::Changes, "Review changes", None));
-    }
-    out.push(action(Action::Settings, "Settings", Some("Ctrl ,")));
-    out.push(action(Action::Theme, "Change theme", None));
-    out
+/// One entry of the live list: a section title or a row with its index
+/// among the rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PaletteItem {
+    Section { title: &'static str, first: bool },
+    Row { index: usize, row: PaletteRow },
 }
 
-/// The palette rows for the agent's commands and the session
-/// directory, narrowed by `query` case insensitively. Commands come
-/// first, then open sessions, then recorded ones. A session narrows
-/// over its title and its id.
+impl PaletteItem {
+    fn key(&self) -> String {
+        match self {
+            Self::Section { title, first } => format!("section:{title}:{first}"),
+            Self::Row { index, row } => format!("{}:{index}", row.key()),
+        }
+    }
+}
+
+/// The rows for the palette's state, in display order: the app commands,
+/// the agent's commands, then the sessions whose label or id matches
+/// `query`.
 #[must_use]
-pub fn palette_entries(
-    commands: &[Value],
-    sessions: &[(String, Option<String>, bool)],
+pub fn palette_rows(
+    commands: &[PaletteCommand],
+    agent_commands: &[serde_json::Value],
+    sessions: &[(String, String, bool)],
     query: &str,
-) -> Vec<PaletteEntry> {
-    let needle = query.to_lowercase();
-    let mut entries = Vec::new();
-    for command in commands {
-        let Some(name) = command.get("name").and_then(Value::as_str) else {
+) -> Vec<PaletteRow> {
+    let needle = query.trim().to_lowercase();
+    let mut rows: Vec<PaletteRow> = commands
+        .iter()
+        .filter(|command| needle.is_empty() || command.label.to_lowercase().contains(&needle))
+        .cloned()
+        .map(PaletteRow::Command)
+        .collect();
+    for command in agent_commands {
+        let Some(name) = command.get("name").and_then(serde_json::Value::as_str) else {
             continue;
         };
-        let entry = PaletteEntry::Command {
-            name: name.to_owned(),
-            description: command
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-        };
-        if needle.is_empty() || entry.label().to_lowercase().contains(&needle) {
-            entries.push(entry);
+        let description = command
+            .get("description")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if needle.is_empty()
+            || name.to_lowercase().contains(&needle)
+            || description.to_lowercase().contains(&needle)
+        {
+            rows.push(PaletteRow::AgentCommand {
+                name: name.to_owned(),
+                description: description.to_owned(),
+            });
         }
     }
-    for (id, title, open) in sessions {
-        let entry = PaletteEntry::Session {
-            id: id.clone(),
-            title: title.clone(),
-            open: *open,
-        };
-        let hit =
-            entry.label().to_lowercase().contains(&needle) || id.to_lowercase().contains(&needle);
-        if needle.is_empty() || hit {
-            entries.push(entry);
+    for (id, label, open) in sessions {
+        if needle.is_empty()
+            || label.to_lowercase().contains(&needle)
+            || id.to_lowercase().contains(&needle)
+        {
+            rows.push(PaletteRow::Session {
+                id: id.clone(),
+                label: label.clone(),
+                open: *open,
+            });
         }
     }
-    entries
+    rows
 }
 
-/// What the palette filters over, read off the store each frame.
-#[derive(Debug, Clone, Copy)]
-pub struct Registry<'a> {
-    /// The active session, when one shows.
-    pub session: Option<&'a Session>,
-    /// Whether plan mode is on for the active session.
-    pub plan_on: bool,
-    /// The agent's commands, raw as the wire carried them.
-    pub commands: &'a [Value],
-    /// The sessions to offer: id, display title, and whether the
-    /// connection holds the session open.
-    pub sessions: &'a [(String, Option<String>, bool)],
-}
-
-impl Registry<'_> {
-    /// The rows for `query`: the app commands first, then the agent's
-    /// commands and the sessions, narrowed case insensitively. Recent
-    /// sessions are a short list; a query widens it a little.
-    #[must_use]
-    pub fn rows(&self, query: &str) -> Vec<PaletteEntry> {
-        let needle = query.to_lowercase();
-        let mut entries: Vec<PaletteEntry> = app_actions(self.session, self.plan_on)
-            .into_iter()
-            .filter(|entry| needle.is_empty() || entry.label().to_lowercase().contains(&needle))
-            .collect();
-        let cap = if needle.is_empty() {
-            RECENT_CAP
+/// The section title for a row at `index`, given where sessions start.
+#[must_use]
+pub fn section_title(
+    index: usize,
+    session_start: Option<usize>,
+    query: &str,
+) -> Option<&'static str> {
+    if session_start == Some(index) {
+        Some(if query.trim().is_empty() {
+            RECENT_TITLE
         } else {
-            QUERY_CAP
-        };
-        let mut found = palette_entries(self.commands, self.sessions, query);
-        let commands = found
-            .iter()
-            .take_while(|entry| matches!(entry, PaletteEntry::Command { .. }))
-            .count();
-        found.truncate(commands + cap);
-        entries.extend(found);
-        entries
-    }
-}
-
-/// The registry a store offers, owned so the palette's rows can be
-/// built once per frame without borrowing the store across the draw.
-#[derive(Debug, Clone, Default)]
-pub struct RegistryOwned {
-    /// The active session, when one shows.
-    pub session: Option<Session>,
-    /// Whether plan mode is on for the active session.
-    pub plan_on: bool,
-    /// The agent's commands, raw as the wire carried them.
-    pub commands: Option<Vec<Value>>,
-    /// The sessions to offer: id, display title, and whether the
-    /// connection holds the session open.
-    pub sessions: Vec<(String, Option<String>, bool)>,
-}
-
-impl RegistryOwned {
-    /// The registry a store offers: the active session, its plan
-    /// state, its commands and every session's title.
-    #[must_use]
-    pub fn of(store: &crate::store::Store) -> RegistryOwned {
-        let session = store.active_session();
-        let plan_on = session.is_some_and(|session| {
-            crate::modes::active_mode(session).is_some_and(|mode| mode == crate::modes::PLAN_MODE)
-        });
-        let commands = session.map(|session| session.commands.clone());
-        let state = store.state();
-        let mut sessions: Vec<(String, Option<String>, bool)> = state
-            .sessions
-            .iter()
-            .filter(|(_, session)| session.parent.is_none())
-            .map(|(id, _)| (id.clone(), Some(store.display_title(id)), true))
-            .collect();
-        for info in &state.directory {
-            if !state.sessions.contains_key(&info.session_id) {
-                sessions.push((info.session_id.clone(), info.title.clone(), false));
-            }
-        }
-        RegistryOwned {
-            session: session.cloned(),
-            plan_on,
-            commands,
-            sessions,
-        }
-    }
-
-    /// The borrowed view the rows are built from.
-    #[must_use]
-    pub fn view(&self) -> Registry<'_> {
-        Registry {
-            session: self.session.as_ref(),
-            plan_on: self.plan_on,
-            commands: self.commands.as_deref().unwrap_or_default(),
-            sessions: &self.sessions,
-        }
-    }
-}
-
-/// The command palette: a modal over the action registry, the agent's
-/// commands and the session directory. The query narrows, the arrows
-/// move, Enter runs and Esc closes.
-#[derive(Debug, Clone, Default)]
-pub struct Palette {
-    /// Whether the modal shows.
-    open: bool,
-    /// The query the rows narrow over.
-    query: String,
-    /// The highlighted row index.
-    selected: usize,
-}
-
-impl Palette {
-    /// A closed palette over an empty query.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Whether the palette shows.
-    #[must_use]
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// Opens the palette over a fresh query with the first row
-    /// highlighted.
-    pub fn open(&mut self) {
-        self.open = true;
-        self.query.clear();
-        self.selected = 0;
-    }
-
-    /// Closes the palette.
-    pub fn close(&mut self) {
-        self.open = false;
-    }
-
-    /// The query the rows narrow over.
-    #[must_use]
-    pub fn query(&self) -> &str {
-        &self.query
-    }
-
-    /// Replaces the query, which returns the highlight to the first
-    /// row the way a keystroke in the query field did.
-    pub fn set_query(&mut self, query: impl Into<String>) {
-        self.query = query.into();
-        self.selected = 0;
-    }
-
-    /// The highlighted row index.
-    #[must_use]
-    pub fn selected(&self) -> usize {
-        self.selected
-    }
-
-    /// Moves the highlight by `delta` over `total` rows, wrapping at
-    /// the ends. No rows leaves it where it is.
-    pub fn move_selection(&mut self, delta: isize, total: usize) {
-        if total == 0 {
-            return;
-        }
-        let total = total as isize;
-        let next = self.selected as isize + delta;
-        self.selected = (((next % total) + total) % total) as usize;
-    }
-
-    /// Clamps the highlight to the row count, dropping back to the
-    /// first row when the rows shrank past it.
-    pub fn clamp_selection(&mut self, total: usize) {
-        if self.selected >= total {
-            self.selected = 0;
-        }
-    }
-
-    /// Runs the highlighted row: the palette closes and the row comes
-    /// back for the shell to carry out. `None` when there are no rows.
-    pub fn run(&mut self, rows: &[PaletteEntry]) -> Option<PaletteEntry> {
-        self.clamp_selection(rows.len());
-        let entry = rows.get(self.selected).cloned()?;
-        self.close();
-        Some(entry)
-    }
-
-    /// The search glyph and the query field across the dialog's top.
-    fn query_row(&mut self, ui: &mut egui::Ui, palette: &Theme) {
-        egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(16, 14))
-            .show(ui, |ui| {
-                let size = egui::vec2(ui.available_width(), 28.0);
-                let layout = egui::Layout::left_to_right(egui::Align::Center);
-                ui.allocate_ui_with_layout(size, layout, |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    crate::icons::icon(ui, crate::icons::Icon::Search, 16.0, palette.faint);
-                    // The reference's input pads its text 10px in and
-                    // sets the line a whole pixel from the top.
-                    let font = egui::FontId::new(15.0, crate::theme::prose_family(ui.ctx()));
-                    let above = ((size.y - crate::theme::line_h(15.0)) / 2.0) as i8;
-                    let field = egui::TextEdit::singleline(&mut self.query)
-                        .id(egui::Id::new("kage-palette-query"))
-                        .hint_text(
-                            egui::RichText::new("Run a command or switch session")
-                                .font(font.clone())
-                                .color(palette.faint),
-                        )
-                        .text_color(palette.ink_strong)
-                        .font(font)
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                            left: 10,
-                            right: 10,
-                            top: above,
-                            bottom: 0,
-                        }))
-                        .vertical_align(egui::Align::TOP)
-                        .min_size(egui::vec2(0.0, size.y))
-                        .desired_width(ui.available_width());
-                    ui.add(field).request_focus();
-                });
-            });
-    }
-
-    /// The grouped rows, or the empty note. Gives back the row a click
-    /// ran.
-    fn list(
-        &self,
-        ui: &mut egui::Ui,
-        rows: &[PaletteEntry],
-        selected: usize,
-        reveal: bool,
-        palette: &Theme,
-    ) -> Option<usize> {
-        if rows.is_empty() {
-            let galley = ui.painter().layout_no_wrap(
-                "Nothing matches".to_owned(),
-                egui::FontId::new(FS_SM, family(FAMILY_BODY_REGULAR)),
-                palette.faint,
-            );
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), crate::theme::line_h(FS_SM) + 48.0),
-                egui::Sense::hover(),
-            );
-            ui.painter()
-                .galley(rect.min + egui::vec2(24.0, 24.0), galley, palette.faint);
-            return None;
-        }
-        let mut clicked = None;
-        let mut last_kind = "";
-        for (index, entry) in rows.iter().enumerate() {
-            let kind = match entry {
-                PaletteEntry::Action { .. } | PaletteEntry::Command { .. } => "command",
-                PaletteEntry::Session { .. } => "session",
-            };
-            if kind != last_kind {
-                last_kind = kind;
-                let label = match kind {
-                    "session" if self.query.trim().is_empty() => "RECENT SESSIONS",
-                    "session" => "SESSIONS",
-                    _ => "COMMANDS",
-                };
-                section_label(ui, label, palette);
-            }
-            let response = entry_row(ui, entry, index == selected, palette);
-            if reveal && index == selected {
-                response.scroll_to_me(None);
-            }
-            if response.clicked() {
-                clicked = Some(index);
-            }
-        }
-        clicked
-    }
-
-    /// Draws the modal over `rows`, centered with a dimmed backdrop.
-    /// A click on a row runs it and the row comes back for the shell
-    /// to carry out; a click on the backdrop closes the palette.
-    pub fn show(&mut self, ui: &mut egui::Ui, rows: &[PaletteEntry]) -> Option<PaletteEntry> {
-        self.clamp_selection(rows.len());
-        let palette = Theme::active_of(ui.ctx());
-        let mut run = None;
-        let mut backdrop_clicked = false;
-        let mut backdrop_pos = None;
-        let mut card_rect = egui::Rect::NOTHING;
-        let (up, down, enter, escape) = ui.input(|input| {
-            (
-                input.key_pressed(egui::Key::ArrowUp),
-                input.key_pressed(egui::Key::ArrowDown),
-                input.key_pressed(egui::Key::Enter),
-                input.key_pressed(egui::Key::Escape),
-            )
-        });
-        if escape {
-            self.close();
-            return None;
-        }
-        if up {
-            self.move_selection(-1, rows.len());
-        }
-        if down {
-            self.move_selection(1, rows.len());
-        }
-        if enter && !rows.is_empty() {
-            run = Some(self.selected);
-        }
-        let selected = self.selected;
-        let mut query_before = self.query.clone();
-        egui::Area::new(egui::Id::new("kage-palette"))
-            .anchor(egui::Align2::LEFT_TOP, egui::Vec2::ZERO)
-            .order(egui::Order::Foreground)
-            .interactable(true)
-            .movable(false)
-            .show(ui.ctx(), |ui| {
-                let screen = ui.ctx().viewport_rect();
-                ui.set_min_size(screen.size());
-                let backdrop = ui.allocate_response(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(
-                    backdrop.rect,
-                    egui::CornerRadius::ZERO,
-                    egui::Color32::from_black_alpha(115),
-                );
-                backdrop_clicked = backdrop.clicked();
-                backdrop_pos = ui.input(|input| input.pointer.interact_pos());
-                // The dialog caps at the design's height: the content
-                // below draws at its own height inside it.
-                // A window smaller than the design shrinks the dialog and
-                // its list, so the footer and both edges stay on screen.
-                let width = DIALOG_W.min(screen.width() - 2.0 * EDGE);
-                let top = screen.height() * 0.12;
-                let height = DIALOG_MAX_H.min(screen.height() - top - EDGE);
-                let list_h = (LIST_MAX_H - (DIALOG_MAX_H - height)).max(0.0);
-                let dialog = egui::Rect::from_min_size(
-                    egui::pos2((screen.width() - width) / 2.0, top),
-                    egui::vec2(width, height),
-                );
-                let card = ui.scope_builder(egui::UiBuilder::new().max_rect(dialog), |ui| {
-                    egui::Frame::NONE
-                        .fill(palette.bg)
-                        .stroke(egui::Stroke::new(1.0, palette.line))
-                        .corner_radius(egui::CornerRadius::same(R_LG as u8))
-                        .show_shadowed(ui, &palette.shadow_2, |ui| {
-                            ui.set_width(width - 2.0);
-                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                            self.query_row(ui, palette);
-                            divider(ui, palette);
-                            egui::ScrollArea::vertical()
-                                .max_height(list_h)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    egui::Frame::NONE.inner_margin(egui::Margin::same(6)).show(
-                                        ui,
-                                        |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                                            if let Some(index) =
-                                                self.list(ui, rows, selected, up || down, palette)
-                                            {
-                                                run = Some(index);
-                                            }
-                                        },
-                                    );
-                                });
-                            divider(ui, palette);
-                            egui::Frame::NONE
-                                .inner_margin(egui::Margin::symmetric(16, 8))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 14.0;
-                                        hint(ui, "\u{2191}\u{2193}", "move", palette);
-                                        hint(ui, "Enter", "run", palette);
-                                        hint(ui, "Esc", "close", palette);
-                                    });
-                                });
-                        });
-                });
-                card_rect = card.response.rect;
-            });
-        // The backdrop closes the palette, but only for clicks beside
-        // the card: it answers the card's dead space too, and a click
-        // there must not close what the user is using.
-        if backdrop_clicked && backdrop_pos.is_none_or(|pos| !card_rect.contains(pos)) {
-            self.close();
-            return None;
-        }
-        if let Some(index) = run {
-            // A click carries its own row: the run goes to the row
-            // under the pointer, not to the keyboard highlight.
-            self.selected = index;
-            return self.run(rows);
-        }
-        if self.query != query_before {
-            query_before = std::mem::replace(&mut self.query, query_before);
-            self.set_query(query_before);
-        }
+            SESSIONS_TITLE
+        })
+    } else if index == 0 {
+        Some(COMMANDS_TITLE)
+    } else {
         None
     }
 }
 
-/// The icon an app command's row leads with.
+/// Steps the highlighted row by `delta`, wrapping at both ends.
+///
+/// An empty list has no highlight, so it returns zero. A backward step
+/// from the first row wraps to the last and a forward step from the last
+/// wraps to the first.
 #[must_use]
-fn action_icon(action: Action) -> crate::icons::Icon {
-    match action {
-        Action::NewSession => crate::icons::Icon::SquarePen,
-        Action::Swarm => crate::icons::Icon::Waypoints,
-        Action::Plan => crate::icons::Icon::ListTodo,
-        Action::Goal => crate::icons::Icon::Target,
-        Action::Workbench => crate::icons::Icon::PanelRight,
-        Action::Sidebar => crate::icons::Icon::PanelLeft,
-        Action::Agents => crate::icons::Icon::Users,
-        Action::Changes => crate::icons::Icon::FileDiff,
-        Action::Settings => crate::icons::Icon::Settings,
-        Action::Theme => crate::icons::Icon::Moon,
+pub fn step_highlight(current: usize, total: usize, delta: isize) -> usize {
+    if total == 0 {
+        return 0;
     }
+    let total = total as isize;
+    (((current as isize + delta) % total + total) % total) as usize
 }
 
-/// `text` laid out on one line, cut with an ellipsis past `max_width`.
-fn one_line(
-    ui: &egui::Ui,
-    text: String,
-    font: egui::FontId,
-    color: egui::Color32,
-    max_width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
-    job.wrap.max_width = max_width.max(0.0);
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.wrap.overflow_character = Some('\u{2026}');
-    ui.painter().layout_job(job)
+/// The row index `Enter` runs, clamped to the current row count.
+#[must_use]
+pub fn highlighted(current: usize, total: usize) -> Option<usize> {
+    // `then`, not `then_some`: the argument must not run when there is no
+    // row, or `total - 1` underflows on an empty list.
+    (total > 0).then(|| current.min(total - 1))
 }
 
-/// A full-width hairline between the dialog's parts.
-fn divider(ui: &mut egui::Ui, palette: &Theme) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, egui::CornerRadius::ZERO, palette.subtle);
-}
-
-/// A group's caps label over its rows.
-fn section_label(ui: &mut egui::Ui, label: &str, palette: &Theme) {
-    let line = crate::theme::line_h(FS_2XS);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 6.0 + line + 3.0),
-        egui::Sense::hover(),
-    );
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::FontId::new(FS_2XS, crate::theme::prose_semibold_family(ui.ctx())),
-        palette.faint,
-    );
-    ui.painter().galley(
-        egui::pos2(rect.left() + 9.0, rect.top() + 6.0),
-        galley,
-        palette.faint,
-    );
-}
-
-/// One row: the icon, the label over its detail, and the shortcut or
-/// kind chip at the right.
-fn entry_row(
-    ui: &mut egui::Ui,
-    entry: &PaletteEntry,
-    selected: bool,
-    palette: &Theme,
-) -> egui::Response {
-    let prose = crate::theme::prose_family(ui.ctx());
-    let (icon, label_font) = match entry {
-        PaletteEntry::Action { action, .. } => (
-            action_icon(*action),
-            egui::FontId::new(FS_SM, prose.clone()),
-        ),
-        PaletteEntry::Command { .. } => (
-            crate::icons::Icon::Command,
-            egui::FontId::new(12.5, crate::theme::prose_mono_family(ui.ctx())),
-        ),
-        PaletteEntry::Session { .. } => (
-            crate::icons::Icon::MessageSquare,
-            egui::FontId::new(FS_SM, prose.clone()),
-        ),
-    };
-    let detail = entry.detail();
-    let label_h = crate::theme::line_h(label_font.size);
-    let detail_h = if detail.is_empty() {
-        0.0
-    } else {
-        crate::theme::line_h(FS_XS)
-    };
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 7.0 + label_h + detail_h + 7.0),
-        egui::Sense::click(),
-    );
-    let label = entry.label();
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if selected || response.hovered() {
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(R_MD as u8), palette.selected);
-    }
-    let top = rect.top() + 7.0;
-    let chip_left = match entry {
-        PaletteEntry::Action { keys: None, .. } => rect.right() - 9.0,
-        PaletteEntry::Action {
-            keys: Some(keys), ..
-        } => paint_kbd(ui, egui::pos2(rect.right() - 9.0, top), keys, palette).left() - 10.0,
-        _ => {
-            paint_badge(
-                ui,
-                egui::pos2(rect.right() - 9.0, top + 2.0),
-                entry.badge(),
-                palette,
-            )
-            .left()
-                - 10.0
-        }
-    };
-    let icon_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 9.0, top + 2.0),
-        egui::vec2(14.0, 14.0),
-    );
-    crate::icons::themed_image(icon, 14.0, palette.faint).paint_snapped(ui, icon_rect);
-    let text_x = icon_rect.right() + 10.0;
-    let label = one_line(
-        ui,
-        entry.label(),
-        label_font,
-        palette.ink,
-        chip_left - text_x,
-    );
-    ui.painter()
-        .galley(egui::pos2(text_x, top), label, palette.ink);
-    if !detail.is_empty() {
-        let galley = one_line(
-            ui,
-            detail,
-            egui::FontId::new(FS_XS, prose),
-            palette.muted,
-            chip_left - text_x,
-        );
-        ui.painter()
-            .galley(egui::pos2(text_x, top + label_h), galley, palette.muted);
-    }
-    response
-}
-
-fn kbd_galley(ui: &egui::Ui, label: &str, palette: &Theme) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::FontId::new(10.5, crate::theme::prose_mono_family(ui.ctx())),
-        palette.faint,
-    )
-}
-
-/// A key cap's size: 5px either side of the label inside the border,
-/// its width rounded up as the reference rounds text.
-fn kbd_size(galley: &egui::Galley) -> egui::Vec2 {
-    egui::vec2(galley.size().x.ceil() + 12.0, 18.0)
-}
-
-/// A key cap's width for `label`.
-pub(crate) fn kbd_width(ui: &egui::Ui, label: &str, palette: &Theme) -> f32 {
-    kbd_size(&kbd_galley(ui, label, palette)).x
-}
-
-/// Paints the keyboard chip with its right edge and top at `anchor`
-/// and gives back where it landed.
-pub(crate) fn paint_kbd(
-    ui: &egui::Ui,
-    anchor: egui::Pos2,
-    label: &str,
-    palette: &Theme,
-) -> egui::Rect {
-    let galley = kbd_galley(ui, label, palette);
-    let size = kbd_size(&galley);
-    let rect = egui::Rect::from_min_size(anchor - egui::vec2(size.x, 0.0), size);
-    ui.painter().rect_stroke(
-        rect,
-        egui::CornerRadius::same(5),
-        egui::Stroke::new(1.0, palette.line),
-        egui::StrokeKind::Inside,
-    );
-    // The reference centers the label's line, a pixel taller than the
-    // box inside the border, so the line starts at the box's top.
-    ui.painter()
-        .galley(rect.min + egui::vec2(6.0, 0.0), galley, palette.faint);
-    rect
-}
-
-/// Paints the rounded kind badge with its right edge and top at
-/// `anchor` and gives back where it landed.
-fn paint_badge(ui: &egui::Ui, anchor: egui::Pos2, label: &str, palette: &Theme) -> egui::Rect {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::FontId::new(10.5, family(FAMILY_BODY_MEDIUM)),
-        palette.muted,
-    );
-    let size = egui::vec2(galley.size().x + 16.0, crate::theme::line_h(10.5) + 4.0);
-    let rect = egui::Rect::from_min_size(anchor - egui::vec2(size.x, 0.0), size);
-    let radius = egui::CornerRadius::same((size.y / 2.0) as u8);
-    ui.painter().rect_filled(rect, radius, palette.fill);
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        egui::Stroke::new(1.0, palette.line),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, palette.muted);
-    rect
-}
-
-/// The bordered keyboard hint chip of the design.
-pub(crate) fn kbd_chip(ui: &mut egui::Ui, label: &str, palette: &Theme) -> egui::Response {
-    let galley = kbd_galley(ui, label, palette);
-    let (rect, response) = ui.allocate_exact_size(kbd_size(&galley), egui::Sense::hover());
-    paint_kbd(ui, rect.right_top(), label, palette);
-    response
-}
-
-/// One footer hint: the chip and the word beside it.
-fn hint(ui: &mut egui::Ui, keys: &str, word: &str, palette: &Theme) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        kbd_chip(ui, keys, palette);
-        let galley = ui.painter().layout_no_wrap(
-            word.to_owned(),
-            egui::FontId::new(FS_2XS, crate::theme::prose_family(ui.ctx())),
-            palette.faint,
-        );
-        let size = egui::vec2(galley.size().x.ceil(), galley.size().y);
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, word));
-        ui.painter().galley(rect.min, galley, palette.faint);
-    });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Action, Palette, PaletteEntry, app_actions, palette_entries};
-    use kage_client::Session;
-
-    /// The action rows a sessionless palette offers.
-    fn sessionless_actions() -> Vec<PaletteEntry> {
-        app_actions(None, false)
-    }
-
-    /// The action rows a palette over one open session offers.
-    fn session_actions(swarm: bool, plan_on: bool) -> Vec<PaletteEntry> {
-        let mut session = Session::new("s1");
-        if swarm {
-            session
-                .config_options
-                .push(kage_client::wire::SessionConfigOption {
-                    id: "swarm".into(),
-                    name: "Swarm".into(),
-                    description: None,
-                    category: None,
-                    kind: kage_client::wire::SessionConfigKind::Select,
-                    current_value: "on".into(),
-                    options: Vec::new(),
-                });
-        }
-        app_actions(Some(&session), plan_on)
-    }
-
-    #[test]
-    fn app_actions_lead_with_the_ones_that_need_no_session() {
-        let rows = sessionless_actions();
-        assert_eq!(rows.len(), 5, "no session: the always-on commands only");
-        assert_eq!(rows[0].label(), "New session");
-        assert_eq!(rows[0].badge(), "command");
-        assert_eq!(
-            rows[0].detail(),
-            "",
-            "an app command carries no detail line"
-        );
-        assert_eq!(
-            rows.last().map(PaletteEntry::label).as_deref(),
-            Some("Change theme")
-        );
-        for row in &rows {
-            assert!(
-                matches!(row, PaletteEntry::Action { .. }),
-                "every row is an action without a session"
-            );
+/// The sessions the palette offers, oldest first: id, display title and
+/// whether the connection holds the session open.
+#[must_use]
+pub fn session_rows(store: &Store) -> Vec<(String, String, bool)> {
+    let state = store.state();
+    let mut rows: Vec<(String, String, bool)> = state
+        .sessions
+        .values()
+        .filter(|session| session.parent.is_none())
+        .map(|session| (session.id.clone(), store.display_title(&session.id), true))
+        .collect();
+    for info in &state.directory {
+        if !state.sessions.contains_key(&info.session_id) {
+            let label = info
+                .title
+                .clone()
+                .unwrap_or_else(|| "untitled session".to_owned());
+            rows.push((info.session_id.clone(), label, false));
         }
     }
+    rows
+}
 
-    #[test]
-    fn the_session_commands_join_only_while_a_session_shows() {
-        let rows = session_actions(false, false);
-        assert_eq!(
-            rows.len(),
-            10,
-            "the app commands lead, the session ones included"
-        );
-        let labels: Vec<String> = rows.iter().map(PaletteEntry::label).collect();
-        assert_eq!(
-            labels,
-            [
-                "New session",
-                "Turn swarm mode on",
-                "Turn plan mode on",
-                "Set goal",
-                "Toggle workbench",
-                "Toggle sidebar",
-                "Show agents",
-                "Review changes",
-                "Settings",
-                "Change theme",
-            ]
-        );
-        assert_eq!(
-            session_actions(true, false)[1].label(),
-            "Turn swarm mode off"
-        );
-        assert_eq!(
-            session_actions(false, true)[2].label(),
-            "Turn plan mode off"
-        );
-    }
-
-    #[test]
-    fn palette_entries_order_commands_then_sessions_and_narrow() {
-        let commands = vec![serde_json::json!({
-            "name": "review", "description": "review the diff",
-        })];
-        let sessions = vec![
-            ("s1".to_owned(), Some("fix the null check".to_owned()), true),
-            ("s2".to_owned(), None, true),
-            ("rec1".to_owned(), None, false),
-        ];
-        let all = palette_entries(&commands, &sessions, "");
-        assert_eq!(all.len(), 4);
-        assert_eq!(
-            all[0],
-            PaletteEntry::Command {
-                name: "review".into(),
-                description: "review the diff".into(),
+/// Runs one palette row against `state`, closing the palette first.
+fn run_row(state: &Rc<AppState>, row: &PaletteRow, session_rows: &[(String, String, bool)]) {
+    state.palette_open.set(false);
+    match row {
+        PaletteRow::Command(command) => match command.action {
+            PaletteAction::NewSession => super::sidebar::open_new_session(state, None),
+            PaletteAction::Swarm => {
+                let on = !state.store.borrow().swarm_on();
+                let asks = on && state.store.borrow().prefs().confirm_swarm;
+                if asks {
+                    state.swarm_dialog_open.set(true);
+                } else {
+                    state
+                        .store
+                        .borrow_mut()
+                        .set_option("swarm", if on { "on" } else { "off" });
+                }
             }
-        );
-        assert_eq!(all[0].badge(), "command");
-        assert_eq!(all[1].badge(), "session");
-        assert_eq!(all[3].badge(), "recorded");
-        assert_eq!(all[2].label(), "untitled session");
-
-        let narrowed = palette_entries(&commands, &sessions, "rev");
-        assert_eq!(narrowed.len(), 1);
-        let by_id = palette_entries(&commands, &sessions, "s2");
-        assert_eq!(by_id.len(), 1, "sessions narrow over their id too");
-        assert_eq!(by_id[0].badge(), "session");
-        assert!(palette_entries(&commands, &sessions, "zzz").is_empty());
-    }
-
-    #[test]
-    fn a_command_row_narrows_over_its_slash_name() {
-        let commands = vec![serde_json::json!({"name": "review"})];
-        let found = palette_entries(&commands, &[], "/rev");
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].label(), "/review");
-        assert_eq!(found[0].detail(), "", "a command with no description");
-    }
-
-    #[test]
-    fn the_registry_narrows_the_app_commands_with_the_rest() {
-        let session = Session::new("s1");
-        let registry = super::Registry {
-            session: Some(&session),
-            plan_on: false,
-            commands: &[serde_json::json!({"name": "review", "description": "review the diff"})],
-            sessions: &[
-                ("s1".to_owned(), Some("fix the null check".to_owned()), true),
-                ("s2".to_owned(), None, true),
-            ],
-        };
-        let all = registry.rows("");
-        assert_eq!(
-            all.len(),
-            13,
-            "ten app commands, the command and both sessions"
-        );
-        assert_eq!(all[10].label(), "/review");
-
-        let narrowed = registry.rows("rev");
-        assert_eq!(narrowed.len(), 2, "the app command and the agent's");
-        assert_eq!(narrowed[0].label(), "Review changes");
-        assert_eq!(narrowed[1].label(), "/review");
-
-        let by_id = registry.rows("s2");
-        assert_eq!(by_id.len(), 1, "the sessions narrow over their id");
-        assert!(registry.rows("zzz").is_empty());
-    }
-
-    #[test]
-    fn an_empty_query_caps_the_recent_sessions_and_a_query_widens_them() {
-        let session = Session::new("s1");
-        let sessions: Vec<(String, Option<String>, bool)> = (0..9)
-            .map(|index| (format!("s{index}"), None, true))
-            .collect();
-        let registry = super::Registry {
-            session: Some(&session),
-            plan_on: false,
-            commands: &[],
-            sessions: &sessions,
-        };
-        let recent = registry.rows("");
-        assert_eq!(
-            recent.len(),
-            15,
-            "ten app commands and five recent sessions"
-        );
-        let widened = registry.rows("s");
-        let sessions = widened
-            .iter()
-            .filter(|entry| matches!(entry, PaletteEntry::Session { .. }))
-            .count();
-        assert_eq!(sessions, 8, "a query widens the sessions to eight");
-    }
-
-    #[test]
-    fn a_closed_palette_opens_over_a_fresh_query_and_closes() {
-        let mut palette = Palette::new();
-        assert!(!palette.is_open());
-        assert_eq!(palette.query(), "");
-        assert_eq!(palette.selected(), 0);
-
-        palette.set_query("stale");
-        palette.move_selection(1, 3);
-        assert_eq!(palette.selected(), 1);
-
-        palette.open();
-        assert!(palette.is_open());
-        assert_eq!(palette.query(), "", "the opening query is fresh");
-        assert_eq!(palette.selected(), 0, "the highlight starts at the top");
-
-        palette.close();
-        assert!(!palette.is_open());
-    }
-
-    #[test]
-    fn the_highlight_moves_and_wraps_and_stays_without_rows() {
-        let mut palette = Palette::new();
-        palette.move_selection(1, 0);
-        assert_eq!(palette.selected(), 0, "no rows, no move");
-
-        palette.move_selection(1, 3);
-        assert_eq!(palette.selected(), 1);
-        palette.move_selection(1, 3);
-        assert_eq!(palette.selected(), 2);
-        palette.move_selection(1, 3);
-        assert_eq!(palette.selected(), 0, "down wraps at the end");
-        palette.move_selection(-1, 3);
-        assert_eq!(palette.selected(), 2, "up wraps at the top");
-    }
-
-    #[test]
-    fn typing_in_the_query_returns_the_highlight_to_the_top() {
-        let mut palette = Palette::new();
-        palette.open();
-        palette.move_selection(2, 5);
-        assert_eq!(palette.selected(), 2);
-        palette.set_query("/re");
-        assert_eq!(
-            palette.selected(),
-            0,
-            "a new query re-highlights the first row"
-        );
-        assert_eq!(palette.query(), "/re");
-    }
-
-    #[test]
-    fn a_run_takes_the_highlighted_row_and_closes() {
-        let mut palette = Palette::new();
-        palette.open();
-        let rows = session_actions(false, false);
-        palette.move_selection(1, rows.len());
-        assert_eq!(palette.selected(), 1);
-
-        let entry = palette.run(&rows).expect("the highlighted row runs");
-        assert_eq!(entry.label(), "Turn swarm mode on");
-        assert!(!palette.is_open(), "a run closes the palette");
-    }
-
-    #[test]
-    fn a_run_over_no_rows_does_nothing() {
-        let mut palette = Palette::new();
-        palette.open();
-        assert_eq!(palette.run(&[]), None);
-        assert!(
-            palette.selected() == 0,
-            "no rows leaves the highlight alone"
-        );
-    }
-
-    #[test]
-    fn a_stale_highlight_drops_back_to_the_first_row() {
-        let mut palette = Palette::new();
-        palette.open();
-        palette.move_selection(4, 5);
-        assert_eq!(palette.selected(), 4);
-        palette.clamp_selection(2);
-        assert_eq!(palette.selected(), 0, "the rows shrank past the highlight");
-        palette.clamp_selection(5);
-        assert_eq!(palette.selected(), 0, "a clamp never raises the highlight");
-    }
-
-    #[test]
-    fn every_action_row_names_a_shell_action() {
-        for row in session_actions(false, false) {
-            let PaletteEntry::Action { action, .. } = row else {
-                panic!("every row is an app command here");
-            };
-            assert!(
-                matches!(
-                    action,
-                    Action::NewSession
-                        | Action::Swarm
-                        | Action::Plan
-                        | Action::Goal
-                        | Action::Workbench
-                        | Action::Sidebar
-                        | Action::Agents
-                        | Action::Changes
-                        | Action::Settings
-                        | Action::Theme
-                ),
-                "{action:?} is one the shell matches on"
-            );
+            PaletteAction::Plan => {
+                let mut store = state.store.borrow_mut();
+                if store.plan_on() {
+                    store.exit_plan();
+                } else {
+                    store.enter_plan();
+                }
+            }
+            PaletteAction::Goal => {
+                // The dialog edits the goal; it is not a clear shortcut.
+                state.goal_dialog_open.set(true);
+            }
+            PaletteAction::Workbench => {
+                let open = !state.workbench_open.get();
+                state.workbench_open.set(open);
+            }
+            PaletteAction::Sidebar => {
+                let open = !state.sidebar_open.get();
+                state.sidebar_open.set(open);
+            }
+            PaletteAction::Agents => {
+                state.workbench_open.set(true);
+                state.workbench_tab.set(2);
+            }
+            PaletteAction::Changes => {
+                state.workbench_open.set(true);
+                state.workbench_tab.set(0);
+            }
+            PaletteAction::Settings => state.open_settings(),
+            PaletteAction::Theme => {
+                // The theme cards live on the General page of settings.
+                state.settings_section.set(0);
+                state.open_settings();
+            }
+        },
+        PaletteRow::AgentCommand { name, .. } => {
+            state.composer_text.set(smudge::text::TextDocument::from(
+                format!("/{name} ").as_str(),
+            ));
+            state.composer_focus.request_focus(None);
+        }
+        PaletteRow::Session { id, .. } => {
+            if session_rows.iter().any(|(known, _, _)| known == id) {
+                state.store.borrow_mut().set_active(id.clone());
+                state.refresh();
+            }
         }
     }
+}
+
+/// The Lucide icon in a `side`-pixel square, tinted with a theme token.
+fn icon(name: &'static str, tint: ColorToken, side: f32) -> impl IntoElement {
+    let source: Rc<RefCell<Option<smudge::image::ImageSource>>> = Rc::new(RefCell::new(None));
+    let make = {
+        let source = Rc::clone(&source);
+        move || {
+            let mut slot = source.borrow_mut();
+            let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
+            image(move || image_source.image())
+                .tint(tint)
+                .width(px(side))
+                .height(px(side))
+        }
+    };
+    row()
+        .width(px(side))
+        .height(px(side))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
+}
+
+/// A small bordered key cap. Shortcuts arrive as `Ctrl+N` and draw as
+/// `Ctrl N`.
+fn keycap(text: impl Into<Value<String>>) -> Element<Panel> {
+    panel()
+        .padding_xy(Size {
+            width: 6.0,
+            height: 2.0,
+        })
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .corner_radius(5.0)
+        .child(
+            label(text)
+                .text_size(10.5)
+                .family(smudge::text::FontFamily::from(
+                    smudge::text::GenericFamily::Monospace,
+                ))
+                .text_color(super::kage_palette::KAGE_FAINT),
+        )
+}
+
+/// The rounded kind badge at a row's end.
+fn badge(text: &'static str) -> Element<Panel> {
+    panel()
+        .padding_xy(Size {
+            width: 8.0,
+            height: 2.0,
+        })
+        .background(super::kage_palette::KAGE_FILL)
+        .border(1.0)
+        .border_color(ColorToken::BORDER)
+        .corner_radius(10.0)
+        .child(
+            label(text)
+                .text_size(10.5)
+                .weight(FontWeight::MEDIUM)
+                .text_color(ColorToken::TEXT_MUTED),
+        )
+}
+
+/// One live row: its icon, label, optional detail and its keycap or
+/// kind badge. The fill, the icon tint and the reveal all read the
+/// highlight signal, so the keyboard moves the selection without a
+/// rebuild of the palette.
+fn palette_row(
+    app: &Rc<AppState>,
+    highlight: &RwSignal<usize>,
+    index: usize,
+    entry_row: PaletteRow,
+    sessions: &[(String, String, bool)],
+) -> AnyElement {
+    let detail = entry_row.detail();
+    let height = if detail.is_empty() { 35.0 } else { 47.5 };
+    let is_picked = {
+        let highlight = highlight.clone();
+        move || highlight.get() == index
+    };
+    let fill = {
+        let is_picked = is_picked.clone();
+        move || {
+            if is_picked() {
+                ColorValue::from(ColorToken::SURFACE_HOVER)
+            } else {
+                ColorValue::from(Color::TRANSPARENT)
+            }
+        }
+    };
+    let reveal = move || is_picked().then_some(Rect::new(0.0, 0.0, 1.0, height));
+
+    let mut text = column().grow(1.0);
+    text = text.child(label(entry_row.label()).text_size(13.0));
+    if !detail.is_empty() {
+        text = text.child(
+            label(detail)
+                .text_size(12.0)
+                .text_color(ColorToken::TEXT_MUTED)
+                .max_lines(Some(1)),
+        );
+    }
+    let mut entry = row()
+        .width(pct(100.0))
+        .height(px(height))
+        .gap(Size {
+            width: 10.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .padding_xy(Size {
+            width: 9.0,
+            height: 0.0,
+        })
+        .corner_radius(8.0)
+        .role(Role::Button)
+        .accessible_label(entry_row.label())
+        .hover(|patch| patch.background(ColorToken::SURFACE_HOVER))
+        .child(icon(
+            entry_row.icon(),
+            super::kage_palette::KAGE_FAINT,
+            14.0,
+        ))
+        .child(text);
+    if let Some(keys) = entry_row.keys() {
+        entry = entry.child(keycap(keys.replace('+', " ")));
+    } else if let Some(kind) = entry_row.badge() {
+        entry = entry.child(badge(kind));
+    }
+    let run_app = Rc::clone(app);
+    let run_sessions = sessions.to_vec();
+    entry
+        .background(fill)
+        .reveal(reveal)
+        .cursor(Cursor::Pointer)
+        .on_press(move || run_row(&run_app, &entry_row, &run_sessions))
+        .into_any()
+}
+
+/// The palette modal, mounted over the shell while `palette_open` is true.
+///
+/// It hangs near the window's top rather than centered, so it mounts its
+/// own dialog layer over a backdrop instead of a centered `modal`.
+#[must_use]
+pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
+    let open = state.palette_open.clone();
+    let close = open.clone();
+    let app = Rc::clone(state);
+
+    let modal_open = open.clone();
+    let dialog = move || {
+        // The reference sets its query field in a 15px face, so the
+        // palette's text reads it from the ambient style.
+        provide_text_style(TextStyle {
+            size: 15.0,
+            ..current_text_style()
+        });
+        let close = close.clone();
+        let app = Rc::clone(&app);
+        let query = app.palette_query.clone();
+        let highlight = app.palette_highlight.clone();
+
+        let (commands, agent_commands, sessions) = {
+            let store = app.store.borrow();
+            let active = store.active_session();
+            let commands = palette_commands(
+                active.is_some(),
+                store.plan_on(),
+                active.is_some_and(|session| {
+                    session
+                        .config_options
+                        .iter()
+                        .any(|option| option.id == "swarm" && option.current_value == "on")
+                }),
+            );
+            let agent_commands = store.composer_commands().to_vec();
+            let sessions = session_rows(&store);
+            (commands, agent_commands, sessions)
+        };
+
+        let list = for_each(
+            {
+                let query = query.clone();
+                let commands = commands.clone();
+                let agents = agent_commands.clone();
+                let sessions = sessions.clone();
+                move || {
+                    let typed = query.get();
+                    let rows = palette_rows(&commands, &agents, &sessions, &typed);
+                    let session_start = rows
+                        .iter()
+                        .position(|row| matches!(row, PaletteRow::Session { .. }));
+                    let mut items = Vec::new();
+                    for (index, row) in rows.into_iter().enumerate() {
+                        if let Some(title) = section_title(index, session_start, &typed) {
+                            items.push(PaletteItem::Section {
+                                title,
+                                first: index == 0,
+                            });
+                        }
+                        items.push(PaletteItem::Row { index, row });
+                    }
+                    items
+                }
+            },
+            PaletteItem::key,
+            {
+                let app = Rc::clone(&app);
+                let highlight = highlight.clone();
+                let sessions = sessions.clone();
+                move |item| match item {
+                    PaletteItem::Section { title, .. } => column()
+                        .width(pct(100.0))
+                        .padding_edges(smudge::core::style::Edges {
+                            top: 6.0,
+                            right: 15.0,
+                            bottom: 3.0,
+                            left: 15.0,
+                        })
+                        .child(
+                            label(title)
+                                .text_size(11.0)
+                                .weight(FontWeight::SEMI_BOLD)
+                                .text_color(super::kage_palette::KAGE_FAINT),
+                        )
+                        .into_any(),
+                    PaletteItem::Row { index, row } => {
+                        palette_row(&app, &highlight, index, row, &sessions)
+                    }
+                }
+            },
+        )
+        .column()
+        .gap(Size {
+            width: 0.0,
+            height: 0.0,
+        });
+
+        let empty = {
+            let query = query.clone();
+            let commands = commands.clone();
+            let agents = agent_commands.clone();
+            let sessions = sessions.clone();
+            show(
+                move || palette_rows(&commands, &agents, &sessions, &query.get()).is_empty(),
+                || {
+                    label(EMPTY_TEXT)
+                        .text_size(13.0)
+                        .text_color(super::kage_palette::KAGE_FAINT)
+                        .padding(px(24.0))
+                },
+            )
+        };
+
+        let key_handler = {
+            let close = close.clone();
+            let highlight = highlight.clone();
+            let app = Rc::clone(&app);
+            let key_commands = commands.clone();
+            let key_agents = agent_commands.clone();
+            let key_sessions = sessions.clone();
+            let key_query = query.clone();
+            move |event: &KeyEvent| {
+                if !event.pressed || event.repeat {
+                    return Handled::No;
+                }
+                // A key that edits the query starts the highlight over at
+                // the top, since the row list under it is about to change.
+                if matches!(event.key, Key::Character(_) | Key::Backspace | Key::Delete)
+                    && !event.modifiers.control
+                    && !event.modifiers.alt
+                    && !event.modifiers.meta
+                {
+                    highlight.set(0);
+                }
+                let rows =
+                    palette_rows(&key_commands, &key_agents, &key_sessions, &key_query.get());
+                match event.key {
+                    Key::ArrowUp => {
+                        highlight.set(step_highlight(highlight.get(), rows.len(), -1));
+                        Handled::Yes
+                    }
+                    Key::ArrowDown => {
+                        highlight.set(step_highlight(highlight.get(), rows.len(), 1));
+                        Handled::Yes
+                    }
+                    Key::Enter => {
+                        if let Some(at) = highlighted(highlight.get(), rows.len()) {
+                            run_row(&app, &rows[at], &key_sessions);
+                        }
+                        Handled::Yes
+                    }
+                    Key::Escape => {
+                        close.set(false);
+                        Handled::Yes
+                    }
+                    _ => Handled::No,
+                }
+            }
+        };
+        let on_key = key_handler.clone();
+        let on_key_first = key_handler;
+
+        let mut footer = row().gap(Size {
+            width: 14.0,
+            height: 0.0,
+        });
+        for (key, word) in FOOTER_HINTS {
+            footer = footer.child(
+                row()
+                    .gap(Size {
+                        width: 4.0,
+                        height: 0.0,
+                    })
+                    .align_items(Align::Center)
+                    .child(keycap(key))
+                    .child(
+                        label(word)
+                            .text_size(11.0)
+                            .text_color(super::kage_palette::KAGE_FAINT),
+                    ),
+            );
+        }
+
+        let card = column()
+            .width(px(CARD_W))
+            .max_width(pct(94.0))
+            .max_height(px(CARD_MAX_H))
+            .shrink(1.0)
+            .background(super::kage_palette::KAGE_BG)
+            .accessible_label("Command palette")
+            .border(1.0)
+            .border_color(ColorToken::BORDER)
+            .corner_radius(12.0)
+            .on_key(on_key)
+            .child(
+                row()
+                    .height(px(SEARCH_H))
+                    .align_items(Align::Center)
+                    .gap(Size {
+                        width: 10.0,
+                        height: 0.0,
+                    })
+                    .padding_xy(Size {
+                        width: 16.0,
+                        height: 0.0,
+                    })
+                    .child(icon("search", ColorToken::TEXT_MUTED, 16.0))
+                    .child(
+                        text_input(query)
+                            .placeholder(SEARCH_PLACEHOLDER)
+                            .grow(1.0)
+                            .autofocus()
+                            .on_key_first(on_key_first),
+                    ),
+            )
+            .child(separator().background(super::kage_palette::KAGE_SUBTLE))
+            .child(
+                scroll(
+                    column()
+                        .width(pct(100.0))
+                        .padding_xy(Size {
+                            width: 6.0,
+                            height: 0.0,
+                        })
+                        .child(list)
+                        .child(empty),
+                )
+                .max_height(px(LIST_H))
+                .shrink(1.0),
+            )
+            .child(separator().background(super::kage_palette::KAGE_SUBTLE))
+            .child(
+                row()
+                    .height(px(FOOTER_H))
+                    .align_items(Align::Center)
+                    .padding_xy(Size {
+                        width: 16.0,
+                        height: 0.0,
+                    })
+                    .child(footer),
+            );
+        card.role(Role::Dialog).trap_focus().autofocus_first()
+    };
+    panel()
+        .absolute()
+        .width(px(0.0))
+        .height(px(0.0))
+        .overlay_in(Layer::Dialog, modal_open, Placement::Cover, move || {
+            panel()
+                .column()
+                .background(ColorToken::BACKDROP)
+                .align_items(Align::Center)
+                .padding_edges(Edges {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: EDGE,
+                    left: 0.0,
+                })
+                .child(panel().height(pct(TOP_SHARE * 100.0)).shrink(0.0))
+                .child(dialog())
+        })
 }

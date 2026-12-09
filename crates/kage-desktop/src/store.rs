@@ -7,12 +7,11 @@
 //! shell, which owns the transport. Views read the store and call its
 //! command methods; they never see frames.
 //!
-//! With egui the shell drains the store once per frame, so every
-//! take-style accessor ([`Store::take_commands`],
-//! [`Store::take_outgoing`], [`Store::take_notes`]) drains without
-//! a notify and without re-queuing: a mutation that queues frames
-//! leaves them on the client until the next drain, which the shell
-//! performs on every frame.
+//! The shell drains the store once per frame, so every take-style
+//! accessor ([`Store::take_commands`], [`Store::take_outgoing`],
+//! [`Store::take_notes`]) drains without a notify and without
+//! re-queuing: a mutation that queues frames leaves them on the client
+//! until the next drain, which the shell performs on every frame.
 
 use kage_client::wire::{
     ContentBlock, FsListResult, FsOp, FsReadResult, NoticeTone, PermissionOption,
@@ -30,6 +29,21 @@ use std::collections::{HashMap, HashSet};
 
 use crate::timing::{SessionTimes, Timings};
 use crate::transport::{Link, State};
+
+/// The most transcript items opening a session replays. Older items
+/// arrive in pages of [`HISTORY_PAGE`] as the view nears the top, so a
+/// long session opens at once and holds only what was scrolled through.
+const HISTORY_WINDOW: u32 = 256;
+
+/// The transcript items one older page brings.
+const HISTORY_PAGE: u32 = 256;
+
+/// How many failed asks for a session's latest window the store makes
+/// before it says so and waits for the user to come back to the session.
+const RELOAD_TRIES: u8 = 2;
+
+/// The name of a session with neither a title nor a prompt to name it by.
+const UNTITLED: &str = "untitled session";
 
 /// A directory read's answer: the providers it lists, or why it failed.
 pub type DirectoryRead = Result<Vec<kage_client::wire::DirectoryProvider>, String>;
@@ -201,6 +215,9 @@ pub struct Store {
     template_session: Option<String>,
     /// Sessions whose transcript moved while another one showed.
     unread: std::collections::HashSet<String>,
+    /// The first-prompt name of each untitled session whose transcript
+    /// was let go, which the name was read from.
+    prompt_names: HashMap<String, String>,
     /// The client's own preferences.
     prefs: Prefs,
     /// Bumped on every preferences change, so the shell stores each
@@ -224,17 +241,37 @@ pub struct Store {
     /// with the session they loaded and whether a retry was spent. A
     /// failed load is retried once, then reported.
     loads: HashMap<u64, (String, bool)>,
+    /// The `_kage/session/history` requests bringing back the latest
+    /// window of a session that let go of its transcript, by request id.
+    reloads: HashMap<u64, String>,
+    /// How many times in a row bringing back a session's window failed.
+    /// The store stops asking after [`RELOAD_TRIES`] until the user
+    /// comes back to the session.
+    reload_failures: HashMap<String, u8>,
+    /// How many times the active session's items were replaced in place,
+    /// by a window brought back, a load or an undo or rewind from any
+    /// client, so a view keyed by item index starts over as it does for
+    /// another session.
+    transcript_epoch: u64,
     /// The last `_kage/config/get` answer, raw as the wire carried it.
     config: Option<serde_json::Value>,
     /// The last `_kage/options` answer: the engine options in effect.
     engine_options: Option<Vec<kage_client::wire::OptionEntry>>,
+    /// The `_kage/options/list` request in flight, until it answers or
+    /// fails.
+    options_request: Option<u64>,
+    /// Whether [`Store::ask_config_at_boot`] asked on this connection.
+    boot_config_asked: bool,
+    /// Why the last options ask failed, until a fresh answer arrives.
+    options_error: Option<String>,
     /// The models the engine can run, from `_kage/models/list`.
     models: Option<Vec<kage_client::wire::ModelProvider>>,
     /// Config writes by request id: `None` while in flight, then
     /// whether the engine took the write.
     writes: HashMap<u64, Option<Result<(), String>>>,
-    /// Provider tests by request id, once answered.
-    tests: HashMap<u64, kage_client::wire::ConfigTestResult>,
+    /// Provider, MCP and agent tests by request id: `None` while in
+    /// flight, then the result, a failed one when the engine refused.
+    tests: HashMap<u64, Option<kage_client::wire::ConfigTestResult>>,
     /// Directory reads by request id: `None` while in flight, then the
     /// providers, or why the read failed.
     directories: HashMap<u64, Option<DirectoryRead>>,
@@ -294,12 +331,19 @@ impl Store {
             prefs: Prefs::default(),
             prefs_rev: 0,
             unread: std::collections::HashSet::new(),
+            prompt_names: HashMap::new(),
             fs_listing: None,
             fs_reading: None,
             fs_preview: None,
             loads: HashMap::new(),
+            reloads: HashMap::new(),
+            reload_failures: HashMap::new(),
+            transcript_epoch: 0,
             config: None,
             engine_options: None,
+            options_request: None,
+            boot_config_asked: false,
+            options_error: None,
             writes: HashMap::new(),
             tests: HashMap::new(),
             directories: HashMap::new(),
@@ -565,8 +609,10 @@ impl Store {
         {
             return;
         }
-        let known = self.state().session(&id).is_some();
-        if !known {
+        if self.active.as_deref() != Some(id.as_str()) {
+            self.leave_active();
+        }
+        if self.state().session(&id).is_none() {
             let cwd = self
                 .state()
                 .directory
@@ -574,11 +620,73 @@ impl Store {
                 .find(|info| info.session_id == id)
                 .map(|info| info.cwd.clone())
                 .unwrap_or_else(|| self.cwd.clone());
-            let (request, _) = self.client.load_session(&id, &cwd, &[], None);
-            self.loads.insert(request, (id.clone(), false));
+            self.load(&id, &cwd, false);
         }
         self.unread.remove(&id);
+        self.reload_failures.remove(&id);
         self.active = Some(id);
+        self.bring_back_active();
+    }
+
+    /// Lets go of the active session's transcript when the user leaves
+    /// it idle, so a session in the background holds only what its
+    /// sidebar row shows and keeps taking updates. Coming back to it
+    /// asks for its latest window again, which also holds what happened
+    /// in it meanwhile. An untitled session keeps the name its prompt
+    /// gave it while its transcript is gone.
+    fn leave_active(&mut self) {
+        if let Some(id) = self.active.clone() {
+            self.let_go(&id);
+        }
+    }
+
+    /// Asks for the latest window of the active session when it let go
+    /// of its transcript and nothing in it is under way, unless that ask
+    /// is on its way. A session the user comes back to while a run goes
+    /// on shows that run's turn and gets its window when the run ends.
+    fn bring_back_active(&mut self) {
+        if let Some(id) = self.active.clone()
+            && self.reload_failures.get(&id).copied().unwrap_or(0) < RELOAD_TRIES
+            && let Some(request) = self.client.reload(&id, HISTORY_WINDOW)
+        {
+            self.reloads.insert(request, id);
+        }
+    }
+
+    /// Counts a failed ask for session `id`'s latest window, and says
+    /// so with the engine's `reason` once the store stops asking.
+    fn reload_failed(&mut self, id: &str, reason: &str) {
+        let failures = self.reload_failures.entry(id.to_owned()).or_default();
+        *failures += 1;
+        if *failures == RELOAD_TRIES {
+            let title = self.display_title(id);
+            self.notes.push(Note::new(
+                NoticeTone::Warn,
+                format!(
+                    "Loading \"{title}\" failed: {}.",
+                    reason.trim_end_matches('.')
+                ),
+            ));
+        }
+    }
+
+    /// How many times the active session's items were replaced in place,
+    /// so a view that keeps state by item index can tell to start over.
+    #[must_use]
+    pub fn transcript_epoch(&self) -> u64 {
+        self.transcript_epoch
+    }
+
+    /// Lets go of session `id`'s transcript when nothing in it is under
+    /// way, as [`Self::leave_active`] describes.
+    fn let_go(&mut self, id: &str) {
+        let name = self.display_title(id);
+        if self.client.unload(id) {
+            self.timings.forget(id);
+            if self.session_title(id).is_none() && name != UNTITLED {
+                self.prompt_names.insert(id.to_owned(), name);
+            }
+        }
     }
 
     /// Whether session `id` moved since the user last looked at it.
@@ -591,6 +699,7 @@ impl Store {
     /// next prompt opens the session it rides on. This is what the
     /// New session control does, as the web client's does.
     pub fn show_welcome(&mut self) {
+        self.leave_active();
         self.active = None;
         self.pending_prompt = None;
         self.opening = None;
@@ -619,16 +728,45 @@ impl Store {
             Frame::Success { id, .. } | Frame::Failure { id, .. } => id.as_number(),
             _ => None,
         };
-        let succeeded = matches!(frame, Frame::Success { .. });
+        let failure = match &frame {
+            Frame::Failure { error, .. } => Some(error.message.clone()),
+            _ => None,
+        };
         let changes = self.client.handle(frame);
-        if let Some(id) = answered {
-            self.settle_load(id, succeeded);
+        let failure = failure.or_else(|| {
+            changes.iter().find_map(|change| match change {
+                Change::Failed { request, error } if Some(*request) == answered => {
+                    Some(error.message.clone())
+                }
+                _ => None,
+            })
+        });
+        let reloaded = answered.and_then(|id| self.reloads.remove(&id));
+        let loaded = answered.and_then(|id| self.settle_load(id, failure.as_deref()));
+        let replaced = reloaded
+            .as_ref()
+            .filter(|id| changes.contains(&Change::Transcript { id: (*id).clone() }));
+        if let (Some(id), Some(reason)) = (&reloaded, &failure) {
+            self.reload_failed(id, reason);
         }
+        if let Some(id) = replaced {
+            self.reload_failures.remove(id);
+            self.timings.forget(id);
+        }
+        let rewound = changes.iter().find_map(|change| match change {
+            Change::Replaced { id } => Some(id),
+            _ => None,
+        });
+        if self.active.is_some() && [replaced, rewound].contains(&self.active.as_ref()) {
+            self.transcript_epoch += 1;
+        }
+        let landed = reloaded.or(loaded);
         if answered.is_some() && answered == self.opening {
             self.opening = None;
             self.settle_opening(&changes);
         }
         if changes.contains(&Change::Connection) {
+            self.boot_config_asked = false;
             self.gate = gate::check(self.client.state());
             self.gate_dismissed = false;
             if self.state().external_sessions {
@@ -654,8 +792,15 @@ impl Store {
             if let Change::AttemptDiscarded { id, removed } = change {
                 self.timings.discard_attempt(id, removed);
             }
+            if let Change::Prepended { id, count } = change {
+                self.timings.prepend(id, *count);
+            }
+            if let Change::Released { id } = change {
+                self.reopen_released(id);
+            }
             if let Change::Transcript { id } = change
                 && self.active.as_deref() != Some(id.as_str())
+                && landed.as_deref() != Some(id.as_str())
                 && self
                     .state()
                     .session(id)
@@ -664,7 +809,11 @@ impl Store {
                 self.unread.insert(id.clone());
             }
         }
+        let mut background = Vec::new();
         for id in touched {
+            if self.active.as_deref() != Some(id) {
+                background.push(id.to_owned());
+            }
             match self.client.state().session(id) {
                 Some(session) => {
                     self.timings.observe(session);
@@ -678,9 +827,15 @@ impl Store {
                     // with it instead of leaking.
                     self.timings.forget(id);
                     self.unread.remove(id);
+                    self.prompt_names.remove(id);
+                    self.reload_failures.remove(id);
                 }
             }
         }
+        for id in background {
+            self.let_go(&id);
+        }
+        self.bring_back_active();
         if let Some(active) = self.active.clone()
             && changes.contains(&Change::Session { id: active.clone() })
         {
@@ -704,11 +859,22 @@ impl Store {
                     }
                 }
                 Change::Failed { request, error } => {
+                    if self.options_request == Some(*request) {
+                        self.options_request = None;
+                        self.options_error = Some(error.message.clone());
+                    }
                     if let Some(outcome) = self.writes.get_mut(request) {
                         *outcome = Some(Err(error.message.clone()));
                     }
                     if let Some(read) = self.directories.get_mut(request) {
                         *read = Some(Err(error.message.clone()));
+                    }
+                    if let Some(test) = self.tests.get_mut(request) {
+                        *test = Some(kage_client::wire::ConfigTestResult {
+                            ok: false,
+                            message: error.message.clone(),
+                            ..Default::default()
+                        });
                     }
                     if let Some(read) = self.folders.get_mut(request) {
                         *read = Some(Err(error.message.clone()));
@@ -751,10 +917,14 @@ impl Store {
                     self.ask_config();
                 }
                 Change::Tested { request, result } => {
-                    self.tests.insert(*request, result.clone());
+                    self.tests.insert(*request, Some(result.clone()));
                 }
                 Change::KeySaved { .. } => self.ask_config(),
-                Change::Options { options } => self.engine_options = Some(options.clone()),
+                Change::Options { options } => {
+                    self.engine_options = Some(options.clone());
+                    self.options_request = None;
+                    self.options_error = None;
+                }
                 Change::Models { providers } => self.models = Some(providers.clone()),
                 Change::Session { id } => self.settle_fork(id),
                 Change::Fs {
@@ -775,24 +945,41 @@ impl Store {
         changes
     }
 
+    /// Loads session `id` from `cwd` and watches the load, `retried` once
+    /// a failed load of it was issued again. Loading the session on
+    /// screen replaces its items in place, so views keyed by item index
+    /// start over.
+    fn load(&mut self, id: &str, cwd: &str, retried: bool) {
+        let (request, _) = self.client.load_session(id, cwd, &[], None);
+        self.loads.insert(request, (id.to_owned(), retried));
+        if self.active.as_deref() == Some(id) {
+            self.transcript_epoch += 1;
+        }
+    }
+
     /// Settles the store's watch on a `session/load` it issued: a
     /// success stops watching, a first failure re-issues the load
     /// once, and a second failure says the transcript could not be
-    /// restored instead of leaving an empty transcript silently.
-    fn settle_load(&mut self, id: u64, succeeded: bool) {
-        let Some((session, retried)) = self.loads.remove(&id) else {
-            return;
+    /// restored, with the engine's reason, instead of leaving an empty
+    /// transcript silently. `failure` is the engine's message when the
+    /// load failed.
+    ///
+    /// Returns the session a successful load brought back.
+    fn settle_load(&mut self, id: u64, failure: Option<&str>) -> Option<String> {
+        let (session, retried) = self.loads.remove(&id)?;
+        let Some(reason) = failure else {
+            return Some(session);
         };
-        if succeeded {
-            return;
-        }
         if retried {
             let title = self.display_title(&session);
             self.notes.push(Note::new(
                 NoticeTone::Warn,
-                format!("Loading \"{title}\" failed; the transcript could not be restored."),
+                format!(
+                    "Loading \"{title}\" failed: {}.",
+                    reason.trim_end_matches('.')
+                ),
             ));
-            return;
+            return None;
         }
         let cwd = self
             .state()
@@ -801,8 +988,24 @@ impl Store {
             .find(|info| info.session_id == session)
             .map(|info| info.cwd.clone())
             .unwrap_or_else(|| self.cwd.clone());
-        let (request, _) = self.client.load_session(&session, &cwd, &[], None);
-        self.loads.insert(request, (session, true));
+        self.load(&session, &cwd, true);
+        None
+    }
+
+    /// Loads session `id` again once the kage process that recorded it
+    /// let it go, so it is hosted here and takes prompts, and says so.
+    fn reopen_released(&mut self, id: &str) {
+        let cwd = self
+            .state()
+            .session(id)
+            .and_then(|session| session.cwd.clone())
+            .unwrap_or_else(|| self.cwd.clone());
+        self.load(id, &cwd, false);
+        let title = self.display_title(id);
+        self.notes.push(Note::new(
+            NoticeTone::Info,
+            format!("The other kage process closed \"{title}\", so it is open here now."),
+        ));
     }
 
     /// Lands the answer to the user's `session/new`: the session it
@@ -822,6 +1025,7 @@ impl Store {
                     if let Some(text) = self.pending_prompt.take() {
                         let _ = self.client.prompt(&id, vec![ContentBlock::text(text)]);
                     }
+                    self.leave_active();
                     self.active = Some(id);
                     return;
                 }
@@ -853,6 +1057,7 @@ impl Store {
                 if let Some(text) = self.pending_prompt.take() {
                     let _ = self.client.prompt(&id, vec![ContentBlock::text(text)]);
                 }
+                self.leave_active();
                 self.active = Some(id);
             }
             None => self.returned_prompt = self.pending_prompt.take(),
@@ -904,6 +1109,7 @@ impl Store {
         self.opening = None;
         self.opening_external = false;
         self.loads.clear();
+        self.reloads.clear();
         let open: Vec<(String, Option<String>)> = if replay_sessions {
             self.state()
                 .sessions
@@ -924,7 +1130,7 @@ impl Store {
                         unconfigured_tools: Some(kage_client::wire::UnconfiguredTools::Allow),
                         plugin_host: false,
                         attempt_output: true,
-                        history_window: None,
+                        history_window: Some(HISTORY_WINDOW),
                     }),
                 }),
                 ..kage_client::wire::ClientCapabilities::default()
@@ -936,10 +1142,8 @@ impl Store {
             }),
         );
         for (id, cwd) in open {
-            let (request, _) =
-                self.client
-                    .load_session(&id, cwd.as_deref().unwrap_or(&self.cwd), &[], None);
-            self.loads.insert(request, (id, false));
+            let cwd = cwd.unwrap_or_else(|| self.cwd.clone());
+            self.load(&id, &cwd, false);
         }
     }
 
@@ -1052,8 +1256,7 @@ impl Store {
             .active_session()
             .and_then(|session| session.cwd.clone())
             .unwrap_or_else(|| self.cwd.clone());
-        let (request, _) = self.client.load_session(id, &cwd, &[], None);
-        self.loads.insert(request, (id.to_owned(), false));
+        self.load(id, &cwd, false);
     }
 
     /// Stops session `id`: a subagent's stop button.
@@ -1118,6 +1321,24 @@ impl Store {
         }
     }
 
+    /// The image and audio chunks a tool call carries, as
+    /// `(mime, base64 data)` pairs.
+    fn tool_media(call: &kage_client::ToolCallItem) -> Vec<(&str, &str)> {
+        call.content
+            .iter()
+            .filter_map(|content| match content {
+                kage_client::wire::ToolCallContent::Content(chunk) => match &chunk.content {
+                    kage_client::wire::ContentBlock::Image(blob)
+                    | kage_client::wire::ContentBlock::Audio(blob) => {
+                        Some((blob.mime_type.as_str(), blob.data.as_str()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The type and base64 bytes of the `nth` image or clip of item
     /// `ix` of session `id`: a model's media item, or a tool call's.
     fn media_at(&self, id: &str, ix: usize, nth: usize) -> Option<(String, String)> {
@@ -1126,10 +1347,19 @@ impl Store {
                 Some((mime.clone(), data.clone()))
             }
             kage_client::TranscriptItem::ToolCall(call) => {
-                let (mime, data) = *crate::ui::transcript::media_rows::tool_media(call).get(nth)?;
+                let (mime, data) = *Self::tool_media(call).get(nth)?;
                 Some((mime.to_owned(), data.to_owned()))
             }
             _ => None,
+        }
+    }
+
+    /// Asks for the active session's next older page of transcript,
+    /// unless its items start at the session's start or a page is on
+    /// its way.
+    pub fn load_older(&mut self) {
+        if let Some(id) = self.active.clone() {
+            self.client.load_older(&id, HISTORY_PAGE);
         }
     }
 
@@ -1199,9 +1429,9 @@ impl Store {
             .session(from)
             .and_then(|session| session.cwd.clone())
             .unwrap_or_else(|| self.cwd.clone());
-        let (request, _) = self.client.load_session(to, &cwd, &[], None);
-        self.loads.insert(request, (to.to_owned(), false));
+        self.load(to, &cwd, false);
         self.unread.remove(to);
+        self.leave_active();
         self.active = Some(to.to_owned());
     }
 
@@ -1308,6 +1538,17 @@ impl Store {
             .as_deref()
     }
 
+    /// Asks for the configuration snapshot once per connection, after the
+    /// handshake, so settings kept in config.toml such as the System theme
+    /// picks apply from the start. A recording is never asked.
+    pub fn ask_config_at_boot(&mut self) {
+        if self.replay || self.boot_config_asked || self.state().capabilities.is_none() {
+            return;
+        }
+        self.boot_config_asked = true;
+        self.ask_config();
+    }
+
     /// Asks the engine for its configuration snapshot, read for the
     /// active session's directory; the answer replaces
     /// [`Store::config`].
@@ -1342,10 +1583,18 @@ impl Store {
     /// Asks the engine for its options, read for the active session's
     /// directory; the answer replaces [`Store::engine_options`].
     pub fn ask_engine_options(&mut self) {
-        match self.active.clone() {
+        let request = match self.active.clone() {
             Some(id) => self.client.options_list_for(&id),
             None => self.client.options_list(),
         };
+        self.options_request = Some(request);
+    }
+
+    /// Why the last engine-options ask failed, if it did. A fresh
+    /// answer clears it.
+    #[must_use]
+    pub fn options_error(&self) -> Option<&str> {
+        self.options_error.as_deref()
     }
 
     /// The engine options as the engine last answered.
@@ -1380,14 +1629,18 @@ impl Store {
     /// Asks the engine to list `provider`'s models; the answer lands
     /// under the returned id in [`Store::test_result`].
     pub fn config_test(&mut self, provider: kage_client::wire::ProviderProbe) -> u64 {
-        self.client.config_test(provider)
+        let id = self.client.config_test(provider);
+        self.tests.insert(id, None);
+        id
     }
 
     /// Asks the engine to connect to an MCP server or start an ACP
     /// agent; the answer lands under the returned id in
     /// [`Store::test_result`].
     pub fn config_probe(&mut self, request: &kage_client::wire::ConfigTestRequest) -> u64 {
-        self.client.test(request)
+        let id = self.client.test(request);
+        self.tests.insert(id, None);
+        id
     }
 
     /// Asks the engine for a provider directory: models.dev without
@@ -1468,10 +1721,11 @@ impl Store {
         self.registry_installs.get(&id)?.as_ref()
     }
 
-    /// The answer to provider test `id`, once it arrived.
+    /// The answer to provider test `id`, once it arrived. An engine that
+    /// refused the test answers a failed result carrying its reason.
     #[must_use]
     pub fn test_result(&self, id: u64) -> Option<&kage_client::wire::ConfigTestResult> {
-        self.tests.get(&id)
+        self.tests.get(&id)?.as_ref()
     }
 
     /// Saves `key` as `provider`'s API key in the engine's credential
@@ -1529,16 +1783,6 @@ impl Store {
     pub fn set_system_theme(&mut self, dark: bool, name: Option<&str>) -> u64 {
         let key = if dark { "theme_dark" } else { "theme_light" };
         self.config_set(&["ui", key], name.map(serde_json::Value::from))
-    }
-
-    /// The theme catalog: the engine's user themes and its System picks.
-    #[must_use]
-    pub fn theme_catalog(&self) -> crate::themes::Catalog {
-        crate::themes::Catalog {
-            user: self.themes.clone(),
-            dark: self.system_theme(true).map(str::to_owned),
-            light: self.system_theme(false).map(str::to_owned),
-        }
     }
 
     /// The config options the composer shows for `id`: the active
@@ -1648,11 +1892,22 @@ impl Store {
     }
 
     /// The name session `id` shows under: its title, else its first
-    /// prompt until the engine titles it, else "untitled session".
+    /// prompt until the engine titles it, else "untitled session". While
+    /// the loaded items do not reach back to the session's start, the
+    /// first prompt is the one seen when the session last let go of its
+    /// transcript, so the name holds across a window brought back.
     #[must_use]
     pub fn display_title(&self, id: &str) -> String {
         if let Some(title) = self.session_title(id) {
             return title.to_owned();
+        }
+        if self
+            .state()
+            .session(id)
+            .is_some_and(|session| session.unloaded || session.older.is_some())
+            && let Some(name) = self.prompt_names.get(id)
+        {
+            return name.clone();
         }
         self.state()
             .session(id)
@@ -1673,7 +1928,7 @@ impl Store {
                 short
             })
             .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| "untitled session".to_owned())
+            .unwrap_or_else(|| UNTITLED.to_owned())
     }
 
     /// Pins session `id` to the top of the sidebar, or unpins it.
@@ -1738,6 +1993,13 @@ impl Store {
         self.state().draft(session)
     }
 
+    /// Why the active session is read-only here, when another kage
+    /// process records it.
+    #[must_use]
+    pub fn active_read_only(&self) -> Option<&str> {
+        self.active_session()?.read_only.as_deref()
+    }
+
     /// The external ACP agent that owns the active session, if any.
     pub fn active_external_agent(&self) -> Option<&str> {
         self.active_session()?.external_agent.as_deref()
@@ -1756,6 +2018,16 @@ impl Store {
         true
     }
 
+    /// Whether the active session is read-only here, saying why when it
+    /// is: another kage process records it and owns its settings.
+    fn refuse_read_only(&mut self) -> bool {
+        let Some(reason) = self.active_read_only().map(str::to_owned) else {
+            return false;
+        };
+        self.note(NoticeTone::Warn, reason);
+        true
+    }
+
     /// Sets one config option of the active session, by option id.
     /// Reports whether a session is open to carry it.
     pub fn set_option(&mut self, id: &str, value: &str) -> bool {
@@ -1763,7 +2035,7 @@ impl Store {
             self.hold_option(id, value);
             return true;
         };
-        if self.refuse_external() {
+        if self.refuse_external() || self.refuse_read_only() {
             return false;
         }
         if id == "model" && value.starts_with("acp:") {
@@ -2317,6 +2589,237 @@ mod tests {
         );
     }
 
+    fn history_asks(store: &mut Store, id: &str) -> Vec<RequestId> {
+        requests(store.take_outgoing())
+            .into_iter()
+            .filter(|(_, method, params)| {
+                method == "_kage/session/history" && params["sessionId"] == id
+            })
+            .map(|(request, ..)| request)
+            .collect()
+    }
+
+    fn session_update(id: &str, update: serde_json::Value) -> Frame {
+        Frame::Notification {
+            method: "session/update".to_owned(),
+            params: serde_json::json!({"sessionId": id, "update": update}),
+        }
+    }
+
+    #[test]
+    fn a_window_landing_after_the_user_moved_on_lets_go_again_and_reads_as_seen() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        store.set_active("s1");
+        let asked = history_asks(&mut store, "s1");
+        store.set_active("s2");
+        let _ = store.take_outgoing();
+        store.absorb(Frame::Success {
+            id: asked[0].clone(),
+            result: serde_json::json!({"updates": [
+                {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old"}},
+            ]}),
+        });
+        let session = store.state().session("s1").unwrap();
+        assert!(session.unloaded && session.items.is_empty());
+        assert!(!store.is_unread("s1"), "nothing happened in it");
+    }
+
+    #[test]
+    fn a_reconnect_lets_go_of_the_sessions_in_the_background() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        store.handshake(true);
+        let sent = requests(store.take_outgoing());
+        let init = sent[0].0.as_number().expect("a numeric initialize id");
+        store.absorb(init_answer_on(init, Some("0.1.0"), true, true));
+        for (request, method, params) in sent {
+            if method != "session/load" {
+                continue;
+            }
+            let id = params["sessionId"].as_str().unwrap().to_owned();
+            store.absorb(session_update(
+                &id,
+                serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "replayed"}}),
+            ));
+            store.absorb(Frame::Success {
+                id: request,
+                result: serde_json::json!({}),
+            });
+        }
+        let background = store.state().session("s1").unwrap();
+        assert!(background.unloaded && background.items.is_empty());
+        assert!(!store.state().session("s2").unwrap().unloaded);
+    }
+
+    #[test]
+    fn a_window_dropped_for_a_run_that_began_leaves_the_rows_alone() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        store.set_active("s1");
+        let asked = history_asks(&mut store, "s1");
+        store.absorb(session_update(
+            "s1",
+            serde_json::json!({"sessionUpdate": "_kage/run", "phase": "start"}),
+        ));
+        let epoch = store.transcript_epoch();
+        store.absorb(Frame::Success {
+            id: asked[0].clone(),
+            result: serde_json::json!({"updates": []}),
+        });
+        assert_eq!(store.transcript_epoch(), epoch);
+        assert!(store.state().session("s1").unwrap().unloaded);
+        store.absorb(session_update(
+            "s1",
+            serde_json::json!({"sessionUpdate": "_kage/run", "phase": "end", "stopReason": "end_turn"}),
+        ));
+        assert_eq!(
+            history_asks(&mut store, "s1").len(),
+            1,
+            "the window is asked for again once the run is over"
+        );
+    }
+
+    #[test]
+    fn a_window_that_fails_twice_says_so_and_waits_for_the_user_to_return() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        store.set_active("s1");
+        for _ in 0..2 {
+            let asked = history_asks(&mut store, "s1");
+            assert_eq!(asked.len(), 1);
+            store.absorb(Frame::Failure {
+                id: asked[0].clone(),
+                error: kage_client::RpcError::new(-32603, "disk gone"),
+            });
+        }
+        assert!(history_asks(&mut store, "s1").is_empty(), "no more asks");
+        let notes = store.take_notes();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].text.contains("disk gone"), "{:?}", notes[0].text);
+
+        store.set_active("s2");
+        let _ = store.take_outgoing();
+        store.set_active("s1");
+        assert_eq!(
+            history_asks(&mut store, "s1").len(),
+            1,
+            "coming back tries again"
+        );
+    }
+
+    #[test]
+    fn a_window_that_cannot_be_read_counts_as_a_failed_try() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        store.set_active("s1");
+        for _ in 0..2 {
+            let asked = history_asks(&mut store, "s1");
+            assert_eq!(asked.len(), 1);
+            store.absorb(Frame::Success {
+                id: asked[0].clone(),
+                result: serde_json::json!({"updates": 5}),
+            });
+        }
+        assert!(
+            history_asks(&mut store, "s1").is_empty(),
+            "an answer this client cannot read is not asked for forever"
+        );
+        assert_eq!(store.take_notes().len(), 1);
+    }
+
+    #[test]
+    fn a_closed_session_forgets_its_failed_tries() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        store.set_active("s1");
+        let asked = history_asks(&mut store, "s1");
+        store.absorb(Frame::Failure {
+            id: asked[0].clone(),
+            error: kage_client::RpcError::new(-32603, "disk gone"),
+        });
+        assert_eq!(store.reload_failures.get("s1"), Some(&1));
+        store.close_active();
+        let (close, ..) = requests(store.take_outgoing())
+            .into_iter()
+            .find(|(_, method, _)| method == "session/close")
+            .expect("the close went out");
+        store.absorb(Frame::Success {
+            id: close,
+            result: serde_json::json!({}),
+        });
+        assert!(!store.reload_failures.contains_key("s1"));
+    }
+
+    #[test]
+    fn a_rewind_from_any_client_starts_the_shown_view_over() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        let epoch = store.transcript_epoch();
+        store.absorb(session_update(
+            "s1",
+            serde_json::json!({"sessionUpdate": "_kage/session_replaced"}),
+        ));
+        assert_eq!(store.transcript_epoch(), epoch, "s1 is not on screen");
+        store.absorb(session_update(
+            "s2",
+            serde_json::json!({"sessionUpdate": "_kage/session_replaced"}),
+        ));
+        assert_eq!(store.transcript_epoch(), epoch + 1);
+    }
+
+    #[test]
+    fn a_reconnect_starts_the_shown_view_over_as_it_loads_again() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        let epoch = store.transcript_epoch();
+        store.handshake(true);
+        assert_eq!(store.transcript_epoch(), epoch + 1);
+    }
+
+    #[test]
+    fn coming_back_while_a_run_streams_shows_its_turn_and_waits_for_the_end() {
+        let mut store = welcome_store();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        for update in [
+            serde_json::json!({"sessionUpdate": "_kage/turn", "phase": "start"}),
+            serde_json::json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "go"}}),
+            serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "streaming"}}),
+        ] {
+            store.absorb(session_update("s1", update));
+        }
+        store.set_active("s1");
+        assert!(history_asks(&mut store, "s1").is_empty());
+        assert_eq!(store.state().session("s1").unwrap().items.len(), 2);
+        store.absorb(session_update(
+            "s1",
+            serde_json::json!({"sessionUpdate": "_kage/turn", "phase": "end"}),
+        ));
+        let asked = history_asks(&mut store, "s1");
+        assert_eq!(asked.len(), 1);
+        let epoch = store.transcript_epoch();
+        store.absorb(Frame::Success {
+            id: asked[0].clone(),
+            result: serde_json::json!({"updates": [
+                {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "go"}},
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "streamed"}},
+            ]}),
+        });
+        assert_eq!(
+            store.transcript_epoch(),
+            epoch + 1,
+            "views keyed by item index start over on the replaced items"
+        );
+    }
+
     /// A `session/new` that was in flight when the link died is gone.
     /// Its late answer must not land as the replay's load and take the
     /// waiting prompt.
@@ -2489,6 +2992,61 @@ mod tests {
         let outgoing = store.take_outgoing();
         assert!(matches!(&outgoing[0], Frame::Notification { method, .. }
             if method == "session/cancel"));
+    }
+
+    #[test]
+    fn leaving_an_idle_session_drops_its_transcript_until_it_is_shown_again() {
+        let mut store = Store::new("/w", false);
+        store.set_connect(State::Connected);
+        run_commands(&mut store);
+        let _ = store.take_outgoing();
+        store.absorb(init_answer(Some("0.1.0"), true, true));
+        let _ = store.take_outgoing();
+        open_session(&mut store, 3, "s1");
+        open_session(&mut store, 4, "s2");
+        for id in ["s1", "s2"] {
+            store.absorb(Frame::Notification {
+                method: "session/update".to_owned(),
+                params: serde_json::json!({"sessionId": id, "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "reply"},
+                }}),
+            });
+        }
+        let items = |store: &Store, id: &str| store.state().session(id).unwrap().items.len();
+        let loads = |outgoing: &[Frame], id: &str| {
+            outgoing.iter().any(|frame| {
+                matches!(frame, Frame::Request { method, params, .. }
+                    if method == "_kage/session/history" && params["sessionId"] == id)
+            })
+        };
+
+        store.set_active("s1");
+        assert_eq!(
+            items(&store, "s2"),
+            0,
+            "the idle session let go of its rows"
+        );
+        assert!(store.prompt("keep working"));
+        let _ = store.take_outgoing();
+        let running = items(&store, "s1");
+
+        store.set_active("s2");
+        assert!(
+            loads(&store.take_outgoing(), "s2"),
+            "coming back asks for the latest window"
+        );
+        assert_eq!(
+            items(&store, "s1"),
+            running,
+            "a session with a run under way stays"
+        );
+
+        store.set_active("s1");
+        assert!(
+            !loads(&store.take_outgoing(), "s1"),
+            "a session that stayed needs no load"
+        );
     }
 
     #[test]
@@ -3178,6 +3736,7 @@ mod tests {
         open_session(&mut store, 3, "s1");
         open_session(&mut store, 4, "s2");
         store.set_active("s1");
+        let _ = store.take_outgoing();
 
         assert!(store.fs_read("a.rs"));
         assert!(
@@ -3212,6 +3771,47 @@ mod tests {
         assert!(
             store.fs_preview("s2").is_none(),
             "the answer carries the session that asked"
+        );
+    }
+
+    #[test]
+    fn a_session_another_kage_records_reads_until_released_then_reloads() {
+        let mut store = welcome_store();
+        store.set_active("rec-1");
+        let (load, ..) = requests(store.take_outgoing()).remove(0);
+        let notice = |kind: &str| Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({
+                "sessionId": "rec-1",
+                "update": {
+                    "sessionUpdate": "_kage/notice",
+                    "tone": "warn",
+                    "text": "held elsewhere",
+                    "kind": kind,
+                },
+            }),
+        };
+        store.absorb(notice(kage_client::wire::READ_ONLY_NOTICE_KIND));
+        store.absorb(Frame::Success {
+            id: load,
+            result: serde_json::json!({}),
+        });
+        assert_eq!(store.active_read_only(), Some("held elsewhere"));
+        assert!(!store.set_option("model", "other/m"), "settings stay put");
+        assert!(requests(store.take_outgoing()).is_empty());
+        let _ = store.take_notes();
+
+        store.absorb(notice(kage_client::wire::RELEASED_NOTICE_KIND));
+        assert_eq!(store.active_read_only(), None);
+        let sent = requests(store.take_outgoing());
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1, "session/load");
+        assert_eq!(sent[0].2["sessionId"], "rec-1");
+        assert!(
+            store
+                .take_notes()
+                .iter()
+                .any(|note| note.text.contains("open here now"))
         );
     }
 
@@ -3266,8 +3866,8 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].tone, NoticeTone::Warn);
         assert!(
-            notes[0].text.contains("could not be restored"),
-            "{}",
+            notes[0].text.ends_with("failed: still down."),
+            "the note gives the engine's reason: {}",
             notes[0].text
         );
     }
@@ -3522,7 +4122,7 @@ mod tests {
         let (_, _, params) = requests(frames.clone()).remove(0);
         assert_eq!(
             params["before"],
-            serde_json::json!({"text": "next", "occurrence": 0})
+            serde_json::json!({"text": "next", "occurrence": 0, "later": 0})
         );
         let sent = land_fork(&mut store, frames, "s2");
         assert!(sent.iter().any(|(_, method, _)| method == "session/list"));
@@ -3552,7 +4152,7 @@ mod tests {
         assert_eq!(params["sessionId"], "s1");
         assert_eq!(
             params["before"],
-            serde_json::json!({"text": "again", "occurrence": 1})
+            serde_json::json!({"text": "again", "occurrence": 1, "later": 0})
         );
         store.absorb(Frame::Success {
             id,

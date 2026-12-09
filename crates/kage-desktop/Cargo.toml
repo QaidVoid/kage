@@ -3,64 +3,46 @@ name = "kage-desktop"
 description = "The kage desktop and browser client."
 version.workspace = true
 edition.workspace = true
-# Newer than the CLI's floor: the egui stack needs 1.95. The msrv
-# desktop leg in CI enforces it.
 rust-version = "1.95"
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
-keywords = ["agent", "ai", "llm", "desktop", "egui"]
+keywords = ["agent", "ai", "llm", "desktop", "gui"]
 categories = ["development-tools", "gui"]
-# The probes, their snapshots and the web page are not needed to build.
+# The probes and the web page are not needed to build.
 include = ["/src", "/assets", "/build.rs"]
 
 [lib]
-# cdylib so the wasm bundle carries the exported web entry; rlib for the
+# cdylib so a wasm bundle can carry an exported web entry; rlib for the
 # native binary and tests.
 crate-type = ["cdylib", "rlib"]
 
-# The native binary has a `main`; the browser build is the cdylib the
-# wasm-bindgen CLI turns into `kage_desktop.wasm` (T08.2.1), and a
-# wasm bin target has no entry. Declaring the bin under a native-only
-# feature keeps `cargo build --target wasm32-unknown-unknown` from
-# trying to link one.
+# The native binary has a `main`. Declaring it under a native-only
+# feature keeps a wasm build from trying to link one.
 [[bin]]
 name = "kage-desktop"
 path = "src/main.rs"
 required-features = ["native-bin"]
 
 [dependencies]
-# The egui stack. glow renders; wgpu stays available as a fallback
-# feature (decision D1). default_fonts keeps egui's Latin faces; the
-# CJK coverage arrives with E05's system font discovery.
-eframe = { version = "0.36", default-features = false, features = [
-    "accesskit",
-    "default_fonts",
-    "glow",
-    "wayland",
-    "x11",
+smudge = { version = "0.6", features = [
+    "markdown",
+    "syntax-highlighting",
+    "image-svg",
+    "image-jpeg",
+    "image-gif",
+    "image-webp",
+    "image-ico",
+    "serde",
+    "system-fonts",
 ] }
 base64.workspace = true
-egui = "0.36"
-egui_extras = { version = "0.36", features = ["svg", "image"] }
-egui_commonmark = { version = "0.25", features = ["better_syntax_highlighting"] }
-# The top-level block split the transcript's markdown renders by; the
-# same parser and version egui_commonmark reads with.
-pulldown-cmark = { version = "0.13", default-features = false }
-egui_virtual_list = "0.12"
 hex.workspace = true
 sha2.workspace = true
-# Decodes the images a model produces in the transcript, through the
-# egui_extras image loader, on native and web alike.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-# Syntax highlighting for the transcript's code blocks; the
-# `default-fancy` flavor keeps the fancy regex engine.
-syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 kage-client.workspace = true
-# The catalog's origin, so a provider's logo is read from the same place
-# the catalog is rather than from a URL repeated here.
 kage-core.workspace = true
+similar.workspace = true
 async-channel = "2.5"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
@@ -77,42 +59,32 @@ toml = "1"
 default = ["native-bin"]
 native-bin = []
 
+[dev-dependencies]
+# Headless PNG snapshots of smudge frames use the same CPU renderer the
+# window uses. Keep its version in step with smudge's.
+smudge-cpu = "0.6"
+
 [build-dependencies]
 # The Windows executable icon embed, gated by `build.rs` to the
 # windows target.
 winresource = "0.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# System font discovery for the CJK fallback: fontconfig on Linux
-# through its dlopen mode, so the binary never hard-links the C
-# library, CoreText on macOS and DirectWrite on Windows.
-fontique = { version = "0.9", default-features = false, features = [
-    "std",
-    "system",
-    "fontconfig-dlopen",
-] }
 # Plain WebSocket client, no TLS: kage serves loopback ws:// only.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-# Decodes the embedded brand art for the window icon, and the favicons
-# that stand in for provider logos kage-models lacks. Native only.
-image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
-# Fetches the release list and the engine binary for the update
-# check and the setup screen download; rustls, so no system OpenSSL.
+# Fetches the release list and the engine binary for the update check.
 ureq = "2.10"
-# Unpacks the release archives (tar.xz, or zip on Windows) in the
-# setup screen's downloader and the updater.
+# Unpacks the release archives (tar.xz, or zip on Windows).
 compak = { workspace = true, features = ["tar", "xz", "zip"] }
-# The native file dialog the setup screen's Browse opens, through the
-# XDG portal. Not on wasm: the browser build never runs a local binary.
+# The native file dialog, through the XDG portal.
 rfd = "0.17"
 # Watches for the error `rfd` logs when no folder picker answers.
 log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Reads the desktop's light or dark preference from the settings
-# portal, which winit does not report on Linux. Already in the tree
-# through accesskit, with the same executor.
+# portal, which the windowing layer does not report on Linux.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -120,11 +92,12 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 # draw from the browser's crypto. Declared here so the feature
 # unifies across the whole wasm graph.
 getrandom = { version = "0.4.3", features = ["wasm_js"] }
-# Exact versions so the wasm-bindgen CLI (0.2.129 installed) stays in
-# sync with the crate, same rule as the workspace lock.
+# Exact versions so the wasm-bindgen CLI the CI installs (0.2.129) stays
+# in sync with the crate. The old manifest pinned the same set.
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "=0.4.79"
-# `Date.now`, the browser clock behind `clock::unix_seconds`.
+# `Date.now`, the browser clock behind `clock::unix_seconds`, and the
+# `Reflect` reads of the boot handoff.
 js-sys = "=0.3.106"
 web-sys = { version = "=0.3.106", features = [
     "BinaryType",
@@ -145,7 +118,3 @@ web-sys = { version = "=0.3.106", features = [
     "WebSocket",
     "Window",
 ] }
-
-[dev-dependencies]
-# The headless harness the E01 theme and icon probes render through.
-egui_kittest = { version = "0.36", features = ["snapshot", "wgpu"] }

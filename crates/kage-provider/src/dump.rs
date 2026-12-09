@@ -590,20 +590,50 @@ mod tests {
         )
     }
 
-    /// Serve one connection on loopback: hand the first bytes the
-    /// client sends back over the channel, then write `reply`.
+    /// Serve one connection on loopback: hand the client's request, or
+    /// its first TLS record, back over the channel, then write `reply`.
+    /// The whole request is read first, since closing with bytes unread
+    /// resets the connection on Windows.
     fn serve_once(reply: &'static [u8]) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
+            let mut sent = Vec::new();
             let mut buf = vec![0; 64 * 1024];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let _ = tx.send(buf[..n].to_vec());
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                sent.extend_from_slice(&buf[..n]);
+                if n == 0 || request_complete(&sent) {
+                    break;
+                }
+            }
+            let _ = tx.send(sent);
             let _ = stream.write_all(reply);
         });
         (port, rx)
+    }
+
+    /// Whether `sent` holds a whole HTTP request, its head and the
+    /// `Content-Length` bytes of body after it, or starts a TLS record,
+    /// whose sender waits for an answer before it sends more.
+    fn request_complete(sent: &[u8]) -> bool {
+        if sent.first() == Some(&0x16) {
+            return true;
+        }
+        let Some(head_end) = sent.windows(4).position(|window| window == b"\r\n\r\n") else {
+            return false;
+        };
+        let length = String::from_utf8_lossy(&sent[..head_end])
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())?
+            })
+            .unwrap_or(0);
+        sent.len() >= head_end + 4 + length
     }
 
     fn only_dump(dir: &Path) -> String {

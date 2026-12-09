@@ -1,13 +1,13 @@
 //! Frame-time instrumentation behind `KAGE_FRAME_TIMES`.
 //!
-//! NFR-01 asks that 30 Hz streaming appends hold 299 of 300 ticks over
+//! The streaming budget asks that 30 Hz streaming appends hold 299 of 300 ticks over
 //! ten seconds, which is a statement about the cost of a frame. This
 //! module measures it, and it measures two different things, because
 //! they are two different things:
 //!
 //! - **draw** is the time inside the app's own frame, taken around
 //!   the draw call. That is the number a budget is about.
-//! - **idle** is everything else: the time egui spent with no repaint
+//! - **idle** is everything else: the time the shell spent with no repaint
 //!   scheduled. It grows without bound while the app waits, so it says
 //!   nothing about frame cost.
 //!
@@ -145,7 +145,7 @@ impl FrameTimes {
     /// recorded.
     ///
     /// Both are passed because a clock alone cannot tell them apart.
-    /// egui calls the app once per frame and does not say how long ago
+    /// The shell calls the app once per frame and does not say how long ago
     /// that was, so a recorder that measured `begin_frame` to
     /// `end_frame` would charge the wait between frames to the frame:
     /// an app that used 0.22 s of CPU over ten seconds would report
@@ -236,7 +236,7 @@ impl FrameTimes {
 
 /// A fixed-rate ticker for the `--stream` measurement.
 ///
-/// NFR-01 asks for 299 of 300 ticks over ten seconds. A ticker that
+/// The streaming budget asks for 299 of 300 ticks over ten seconds. A ticker that
 /// resets its clock to "now" on every tick pushes each one out by a
 /// frame, and the rate drifts below its budget however fast the frames
 /// themselves are: at 60 fps that drift costs about half the ticks. So
@@ -268,7 +268,7 @@ impl Ticker {
         }
     }
 
-    /// A 30 Hz ticker, the rate NFR-01 measures.
+    /// A 30 Hz ticker, the rate the streaming budget measures.
     #[must_use]
     pub fn hz30(start: Instant) -> Self {
         Self::new(start, Duration::from_secs_f64(1.0 / 30.0))
@@ -416,7 +416,7 @@ mod tests {
         times.begin_frame(now);
         now += Duration::from_millis(4);
         times.end_frame(now, Duration::from_millis(4));
-        // egui schedules nothing for a second; the next frame lands a
+        // the shell schedules nothing for a second; the next frame lands a
         // second later and draws in the same four milliseconds.
         times.begin_frame(now);
         now += Duration::from_secs(1) + Duration::from_millis(4);
@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn thirty_hertz_holds_its_ticks_above_sixty_frames_per_second() {
-        // The NFR-01 budget: 299 of 300 ticks in ten seconds. At a
+        // The streaming budget: 299 of 300 ticks in ten seconds. At a
         // frame rate above the tick rate the old clock reset cost one
         // frame of drift per tick and delivered 284.
         let (fired, frames) = ticks_at(64, 10);

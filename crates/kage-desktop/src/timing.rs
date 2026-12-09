@@ -95,6 +95,23 @@ impl SessionTimes {
         self.seen -= removed.partition_point(|&ix| ix < self.seen);
     }
 
+    /// Moves every span up by `count`, for an older page that landed
+    /// before the items.
+    fn prepend(&mut self, count: usize) {
+        for values in [&mut self.thinking, &mut self.tools] {
+            *values = values
+                .drain()
+                .map(|(ix, span)| (ix + count, span))
+                .collect();
+        }
+        self.run_ends = self
+            .run_ends
+            .drain()
+            .map(|(ix, end)| (ix + count, end))
+            .collect();
+        self.seen += count;
+    }
+
     /// Stamps what moved in `session` since the last observation, at
     /// `now` on the monotonic clock and `unix` on the wall clock.
     fn observe(&mut self, session: &Session, now: Instant, unix: i64) {
@@ -242,6 +259,14 @@ impl Timings {
     pub fn discard_attempt(&mut self, session_id: &str, removed: &[usize]) {
         if let Some(times) = self.sessions.get_mut(session_id) {
             times.discard_attempt(removed);
+        }
+    }
+
+    /// Moves session `session_id`'s spans up by `count`, for an older
+    /// page of `count` items that landed before its items.
+    pub fn prepend(&mut self, session_id: &str, count: usize) {
+        if let Some(times) = self.sessions.get_mut(session_id) {
+            times.prepend(count);
         }
     }
 

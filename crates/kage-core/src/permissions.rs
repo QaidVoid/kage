@@ -348,8 +348,12 @@ mod tests {
     fn extra_dirs_must_be_absolute_or_home_paths() {
         let relative: PermissionsConfig = toml::from_str("extra_dirs = [\"notes\"]").unwrap();
         assert!(relative.validate().is_err());
-        let fine: PermissionsConfig =
-            toml::from_str("extra_dirs = [\"~/notes\", \"/srv/shared\"]").unwrap();
+        let absolute = std::env::temp_dir();
+        let fine: PermissionsConfig = toml::from_str(&format!(
+            "extra_dirs = [\"~/notes\", '{}']",
+            absolute.display()
+        ))
+        .unwrap();
         assert!(fine.validate().is_ok());
         assert!(!fine.is_default());
     }

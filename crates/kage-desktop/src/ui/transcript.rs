@@ -1,0 +1,1923 @@
+//! The conversation pane in the middle of the window.
+//!
+//! A plain row is a label; an assistant row is a `MarkdownSource` shown with
+//! smudge's markdown view, so a reply reads as formatted text as it arrives.
+//! A row that carries media shows its images beneath the text. The image
+//! pixels arrive from smudge's loader on a later frame, so each image is
+//! bound to its source rather than read once.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use kage_client::wire::{ContentBlock, NoticeTone, ToolCallContent, ToolCallStatus, TurnReason};
+use kage_client::{Session, ToolCallItem, TranscriptItem};
+use serde_json::Value;
+use smudge::core::window::Cursor;
+use smudge::image::{ImageSource, LoadState};
+use smudge::markdown::{MarkdownOptions, MarkdownSource, markdown_blocks};
+
+/// The markdown options kage's transcript views share.
+///
+/// Footnotes render by default. Math is recognized when a resolver is
+/// present. Smudge ships no TeX renderer, so a TeX expression keeps its
+/// source as inline code, which is the same output the old shell gave.
+pub(crate) fn markdown_options() -> MarkdownOptions {
+    MarkdownOptions::default().math(|_tex, _style| None)
+}
+use smudge::prelude::*;
+use smudge::text::{FontFamily, GenericFamily};
+use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
+
+use super::StoreCell;
+use super::brand;
+use super::bridge::{AppState, TranscriptRow};
+use super::detail::{self, TodoState, todos_of_call};
+use super::images;
+use super::minimap::EntriesRef;
+use super::tool_output::{self, ToolJumps};
+use crate::timing::SessionTimes;
+
+/// The width an image in the transcript is shown at, in logical pixels.
+const MEDIA_WIDTH: f32 = 320.0;
+
+/// Builds the transcript: a find bar and the rows of the conversation.
+///
+/// The topbar breadcrumb is the only heading. The rows come from the
+/// transcript signal, which the bridge refreshes after each store mutation.
+/// The find bar filters rows by substring when Ctrl+F opened it.
+///
+/// The view scrolls to the current match whenever the bar steps, even onto
+/// the row it showed last. When the matches themselves change, as a row
+/// streams in or an older page lands, it scrolls only if the current match
+/// is now another row, so a refresh never pulls the reader back.
+#[must_use]
+pub fn transcript(state: &AppState) -> impl IntoElement {
+    let rows = state.transcript_rows.clone();
+    let find_open = state.find_open.clone();
+    let find_text = state.find_text.clone();
+    let find_matches = state.find_matches.clone();
+    let find_current = state.find_current.clone();
+    let stream_lines = state.stream_lines.clone();
+    // The detail rows and the vim cursor rail read the app's one state, so
+    // a vim outcome changes this view instead of a copy rebuilt per frame.
+    let detail = state.detail.clone();
+    let find_typing = detail.typing.clone();
+
+    column()
+        .width(pct(100.0))
+        .grow(1.0)
+        .min_height(px(0.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 2.0,
+            right: 0.0,
+            bottom: 12.0,
+            left: 0.0,
+        })
+        .gap(Size {
+            width: 0.0,
+            height: 8.0,
+        })
+        .child(centered(show(move || find_open.get(), {
+            let value = find_text.clone();
+            let typing = find_typing.clone();
+            move || {
+                let typing = typing.clone();
+                row()
+                    .gap(Size {
+                        width: 8.0,
+                        height: 0.0,
+                    })
+                    .child(label("Find"))
+                    .child(
+                        text_input(value.clone())
+                            .grow(1.0)
+                            .on_focus(move |focused| typing.set(focused)),
+                    )
+            }
+        })))
+        .child(centered(for_each(
+            {
+                let store = Rc::clone(&state.store);
+                let rows = rows.clone();
+                move || {
+                    // Re-read the ask list whenever a refresh lands, and key
+                    // the card by the ask itself so answering one ask mounts
+                    // the next instead of leaving the old card on screen.
+                    rows.with(|_| ());
+                    let data = store.borrow();
+                    data.active_asks()
+                        .first()
+                        .map(|(_, ask)| (ask.request_id.clone(), format!("{ask:?}")))
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                }
+            },
+            |(request, shape)| (request.clone(), shape.clone()),
+            {
+                let store = Rc::clone(&state.store);
+                let rows = rows.clone();
+                let lines = state.transcript_lines.clone();
+                let detail = detail.clone();
+                move |_| {
+                    detail::approval_card(&store, &rows, &lines, &detail)
+                        .unwrap_or_else(|| column().into_any())
+                }
+            },
+        )))
+        .child(rows_view(
+            state,
+            &rows,
+            &detail,
+            &find_matches,
+            &find_current,
+        ))
+        .child(centered(label(move || {
+            let lines = stream_lines.get();
+            lines.last().cloned().unwrap_or_default()
+        })))
+}
+
+/// The height the transcript list gives a row it has not measured yet.
+const ROW_ESTIMATE: f32 = 56.0;
+
+/// One entry of the transcript's virtual list.
+#[derive(Clone)]
+enum Entry {
+    /// The row above the oldest loaded item while older history exists.
+    /// Mounting it, which the list does as the view comes near it, asks
+    /// for the page before cursor `.0`. A landed page moves the cursor,
+    /// so the row mounts anew and asks again while it is still in view.
+    Older(u64),
+    /// Item `index` of the active session, `stable` across older pages
+    /// and redrawn when `version` changes.
+    Item {
+        index: usize,
+        stable: i64,
+        row: TranscriptRow,
+        version: u64,
+    },
+    /// The working row at the end, shown while a run goes on.
+    Working,
+}
+
+/// What the transcript list keys an entry by: an item's place and the
+/// version of its look, so a changed item draws anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum EntryKey {
+    Older(u64),
+    Item(i64, u64),
+    Working,
+}
+
+impl Entry {
+    fn key(&self) -> EntryKey {
+        match self {
+            Self::Older(cursor) => EntryKey::Older(*cursor),
+            Self::Item {
+                stable, version, ..
+            } => EntryKey::Item(*stable, *version),
+            Self::Working => EntryKey::Working,
+        }
+    }
+
+    fn place(&self) -> Option<(i64, usize)> {
+        match self {
+            Self::Item { index, stable, .. } => Some((*stable, *index)),
+            Self::Older(_) | Self::Working => None,
+        }
+    }
+}
+
+/// The transcript list's entries, compared by identity, so the memo that
+/// holds them wakes its readers once per rebuild.
+#[derive(Clone)]
+struct EntryList(Rc<[Entry]>);
+
+impl PartialEq for EntryList {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The transcript's rows as a virtual list that mounts only the rows near
+/// its view, with the minimap over its gutter.
+///
+/// The list follows the end until the user scrolls up, then holds its
+/// place by the row in view. Its first row, while older history exists,
+/// asks for the older page as the view nears it, and the page lands above
+/// the rows without moving them.
+/// The find bar's current match is brought into view through the list.
+fn rows_view(
+    state: &AppState,
+    rows: &RwSignal<Vec<TranscriptRow>>,
+    detail: &detail::DetailState,
+    find_matches: &RwSignal<Vec<usize>>,
+    find_current: &RwSignal<usize>,
+) -> Element<Panel> {
+    let following = RwSignal::new(true);
+    let scroll = ListScroll::new();
+    let geometry = super::minimap::Geometry::new(ROW_ESTIMATE, scroll.clone());
+    let entries = {
+        let store = Rc::clone(&state.store);
+        let rows = rows.clone();
+        let versions = RefCell::new(RowVersions::default());
+        let epoch = Cell::new(0);
+        let geometry = geometry.clone();
+        Memo::new(move || {
+            let data = store.borrow();
+            let mut versions = versions.borrow_mut();
+            let session = data.active_session();
+            let replaced = epoch.replace(data.transcript_epoch()) != data.transcript_epoch();
+            if replaced || versions.session.as_deref() != session.map(|session| session.id.as_str())
+            {
+                geometry.clear();
+            }
+            let times = session.and_then(|s| data.timings(&s.id));
+            versions.follow(session);
+            let prepended = session.map_or(0, |session| session.prepended);
+            let mut list: Vec<Entry> = session
+                .and_then(|session| session.older)
+                .map(Entry::Older)
+                .into_iter()
+                .collect();
+            rows.with(|rows| {
+                list.extend(
+                    rows.iter()
+                        .enumerate()
+                        .filter(|(index, _)| {
+                            session.is_none_or(|session| !draws_nothing(session, *index, times))
+                        })
+                        .map(|(index, row)| Entry::Item {
+                            index,
+                            stable: stable_place(index, prepended),
+                            row: row.clone(),
+                            version: session
+                                .map_or(0, |session| versions.key(session, index, row, times)),
+                        }),
+                );
+            });
+            list.push(Entry::Working);
+            EntryList(Rc::from(list))
+        })
+    };
+    let reveal = RwSignal::new(None::<EntryKey>);
+    {
+        let entries = entries.clone();
+        let matches = find_matches.clone();
+        let current = find_current.clone();
+        let reveal = reveal.clone();
+        let revealed = Cell::new(None::<EntryKey>);
+        let seen = RefCell::new(Vec::<usize>::new());
+        RenderEffect::new(move || {
+            let (target, stepped) = matches.with(|matches| {
+                let stepped = *seen.borrow() == *matches;
+                if !stepped {
+                    seen.replace(matches.clone());
+                }
+                (matches.get(current.get()).copied(), stepped)
+            });
+            let Some(target) = target else {
+                revealed.set(None);
+                return;
+            };
+            let Some(key) = entries.read(|entries| {
+                entries.0.iter().find_map(|entry| match entry {
+                    Entry::Item { index, .. } if *index == target => Some(entry.key()),
+                    _ => None,
+                })
+            }) else {
+                return;
+            };
+            if stepped || revealed.get() != Some(key) {
+                revealed.set(Some(key));
+                reveal.set(Some(key));
+            }
+        });
+    }
+    let build = row_builder(state, detail, find_matches, find_current, &geometry);
+    let list = virtual_list_keyed_with_scroll(
+        {
+            let entries = entries.clone();
+            move || entries.with(|entries| Rc::clone(&entries.0))
+        },
+        Entry::key,
+        ROW_ESTIMATE,
+        build,
+        Some(reveal),
+        &scroll,
+    )
+    .follow_end(following.clone())
+    .width(pct(100.0))
+    .height(pct(100.0));
+    let view = geometry.track_view(list);
+    let places = Memo::new(move || {
+        EntriesRef(entries.with(|entries| {
+            entries
+                .0
+                .iter()
+                .filter_map(Entry::place)
+                .collect::<Rc<[_]>>()
+        }))
+    });
+    let map = super::minimap::minimap(
+        &geometry,
+        places,
+        &state.store,
+        state.engine_tick.clone(),
+        following,
+    );
+    panel()
+        .width(pct(100.0))
+        .grow(1.0)
+        .min_height(px(0.0))
+        .child(view)
+        .child(map)
+}
+
+/// Item `index`'s place in the load, which stays the same when `prepended`
+/// grows by the items an older page put before it.
+fn stable_place(index: usize, prepended: usize) -> i64 {
+    let index = i64::try_from(index).unwrap_or(i64::MAX);
+    index.saturating_sub(i64::try_from(prepended).unwrap_or(i64::MAX))
+}
+
+/// The row above the oldest loaded item. It asks for the older page on
+/// the frame after it mounts, outside the list's build.
+fn older_row(store: &Rc<StoreCell>) -> impl IntoElement + use<> {
+    let store = Rc::clone(store);
+    smudge::core::timer::after(Duration::ZERO, move || store.borrow_mut().load_older());
+    label("Loading earlier messages")
+        .text_size(12.0)
+        .text_color(ColorToken::TEXT_MUTED)
+        .padding_xy(Size::new(0.0, 8.0))
+}
+
+/// `child` as one row of the transcript list: in the centered column, as
+/// wide as the content measure allows, with the gap under it.
+fn list_row(child: impl IntoElement) -> Element<Panel> {
+    column()
+        .width(pct(100.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 0.0,
+            right: 12.0,
+            bottom: 6.0,
+            left: 12.0,
+        })
+        .align_items(Align::Center)
+        .child(
+            column()
+                .width(pct(100.0))
+                .max_width(px(super::bridge::CONTENT_W))
+                .child(child),
+        )
+}
+
+/// The builder the transcript list mounts each entry with.
+fn row_builder(
+    state: &AppState,
+    detail: &detail::DetailState,
+    find_matches: &RwSignal<Vec<usize>>,
+    find_current: &RwSignal<usize>,
+    geometry: &super::minimap::Geometry,
+) -> impl Fn(&Entry) -> AnyElement + use<> {
+    let store = Rc::clone(&state.store);
+    let rows_signal = state.transcript_rows.clone();
+    let lines_signal = state.transcript_lines.clone();
+    let detail = detail.clone();
+    let matches = find_matches.clone();
+    let current = find_current.clone();
+    let actions = UserActions {
+        store: Rc::clone(&state.store),
+        composer: state.composer_text.clone(),
+        rewind_open: state.rewind_dialog_open.clone(),
+        rewind_index: state.rewind_index.clone(),
+        fold: detail.fold.clone(),
+    };
+    let jumps = ToolJumps {
+        store: Rc::clone(&state.store),
+        open: state.workbench_open.clone(),
+        tab: state.workbench_tab.clone(),
+        selected: state.workbench_selected.clone(),
+    };
+    let geometry = geometry.clone();
+    let tick = state.engine_tick.clone();
+    let prepended = Rc::clone(&state.transcript_prepended);
+    move |entry: &Entry| match entry {
+        Entry::Older(_) => list_row(older_row(&store)).into_any(),
+        Entry::Working => list_row(working_row(&store, tick.clone())).into_any(),
+        Entry::Item {
+            stable, row: item, ..
+        } => {
+            let place = *stable;
+            let index_now = {
+                let rows = rows_signal.clone();
+                let prepended = Rc::clone(&prepended);
+                move || {
+                    rows.with(|_| ());
+                    item_index(place, prepended.get())
+                }
+            };
+            let build = {
+                let store = Rc::clone(&store);
+                let rows_signal = rows_signal.clone();
+                let lines_signal = lines_signal.clone();
+                let detail = detail.clone();
+                let matches = matches.clone();
+                let current = current.clone();
+                let actions = actions.clone();
+                let jumps = jumps.clone();
+                let item = item.clone();
+                move |index: usize| {
+                    item_row(
+                        index,
+                        &item,
+                        &store,
+                        &rows_signal,
+                        &lines_signal,
+                        &detail,
+                        &matches,
+                        &current,
+                        &actions,
+                        &jumps,
+                    )
+                }
+            };
+            geometry
+                .track_row(
+                    place,
+                    list_row(
+                        for_each(move || vec![index_now()], |index| *index, build)
+                            .column()
+                            .width(pct(100.0)),
+                    ),
+                )
+                .into_any()
+        }
+    }
+}
+
+/// Item `index`'s place in the session, from its `place` in the load and
+/// the items `prepended` older pages put before it.
+fn item_index(place: i64, prepended: usize) -> usize {
+    usize::try_from(place.saturating_add(i64::try_from(prepended).unwrap_or(i64::MAX)))
+        .unwrap_or(usize::MAX)
+}
+
+/// One transcript item's row content for item `index`: its detail row or
+/// its body with any media, the find tint and the vim cursor rail.
+///
+/// A mounted row keeps its key while an older page lands before it, so the
+/// list rebuilds this content under it whenever the item's index moves,
+/// and every action and fold inside names the item at its index now.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row reads every transcript handle the list builder holds"
+)]
+fn item_row(
+    index: usize,
+    item: &TranscriptRow,
+    store: &Rc<StoreCell>,
+    rows_signal: &RwSignal<Vec<TranscriptRow>>,
+    lines_signal: &RwSignal<Vec<String>>,
+    detail: &detail::DetailState,
+    matches: &RwSignal<Vec<usize>>,
+    current: &RwSignal<usize>,
+    actions: &UserActions,
+    jumps: &ToolJumps,
+) -> AnyElement {
+    let tint = {
+        let matches = matches.clone();
+        let current = current.clone();
+        move || {
+            matches.with(|matches| {
+                if super::find::is_current(matches, current.get(), index) {
+                    ColorToken::SURFACE_SELECTED.into()
+                } else if super::find::is_match(matches, index) {
+                    ColorToken::SURFACE_HOVER.into()
+                } else {
+                    Color::TRANSPARENT.into()
+                }
+            })
+        }
+    };
+    if let Some(detail_row) = detail::row_for_item(store, rows_signal, lines_signal, detail, index)
+    {
+        return panel()
+            .width(pct(100.0))
+            .background(tint)
+            .child(detail_row)
+            .into_any();
+    }
+    let data = store.borrow();
+    let media = media_entries(&data, index);
+    let media_only = is_media_item(&data, index);
+    let session = data.active_session();
+    let times = session.and_then(|session| data.timings(&session.id));
+    let mut body = column().grow(1.0).min_width(px(0.0)).gap(Size {
+        width: 0.0,
+        height: 6.0,
+    });
+    if !media_only {
+        if let Some(session) = session.filter(|session| index < session.items.len()) {
+            body = body.child(row_body(
+                session,
+                item,
+                times,
+                index,
+                Some(actions),
+                &actions.fold,
+                Some(jumps),
+            ));
+        } else {
+            body = body.child(match item {
+                TranscriptRow::Plain(text) => panel()
+                    .width(pct(100.0))
+                    .column()
+                    .child(label(text.clone()))
+                    .into_any(),
+                TranscriptRow::Markdown(source) => panel()
+                    .width(pct(100.0))
+                    .column()
+                    .child(markdown_blocks(source, markdown_options()))
+                    .into_any(),
+            });
+        }
+    }
+    for (mime, data) in media {
+        body = body.child(media_view(mime, data));
+    }
+    let marked = row()
+        .width(pct(100.0))
+        .gap(Size {
+            width: 4.0,
+            height: 0.0,
+        })
+        .align_items(Align::Start)
+        .child(detail::cursor_rail(detail.cursor.clone(), index))
+        .child(body);
+    panel()
+        .width(pct(100.0))
+        .background(tint)
+        .child(marked)
+        .into_any()
+}
+
+/// The row at the end of the transcript while a run goes on with nothing
+/// on screen moving: the working cat and what the run is doing.
+fn working_row(store: &Rc<StoreCell>, tick: RwSignal<u64>) -> impl IntoElement + use<> {
+    let store = Rc::clone(store);
+    for_each(
+        move || {
+            tick.get();
+            let data = store.borrow();
+            data.active_session()
+                .and_then(working_label)
+                .into_iter()
+                .collect::<Vec<_>>()
+        },
+        |caption| *caption,
+        |caption| {
+            row()
+                .width(pct(100.0))
+                .max_width(px(super::bridge::CONTENT_W))
+                .height(px(HEAD_H + 6.0))
+                .padding_edges(smudge::core::style::Edges {
+                    top: 6.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: detail::RAIL_W + 4.0,
+                })
+                .gap(Size {
+                    width: 8.0,
+                    height: 0.0,
+                })
+                .align_items(Align::Center)
+                .accessible_label(caption)
+                .child(brand::working_mark(14.0))
+                .child(
+                    label(caption)
+                        .text_size(13.0)
+                        .text_color(ColorToken::TEXT_MUTED),
+                )
+        },
+    )
+    .column()
+    .width(pct(100.0))
+    .align_items(Align::Center)
+}
+
+/// What the working row says, or `None` while nothing runs, an ask waits
+/// on the user, or the newest item already shows the run moving: text or
+/// a thought streams in, or a call runs.
+fn working_label(session: &Session) -> Option<&'static str> {
+    if !(session.running || session.compacting) || !session.permissions.is_empty() {
+        return None;
+    }
+    let moving = match session.items.last() {
+        Some(TranscriptItem::Assistant { .. } | TranscriptItem::Thinking { .. }) => session.running,
+        Some(TranscriptItem::ToolCall(call)) => is_running(call),
+        _ => false,
+    };
+    if moving {
+        None
+    } else if session.compacting {
+        Some("Compacting")
+    } else {
+        Some("Working")
+    }
+}
+
+/// Whether `call` has not finished yet.
+fn is_running(call: &ToolCallItem) -> bool {
+    matches!(
+        call.status,
+        ToolCallStatus::Pending | ToolCallStatus::InProgress
+    )
+}
+
+/// `child` in the transcript's centered column, as wide as the content
+/// measure allows, with the pane's side gutters.
+fn centered(child: impl IntoElement) -> Element<Panel> {
+    column()
+        .width(pct(100.0))
+        .padding_xy(Size {
+            width: 12.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .child(
+            column()
+                .width(pct(100.0))
+                .max_width(px(super::bridge::CONTENT_W))
+                .child(child),
+        )
+}
+
+/// Exact item comparison avoids serializing the entire transcript for a key.
+/// In the headless probe, formatting a 2 MiB media row on each text update
+/// added tens of milliseconds to reconciliation in a debug build. The
+/// versions move with the rows when an older page lands before them, so a
+/// row keeps its key and the list keeps its place.
+#[derive(Default)]
+struct RowVersions {
+    session: Option<String>,
+    items: Vec<Option<(RowShape, u64)>>,
+    prepended: usize,
+    next: u64,
+}
+
+impl RowVersions {
+    fn follow(&mut self, session: Option<&Session>) {
+        let id = session.map(|session| session.id.as_str());
+        let prepended = session.map_or(0, |session| session.prepended);
+        if self.session.as_deref() != id || prepended < self.prepended {
+            self.session = id.map(str::to_owned);
+            self.items.clear();
+            self.prepended = 0;
+        }
+        let landed = prepended - self.prepended;
+        self.items
+            .splice(0..0, std::iter::repeat_with(|| None).take(landed));
+        self.prepended = prepended;
+        self.items
+            .truncate(session.map_or(0, |session| session.items.len()));
+    }
+
+    fn key(
+        &mut self,
+        session: &Session,
+        index: usize,
+        row: &TranscriptRow,
+        times: Option<&SessionTimes>,
+    ) -> u64 {
+        let Some(item) = session.items.get(index) else {
+            return 0;
+        };
+        let thinking = match item {
+            TranscriptItem::Thinking { took_ms, .. } => {
+                Some(ThinkingStatus::of(session, index, *took_ms, times))
+            }
+            _ => None,
+        };
+        if let Some(Some((shown, key))) = self.items.get(index)
+            && shown.matches(row, item, thinking)
+        {
+            return *key;
+        }
+        self.next += 1;
+        let shape = match (row, thinking) {
+            (_, Some(status)) => RowShape::Thinking(status),
+            (TranscriptRow::Markdown(source), _) => RowShape::Markdown(Rc::clone(source)),
+            (TranscriptRow::Plain(_), _) => RowShape::Item(Box::new(item.clone())),
+        };
+        let entry = Some((shape, self.next));
+        if let Some(slot) = self.items.get_mut(index) {
+            *slot = entry;
+        } else {
+            self.items.resize_with(index, || None);
+            self.items.push(entry);
+        }
+        self.next
+    }
+}
+
+/// A plain row captures its item at mount; a Markdown row follows its source.
+enum RowShape {
+    Item(Box<TranscriptItem>),
+    Markdown(Rc<MarkdownSource>),
+    Thinking(ThinkingStatus),
+}
+
+impl RowShape {
+    fn matches(
+        &self,
+        row: &TranscriptRow,
+        item: &TranscriptItem,
+        thinking: Option<ThinkingStatus>,
+    ) -> bool {
+        match (self, row) {
+            (Self::Thinking(shown), _) => Some(*shown) == thinking,
+            (Self::Markdown(shown), TranscriptRow::Markdown(next)) => Rc::ptr_eq(shown, next),
+            (Self::Item(shown), TranscriptRow::Plain(_)) => shown.as_ref() == item,
+            _ => false,
+        }
+    }
+}
+
+/// The handles a user turn's action strip edits, forks and rewinds through.
+#[derive(Clone)]
+struct UserActions {
+    store: Rc<StoreCell>,
+    composer: RwSignal<smudge::text::TextDocument>,
+    rewind_open: RwSignal<bool>,
+    rewind_index: RwSignal<usize>,
+    /// The rows' fold state, shared with the detail rows.
+    fold: RwSignal<detail::FoldState>,
+}
+
+/// The body of one transcript item, in the shape its kind calls for.
+///
+/// A user turn is a right-aligned bubble, a tool call a compact card with
+/// its metadata chips, a thought a muted block, and a turn end the small
+/// timestamp footer the store timed. Assistant text keeps the markdown
+/// view. A media item draws nothing here because its pixels follow.
+fn row_body(
+    session: &Session,
+    row: &TranscriptRow,
+    times: Option<&SessionTimes>,
+    index: usize,
+    actions: Option<&UserActions>,
+    fold: &RwSignal<detail::FoldState>,
+    jumps: Option<&ToolJumps>,
+) -> AnyElement {
+    match &session.items[index] {
+        TranscriptItem::User { content, steered } => {
+            let text = user_bubble_text(content);
+            let hovered = RwSignal::new(false);
+            let mut body = column()
+                .width(pct(100.0))
+                .child(user_bubble(text.clone(), *steered));
+            if let Some(actions) = actions {
+                body = body
+                    .on_hover({
+                        let hovered = hovered.clone();
+                        move |over| hovered.set(over)
+                    })
+                    .child(user_action_strip(&text, index, actions, hovered));
+            }
+            body.child(panel().height(px(14.0))).into_any()
+        }
+        TranscriptItem::Assistant { .. } => match row {
+            TranscriptRow::Markdown(source) => panel()
+                .width(pct(100.0))
+                .column()
+                .padding_xy(PROSE_PAD)
+                .child(markdown_blocks(source, markdown_options()))
+                .into_any(),
+            TranscriptRow::Plain(text) => panel()
+                .width(pct(100.0))
+                .column()
+                .padding_xy(PROSE_PAD)
+                .child(label(text.clone()))
+                .into_any(),
+        },
+        TranscriptItem::Thinking { text, took_ms } => thinking_row(
+            ThinkingStatus::of(session, index, *took_ms, times),
+            text,
+            index,
+            fold,
+        ),
+        TranscriptItem::ToolCall(call) => tool_card(
+            call,
+            times.and_then(|times| times.tool(index)),
+            index,
+            fold,
+            jumps,
+        ),
+        TranscriptItem::TurnEnd {
+            reason,
+            at,
+            took_ms,
+        } => {
+            // A tool-call boundary is not the end of the user's turn, so it
+            // shows nothing. The run end carries the timestamp footer.
+            if *reason == Some(TurnReason::ToolCalls) {
+                return column().into_any();
+            }
+            let end = times.and_then(|times| times.run_end(index));
+            let (at, took) = match end {
+                Some(end) => (Some(end.at), Some(end.took)),
+                None => (*at, took_ms.map(Duration::from_millis)),
+            };
+            match turn_footer_label(at, took) {
+                Some(text) => label(text)
+                    .text_size(11.0)
+                    .family(FontFamily::from(GenericFamily::Monospace))
+                    .text_color(super::kage_palette::KAGE_FAINT)
+                    .padding_edges(smudge::core::style::Edges {
+                        top: 4.0,
+                        right: 0.0,
+                        bottom: 8.0,
+                        left: 0.0,
+                    })
+                    .into_any(),
+                None => column().into_any(),
+            }
+        }
+        TranscriptItem::Notice { tone, text } => notice_row(*tone, text),
+        TranscriptItem::Compaction {
+            kept,
+            before,
+            after,
+            summarized,
+            ..
+        } => compaction_row(*kept, *before, *after, *summarized),
+        TranscriptItem::Decision {
+            subject,
+            label,
+            allowed,
+            feedback,
+        } => decision_row(subject, label, *allowed, feedback.as_deref()),
+        TranscriptItem::Media { .. } => column().into_any(),
+        TranscriptItem::Plan { .. } => match row {
+            TranscriptRow::Markdown(source) => panel()
+                .child(markdown_blocks(source, markdown_options()))
+                .into_any(),
+            TranscriptRow::Plain(text) => label(text.clone()).into_any(),
+        },
+    }
+}
+
+/// Whether item `index` draws nothing: a turn end at a tool-call boundary
+/// or with no timing to show, or a plan update its todo call already
+/// drew. The list leaves such items out, so they take no space.
+fn draws_nothing(session: &Session, index: usize, times: Option<&SessionTimes>) -> bool {
+    match session.items.get(index) {
+        Some(TranscriptItem::TurnEnd {
+            reason,
+            at,
+            took_ms,
+        }) => {
+            if *reason == Some(TurnReason::ToolCalls) {
+                return true;
+            }
+            let end = times.and_then(|times| times.run_end(index));
+            let took = end
+                .map(|end| end.took)
+                .or_else(|| took_ms.map(Duration::from_millis));
+            let at = end.map(|end| end.at).or(*at);
+            turn_footer_label(at, took).is_none()
+        }
+        Some(TranscriptItem::Plan { .. }) => detail::plan_comes_from_todo_tool(session, index),
+        _ => false,
+    }
+}
+
+/// The text of a user turn: its text blocks, one per line.
+#[must_use]
+pub fn user_bubble_text(content: &[ContentBlock]) -> String {
+    content
+        .iter()
+        .filter_map(ContentBlock::as_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The tint behind a user bubble.
+pub const USER_BUBBLE_BACKGROUND: ColorToken = super::kage_palette::KAGE_BUBBLE;
+
+/// The side a user bubble sits on.
+#[must_use]
+pub fn user_bubble_align() -> Align {
+    Align::End
+}
+
+/// A user turn as a right-aligned rounded bubble on a tint.
+fn user_bubble(text: String, steered: bool) -> AnyElement {
+    let mut bubble = panel()
+        .max_width(pct(85.0))
+        .padding_xy(Size {
+            width: 14.0,
+            height: 9.0,
+        })
+        .background(if steered {
+            ColorToken::SURFACE
+        } else {
+            USER_BUBBLE_BACKGROUND
+        })
+        .corner_radius(12.0)
+        .child(selectable_text(text));
+    if steered {
+        bubble = bubble.border(1.0).border_color(ColorToken::BORDER);
+    }
+    row()
+        .width(pct(100.0))
+        .justify_content(Justify::End)
+        .child(bubble)
+        .into_any()
+}
+
+/// `text` as one selectable block, so a drag over it selects and copy
+/// takes it.
+fn selectable_text(text: String) -> Element<Panel> {
+    let copied = text.clone();
+    selection_scope(
+        || Rc::from([0_u8]),
+        move |_| copied.clone(),
+        move || {
+            label(text.clone())
+                .text_color(ColorToken::TEXT)
+                .selectable(0_u8)
+        },
+    )
+}
+
+/// The labels of the user message action strip, in the order they draw.
+#[must_use]
+pub fn user_action_labels() -> Vec<&'static str> {
+    vec![
+        "Copy",
+        "Edit and resend",
+        "Fork from here",
+        "Rewind to here",
+    ]
+}
+
+/// The side of a user row's action button, in logical pixels.
+const USER_ACTION: f32 = 24.0;
+
+/// One icon button in a user row's strip, named by its tooltip.
+fn action_button(
+    glyph: &'static str,
+    tip: &'static str,
+    on_press: impl Fn() + 'static,
+) -> Element<Panel> {
+    panel()
+        .width(px(USER_ACTION))
+        .height(px(USER_ACTION))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .corner_radius(6.0)
+        .hover(|patch| patch.background(super::kage_palette::KAGE_FILL_HOVER))
+        .role(smudge::core::semantics::Role::Button)
+        .focusable()
+        .accessible_label(tip)
+        .accessible_description(tip)
+        .tooltip(move || action_tip(tip))
+        .cursor(Cursor::Pointer)
+        .on_press(on_press)
+        .child(super::controls::icon(glyph, 13.0, || {
+            super::kage_palette::KAGE_MUTED
+        }))
+}
+
+/// The tooltip chip under an action button or a minimap mark.
+pub(super) fn action_tip(tip: &str) -> Element<Panel> {
+    panel()
+        .padding_xy(Size {
+            width: 8.0,
+            height: 4.0,
+        })
+        .background(super::kage_palette::KAGE_RAISED)
+        .border(1.0)
+        .border_color(super::kage_palette::KAGE_LINE)
+        .corner_radius(6.0)
+        .child(
+            label(tip.to_owned())
+                .text_size(11.0)
+                .text_color(ColorToken::TEXT),
+        )
+}
+
+/// The strip under a user bubble: Copy, Edit, Fork and Rewind as icon
+/// buttons, shown while the pointer rests anywhere on the row.
+///
+/// The strip keeps its height while hidden, so the buttons appearing never
+/// move the transcript. Copy reaches smudge's app clipboard through
+/// `clipboard::with`, which is a no-op when no app owns the running code,
+/// so the button is honest on a headless frame too.
+fn user_action_strip(
+    text: &str,
+    index: usize,
+    actions: &UserActions,
+    hovered: RwSignal<bool>,
+) -> AnyElement {
+    let copy_text = text.to_owned();
+    let edit_text = text.to_owned();
+    let edit_composer = actions.composer.clone();
+    let fork_store = Rc::clone(&actions.store);
+    let rewind_set_index = actions.rewind_index.clone();
+    let rewind_set_open = actions.rewind_open.clone();
+
+    row()
+        .width(pct(100.0))
+        .height(px(USER_ACTION + 4.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .justify_content(Justify::End)
+        .child(show(
+            move || hovered.get(),
+            move || {
+                let value = copy_text.clone();
+                let copy = action_button("copy", "Copy", move || {
+                    let value = value.clone();
+                    smudge::core::clipboard::with(move |clipboard| clipboard.set(value));
+                });
+                let value = edit_text.clone();
+                let edit_composer = edit_composer.clone();
+                let edit = action_button("pencil", "Edit and resend", move || {
+                    edit_composer.set(smudge::text::TextDocument::from(value.as_str()));
+                });
+                let fork_store = Rc::clone(&fork_store);
+                let fork = action_button("git-fork", "Fork from here", move || {
+                    fork_store.borrow_mut().fork(Some(index));
+                });
+                let rewind_set_index = rewind_set_index.clone();
+                let rewind_set_open = rewind_set_open.clone();
+                let rewind = action_button("undo-2", "Rewind to here", move || {
+                    rewind_set_index.set(index);
+                    rewind_set_open.set(true);
+                });
+                row()
+                    .gap(Size {
+                        width: 2.0,
+                        height: 0.0,
+                    })
+                    .child(copy)
+                    .child(edit)
+                    .child(fork)
+                    .child(rewind)
+                    .into_any()
+            },
+        ))
+        .into_any()
+}
+
+/// The title a tool card shows: the verb and the thing it acted on.
+#[must_use]
+pub fn tool_card_title(call: &ToolCallItem) -> String {
+    let (verb, target) = tool_title_parts(call);
+    if target.is_empty() {
+        verb
+    } else {
+        format!("{verb} {target}")
+    }
+}
+
+/// The verb and target of a tool row, so the verb can use the paragraph's
+/// regular weight and the target a muted color, as the egui shell does.
+#[must_use]
+pub fn tool_title_parts(call: &ToolCallItem) -> (String, String) {
+    let title = call.title.trim();
+    let target = tool_target(call);
+    let verb = match title {
+        "read" => "Read",
+        "edit" => "Edited",
+        "write" => "Wrote",
+        "shell" => "Ran",
+        "grep" | "find" => "Searched",
+        "ls" => "Listed",
+        "web_search" => return ("Searched the web".to_owned(), String::new()),
+        "web_fetch" => "Fetched",
+        "todo_list" => return ("Updated todos".to_owned(), String::new()),
+        "ask_user_question" => return ("Asked a question".to_owned(), String::new()),
+        "" => return ("Tool call".to_owned(), String::new()),
+        other => return (capitalize(other), target),
+    };
+    (verb.to_owned(), target)
+}
+
+/// The one-line subtitle under a tool card's title, when the call has one.
+#[must_use]
+pub fn tool_card_subtitle(call: &ToolCallItem) -> String {
+    if matches!(call.title.as_str(), "read" | "edit" | "write" | "todo_list") {
+        return String::new();
+    }
+    if let Some(input) = call.input.as_ref() {
+        if let Some(description) = input.get("description").and_then(Value::as_str) {
+            return truncate(description, 80);
+        }
+        if call.title == "shell"
+            && let Some(command) = input.get("command").and_then(Value::as_str)
+        {
+            return truncate(command, 80);
+        }
+    }
+    let text = call.text();
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    truncate(first, 80)
+}
+
+/// One item of a row head's meta cluster, at the head's right edge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Meta {
+    /// A rounded mono chip on a tint, such as a line count or todo
+    /// progress.
+    Chip(String),
+    /// Quiet mono text, such as a duration.
+    Faint(String),
+    /// A chip in the success tint, such as a finished todo list.
+    Good(String),
+}
+
+/// The meta cluster a tool row carries: line counts and todo progress as
+/// chips, then the measured duration as faint text.
+#[must_use]
+pub fn meta_chips(call: &ToolCallItem, took: Option<Duration>) -> Vec<Meta> {
+    let mut chips = Vec::new();
+    if call.title == "todo_list" {
+        if let Some(todos) = todos_of_call(call) {
+            let done = todos
+                .iter()
+                .filter(|todo| todo.state == TodoState::Done)
+                .count();
+            chips.push(Meta::Chip(format!("{done}/{}", todos.len())));
+        }
+    } else if call.title == "read"
+        && let Some(lines) = call_line_count(call)
+    {
+        chips.push(Meta::Chip(format!(
+            "{lines} line{}",
+            if lines == 1 { "" } else { "s" }
+        )));
+    }
+    let took = took.or_else(|| call.took_ms.map(Duration::from_millis));
+    if let Some(took) = took {
+        chips.push(Meta::Faint(crate::clock::span(took)));
+    }
+    chips
+}
+
+/// The sentence a thinking row leads with.
+///
+/// A finished thought reads as a whole second even when the measured span
+/// was shorter, the way the reference client rounds it up. A live thought
+/// with no measurement still reads as `Thinking`.
+#[must_use]
+pub fn thinking_label(took: Option<Duration>) -> String {
+    match took {
+        Some(took) => format!(
+            "Thought for {}",
+            crate::clock::duration(took.as_secs().max(1) as i64)
+        ),
+        None => "Thinking".to_owned(),
+    }
+}
+
+/// The footer under a finished turn: the wall clock and how long it ran.
+#[must_use]
+pub fn turn_footer_label(at: Option<i64>, took: Option<Duration>) -> Option<String> {
+    let took = took?;
+    let duration = crate::clock::span(took);
+    Some(match at {
+        Some(at) => format!("{} \u{b7} {}", crate::clock::time_of_day(at), duration),
+        None => duration,
+    })
+}
+
+/// A 14px Lucide icon tinted with a theme token, held in a fixed box.
+fn tool_icon(name: &'static str, tint: ColorToken) -> impl IntoElement {
+    let source: Rc<RefCell<Option<smudge::image::ImageSource>>> = Rc::new(RefCell::new(None));
+    let make = {
+        let source = Rc::clone(&source);
+        move || {
+            let mut slot = source.borrow_mut();
+            let image_source = slot.get_or_insert_with(|| brand::icon_image(name)).clone();
+            image(move || image_source.image())
+                .tint(tint)
+                .width(px(14.0))
+                .height(px(14.0))
+        }
+    };
+    row()
+        .width(px(14.0))
+        .height(px(14.0))
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .child(make())
+}
+
+/// The Lucide asset that stands for one tool call.
+#[must_use]
+pub fn tool_icon_name(title: &str) -> &'static str {
+    match title {
+        "read" => "file-text",
+        "edit" | "write" => "square-pen",
+        "shell" => "square-terminal",
+        "grep" | "find" => "search",
+        "ls" => "folder",
+        "web_search" | "web_fetch" => "globe",
+        "todo_list" => "list-todo",
+        "agent" | "swarm" => "waypoints",
+        _ => "circle",
+    }
+}
+
+/// A tool call as a plain row: a small icon, the title and its metadata
+/// chips at the right. No card border; the surface appears only on hover,
+/// as in the egui baseline.
+///
+/// A call with output expands to its detail box under the head, its state
+/// kept in the transcript's fold set by row index so a streaming rebuild
+/// does not close it. A running shell call with output stays open.
+fn tool_card(
+    call: &ToolCallItem,
+    took: Option<Duration>,
+    index: usize,
+    fold: &RwSignal<detail::FoldState>,
+    jumps: Option<&ToolJumps>,
+) -> AnyElement {
+    let subtitle = tool_card_subtitle(call);
+    let expandable = tool_output::has_output(call);
+    let live = tool_output::is_live_shell(call);
+    let open = {
+        let fold = fold.clone();
+        move || live || fold.get().is_open(index)
+    };
+    let toggle = {
+        let fold = fold.clone();
+        move || fold.update(|state| state.toggle(index))
+    };
+    let (verb, target) = tool_title_parts(call);
+    let target = if target.is_empty() { subtitle } else { target };
+    let mut head = row_head(RowHead {
+        lead: if is_running(call) {
+            brand::working_mark(14.0).into_any()
+        } else {
+            tool_icon(tool_icon_name(&call.title), ColorToken::TEXT_MUTED).into_any()
+        },
+        verb,
+        target: (!target.is_empty()).then_some(target),
+        meta: meta_chips(call, took),
+        open: expandable.then(|| Rc::new(open.clone()) as Rc<dyn Fn() -> bool>),
+    });
+    if expandable {
+        head = head
+            .focusable()
+            .accessible_label(format!("{} output", call.title))
+            .on_press(toggle);
+    }
+    let mut body = column().width(pct(100.0)).child(head.into_any());
+    if expandable {
+        let call = call.clone();
+        let jumps = jumps.cloned();
+        body = body.child(
+            show(open, move || {
+                tool_output::tool_output(&call, jumps.as_ref())
+            })
+            .width(pct(100.0)),
+        );
+    }
+    body.into_any()
+}
+
+/// The breathing room above and below an assistant paragraph, so prose
+/// sits apart from the tool heads around it.
+const PROSE_PAD: Size = Size {
+    width: 0.0,
+    height: 8.0,
+};
+
+/// The height of a collapsible row's head.
+pub const HEAD_H: f32 = 28.0;
+
+/// Everything the one-line head of a collapsible transcript row shows:
+/// a lead glyph, the verb, an optional mono target, a meta cluster at
+/// the right edge and, when the row expands, a chevron.
+pub(super) struct RowHead {
+    /// The lead glyph.
+    pub lead: AnyElement,
+    /// The verb, such as `Read` or `Thought for 2s`.
+    pub verb: String,
+    /// The mono text after the verb.
+    pub target: Option<String>,
+    /// The meta cluster, in reading order.
+    pub meta: Vec<Meta>,
+    /// Whether the row is open, when it expands at all.
+    pub open: Option<Rc<dyn Fn() -> bool>>,
+}
+
+/// Lays out `head` on one fixed-height line. The chevron trails the meta
+/// cluster when there is one and the verb otherwise. An expanding head
+/// takes the pointer and the hover fill; the caller adds the press.
+pub(super) fn row_head(head: RowHead) -> Element<Panel> {
+    let expands = head.open.is_some();
+    let chevron = head
+        .open
+        .map(|open| detail::fold_icon(move || open(), super::kage_palette::KAGE_FAINT));
+    let mut line = panel()
+        .row()
+        .width(pct(100.0))
+        .height(px(HEAD_H))
+        .gap(Size {
+            width: 8.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .padding_edges(smudge::core::style::Edges {
+            top: 0.0,
+            right: HOVER_BLEED,
+            bottom: 0.0,
+            left: 0.0,
+        });
+    let lit = RwSignal::new(false);
+    if expands {
+        line = line
+            .on_hover({
+                let lit = lit.clone();
+                move |over| lit.set(over)
+            })
+            .child(hover_fill(lit));
+    }
+    line = line
+        .child(head.lead)
+        .child(label(head.verb).text_size(13.0).shrink(0.0));
+    if let Some(target) = head.target {
+        line = line.child(
+            label(target)
+                .text_size(12.0)
+                .family(FontFamily::from(GenericFamily::Monospace))
+                .text_color(ColorToken::TEXT_MUTED)
+                .max_lines(Some(1))
+                .shrink(1.0),
+        );
+    }
+    if !head.meta.is_empty() {
+        line = line.child(spacer().grow(1.0));
+        for meta in head.meta {
+            line = line.child(meta_view(meta));
+        }
+    }
+    if let Some(chevron) = chevron {
+        line = line.child(chevron);
+    }
+    if expands {
+        line = line.cursor(Cursor::Pointer);
+    }
+    line
+}
+
+/// How far a head's hover fill reaches past its glyph on the left and its
+/// chevron on the right, so the glyph keeps the text column's edge.
+const HOVER_BLEED: f32 = 8.0;
+
+/// The fill behind a hovered head, reaching [`HOVER_BLEED`] past its
+/// left edge.
+fn hover_fill(lit: RwSignal<bool>) -> Element<Panel> {
+    panel()
+        .absolute()
+        .inset(smudge::core::style::Edges {
+            top: px(0.0),
+            right: px(0.0),
+            bottom: px(0.0),
+            left: px(-HOVER_BLEED),
+        })
+        .corner_radius(6.0)
+        .background(move || {
+            if lit.get() {
+                smudge::core::theme::ColorValue::from(ColorToken::SURFACE_HOVER)
+            } else {
+                Color::TRANSPARENT.into()
+            }
+        })
+}
+
+/// One item of a head's meta cluster: a rounded mono chip, or faint mono
+/// text.
+fn meta_view(meta: Meta) -> AnyElement {
+    let mono = |text: String| {
+        label(text)
+            .text_size(11.0)
+            .family(FontFamily::from(GenericFamily::Monospace))
+    };
+    match meta {
+        Meta::Chip(text) => panel()
+            .height(px(20.0))
+            .align_items(Align::Center)
+            .padding_xy(Size {
+                width: 7.0,
+                height: 0.0,
+            })
+            .background(ColorToken::SURFACE_SELECTED)
+            .corner_radius(10.0)
+            .child(mono(text).text_color(ColorToken::TEXT_MUTED))
+            .into_any(),
+        Meta::Faint(text) => mono(text)
+            .text_color(super::kage_palette::KAGE_FAINT)
+            .into_any(),
+        Meta::Good(text) => panel()
+            .height(px(20.0))
+            .align_items(Align::Center)
+            .padding_xy(Size {
+                width: 7.0,
+                height: 0.0,
+            })
+            .background(super::kage_palette::KAGE_OK_SOFT)
+            .corner_radius(10.0)
+            .child(mono(text).text_color(super::kage_palette::KAGE_OK))
+            .into_any(),
+    }
+}
+
+/// Only the tail thought of a running session is live.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThinkingStatus {
+    Live,
+    Done(Duration),
+}
+
+impl ThinkingStatus {
+    fn of(
+        session: &Session,
+        index: usize,
+        took_ms: Option<u64>,
+        times: Option<&SessionTimes>,
+    ) -> Self {
+        if session.running && index + 1 == session.items.len() {
+            Self::Live
+        } else {
+            Self::Done(thinking_duration(took_ms, times, index))
+        }
+    }
+}
+
+/// A thought as a head with its icon and measured duration. A thought
+/// with text expands to show it, its state kept in the fold set.
+fn thinking_row(
+    status: ThinkingStatus,
+    text: &str,
+    index: usize,
+    fold: &RwSignal<detail::FoldState>,
+) -> AnyElement {
+    let (lead, caption) = match status {
+        ThinkingStatus::Live => (brand::working_mark(14.0).into_any(), thinking_label(None)),
+        ThinkingStatus::Done(took) => (
+            tool_icon("lightbulb", ColorToken::TEXT_MUTED).into_any(),
+            thinking_label(Some(took)),
+        ),
+    };
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return row_head(RowHead {
+            lead,
+            verb: caption,
+            target: None,
+            meta: Vec::new(),
+            open: None,
+        })
+        .into_any();
+    }
+    let open = {
+        let fold = fold.clone();
+        move || fold.get().is_open(index)
+    };
+    let toggle = {
+        let fold = fold.clone();
+        move || fold.update(|state| state.toggle(index))
+    };
+    column()
+        .width(pct(100.0))
+        .child(
+            row_head(RowHead {
+                lead,
+                verb: caption,
+                target: None,
+                meta: Vec::new(),
+                open: Some(Rc::new(open.clone())),
+            })
+            .focusable()
+            .accessible_label("Thought")
+            .on_press(toggle),
+        )
+        .child(show(open, move || thought_body(text.clone())))
+        .into_any()
+}
+
+/// An open thought: its text beside a rule under the head's glyph, in a
+/// scroller capped at [`tool_output::OUTPUT_MAX_H`] that keeps the newest
+/// line in view while the thought streams.
+fn thought_body(text: String) -> Element<Panel> {
+    let following = RwSignal::new(true);
+    panel()
+        .column()
+        .width(pct(100.0))
+        .padding_edges(smudge::core::style::Edges {
+            top: 2.0,
+            right: 0.0,
+            bottom: 6.0,
+            left: 6.0,
+        })
+        .child(
+            panel()
+                .column()
+                .width(pct(100.0))
+                .border_edges(smudge::core::style::Edges {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 2.0,
+                })
+                .border_color(super::kage_palette::KAGE_SUBTLE)
+                .child(
+                    scroll(
+                        label(text)
+                            .text_size(12.5)
+                            .text_color(ColorToken::TEXT_MUTED)
+                            .padding_edges(smudge::core::style::Edges {
+                                top: 2.0,
+                                right: 12.0,
+                                bottom: 2.0,
+                                left: 14.0,
+                            }),
+                    )
+                    .follow_end(following)
+                    .max_height(px(tool_output::OUTPUT_MAX_H))
+                    .width(pct(100.0)),
+                ),
+        )
+}
+
+/// A notice in the tone it was sent with.
+fn notice_row(tone: NoticeTone, text: &str) -> AnyElement {
+    let color = match tone {
+        NoticeTone::Info => ColorToken::INFO,
+        NoticeTone::Warn => ColorToken::WARNING,
+        NoticeTone::Error => ColorToken::ERROR,
+        NoticeTone::Success => ColorToken::SUCCESS,
+    };
+    label(text.to_owned()).text_color(color).into_any()
+}
+
+/// A compaction as a readable summary instead of its debug form.
+fn compaction_row(
+    kept: u64,
+    before: Option<u64>,
+    after: Option<u64>,
+    summarized: Option<u64>,
+) -> AnyElement {
+    let mut text = format!("Compacted older turns, kept {kept}");
+    if let Some(summarized) = summarized {
+        text.push_str(&format!(", summarized {summarized}"));
+    }
+    if let (Some(before), Some(after)) = (before, after) {
+        text.push_str(&format!(" ({before} to {after} tokens)"));
+    }
+    label(text).text_color(ColorToken::TEXT_MUTED).into_any()
+}
+
+/// An answered permission ask as a readable line.
+fn decision_row(subject: &str, chosen: &str, allowed: bool, feedback: Option<&str>) -> AnyElement {
+    let glyph = if allowed { "\u{2713}" } else { "\u{2715}" };
+    let mut text = format!("{glyph} {subject}: {chosen}");
+    if let Some(feedback) = feedback.filter(|feedback| !feedback.trim().is_empty()) {
+        text.push_str(&format!(" ({feedback})"));
+    }
+    label(text).text_color(ColorToken::TEXT_MUTED).into_any()
+}
+
+/// The glyph a tool card leads with.
+#[must_use]
+pub fn tool_glyph(title: &str) -> &'static str {
+    match title {
+        "read" => "\u{25a4}",
+        "edit" => "\u{270e}",
+        "write" => "\u{270d}",
+        "shell" => "\u{203a}",
+        "grep" | "find" => "\u{2315}",
+        "ls" => "\u{2630}",
+        "web_search" | "web_fetch" => "\u{25ce}",
+        "todo_list" => "\u{2611}",
+        "agent" | "swarm" => "\u{2726}",
+        _ => "\u{2022}",
+    }
+}
+
+/// The duration of the thinking item at `index`, from the item or the store.
+///
+/// A finished thought with neither a recorded duration nor a measured span
+/// still reads as a second, so a replay that streams no clock metadata shows
+/// the same label as a live run the reference client rounded up.
+fn thinking_duration(
+    recorded: Option<u64>,
+    times: Option<&SessionTimes>,
+    index: usize,
+) -> Duration {
+    recorded
+        .map(Duration::from_millis)
+        .or_else(|| times.and_then(|times| times.thinking(index)))
+        .unwrap_or(Duration::from_secs(1))
+}
+
+/// The number of lines a tool call carries, when its content has text.
+fn call_line_count(call: &ToolCallItem) -> Option<usize> {
+    let mut count = None;
+    for content in &call.content {
+        match content {
+            ToolCallContent::Diff(diff) => {
+                let lines = diff.new_text.lines().count();
+                if lines > 0 {
+                    count = Some(lines);
+                }
+            }
+            ToolCallContent::Content(chunk) => {
+                if let ContentBlock::Text(text) = &chunk.content {
+                    let lines = text.text.lines().count();
+                    if lines > 0 {
+                        count = Some(lines);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// The target a tool card title names.
+fn tool_target(call: &ToolCallItem) -> String {
+    let input = call.input.as_ref();
+    let field = |key: &str| {
+        input
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+    };
+    if let Some(path) = field("path")
+        .or_else(|| field("file_path"))
+        .or_else(|| field("filename"))
+    {
+        return basename(path);
+    }
+    if let Some(pattern) = field("pattern").or_else(|| field("query")) {
+        return truncate(pattern, 48);
+    }
+    if let Some(url) = field("url") {
+        return truncate(url, 48);
+    }
+    if let Some(command) = field("command") {
+        return truncate(command, 48);
+    }
+    if let Some(description) = field("description") {
+        return truncate(description, 48);
+    }
+    if let Some(path) = call
+        .locations
+        .as_ref()
+        .and_then(|locations| locations.first())
+        .map(|location| location.path.as_str())
+    {
+        return basename(path);
+    }
+    String::new()
+}
+
+/// The last component of a path, keeping a bare name whole.
+fn basename(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+/// `text` with its first letter capitalized.
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// `text` cut to `max` characters, with an ellipsis when it was longer.
+fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(3)).collect();
+    format!("{kept}...")
+}
+
+/// Whether the transcript item at `index` is a media blob rather than text.
+fn is_media_item(store: &crate::store::Store, index: usize) -> bool {
+    matches!(
+        store
+            .active_session()
+            .and_then(|session| session.items.get(index)),
+        Some(kage_client::TranscriptItem::Media { .. })
+    )
+}
+
+/// The image and audio chunks of the transcript item at `index`.
+///
+/// A media item carries one blob. A tool call carries the blobs among its
+/// content blocks, in the order the call reported them.
+fn media_entries(store: &crate::store::Store, index: usize) -> Vec<(&str, &str)> {
+    use kage_client::TranscriptItem;
+    use kage_client::wire::{ContentBlock, ToolCallContent};
+
+    let Some(session) = store.active_session() else {
+        return Vec::new();
+    };
+    match session.items.get(index) {
+        Some(TranscriptItem::Media { mime, data }) => vec![(mime.as_str(), data.as_str())],
+        Some(TranscriptItem::ToolCall(call)) => call
+            .content
+            .iter()
+            .filter_map(|content| match content {
+                ToolCallContent::Content(chunk) => match &chunk.content {
+                    ContentBlock::Image(blob) | ContentBlock::Audio(blob) => {
+                        Some((blob.mime_type.as_str(), blob.data.as_str()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// One media blob, shown as an image when it decodes as one.
+///
+/// The base64 bytes are decoded here. A blob whose format this build does
+/// not decode reports its MIME type and the loader's reason in place of
+/// pixels, so a JPEG in a PNG build says so instead of showing nothing.
+fn media_view(mime: &str, data: &str) -> impl IntoElement {
+    if !mime.starts_with("image/") {
+        return column()
+            .child(label(format!("audio clip ({mime})")).text_color(ColorToken::TEXT_MUTED));
+    }
+    match images::source_for_base64(data) {
+        Ok(source) => media_element(mime, source),
+        Err(error) => {
+            crate::warn(&format!(
+                "transcript {mime} could not be decoded from base64: {error}"
+            ));
+            column().child(
+                label(format!("{mime}: invalid base64 data")).text_color(ColorToken::TEXT_MUTED),
+            )
+        }
+    }
+}
+
+/// The image widget and its failure label for one decoded source.
+fn media_element(mime: &str, source: ImageSource) -> Element<Panel> {
+    let shown = source.clone();
+    let status_source = source.clone();
+    let status_mime = mime.to_owned();
+    let status_shown = status_source.clone();
+    column()
+        .gap(Size {
+            width: 0.0,
+            height: 4.0,
+        })
+        .child(
+            image(move || shown.image())
+                .width(px(MEDIA_WIDTH))
+                .corner_radius(6.0),
+        )
+        .child(show(
+            move || matches!(status_shown.state(), LoadState::Failed(_)),
+            move || {
+                let status = status_source.clone();
+                let mime = status_mime.clone();
+                label(move || match status.state() {
+                    LoadState::Failed(error) => format!("{mime}: {error}"),
+                    _ => String::new(),
+                })
+                .text_color(ColorToken::TEXT_MUTED)
+            },
+        ))
+}
+
+/// The transcript of subagent `id`, pinned in the workbench.
+///
+/// The same row bodies as the main transcript, without the user action
+/// strip: fork and rewind act on the active session, not on a child. A
+/// child the store holds no items for draws its waiting line.
+#[must_use]
+pub fn pinned_agent_view(
+    store: &Rc<StoreCell>,
+    shown: &RwSignal<Vec<TranscriptRow>>,
+    id: &str,
+) -> AnyElement {
+    let shown = shown.clone();
+    let fold = RwSignal::new(detail::FoldState::default());
+    let mut list = column().width(pct(100.0)).gap(Size {
+        width: 0.0,
+        height: 6.0,
+    });
+    shown.with(|_| ());
+    let data = store.borrow();
+    let Some(session) = data.state().session(id) else {
+        return label("Loading the agent's transcript\u{2026}")
+            .text_color(ColorToken::TEXT_MUTED)
+            .into_any();
+    };
+    let times = data.timings(&session.id);
+    for (index, item) in session.items.iter().enumerate() {
+        let row = match item {
+            TranscriptItem::Assistant { text } => {
+                // The markdown source wraps the text the same way the
+                // bridge does for the active transcript.
+                let source = Rc::new(MarkdownSource::new());
+                source.push(text);
+                source.finish();
+                TranscriptRow::Markdown(source)
+            }
+            TranscriptItem::Plan { .. } => TranscriptRow::Plain(String::new()),
+            TranscriptItem::Thinking { text, .. } => TranscriptRow::Plain(text.clone()),
+            TranscriptItem::User { content, .. } => TranscriptRow::Plain(user_bubble_text(content)),
+            _ => TranscriptRow::Plain(String::new()),
+        };
+        list = list.child(row_body(session, &row, times, index, None, &fold, None));
+    }
+    scroll(list).grow(1.0).into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use kage_client::wire::{ToolCallStatus, ToolKind};
+    use kage_client::{Session, ToolCallItem, TranscriptItem};
+
+    use super::working_label;
+
+    fn call(status: ToolCallStatus) -> TranscriptItem {
+        TranscriptItem::ToolCall(ToolCallItem {
+            tool_call_id: "c".to_owned(),
+            title: "read".to_owned(),
+            name: None,
+            locations: None,
+            kind: ToolKind::Read,
+            status,
+            input: None,
+            swarm: None,
+            content: Vec::new(),
+            raw_output: None,
+            took_ms: None,
+        })
+    }
+
+    fn running(items: Vec<TranscriptItem>) -> Session {
+        Session {
+            running: true,
+            items,
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn working_row_shows_while_a_run_waits_on_the_model() {
+        let session = running(vec![call(ToolCallStatus::Completed)]);
+        assert_eq!(working_label(&session), Some("Working"));
+    }
+
+    #[test]
+    fn working_row_hides_while_something_moves_or_nothing_runs() {
+        let streaming = running(vec![TranscriptItem::Assistant {
+            text: "hi".to_owned(),
+        }]);
+        assert_eq!(working_label(&streaming), None, "text streams in");
+        let tool = running(vec![call(ToolCallStatus::InProgress)]);
+        assert_eq!(working_label(&tool), None, "a call runs");
+        let idle = Session::default();
+        assert_eq!(working_label(&idle), None, "no run");
+    }
+
+    #[test]
+    fn working_row_names_a_compaction() {
+        let session = Session {
+            compacting: true,
+            ..Session::default()
+        };
+        assert_eq!(working_label(&session), Some("Compacting"));
+    }
+}

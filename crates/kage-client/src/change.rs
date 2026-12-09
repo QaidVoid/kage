@@ -24,6 +24,20 @@ pub enum Change {
         /// The session that moved.
         id: String,
     },
+    /// The kage process that recorded the read-only session `id` let
+    /// it go, so loading it again hosts it for this client.
+    Released {
+        /// The session that was let go.
+        id: String,
+    },
+    /// An older page of session `id`'s transcript landed before its
+    /// items, so every index a host keeps for it moved up by `count`.
+    Prepended {
+        /// The session the page belongs to.
+        id: String,
+        /// How many items the page added at the front.
+        count: usize,
+    },
     /// Provisional provider output was removed. Hosts must remap
     /// transcript-indexed state before handling the following transcript change.
     AttemptDiscarded {
@@ -63,6 +77,14 @@ pub enum Change {
         session_id: Option<String>,
         /// The wire method the frame arrived on.
         method: String,
+    },
+    /// Session `id`'s conversation was replaced in place, by an undo or
+    /// a rewind from any client: its items were dropped and the replay
+    /// that follows rebuilds them, so every index a host keeps for them
+    /// names another item now.
+    Replaced {
+        /// The session whose conversation was replaced.
+        id: String,
     },
     /// A session's agent tree changed.
     Agents {
@@ -277,7 +299,10 @@ impl Change {
             | Self::AttemptDiscarded { id, .. }
             | Self::Permission { id }
             | Self::AnsweredElsewhere { id, .. }
-            | Self::Agents { id } => Some(id),
+            | Self::Agents { id }
+            | Self::Released { id }
+            | Self::Replaced { id }
+            | Self::Prepended { id, .. } => Some(id),
             Self::Unknown { session_id, .. } => session_id.as_deref(),
             Self::Fs { session_id, .. }
             | Self::Exported { session_id, .. }

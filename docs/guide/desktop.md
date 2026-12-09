@@ -14,6 +14,22 @@ session.
 - To install the desktop app, see [desktop client](/guide/install#desktop-client).
 - To serve the browser client, see [web client](/editors/remote#web-client).
 
+## long sessions
+
+Opening a session shows its latest 256 transcript items, so a long
+session opens at once. Scrolling up to the top brings the next older
+256 above what is on screen without moving it, until the start of the
+session. The transcript draws only the rows near the view, so memory
+stays with what is on screen rather than the session's length.
+
+A session you switch away from lets go of its transcript once nothing
+in it is under way. It stays open and its sidebar row keeps up with
+it, and coming back to it loads its latest 256 items again, with
+anything that happened in it meanwhile. When a run is going on in it
+then, it shows that run as it streams and loads the rest once it ends.
+A session with an external agent keeps its transcript, since kage has
+no record to load it from.
+
 ## settings
 
 Settings opens from the gear at the bottom of the sidebar. Its pages:
@@ -22,7 +38,7 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 | --- | --- |
 | General | Theme, input, chat and session preferences, below |
 | Agent & Sessions | Thinking default, compaction and the subagent and swarm limits, written to the user `config.toml` |
-| Model Providers | Built-in, custom and ACP providers, and adding one |
+| Model Providers | The providers that are set up and the ACP agents, and adding one: a known provider given its key, an import from models.dev or an `api.json` directory, a local server, a custom endpoint or an ACP agent |
 | MCP Servers | The configured MCP servers with their live status, and editing them |
 | Permissions | The permission mode and the allow, ask and deny rules |
 | Plugins | The installed Lua plugins, and installing one |
@@ -33,8 +49,10 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 
 The About page compares the engine and this client against the public
 releases at most once a day; **Check now** re-runs it, and **Releases**
-opens the releases page in your browser. The engine shipped beside the
-app updates with it, so a release offers one install for both.
+opens the releases page in your browser. The app does not install
+updates itself. Download the new archive from the releases page and
+replace the folder you extracted. The engine ships beside the app in
+that archive, so one download updates both.
 
 The pages that edit engine options write the user config, as
 [configuration](/guide/config) describes. A project config that sets
@@ -60,12 +78,16 @@ and **System on a light desktop** pick the pair System draws; they set
 | Vim mode | off | Normal-mode motions over the transcript (`j` `k` `gg` `G` `za` `/` `n`), a `:` command line and a modeline. Esc leaves the composer. |
 | Enter sends | on | Off, Enter adds a newline and Ctrl+Enter sends. |
 
+With the composer focused, Shift+Tab cycles the available permission modes.
+In the mode and model pickers, Up and Down move the highlight, Enter selects
+it, and Esc closes the picker.
+
 ### chat
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Smooth streaming | on | Shows a reply that arrives in bursts at a steady pace. |
-| Turn timeline rail | on | A minimap beside the transcript with ticks for turns, edits, approvals, failures and swarms. |
+| Turn timeline rail | on | A minimap of the transcript beside its scrollbar, with ticks for turns, edits, approvals, failures and swarms. A press or a drag scrolls there. It shows while the transcript overflows and the window leaves room beside the conversation. |
 | Context gauge | on | The context ring in the composer opens a gauge with a Compact now action. |
 | Swarm constellation | on | Swarm cards draw one star per worker, lit by its state. |
 

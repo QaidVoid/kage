@@ -45,6 +45,27 @@ mod goal;
 mod history;
 #[cfg(unix)]
 mod host_client;
+/// The TUI's diagnostics sink where no shared host runs.
+#[cfg(not(unix))]
+mod host_client {
+    use std::sync::{Arc, Mutex};
+
+    use kage_plugin::{HostLog, LogLevel, SharedHostLog};
+
+    /// Drops the TUI's diagnostic lines, since no host log exists here.
+    struct NoHostLog;
+
+    impl HostLog for NoHostLog {
+        fn notify(&mut self, _message: &str) {}
+        fn log(&mut self, _level: LogLevel, _message: &str) {}
+    }
+
+    /// A sink for the TUI's own diagnostics, which drops them.
+    #[must_use]
+    pub(crate) fn diag_log() -> SharedHostLog {
+        Arc::new(Mutex::new(Box::new(NoHostLog) as Box<dyn HostLog + Send>))
+    }
+}
 mod init;
 mod mcp;
 mod mcp_auth;

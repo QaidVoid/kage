@@ -1528,3 +1528,341 @@ fn a_late_close_answer_keeps_a_replayed_grandchild_of_the_reopened_child() {
         grandchild.items
     );
 }
+
+#[test]
+fn a_session_another_kage_records_reads_read_only_until_it_is_let_go() {
+    let mut client = opened();
+    let marked = client.handle(update(
+        "s1",
+        &json!({
+            "sessionUpdate": "_kage/notice",
+            "tone": "warn",
+            "text": "held elsewhere",
+            "kind": kage_acp_wire::READ_ONLY_NOTICE_KIND,
+        }),
+    ));
+    let session = client.state().session("s1").unwrap();
+    assert_eq!(session.read_only.as_deref(), Some("held elsewhere"));
+    assert!(
+        matches!(&session.items[..], [TranscriptItem::Notice { text, .. }] if text == "held elsewhere"),
+        "the notice still shows: {:?}",
+        session.items
+    );
+    assert!(!marked.contains(&Change::Released { id: "s1".into() }));
+
+    let released = client.handle(update(
+        "s1",
+        &json!({
+            "sessionUpdate": "_kage/notice",
+            "tone": "info",
+            "text": "let go",
+            "kind": kage_acp_wire::RELEASED_NOTICE_KIND,
+        }),
+    ));
+    assert!(released.contains(&Change::Released { id: "s1".into() }));
+    assert_eq!(client.state().session("s1").unwrap().read_only, None);
+}
+
+#[test]
+fn a_failed_load_of_an_unopened_session_keeps_its_directory() {
+    let mut client = opened();
+    let (request, _) = client.load_session("rec", "/srv/other", &[], None);
+    client.handle(Frame::Failure {
+        id: n(request),
+        error: kage_client::RpcError {
+            code: -32603,
+            message: "locked".into(),
+            data: None,
+        },
+    });
+    assert_eq!(
+        client.state().session("rec").unwrap().cwd.as_deref(),
+        Some("/srv/other")
+    );
+}
+
+#[test]
+fn older_pages_land_before_a_windowed_load_until_the_start() {
+    let mut client = opened();
+    let chunk = |text: &str| {
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text},
+        })
+    };
+    let prompt = |text: &str| {
+        json!({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": text},
+        })
+    };
+    client.handle(update(
+        "s1",
+        &json!({
+            "sessionUpdate": "_kage/notice",
+            "tone": "info",
+            "text": "2 earlier prompts and their replies are not shown",
+            "kind": kage_acp_wire::HISTORY_NOTICE_KIND,
+        }),
+    ));
+    client.handle(update("s1", &prompt("third")));
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "session_info_update", "historyCursor": 4, "historyEnd": 6}),
+    ));
+    let session = client.state().session("s1").unwrap();
+    assert_eq!(session.older, Some(4));
+    assert_eq!(
+        session.items.len(),
+        1,
+        "the notice is no item: {:?}",
+        session.items
+    );
+
+    let asked = client.load_older("s1", 2).expect("an older page exists");
+    assert_eq!(client.load_older("s1", 2), None, "one page at a time");
+    let _ = client.take_outgoing();
+    let changes = client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({
+            "updates": [prompt("second"), chunk("second reply")],
+            "cursor": 2,
+        }),
+    });
+    assert!(changes.contains(&Change::Prepended {
+        id: "s1".into(),
+        count: 2,
+    }));
+    let session = client.state().session("s1").unwrap();
+    assert!(
+        matches!(&session.items[..], [
+            TranscriptItem::User { content, .. },
+            TranscriptItem::Assistant { text },
+            TranscriptItem::User { .. },
+        ] if texts(content) == ["second"] && text == "second reply"),
+        "{:?}",
+        session.items
+    );
+    assert_eq!((session.older, session.prepended), (Some(2), 2));
+
+    let asked = client.load_older("s1", 2).unwrap();
+    client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({"updates": [prompt("first")]}),
+    });
+    let session = client.state().session("s1").unwrap();
+    assert_eq!((session.older, session.prepended), (None, 3));
+    assert_eq!(client.load_older("s1", 2), None, "the start was reached");
+}
+
+#[test]
+fn unloading_drops_an_idle_transcript_and_reloading_brings_back_its_window() {
+    let mut client = opened();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}),
+    ));
+    client.handle(Frame::Request {
+        id: n(70),
+        method: "session/request_permission".into(),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "call", "title": "shell"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+        }),
+    });
+    assert!(!client.unload("s1"), "an open ask keeps the transcript");
+    assert_eq!(client.state().session("s1").unwrap().items.len(), 1);
+
+    client.reply_permission("s1", n(70), &kage_client::PermissionDecision::Allow);
+    let _ = client.take_outgoing();
+    assert!(
+        client.unload("s1"),
+        "an idle session lets go of its transcript"
+    );
+    let session = client.state().session("s1").unwrap();
+    assert!(session.items.is_empty() && session.unloaded);
+    assert!(
+        !client.unload("s1"),
+        "an unloaded session has nothing left to drop"
+    );
+
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "later"}}),
+    ));
+    client.handle(Frame::Request {
+        id: n(71),
+        method: "session/request_permission".into(),
+        params: json!({
+            "sessionId": "s1",
+            "toolCall": {"toolCallId": "call2", "title": "shell"},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}],
+        }),
+    });
+    let session = client.state().session("s1").unwrap();
+    assert!(
+        session.items.len() == 1 && session.permissions.len() == 1,
+        "an unloaded session keeps its asks and collects what arrives"
+    );
+
+    let asked = client
+        .reload("s1", 256)
+        .expect("an unloaded session reloads");
+    assert_eq!(client.reload("s1", 256), None, "one reload at a time");
+    assert!(client.take_outgoing().iter().any(|frame| matches!(frame,
+        Frame::Request { method, params, .. }
+            if method == "_kage/session/history" && params["cursor"] == u64::MAX)));
+    let changes = client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({
+            "updates": [
+                {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "go"}},
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done later"}},
+                {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "next"}},
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "streaming done"}},
+            ],
+            "cursor": 7,
+        }),
+    });
+    assert!(changes.contains(&Change::Transcript { id: "s1".into() }));
+    let session = client.state().session("s1").unwrap();
+    assert!(!session.unloaded);
+    assert!(
+        matches!(&session.items[..], [
+            TranscriptItem::User { .. },
+            TranscriptItem::Assistant { text: done },
+            TranscriptItem::User { content, .. },
+            TranscriptItem::Assistant { text: streaming },
+        ] if done == "done later" && texts(content) == ["next"] && streaming == "streaming done"),
+        "the recorded window replaces what streamed meanwhile: {:?}",
+        session.items
+    );
+    assert_eq!((session.older, session.prepended), (Some(7), 0));
+    assert_eq!(
+        session.permissions.len(),
+        1,
+        "the ask that arrived meanwhile survives the reload"
+    );
+    assert_eq!(client.reload("s1", 256), None, "a loaded session stays");
+}
+
+#[test]
+fn a_failed_reload_can_be_asked_again() {
+    let mut client = opened();
+    assert!(client.unload("s1"));
+    let asked = client.reload("s1", 256).unwrap();
+    client.handle(Frame::Failure {
+        id: n(asked),
+        error: kage_client::RpcError::new(-32603, "gone"),
+    });
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "after"}}),
+    ));
+    let session = client.state().session("s1").unwrap();
+    assert!(session.unloaded && session.items.len() == 1);
+    assert!(client.reload("s1", 256).is_some());
+}
+
+#[test]
+fn a_window_read_before_a_rewind_does_not_land_over_it() {
+    let mut client = opened();
+    assert!(client.unload("s1"));
+    let asked = client.reload("s1", 256).unwrap();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/session_replaced"}),
+    ));
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "kept"}}),
+    ));
+    client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({"updates": [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "kept"}},
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "rewound away"}},
+        ]}),
+    });
+    let session = client.state().session("s1").unwrap();
+    assert!(!session.unloaded, "the replay is the session's window");
+    assert_eq!(session.items.len(), 1, "{:?}", session.items);
+}
+
+#[test]
+fn a_session_of_an_external_agent_keeps_its_transcript() {
+    let mut client = opened();
+    let asked = client.new_session_with_external_agent("/srv/proj", &[], "other");
+    client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({"sessionId": "x1"}),
+    });
+    client.handle(update(
+        "x1",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+    ));
+    assert!(
+        !client.unload("x1"),
+        "kage records no pages to bring it back from"
+    );
+    assert_eq!(client.state().session("x1").unwrap().items.len(), 1);
+}
+
+#[test]
+fn a_window_that_lands_during_a_run_waits_for_the_run_to_end() {
+    let mut client = opened();
+    assert!(client.unload("s1"));
+    let asked = client.reload("s1", 256).unwrap();
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/turn", "phase": "start"}),
+    ));
+    client.handle(Frame::Success {
+        id: n(asked),
+        result: json!({"updates": [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "old"}},
+        ]}),
+    });
+    let session = client.state().session("s1").unwrap();
+    assert!(session.unloaded && session.items.is_empty());
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/turn", "phase": "end"}),
+    ));
+    assert!(client.reload("s1", 256).is_some());
+}
+
+#[test]
+fn an_unloaded_session_collects_a_run_until_it_is_over() {
+    let mut client = opened();
+    assert!(client.unload("s1"));
+    for value in [
+        json!({"sessionUpdate": "_kage/run", "phase": "start"}),
+        json!({"sessionUpdate": "_kage/turn", "phase": "start"}),
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "next"}}),
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "streaming"}}),
+        json!({"sessionUpdate": "_kage/turn", "phase": "end", "reason": "tool_calls"}),
+    ] {
+        client.handle(update("s1", &value));
+    }
+    let session = client.state().session("s1").unwrap();
+    assert_eq!(session.items.len(), 3, "{:?}", session.items);
+    assert_eq!(
+        client.reload("s1", 256),
+        None,
+        "between the turns of a run another client drives, the window waits"
+    );
+    assert!(!client.unload("s1"), "the run is still under way");
+
+    client.handle(update(
+        "s1",
+        &json!({"sessionUpdate": "_kage/run", "phase": "end", "stopReason": "end_turn"}),
+    ));
+    assert!(
+        client.unload("s1"),
+        "what the run collected goes once it ends"
+    );
+    assert!(client.state().session("s1").unwrap().items.is_empty());
+    assert!(client.reload("s1", 256).is_some());
+}

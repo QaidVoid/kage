@@ -1,7 +1,7 @@
 //! Hands things to the platform: a URL or file to the system's default
-//! app, and an audio clip to whatever plays it. egui draws no player,
-//! so the native build writes a clip to a temp file and opens it, and
-//! the browser build plays it through an audio element.
+//! app, and an audio clip to whatever plays it. The shell draws no
+//! player, so the native build writes a clip to a temp file and opens
+//! it, and the browser build plays it through an audio element.
 
 /// Opens `target`, a URL or a file path, with the system's default app
 /// and does not wait for it.

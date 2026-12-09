@@ -1,0 +1,255 @@
+//! Types into and holds the settings dialog's number steppers.
+//!
+//! The dialog mounts in the headless shell like the real one does, the
+//! engine answers a `_kage/options/list` ask, and the test drives the
+//! pointer and the keyboard through the window's input events.
+
+use std::rc::Rc;
+use std::thread::sleep;
+use std::time::Duration;
+
+use kage_client::{Frame, RequestId};
+use kage_desktop::store::Store;
+use kage_desktop::ui::bridge::AppState;
+use kage_desktop::ui::overlays::Splash;
+use kage_desktop::ui::settings::{STEP_HOLD_DELAY, STEP_REPEAT_PERIOD};
+use kage_desktop::ui::{root_view, theme::theme_for};
+use serde_json::json;
+use smudge::core::app::{App, AppConfig, RepaintMode};
+use smudge::core::geometry::{Point, Rect, Size};
+use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
+use smudge::core::semantics::Role;
+use smudge::core::window::WindowState;
+use smudge::prelude::*;
+
+const OPTION: &str = "compaction_threshold";
+
+fn request(frames: Vec<Frame>, name: &str) -> (RequestId, serde_json::Value) {
+    frames
+        .into_iter()
+        .find_map(|frame| match frame {
+            Frame::Request { id, method, params } if method == name => Some((id, params)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected a {name} request"))
+}
+
+fn set_requests(frames: Vec<Frame>) -> Vec<serde_json::Value> {
+    frames
+        .into_iter()
+        .filter_map(|frame| match frame {
+            Frame::Request { method, params, .. } if method == "_kage/options/set" => Some(params),
+            _ => None,
+        })
+        .collect()
+}
+
+fn fraction_option(value: f64) -> serde_json::Value {
+    json!({"options": [
+        {"name": OPTION, "toml": format!("agents.{OPTION}"),
+         "doc": "Fill this much of the context before compacting.",
+         "kind": "fraction", "default": value, "value": value,
+         "configured": false, "live": true}
+    ]})
+}
+
+fn settings_shell() -> (App, Rc<AppState>) {
+    TextSystem::bundled_only().install();
+    let state = Rc::new(AppState::new(Store::new("/workspace/default", false)));
+    state.refresh();
+    state.refresh_settings();
+    state.splash.set(Splash::Gone);
+    state.welcome_open.set(false);
+    let mounted = Rc::clone(&state);
+    let size = Size::new(1100.0, 760.0);
+    let mut app = App::new(
+        AppConfig {
+            viewport: size,
+            scale: 1.0,
+            clear_color: Color::WHITE,
+            repaint: RepaintMode::Damage,
+        },
+        move || root_view(&mounted),
+    );
+    app.set_window_state(WindowState::default().with_size(size));
+    app.set_theme(theme_for(true));
+    state.settings_open.set(true);
+    state.settings_section.set(1);
+    app.frame();
+    (app, state)
+}
+
+/// Asks for the engine options the way the dialog's nav press does and
+/// answers with `options`, so the agents page renders its steppers.
+fn answer_options(app: &mut App, state: &AppState, options: serde_json::Value) {
+    let frame = {
+        let mut store = state.store.borrow_mut();
+        store.ask_engine_options();
+        let (id, _) = request(store.take_outgoing(), "_kage/options/list");
+        Frame::Success {
+            id,
+            result: options,
+        }
+    };
+    state.store.borrow_mut().absorb(frame);
+    state.refresh_settings();
+    app.frame();
+}
+
+fn spin_button(app: &App, label: &str) -> Rect {
+    app.semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::SpinButton && node.label.as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("missing spin button {label:?}"))
+        .bounds
+}
+
+fn spin_button_value(app: &App, label: &str) -> String {
+    app.semantics_nodes()
+        .into_iter()
+        .find(|node| node.role == Role::SpinButton && node.label.as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("missing spin button {label:?}"))
+        .value
+        .unwrap_or_default()
+}
+
+fn button_beside(app: &App, label: &str, of: Rect) -> Rect {
+    let middle = of.y0 + of.height() / 2.0;
+    app.semantics_nodes()
+        .into_iter()
+        .find(|node| {
+            node.role == Role::Button
+                && node.label.as_deref() == Some(label)
+                && (node.bounds.y0 + node.bounds.height() / 2.0 - middle).abs() < 8.0
+        })
+        .unwrap_or_else(|| panic!("missing button {label:?} beside the stepper"))
+        .bounds
+}
+
+fn press_at(app: &mut App, at: Point) {
+    app.handle_event(InputEvent::PointerMoved { position: at });
+    app.handle_event(InputEvent::PointerDown {
+        position: at,
+        button: PointerButton::Primary,
+    });
+    app.frame();
+}
+
+fn release_at(app: &mut App, at: Point) {
+    app.handle_event(InputEvent::PointerUp {
+        position: at,
+        button: PointerButton::Primary,
+    });
+    app.frame();
+}
+
+fn click_at(app: &mut App, at: Point) {
+    press_at(app, at);
+    release_at(app, at);
+}
+
+/// Presses and releases `which`, holding the platform's command key when
+/// `command` is set: Cmd on macOS and Ctrl elsewhere.
+fn key(app: &mut App, which: Key, command: bool) {
+    let modifiers = Modifiers {
+        control: command && !cfg!(target_os = "macos"),
+        meta: command && cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    app.handle_event(InputEvent::Key(KeyEvent {
+        key: which.clone(),
+        pressed: true,
+        repeat: false,
+        modifiers,
+        text: None,
+    }));
+    app.handle_event(InputEvent::Key(KeyEvent {
+        key: which,
+        pressed: false,
+        repeat: false,
+        modifiers,
+        text: None,
+    }));
+    app.frame();
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for character in text.chars() {
+        key(app, Key::Character(character.to_string()), false);
+    }
+}
+
+fn center(bounds: Rect) -> Point {
+    Point {
+        x: bounds.x0 + bounds.width() / 2.0,
+        y: bounds.y0 + bounds.height() / 2.0,
+    }
+}
+
+#[test]
+fn typing_into_a_stepper_writes_the_engine_option() {
+    let (mut app, state) = settings_shell();
+    answer_options(&mut app, &state, fraction_option(0.7));
+    let field = spin_button(&app, "Compact at");
+    assert!(field.width() > 0.0 && field.height() > 0.0);
+
+    click_at(&mut app, center(field));
+    key(&mut app, Key::Character("a".to_owned()), true);
+    type_text(&mut app, "0.85");
+    key(&mut app, Key::Enter, false);
+
+    let (_, params) = request(
+        state.store.borrow_mut().take_outgoing(),
+        "_kage/options/set",
+    );
+    assert_eq!(params["name"], OPTION);
+    let written = params["value"].as_f64().unwrap();
+    assert!((written - 0.85).abs() < 1e-9, "wrote {written}");
+    assert_eq!(spin_button_value(&app, "Compact at"), "85%");
+}
+
+#[test]
+fn a_stepper_reverts_typing_that_is_no_number() {
+    let (mut app, state) = settings_shell();
+    answer_options(&mut app, &state, fraction_option(0.7));
+    let field = spin_button(&app, "Compact at");
+
+    click_at(&mut app, center(field));
+    key(&mut app, Key::Character("a".to_owned()), true);
+    type_text(&mut app, "not a number");
+    key(&mut app, Key::Enter, false);
+
+    assert!(state.store.borrow_mut().take_outgoing().is_empty());
+    assert_eq!(spin_button_value(&app, "Compact at"), "70%");
+}
+
+#[test]
+fn holding_a_step_button_keeps_stepping_until_release() {
+    let (mut app, state) = settings_shell();
+    answer_options(&mut app, &state, fraction_option(0.7));
+    let field = spin_button(&app, "Compact at");
+    let more = button_beside(&app, "More", field);
+
+    press_at(&mut app, center(more));
+    let first = set_requests(state.store.borrow_mut().take_outgoing());
+    assert_eq!(first.len(), 1, "the press itself steps once");
+    assert!((first[0]["value"].as_f64().unwrap() - 0.75).abs() < 1e-9);
+
+    sleep(STEP_HOLD_DELAY + Duration::from_millis(60));
+    app.frame();
+    let second = set_requests(state.store.borrow_mut().take_outgoing());
+    assert_eq!(second.len(), 1, "the hold delay steps again");
+    assert!((second[0]["value"].as_f64().unwrap() - 0.8).abs() < 1e-9);
+
+    sleep(STEP_REPEAT_PERIOD + Duration::from_millis(40));
+    app.frame();
+    let third = set_requests(state.store.borrow_mut().take_outgoing());
+    assert_eq!(third.len(), 1, "the hold repeats");
+    assert!((third[0]["value"].as_f64().unwrap() - 0.85).abs() < 1e-9);
+
+    release_at(&mut app, center(more));
+    assert!(
+        state.store.borrow_mut().take_outgoing().is_empty(),
+        "releasing a held button must not step once more"
+    );
+}

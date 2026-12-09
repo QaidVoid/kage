@@ -51,6 +51,9 @@ fn capture_request(listener: &TcpListener) -> Value {
             Err(error) => panic!("accept request: {error}"),
         }
     };
+    // On macOS and Windows a socket accepted from a non-blocking listener
+    // is non-blocking too.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();

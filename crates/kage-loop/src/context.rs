@@ -63,6 +63,10 @@ impl TokenBudget {
     }
 }
 
+/// The context window, in tokens, assumed for a model whose window is
+/// unknown.
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
+
 /// Mutable state threaded through one agent run.
 ///
 /// The loop appends to `history` after every turn, updates `budget` from the
@@ -84,7 +88,7 @@ pub struct AgentContext {
     pub workdir: PathBuf,
     /// Effective context window for the active model, in tokens. Used
     /// together with [`crate::LoopConfig::compaction_threshold`] to decide
-    /// when to summarize older turns. Default is 200,000.
+    /// when to summarize older turns. Default is [`DEFAULT_CONTEXT_WINDOW`].
     pub context_window: u64,
     /// Maximum output tokens per turn for the active model. When set,
     /// the loop forwards this on every [`kage_provider::StreamRequest`]
@@ -145,7 +149,7 @@ impl AgentContext {
             model: model.into(),
             system_prompt: system_prompt.into(),
             workdir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            context_window: 200_000,
+            context_window: DEFAULT_CONTEXT_WINDOW,
             max_output_tokens: None,
             thinking_level: None,
             reasoning: kage_core::Reasoning::Unknown,

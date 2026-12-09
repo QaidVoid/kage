@@ -1,108 +1,105 @@
-//! The sidebar: the brand row, the New session and Search controls,
-//! the session list with status badges and relative times, and the
-//! connection footer.
+//! The session list on the left of the window.
 //!
-//! The list carries live sessions first, then the recorded directory
-//! entries no live session holds, each tagged with the project its
-//! working directory names. Rows nest under the session they were
-//! forked from, with guide rails past later siblings. A child agent's
-//! session is reached through its parent's card and the Agents tab,
-//! never listed on its own.
+//! The layout follows the egui sidebar: a brand row with the real mark,
+//! two actions with keycaps, an uppercase `SESSIONS` section, project
+//! groups with folder icons and session rows, and a connection footer
+//! behind a divider. Every row reads its data from shared signals, so a
+//! change to the store refreshes the list without a rebuild of the whole
+//! window.
+//!
+//! A row carries what the egui shell drew: the fork-forest guide rails, an
+//! attention badge or the working cat, the swarm glyph, the relative
+//! time, the unread weight, the child count and the pin. Groups collapse
+//! from their header, the pinned sessions sort first, and archived ones
+//! leave the list. The pure parts are plain functions, so a headless test
+//! can pin them without a window.
 
-use crate::icons::PaintSnapped as _;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use kage_client::Session;
 use kage_client::wire::StopReason;
+use smudge::core::semantics::Role;
+use smudge::core::style::Edges;
+use smudge::core::theme::ColorValue;
+use smudge::core::window::Cursor;
+use smudge::prelude::*;
+use smudge::text::{FontFamily, GenericFamily};
 
-use crate::clock::unix_seconds;
-use crate::store::Store;
-use crate::theme::{
-    FAMILY_BODY_BOLD, FAMILY_BODY_REGULAR, FAMILY_BODY_SEMIBOLD, FAMILY_MONO_REGULAR, FS_2XS,
-    FS_BASE, FS_SM, FS_XS, Palette, R_MD, SP_4, family,
+use super::brand;
+use super::bridge::AppState;
+use super::controls::icon;
+use super::kage_palette::{
+    KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_ACCENT_SOFT, KAGE_DANGER, KAGE_DANGER_SOFT, KAGE_DONE,
+    KAGE_FAINT, KAGE_FILL_HOVER, KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE,
+    KAGE_LINE_STRONG, KAGE_MUTED, KAGE_OK, KAGE_OK_SOFT, KAGE_SELECTED, KAGE_SELECTED_HOVER,
+    KAGE_SIDEBAR, KAGE_WARN,
 };
+use crate::store::plan_review;
 
-const FOOTER_H: f32 = 52.0;
+/// The brand row's version, stamped from the package Cargo manifest.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The brand row: the mark, the wordmark and the version.
-const BRAND_H: f32 = 32.0;
+/// The brand mark's height, in logical pixels.
+pub const BRAND_SIZE: f32 = 22.0;
 
-/// The days from 1970-01-01 to a civil date.
+/// The width of the brand SVG at the sidebar's height, from its view box.
+const BRAND_WIDTH: f32 = BRAND_SIZE * 240.0 / 228.0;
+
+/// The height reserved for the connection footer.
+const FOOTER_HEIGHT: f32 = 52.0;
+
+/// The sidebar's inset around the list and header controls.
+const PANE_INSET: f32 = 8.0;
+
+/// The nav action's height, separate from that of a session row.
+const ACTION_HEIGHT: f32 = 34.0;
+
+/// The horizontal padding the sidebar's rows share.
+pub const PAD_X: f32 = 12.0;
+
+/// Every row's height, as the egui crop draws it.
+pub const ROW_HEIGHT: f32 = 32.0;
+
+/// The gap between a row's leading icon and its label.
+pub const ICON_GAP: f32 = 8.0;
+
+/// The brand glyph kept as a label while the real mark's pixels load.
+pub const BRAND_GLYPH: &str = "\u{25c6}";
+
+/// The list-menu glyph kept for the accessibility label of the list icon.
+pub const LIST_MENU_GLYPH: &str = "\u{2261}";
+
+/// The add glyph kept for the accessibility label of the plus icon.
+pub const ADD_GLYPH: &str = "+";
+
+/// The New session action's keycap.
+pub const NEW_KEYCAP: &str = "Ctrl+N";
+
+/// The Search action's keycap.
+pub const SEARCH_KEYCAP: &str = "Ctrl+K";
+
+/// The section header above the project groups.
+pub const SECTION_TITLE: &str = "SESSIONS";
+
+/// The footer's first line when the store names no link.
+pub const FOOTER_NAME: &str = "replay";
+
+/// The footer's second line when the store names no link.
+pub const FOOTER_DETAIL: &str = "recorded transcript";
+
+/// The engine's version, when the agent reported one.
 #[must_use]
-pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let m = if month <= 2 { month + 9 } else { month - 3 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * i64::from(m) + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+pub fn engine_version(store: &crate::store::Store) -> Option<String> {
+    store
+        .state()
+        .agent
+        .as_ref()
+        .and_then(|agent| agent.version.clone())
 }
 
-/// The Unix seconds of an ISO 8601 timestamp, fractions dropped.
-/// `Z` and numeric offsets in hours and minutes are honored.
-#[must_use]
-pub fn epoch_seconds(iso: &str) -> Option<i64> {
-    let year: i64 = iso.get(0..4)?.parse().ok()?;
-    let month: u32 = iso.get(5..7)?.parse().ok()?;
-    let day: u32 = iso.get(8..10)?.parse().ok()?;
-    let hour: i64 = iso.get(11..13)?.parse().ok()?;
-    let minute: i64 = iso.get(14..16)?.parse().ok()?;
-    let second: i64 = iso.get(17..19)?.parse().ok()?;
-    let rest = iso.get(19..).unwrap_or("");
-    let offset = match rest.chars().next() {
-        Some('+') => -offset_seconds(rest.get(1..)?)?,
-        Some('-') => offset_seconds(rest.get(1..)?)?,
-        _ => 0,
-    };
-    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second + offset)
-}
-
-/// The seconds a `hh:mm` UTC offset stands for.
-fn offset_seconds(rest: &str) -> Option<i64> {
-    let hours: i64 = rest.get(0..2)?.parse().ok()?;
-    let minutes: i64 = rest.get(3..5).and_then(|s| s.parse().ok()).unwrap_or(0);
-    Some(hours * 3_600 + minutes * 60)
-}
-
-/// The relative label the design's session rows carry: now, minutes,
-/// hours or days, halves rounded up like the web client's.
-#[must_use]
-pub fn ago_label(seconds: i64) -> String {
-    let s = seconds.max(0);
-    if s < 45 {
-        "now".to_owned()
-    } else if s < 3_600 {
-        format!("{}m", (s + 30) / 60)
-    } else if s < 86_400 {
-        format!("{}h", (s + 1_800) / 3_600)
-    } else {
-        format!("{}d", (s + 43_200) / 86_400)
-    }
-}
-
-/// The relative label for an ISO 8601 timestamp against `now`.
-#[must_use]
-pub fn ago(iso: Option<&str>, now: i64) -> Option<String> {
-    let updated = epoch_seconds(iso?)?;
-    Some(ago_label(now - updated))
-}
-
-/// The project a working directory names: its last path segment, or
-/// `local` when there is no directory.
-#[must_use]
-pub fn project_name(cwd: Option<&str>) -> String {
-    let Some(cwd) = cwd else {
-        return "local".to_owned();
-    };
-    let trimmed = cwd.trim_end_matches('/');
-    let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
-    if name.is_empty() {
-        "local".to_owned()
-    } else {
-        name.to_owned()
-    }
-}
+/// The note a project group shows before any session exists under it.
+pub const EMPTY_GROUP: &str = "No conversations yet";
 
 /// What a session row leads or badges with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,19 +110,32 @@ pub enum RowState {
     Answer,
     /// A plan waits for review; the row badges Review.
     Review,
-    /// A turn is in flight; the row leads with the working cat.
+    /// A turn is in flight; the row shows the working cat.
     Running,
     /// The last turn stopped in a refusal; the row badges Failed.
     Failed,
-    /// Quiet: the row shows its relative time, or the swarm glyph in
-    /// swarm mode.
+    /// Quiet: the row shows its relative time, or the swarm glyph.
     Idle,
+}
+
+impl RowState {
+    /// The badge text, when the row badges instead of showing a glyph.
+    #[must_use]
+    pub fn badge(self) -> Option<&'static str> {
+        match self {
+            Self::Approve => Some("Approve"),
+            Self::Answer => Some("Answer"),
+            Self::Review => Some("Review"),
+            Self::Failed => Some("Failed"),
+            Self::Running | Self::Idle => None,
+        }
+    }
 }
 
 /// Where session `session` stands, as its sidebar row shows it.
 #[must_use]
 pub fn row_state(session: &Session) -> RowState {
-    if crate::store::plan_review(session).is_some() {
+    if plan_review(session).is_some() {
         RowState::Review
     } else if session
         .permissions
@@ -144,32 +154,68 @@ pub fn row_state(session: &Session) -> RowState {
     }
 }
 
-/// One session row before it lands in the list: the facts the rows
-/// and the project grouping both read.
-#[derive(Debug, Clone)]
-pub struct RowItem {
-    /// The session's id.
+/// One session row of the grouped list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEntry {
+    /// The store's id, used to select the row.
     pub id: String,
-    /// The row's title, or `None` for an untitled one.
-    pub title: Option<String>,
+    /// The title shown in the row.
+    pub title: String,
+    /// The short project name the row groups under.
+    pub project: String,
+    /// The working directory, so a group's plus opens there.
+    pub dir: Option<String>,
     /// ISO 8601 time of the last activity.
     pub updated_at: Option<String>,
     /// What the row leads or badges with.
     pub state: RowState,
     /// Whether the row is the active session.
     pub active: bool,
-    /// The project the row groups under.
-    pub project: String,
-    /// The directory the session works in.
-    pub dir: Option<String>,
-    /// Whether the session works in swarm mode.
-    pub swarm: bool,
     /// Whether it moved since the user last looked.
     pub unread: bool,
+    /// Whether the session works in swarm mode.
+    pub swarm: bool,
     /// The session it was forked from.
     pub parent: Option<String>,
     /// Whether the user pinned it to the top.
     pub pinned: bool,
+}
+
+impl SessionEntry {
+    /// A quiet row for just an id and a title.
+    #[must_use]
+    pub fn plain(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            project: String::new(),
+            dir: None,
+            updated_at: None,
+            state: RowState::Idle,
+            active: false,
+            unread: false,
+            swarm: false,
+            parent: None,
+            pinned: false,
+        }
+    }
+}
+
+/// One project group in the sidebar's session list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionGroup {
+    /// The short project name, as the group header shows it.
+    pub name: String,
+    /// The sessions under this project, in store order.
+    pub entries: Vec<SessionEntry>,
+}
+
+impl SessionGroup {
+    /// The count the group header shows beside its name.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.entries.len()
+    }
 }
 
 /// Where a row sits in the fork forest.
@@ -188,10 +234,8 @@ pub struct Place {
     pub kids: usize,
 }
 
-/// `parents` as a forest: each row is followed by its forks, depth
-/// first. A row whose parent is not in the list is a root. A row in a
-/// cycle emits neither itself nor its cycle, because neither has a
-/// root to hang from.
+/// The fork forest of `parents` and `ids`: each row's depth, guide rails
+/// and child count, in a parent-before-child order.
 #[must_use]
 pub fn forest(parents: &[Option<&str>], ids: &[&str]) -> Vec<Place> {
     fn walk(
@@ -239,72 +283,186 @@ pub fn forest(parents: &[Option<&str>], ids: &[&str]) -> Vec<Place> {
     out
 }
 
-/// The fork forest of `rows`.
+/// Short label for a session's project, used as the group header.
 #[must_use]
-pub fn placed(rows: &[&RowItem]) -> Vec<Place> {
-    let parents: Vec<Option<&str>> = rows.iter().map(|row| row.parent.as_deref()).collect();
-    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-    forest(&parents, &ids)
+pub fn group_name(cwd: Option<&str>, fallback: &str) -> String {
+    cwd.and_then(|dir| {
+        std::path::Path::new(dir)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|name| !name.is_empty())
+    })
+    .unwrap_or(fallback)
+    .to_owned()
 }
 
-/// Whether the session works in swarm mode.
+/// Groups sessions by their project, keeping list order.
 #[must_use]
-pub fn swarm_on(session: &Session) -> bool {
-    session
-        .config_options
-        .iter()
-        .any(|option| option.id == "swarm" && option.current_value == "on")
+pub fn group_sessions(sessions: &[SessionEntry], fallback: &str) -> Vec<SessionGroup> {
+    let mut groups: Vec<SessionGroup> = Vec::new();
+    for entry in sessions {
+        let name = if entry.project.trim().is_empty() {
+            fallback.to_owned()
+        } else {
+            entry.project.clone()
+        };
+        match groups.iter_mut().find(|group| group.name == name) {
+            Some(group) => group.entries.push(entry.clone()),
+            None => groups.push(SessionGroup {
+                name,
+                entries: vec![entry.clone()],
+            }),
+        }
+    }
+    groups
 }
 
-/// The rows the sidebar lists, in the order the design draws them:
-/// pinned first, then newest first, with a live session that has no
-/// time yet counted as the newest.
+/// Whether `entry` is the row marked as selected.
 #[must_use]
-pub fn sidebar_rows(store: &Store) -> Vec<RowItem> {
+pub fn is_selected(entry: &SessionEntry, active: Option<&str>) -> bool {
+    active.is_some_and(|id| id == entry.id)
+}
+
+/// The two lines the footer shows for a link.
+#[must_use]
+pub fn footer_lines(name: &str, detail: &str) -> [String; 2] {
+    let name = if name.trim().is_empty() {
+        FOOTER_NAME
+    } else {
+        name
+    };
+    let detail = if detail.trim().is_empty() {
+        FOOTER_DETAIL
+    } else {
+        detail
+    };
+    [name.to_owned(), detail.to_owned()]
+}
+
+/// The footer's second line for a connection state: the link detail when
+/// connected, else what the link is doing.
+#[must_use]
+pub fn footer_status(state: &crate::transport::State, detail: &str) -> String {
+    use crate::transport::State;
+    match state {
+        State::Connected => detail.to_owned(),
+        State::Connecting => "connecting\u{2026}".to_owned(),
+        State::Reconnecting { .. } => "reconnecting\u{2026}".to_owned(),
+        State::Refused(_) | State::Closed => "not running".to_owned(),
+    }
+}
+
+/// The connection lamp's mood, which its color follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lamp {
+    /// Connected: the success color.
+    Live,
+    /// Connecting or reconnecting: the warning color.
+    Waiting,
+    /// Refused: the danger color.
+    Refused,
+    /// Closed: the faint color.
+    Closed,
+}
+
+/// The lamp a connection state shows.
+#[must_use]
+pub fn connect_lamp(state: &crate::transport::State) -> Lamp {
+    use crate::transport::State;
+    match state {
+        State::Connected => Lamp::Live,
+        State::Connecting | State::Reconnecting { .. } => Lamp::Waiting,
+        State::Refused(_) => Lamp::Refused,
+        State::Closed => Lamp::Closed,
+    }
+}
+
+/// The relative label a session row carries: now, minutes, hours or days,
+/// halves rounded up like the web client's.
+#[must_use]
+pub fn ago_label(seconds: i64) -> String {
+    let s = seconds.max(0);
+    if s < 45 {
+        "now".to_owned()
+    } else if s < 3_600 {
+        format!("{}m", (s + 30) / 60)
+    } else if s < 86_400 {
+        format!("{}h", (s + 1_800) / 3_600)
+    } else {
+        format!("{}d", (s + 43_200) / 86_400)
+    }
+}
+
+/// The relative label for an ISO 8601 timestamp against `now`, or `None`
+/// when the time is missing or unreadable.
+#[must_use]
+pub fn ago(iso: Option<&str>, now: i64) -> Option<String> {
+    let updated = chrono::DateTime::parse_from_rfc3339(iso?).ok()?.timestamp();
+    Some(ago_label(now - updated))
+}
+
+/// The rows the sidebar lists: every root session and every recorded one,
+/// archived sessions left out, pinned first and then newest first.
+///
+/// A live session with no timestamp counts as the newest, as in the egui
+/// shell.
+#[must_use]
+pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
     let state = store.state();
-    let mut items: Vec<RowItem> = Vec::new();
+    let prefs = store.prefs();
+    let mut items: Vec<SessionEntry> = Vec::new();
     for (id, session) in state.sessions.iter().filter(|(_, s)| s.parent.is_none()) {
-        items.push(RowItem {
+        items.push(SessionEntry {
             id: id.clone(),
-            title: Some(store.display_title(id)),
+            title: store.display_title(id),
+            project: group_name(session.cwd.as_deref(), "local"),
+            dir: session.cwd.clone(),
             updated_at: session.updated_at.clone(),
             state: row_state(session),
             active: store.active_id() == Some(id.as_str()),
-            project: project_name(session.cwd.as_deref()),
-            dir: session.cwd.clone(),
-            swarm: swarm_on(session),
             unread: store.is_unread(id),
+            swarm: session
+                .config_options
+                .iter()
+                .any(|option| option.id == "swarm" && option.current_value == "on"),
             parent: store.fork_parent(id).map(str::to_owned),
-            pinned: store.prefs().pinned.contains(id),
+            pinned: prefs.pinned.contains(id),
         });
     }
     for info in &state.directory {
         if state.sessions.contains_key(&info.session_id) {
             continue;
         }
-        items.push(RowItem {
+        items.push(SessionEntry {
             id: info.session_id.clone(),
-            title: info.title.clone(),
+            title: info
+                .title
+                .clone()
+                .unwrap_or_else(|| "untitled session".to_owned()),
+            project: group_name(Some(&info.cwd), "local"),
+            dir: Some(info.cwd.clone()),
             updated_at: info.updated_at.clone(),
             state: RowState::Idle,
             active: store.active_id() == Some(info.session_id.as_str()),
-            project: project_name(Some(&info.cwd)),
-            dir: Some(info.cwd.clone()),
-            swarm: false,
             unread: false,
+            swarm: false,
             parent: store.fork_parent(&info.session_id).map(str::to_owned),
-            pinned: store.prefs().pinned.contains(&info.session_id),
+            pinned: prefs.pinned.contains(&info.session_id),
         });
     }
     // Archived sessions leave the list until restored.
-    items.retain(|item| !store.prefs().archived.contains(&item.id));
+    items.retain(|item| !prefs.archived.contains(&item.id));
     items.sort_by_key(|item| {
         (
             !item.pinned,
             std::cmp::Reverse(
                 item.updated_at
                     .as_deref()
-                    .and_then(epoch_seconds)
+                    .and_then(|iso| {
+                        chrono::DateTime::parse_from_rfc3339(iso)
+                            .ok()
+                            .map(|at| at.timestamp())
+                    })
                     .unwrap_or(i64::MAX),
             ),
         )
@@ -312,1023 +470,755 @@ pub fn sidebar_rows(store: &Store) -> Vec<RowItem> {
     items
 }
 
-/// The rows `query` keeps: the title and the project both match, case
-/// insensitively, and an empty query keeps every row.
-#[must_use]
-pub fn filter_rows(rows: &[RowItem], query: &str) -> Vec<RowItem> {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
-        return rows.to_vec();
-    }
-    rows.iter()
-        .filter(|row| {
-            let title = row.title.as_deref().unwrap_or("untitled session");
-            format!("{title} {}", row.project)
-                .to_lowercase()
-                .contains(&needle)
+/// A small bordered label used for the shortcut keycaps, each `+` drawn
+/// as a space the way the keys read.
+fn keycap(text: &'static str) -> impl IntoElement {
+    row()
+        .padding_xy(Size {
+            width: 5.0,
+            height: 1.0,
         })
-        .cloned()
-        .collect()
-}
-
-/// The projects `rows` group under, in first-seen order, each with the
-/// rows under it.
-#[must_use]
-pub fn project_groups(rows: &[RowItem]) -> Vec<(String, Vec<RowItem>)> {
-    let mut groups: Vec<(String, Vec<RowItem>)> = Vec::new();
-    for row in rows {
-        if let Some(group) = groups.iter_mut().find(|(name, _)| *name == row.project) {
-            group.1.push(row.clone());
-        } else {
-            groups.push((row.project.clone(), vec![row.clone()]));
-        }
-    }
-    groups
-}
-
-/// The connection footer's two lines: the link's name, and the state
-/// the transport stands in.
-#[must_use]
-pub fn connect_lines(store: &Store) -> (String, String) {
-    let link = store.link();
-    let status = match store.connect() {
-        crate::transport::State::Connected => link.detail.clone(),
-        crate::transport::State::Connecting => "connecting\u{2026}".to_owned(),
-        crate::transport::State::Reconnecting { .. } => "reconnecting\u{2026}".to_owned(),
-        crate::transport::State::Refused(_) | crate::transport::State::Closed => {
-            "not running".to_owned()
-        }
-    };
-    (link.name.to_owned(), status)
-}
-
-/// The connection lamp's color, and whether it carries a soft halo.
-#[must_use]
-pub fn connect_dot(palette: &Palette, store: &Store) -> (egui::Color32, bool) {
-    match store.connect() {
-        crate::transport::State::Connected => (palette.ok, true),
-        crate::transport::State::Connecting | crate::transport::State::Reconnecting { .. } => {
-            (palette.warn, false)
-        }
-        crate::transport::State::Refused(_) => (palette.danger, false),
-        crate::transport::State::Closed => (palette.faint, false),
-    }
-}
-
-/// What the sidebar asks the shell to carry out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SidebarEvent {
-    /// Open a new session in `dir`, or the shell's own when `None`.
-    NewSession(Option<String>),
-    /// Make `id` the active session.
-    Activate(String),
-    /// Open the command palette.
-    OpenPalette,
-    /// Open the settings page.
-    OpenSettings,
-    /// Collapse the sidebar.
-    Collapse,
-    /// Toggle the project grouping.
-    ToggleGrouping,
-}
-
-/// The sidebar's state: the search query and the collapsed projects.
-#[derive(Debug, Default)]
-pub struct Sidebar {
-    /// The query the list narrows over.
-    query: String,
-    /// The projects whose groups are collapsed, keyed by name.
-    collapsed: BTreeSet<String>,
-}
-
-impl Sidebar {
-    /// A closed sidebar over an empty query.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The query the list narrows over.
-    pub fn query(&mut self) -> &mut String {
-        &mut self.query
-    }
-
-    /// Whether `project`'s group is collapsed.
-    #[must_use]
-    pub fn collapsed(&self, project: &str) -> bool {
-        self.collapsed.contains(project)
-    }
-
-    /// Collapses or opens `project`'s group.
-    pub fn toggle_project(&mut self, project: &str) {
-        if !self.collapsed.remove(project) {
-            self.collapsed.insert(project.to_owned());
-        }
-    }
-}
-
-/// Draws the sidebar and reports what its controls asked for.
-pub fn show(ui: &mut egui::Ui, sidebar: &mut Sidebar, store: &Store) -> Vec<SidebarEvent> {
-    let rows = sidebar_rows(store);
-    let grouped = store.prefs().group_by_project;
-    let (name, status) = connect_lines(store);
-    let palette = Palette::active_of(ui.ctx());
-    let (dot, halo) = connect_dot(palette, store);
-    let version = store
-        .state()
-        .agent
-        .as_ref()
-        .and_then(|agent| agent.version.clone());
-    show_rows(
-        ui,
-        sidebar,
-        &rows,
-        grouped,
-        (&name, &status, dot, halo),
-        version.as_deref(),
-    )
-}
-
-/// Draws the sidebar over `rows`, which the caller read from the store
-/// once. The panel draws the sidebar twice while narrow, so the rows
-/// ride in as data rather than being read per draw.
-pub fn show_rows(
-    ui: &mut egui::Ui,
-    sidebar: &mut Sidebar,
-    rows: &[RowItem],
-    grouped: bool,
-    link: (&str, &str, egui::Color32, bool),
-    version: Option<&str>,
-) -> Vec<SidebarEvent> {
-    let palette = Palette::active_of(ui.ctx());
-    let mut events = Vec::new();
-    let now = unix_seconds();
-
-    let (name, status, dot, halo) = link;
-    ui.vertical(|ui| {
-        ui.set_width(ui.available_width());
-        brand_row(ui, version, &mut events);
-        ui.add_space(4.0);
-        nav_rows(ui, &mut events);
-        ui.add_space(16.0);
-        list_header(ui, grouped, &mut events);
-        list_body(ui, sidebar, rows, grouped, now, &mut events);
-        connect_footer(ui, palette, name, status, dot, halo, &mut events);
-    });
-    events
-}
-
-/// The brand row: the nekomata mark, the wordmark, the engine version
-/// and the collapse control.
-fn brand_row(ui: &mut egui::Ui, version: Option<&str>, events: &mut Vec<SidebarEvent>) {
-    let palette = Palette::active_of(ui.ctx());
-    let (rect, _) = ui.allocate_at_least(
-        egui::vec2(ui.available_width(), BRAND_H),
-        egui::Sense::hover(),
-    );
-    let mark = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 6.0, rect.center().y - 11.0),
-        crate::ui::mark::size(22.0),
-    );
-    crate::ui::mark::paint(ui, mark);
-    let wordmark = line_at(
-        ui,
-        mark.right() + 9.0,
-        rect.center().y,
-        "kage",
-        egui::FontId::new(15.0, family(FAMILY_BODY_BOLD)),
-        palette.ink_strong,
-    );
-    if let Some(version) = version {
-        line_at(
-            ui,
-            wordmark.right() + 9.0,
-            rect.center().y,
-            version,
-            egui::FontId::new(FS_XS, family(FAMILY_MONO_REGULAR)),
-            palette.faint,
-        );
-    }
-    let collapse = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - 16.0, rect.center().y),
-        egui::vec2(28.0, 28.0),
-    );
-    let tip = "Collapse sidebar (Ctrl \\)";
-    if ghost_icon(ui, collapse, crate::icons::Icon::PanelLeft, tip, palette).clicked() {
-        events.push(SidebarEvent::Collapse);
-    }
-}
-
-/// Paints `text` with its line centered on `mid` the way the reference
-/// centers a line, its left edge at `x`. Gives back the line's rect.
-fn line_at(
-    ui: &egui::Ui,
-    x: f32,
-    mid: f32,
-    text: &str,
-    font: egui::FontId,
-    color: egui::Color32,
-) -> egui::Rect {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let y = crate::theme::line_y(mid, 0.0, &galley);
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(x, y),
-        egui::vec2(galley.size().x.ceil(), galley.size().y),
-    );
-    ui.painter().galley(rect.min, galley, color);
-    rect
-}
-
-/// The New session and Search nav rows.
-fn nav_rows(ui: &mut egui::Ui, events: &mut Vec<SidebarEvent>) {
-    let palette = Palette::active_of(ui.ctx());
-    ui.spacing_mut().item_spacing.y = 1.0;
-    if nav_row(
-        ui,
-        palette,
-        crate::icons::Icon::SquarePen,
-        "New session",
-        "Ctrl N",
-    ) {
-        events.push(SidebarEvent::NewSession(None));
-    }
-    if nav_row(ui, palette, crate::icons::Icon::Search, "Search", "Ctrl K") {
-        events.push(SidebarEvent::OpenPalette);
-    }
-}
-
-/// One full-width nav row: the icon, the label and the shortcut chip.
-/// Reports whether it was clicked.
-fn nav_row(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    icon: crate::icons::Icon,
-    label: &str,
-    keys: &str,
-) -> bool {
-    let (rect, response) =
-        ui.allocate_at_least(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, egui::CornerRadius::same(R_MD as u8), palette.hover);
-    }
-    let icon_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 8.0 + 8.0, rect.center().y),
-        egui::vec2(16.0, 16.0),
-    );
-    crate::icons::themed_image(icon, 16.0, palette.ink).paint_snapped(ui, icon_rect);
-    line_at(
-        ui,
-        rect.left() + 8.0 + 16.0 + 10.0,
-        rect.center().y,
-        label,
-        egui::FontId::new(FS_BASE, family(FAMILY_BODY_REGULAR)),
-        palette.ink,
-    );
-    // The reference's key cap, 8px in from the row's end.
-    crate::ui::palette::paint_kbd(
-        ui,
-        egui::pos2(
-            rect.right() - 8.0,
-            crate::theme::snap(rect.center().y - 9.0),
-        ),
-        keys,
-        palette,
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    response.clicked()
-}
-
-/// The list header: the SESSIONS label and the grouping toggle.
-fn list_header(ui: &mut egui::Ui, grouped: bool, events: &mut Vec<SidebarEvent>) {
-    let palette = Palette::active_of(ui.ctx());
-    // One 20px row, the toggle's height, the label's line centered on it.
-    let (row, label) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
-    label.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "SESSIONS"));
-    let galley = ui.painter().layout_no_wrap(
-        "SESSIONS".to_owned(),
-        egui::FontId::new(FS_XS, family(FAMILY_BODY_SEMIBOLD)),
-        palette.faint,
-    );
-    // The row sits on whole pixels in the reference, whose layout rounds
-    // the label's half-pixel offset up.
-    let line = crate::theme::line_h(FS_XS);
-    let line_top = row.top() + ((row.height() - line) / 2.0).round();
-    let y = crate::theme::line_y(line_top, line, &galley);
-    ui.painter()
-        .galley(egui::pos2(row.left() + 8.0, y), galley, palette.faint);
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(row.right() - 20.0, row.top()),
-        egui::vec2(20.0, 20.0),
-    );
-    let response = ui
-        .interact(
-            rect,
-            ui.id().with("sessions-grouping"),
-            egui::Sense::click(),
+        .border(1.0)
+        .border_color(KAGE_LINE)
+        .corner_radius(RadiusToken::SMALL)
+        .child(
+            label(text.replace('+', " "))
+                .family(FontFamily::from(GenericFamily::Monospace))
+                .text_size(10.0)
+                .text_color(KAGE_FAINT),
         )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if grouped {
-            "Show as one list"
-        } else {
-            "Group by project"
-        });
-    let glyph = if grouped {
-        crate::icons::Icon::List
-    } else {
-        crate::icons::Icon::Folder
+}
+
+/// An icon with a ghost hit target, sized independently of its glyph.
+fn icon_button(
+    name: &'static str,
+    label: impl Into<smudge::core::element::Value<String>>,
+    size: f32,
+    glyph: f32,
+    tint: ColorToken,
+) -> Element<Panel> {
+    panel()
+        .width(px(size))
+        .height(px(size))
+        .shrink(0.0)
+        .align_items(Align::Center)
+        .justify_content(Justify::Center)
+        .corner_radius(8.0)
+        .hover(|patch| patch.background(KAGE_FILL_HOVER))
+        .child(icon(name, glyph, move || tint))
+        .focusable()
+        .role(Role::Button)
+        .accessible_label(label)
+}
+
+/// The bundled SVG, at the same proportions as the wordmark's original cat.
+fn brand_mark() -> impl IntoElement {
+    let source = brand::mark_image_at(BRAND_WIDTH);
+    image(move || source.image())
+        .width(px(BRAND_WIDTH))
+        .height(px(BRAND_SIZE))
+        .shrink(0.0)
+}
+
+/// The attention badge of a row, in its tone.
+fn state_badge(state: RowState, text: &'static str) -> Element<Panel> {
+    let (ink, fill) = match state {
+        RowState::Failed => (KAGE_DANGER, KAGE_DANGER_SOFT),
+        RowState::Answer => (KAGE_ACCENT, KAGE_ACCENT_SOFT),
+        _ => (KAGE_OK, KAGE_OK_SOFT),
     };
-    crate::icons::themed_image(glyph, 13.0, palette.faint).paint_snapped(
-        ui,
-        egui::Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0)),
-    );
-    if response.clicked() {
-        events.push(SidebarEvent::ToggleGrouping);
-    }
-    ui.add_space(4.0);
-}
-
-/// The list body: groups under project rows, or one flat list.
-fn list_body(
-    ui: &mut egui::Ui,
-    sidebar: &mut Sidebar,
-    rows: &[RowItem],
-    grouped: bool,
-    now: i64,
-    events: &mut Vec<SidebarEvent>,
-) {
-    let palette = Palette::active_of(ui.ctx());
-    let filtered = filter_rows(rows, &sidebar.query().clone());
-    // The footer sits on the window's bottom edge, as the reference
-    // pins it; the panel's own rect can run a pixel past the window.
-    let bottom = ui.ctx().content_rect().bottom() - SP_4;
-    let body_height =
-        (bottom - ui.cursor().top() - (FOOTER_H - SP_4) - ui.spacing().item_spacing.y).max(0.0);
-    egui::ScrollArea::vertical()
-        .max_height(body_height)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if grouped {
-                let groups = project_groups(&filtered);
-                let shown: usize = groups
-                    .iter()
-                    .filter(|(project, _)| !sidebar.collapsed(project))
-                    .map(|(_, members)| members.len().max(1))
-                    .sum();
-                let content = groups.len() as f32 * (PROJECT_ROW_H + 4.0) + shown as f32 * 32.0;
-                let head_h = if content <= body_height {
-                    PROJECT_ROW_H
-                } else {
-                    PROJECT_ROW_SHRUNK_H
-                };
-                for (project, members) in groups {
-                    project_row(ui, sidebar, palette, &project, &members, head_h, events);
-                    if sidebar.collapsed(&project) {
-                        continue;
-                    }
-                    if members.is_empty() {
-                        ui.label(
-                            egui::RichText::new("No conversations yet")
-                                .size(FS_SM)
-                                .color(palette.faint),
-                        );
-                        continue;
-                    }
-                    let refs: Vec<&RowItem> = members.iter().collect();
-                    for place in placed(&refs) {
-                        session_row(ui, palette, &members[place.ix], &place, true, now, events);
-                    }
-                }
-            } else {
-                let refs: Vec<&RowItem> = filtered.iter().collect();
-                for place in placed(&refs) {
-                    session_row(ui, palette, &filtered[place.ix], &place, false, now, events);
-                }
-            }
-        });
-}
-
-/// One project group row, with its count and its new-session control.
-fn project_row(
-    ui: &mut egui::Ui,
-    sidebar: &mut Sidebar,
-    palette: &Palette,
-    project: &str,
-    members: &[RowItem],
-    height: f32,
-    events: &mut Vec<SidebarEvent>,
-) {
-    let open = !sidebar.collapsed(project);
-    let dir = members.iter().find_map(|item| item.dir.clone());
-    ui.add_space(4.0);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::click(),
-    );
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let plus = egui::Rect::from_min_size(
-        egui::pos2(rect.right() - 8.0 - 22.0, rect.center().y - 11.0),
-        egui::vec2(22.0, 22.0),
-    );
-    let plus_response = dir.as_ref().map(|_| {
-        ui.interact(
-            plus,
-            ui.id().with(("project-add", project)),
-            egui::Sense::click(),
+    row()
+        .height(px(18.0))
+        .align_items(Align::Center)
+        .padding_xy(Size::new(6.0, 0.0))
+        .background(fill)
+        .corner_radius(9.0)
+        .child(
+            label(text)
+                .text_size(11.0)
+                .weight(FontWeight::SEMI_BOLD)
+                .text_color(ink),
         )
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("New session")
-    });
-    let plus_hovered = plus_response.as_ref().is_some_and(egui::Response::hovered);
-    let hovered = response.hovered() || plus_hovered;
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(R_MD as u8), palette.hover);
+}
+
+/// The trailing badge, working cat, swarm glyph or time, then the pin.
+fn row_trail(entry: &SessionEntry, now: i64) -> AnyElement {
+    let mut trail = row()
+        .align_items(Align::Center)
+        .shrink(0.0)
+        .gap(Size::new(8.0, 0.0));
+    if let Some(badge) = entry.state.badge() {
+        trail = trail.child(state_badge(entry.state, badge));
+    } else if entry.state == RowState::Running {
+        trail = trail.child(brand::working_mark(14.0));
+    } else if entry.swarm {
+        trail = trail.child(icon("waypoints", 12.0, || KAGE_DONE));
+    } else if let Some(when) = ago(entry.updated_at.as_deref(), now) {
+        trail = trail.child(label(when).text_size(12.0).text_color(KAGE_FAINT));
     }
-    let ink = if hovered { palette.ink } else { palette.muted };
-    let mid = rect.center().y;
-    let folder = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 8.0, mid - 7.0),
-        egui::vec2(14.0, 14.0),
-    );
-    let glyph = if open {
-        crate::icons::Icon::FolderOpen
-    } else {
-        crate::icons::Icon::Folder
-    };
-    crate::icons::themed_image(glyph, 14.0, palette.muted).paint_snapped(ui, folder);
-    let mut right = if dir.is_some() {
-        plus.left() - 8.0
-    } else {
-        rect.right() - 8.0
-    };
-    if !members.is_empty() {
-        let count = ui.painter().layout_no_wrap(
-            members.len().to_string(),
-            egui::FontId::new(FS_XS, family(FAMILY_BODY_REGULAR)),
-            palette.faint,
-        );
-        let left = right - count.size().x.ceil();
-        ui.painter().galley(
-            egui::pos2(left, crate::theme::line_y(mid, 0.0, &count)),
-            count,
-            palette.faint,
-        );
-        right = left - 8.0;
+    if entry.pinned {
+        trail = trail.child(icon("pin", 11.0, || KAGE_FAINT));
     }
-    let name_left = folder.right() + 8.0;
-    let name = crate::ui::transcript::head::one_line(
-        ui,
-        project.to_owned(),
-        egui::TextFormat::simple(egui::FontId::new(FS_SM, family(FAMILY_BODY_REGULAR)), ink),
-        right - name_left,
-    );
-    let y = crate::theme::line_y(mid, 0.0, &name);
-    ui.painter().galley(egui::pos2(name_left, y), name, ink);
-    if let Some(add) = &plus_response {
-        if add.hovered() {
-            ui.painter().rect_filled(
-                plus,
-                egui::CornerRadius::same(R_MD as u8),
-                palette.fill_hover,
-            );
-        }
-        let tint = if add.hovered() {
-            palette.ink
+    trail.into_any()
+}
+
+/// The fork guides left of a row: a rail per depth, with the elbow at the
+/// row's own depth.
+fn fork_guides(place: &Place, selected: bool) -> AnyElement {
+    let mut guides = row().height(pct(100.0));
+    for depth in 1..=place.depth {
+        let rail = place.rails.get(depth).copied().unwrap_or(false);
+        let glyph = if depth == place.depth {
+            "\u{2514}"
+        } else if rail {
+            "\u{2502}"
         } else {
-            palette.faint
+            " "
         };
-        crate::icons::themed_image(crate::icons::Icon::Plus, 13.0, tint).paint_snapped(
-            ui,
-            egui::Rect::from_center_size(plus.center(), egui::vec2(13.0, 13.0)),
+        guides = guides.child(
+            panel()
+                .width(px(16.0))
+                .height(pct(100.0))
+                .align_items(Align::Center)
+                .child(label(glyph).text_size(10.0).text_color(
+                    if selected && depth == place.depth {
+                        KAGE_ACCENT_BD
+                    } else {
+                        KAGE_LINE_STRONG
+                    },
+                )),
         );
     }
-    match (plus_response, dir) {
-        (Some(add), Some(dir)) if add.clicked() => {
-            events.push(SidebarEvent::NewSession(Some(dir)));
-        }
-        _ if response.clicked() => sidebar.toggle_project(project),
-        _ => {}
-    }
+    guides.into_any()
 }
 
-/// A project header's height, as the reference declares it.
-const PROJECT_ROW_H: f32 = 32.0;
-/// A project header's height once the list overflows: the reference's
-/// flex list shrinks the header down to its 22px plus button.
-const PROJECT_ROW_SHRUNK_H: f32 = 22.0;
-
-/// One session row: title, then the attention badge, the working cat
-/// or the swarm glyph, else the relative time. An unread row reads
-/// bold.
+/// One session row: the fork guides, the title, the child count and the
+/// trail. An unread row reads in the semibold weight; the active one takes
+/// the selected fill.
 fn session_row(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    item: &RowItem,
+    entry: &SessionEntry,
     place: &Place,
     grouped: bool,
     now: i64,
-    events: &mut Vec<SidebarEvent>,
-) {
-    let base = if grouped { 32.0 } else { 8.0 };
-    let indent = base + place.depth as f32 * 16.0;
-    let fg = if item.active {
-        palette.ink_strong
+    on_press: impl Fn() + 'static,
+) -> AnyElement {
+    let base: f32 = if grouped { 32.0 } else { 8.0 };
+    let selected = entry.active;
+    let hovered = RwSignal::new(false);
+    let title_hovered = hovered.clone();
+    let weight = if entry.unread && !selected {
+        FontWeight::SEMI_BOLD
     } else {
-        palette.muted
+        FontWeight::NORMAL
     };
-    let title = item
-        .title
-        .clone()
-        .unwrap_or_else(|| "untitled session".to_owned());
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = match (item.active, response.hovered()) {
-        (true, false) => Some(palette.selected),
-        (true, true) => Some(palette.selected_hover),
-        (false, true) => Some(palette.hover),
-        (false, false) => None,
-    };
-    if let Some(fill) = fill {
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(R_MD as u8), fill);
+    let mut kids = row()
+        .align_items(Align::Center)
+        .shrink(0.0)
+        .gap(Size::new(2.0, 0.0));
+    if place.kids > 0 {
+        kids = kids.child(icon("git-branch", 11.0, || KAGE_FAINT)).child(
+            label(place.kids.to_string())
+                .family(FontFamily::from(GenericFamily::Monospace))
+                .text_size(10.5)
+                .text_color(KAGE_FAINT),
+        );
     }
-    let fg = if response.hovered() && !item.active {
-        palette.ink
-    } else {
-        fg
-    };
-    // The fork guides: a rail per depth, with the elbow at the row's
-    // own depth.
-    for depth in 1..=place.depth {
-        let left = rect.left() + base - 14.0 + (depth - 1) as f32 * 16.0;
-        if depth < place.depth {
-            if place.rails.get(depth).copied().unwrap_or(false) {
-                ui.painter().vline(
-                    left + 6.0,
-                    egui::Rangef::new(rect.top(), rect.bottom()),
-                    egui::Stroke::new(1.0, palette.line_strong),
-                );
-            }
+    row()
+        .width(pct(100.0))
+        .height(px(ROW_HEIGHT))
+        .align_items(Align::Center)
+        .padding_edges(Edges {
+            top: 0.0,
+            right: PANE_INSET,
+            bottom: 0.0,
+            left: base,
+        })
+        .corner_radius(8.0)
+        .background(if selected {
+            ColorValue::from(KAGE_SELECTED)
+        } else {
+            ColorValue::from(Color::TRANSPARENT)
+        })
+        .hover(|patch| {
+            patch.background(if selected {
+                KAGE_SELECTED_HOVER
+            } else {
+                KAGE_HOVER
+            })
+        })
+        .on_hover(move |is_hovered| hovered.set(is_hovered))
+        .child(fork_guides(place, selected))
+        .child(
+            label(entry.title.clone())
+                .grow(1.0)
+                .min_width(px(0.0))
+                .text_size(13.0)
+                .weight(weight)
+                .text_color(move || {
+                    ColorValue::from(if selected {
+                        KAGE_INK_STRONG
+                    } else if title_hovered.get() {
+                        KAGE_INK
+                    } else {
+                        KAGE_MUTED
+                    })
+                })
+                .max_lines(Some(1)),
+        )
+        .child(kids)
+        .child(row_trail(entry, now))
+        .focusable()
+        .role(Role::Button)
+        .accessible_label(entry.title.clone())
+        .accessible_selected(selected)
+        .cursor(Cursor::Pointer)
+        .on_press(on_press)
+        .into_any()
+}
+
+/// One entry of the sidebar's session list.
+#[derive(Clone, Debug)]
+enum ListItem {
+    /// A project group's header, with the folder its new sessions open in.
+    Header {
+        name: String,
+        count: usize,
+        dir: Option<String>,
+    },
+    /// The note under an open group without sessions.
+    Empty,
+    /// A session row, with the time its relative age is told from.
+    Row {
+        entry: SessionEntry,
+        place: Place,
+        grouped: bool,
+        now: i64,
+    },
+}
+
+/// What the list keys an item by. A row's key moves whenever anything it
+/// draws does, so the list rebuilds the row then and keeps it otherwise.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ListKey {
+    Header(String, usize, Option<String>),
+    Empty,
+    Row(String, String),
+}
+
+impl ListItem {
+    fn key(&self) -> ListKey {
+        match self {
+            Self::Header { name, count, dir } => ListKey::Header(name.clone(), *count, dir.clone()),
+            Self::Empty => ListKey::Empty,
+            Self::Row {
+                entry,
+                place,
+                grouped,
+                now,
+            } => ListKey::Row(
+                entry.id.clone(),
+                format!(
+                    "{entry:?}{place:?}{grouped}{:?}",
+                    ago(entry.updated_at.as_deref(), *now)
+                ),
+            ),
+        }
+    }
+}
+
+/// The sidebar's list: each group's header while grouping, then, unless
+/// the group is collapsed, its rows in fork order or the empty note.
+fn list_items(
+    groups: Vec<SessionGroup>,
+    grouped: bool,
+    collapsed: &BTreeSet<String>,
+    now: i64,
+) -> Rc<[ListItem]> {
+    let mut items = Vec::new();
+    for group in groups {
+        if grouped {
+            items.push(ListItem::Header {
+                name: group.name.clone(),
+                count: group.count(),
+                dir: group.entries.iter().find_map(|entry| entry.dir.clone()),
+            });
+        }
+        if collapsed.contains(&group.name) {
             continue;
         }
-        let color = if item.active {
-            palette.accent_bd
-        } else {
-            palette.line_strong
-        };
-        ui.painter().hline(
-            egui::Rangef::new(left, left + 9.0),
-            rect.center().y,
-            egui::Stroke::new(1.0, color),
-        );
-        ui.painter().vline(
-            left,
-            egui::Rangef::new(rect.top(), rect.center().y),
-            egui::Stroke::new(1.0, palette.line_strong),
-        );
-        if !place.last {
-            ui.painter().vline(
-                left,
-                egui::Rangef::new(rect.center().y, rect.bottom()),
-                egui::Stroke::new(1.0, palette.line_strong),
-            );
+        if group.entries.is_empty() {
+            items.push(ListItem::Empty);
         }
-    }
-    let mid = rect.center().y;
-    let mut right = rect.right() - 8.0;
-    if item.pinned {
-        let pin =
-            egui::Rect::from_min_size(egui::pos2(right - 11.0, mid - 5.5), egui::vec2(11.0, 11.0));
-        crate::icons::themed_image(crate::icons::Icon::Pin, 11.0, palette.faint)
-            .paint_snapped(ui, pin);
-        right = pin.left() - 8.0;
-    }
-    let badge = match item.state {
-        RowState::Approve => Some(("Approve", palette.ok, palette.ok_soft)),
-        RowState::Answer => Some(("Answer", palette.accent, palette.accent_soft)),
-        RowState::Review => Some(("Review", palette.ok, palette.ok_soft)),
-        RowState::Failed => Some(("Failed", palette.danger, palette.danger_soft)),
-        _ => None,
-    };
-    if let Some((label, fg, bg)) = badge {
-        let galley = ui.painter().layout_no_wrap(
-            label.to_owned(),
-            egui::FontId::new(FS_2XS, family(FAMILY_BODY_SEMIBOLD)),
-            fg,
-        );
-        let pill = egui::Rect::from_min_size(
-            egui::pos2(right - galley.size().x - 12.0, mid - 9.0),
-            egui::vec2(galley.size().x + 12.0, 18.0),
-        );
-        ui.painter()
-            .rect_filled(pill, egui::CornerRadius::same(9), bg);
-        ui.painter()
-            .galley(pill.center() - galley.size() / 2.0, galley, fg);
-        right = pill.left() - 8.0;
-    } else if item.state == RowState::Running {
-        let at =
-            egui::Rect::from_min_size(egui::pos2(right - 14.0, mid - 7.0), egui::vec2(14.0, 14.0));
-        crate::ui::mark::working(ui, at, crate::clock::epoch());
-        right = at.left() - 8.0;
-    } else if item.swarm {
-        let at =
-            egui::Rect::from_min_size(egui::pos2(right - 12.0, mid - 6.0), egui::vec2(12.0, 12.0));
-        crate::icons::themed_image(crate::icons::Icon::Waypoints, 12.0, palette.done)
-            .paint_snapped(ui, at);
-        right = at.left() - 8.0;
-    } else if let Some(when) = ago(item.updated_at.as_deref(), now) {
-        let galley = ui.painter().layout_no_wrap(
-            when,
-            egui::FontId::new(FS_XS, family(FAMILY_BODY_REGULAR)),
-            palette.faint,
-        );
-        let left = right - galley.size().x.ceil();
-        ui.painter().galley(
-            egui::pos2(left, crate::theme::line_y(mid, 0.0, &galley)),
-            galley,
-            palette.faint,
-        );
-        right = left - 8.0;
-    }
-    if place.kids > 0 {
-        let count = ui.painter().layout_no_wrap(
-            place.kids.to_string(),
-            egui::FontId::new(10.5, family(FAMILY_MONO_REGULAR)),
-            palette.faint,
-        );
-        let left = right - count.size().x.ceil();
-        ui.painter().galley(
-            egui::pos2(left, crate::theme::line_y(mid, 0.0, &count)),
-            count,
-            palette.faint,
-        );
-        let icon = egui::Rect::from_min_size(
-            egui::pos2(left - 2.0 - 11.0, mid - 5.5),
-            egui::vec2(11.0, 11.0),
-        );
-        crate::icons::themed_image(crate::icons::Icon::GitBranch, 11.0, palette.faint)
-            .paint_snapped(ui, icon);
-        right = icon.left() - 8.0;
-    }
-    let face = if item.unread && !item.active {
-        family(FAMILY_BODY_SEMIBOLD)
-    } else {
-        family(FAMILY_BODY_REGULAR)
-    };
-    let title_galley = crate::ui::transcript::head::one_line(
-        ui,
-        title,
-        egui::TextFormat::simple(egui::FontId::new(FS_SM, face), fg),
-        right - rect.left() - indent,
-    );
-    let title_y = crate::theme::line_y(mid, 0.0, &title_galley);
-    ui.painter()
-        .galley(egui::pos2(rect.left() + indent, title_y), title_galley, fg);
-    if response.clicked() {
-        events.push(SidebarEvent::Activate(item.id.clone()));
-    }
-}
-
-/// The connection footer: the lamp, the link's two lines and the
-/// settings control.
-fn connect_footer(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    name: &str,
-    status: &str,
-    dot: egui::Color32,
-    halo: bool,
-    events: &mut Vec<SidebarEvent>,
-) {
-    // The footer runs to the panel's edges, under its margins, as
-    // the reference's full-bleed footer does.
-    let (inner, _) = ui.allocate_at_least(
-        egui::vec2(ui.available_width(), FOOTER_H - SP_4),
-        egui::Sense::hover(),
-    );
-    let rect = egui::Rect::from_min_max(
-        egui::pos2(inner.left() - SP_4, inner.top()),
-        egui::pos2(inner.right() + SP_4, inner.top() + FOOTER_H),
-    );
-    ui.painter().hline(
-        rect.x_range(),
-        rect.top(),
-        egui::Stroke::new(1.0, palette.line),
-    );
-    let mid = rect.center().y;
-    let center = egui::pos2(rect.left() + 21.0, mid);
-    if halo {
-        ui.painter().circle_filled(center, 7.0, palette.ok_soft);
-    }
-    ui.painter().circle_filled(center, 4.0, dot);
-    // The name over the status, one block centered under the border.
-    let (name_h, status_h) = (crate::theme::line_h(FS_SM), crate::theme::line_h(11.0));
-    let top = crate::theme::snap(rect.top() + 1.0 + (FOOTER_H - 1.0 - name_h - status_h) / 2.0);
-    line_at(
-        ui,
-        rect.left() + 36.0,
-        top + name_h / 2.0,
-        name,
-        egui::FontId::new(FS_SM, family(FAMILY_BODY_REGULAR)),
-        palette.ink,
-    );
-    line_at(
-        ui,
-        rect.left() + 36.0,
-        top + name_h + status_h / 2.0,
-        status,
-        egui::FontId::new(11.0, family(FAMILY_BODY_REGULAR)),
-        palette.faint,
-    );
-    let gear =
-        egui::Rect::from_center_size(egui::pos2(rect.right() - 24.0, mid), egui::vec2(28.0, 28.0));
-    let tip = "Settings (Ctrl ,)";
-    if ghost_icon(ui, gear, crate::icons::Icon::Settings, tip, palette).clicked() {
-        events.push(SidebarEvent::OpenSettings);
-    }
-}
-
-/// The reference's ghost icon button at `rect`: the icon in the ink,
-/// with no frame until the hover fill.
-fn ghost_icon(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    icon: crate::icons::Icon,
-    tooltip: &str,
-    palette: &Palette,
-) -> egui::Response {
-    let response = ui
-        .interact(rect, ui.id().with(("ghost", tooltip)), egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tooltip));
-    if response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius::same(R_MD as u8),
-            palette.fill_hover,
-        );
-    }
-    crate::icons::themed_image(icon, 16.0, palette.ink).paint_snapped(
-        ui,
-        egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)),
-    );
-    response.on_hover_text(tooltip)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        RowState, ago, ago_label, days_from_civil, epoch_seconds, filter_rows, forest, placed,
-        project_name, row_state, sidebar_rows, swarm_on,
-    };
-    use crate::clock::unix_seconds;
-    use kage_client::Session;
-
-    fn session(id: &str) -> Session {
-        Session {
-            id: id.to_owned(),
-            opened: true,
-            parent: None,
-            cwd: None,
-            external_agent: None,
-            title: None,
-            updated_at: None,
-            items: Vec::new(),
-            usage: Default::default(),
-            mode: None,
-            config_options: Vec::new(),
-            commands: Vec::new(),
-            mcp: Default::default(),
-            permissions: Vec::new(),
-            queue: Vec::new(),
-            running: false,
-            in_turn: false,
-            compacting: false,
-            agents: Default::default(),
-            plan: None,
-            last_stop: None,
-            draft: None,
-        }
-    }
-
-    #[test]
-    fn civil_dates_map_to_unix_days() {
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2026, 9, 30), 20_726);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
-    }
-
-    #[test]
-    fn iso_timestamps_parse_with_zones_and_fractions() {
-        assert_eq!(epoch_seconds("2026-09-30T12:34:56Z"), Some(1_790_771_696));
-        assert_eq!(
-            epoch_seconds("2026-09-30T12:34:56+02:00"),
-            Some(1_790_771_696 - 7_200)
-        );
-        assert_eq!(
-            epoch_seconds("2026-09-30T12:34:56.250Z"),
-            Some(1_790_771_696)
-        );
-        assert_eq!(epoch_seconds("not a time"), None);
-        assert_eq!(epoch_seconds(""), None);
-    }
-
-    #[test]
-    fn relative_labels_round_half_up_like_the_web_client() {
-        assert_eq!(ago_label(0), "now");
-        assert_eq!(ago_label(44), "now");
-        assert_eq!(ago_label(45), "1m");
-        assert_eq!(ago_label(3_599), "60m");
-        assert_eq!(ago_label(3_600), "1h");
-        assert_eq!(ago_label(86_399), "24h");
-        assert_eq!(ago_label(86_400), "1d");
-        assert_eq!(ago_label(-5), "now");
-    }
-
-    #[test]
-    fn ago_reports_the_gap_between_the_timestamp_and_now() {
-        let now = epoch_seconds("2026-09-30T12:34:56Z").unwrap();
-        assert_eq!(
-            ago(Some("2026-09-30T12:34:30Z"), now).as_deref(),
-            Some("now")
-        );
-        assert_eq!(
-            ago(Some("2026-09-30T12:04:56Z"), now).as_deref(),
-            Some("30m")
-        );
-        assert_eq!(
-            ago(Some("2026-09-28T12:34:56Z"), now).as_deref(),
-            Some("2d")
-        );
-        assert_eq!(ago(None, now), None);
-    }
-
-    #[test]
-    fn project_names_take_the_last_path_segment() {
-        assert_eq!(project_name(Some("/home/u/dev/kage")), "kage");
-        assert_eq!(project_name(Some("/home/u/dev/kage/")), "kage");
-        assert_eq!(project_name(None), "local");
-        assert_eq!(project_name(Some("/")), "local");
-    }
-
-    #[test]
-    fn row_states_read_the_session() {
-        let mut session = session("s1");
-        assert_eq!(row_state(&session), RowState::Idle);
-        session.running = true;
-        assert_eq!(row_state(&session), RowState::Running);
-        session.running = false;
-        session.last_stop = Some(kage_client::wire::StopReason::Refusal);
-        assert_eq!(row_state(&session), RowState::Failed);
-        session.last_stop = Some(kage_client::wire::StopReason::Cancelled);
-        assert_eq!(row_state(&session), RowState::Idle);
-        session.in_turn = true;
-        assert_eq!(row_state(&session), RowState::Running);
-    }
-
-    #[test]
-    fn swarm_mode_reads_the_swarm_option() {
-        let mut session = session("s1");
-        assert!(!swarm_on(&session));
-        session
-            .config_options
-            .push(kage_client::wire::SessionConfigOption {
-                id: "swarm".to_owned(),
-                name: "Swarm".to_owned(),
-                description: None,
-                category: None,
-                kind: kage_client::wire::SessionConfigKind::Select,
-                current_value: "on".to_owned(),
-                options: Vec::new(),
+        let parents: Vec<Option<&str>> = group
+            .entries
+            .iter()
+            .map(|entry| entry.parent.as_deref())
+            .collect();
+        let ids: Vec<&str> = group
+            .entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        for place in forest(&parents, &ids) {
+            items.push(ListItem::Row {
+                entry: group.entries[place.ix].clone(),
+                place,
+                grouped,
+                now,
             });
-        assert!(swarm_on(&session));
-    }
-
-    #[test]
-    fn forks_nest_under_their_source_with_rails_past_later_siblings() {
-        let ids = ["a", "b", "c", "d", "e"];
-        let parents = [None, Some("a"), Some("a"), Some("b"), Some("gone")];
-        let placed = forest(&parents, &ids);
-        let order: Vec<(&str, usize, bool, usize)> = placed
-            .iter()
-            .map(|place| (ids[place.ix], place.depth, place.last, place.kids))
-            .collect();
-        assert_eq!(
-            order,
-            [
-                ("a", 0, true, 2),
-                ("b", 1, false, 1),
-                ("d", 2, true, 0),
-                ("c", 1, true, 0),
-                ("e", 0, true, 0),
-            ]
-        );
-        assert_eq!(
-            placed[2].rails.get(1),
-            Some(&true),
-            "b's later sibling keeps a rail running past d"
-        );
-    }
-
-    #[test]
-    fn duplicate_ids_nest_under_the_first_occurrence() {
-        let ids = ["a", "b", "a"];
-        let parents = [None, Some("a"), None];
-        let placed = forest(&parents, &ids);
-        let order: Vec<&str> = placed.iter().map(|place| ids[place.ix]).collect();
-        assert_eq!(order, ["a", "b", "a"], "every row lands exactly once");
-        assert_eq!(
-            (placed[1].depth, placed[1].last, placed[1].kids),
-            (1, true, 0),
-            "the first row carrying the id is the parent"
-        );
-    }
-
-    #[test]
-    fn a_parent_outside_the_list_is_a_root() {
-        let ids = ["a", "b"];
-        let parents = [Some("ghost"), None];
-        let placed = forest(&parents, &ids);
-        let order: Vec<(&str, usize)> = placed
-            .iter()
-            .map(|place| (ids[place.ix], place.depth))
-            .collect();
-        assert_eq!(order, [("a", 0), ("b", 0)], "both rows show as roots");
-    }
-
-    #[test]
-    fn a_two_cycle_emits_neither_row() {
-        let ids = ["a", "b"];
-        let parents = [Some("b"), Some("a")];
-        let placed = forest(&parents, &ids);
-        assert!(placed.is_empty(), "a cycle legitimately emits neither row");
-    }
-
-    #[test]
-    fn the_filter_keeps_the_rows_the_query_names() {
-        let rows = vec![
-            row("s1", Some("fix the flake"), "kage"),
-            row("s2", Some("write the docs"), "docs"),
-            row("s3", Some("tend the garden"), "docs"),
-            row("s4", None, "kage"),
-        ];
-        assert_eq!(filter_rows(&rows, "").len(), 4, "an empty query keeps all");
-        assert_eq!(filter_rows(&rows, "flake").len(), 1);
-        assert_eq!(
-            filter_rows(&rows, "FLAKE").len(),
-            1,
-            "the query is case insensitive"
-        );
-        assert_eq!(
-            filter_rows(&rows, "docs").len(),
-            2,
-            "the project field is searched as well as the title"
-        );
-        assert_eq!(
-            filter_rows(&rows, "garden").len(),
-            1,
-            "a row's own title matches"
-        );
-        assert_eq!(
-            filter_rows(&rows, "untitled").len(),
-            1,
-            "an untitled row matches its fallback"
-        );
-        assert_eq!(filter_rows(&rows, "zzz").len(), 0);
-    }
-
-    /// A row with the given title and project.
-    fn row(id: &str, title: Option<&str>, project: &str) -> super::RowItem {
-        super::RowItem {
-            id: id.to_owned(),
-            title: title.map(str::to_owned),
-            updated_at: None,
-            state: RowState::Idle,
-            active: false,
-            project: project.to_owned(),
-            dir: None,
-            swarm: false,
-            unread: false,
-            parent: None,
-            pinned: false,
         }
     }
+    items.into()
+}
 
-    #[test]
-    fn the_sidebar_rows_come_from_the_store() {
-        let store = crate::store::Store::new("/w", false);
-        let rows = sidebar_rows(&store);
-        assert!(rows.is_empty(), "an empty store lists no rows");
-        let _ = placed(&rows.iter().collect::<Vec<_>>());
-    }
+/// Draws one item of the session list inside the pane's inset.
+fn list_row(
+    item: &ListItem,
+    collapsed: &RwSignal<BTreeSet<String>>,
+    state: &Rc<AppState>,
+) -> AnyElement {
+    let inner = match item {
+        ListItem::Header { name, count, dir } => group_header(
+            name.clone(),
+            *count,
+            dir.clone(),
+            collapsed.clone(),
+            Rc::clone(state),
+        ),
+        ListItem::Empty => label(EMPTY_GROUP)
+            .text_size(13.0)
+            .text_color(KAGE_FAINT)
+            .padding_edges(Edges {
+                top: 0.0,
+                right: PAD_X,
+                bottom: 4.0,
+                left: PAD_X,
+            })
+            .into_any(),
+        ListItem::Row {
+            entry,
+            place,
+            grouped,
+            now,
+        } => {
+            let id = entry.id.clone();
+            let state = Rc::clone(state);
+            session_row(entry, place, *grouped, *now, move || {
+                state.store.borrow_mut().set_active(id.clone());
+                state.refresh();
+            })
+        }
+    };
+    column()
+        .width(pct(100.0))
+        .padding_xy(Size::new(PANE_INSET, 0.0))
+        .child(inner)
+        .into_any()
+}
 
-    #[test]
-    fn the_clock_reads_unix_seconds() {
-        assert!(unix_seconds() > 1_700_000_000);
+/// A group header: the folder, the name, the session count and the button
+/// that opens a new session in the group's folder. A press folds the group.
+fn group_header(
+    name: String,
+    count: usize,
+    dir: Option<String>,
+    collapsed: RwSignal<BTreeSet<String>>,
+    state: Rc<AppState>,
+) -> AnyElement {
+    let closed = {
+        let collapsed = collapsed.clone();
+        let name = name.clone();
+        move || collapsed.get().contains(&name)
+    };
+    let expand = {
+        let closed = closed.clone();
+        move || !closed()
+    };
+    let toggle = {
+        let name = name.clone();
+        move || {
+            collapsed.update(|set| {
+                if !set.remove(&name) {
+                    set.insert(name.clone());
+                }
+            });
+        }
+    };
+    let hovered = RwSignal::new(false);
+    let title_hovered = hovered.clone();
+    row()
+        .width(pct(100.0))
+        .focusable()
+        .role(Role::Button)
+        .accessible_label(name.clone())
+        .accessible_expanded(expand.clone())
+        .height(px(ROW_HEIGHT))
+        .align_items(Align::Center)
+        .gap(Size {
+            width: ICON_GAP,
+            height: 0.0,
+        })
+        .padding_edges(Edges {
+            top: 0.0,
+            right: PANE_INSET,
+            bottom: 0.0,
+            left: PANE_INSET,
+        })
+        .corner_radius(8.0)
+        .hover(|patch| patch.background(KAGE_HOVER))
+        .on_hover(move |is_hovered| hovered.set(is_hovered))
+        .cursor(Cursor::Pointer)
+        .on_press(toggle)
+        .child(
+            panel()
+                .width(px(14.0))
+                .height(px(14.0))
+                .shrink(0.0)
+                .child(show(closed, || icon("folder", 14.0, || KAGE_MUTED)))
+                .child(show(expand, || icon("folder-open", 14.0, || KAGE_MUTED))),
+        )
+        .child(
+            label(name.clone())
+                .grow(1.0)
+                .min_width(px(0.0))
+                .max_lines(Some(1))
+                .text_size(13.0)
+                .text_color(move || {
+                    ColorValue::from(if title_hovered.get() {
+                        KAGE_INK
+                    } else {
+                        KAGE_MUTED
+                    })
+                }),
+        )
+        .child(
+            label(count.to_string())
+                .text_size(12.0)
+                .text_color(KAGE_FAINT),
+        )
+        .child(
+            icon_button(
+                "plus",
+                format!("New session in {name}"),
+                22.0,
+                13.0,
+                KAGE_FAINT,
+            )
+            .cursor(Cursor::Pointer)
+            .on_press(move || open_new_session(&state, dir.as_deref())),
+        )
+        .into_any()
+}
+
+/// An action row: a leading real icon, its label, and a keycap on the right.
+fn action_row(
+    text: &'static str,
+    key: &'static str,
+    name: &'static str,
+    on_press: impl FnMut() + 'static,
+) -> impl IntoElement {
+    panel()
+        .width(pct(100.0))
+        .height(px(ACTION_HEIGHT))
+        .padding_xy(Size::new(PANE_INSET, 0.0))
+        .corner_radius(8.0)
+        .hover(|patch| patch.background(KAGE_HOVER))
+        .focusable()
+        .role(Role::Button)
+        .accessible_label(text)
+        .child(
+            row()
+                .width(pct(100.0))
+                .align_items(Align::Center)
+                .gap(Size {
+                    width: ICON_GAP,
+                    height: 0.0,
+                })
+                .height(pct(100.0))
+                .child(icon(name, 16.0, || KAGE_INK))
+                .child(label(text).text_size(14.0).text_color(KAGE_INK))
+                .child(spacer().grow(1.0))
+                .child(keycap(key)),
+        )
+        .cursor(Cursor::Pointer)
+        .on_press(on_press)
+}
+
+/// Prepares a fresh session in the welcome pane without sending a request.
+pub(super) fn open_new_session(state: &AppState, dir: Option<&str>) {
+    let was_welcome = state.welcome_open.get();
+    {
+        let mut store = state.store.borrow_mut();
+        if let Some(dir) = dir {
+            store.set_project(Some(dir.to_owned()));
+        }
+        store.show_welcome();
     }
+    state.refresh();
+    if was_welcome {
+        state.composer_focus.request_focus(None);
+    }
+}
+
+/// Builds the sidebar: brand, actions, grouped sessions and a connection
+/// footer. `state` owns every signal handler, so the listeners live as long
+/// as the app does.
+#[must_use]
+pub fn sidebar(state: &Rc<AppState>) -> impl IntoElement {
+    let store = Rc::clone(&state.store);
+    let titles = state.session_titles.clone();
+    let sidebar_open = state.sidebar_open.clone();
+    let settings_open = state.settings_open.clone();
+    let connect = state.connect.clone();
+    let link = state.store.borrow().link().clone();
+    let footer_top = link.name;
+    let footer_detail = link.detail.clone();
+    // The tick a row's relative time and state recompute on: every store
+    // refresh rewrites the titles signal, and the rows read it.
+    let tick = titles.clone();
+    let collapsed = RwSignal::new(BTreeSet::<String>::new());
+
+    let items = {
+        let store = Rc::clone(&store);
+        let titles = titles.clone();
+        let collapsed = collapsed.clone();
+        move || {
+            let _ = titles.get();
+            let collapsed = collapsed.get();
+            let data = store.borrow();
+            let entries = sidebar_entries(&data);
+            let grouped = data.prefs().group_by_project;
+            let groups = if grouped {
+                group_sessions(&entries, "local")
+            } else {
+                vec![SessionGroup {
+                    name: String::new(),
+                    entries,
+                }]
+            };
+            list_items(groups, grouped, &collapsed, crate::clock::unix_seconds())
+        }
+    };
+    let grouping = {
+        let store = Rc::clone(&store);
+        let titles = titles.clone();
+        move || {
+            let _ = titles.get();
+            store.borrow().prefs().group_by_project
+        }
+    };
+
+    column()
+        .width(pct(100.0))
+        .min_width(px(0.0))
+        .height(pct(100.0))
+        .background(KAGE_SIDEBAR)
+        .child(
+            row()
+                .height(px(ROW_HEIGHT + PANE_INSET))
+                .shrink(0.0)
+                .align_items(Align::Center)
+                .gap(Size::new(9.0, 0.0))
+                .padding_edges(Edges {
+                    top: PANE_INSET,
+                    right: PAD_X,
+                    bottom: 0.0,
+                    left: PANE_INSET + 6.0,
+                })
+                .child(brand_mark())
+                .child(
+                    label("kage")
+                        .weight(FontWeight::BOLD)
+                        .text_size(15.0)
+                        .text_color(KAGE_INK_STRONG)
+                        .shrink(0.0),
+                )
+                .child({
+                    let tick = tick.clone();
+                    let store = Rc::clone(&store);
+                    label(move || {
+                        let _ = tick.get();
+                        engine_version(&store.borrow()).unwrap_or_else(|| VERSION.to_owned())
+                    })
+                    .family(FontFamily::from(GenericFamily::Monospace))
+                    .text_size(12.0)
+                    .text_color(KAGE_FAINT)
+                    .max_lines(Some(1))
+                    .shrink(1.0)
+                    .min_width(px(0.0))
+                })
+                .child(spacer().grow(1.0))
+                .child({
+                    let open = sidebar_open.clone();
+                    icon_button("panel-left", "Hide sidebar", 28.0, 16.0, KAGE_INK)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || open.update(|shown| *shown = !*shown))
+                }),
+        )
+        .child(
+            column()
+                .shrink(0.0)
+                .padding_edges(Edges {
+                    top: 4.0,
+                    right: PANE_INSET,
+                    bottom: 16.0,
+                    left: PANE_INSET,
+                })
+                .gap(Size {
+                    width: 0.0,
+                    height: 1.0,
+                })
+                .child({
+                    let state = Rc::clone(state);
+                    action_row("New session", NEW_KEYCAP, "square-pen", move || {
+                        open_new_session(&state, None);
+                    })
+                })
+                .child({
+                    let shortcuts = state.shortcuts();
+                    action_row("Search", SEARCH_KEYCAP, "search", move || {
+                        shortcuts.run("palette");
+                    })
+                }),
+        )
+        .child(
+            row()
+                .height(px(24.0))
+                .shrink(0.0)
+                .align_items(Align::Center)
+                .padding_edges(Edges {
+                    top: 0.0,
+                    right: PANE_INSET,
+                    bottom: 4.0,
+                    left: PANE_INSET * 2.0,
+                })
+                .child(
+                    label(SECTION_TITLE)
+                        .text_size(12.0)
+                        .weight(FontWeight::SEMI_BOLD)
+                        .text_color(KAGE_FAINT),
+                )
+                .child(spacer().grow(1.0))
+                .child({
+                    let state = Rc::clone(state);
+                    let label_grouping = grouping.clone();
+                    let list_icon = grouping.clone();
+                    let folder_icon = grouping.clone();
+                    panel()
+                        .width(px(20.0))
+                        .height(px(20.0))
+                        .align_items(Align::Center)
+                        .justify_content(Justify::Center)
+                        .corner_radius(RadiusToken::SMALL)
+                        .hover(|patch| patch.background(KAGE_HOVER))
+                        .focusable()
+                        .role(Role::Button)
+                        .accessible_label(move || {
+                            if label_grouping() {
+                                "Show as one list"
+                            } else {
+                                "Group by project"
+                            }
+                            .to_owned()
+                        })
+                        .child(show(list_icon, || icon("list", 13.0, || KAGE_FAINT)))
+                        .child(show(
+                            move || !folder_icon(),
+                            || icon("folder", 13.0, || KAGE_FAINT),
+                        ))
+                        .cursor(Cursor::Pointer)
+                        .on_press(move || {
+                            state.store.borrow_mut().update_prefs(|prefs| {
+                                prefs.group_by_project = !prefs.group_by_project;
+                            });
+                            state.refresh();
+                        })
+                }),
+        )
+        .child(
+            virtual_list_keyed(items, ListItem::key, ROW_HEIGHT, {
+                let state = Rc::clone(state);
+                move |item| list_row(item, &collapsed, &state)
+            })
+            .width(pct(100.0))
+            .grow(1.0)
+            .min_height(px(0.0)),
+        )
+        .child({
+            let lamp_state = connect.clone();
+            let status_state = connect.clone();
+            let status_detail = footer_detail.clone();
+            row()
+                .height(px(FOOTER_HEIGHT))
+                .shrink(0.0)
+                .align_items(Align::Center)
+                .gap(Size::new(8.0, 0.0))
+                .padding_edges(Edges {
+                    top: 0.0,
+                    right: 10.0,
+                    bottom: 0.0,
+                    left: 14.0,
+                })
+                .border_edges(Edges {
+                    top: 1.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .border_color(KAGE_LINE)
+                .child(
+                    panel()
+                        .width(px(14.0))
+                        .height(px(14.0))
+                        .corner_radius(7.0)
+                        .align_items(Align::Center)
+                        .justify_content(Justify::Center)
+                        .background({
+                            let lamp_state = lamp_state.clone();
+                            move || match connect_lamp(&lamp_state.get()) {
+                                Lamp::Live => ColorValue::from(KAGE_OK_SOFT),
+                                _ => ColorValue::from(Color::TRANSPARENT),
+                            }
+                        })
+                        .child(
+                            panel()
+                                .width(px(8.0))
+                                .height(px(8.0))
+                                .corner_radius(4.0)
+                                .background(move || {
+                                    ColorValue::from(match connect_lamp(&lamp_state.get()) {
+                                        Lamp::Live => KAGE_OK,
+                                        Lamp::Waiting => KAGE_WARN,
+                                        Lamp::Refused => KAGE_DANGER,
+                                        Lamp::Closed => KAGE_FAINT,
+                                    })
+                                }),
+                        ),
+                )
+                .child(
+                    column()
+                        .child(label(footer_top).text_size(13.0).text_color(KAGE_INK))
+                        .child(
+                            label(move || {
+                                let state = status_state.get();
+                                footer_status(&state, &status_detail)
+                            })
+                            .text_size(11.0)
+                            .text_color(KAGE_FAINT),
+                        ),
+                )
+                .child(spacer().grow(1.0))
+                .child({
+                    let open = settings_open.clone();
+                    icon_button("settings", "Settings", 28.0, 16.0, KAGE_INK)
+                        .cursor(Cursor::Pointer)
+                        .on_press({
+                            let section = state.settings_section.clone();
+                            move || {
+                                section.set(0);
+                                open.set(true);
+                            }
+                        })
+                })
+        })
 }

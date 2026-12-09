@@ -671,6 +671,12 @@ pub struct PromptRef {
     /// the same text.
     #[serde(default)]
     pub occurrence: u32,
+    /// How many later prompts of the session were the same kind with the
+    /// same text. A client that shows only the session's latest window
+    /// knows every later prompt but not every earlier one, so the agent
+    /// counts from the end when this is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<u32>,
 }
 
 /// `_kage/session/fork` request params.
@@ -3098,6 +3104,14 @@ pub enum NoticeTone {
 /// The block kind a client draws the opening-window history notice as,
 /// so a later page can remove it once it is wrong.
 pub const HISTORY_NOTICE_KIND: &str = "kage:history_notice";
+
+/// The kind of the notice on a loaded session that another kage process
+/// records: the client shows it read-only, and prompts to it are refused.
+pub const READ_ONLY_NOTICE_KIND: &str = "kage:read_only";
+
+/// The kind of the notice on a read-only session whose recording process
+/// let it go: loading it again hosts it for this client.
+pub const RELEASED_NOTICE_KIND: &str = "kage:released";
 
 /// A `_kage/notice` update: a contextual message or transient notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

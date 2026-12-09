@@ -8,15 +8,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kage_acp::acp::{
-    CompactionPhase, CompactionUpdate, ContentBlock, ListSessionsRequest, ListSessionsResponse,
-    McpServer, NoticeTone, NoticeUpdate, PromptRef, SessionConfigOption, SessionExportResponse,
-    SessionForkRequest, SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse,
-    SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate, SessionUpdate,
-    SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate, ToolCallStatus,
-    ToolCallUpdate, TurnPhase, TurnReason, TurnUpdate,
+    CompactionPhase, CompactionUpdate, ConfigOptionUpdate, ContentBlock, ListSessionsRequest,
+    ListSessionsResponse, McpServer, NoticeTone, NoticeUpdate, PromptRef, SessionConfigOption,
+    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
+    SessionHistoryResponse, SessionInfo, SessionInfoKage, SessionInfoMeta, SessionInfoUpdate,
+    SessionUpdate, SubagentSessionCapabilities, SubagentState, SubagentSwarm, SubagentUpdate,
+    ToolCallStatus, ToolCallUpdate, TurnPhase, TurnReason, TurnUpdate,
 };
+use kage_acp::agent::AgentPeer;
 use kage_acp::agent::{PromptContext, send_update};
-use kage_client::wire::HISTORY_NOTICE_KIND;
+use kage_client::wire::{HISTORY_NOTICE_KIND, READ_ONLY_NOTICE_KIND, RELEASED_NOTICE_KIND};
 use kage_core::protocol::{
     AgentNode, AgentState, AgentTree, OPENING_WINDOW_BLOCKS, SwarmMember, TimelineItem,
 };
@@ -31,6 +32,7 @@ use kage_session::{
     EntryId, ReplayResult, SessionEntry, SessionError, SessionReader, SessionWriter,
 };
 
+use super::Host;
 use super::live::Live;
 
 use super::SessionSettings;
@@ -78,8 +80,10 @@ impl super::CliAcpAgent {
     /// settings apply and a `plugins: client` ask hosts the session's
     /// plugins with the client. A session the host already runs keeps
     /// its own settings and hosting; the ask is still validated, so a
-    /// bad one is refused the same way a new session's is. Returns the
-    /// session's config options.
+    /// bad one is refused the same way a new session's is. A session the
+    /// client read before is opened afresh, so one whose recording
+    /// process let it go becomes hosted. Returns the session's config
+    /// options.
     #[expect(
         clippy::too_many_lines,
         reason = "one recorded-session restoration workflow"
@@ -97,6 +101,7 @@ impl super::CliAcpAgent {
         let servers = editor_servers(servers)?;
         let path = self.recorded_path(client_id)?;
         require_native_backend(&path)?;
+        lock(&self.ids).read_only.remove(client_id);
         if kage_session::is_agent_session(&path) {
             return self.open_agent(client_id, &path, ctx, replay_file);
         }
@@ -133,7 +138,13 @@ impl super::CliAcpAgent {
             return self.attach_live(id, client_id, &path, &settings, replay_file, ctx);
         }
         let live = || self.host.open_settings(id).is_some();
-        let (writer, replay) = if let Some((writer, replay)) = Self::open_hosted(&path, live)? {
+        let opened = match Self::open_hosted(&path, live) {
+            Err(_) if !settings.no_record && kage_session::is_locked(&path) => {
+                return self.open_held(client_id, &path, ctx, replay_file);
+            }
+            opened => opened?,
+        };
+        let (writer, replay) = if let Some((writer, replay)) = opened {
             ((!settings.no_record).then_some(writer), replay)
         } else {
             self.check_recording(id, settings.no_record)?;
@@ -283,8 +294,86 @@ impl super::CliAcpAgent {
                 }));
             }
         }
-        lock(&self.ids).read_only.insert(client_id.to_owned());
+        lock(&self.ids).read_only.insert(client_id.to_owned(), None);
         Ok(Vec::new())
+    }
+
+    /// Shows the recorded session at `path`, which another kage process
+    /// records, without hosting it, for a load that would record it: one
+    /// that would not is refused instead, since it asked to run prompts.
+    /// The client reads it but cannot prompt
+    /// it, and a notice of kind [`READ_ONLY_NOTICE_KIND`] says so. With
+    /// `replay_file`, streams its history and title first. What the other
+    /// process records later reaches the client as it lands, through
+    /// [`follow_held`].
+    fn open_held(
+        &self,
+        client_id: &str,
+        path: &Path,
+        ctx: Option<&PromptContext>,
+        replay_file: bool,
+    ) -> Result<Vec<SessionConfigOption>, RpcError> {
+        let bytes = std::fs::metadata(path).map_or(0, |meta| meta.len());
+        let replay = replay_native(path)?;
+        let providers = self.host.providers();
+        let usage = held_usage(&replay, &providers.registry);
+        let settings = super::options::Settings::recorded(&replay, &providers.registry);
+        let limit = self.history_window.load(Ordering::SeqCst);
+        let start = replay.timeline.len() - window(&replay.timeline, limit).0.len();
+        let notice = SessionUpdate::Notice(NoticeUpdate {
+            tone: NoticeTone::Warn,
+            text: "Another kage process is recording this session, so it is read-only here."
+                .to_owned(),
+            transient: false,
+            kind: Some(READ_ONLY_NOTICE_KIND.to_owned()),
+        });
+        if let Some(ctx) = ctx {
+            if replay_file {
+                for update in windowed_updates(&replay.timeline, limit) {
+                    let _ = ctx.update(update);
+                }
+                self.announce_restored(path, replay.header.session, &replay, ctx);
+                if let Some(title) = replay.title.clone() {
+                    let _ = ctx.update(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
+                        title: Some(title),
+                        ..SessionInfoUpdate::default()
+                    }));
+                }
+            }
+            for update in std::iter::once(notice).chain(usage) {
+                let _ = ctx.update(update);
+            }
+        } else {
+            for update in std::iter::once(notice).chain(usage) {
+                let _ = send_update(&self.peer, client_id, update);
+            }
+        }
+        let shown = Followed {
+            bytes,
+            records: replay.timeline.len(),
+            start,
+            sent: replay_updates(
+                &replay.timeline[start..],
+                run_opener(&replay.timeline, start),
+            )
+            .len(),
+            last: replay.timeline.last().cloned(),
+            title: replay.title,
+            settings: settings.clone(),
+        };
+        let (stop, stopped) = crossbeam_channel::bounded(0);
+        lock(&self.ids)
+            .read_only
+            .insert(client_id.to_owned(), Some(stop));
+        follow_held(
+            Arc::clone(&self.host),
+            self.peer.clone(),
+            client_id.to_owned(),
+            path.to_path_buf(),
+            shown,
+            stopped,
+        );
+        Ok(config_options(&self.host.models(), &settings))
     }
 
     /// Announces the finished agents the recorded session `root`
@@ -454,22 +543,31 @@ pub(super) fn prompt_entry(path: &Path, before: &PromptRef) -> Result<EntryId, R
 }
 
 /// The entry of the prompt `before` names among the ancestry of
-/// `tree`'s head. The turns an undo or rewind dropped are not counted,
-/// as a client shows only the conversation.
+/// `tree`'s head, counted from the end when `before` says how many
+/// same prompts came later, else from the start. The turns an undo or
+/// rewind dropped are not counted, as a client shows only the
+/// conversation.
 fn prompt_in(tree: &kage_session::SessionTree, before: &PromptRef) -> Result<EntryId, RpcError> {
-    let mut seen = 0;
-    for entry in tree.ancestry(tree.head()) {
-        if let SessionEntry::Message(m) = entry
-            && m.message.role == Role::User
-            && prompt_text(&m.message) == before.text.as_deref()
-        {
-            if seen == before.occurrence {
-                return Ok(entry.id());
-            }
-            seen += 1;
-        }
-    }
-    Err(RpcError::new(-32602, "the session has no such prompt"))
+    let ancestry = tree.ancestry(tree.head());
+    let same = |entry: &&&SessionEntry| {
+        matches!(entry, SessionEntry::Message(m)
+            if m.message.role == Role::User
+                && prompt_text(&m.message) == before.text.as_deref())
+    };
+    let found = match before.later {
+        Some(later) => ancestry
+            .iter()
+            .rev()
+            .filter(same)
+            .nth(usize::try_from(later).unwrap_or(usize::MAX)),
+        None => ancestry
+            .iter()
+            .filter(same)
+            .nth(usize::try_from(before.occurrence).unwrap_or(usize::MAX)),
+    };
+    found
+        .map(|entry| entry.id())
+        .ok_or_else(|| RpcError::new(-32602, "the session has no such prompt"))
 }
 
 /// The first text block of a user message: the prompt as typed, ahead
@@ -781,6 +879,156 @@ pub(super) fn replay_updates<'a>(
         updates.extend(run_end(start, last));
     }
     updates
+}
+
+/// How often a read-only view checks the file another kage process
+/// records for new records and for the lock's release.
+const FOLLOW_EVERY: Duration = Duration::from_secs(1);
+
+/// What a read-only view has shown of the file it follows.
+struct Followed {
+    /// The file's length when it was last read.
+    bytes: u64,
+    /// The timeline items the file held then.
+    records: usize,
+    /// The first timeline item the view shows.
+    start: usize,
+    /// How many updates the items from `start` made.
+    sent: usize,
+    /// The title the view shows.
+    title: Option<String>,
+    /// The last timeline item the file held, which a longer file must
+    /// still hold in place unless it was rewritten.
+    last: Option<TimelineItem>,
+    /// The recorded settings the view shows.
+    settings: super::options::Settings,
+}
+
+impl Followed {
+    /// The updates for what the file at `path` recorded since it was last
+    /// read: the tail of the replay from `start` past the updates already
+    /// sent, which works because a replay of a longer file starts with
+    /// the updates of the shorter one, then the recorded settings when
+    /// they changed, the usage and a changed title. `None` once the file no longer
+    /// extends what was shown, such as after a rewind, even one a longer
+    /// turn followed.
+    fn advance(&mut self, path: &Path, host: &Host) -> Option<Vec<SessionUpdate>> {
+        let bytes = std::fs::metadata(path).map_or(self.bytes, |meta| meta.len());
+        if bytes == self.bytes {
+            return Some(Vec::new());
+        }
+        let Ok(replay) = kage_session::replay(path) else {
+            return Some(Vec::new());
+        };
+        let timeline = &replay.timeline;
+        let kept = self.records.checked_sub(1).and_then(|at| timeline.get(at));
+        if kept != self.last.as_ref() {
+            return None;
+        }
+        let mut updates = replay_updates(&timeline[self.start..], run_opener(timeline, self.start));
+        let mut fresh = updates.split_off(self.sent.min(updates.len()));
+        self.sent += fresh.len();
+        self.bytes = bytes;
+        self.records = timeline.len();
+        self.last = timeline.last().cloned();
+        let registry = &host.providers().registry;
+        let settings = super::options::Settings::recorded(&replay, registry);
+        if settings != self.settings {
+            fresh.push(SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate {
+                config_options: config_options(&host.models(), &settings),
+            }));
+            self.settings = settings;
+        }
+        fresh.extend(held_usage(&replay, registry));
+        if replay.title != self.title {
+            self.title.clone_from(&replay.title);
+            fresh.push(SessionUpdate::SessionInfoUpdate(SessionInfoUpdate {
+                title: replay.title,
+                ..SessionInfoUpdate::default()
+            }));
+        }
+        Some(fresh)
+    }
+}
+
+/// Sends `client_id` what another kage process records into `path`, as
+/// it lands, checking every [`FOLLOW_EVERY`]. Stops when the client
+/// closes the view, which disconnects `stopped`, or when an update
+/// cannot be sent. Once the recording process lets the file go, sends
+/// what it recorded last and a notice of kind [`RELEASED_NOTICE_KIND`],
+/// then stops; a rewritten file ends the view with a plain notice. A
+/// view whose thread cannot start shows the file as it was.
+fn follow_held(
+    host: Arc<Host>,
+    peer: AgentPeer,
+    client_id: String,
+    path: PathBuf,
+    mut shown: Followed,
+    stopped: crossbeam_channel::Receiver<()>,
+) {
+    let follow = move || {
+        let tick = crossbeam_channel::tick(FOLLOW_EVERY);
+        loop {
+            crossbeam_channel::select! {
+                recv(stopped) -> _ => return,
+                recv(tick) -> _ => {}
+            }
+            let released = !kage_session::is_locked(&path);
+            let (mut updates, end) = match shown.advance(&path, &host) {
+                Some(updates) => (updates, released.then(released_notice)),
+                None => (Vec::new(), Some(rewritten_notice())),
+            };
+            let done = end.is_some();
+            updates.extend(end);
+            for update in updates {
+                if send_update(&peer, &client_id, update).is_err() {
+                    return;
+                }
+            }
+            if done {
+                return;
+            }
+        }
+    };
+    let _ = std::thread::Builder::new()
+        .name("kage-follow".into())
+        .spawn(follow);
+}
+
+/// The context fill and cost of the recorded session `replay`, priced
+/// with `registry` where no cost was recorded, against its model's
+/// context window, or the window a live session assumes when `registry`
+/// knows none.
+fn held_usage(
+    replay: &ReplayResult,
+    registry: &kage_provider::ProviderRegistry,
+) -> Option<SessionUpdate> {
+    let mut usage = crate::engine::usage_from_replay(replay, registry);
+    usage.context_window = crate::runtime_env::context_window_for(registry, &replay.model)
+        .unwrap_or(kage_loop::DEFAULT_CONTEXT_WINDOW);
+    super::bridge::usage_update(&usage)
+}
+
+/// The notice that the process recording a read-only session let it go.
+fn released_notice() -> SessionUpdate {
+    SessionUpdate::Notice(NoticeUpdate {
+        tone: NoticeTone::Info,
+        text: "The other kage process closed this session.".to_owned(),
+        transient: false,
+        kind: Some(RELEASED_NOTICE_KIND.to_owned()),
+    })
+}
+
+/// The notice that the process recording a read-only session rewrote
+/// what the view shows, so the view stops following it.
+fn rewritten_notice() -> SessionUpdate {
+    SessionUpdate::Notice(NoticeUpdate {
+        tone: NoticeTone::Info,
+        text: "The other kage process rewrote this session. Open it again to see it as it is now."
+            .to_owned(),
+        transient: false,
+        kind: None,
+    })
 }
 
 /// A failed update for each tool call in `history` with no recorded

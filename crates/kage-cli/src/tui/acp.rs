@@ -2699,6 +2699,7 @@ impl Pump {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per client change")]
     fn react(&mut self, change: Change) {
         match change {
             Change::Session { id } => {
@@ -2756,6 +2757,7 @@ impl Pump {
                 self.conversation_notice(level, output.text);
             }
             Change::Dialog => self.dialogs_moved(),
+            Change::Released { id } => self.session_released(&id),
             Change::Failed { request, error } => self.request_failed(request, &error),
             Change::MediaRead {
                 request,
@@ -2794,12 +2796,29 @@ impl Pump {
             | Change::KeySaved { .. }
             | Change::Options { .. }
             | Change::Plugins { .. }
+            | Change::Prepended { .. }
+            | Change::Replaced { .. }
             | Change::ProviderDirectory { .. }
             | Change::Registry { .. }
             | Change::RegistryInstalled { .. }
             | Change::Tested { .. }
             | Change::Themes { .. } => {}
         }
+    }
+
+    /// The kage process that recorded the active session, which this TUI
+    /// shows read-only, let it go: load it again, so it is hosted here
+    /// and takes prompts, and say so.
+    fn session_released(&mut self, id: &str) {
+        if id != self.wire || self.pending_open.is_some() {
+            return;
+        }
+        self.notice(
+            NoticeLevel::Info,
+            "The other kage process closed this session, so it is open here now.".to_owned(),
+        );
+        let servers = self.mcp_servers();
+        self.load_recorded(id.to_owned(), &servers);
     }
 
     /// A session moved. Only the active one is followed: it publishes
@@ -4520,13 +4539,19 @@ impl Pump {
         }
         self.stop_for_switch();
         let servers = self.recorded_servers(&id, path);
+        self.load_recorded(id, &servers);
+    }
+
+    /// Loads recorded session `id` with MCP `servers` into a fresh client
+    /// session, to be adopted once the agent answers.
+    fn load_recorded(&mut self, id: String, servers: &[McpServer]) {
         self.store.reset_session(&id);
         self.shells.remove(&id);
         let meta = self.load_meta();
         let (request, _) = self
             .store
             .client()
-            .load_session(&id, &self.cwd, &servers, Some(meta));
+            .load_session(&id, &self.cwd, servers, Some(meta));
         self.pending_open = Some(PendingOpen {
             id,
             request,
@@ -5332,8 +5357,8 @@ fn plugin_dialog(ask: &DialogAsk, reply: mpsc::Sender<Option<Value>>) -> Option<
 /// without the socket rules the shared one out.
 ///
 /// A host that could not be reached also returns a notice for the TUI,
-/// since the fallback was not asked for and its sessions are then closed
-/// to every other client.
+/// since the fallback was not asked for and every other client can then
+/// only read its sessions.
 fn choose_upstream(standalone: bool, workdir: &Path) -> (Upstream, Option<String>) {
     #[cfg(not(unix))]
     {
@@ -5355,7 +5380,7 @@ fn choose_upstream(standalone: bool, workdir: &Path) -> (Upstream, Option<String
                 Upstream::Private,
                 Some(format!(
                     "Using a private engine because the shared host is unavailable: \
-                     {error}. Other kage clients cannot open this session while it runs."
+                     {error}. Other kage clients can only read this session while it runs."
                 )),
             ),
         }
@@ -6549,6 +6574,37 @@ mod tests {
         assert!(
             has_request(&pump.store.take_outgoing(), "session/close"),
             "the session the App left is closed once"
+        );
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_released_session_loads_again_and_stays_on_screen() {
+        let (mut pump, app, _dialogs, _feed, dir) = test_pump();
+        pump.absorb(Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "_kage/notice",
+                    "tone": "info",
+                    "text": "let go",
+                    "kind": kage_client::wire::RELEASED_NOTICE_KIND,
+                },
+            }),
+        });
+        let sent = pump.store.take_outgoing();
+        let load = request_id(&sent, "session/load");
+        pump.absorb(Frame::Success {
+            id: load,
+            result: serde_json::json!({"configOptions": []}),
+        });
+        assert_eq!(pump.wire, "s1");
+        assert!(pump.pending_open.is_none());
+        assert!(
+            !has_request(&pump.store.take_outgoing(), "session/close"),
+            "the reloaded session is not closed"
         );
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);

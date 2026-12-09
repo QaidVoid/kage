@@ -10,6 +10,7 @@ use kage_acp::acp::{
     ContentBlock, EmbeddedResource, McpServer, NewSessionKage, SessionBackground, SessionOpt,
     SessionUpdate, ToolCallStatus, ToolKind,
 };
+use kage_client::wire::{READ_ONLY_NOTICE_KIND, RELEASED_NOTICE_KIND};
 use kage_core::agents::AgentDefs;
 use kage_core::config::{McpServer as McpSpec, PluginsConfig};
 use kage_core::environment::Environment;
@@ -165,6 +166,7 @@ impl kage_provider::Provider for Listed {
                 id: id.into(),
                 name: format!("Mock {id}"),
                 input: self.input,
+                context: Some(WINDOW),
                 ..kage_provider::ProviderModel::default()
             })
             .into()
@@ -2711,6 +2713,13 @@ fn session_fork_copies_up_to_the_named_prompt_and_links_its_parent() {
     assert_eq!(history(second), 4, "copies the two turns before it");
     let first = fork(serde_json::json!({ "text": "again" })).unwrap();
     assert_eq!(history(first["sessionId"].as_str().unwrap()), 0);
+    let counted_back =
+        fork(serde_json::json!({ "text": "again", "occurrence": 0, "later": 0 })).unwrap();
+    assert_eq!(
+        history(counted_back["sessionId"].as_str().unwrap()),
+        4,
+        "a later count names the prompt from the end, whatever occurrence says"
+    );
     let whole = fork(serde_json::Value::Null).unwrap();
     assert_eq!(history(whole["sessionId"].as_str().unwrap()), 6);
     let missing = fork(serde_json::json!({ "text": "never" })).unwrap_err();
@@ -6615,11 +6624,16 @@ fn attaching_mid_turn_shows_the_file_then_the_flight_then_the_rest() {
     let updates = updates_until(&c2.inbox, &h.session, "tool_call");
     assert_eq!(
         update_kinds(&updates),
-        ["user_message_chunk", "agent_message_chunk", "tool_call"]
+        [
+            "user_message_chunk",
+            "_kage/run",
+            "agent_message_chunk",
+            "tool_call"
+        ]
     );
     assert_eq!(chunk_texts(&updates), ["Hel"]);
-    assert_eq!(updates[2]["update"]["toolCallId"], "call_1");
-    assert_eq!(updates[2]["update"]["status"], "pending");
+    assert_eq!(updates[3]["update"]["toolCallId"], "call_1");
+    assert_eq!(updates[3]["update"]["status"], "pending");
 
     h.release.send(()).unwrap();
     let mut asked = Vec::new();
@@ -6653,6 +6667,42 @@ fn attaching_mid_turn_shows_the_file_then_the_flight_then_the_rest() {
         })
         .count();
     assert_eq!(announced, 1, "the tool call was announced twice");
+}
+
+#[test]
+fn a_kage_client_attaching_mid_run_hears_the_run_began() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = serve_paused(
+        vec![
+            Ok(ProviderEvent::MessageStart),
+            Ok(ProviderEvent::TextDelta {
+                delta: "Hel".into(),
+            }),
+        ],
+        vec![Ok(ProviderEvent::MessageEnd {
+            stop_reason: CoreStopReason::EndTurn,
+            usage: TokenUsage::default(),
+        })],
+        vec![text_turn("titled")],
+        dir.path(),
+        dir.path(),
+    );
+    let prompt_end = prompt_async(&h.client, &h.session, "go");
+    until(|| h.paused.is_parked());
+
+    let c2 = connect(&h.host);
+    as_kage_client(&c2);
+    c2.client.request("session/load", h.resume.clone()).unwrap();
+    let updates = updates_until(&c2.inbox, &h.session, "agent_message_chunk");
+    assert!(
+        updates
+            .iter()
+            .any(|p| p["update"]
+                == serde_json::json!({"sessionUpdate": "_kage/run", "phase": "start"})),
+        "{updates:#?}"
+    );
+    h.release.send(()).unwrap();
+    prompt_end.recv_timeout(WAIT).unwrap().unwrap();
 }
 
 #[test]
@@ -6695,7 +6745,12 @@ fn an_ask_opened_before_attach_is_re_asked_of_a_late_connection() {
     let (ask_2, params) = until_ask(&c2.inbox, &mut updates);
     assert_eq!(
         update_kinds(&updates),
-        ["user_message_chunk", "session_info_update", "usage_update"]
+        [
+            "user_message_chunk",
+            "_kage/run",
+            "session_info_update",
+            "usage_update"
+        ]
     );
     assert_eq!(params["sessionId"], h.session);
     assert_eq!(params["toolCall"]["toolCallId"], "call_1");
@@ -7313,6 +7368,149 @@ fn an_agent_session_loads_to_read_and_refuses_prompts() {
         .map(|(id, _)| id.to_string())
         .collect();
     assert!(!hosted.contains(&child), "{hosted:?}");
+}
+
+#[test]
+fn a_session_another_kage_records_loads_to_read_and_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let session = record(
+        dir.path(),
+        &cwd,
+        "mock/m",
+        1,
+        &[
+            message(Role::User, vec![text("first")], None),
+            message(Role::Assistant, vec![text("first reply")], None),
+        ],
+    );
+    let mut other = SessionWriter::open(dir.path().join(format!("{session}.jsonl"))).unwrap();
+    let h = serve(vec![text_turn("never")], dir.path(), dir.path());
+    initialize(&h.client);
+
+    let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+    let loaded = h.client.request("session/load", params).unwrap();
+    let model = loaded["configOptions"]
+        .as_array()
+        .and_then(|options| options.iter().find(|option| option["id"] == "model"))
+        .unwrap_or_else(|| panic!("the recorded settings show: {loaded}"));
+    assert_eq!(model["currentValue"], "mock/m");
+    let shown = updates_until(&h.inbox, &session, "usage_update");
+    assert_eq!(
+        shown.last().unwrap()["update"]["size"],
+        WINDOW,
+        "{shown:#?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|p| p["update"]["content"]["text"] == "first reply"),
+        "{shown:#?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|p| p["update"]["kind"] == READ_ONLY_NOTICE_KIND),
+        "{shown:#?}"
+    );
+    let refused = prompt_async(&h.client, &session, "more")
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap_err();
+    assert!(refused.to_string().contains("read-only"), "{refused}");
+    let params =
+        serde_json::json!({"sessionId": session, "configId": "model", "value": "mock/other"});
+    let refused = h
+        .client
+        .request("session/set_config_option", params)
+        .unwrap_err();
+    assert!(refused.to_string().contains("read-only"), "{refused}");
+
+    other
+        .append(&message(Role::User, vec![text("second")], None))
+        .unwrap();
+    other
+        .append(&message(Role::Assistant, vec![text("second reply")], None))
+        .unwrap();
+    let followed = updates_until(&h.inbox, &session, "agent_message_chunk");
+    let texts: Vec<_> = followed
+        .iter()
+        .filter_map(|p| p["update"]["content"]["text"].as_str())
+        .collect();
+    assert_eq!(texts, ["second", "second reply"], "{followed:#?}");
+
+    other
+        .append(&SessionEntry::ModelChange(kage_session::ModelChange {
+            id: EntryId::new(),
+            ts: chrono::Utc::now(),
+            model: "mock/other".to_owned(),
+        }))
+        .unwrap();
+    let changed = updates_until(&h.inbox, &session, "config_option_update");
+    let options = &changed.last().unwrap()["update"]["configOptions"];
+    let model = options
+        .as_array()
+        .and_then(|options| options.iter().find(|option| option["id"] == "model"))
+        .unwrap_or_else(|| panic!("the new model shows: {changed:#?}"));
+    assert_eq!(model["currentValue"], "mock/other");
+
+    drop(other);
+    let released = updates_until(&h.inbox, &session, "_kage/notice");
+    assert_eq!(
+        released.last().unwrap()["update"]["kind"],
+        RELEASED_NOTICE_KIND
+    );
+    assert_eq!(h.mock.call_count(), 0, "nothing ran");
+}
+
+#[test]
+fn a_read_only_view_stops_when_the_other_kage_rewrites_what_it_showed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().display().to_string();
+    let first = message(Role::User, vec![text("first")], None);
+    let SessionEntry::Message(MessageEntry { id: first_id, .. }) = &first else {
+        unreachable!("message makes a message entry");
+    };
+    let first_id = *first_id;
+    let session = record(
+        dir.path(),
+        &cwd,
+        "mock/m",
+        1,
+        &[
+            first,
+            message(Role::Assistant, vec![text("first reply")], None),
+        ],
+    );
+    let mut other = SessionWriter::open(dir.path().join(format!("{session}.jsonl"))).unwrap();
+    let h = serve(vec![text_turn("never")], dir.path(), dir.path());
+    initialize(&h.client);
+    let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+    h.client.request("session/load", params).unwrap();
+    updates_until(&h.inbox, &session, "_kage/notice");
+
+    other
+        .append(&SessionEntry::Branch(kage_session::BranchEntry {
+            id: EntryId::new(),
+            ts: chrono::Utc::now(),
+            at: first_id,
+        }))
+        .unwrap();
+    other
+        .append(&message(Role::Assistant, vec![text("another reply")], None))
+        .unwrap();
+    let ended = updates_until(&h.inbox, &session, "_kage/notice");
+    let notice = &ended.last().unwrap()["update"];
+    assert!(
+        notice["text"].as_str().unwrap().contains("rewrote"),
+        "{ended:#?}"
+    );
+    assert!(
+        ended
+            .iter()
+            .all(|p| p["update"]["content"]["text"] != "another reply"),
+        "the rewritten turn is not shown as if it followed: {ended:#?}"
+    );
 }
 
 #[test]
@@ -8774,7 +8972,11 @@ fn a_load_reports_where_its_opening_window_began_across_later_growth() {
         1,
         &entries,
     );
-    let h = serve(Vec::new(), sessions, sessions);
+    let h = serve(
+        vec![text_turn("reply"), text_turn("reply")],
+        sessions,
+        sessions,
+    );
     let windowed = h.connect();
     windowed
         .client
@@ -8804,23 +9006,9 @@ fn a_load_reports_where_its_opening_window_began_across_later_growth() {
         "the window ends where the live output began"
     );
 
-    let path = kage_session::find_by_prefix(sessions, &source)
-        .unwrap()
-        .unwrap();
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .unwrap();
     for turn in 6..8 {
-        for entry in [
-            message(Role::User, vec![text(&format!("prompt {turn}"))], None),
-            message(Role::Assistant, vec![text("reply")], None),
-        ] {
-            writeln!(file, "{}", serde_json::to_string(&entry).unwrap()).unwrap();
-        }
+        prompt(&windowed.client, &source, &format!("prompt {turn}"));
     }
-    file.sync_all().unwrap();
-    drop(file);
 
     let prompts = |page: &serde_json::Value| -> Vec<String> {
         page["updates"]
@@ -8839,6 +9027,20 @@ fn a_load_reports_where_its_opening_window_began_across_later_growth() {
         )
         .unwrap();
     assert_eq!(prompts(&first), ["prompt 2", "prompt 3"]);
+
+    let latest = windowed
+        .client
+        .request(
+            "_kage/session/history",
+            serde_json::json!({"sessionId": source, "cursor": u64::MAX, "limit": 4}),
+        )
+        .unwrap();
+    assert_eq!(
+        prompts(&latest),
+        ["prompt 6", "prompt 7"],
+        "a cursor past the end asks for the latest page, later growth included"
+    );
+    assert_eq!(latest["cursor"].as_u64(), Some(12));
 }
 
 /// Initializes `c` as a kage client, which understands kage-only updates.

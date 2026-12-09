@@ -1,0 +1,245 @@
+//! The smudge theme for the kage shell.
+//!
+//! The palette mirrors the dark and light kage palettes on the handful of
+//! tokens the smudge widgets read. Extra kage tokens are inserted by name so
+//! a widget can ask for a role smudge does not name, without changing what
+//! the built-in tokens mean. The code tokens follow the same rule: a syntax
+//! rule names one of them, and light and dark themes supply its value.
+
+use smudge::markdown::{CodeStyle, CodeTheme, InvalidSelector};
+use smudge::prelude::*;
+
+/// The name of the kage surface token.
+pub const SURFACE_KAGE: &str = "kage_surface";
+/// The name of the kage secondary text token.
+pub const TEXT_KAGE_MUTED: &str = "kage_text_muted";
+/// The name of the kage warning token.
+pub const WARNING_KAGE: &str = "kage_warning";
+
+/// The color of a comment in highlighted code, muted against the surface.
+pub const CODE_COMMENT_KAGE: ColorToken = ColorToken("code_comment_kage");
+/// The color of a string in highlighted code, kage's green.
+pub const CODE_STRING_KAGE: ColorToken = ColorToken("code_string_kage");
+/// The color of a numeric literal in highlighted code, kage's violet.
+pub const CODE_NUMBER_KAGE: ColorToken = ColorToken("code_number_kage");
+/// The color of a keyword in highlighted code, kage's pink.
+pub const CODE_KEYWORD_KAGE: ColorToken = ColorToken("code_keyword_kage");
+/// The color of a function name in highlighted code, kage's blue.
+pub const CODE_FUNCTION_KAGE: ColorToken = ColorToken("code_function_kage");
+/// The color of a type name in highlighted code, kage's teal.
+pub const CODE_TYPE_KAGE: ColorToken = ColorToken("code_type_kage");
+/// The color of a parameter in highlighted code, kage's amber.
+pub const CODE_PARAMETER_KAGE: ColorToken = ColorToken("code_parameter_kage");
+/// The kage-tinted background of an added diff line.
+pub const DIFF_ADDED_KAGE: ColorToken = ColorToken(ColorToken::DIFF_ADDED.0);
+/// The kage-tinted background of a removed diff line.
+pub const DIFF_REMOVED_KAGE: ColorToken = ColorToken(ColorToken::DIFF_REMOVED.0);
+
+/// Every token this module adds to a smudge theme.
+pub const CODE_TOKENS: [ColorToken; 7] = [
+    CODE_COMMENT_KAGE,
+    CODE_STRING_KAGE,
+    CODE_NUMBER_KAGE,
+    CODE_KEYWORD_KAGE,
+    CODE_FUNCTION_KAGE,
+    CODE_TYPE_KAGE,
+    CODE_PARAMETER_KAGE,
+];
+
+/// Inserts one color by name in `theme`.
+fn insert(theme: &mut Theme, name: &'static str, color: Color) {
+    theme.colors.insert(name, color);
+}
+
+/// Inserts one token's color in `theme`.
+fn insert_token(theme: &mut Theme, token: ColorToken, color: Color) {
+    insert(theme, token.0, color);
+}
+
+/// Builds the smudge theme for a dark or a light desktop.
+///
+/// The built-in tokens keep their smudge roles; the kage values are inserted
+/// under their own names and under the shared roles a kage view reads. The
+/// syntax tokens are named, not literal, so a theme switch changes the code
+/// colors with no relayout.
+#[must_use]
+pub fn theme_for(dark: bool) -> Theme {
+    theme_for_name(if dark { "kage-shadow" } else { "kage-dawn" })
+}
+
+/// One kage role's color in `name`, falling back to the shadow palette
+/// for a theme the bundled list does not know.
+#[must_use]
+pub fn role(name: &str, role: &str) -> Color {
+    super::kage_palette::color(name, role)
+        .or_else(|| super::kage_palette::color("kage-shadow", role))
+        .unwrap_or(Color::BLACK)
+}
+
+/// A role's color with its alpha replaced, for the soft surfaces smudge
+/// names but kage has no role for.
+fn soft(name: &str, role_name: &str, alpha: u8) -> Color {
+    let base = role(name, role_name);
+    Color::rgba(base.r, base.g, base.b, alpha)
+}
+
+/// Builds the smudge theme for the named kage theme.
+///
+/// The mode is the palette's own: shadow and Kimi dark are dark, dawn and
+/// Kimi light are light, and an unknown name falls back to dark.
+#[must_use]
+pub fn theme_for_name(name: &str) -> Theme {
+    theme_with(name, mode_of(name).unwrap_or(true))
+}
+
+/// Whether the bundled theme `name` is dark, or `None` for a name the
+/// bundled list does not know.
+#[must_use]
+pub fn mode_of(name: &str) -> Option<bool> {
+    match name {
+        "kage-shadow" | "kimi-dark" => Some(true),
+        "kage-dawn" | "kimi-light" => Some(false),
+        _ => None,
+    }
+}
+
+/// Builds the smudge theme for `name`, with `dark` settling the base of a
+/// name the bundled list does not know.
+///
+/// Every kage role is inserted as `kage_<role>` alongside the generic
+/// smudge tokens, which take the kage color for the job they do: `surface`
+/// is a panel, `text` is ink, `border` is a line. A view that wants an exact
+/// egui color asks for its role, and a widget that only knows the generic
+/// tokens still draws in the kage palette.
+#[must_use]
+pub fn theme_with(name: &str, dark: bool) -> Theme {
+    let mut theme = if dark { Theme::dark() } else { Theme::light() };
+    for (token, [r, g, b, a]) in super::kage_palette::roles(name) {
+        insert(&mut theme, token, Color::rgba(*r, *g, *b, *a));
+    }
+    let set =
+        |theme: &mut Theme, token: ColorToken, color: Color| insert_token(theme, token, color);
+    set(&mut theme, ColorToken::SURFACE, role(name, "surface"));
+    set(
+        &mut theme,
+        ColorToken::SURFACE_HOVER,
+        role(name, "selected"),
+    );
+    set(
+        &mut theme,
+        ColorToken::SURFACE_PRESSED,
+        role(name, "selected_hover"),
+    );
+    set(
+        &mut theme,
+        ColorToken::SURFACE_SELECTED,
+        role(name, "selected"),
+    );
+    set(&mut theme, ColorToken::TEXT, role(name, "ink"));
+    set(&mut theme, ColorToken::TEXT_MUTED, role(name, "muted"));
+    set(&mut theme, ColorToken::ACCENT, role(name, "accent"));
+    set(
+        &mut theme,
+        ColorToken::ACCENT_HOVER,
+        role(name, "accent_hover"),
+    );
+    set(
+        &mut theme,
+        ColorToken::ACCENT_PRESSED,
+        role(name, "accent_hover"),
+    );
+    set(&mut theme, ColorToken::ACCENT_TEXT, role(name, "bg"));
+    set(&mut theme, ColorToken::BORDER, role(name, "line"));
+    set(&mut theme, ColorToken::LINK, role(name, "info"));
+    set(&mut theme, ColorToken::FOCUS_RING, role(name, "accent_bd"));
+    set(&mut theme, ColorToken::BACKDROP, Color::rgba(0, 0, 0, 115));
+    set(&mut theme, ColorToken::ERROR, role(name, "danger"));
+    set(&mut theme, ColorToken::SUCCESS, role(name, "ok"));
+    set(&mut theme, ColorToken::INFO, role(name, "info"));
+    set(&mut theme, ColorToken::WARNING, role(name, "warn"));
+    set(
+        &mut theme,
+        ColorToken::SUCCESS_SURFACE,
+        role(name, "ok_soft"),
+    );
+    set(
+        &mut theme,
+        ColorToken::INFO_SURFACE,
+        soft(name, "info", 0x1C),
+    );
+    set(
+        &mut theme,
+        ColorToken::WARNING_SURFACE,
+        role(name, "warn_soft"),
+    );
+    set(
+        &mut theme,
+        ColorToken::ERROR_SURFACE,
+        role(name, "danger_soft"),
+    );
+    insert(&mut theme, SURFACE_KAGE, role(name, "surface"));
+    insert(&mut theme, TEXT_KAGE_MUTED, role(name, "muted"));
+    insert(&mut theme, WARNING_KAGE, role(name, "warn"));
+    insert_token(&mut theme, DIFF_ADDED_KAGE, role(name, "diff_add_bg"));
+    insert_token(&mut theme, DIFF_REMOVED_KAGE, role(name, "diff_del_bg"));
+
+    // Syntax colors by palette role: a comment recedes, a string is the
+    // success green, a keyword the danger pink, a function the info blue,
+    // a type the done violet and a parameter the warning amber.
+    let code = [
+        role(name, "faint"),
+        role(name, "ok"),
+        role(name, "done"),
+        role(name, "danger"),
+        role(name, "info"),
+        role(name, "done"),
+        role(name, "warn"),
+    ];
+    for (token, color) in CODE_TOKENS.into_iter().zip(code) {
+        insert_token(&mut theme, token, color);
+    }
+    theme
+}
+
+/// The syntax rules kage's code views use, starting from smudge's bundled look.
+///
+/// Each rule names a theme token, so light and dark pick different values for
+/// the same scope. Scopes not named here keep the bundled rule's color.
+///
+/// # Errors
+///
+/// Returns [`InvalidSelector`] when one of the scope selectors does not parse.
+pub fn code_theme() -> Result<CodeTheme, InvalidSelector> {
+    let rule = |theme: CodeTheme, selector: &str, token: ColorToken| {
+        theme.rule(
+            selector,
+            CodeStyle {
+                color: Some(token.into()),
+                ..CodeStyle::default()
+            },
+        )
+    };
+    let theme = CodeTheme::bundled();
+    let theme = rule(theme, "comment", CODE_COMMENT_KAGE)?;
+    let theme = rule(theme, "string", CODE_STRING_KAGE)?;
+    let theme = rule(theme, "punctuation.definition.string", CODE_STRING_KAGE)?;
+    let theme = rule(theme, "constant.character.escape", CODE_STRING_KAGE)?;
+    let theme = rule(theme, "constant.numeric", CODE_NUMBER_KAGE)?;
+    let theme = rule(theme, "storage.type.numeric", CODE_NUMBER_KAGE)?;
+    let theme = rule(theme, "keyword", CODE_KEYWORD_KAGE)?;
+    let theme = rule(theme, "constant.language", CODE_KEYWORD_KAGE)?;
+    let theme = rule(theme, "storage.modifier", CODE_KEYWORD_KAGE)?;
+    let theme = rule(theme, "storage.type.function", CODE_KEYWORD_KAGE)?;
+    let theme = rule(theme, "storage.type.class", CODE_KEYWORD_KAGE)?;
+    let theme = rule(theme, "storage.type.struct", CODE_KEYWORD_KAGE)?;
+    let theme = rule(theme, "storage.type.enum", CODE_KEYWORD_KAGE)?;
+    let theme = rule(theme, "storage.type.trait", CODE_KEYWORD_KAGE)?;
+    let theme = rule(theme, "entity.name.function", CODE_FUNCTION_KAGE)?;
+    let theme = rule(theme, "support.function", CODE_FUNCTION_KAGE)?;
+    let theme = rule(theme, "entity.name.type", CODE_TYPE_KAGE)?;
+    let theme = rule(theme, "entity.name.class", CODE_TYPE_KAGE)?;
+    let theme = rule(theme, "entity.name.tag", CODE_TYPE_KAGE)?;
+    let theme = rule(theme, "support.type", CODE_TYPE_KAGE)?;
+    let theme = rule(theme, "support.class", CODE_TYPE_KAGE)?;
+    rule(theme, "variable.parameter", CODE_PARAMETER_KAGE)
+}

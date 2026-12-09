@@ -139,10 +139,39 @@ impl Settings {
 
     /// The settings a new session on `model` opens with.
     pub(super) fn fresh(model: &str, registry: &ProviderRegistry) -> Self {
-        let mut state = SessionState {
-            model: model.to_owned(),
-            ..SessionState::default()
-        };
+        Self::fitted(
+            SessionState {
+                model: model.to_owned(),
+                ..SessionState::default()
+            },
+            registry,
+        )
+    }
+
+    /// The settings the recorded session `replay` ended with: its model,
+    /// thinking level, plan mode and swarm. The permission mode and the
+    /// goal are not recorded, so they show the defaults.
+    pub(super) fn recorded(
+        replay: &kage_session::ReplayResult,
+        registry: &ProviderRegistry,
+    ) -> Self {
+        Self::fitted(
+            SessionState {
+                model: replay.model.clone(),
+                thinking: replay
+                    .thinking_level
+                    .as_deref()
+                    .and_then(ThinkingLevel::parse),
+                plan: replay.plan_mode.unwrap_or(false),
+                swarm: replay.swarm_mode.unwrap_or(false),
+                ..SessionState::default()
+            },
+            registry,
+        )
+    }
+
+    /// The settings of `state` once fitted to its model's thinking levels.
+    fn fitted(mut state: SessionState, registry: &ProviderRegistry) -> Self {
         crate::engine::fit_to_model(&mut state, registry);
         Self::from(&state)
     }

@@ -14,7 +14,7 @@ use kage_desktop::ui::theme::theme_for;
 use serde_json::{Value, json};
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::{Color, Point, Rect, Size};
-use smudge::core::input::{InputEvent, PointerButton};
+use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge::prelude::*;
 
 thread_local! {
@@ -25,9 +25,15 @@ thread_local! {
             "openai": {"env": "OPENAI_API_KEY", "source": "missing", "name": "OpenAI"},
             "ollama": {"env": "", "source": "unneeded", "name": "Ollama"},
             "moon": {"env": "MOON_KEY", "source": "env", "name": "Moon"},
-            "lab": {"env": "", "source": "unneeded", "name": "Lab"}
+            "lab": {"env": "", "source": "unneeded", "name": "Lab"},
+            "sun": {"env": "SUN_KEY", "source": "missing", "name": "Sun"},
+            "deepseek": {"env": "DEEPSEEK_API_KEY", "source": "env", "name": "DeepSeek"}
         },
-        "providers": {"custom": {"lab": {
+        "providers": {"custom": {"sun": {
+            "base_url": "https://sun/v1",
+            "api_key_env": "SUN_KEY",
+            "models": [{"id": "s1"}]
+        }, "lab": {
             "base_url": "http://lab:11434/v1",
             "api_key_env": "",
             "models": [{"id": "old", "name": "Old"}]
@@ -39,7 +45,7 @@ thread_local! {
             "tool_use": true,
             "models": [{"id": "m1", "name": "One", "max_output": 8000, "cost": {"input": 1.0, "output": 2.0}}]
         }}},
-        "acp": {"agents": {}}
+        "acp": {"agents": {"codex": {"command": "sh", "args": ["-c", "read line; printf ok"]}}}
     }));
 }
 
@@ -94,7 +100,10 @@ fn answer(store: &mut Store) -> Vec<Value> {
                         {"id": "m9", "name": "Nine"}
                     ]}
                 ]}),
-                "_kage/config/test" if params["provider"]["id"] == "lab" => json!({
+                "_kage/config/test"
+                    if matches!(params["provider"]["id"].as_str(), Some("lab" | "deepseek")) =>
+                {
+                    json!({
                     "ok": true,
                     "message": "",
                     "millis": 5,
@@ -102,7 +111,8 @@ fn answer(store: &mut Store) -> Vec<Value> {
                         {"id": "qwen3"},
                         {"id": "llama4", "name": "Llama 4", "context": 128000}
                     ]
-                }),
+                    })
+                }
                 "_kage/config/test" => {
                     store.absorb(Frame::Failure {
                         id,
@@ -196,6 +206,33 @@ fn click(app: &mut App, state: &AppState, text: &str) -> Vec<Value> {
         button: PointerButton::Primary,
     });
     sync(app, state)
+}
+
+/// Clicks the field showing `value`, selects its text and types `text`
+/// over it.
+fn type_over(app: &mut App, state: &AppState, value: &str, text: &str) {
+    click(app, state, value);
+    let command = Modifiers {
+        control: !cfg!(target_os = "macos"),
+        meta: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    let mut press = |key: Key, modifiers: Modifiers| {
+        for pressed in [true, false] {
+            app.handle_event(InputEvent::Key(KeyEvent {
+                key: key.clone(),
+                pressed,
+                repeat: false,
+                modifiers,
+                text: None,
+            }));
+        }
+    };
+    press(Key::Character("a".to_owned()), command);
+    for character in text.chars() {
+        press(Key::Character(character.to_string()), Modifiers::default());
+    }
+    sync(app, state);
 }
 
 #[test]
@@ -359,8 +396,107 @@ fn a_keyless_provider_stays_keyless_and_takes_the_models_its_test_found() {
     assert_eq!(
         write["value"]["models"],
         json!([
-            {"id": "qwen3", "name": "qwen3"},
+            {"id": "qwen3"},
             {"id": "llama4", "name": "Llama 4", "context": 128000}
         ])
     );
+}
+
+#[test]
+fn a_new_save_attempt_says_only_its_own_reason() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Add provider");
+    click(&mut app, &state, "From models.dev");
+    click(&mut app, &state, "Moon Again");
+    click(&mut app, &state, "Import");
+    let taken = "A provider named moon already exists. Pick another name, or edit that one.";
+    click(&mut app, &state, "Save");
+    assert!(find(&app, taken).is_some());
+
+    type_over(&mut app, &state, "moon", "Moon 2");
+    let writes = click(&mut app, &state, "Save");
+    assert!(writes.is_empty(), "a bad name is not saved: {writes:?}");
+    assert!(
+        find(
+            &app,
+            "Name the provider with lowercase letters, digits or dashes."
+        )
+        .is_some(),
+        "the new reason shows"
+    );
+    assert!(find(&app, taken).is_none(), "the old reason is gone");
+}
+
+#[test]
+fn a_provider_keeps_its_key_variable_while_the_variable_is_unset() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "sun");
+    let writes = click(&mut app, &state, "Save");
+
+    let write = writes
+        .iter()
+        .find(|write| write["path"] == json!(["providers", "custom", "sun"]))
+        .unwrap_or_else(|| panic!("the provider is saved: {writes:?}"));
+    assert_eq!(write["value"]["api_key_env"], "SUN_KEY");
+}
+
+#[test]
+fn a_provider_set_up_by_pasting_needs_the_key_pasted() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Add provider");
+    click(&mut app, &state, "OpenAI");
+    let writes = click(&mut app, &state, "Save");
+    assert!(
+        writes.is_empty(),
+        "nothing is saved without a key: {writes:?}"
+    );
+    assert!(find(&app, "Paste the API key, or pick another key source.").is_some());
+}
+
+#[test]
+fn an_acp_agent_keeps_an_argument_with_spaces() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "acp:codex");
+    let writes = click(&mut app, &state, "Save");
+
+    let write = writes
+        .iter()
+        .find(|write| write["path"] == json!(["acp", "agents", "codex"]))
+        .unwrap_or_else(|| panic!("the agent is saved: {writes:?}"));
+    assert_eq!(
+        write["value"]["args"],
+        json!(["-c", "read line; printf ok"])
+    );
+}
+
+#[test]
+fn a_new_acp_agent_under_a_name_already_taken_is_refused() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "Add provider");
+    click(&mut app, &state, "ACP agent");
+    click(&mut app, &state, "Codex");
+    let writes = click(&mut app, &state, "Save");
+    assert!(
+        writes.is_empty(),
+        "the saved codex is not overwritten: {writes:?}"
+    );
+    assert!(
+        find(
+            &app,
+            "An agent named codex already exists. Pick another name, or edit that one."
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn a_registered_provider_is_not_offered_the_models_its_test_found() {
+    let (mut app, state) = mount();
+    click(&mut app, &state, "DeepSeek");
+    click(&mut app, &state, "Test connection");
+    assert!(
+        find(&app, "Connected: 2 models").is_some(),
+        "the test passed"
+    );
+    assert!(find(&app, "Use the 2 models it serves").is_none());
 }

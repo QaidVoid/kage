@@ -426,15 +426,26 @@ pub fn model_lines(models: &[serde_json::Value]) -> String {
     models
         .iter()
         .filter_map(|model| {
-            let id = model["id"].as_str()?;
-            let name = model["name"].as_str().unwrap_or(id);
-            Some(match model["context"].as_u64() {
-                Some(context) => format!("{id} | {name} | {context}"),
-                None => format!("{id} | {name}"),
-            })
+            Some(model_line(
+                model["id"].as_str()?,
+                model["name"].as_str(),
+                model["context"].as_u64(),
+            ))
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// One `id | name | context` form line, leaving out a name that is
+/// missing, empty or the id itself, and a context that is unknown.
+#[must_use]
+pub fn model_line(id: &str, name: Option<&str>, context: Option<u64>) -> String {
+    let name = name.filter(|name| !name.is_empty() && *name != id);
+    match (name, context) {
+        (name, Some(context)) => format!("{id} | {} | {context}", name.unwrap_or_default()),
+        (Some(name), None) => format!("{id} | {name}"),
+        (None, None) => id.to_owned(),
+    }
 }
 
 /// Drops the fields of a provider entry that only restate the engine's
@@ -467,10 +478,11 @@ pub fn directory_entry(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
+    let mut seen = std::collections::BTreeSet::new();
     let models: Vec<serde_json::Value> = provider
         .models
         .iter()
-        .filter(|model| picked.contains(&model.id))
+        .filter(|model| picked.contains(&model.id) && seen.insert(model.id.as_str()))
         .map(directory_model)
         .collect();
     let mut entry = serde_json::Map::new();
@@ -618,6 +630,38 @@ mod tests {
             ]
         );
         assert_eq!(model_lines(&models), "m1 | New\nm2 | Two | 8000");
+    }
+
+    #[test]
+    fn a_model_without_its_own_name_reads_and_saves_as_its_id_alone() {
+        let models = vec![
+            serde_json::json!({"id": "qwen3"}),
+            serde_json::json!({"id": "big", "context": 32000}),
+        ];
+        let lines = model_lines(&models);
+        assert_eq!(lines, "qwen3\nbig |  | 32000");
+        assert_eq!(model_entries(&lines, &[]), models);
+    }
+
+    #[test]
+    fn an_import_takes_a_model_listed_twice_once() {
+        let model = kage_client::wire::DirectoryModel {
+            id: "m1".into(),
+            name: "One".into(),
+            ..Default::default()
+        };
+        let provider = kage_client::wire::DirectoryProvider {
+            id: "moon".into(),
+            name: "Moon".into(),
+            models: vec![model.clone(), model],
+            ..Default::default()
+        };
+        let picked = std::collections::BTreeSet::from(["m1".to_owned()]);
+        let (_, entry) = directory_entry(&provider, &picked);
+        assert_eq!(
+            entry["models"],
+            serde_json::json!([{"id": "m1", "name": "One"}])
+        );
     }
 
     #[test]

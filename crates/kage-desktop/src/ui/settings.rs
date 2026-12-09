@@ -2438,9 +2438,12 @@ impl ProviderPanel {
                 custom
                     .models
                     .iter()
-                    .map(|model| match model.context {
-                        Some(context) => format!("{} | {} | {context}", model.id, model.name),
-                        None => format!("{} | {}", model.id, model.name),
+                    .map(|model| {
+                        super::settings_data::model_line(
+                            &model.id,
+                            Some(model.name.as_str()),
+                            model.context,
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join("\n"),
@@ -2470,7 +2473,7 @@ impl ProviderPanel {
         self.env_hint.set(row.key_env.clone().unwrap_or_default());
         self.key_from.set(
             match row.key_source.as_deref() {
-                Some("missing") => "paste",
+                Some("missing") if env.is_empty() => "paste",
                 Some("unneeded") => "none",
                 _ => "env",
             }
@@ -2507,11 +2510,7 @@ impl ProviderPanel {
         self.registered.set(false);
         self.fresh.set(true);
         self.title.set(text("display_name"));
-        self.env_hint.set(if id.is_empty() {
-            String::new()
-        } else {
-            format!("{}_API_KEY", id.to_uppercase())
-        });
+        self.env_hint.set(String::new());
         self.key_from
             .set(if env == Some("") { "none" } else { "env" }.to_owned());
         self.key_env.set(env.unwrap_or_default().to_owned());
@@ -2564,11 +2563,7 @@ impl ProviderPanel {
             .models
             .iter()
             .map(|model| {
-                let name = model.name.as_deref().unwrap_or(&model.id);
-                match model.context {
-                    Some(context) => format!("{} | {name} | {context}", model.id),
-                    None => format!("{} | {name}", model.id),
-                }
+                super::settings_data::model_line(&model.id, model.name.as_deref(), model.context)
             })
             .collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
@@ -2601,6 +2596,7 @@ impl ProviderPanel {
     }
 
     fn save_form(&self) {
+        self.error.set(None);
         let id = self.id.get();
         let registered = self.registered.get();
         let url = self.url.get();
@@ -2633,6 +2629,19 @@ impl ProviderPanel {
             self.error.set(Some(format!(
                 "A provider named {id} already exists. Pick another name, or edit that one."
             )));
+            return;
+        }
+        if self.key_from.get() == "paste"
+            && self.key.get().trim().is_empty()
+            && self
+                .snapshot()
+                .key_state(&id)
+                .map(|key| key.source.as_str())
+                != Some("auth")
+        {
+            self.error.set(Some(
+                "Paste the API key, or pick another key source.".to_owned(),
+            ));
             return;
         }
         let mut entry = if fresh {
@@ -3286,11 +3295,22 @@ impl ProviderPanel {
                         {
                             let env = self.key_env.clone();
                             let hint = self.env_hint.clone();
+                            let id = self.id.clone();
                             move || {
+                                let hint = hint.clone();
+                                let id = id.clone();
                                 settings_row(
                                     "API key variable",
                                     "Read from the engine's environment.",
-                                    framed(text_input(env.clone()).placeholder(hint.get())),
+                                    framed(text_input(env.clone()).placeholder(move || {
+                                        let hint = hint.get();
+                                        let id = id.get();
+                                        if !hint.is_empty() || id.is_empty() {
+                                            hint
+                                        } else {
+                                            format!("{}_API_KEY", id.to_uppercase())
+                                        }
+                                    })),
                                 )
                             }
                         },
@@ -3333,7 +3353,9 @@ impl ProviderPanel {
                     move || error.get().is_some()
                 },
                 move || {
-                    label(error.get().unwrap_or_default())
+                    let error = error.clone();
+                    label(move || error.get().unwrap_or_default())
+                        .width(pct(100.0))
                         .text_size(11.0)
                         .text_color(ColorToken::ERROR)
                 },
@@ -3444,7 +3466,7 @@ impl ProviderPanel {
             let opener = this.clone();
             let id = name.clone();
             let set_command = agent.command.clone();
-            let set_args = agent.args.join(" ");
+            let set_args = agent.args.join("\n");
             let set_env = agent
                 .env
                 .iter()
@@ -3515,9 +3537,9 @@ impl ProviderPanel {
             "Claude Code",
             "claude",
             "npx",
-            "-y @agentclientprotocol/claude-agent-acp",
+            "-y\n@agentclientprotocol/claude-agent-acp",
         ),
-        ("Codex", "codex", "npx", "-y @zed-industries/codex-acp"),
+        ("Codex", "codex", "npx", "-y\n@zed-industries/codex-acp"),
         ("Gemini CLI", "gemini", "gemini", "--experimental-acp"),
     ];
 
@@ -3538,6 +3560,14 @@ impl ProviderPanel {
             ));
             return;
         }
+        if self.acp_open.get().is_some_and(|open| open.is_empty())
+            && self.snapshot().acp.agents.contains_key(&name)
+        {
+            self.acp_error.set(Some(format!(
+                "An agent named {name} already exists. Pick another name, or edit that one."
+            )));
+            return;
+        }
         let command = self.acp_command.get().trim().to_owned();
         if command.is_empty() {
             self.acp_error
@@ -3549,7 +3579,9 @@ impl ProviderPanel {
         let args: Vec<String> = self
             .acp_args
             .get()
-            .split_whitespace()
+            .lines()
+            .map(str::trim)
+            .filter(|arg| !arg.is_empty())
             .map(str::to_owned)
             .collect();
         if !args.is_empty() {
@@ -3682,8 +3714,8 @@ impl ProviderPanel {
                     ))
                     .child(settings_row(
                         "Args",
-                        "Separated by spaces.",
-                        framed(text_input(self.acp_args.clone())),
+                        "One argument per line.",
+                        framed(text_area(self.acp_args.clone()).min_lines(2)),
                     ))
                     .child(settings_row(
                         "Env",
@@ -4122,7 +4154,7 @@ impl McpPanel {
                     this.name.set(name.to_owned());
                     this.transport.set("stdio".to_owned());
                     this.command.set(command.to_owned());
-                    this.args.set(args.join(" "));
+                    this.args.set(args.join("\n"));
                 }
                 McpPreset::Http(name, url) => {
                     this.name.set(name.to_owned());
@@ -4159,7 +4191,7 @@ impl McpPanel {
             "stdio".to_owned()
         });
         self.command.set(entry.command.clone().unwrap_or_default());
-        self.args.set(entry.args.join(" "));
+        self.args.set(entry.args.join("\n"));
         self.url.set(entry.url.clone().unwrap_or_default());
         self.env.set(
             entry
@@ -4244,7 +4276,11 @@ impl McpPanel {
                 } else {
                     entry.insert("command".to_owned(), serde_json::json!(this.command.get()));
                     let args_text = this.args.get();
-                    let args: Vec<&str> = args_text.split_whitespace().collect();
+                    let args: Vec<&str> = args_text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|arg| !arg.is_empty())
+                        .collect();
                     if !args.is_empty() {
                         entry.insert("args".to_owned(), serde_json::json!(args));
                     }
@@ -4341,8 +4377,8 @@ impl McpPanel {
                                     ))
                                     .child(settings_row(
                                         "Args",
-                                        "Separated by spaces.",
-                                        framed(text_input(args.clone())),
+                                        "One argument per line.",
+                                        framed(text_area(args.clone()).min_lines(2)),
                                     ))
                                     .child(settings_row(
                                         "Env",

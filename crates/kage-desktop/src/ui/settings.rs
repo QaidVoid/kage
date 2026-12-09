@@ -6390,17 +6390,6 @@ fn app_owned_source(bytes: Vec<u8>) -> smudge::image::ImageSource {
     }
 }
 
-/// One finished update action, applied on the UI thread.
-#[cfg(not(target_arch = "wasm32"))]
-enum UpdateWork {
-    /// What a release check saw, when one ran.
-    Checked(Option<crate::update::CheckOutcome>),
-    /// Where an installed engine landed, or why it refused.
-    EngineInstalled(Result<std::path::PathBuf, String>),
-    /// Where an installed desktop landed, or why it refused.
-    DesktopInstalled(Result<std::path::PathBuf, String>),
-}
-
 /// The status lines the Updates card paints: what the last release check
 /// saw for the engine and this client, then a failed check's reason. Each
 /// line carries the token its text paints in.
@@ -6506,97 +6495,39 @@ fn update_button(text: &'static str, accent: bool, press: impl Fn() + 'static) -
 }
 
 /// About's Updates card: what the last release check saw, the channel
-/// choice, a manual re-check, and the installs a newer build offers.
+/// choice, a manual re-check, and a link to the releases page, where a
+/// newer build is downloaded by hand.
 ///
-/// The check and the installs run on their own threads; the channel
-/// applies each answer on the UI thread. The web build has no local
-/// installs and never checks, so `about` leaves this card out there.
+/// The check runs on its own thread, and the channel applies its answer
+/// on the UI thread. The web build never checks, so `about` leaves this
+/// card out there.
 #[cfg(not(target_arch = "wasm32"))]
 fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
     let prefs = store.borrow().prefs().clone();
     let nightly = RwSignal::new(prefs.channel == crate::prefs::Channel::Nightly);
     let checking = RwSignal::new(false);
-    let installing = RwSignal::new(None::<&'static str>);
-    let note = RwSignal::new(None::<(bool, String)>);
     let lines = RwSignal::new(update_lines(store));
 
     let apply = {
         let store = Rc::clone(store);
         let checking = checking.clone();
-        let installing = installing.clone();
-        let note = note.clone();
         let lines = lines.clone();
-        smudge::core::channel::channel(move |work: UpdateWork| match work {
-            UpdateWork::Checked(outcome) => {
-                checking.set(false);
-                let Some(outcome) = outcome else {
-                    return;
-                };
-                let engine = store
-                    .borrow()
-                    .state()
-                    .agent
-                    .as_ref()
-                    .and_then(|agent| agent.version.clone());
-                store.borrow_mut().update_prefs(|prefs| {
-                    crate::update::apply_outcome(prefs, outcome, engine.as_deref())
-                });
-                crate::prefs::save(store.borrow().prefs());
-                lines.set(update_lines(&store));
-            }
-            UpdateWork::EngineInstalled(result) => {
-                installing.set(None);
-                match result {
-                    Ok(path) => {
-                        let program = path.display().to_string();
-                        store
-                            .borrow_mut()
-                            .update_prefs(|prefs| prefs.kage_path = Some(program));
-                        crate::prefs::save(store.borrow().prefs());
-                        store.borrow_mut().note(
-                            kage_client::wire::NoticeTone::Success,
-                            "engine installed; restart kage to use it",
-                        );
-                        note.set(Some((
-                            true,
-                            format!("engine installed at {}", path.display()),
-                        )));
-                    }
-                    Err(why) => {
-                        note.set(Some((false, why.clone())));
-                        store
-                            .borrow_mut()
-                            .note(kage_client::wire::NoticeTone::Error, why);
-                    }
-                }
-            }
-            UpdateWork::DesktopInstalled(result) => {
-                installing.set(None);
-                match result {
-                    Ok(path) => {
-                        store.borrow_mut().note(
-                            kage_client::wire::NoticeTone::Success,
-                            format!(
-                                "desktop installed at {}; restart kage to apply",
-                                path.display()
-                            ),
-                        );
-                        note.set(Some((
-                            true,
-                            format!(
-                                "desktop installed at {}; restart kage to apply",
-                                path.display()
-                            ),
-                        )));
-                    }
-                    Err(why) => {
-                        note.set(Some((false, why.clone())));
-                        store
-                            .borrow_mut()
-                            .note(kage_client::wire::NoticeTone::Error, why);
-                    }
-                }
-            }
+        smudge::core::channel::channel(move |outcome: Option<crate::update::CheckOutcome>| {
+            checking.set(false);
+            let Some(outcome) = outcome else {
+                return;
+            };
+            let engine = store
+                .borrow()
+                .state()
+                .agent
+                .as_ref()
+                .and_then(|agent| agent.version.clone());
+            store.borrow_mut().update_prefs(|prefs| {
+                crate::update::apply_outcome(prefs, outcome, engine.as_deref())
+            });
+            crate::prefs::save(store.borrow().prefs());
+            lines.set(update_lines(&store));
         })
     };
 
@@ -6614,68 +6545,14 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
             std::thread::Builder::new()
                 .name("kage-update-check".to_owned())
                 .spawn(move || {
-                    let _ = apply.send(UpdateWork::Checked(crate::update::run_check(&prefs, true)));
+                    let _ = apply.send(crate::update::run_check(&prefs, true));
                 })
                 .expect("the check thread starts");
         }
     });
-    let install: std::rc::Rc<dyn Fn(&'static str)> = std::rc::Rc::new({
-        let apply = apply.clone();
-        let installing = installing.clone();
-        move |which: &'static str| {
-            if installing.get().is_some() {
-                return;
-            }
-            installing.set(Some(which));
-            let apply = apply.clone();
-            std::thread::Builder::new()
-                .name("kage-install".to_owned())
-                .spawn(move || {
-                    let result = match which {
-                        "engine" => crate::update::install_latest(),
-                        _ => crate::update::install_desktop_latest(),
-                    };
-                    let _ = apply.send(match which {
-                        "engine" => UpdateWork::EngineInstalled(result),
-                        _ => UpdateWork::DesktopInstalled(result),
-                    });
-                })
-                .expect("the install thread starts");
-        }
-    });
-
-    let prefs = store.borrow().prefs().clone();
-    let engine = store
-        .borrow()
-        .state()
-        .agent
-        .as_ref()
-        .and_then(|agent| agent.version.clone());
-    let desktop = env!("KAGE_VERSION");
-    let on_nightly = prefs.channel == crate::prefs::Channel::Nightly;
-    let engine_behind = crate::transport::stdio::bundled_engine().is_none()
-        && if on_nightly {
-            prefs.latest_nightly.is_some()
-        } else {
-            matches!(
-                (prefs.latest_version.as_deref(), engine.as_deref()),
-                (Some(latest), Some(now)) if crate::update::reported_behind(latest, now)
-            )
-        };
-    let desktop_behind = if on_nightly {
-        prefs.latest_nightly.as_ref().is_some_and(|build| {
-            option_env!("KAGE_BUILD_SHA").is_some_and(|sha| sha != build.commit)
-        })
-    } else {
-        prefs
-            .latest_version
-            .as_deref()
-            .is_some_and(|latest| crate::update::reported_behind(latest, desktop))
-    };
-
-    let mut buttons = row().gap(Size {
+    let mut buttons = row().wrap(true).gap(Size {
         width: 8.0,
-        height: 0.0,
+        height: 8.0,
     });
     let set_channel: std::rc::Rc<dyn Fn(crate::prefs::Channel)> = std::rc::Rc::new({
         let store = Rc::clone(store);
@@ -6753,53 +6630,6 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
             update_button("Check now", false, move || run_check()).into_any()
         },
     ));
-    if engine_behind {
-        let busy = installing.clone();
-        let install_engine = std::rc::Rc::clone(&install);
-        buttons = buttons.child(show(
-            move || busy.get() == Some("engine"),
-            move || {
-                let install_engine = std::rc::Rc::clone(&install_engine);
-                update_button("Installing\u{2026}", false, move || {
-                    install_engine("engine")
-                })
-                .into_any()
-            },
-        ));
-        let idle = installing.clone();
-        let install_engine = std::rc::Rc::clone(&install);
-        buttons = buttons.child(show(
-            move || idle.get() != Some("engine"),
-            move || {
-                let install_engine = std::rc::Rc::clone(&install_engine);
-                update_button("Install engine", false, move || install_engine("engine")).into_any()
-            },
-        ));
-    }
-    if desktop_behind {
-        let busy = installing.clone();
-        let install_desktop = std::rc::Rc::clone(&install);
-        buttons = buttons.child(show(
-            move || busy.get() == Some("desktop"),
-            move || {
-                let install_desktop = std::rc::Rc::clone(&install_desktop);
-                update_button("Installing\u{2026}", false, move || {
-                    install_desktop("desktop")
-                })
-                .into_any()
-            },
-        ));
-        let idle = installing.clone();
-        let install_desktop = std::rc::Rc::clone(&install);
-        buttons = buttons.child(show(
-            move || idle.get() != Some("desktop"),
-            move || {
-                let install_desktop = std::rc::Rc::clone(&install_desktop);
-                update_button("Install desktop", false, move || install_desktop("desktop"))
-                    .into_any()
-            },
-        ));
-    }
     buttons = buttons.child(
         panel()
             .shrink(0.0)
@@ -6849,32 +6679,31 @@ fn updates_card(store: &Rc<StoreCell>) -> AnyElement {
             height: 2.0,
         })
     };
-    let has_note = note.clone();
-    let note_text = note.clone();
-    let note_view = show(
-        move || has_note.get().is_some(),
-        move || {
-            let (ok, text) = note_text.get().unwrap_or((true, String::new()));
-            label(text).text_size(12.0).text_color(if ok {
-                ColorToken::SUCCESS
-            } else {
-                ColorToken::WARNING
-            })
-        },
-    );
-
     settings_box()
-        .child(preference_row(
-            "Updates",
-            "The public releases, checked at most once a day",
+        .child(
             column()
+                .padding_xy(Size {
+                    width: 16.0,
+                    height: 12.0,
+                })
                 .gap(Size {
                     width: 0.0,
-                    height: 8.0,
+                    height: 10.0,
                 })
+                .border_edges(Edges {
+                    top: 1.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .border_color(KAGE_SUBTLE)
+                .child(
+                    column().child(label("Updates").text_size(13.0)).child(
+                        note("The public releases, checked at most once a day").text_size(12.0),
+                    ),
+                )
                 .child(lines_view)
-                .child(buttons)
-                .child(note_view),
-        ))
+                .child(buttons),
+        )
         .into_any()
 }

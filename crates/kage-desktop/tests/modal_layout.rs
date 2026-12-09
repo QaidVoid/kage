@@ -757,3 +757,27 @@ fn saving_an_mcp_server_closes_the_form_once_the_write_lands() {
         "the server list did not return: {labels:?}"
     );
 }
+
+#[test]
+fn the_updates_card_keeps_its_hint_readable_on_a_narrow_window() {
+    let state = AppState::new(Store::empty());
+    state.settings_open.set(true);
+    state.settings_section.set(Section::About as usize);
+    let (app, _) = mount(state, 700.0, 640.0, |state| {
+        settings_modal(state).into_any()
+    });
+    let hint = bounds(&app, "The public releases, checked at most once a day");
+    let releases = bounds(&app, "Releases");
+    assert!(
+        hint.y1 - hint.y0 < 24.0,
+        "the hint wraps to one word a line: {hint:?}"
+    );
+    assert!(
+        releases.y0 >= hint.y1,
+        "the buttons sit below the hint, not beside it: {hint:?} {releases:?}"
+    );
+    assert!(
+        releases.x1 <= 700.0,
+        "the buttons stay in the window: {releases:?}"
+    );
+}

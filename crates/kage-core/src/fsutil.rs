@@ -159,6 +159,43 @@ fn fill_and_replace(
     Ok(())
 }
 
+/// How long a replace on Windows keeps retrying while access is denied.
+#[cfg(windows)]
+const REPLACE_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The pause between those retries.
+#[cfg(windows)]
+const REPLACE_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// `ERROR_SHARING_VIOLATION`, which std does not map to an error kind.
+#[cfg(windows)]
+const SHARING_VIOLATION: i32 = 32;
+
+/// Replace `target` with `temp` through [`replace_once`]. On Windows a
+/// replace refused with access denied or a sharing violation is retried
+/// for up to [`REPLACE_RETRY`], because a virus scanner or indexer
+/// briefly holds a freshly written file open.
+fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let deadline = std::time::Instant::now() + REPLACE_RETRY;
+        loop {
+            match replace_once(temp, target) {
+                Err(err)
+                    if (err.kind() == io::ErrorKind::PermissionDenied
+                        || err.raw_os_error() == Some(SHARING_VIOLATION))
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(REPLACE_POLL);
+                }
+                result => return result,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    replace_once(temp, target)
+}
+
 /// Replace `target` with `temp`, including when the platform's rename
 /// refuses an existing file.
 ///
@@ -167,7 +204,7 @@ fn fill_and_replace(
 /// it aside, rename the temp file into place, and restore the old file
 /// when that rename fails. A directory target is never moved aside, so a
 /// write over one keeps failing.
-fn replace_file(temp: &Path, target: &Path) -> io::Result<()> {
+fn replace_once(temp: &Path, target: &Path) -> io::Result<()> {
     let err = match fs::rename(temp, target) {
         Ok(()) => return Ok(()),
         Err(err) => err,

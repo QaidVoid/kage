@@ -91,7 +91,7 @@ release's `kage` inside:
 | --- | --- |
 | Linux, `x86_64` and `aarch64` | `kage-desktop-<arch>-linux.onelf` and `kage-desktop-<arch>-linux.tar.xz` |
 | macOS, `aarch64` and `x86_64` | `kage-desktop-<arch>-macos.tar.xz` |
-| Windows, `x86_64` | `kage-desktop-x86_64-windows.zip` |
+| Windows, `x86_64` | `kage-desktop-x86_64-windows-setup.exe` |
 
 On Linux, the `.onelf` file is one portable executable with its
 libraries inside, so it runs on any distribution. `--onelf-integrate` adds it to your desktop's app menu:
@@ -116,6 +116,16 @@ downloads arrive quarantined, `curl` downloads do not):
 ```bash
 xattr -dr com.apple.quarantine kage-desktop-aarch64-macos
 ```
+
+On Windows the `.exe` is an installer, not an archive. It installs
+`kage-desktop` and `kage` together into
+`%LOCALAPPDATA%\Programs\kage`, offers to put that folder on your user
+`PATH` and to add a desktop shortcut, and adds a Start menu entry. It
+installs for your user only, so it never asks for administrator
+rights, and it registers an uninstaller in Apps & features. Run a
+newer installer to upgrade. The uninstaller removes both programs and
+leaves your sessions, settings and saved credentials alone. The build
+is not signed yet, so SmartScreen may ask you to confirm it.
 
 The desktop client runs the `kage` shipped beside it, so the two are
 always the same version, and an update from Settings > About replaces

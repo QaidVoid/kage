@@ -177,8 +177,13 @@ impl Env {
         if no_session {
             command.arg("--no-session");
         }
+        command.env_clear();
+        // Windows cannot open a socket in a process started without
+        // SystemRoot (WSAEPROVIDERFAILEDINIT).
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
         command
-            .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", root)
             .env("XDG_RUNTIME_DIR", root.join("runtime"))

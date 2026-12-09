@@ -85,10 +85,6 @@ jobs:
           - name: workspace
             toolchain: "1.89.0"
             check: cargo +1.89.0 check --workspace --exclude kage-desktop --all-targets --locked
-          # kage-desktop's floor is 1.95, kept from the GPUI days
-          # because that is where the client was written; smudge
-          # itself asks for less. The leg still catches anything
-          # in the lockfile that quietly starts needing newer.
           - name: desktop
             toolchain: "1.95.0"
             check: cargo +1.95.0 check -p kage-desktop --all-targets --locked

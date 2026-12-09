@@ -163,7 +163,7 @@ jobs:
           tool: wasm-bindgen@0.2.129
 
       # Stable only: the previous GPUI web build needed nightly for
-      # `stdarch_wasm_atomic_wait`, which the egui stack does not use.
+      # `stdarch_wasm_atomic_wait`, which smudge does not use.
       # `--no-default-features` drops the native binary target, which
       # has no entry on wasm32; the cdylib is the whole bundle.
       - name: Build
@@ -258,13 +258,6 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add "${{ matrix.target }}"
-
-      - name: Install Linux system packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev libxcb1-dev
 
       - name: Build
         run: |
@@ -399,8 +392,7 @@ jobs:
 
   # The portable Linux bundle, built in Arch the way aeris builds its own:
   # a glibc and loader bundled from Ubuntu did not run on other systems.
-  # It carries the slimmed Mesa GL stack too, so it draws on a host with
-  # none. crates/kage-desktop/onelf.toml says what rides along, and the
+  # crates/kage-desktop/onelf.toml says what rides along, and the
   # release's static `kage` rides in bin/ beside the app.
   desktop-onelf:
     name: desktop onelf ${{ matrix.name }}
@@ -413,12 +405,10 @@ jobs:
       matrix:
         include:
           - name: x86_64-linux
-            arch: x86_64
             runner: ubuntu-latest
             image: archlinux:latest
             onelf-sha256: 4a00ad52ef982fe26a174d256ad27ad119bab1d9cf8014d6150a8f97947f1c28
           - name: aarch64-linux
-            arch: aarch64
             runner: ubuntu-24.04-arm
             image: menci/archlinuxarm:latest
             onelf-sha256: 72ffda33bad3b0572df5149c7705bd3addb13d317f24ae1f435cb68a28548d58
@@ -435,8 +425,7 @@ jobs:
           pacman -Syu --disable-sandbox --noconfirm --needed \
             base-devel git curl tar xz rustup patchelf pkgconf \
             libxcb libxkbcommon libxkbcommon-x11 wayland fontconfig \
-            libxcursor libxi libxrender \
-            mesa xorg-server-xvfb xorg-xauth ttf-dejavu
+            libxcursor libxi libxrender xorg-server-xvfb xorg-xauth
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -456,23 +445,6 @@ jobs:
         run: |
           export KAGE_BUILD_SHA="$(git -c safe.directory='*' rev-parse HEAD)"
           cargo build --release --locked -p kage-desktop
-
-      # The graphics stack is most of the bundle and LLVM over half of it.
-      # These builds drop what a bundled renderer never reaches for and
-      # install under the stock names, so onelf picks them up unchanged.
-      # After the build: rustc links the system LLVM, and the slim one
-      # lacks targets it needs.
-      - name: Slim the graphics stack
-        working-directory: /tmp
-        run: |
-          base="https://github.com/pkgforge-dev/archlinux-pkgs-debloated/releases/download/continuous"
-          mkdir -p debloated
-          cd debloated
-          for pkg in llvm-libs-nano mesa-nano libxml2-iculess; do
-            curl -fsSL -O --remove-on-error "$base/$pkg-${{ matrix.arch }}.pkg.tar.zst" ||
-              curl -fsSL -O --remove-on-error "$base/$pkg-${{ matrix.arch }}.pkg.tar.xz"
-          done
-          pacman -U --disable-sandbox --noconfirm ./*.pkg.tar.*
 
       - name: Install onelf
         run: |
@@ -518,8 +490,8 @@ jobs:
           onelf verify AppDir/kage-desktop.onelf
           mv AppDir/kage-desktop.onelf "../../dist/kage-desktop-${{ matrix.name }}.onelf"
 
-      # Xvfb offers no DRI3, so this proves the bundle starts and draws on
-      # its own software renderer. The replay needs no agent or network.
+      # The window draws on the CPU, so Xvfb alone proves the bundle
+      # starts and draws. The replay needs no agent or network.
       - name: Smoke run the bundle
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" timeout 60 \

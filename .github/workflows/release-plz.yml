@@ -33,13 +33,6 @@ jobs:
             exit 1
           fi
       - run: rustup toolchain install
-      # Publishing kage-desktop compiles it, which links the system
-      # display libraries.
-      - name: Install Linux system packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev libxcb1-dev
       - uses: release-plz/action@b8d6b54b02889ff2ae2bb82e8b57c3a8fc1683a5 # v0.5.139
         with:
           command: release

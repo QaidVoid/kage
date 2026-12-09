@@ -26,8 +26,7 @@ path = "src/main.rs"
 required-features = ["native-bin"]
 
 [dependencies]
-# Smudge on the main branch.
-smudge = { git = "https://github.com/QaidVoid/smudge", branch = "main", features = [
+smudge = { version = "0.6", features = [
     "markdown",
     "syntax-highlighting",
     "image-svg",
@@ -62,8 +61,8 @@ native-bin = []
 
 [dev-dependencies]
 # Headless PNG snapshots of smudge frames use the same CPU renderer the
-# window uses. Keep it on the same git source as smudge itself.
-smudge-cpu = { git = "https://github.com/QaidVoid/smudge", branch = "main" }
+# window uses. Keep its version in step with smudge's.
+smudge-cpu = "0.6"
 
 [build-dependencies]
 # The Windows executable icon embed, gated by `build.rs` to the

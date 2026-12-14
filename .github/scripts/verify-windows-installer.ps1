@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string] $Setup,
-    [ValidateRange(256, 32000)][int] $StringCapacity = $env:KAGE_NSIS_STRING_CAPACITY
+    [ValidateRange(256, 32000)][int] $StringCapacity = $env:KAGE_NSIS_STRING_CAPACITY,
+    [ValidateRange(1, 180)][int] $ProcessTimeoutSeconds = 30
 )
 $ErrorActionPreference = 'Stop'
 
@@ -64,7 +65,7 @@ function Invoke-CheckedProcess([string] $Exe, [string] $Arguments, [bool] $Succe
     }
     $process = [Diagnostics.Process]::Start($info)
     try {
-        if (-not $process.WaitForExit(30000)) {
+        if (-not $process.WaitForExit($ProcessTimeoutSeconds * 1000)) {
             $process.Kill()
             $process.WaitForExit()
             throw "Process timed out: $Exe $Arguments"

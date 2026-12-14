@@ -118,6 +118,34 @@ jobs:
       # leg instead of hiding them behind the first. The desktop job
       # runs kage-desktop's suite.
       - run: cargo nextest run --profile ci --workspace --exclude kage-desktop --all-targets --no-tests=pass --no-fail-fast
+      - name: Windows installer smoke
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          source .github/scripts/windows-nsis.sh
+          setup_windows_nsis
+
+          cli="target/debug/kage.exe"
+          if [ ! -s "$cli" ]; then
+            cargo build --locked -p kage-cli --bin kage
+          fi
+          smoke="$(cygpath -aw .github/scripts/verify-windows-installer.ps1)"
+          stage="$(mktemp -d "$(cygpath -u "$RUNNER_TEMP")/kage-installer-ci.XXXXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          mkdir "$stage/payload" "$stage/assets" "$stage/out"
+          cp crates/kage-desktop/kage.nsi "$stage/"
+          cp crates/kage-desktop/assets/kage.ico "$stage/assets/"
+          cp LICENSE README.md "$cli" "$stage/payload/"
+          printf '%s\n' 'fn main() {}' | rustc --crate-name desktop_fixture - \
+            -o "$(cygpath -aw "$stage/payload/kage-desktop.exe")"
+          (
+            cd "$stage"
+            "$KAGE_MAKENSIS" -WX -DVERSION=ci -DSOURCE_DIR=payload -DOUT_DIR=out kage.nsi
+          )
+          setup="$(cygpath -aw "$stage/out/kage-desktop-x86_64-windows-setup.exe")"
+          MSYS2_ARG_CONV_EXCL='*' powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+            -File "$smoke" -Setup "$setup" -StringCapacity "$KAGE_NSIS_STRING_CAPACITY" -ProcessTimeoutSeconds 120
 
   # The shared host must stay as small as a private engine, the
   # standalone TUI near what the engine TUI was, and the external

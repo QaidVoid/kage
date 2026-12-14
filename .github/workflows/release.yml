@@ -327,22 +327,9 @@ jobs:
             fi
           fi
           if [ "$RUNNER_OS" = "Windows" ]; then
-            makensis="$(command -v makensis || true)"
-            if [ -z "$makensis" ]; then
-              makensis="/c/Program Files (x86)/NSIS/makensis.exe"
-            fi
-            [ -x "$makensis" ] || {
-              echo "NSIS is not installed" >&2
-              exit 1
-            }
-            nsis_header="$("$makensis" -HDRINFO)"
-            if [[ "$nsis_header" =~ NSIS_MAX_STRLEN=([0-9]+) ]]; then
-              echo "KAGE_NSIS_STRING_CAPACITY=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
-            else
-              echo "Could not determine the NSIS string capacity" >&2
-              exit 1
-            fi
-            "$makensis" -WX -DVERSION="${TAG#v}" -DSOURCE_DIR="$artifact" kage.nsi
+            source ../../.github/scripts/windows-nsis.sh
+            setup_windows_nsis
+            "$KAGE_MAKENSIS" -WX -DVERSION="${TAG#v}" -DSOURCE_DIR="$artifact" kage.nsi
           else
             tar -cJf "../../dist/$artifact.tar.xz" "$artifact"
           fi

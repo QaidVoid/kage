@@ -66,6 +66,9 @@ Var PathMissing
 Var PathMatches
 Var PathMatchStart
 Var PathMatchEnd
+Var ManagedUpgrade
+Var UpgradeStage
+Var UpgradeRollbackFailed
 
 ; Windows keeps the handle alive until this process exits.
 !macro AcquireInstallerLock
@@ -90,6 +93,52 @@ Var PathMatchEnd
   StrCpy $INSTDIR "$0"
 !macroend
 
+!macro InstallPayload
+  File "${SOURCE_DIR}\${APP_EXE}"
+  File "${SOURCE_DIR}\${CLI_EXE}"
+  File "${SOURCE_DIR}\LICENSE"
+  File "${SOURCE_DIR}\README.md"
+!macroend
+
+!macro MoveUpgradeFile FILE
+  ${If} ${FileExists} "$INSTDIR\${FILE}"
+    System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\${FILE}") i.r0'
+    ; Do not move directories or reparse points out of the managed folder.
+    IntOp $0 $0 & 0x410
+    StrCmp $0 0 +2
+    Goto restore
+    Rename "$INSTDIR\${FILE}" "$UpgradeStage\old\${FILE}"
+    IfErrors restore
+  ${EndIf}
+  Rename "$UpgradeStage\${FILE}" "$INSTDIR\${FILE}"
+  IfErrors restore
+!macroend
+
+!macro RestoreUpgradeFile FILE
+  ${If} ${FileExists} "$UpgradeStage\old\${FILE}"
+    System::Call 'kernel32::MoveFileExW(w "$UpgradeStage\old\${FILE}", w "$INSTDIR\${FILE}", i 1) i.r0'
+    ${If} $0 == 0
+      StrCpy $UpgradeRollbackFailed 1
+    ${EndIf}
+  ${Else}
+    ${IfNot} ${FileExists} "$UpgradeStage\${FILE}"
+      ClearErrors
+      Delete "$INSTDIR\${FILE}"
+      ${If} ${Errors}
+        StrCpy $UpgradeRollbackFailed 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro DeleteUpgradeFiles DIR
+  Delete "${DIR}\${APP_EXE}"
+  Delete "${DIR}\${CLI_EXE}"
+  Delete "${DIR}\LICENSE"
+  Delete "${DIR}\README.md"
+  Delete "${DIR}\uninstall.exe"
+!macroend
+
 Section "kage (desktop and command line)" SEC_CORE
   SectionIn RO
 
@@ -103,23 +152,42 @@ Section "kage (desktop and command line)" SEC_CORE
     Abort
   ${EndIf}
 
+  StrCpy $ManagedUpgrade 0
+  ${If} $0 == $INSTDIR
+    ReadRegStr $1 HKCU "${UNINST_KEY}" "UninstallString"
+    ${If} $1 == '"$INSTDIR\uninstall.exe"'
+      IfFileExists "$INSTDIR\uninstall.exe" 0 +2
+      StrCpy $ManagedUpgrade 1
+    ${EndIf}
+  ${EndIf}
+
   ClearErrors
   SetOutPath "$INSTDIR"
   IfErrors install_failed
-  SetOverwrite on
-  File "${SOURCE_DIR}\${APP_EXE}"
-  File "${SOURCE_DIR}\${CLI_EXE}"
-  File "${SOURCE_DIR}\LICENSE"
-  File "${SOURCE_DIR}\README.md"
-
-  IfErrors install_failed
-
-  WriteUninstaller "$INSTDIR\uninstall.exe"
-  IfErrors install_failed
+  ${If} $ManagedUpgrade == 1
+    Call UpgradeManagedInstall
+    IfErrors install_failed
+  ${Else}
+    SetOverwrite on
+    !insertmacro InstallPayload
+    IfErrors install_failed
+    WriteUninstaller "$INSTDIR\uninstall.exe"
+    IfErrors install_failed
+  ${EndIf}
 
   ; Per-user install, so $SMPROGRAMS is the user's Start menu.
   CreateDirectory "$SMPROGRAMS"
   CreateShortcut "$SMPROGRAMS\kage.lnk" "$INSTDIR\${APP_EXE}"
+
+  ${If} $ManagedUpgrade == 1
+    IfErrors install_failed
+    WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME} ${VERSION}"
+    ${If} ${Errors}
+      DetailPrint "Could not refresh the name displayed in Apps & features."
+      ClearErrors
+    ${EndIf}
+    Goto install_done
+  ${EndIf}
 
   WriteRegStr HKCU "${SETTINGS_KEY}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME} ${VERSION}"
@@ -140,6 +208,67 @@ install_failed:
   Abort
 install_done:
 SectionEnd
+
+; Swap only the managed files, and publish the version after every
+; replacement succeeds. The stage stays on the same volume for renames.
+Function UpgradeManagedInstall
+  StrCpy $UpgradeStage ""
+  ClearErrors
+  GetTempFileName $UpgradeStage "$INSTDIR"
+  IfErrors stage_failed
+  Delete "$UpgradeStage"
+  IfErrors stage_failed
+  CreateDirectory "$UpgradeStage\old"
+  IfErrors stage_failed
+  SetOutPath "$UpgradeStage"
+  IfErrors stage_failed
+  SetOverwrite on
+  !insertmacro InstallPayload
+  WriteUninstaller "$UpgradeStage\uninstall.exe"
+  IfErrors stage_failed
+  SetOutPath "$INSTDIR"
+  IfErrors stage_failed
+
+  !insertmacro MoveUpgradeFile "${APP_EXE}"
+  !insertmacro MoveUpgradeFile "${CLI_EXE}"
+  !insertmacro MoveUpgradeFile "LICENSE"
+  !insertmacro MoveUpgradeFile "README.md"
+  !insertmacro MoveUpgradeFile "uninstall.exe"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
+  IfErrors restore
+
+  Call CleanUpgradeStage
+  ClearErrors
+  Return
+
+restore:
+  StrCpy $UpgradeRollbackFailed 0
+  !insertmacro RestoreUpgradeFile "uninstall.exe"
+  !insertmacro RestoreUpgradeFile "README.md"
+  !insertmacro RestoreUpgradeFile "LICENSE"
+  !insertmacro RestoreUpgradeFile "${CLI_EXE}"
+  !insertmacro RestoreUpgradeFile "${APP_EXE}"
+  ${If} $UpgradeRollbackFailed == 1
+    MessageBox MB_OK|MB_ICONSTOP "Could not restore all previous files. Backups remain in $UpgradeStage\old." /SD IDOK
+    SetErrors
+    Return
+  ${EndIf}
+
+stage_failed:
+  ${If} $UpgradeStage != ""
+    Call CleanUpgradeStage
+  ${EndIf}
+  SetErrors
+FunctionEnd
+
+Function CleanUpgradeStage
+  SetOutPath "$INSTDIR"
+  !insertmacro DeleteUpgradeFiles "$UpgradeStage\old"
+  !insertmacro DeleteUpgradeFiles "$UpgradeStage"
+  RMDir "$UpgradeStage\old"
+  RMDir "$UpgradeStage"
+  Delete "$UpgradeStage"
+FunctionEnd
 
 Section "Add kage to PATH" SEC_PATH
   Call AddToPath

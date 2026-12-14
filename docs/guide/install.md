@@ -125,10 +125,14 @@ PATH option starts checked. The desktop shortcut starts unchecked.
 The installer leaves your PATH unchanged if it cannot update it safely.
 
 Use a newer installer to upgrade an existing installer-managed copy in
-the same folder. To change folders, uninstall that copy first. If you
-used an older ZIP, the installer does not replace it. After checking the
-new install, retire the extracted copy and update any shortcuts or PATH
-entries pointing to it.
+the same folder. To change folders, uninstall that copy first.
+
+If you used an older ZIP, you can select its extracted folder in setup.
+The installer replaces the binaries there and now manages that folder.
+Keep the folder and use Apps & features to remove the installation. If
+you instead install to a different folder, the extracted ZIP copy stays
+where it was. After checking the new install, you can retire only the
+old extracted folder and update shortcuts or PATH entries pointing to it.
 
 The installer runs for your user only and adds an Apps & features entry.
 Uninstalling removes both programs and leaves your sessions, settings,

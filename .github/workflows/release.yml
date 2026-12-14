@@ -335,6 +335,13 @@ jobs:
               echo "NSIS is not installed" >&2
               exit 1
             }
+            nsis_header="$("$makensis" -HDRINFO)"
+            if [[ "$nsis_header" =~ NSIS_MAX_STRLEN=([0-9]+) ]]; then
+              echo "KAGE_NSIS_STRING_CAPACITY=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+            else
+              echo "Could not determine the NSIS string capacity" >&2
+              exit 1
+            fi
             "$makensis" -WX -DVERSION="${TAG#v}" -DSOURCE_DIR="$artifact" kage.nsi
           else
             tar -cJf "../../dist/$artifact.tar.xz" "$artifact"
@@ -354,33 +361,9 @@ jobs:
               echo "$setup was not built" >&2
               exit 1
             }
-            checkdir="$(cygpath -u "$RUNNER_TEMP")/kage-install-check"
-            rm -rf "$checkdir"
-            MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
-              "$setup" /S "/D=$(cygpath -w "$checkdir")"
-            for wanted in kage-desktop.exe kage.exe LICENSE README.md uninstall.exe; do
-              [ -f "$checkdir/$wanted" ] || {
-                echo "the installer did not install $wanted" >&2
-                exit 1
-              }
-            done
-            "$checkdir/kage.exe" --version
-            KAGE_CHECK_DIR="$(cygpath -w "$checkdir")" \
-              powershell -NoProfile -Command \
-                '$p=[Environment]::GetEnvironmentVariable("Path","User"); if (($p -split ";") -notcontains $env:KAGE_CHECK_DIR) { exit 1 }'
-            MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
-              "$checkdir/uninstall.exe" /S
-            for _ in $(seq 1 60); do
-              [ ! -e "$checkdir/kage.exe" ] && break
-              sleep 1
-            done
-            [ ! -e "$checkdir/kage.exe" ] || {
-              echo "the uninstaller left kage.exe behind" >&2
-              exit 1
-            }
-            KAGE_CHECK_DIR="$(cygpath -w "$checkdir")" \
-              powershell -NoProfile -Command \
-                '$p=[Environment]::GetEnvironmentVariable("Path","User"); if (($p -split ";") -contains $env:KAGE_CHECK_DIR) { exit 1 }'
+            powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+              -File ../../.github/scripts/verify-windows-installer.ps1 \
+              -Setup "$(cygpath -aw "$setup")"
           else
             artifact="$folder.tar.xz"
             listing="$(tar -tJf "../../dist/$artifact")"

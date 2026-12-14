@@ -120,12 +120,21 @@ xattr -dr com.apple.quarantine kage-desktop-aarch64-macos
 On Windows the `.exe` is an installer, not an archive. It installs
 `kage-desktop` and `kage` together into
 `%LOCALAPPDATA%\Programs\kage`, offers to put that folder on your user
-`PATH` and to add a desktop shortcut, and adds a Start menu entry. It
-installs for your user only, so it never asks for administrator
-rights, and it registers an uninstaller in Apps & features. Run a
-newer installer to upgrade. The uninstaller removes both programs and
-leaves your sessions, settings and saved credentials alone. The build
-is not signed yet, so SmartScreen may ask you to confirm it.
+`PATH` and to add a desktop shortcut, and adds a Start menu entry. The
+PATH option starts checked. The desktop shortcut starts unchecked.
+The installer leaves your PATH unchanged if it cannot update it safely.
+
+Use a newer installer to upgrade an existing installer-managed copy in
+the same folder. To change folders, uninstall that copy first. If you
+used an older ZIP, the installer does not replace it. After checking the
+new install, retire the extracted copy and update any shortcuts or PATH
+entries pointing to it.
+
+The installer runs for your user only and adds an Apps & features entry.
+Uninstalling removes both programs and leaves your sessions, settings,
+and saved credentials alone. Close both programs before uninstalling.
+If files are locked, release them and retry from Apps & features. The
+build is not signed yet, so SmartScreen may ask you to confirm it.
 
 The desktop client runs the `kage` shipped beside it, so the two are
 always the same version, and an update from Settings > About replaces

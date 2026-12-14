@@ -91,7 +91,7 @@ release's `kage` inside:
 | --- | --- |
 | Linux, `x86_64` and `aarch64` | `kage-desktop-<arch>-linux.onelf` and `kage-desktop-<arch>-linux.tar.xz` |
 | macOS, `aarch64` and `x86_64` | `kage-desktop-<arch>-macos.tar.xz` |
-| Windows, `x86_64` | `kage-desktop-x86_64-windows.zip` |
+| Windows, `x86_64` | `kage-desktop-x86_64-windows-setup.exe` |
 
 On Linux, the `.onelf` file is one portable executable with its
 libraries inside, so it runs on any distribution. `--onelf-integrate` adds it to your desktop's app menu:
@@ -116,6 +116,29 @@ downloads arrive quarantined, `curl` downloads do not):
 ```bash
 xattr -dr com.apple.quarantine kage-desktop-aarch64-macos
 ```
+
+On Windows the `.exe` is an installer, not an archive. It installs
+`kage-desktop` and `kage` together into
+`%LOCALAPPDATA%\Programs\kage`, offers to put that folder on your user
+`PATH` and to add a desktop shortcut, and adds a Start menu entry. The
+PATH option starts checked. The desktop shortcut starts unchecked.
+The installer leaves your PATH unchanged if it cannot update it safely.
+
+Use a newer installer to upgrade an existing installer-managed copy in
+the same folder. To change folders, uninstall that copy first.
+
+If you used an older ZIP, you can select its extracted folder in setup.
+The installer replaces the binaries there and now manages that folder.
+Keep the folder and use Apps & features to remove the installation. If
+you instead install to a different folder, the extracted ZIP copy stays
+where it was. After checking the new install, you can retire only the
+old extracted folder and update shortcuts or PATH entries pointing to it.
+
+The installer runs for your user only and adds an Apps & features entry.
+Uninstalling removes both programs and leaves your sessions, settings,
+and saved credentials alone. Close both programs before uninstalling.
+If files are locked, release them and retry from Apps & features. The
+build is not signed yet, so SmartScreen may ask you to confirm it.
 
 The desktop client runs the `kage` shipped beside it, so the two are
 always the same version, and an update from Settings > About replaces

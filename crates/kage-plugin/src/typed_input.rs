@@ -1,0 +1,185 @@
+//! Check host-selected typed documents without activating them or looking up packages.
+
+#[cfg(target_os = "linux")]
+mod syntax;
+
+#[cfg(target_os = "linux")]
+mod snapshot;
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::path::Path;
+
+use stav::Value;
+
+/// The role of a host-selected document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Role<'a> {
+    /// Authored configuration, with imports confined to its own modules directory.
+    User,
+    /// Generated, data-only overrides.
+    Managed,
+    /// Data-only settings under the selected project root.
+    Project,
+    /// A single data-only theme name, without a path or extension.
+    Theme(&'a str),
+    /// A data-only extension descriptor under the selected package root.
+    Descriptor,
+    /// The selected package entry, admitted only for the approved snapshot revision.
+    Extension {
+        /// The native host's prior consent for this exact package snapshot.
+        approved_revision: Option<[u8; 32]>,
+    },
+}
+
+#[cfg(target_os = "linux")]
+impl Role<'_> {
+    fn imports(self) -> bool {
+        matches!(self, Self::User | Self::Extension { .. })
+    }
+
+    fn extension(self) -> bool {
+        matches!(self, Self::Extension { .. })
+    }
+}
+
+/// A document selected by the native host, never by a source file.
+pub struct Input<'a> {
+    /// The host-selected absolute directory. Links are not followed when opening it.
+    pub root: &'a Path,
+    /// Chooses the fixed entry path and source restrictions.
+    pub role: Role<'a>,
+    /// Native, trusted declarations for the role, defining a struct named `Root`.
+    ///
+    /// Config bindings use `CommandId` for their command field. Only an extension
+    /// schema may use `FnName` fields. The schema must not supply functions.
+    pub schema: &'static str,
+}
+
+/// Command authority provided by the native host. A project never inherits the
+/// authored configuration's extension command IDs.
+#[derive(Clone, Copy, Default)]
+pub struct CommandIds<'a> {
+    /// Checked action IDs available to authored settings.
+    pub user: &'a [&'a str],
+    /// Safe compiled-in action IDs available to data-only project settings.
+    pub project: &'a [&'a str],
+}
+
+/// One evaluated document and the revision of the exact inputs used by its checker.
+pub struct CheckedInput {
+    /// Typed output. It can contain private user settings and must not be logged.
+    pub value: Value,
+    /// Snapshot identity. A matching revision is not an authorization grant.
+    pub revision: [u8; 32],
+}
+
+/// A bounded failure report without source text, path strings or underlying IO errors.
+#[derive(Debug, Eq, PartialEq)]
+pub struct InputError {
+    code: &'static str,
+    input: usize,
+    locations: Vec<(&'static str, usize, usize)>,
+}
+
+impl InputError {
+    fn new(code: &'static str, input: usize, file: usize, offset: usize) -> Self {
+        Self {
+            code,
+            input,
+            locations: vec![(code, file, offset)],
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unlocated(code: &'static str, input: usize) -> Self {
+        Self {
+            code,
+            input,
+            locations: Vec::new(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn from_stav(
+        input: usize,
+        code: &'static str,
+        diagnostics: &stav::Diagnostics,
+        file_number: impl Fn(&str) -> usize,
+    ) -> Self {
+        Self {
+            code,
+            input,
+            locations: diagnostics
+                .iter()
+                .filter(|item| item.diagnostic.severity == stav::Severity::Error)
+                .chain(
+                    diagnostics
+                        .iter()
+                        .filter(|item| item.diagnostic.severity == stav::Severity::Warning),
+                )
+                .take(4)
+                .map(|entry| {
+                    (
+                        entry.diagnostic.code,
+                        entry
+                            .file
+                            .and_then(|id| diagnostics.files().find(|(file, _)| *file == id))
+                            .map_or(0, |(_, name)| file_number(name)),
+                        entry.diagnostic.span.start,
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+impl fmt::Display for InputError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} input {}", self.code, self.input)?;
+        for &(code, file, offset) in &self.locations {
+            write!(f, " {code}:{file}:{offset}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for InputError {}
+
+/// Capture and check a batch in isolation, in input order.
+///
+/// The host supplies the accepted command IDs for each settings role. Source files have no host
+/// functions, package resolver, standard modules or access to the filesystem
+/// through the checker. No returned value is activated. Source revisions are
+/// rechecked after evaluation; this is not an atomic transaction with editors.
+/// One isolated batch can check at most five roots, of which at most four can
+/// be extension entries. This does not limit the number of installed packages.
+///
+/// # Errors
+///
+/// Rejects unsupported platforms, inaccessible or changed sources, sources
+/// outside their role or resource limits, and invalid typed values. Errors
+/// report a safe code, input ordinal, and when available a file number and byte
+/// offset. Input source text and path names are never formatted.
+pub fn check_inputs(
+    inputs: &[Input<'_>],
+    command_ids: CommandIds<'_>,
+) -> Result<Vec<CheckedInput>, InputError> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        snapshot::check(inputs, command_ids)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = command_ids;
+        Err(InputError::new("unsupported-platform", 0, 0, 0))
+    }
+}

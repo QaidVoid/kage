@@ -91,6 +91,7 @@ mod test_support;
 pub mod testing;
 pub(crate) mod theme;
 pub mod tools;
+pub mod typed_input;
 pub mod ui;
 pub(crate) mod user;
 pub mod watchdog;

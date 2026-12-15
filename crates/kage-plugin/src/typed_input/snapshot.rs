@@ -1,0 +1,380 @@
+use std::collections::BTreeMap;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use stav::{Host, ImportRoot, MemoryLoader, RootSpec, Source, Value};
+
+use super::linux::{Reader, Stamp};
+use super::syntax::{self, CHAIN, FILE_BYTES, FILES, TOTAL_BYTES};
+use super::{CheckedInput, CommandIds, Input, InputError, Role};
+
+const ROOTS: usize = 5;
+const EXTENSIONS: usize = 4;
+const DECODED_BYTES: usize = 1024;
+
+type Failure = &'static str;
+
+#[derive(Default)]
+struct Budget {
+    files: usize,
+    bytes: usize,
+    tokens: usize,
+}
+
+struct Captured {
+    text: String,
+    stamp: Stamp,
+    file: usize,
+    depth: usize,
+}
+
+struct Snapshot<'a> {
+    input: &'a Input<'a>,
+    number: usize,
+    identity: (u64, u64),
+    entry: PathBuf,
+    files: BTreeMap<PathBuf, Captured>,
+}
+
+impl<'a> Snapshot<'a> {
+    fn capture(
+        input: &'a Input<'a>,
+        number: usize,
+        budget: &mut Budget,
+    ) -> Result<Self, InputError> {
+        let error = |code| InputError::new(code, number, 0, 0);
+        let entry = match input.role {
+            Role::User => PathBuf::from("config.stav"),
+            Role::Managed => PathBuf::from("managed.stav"),
+            Role::Project => PathBuf::from(".kage/config.stav"),
+            Role::Theme(name) => {
+                if !syntax::name_component(name) {
+                    return Err(error("invalid-theme"));
+                }
+                Path::new("themes").join(format!("{name}.stav"))
+            }
+            Role::Descriptor => PathBuf::from("plugin.stav"),
+            Role::Extension { .. } => PathBuf::from("init.stav"),
+        };
+        let reader = Reader::new(input.root).map_err(error)?;
+        let identity = reader.identity().map_err(error)?;
+        let mut snapshot = Self {
+            input,
+            number,
+            identity,
+            entry: entry.clone(),
+            files: BTreeMap::new(),
+        };
+        if input.role.extension() {
+            snapshot.visit(
+                &reader,
+                Role::Descriptor,
+                Path::new("plugin.stav"),
+                (0, 0),
+                budget,
+                &mut Vec::new(),
+            )?;
+        }
+        snapshot.visit(&reader, input.role, &entry, (0, 0), budget, &mut Vec::new())?;
+        Ok(snapshot)
+    }
+
+    fn visit(
+        &mut self,
+        reader: &Reader,
+        role: Role<'_>,
+        path: &Path,
+        site: (usize, usize),
+        budget: &mut Budget,
+        stack: &mut Vec<PathBuf>,
+    ) -> Result<usize, InputError> {
+        let at = |code| InputError::new(code, self.number, site.0, site.1);
+        if stack.iter().any(|name| name == path) {
+            return Err(at("import-cycle"));
+        }
+        if stack.len() == CHAIN {
+            return Err(at("import-depth"));
+        }
+        if let Some(captured) = self.files.get(path) {
+            if captured.depth + stack.len() > CHAIN {
+                return Err(at("import-depth"));
+            }
+            return Ok(captured.depth);
+        }
+        if budget.files == FILES {
+            return Err(at("file-limit"));
+        }
+        let limit = FILE_BYTES.min(TOTAL_BYTES - budget.bytes);
+        let (text, stamp) = reader.read(path, limit).map_err(|code| {
+            at(if code == "byte-limit" && limit < FILE_BYTES {
+                "total-byte-limit"
+            } else {
+                code
+            })
+        })?;
+        if self
+            .files
+            .values()
+            .any(|item| item.stamp.identity() == stamp.identity())
+        {
+            return Err(at("source-alias"));
+        }
+        budget.bytes += text.len();
+        budget.files += 1;
+        let file = budget.files;
+        let edges = syntax::imports(role, stack.is_empty(), path, &text, &mut budget.tokens)
+            .map_err(|(code, offset)| InputError::new(code, self.number, file, offset))?;
+        self.files.insert(
+            path.to_owned(),
+            Captured {
+                text,
+                stamp,
+                file,
+                depth: 0,
+            },
+        );
+
+        stack.push(path.to_owned());
+        let mut height = 1;
+        for edge in edges {
+            let depth = self.visit(reader, role, &edge.path, (file, edge.offset), budget, stack)?;
+            height = height.max(depth + 1);
+        }
+        stack.pop();
+        self.files
+            .get_mut(path)
+            .expect("captured source is present")
+            .depth = height;
+        Ok(height)
+    }
+
+    /// Paths and bytes are length framed, binding both the names and contents
+    /// to the selected directory's identity. Archive/publisher checks are separate.
+    fn revision(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(self.identity.0.to_le_bytes());
+        hash.update(self.identity.1.to_le_bytes());
+        for (path, captured) in &self.files {
+            let path = path.as_os_str().as_bytes();
+            hash.update((path.len() as u64).to_le_bytes());
+            hash.update(path);
+            hash.update((captured.text.len() as u64).to_le_bytes());
+            hash.update(captured.text.as_bytes());
+        }
+        hash.finalize().into()
+    }
+
+    fn verify(&self) -> Result<(), InputError> {
+        let changed = |file| InputError::new("source-changed", self.number, file, 0);
+        let reader = Reader::new(self.input.root).map_err(|_| changed(0))?;
+        if reader.identity().map_err(|_| changed(0))? != self.identity {
+            return Err(changed(0));
+        }
+        for (path, captured) in &self.files {
+            let (now, stamp) = reader
+                .read(path, captured.text.len())
+                .map_err(|_| changed(captured.file))?;
+            if now != captured.text || stamp != captured.stamp {
+                return Err(changed(captured.file));
+            }
+        }
+        Ok(())
+    }
+
+    fn evaluate(
+        &self,
+        command_ids: CommandIds<'_>,
+        decoded_remaining: &mut usize,
+    ) -> Result<CheckedInput, InputError> {
+        let revision = self.revision();
+        if let Role::Extension { approved_revision } = self.input.role
+            && approved_revision != Some(revision)
+        {
+            return Err(InputError::new("extension-not-approved", self.number, 0, 0));
+        }
+        let schema = self.input.schema;
+        syntax::check_schema(schema, self.input.role.extension())
+            .map_err(|(code, offset)| InputError::new(code, self.number, 0, offset))?;
+
+        let root = Path::new("input");
+        let loader = self
+            .files
+            .iter()
+            .fold(MemoryLoader::new(), |loader, (path, item)| {
+                loader.with_file(root.join(path), item.text.clone())
+            });
+        let mut host = Host::new(loader);
+        host.prelude.push(Source::new("schema", schema));
+        if matches!(self.input.role, Role::User | Role::Project) {
+            host.symbols.push(stav::SymbolType {
+                name: "CommandId".into(),
+                words: false,
+                strings: true,
+                constructor: "command_id".into(),
+                parse: |text| Ok(text.to_owned()),
+                values: Vec::new(),
+                complete: false,
+                values_from: None,
+            });
+        }
+        let mut spec = RootSpec::new(
+            "Root",
+            vec![root.join(&self.entry)],
+            vec![ImportRoot::new(root)],
+        );
+        spec.unique_attributes = true;
+        let file_number = |name: &str| {
+            Path::new(name)
+                .strip_prefix(root)
+                .ok()
+                .and_then(|path| self.files.get(path))
+                .map_or(0, |file| file.file)
+        };
+        let diagnose = |code, errors: &stav::Diagnostics| {
+            InputError::from_stav(self.number, code, errors, file_number)
+        };
+        let checked = stav::check(&host, &spec).map_err(|e| diagnose("check", &e))?;
+        let mut limits = stav::Limits::default();
+        limits.steps = 100_000;
+        limits.value_bytes = 131_072;
+        limits.string_bytes = 2_048;
+        limits.collection_len = 512;
+        limits.depth = 32;
+        let eval = checked.eval(&limits).map_err(|e| diagnose("eval", &e))?;
+        let value = eval.value();
+        let invalid = |code| InputError::unlocated(code, self.number);
+        if matches!(self.input.role, Role::User | Role::Project)
+            && let Some(bindings) = value.get("bindings")
+            && !checked_bindings(bindings)
+        {
+            return Err(invalid("command-not-approved"));
+        }
+        let allowed = match self.input.role {
+            Role::User => command_ids.user,
+            Role::Project => command_ids.project,
+            _ => &[],
+        };
+        if let Some((_, source)) = eval
+            .symbols("CommandId")
+            .find(|(command, _)| !allowed.contains(command))
+        {
+            let code = "command-not-approved";
+            if let Some((_, name)) = checked.files().find(|(file, _)| *file == source.file) {
+                let file = file_number(name);
+                if file != 0 {
+                    return Err(InputError::new(code, self.number, file, source.span.start));
+                }
+            }
+            return Err(invalid(code));
+        }
+        check_value(value, decoded_remaining).map_err(invalid)?;
+        Ok(CheckedInput {
+            value: value.clone(),
+            revision,
+        })
+    }
+}
+
+fn checked_bindings(value: &Value) -> bool {
+    if let Value::Map(entries) = value {
+        entries.iter().all(|(_, binding)| {
+            matches!(binding.get("command"), Some(Value::Symbol { ty, .. }) if ty == "CommandId")
+        })
+    } else {
+        false
+    }
+}
+
+/// Bound the aggregate logical size before cloning values out of the evaluator.
+/// This does not measure allocator overhead or the evaluator's transient memory.
+fn check_value(value: &Value, remaining: &mut usize) -> Result<(), Failure> {
+    fn charge(remaining: &mut usize, bytes: usize) -> Result<(), Failure> {
+        *remaining = remaining.checked_sub(bytes).ok_or("decoded-limit")?;
+        Ok(())
+    }
+    fn check_fields(fields: &[(String, Value)], remaining: &mut usize) -> Result<(), Failure> {
+        for (name, child) in fields {
+            charge(remaining, name.len())?;
+            check_value(child, remaining)?;
+        }
+        Ok(())
+    }
+    charge(remaining, 1)?;
+    match value {
+        Value::None | Value::Bool(_) => Ok(()),
+        Value::Int(_) | Value::Float(_) => charge(remaining, 8),
+        Value::Str(text) | Value::Ref(text) => charge(remaining, text.len()),
+        Value::Path { .. } => Err("path-literal"),
+        Value::Symbol { ty, text } => charge(remaining, ty.len() + text.len()),
+        Value::List(children) | Value::Set(children) => {
+            for child in children {
+                check_value(child, remaining)?;
+            }
+            Ok(())
+        }
+        Value::Map(fields) => check_fields(fields, remaining),
+        Value::Struct { name, fields } => {
+            charge(remaining, name.len())?;
+            check_fields(fields, remaining)
+        }
+        Value::Variant { ty, name, fields } => {
+            charge(remaining, ty.len() + name.len())?;
+            if let Some(fields) = fields {
+                check_fields(fields, remaining)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(super) fn check(
+    inputs: &[Input<'_>],
+    command_ids: CommandIds<'_>,
+) -> Result<Vec<CheckedInput>, InputError> {
+    check_at_barrier(inputs, command_ids, || {})
+}
+
+fn check_at_barrier(
+    inputs: &[Input<'_>],
+    command_ids: CommandIds<'_>,
+    after_capture: impl FnOnce(),
+) -> Result<Vec<CheckedInput>, InputError> {
+    if inputs.len() > ROOTS {
+        return Err(InputError::unlocated("root-limit", ROOTS));
+    }
+    if let Some((index, _)) = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, input)| input.role.extension())
+        .nth(EXTENSIONS)
+    {
+        return Err(InputError::unlocated("extension-limit", index));
+    }
+    let mut budget = Budget::default();
+    let mut snapshots = Vec::with_capacity(inputs.len());
+    for (index, input) in inputs.iter().enumerate() {
+        if matches!(
+            input.role,
+            Role::Extension {
+                approved_revision: None
+            }
+        ) {
+            return Err(InputError::new("extension-not-approved", index, 0, 0));
+        }
+        snapshots.push(Snapshot::capture(input, index, &mut budget)?);
+    }
+    after_capture();
+    let mut decoded_remaining = DECODED_BYTES;
+    let results = snapshots
+        .iter()
+        .map(|snapshot| snapshot.evaluate(command_ids, &mut decoded_remaining))
+        .collect::<Result<Vec<_>, _>>()?;
+    for snapshot in &snapshots {
+        snapshot.verify()?;
+    }
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests;

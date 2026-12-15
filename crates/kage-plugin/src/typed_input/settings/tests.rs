@@ -190,8 +190,16 @@ fn a_bad_document_cannot_be_replaced_by_valid_later_settings() {
         assert!(err.to_string().contains("schema"));
         assert!(!format!("{err} {err:?}").contains("private"));
     }
-    let large = format!("ui = {{ theme = \"{}\" }}", "x".repeat(1024));
-    let err = resolve(&large, None, None).err().unwrap();
+    let models = (0..100)
+        .map(|n| format!(r#"{{id = "m{n:03}"}}"#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let large = format!(
+        r#"providers = {{ custom = {{ demo = {{ base_url = "https://example.invalid", models = [{models}] }} }} }}"#
+    );
+    let err = resolve(&large, Some("ui = { mouse = true }"), None)
+        .err()
+        .unwrap();
     assert!(err.to_string().contains("decoded-limit"));
 }
 

@@ -11,7 +11,10 @@ use super::{CheckedInput, CommandIds, Input, InputError, Role};
 
 const ROOTS: usize = 5;
 const EXTENSIONS: usize = 4;
-const DECODED_BYTES: usize = 1024;
+// Full palettes can include terminal roles, GUI tokens, and styled groups.
+// Keep the larger logical allowance out of batches that capture packages.
+const DATA_DECODED_BYTES: usize = 8_192;
+const PACKAGE_DECODED_BYTES: usize = 1_024;
 
 type Failure = &'static str;
 
@@ -365,7 +368,14 @@ fn check_at_barrier(
         snapshots.push(Snapshot::capture(input, index, &mut budget)?);
     }
     after_capture();
-    let mut decoded_remaining = DECODED_BYTES;
+    let captures_package = inputs
+        .iter()
+        .any(|input| matches!(input.role, Role::Descriptor | Role::Extension { .. }));
+    let mut decoded_remaining = if captures_package {
+        PACKAGE_DECODED_BYTES
+    } else {
+        DATA_DECODED_BYTES
+    };
     let results = snapshots
         .iter()
         .map(|snapshot| snapshot.evaluate(command_ids, &mut decoded_remaining))

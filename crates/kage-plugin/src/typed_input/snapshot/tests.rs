@@ -503,17 +503,105 @@ fn actual_graph_cannot_load_more_than_twenty_files() {
 }
 
 #[test]
-fn evaluator_and_return_budgets_are_distinct_from_source_budgets() {
+fn data_decode_budget_is_shared_and_refuses_without_a_partial_result() {
+    const SCHEMA: &str = "struct Root { parts: List<Str>, unused_padding: Option<Str> }";
+    let dir = fixture();
+    let root = dir.path();
+    let names = ["first", "second", "third", "fourth", "fifth"];
+    // Root node/name, both field names, the list and the omitted field.
+    let empty_charge = 5 + "parts".len() + "unused_padding".len() + 2;
+    for (position, name) in names.iter().enumerate() {
+        for limit in [8_191, 8_192, 8_193] {
+            for earlier in &names[..position] {
+                write(root, &format!("themes/{earlier}.stav"), "parts = []");
+            }
+            let payload = limit - (position + 1) * empty_charge - 4;
+            let parts: Vec<_> = (0..4)
+                .map(|n| "r".repeat(payload / 4 + usize::from(n < payload % 4)))
+                .collect();
+            let source = format!("parts = {parts:?}");
+            write(root, &format!("themes/{name}.stav"), source);
+            let inputs: Vec<_> = names[..=position]
+                .iter()
+                .map(|name| Input {
+                    root,
+                    role: Role::Theme(name),
+                    schema: SCHEMA,
+                })
+                .collect();
+            let result = check_inputs(&inputs, &[]);
+            if limit <= 8_192 {
+                let docs = result.unwrap();
+                assert_eq!(docs.len(), position + 1);
+                assert_eq!(
+                    docs[position].value.get("parts"),
+                    Some(&Value::List(parts.into_iter().map(Value::Str).collect()))
+                );
+            } else {
+                let error = result.err().unwrap();
+                assert_eq!(error.code, "decoded-limit");
+                assert_eq!(error.input, position);
+                write(root, &format!("themes/{name}.stav"), "parts = []");
+                assert_eq!(check_inputs(&inputs, &[]).unwrap().len(), position + 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn descriptor_and_mixed_batches_keep_the_original_decode_budget() {
+    let dir = fixture();
+    let root = dir.path();
+    let descriptor = || input(root, Role::Descriptor);
+    for size in [1_013, 1_014, 1_015] {
+        write(
+            root,
+            "plugin.stav",
+            format!("name = {:?}", "d".repeat(size)),
+        );
+        let result = check_inputs(&[descriptor()], &[]);
+        if size <= 1_014 {
+            assert_eq!(
+                result.unwrap()[0].value.get("name"),
+                Some(&Value::Str("d".repeat(size)))
+            );
+        } else {
+            assert_eq!(code(result), "decoded-limit");
+        }
+    }
+    write(root, "plugin.stav", "");
+    let user = || Input {
+        root,
+        role: Role::User,
+        schema: DATA,
+    };
+    // Descriptor defaults to "fallback" (18 charged), leaving 1,006.
+    for size in [995, 996, 997] {
+        write(
+            root,
+            "config.stav",
+            format!("name = {:?}", "u".repeat(size)),
+        );
+        assert!(check_inputs(&[user()], &[]).is_ok());
+        for inputs in [[user(), descriptor()], [descriptor(), user()]] {
+            let result = check_inputs(&inputs, &[]);
+            if size <= 996 {
+                assert_eq!(result.unwrap().len(), 2);
+            } else {
+                let error = result.err().unwrap();
+                assert_eq!((error.code, error.input), ("decoded-limit", 1));
+            }
+        }
+    }
+    write(root, "config.stav", r#"name = "valid""#);
+    assert_eq!(check_inputs(&[user(), descriptor()], &[]).unwrap().len(), 2);
+}
+
+#[test]
+fn evaluator_limits_are_distinct_from_source_budgets() {
     let dir = fixture();
     let root = dir.path();
     let user = || [input(root, Role::User)];
-    write(
-        root,
-        "config.stav",
-        format!("name = \"{}\"\n", "a".repeat(1100)),
-    );
-    assert_eq!(code(check_inputs(&user(), &[])), "decoded-limit");
-
     write(
         root,
         "config.stav",

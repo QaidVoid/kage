@@ -11,17 +11,17 @@ use stav::Value;
 
 use super::{CommandIds, Input, InputError, Role, check_inputs};
 
-const USER: &str = concat!(
+pub(super) const USER: &str = concat!(
     include_str!("settings/shared.stav"),
     "struct Keys { leader: Option<Str>, timeoutlen: Option<Int>, bindings: Option<Map<Str, CommandId>> }\n",
     include_str!("settings/user.stav"),
 );
-const MANAGED: &str = concat!(
+pub(super) const MANAGED: &str = concat!(
     include_str!("settings/shared.stav"),
     "struct Keys { leader: Option<Str>, timeoutlen: Option<Int> }\n",
     include_str!("settings/user.stav"),
 );
-const PROJECT: &str = concat!(
+pub(super) const PROJECT: &str = concat!(
     include_str!("settings/shared.stav"),
     include_str!("settings/project.stav"),
 );

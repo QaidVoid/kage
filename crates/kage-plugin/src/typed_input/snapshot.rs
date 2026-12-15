@@ -3,8 +3,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-use stav::{Host, ImportRoot, MemoryLoader, RootSpec, Source, Value};
+use stav::{MemoryLoader, Value};
 
+use super::api;
 use super::linux::{Reader, Stamp};
 use super::syntax::{self, CHAIN, FILE_BYTES, FILES, TOTAL_BYTES};
 use super::{CheckedInput, CommandIds, Input, InputError, Role};
@@ -207,26 +208,7 @@ impl<'a> Snapshot<'a> {
             .fold(MemoryLoader::new(), |loader, (path, item)| {
                 loader.with_file(root.join(path), item.text.clone())
             });
-        let mut host = Host::new(loader);
-        host.prelude.push(Source::new("schema", schema));
-        if matches!(self.input.role, Role::User | Role::Project) {
-            host.symbols.push(stav::SymbolType {
-                name: "CommandId".into(),
-                words: false,
-                strings: true,
-                constructor: "command_id".into(),
-                parse: |text| Ok(text.to_owned()),
-                values: Vec::new(),
-                complete: false,
-                values_from: None,
-            });
-        }
-        let mut spec = RootSpec::new(
-            "Root",
-            vec![root.join(&self.entry)],
-            vec![ImportRoot::new(root)],
-        );
-        spec.unique_attributes = true;
+        let (host, spec) = api::host(self.input.role, schema, loader, root, &self.entry);
         let file_number = |name: &str| {
             Path::new(name)
                 .strip_prefix(root)

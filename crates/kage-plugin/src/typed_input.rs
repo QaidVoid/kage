@@ -1,5 +1,6 @@
 //! Check host-selected typed documents without activating them or looking up packages.
 
+pub mod api;
 pub mod settings;
 
 #[cfg(target_os = "linux")]
@@ -131,7 +132,6 @@ impl InputError {
         }
     }
 
-    #[cfg(target_os = "linux")]
     fn unlocated(code: &'static str, input: usize) -> Self {
         Self {
             code,

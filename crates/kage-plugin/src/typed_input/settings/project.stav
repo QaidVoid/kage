@@ -1,0 +1,10 @@
+struct Plugins { disabled: Option<List<Str>> }
+struct Keys { bindings: Option<Map<Str, CommandId>> }
+struct Root {
+    provider: Option<Provider>
+    ui: Option<Ui>
+    plugins: Option<Plugins>
+    keybindings: Option<Keys>
+    loop: Option<Loop>
+    agents: Option<Agents>
+}

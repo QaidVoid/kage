@@ -5,6 +5,8 @@
 //! with `KAGE_`. Nested keys use `__` as the separator, for example
 //! `KAGE_UI__THEME=catppuccin-mocha`.
 
+pub mod composition;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

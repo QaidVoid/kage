@@ -1,0 +1,290 @@
+//! Capture and resolve settings without registering handlers, granting
+//! authority, writing anything or changing the active configuration loader.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use kage_core::config::composition::{self, Environment, Fields, Layers, Origin, Resolved};
+use kage_core::keymap::{Key, KeyCode, Mods, parse_keys};
+use serde_json::Value as Data;
+use stav::Value;
+
+use super::{CommandIds, Input, InputError, Role, check_inputs};
+
+const USER: &str = concat!(
+    include_str!("settings/shared.stav"),
+    "struct Keys { leader: Option<Str>, timeoutlen: Option<Int>, bindings: Option<Map<Str, CommandId>> }\n",
+    include_str!("settings/user.stav"),
+);
+const MANAGED: &str = concat!(
+    include_str!("settings/shared.stav"),
+    "struct Keys { leader: Option<Str>, timeoutlen: Option<Int> }\n",
+    include_str!("settings/user.stav"),
+);
+const PROJECT: &str = concat!(
+    include_str!("settings/shared.stav"),
+    include_str!("settings/project.stav"),
+);
+
+/// Host-selected roots for the settings documents that exist. A missing
+/// user directory requires no substitute. A selected but broken file fails.
+#[derive(Default)]
+pub struct Roots<'a> {
+    /// User configuration directory, if it has authored settings.
+    pub user: Option<&'a Path>,
+    /// User configuration directory, if it has managed settings.
+    pub managed: Option<&'a Path>,
+    /// Project directory for the safe subset only. No trust is inferred.
+    pub project: Option<&'a Path>,
+}
+
+/// Resolved settings and inert binding descriptors. A command ID is not
+/// authorization to execute a command, even if allowed when checking.
+pub struct Settings {
+    /// The validated settings. No command lines are installed.
+    pub resolved: Resolved,
+    /// Role-separated candidate bindings. No cross-role winner is selected.
+    pub bindings: BindingCandidates,
+    /// Identity of each contributing document, not a grant.
+    pub revisions: BTreeMap<Origin, [u8; 32]>,
+}
+
+/// Inert checked bindings. An omitted map is None; an explicit empty map
+/// remains present. Project candidates never override the authored map here.
+#[derive(Default)]
+pub struct BindingCandidates {
+    /// Authored user bindings by parsed key sequence.
+    pub user: Option<BTreeMap<Vec<Key>, Binding>>,
+    /// Checked project bindings, still pending host admission.
+    pub project: Option<BTreeMap<Vec<Key>, Binding>>,
+}
+
+/// One checked binding. Lookup and authorization are still required at use.
+pub struct Binding {
+    /// The originating settings role.
+    pub origin: Origin,
+    /// A symbolic ID, never a command line.
+    pub command: String,
+}
+
+/// A source-safe failure. Raw inputs and validator errors can name secrets.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The source failed bounded capture or checking.
+    #[error(
+        "{0}. Correct the marked settings using the schema for this role. Keep keymap policy in user settings and use only approved command IDs."
+    )]
+    Input(#[from] InputError),
+    /// Data outside the supported sparse representation.
+    #[error(
+        "Check the settings schema. Keep built-in tool settings separate from other tools and custom providers separate from overrides."
+    )]
+    Shape,
+    /// An ambiguous or unsupported binding.
+    #[error("Use unique key sequences bound to approved command IDs, not raw commands.")]
+    Binding,
+    /// A project candidate tries to claim a built-in recovery or editor chord.
+    #[error(
+        "Project bindings cannot start with Ctrl+Q, Ctrl+C or Ctrl+G. Choose a different key sequence."
+    )]
+    ReservedBinding,
+    /// The effective native configuration was rejected.
+    #[error(transparent)]
+    Composition(#[from] composition::Error),
+}
+
+impl Roots<'_> {
+    /// Check one immutable batch with role-specific sparse schemas. Environment
+    /// overrides are applied only after all selected documents succeed.
+    /// The batch budget includes omitted field names before sparse conversion.
+    /// Do not split documents into separate checks to evade the aggregate limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a source-safe error on capture, checking, conversion or
+    /// validation failure. No partial results or fallback defaults are used.
+    pub fn resolve(
+        &self,
+        environment: &Environment,
+        commands: CommandIds<'_>,
+        builtin: &[&str],
+        overridable: &[&str],
+    ) -> Result<Settings, Error> {
+        let mut inputs = Vec::new();
+        for (root, role, schema) in [
+            (self.user, Role::User, USER),
+            (self.managed, Role::Managed, MANAGED),
+            (self.project, Role::Project, PROJECT),
+        ] {
+            if let Some(root) = root {
+                inputs.push(Input { root, role, schema });
+            }
+        }
+
+        let mut layers = Layers::default();
+        let mut revisions = BTreeMap::new();
+        let mut user_bindings = None;
+        let mut project_bindings = None;
+        let checked = check_inputs(&inputs, commands)?;
+        for (input, mut document) in inputs.iter().zip(checked) {
+            let (origin, target) = match input.role {
+                Role::User => {
+                    user_bindings = take_bindings(&mut document.value, commands.user)?;
+                    (Origin::User, &mut layers.user)
+                }
+                Role::Managed => (Origin::Managed, &mut layers.managed),
+                Role::Project => {
+                    project_bindings = take_bindings(&mut document.value, commands.project)?;
+                    (Origin::Project, &mut layers.filtered_project)
+                }
+                _ => return Err(Error::Shape),
+            };
+            revisions.insert(origin, document.revision);
+            let Data::Object(mut fields) = sparse(document.value)? else {
+                return Err(Error::Shape);
+            };
+            if origin == Origin::Project
+                && fields
+                    .get("keybindings")
+                    .and_then(Data::as_object)
+                    .is_some_and(Fields::is_empty)
+            {
+                fields.remove("keybindings");
+            }
+            flatten(&mut fields, "providers", "overrides", &["custom"])?;
+            flatten(
+                &mut fields,
+                "tools",
+                "other",
+                &[
+                    "rename",
+                    "read",
+                    "edit",
+                    "grep",
+                    "find",
+                    "ls",
+                    "shell",
+                    "web_fetch",
+                    "web_search",
+                    "generate_image",
+                    "edit_image",
+                    "generate_music",
+                    "generate_speech",
+                ],
+            )?;
+            *target = fields;
+        }
+        let resolved = layers.resolve(environment, builtin, overridable)?;
+        let leader = &resolved.config.keybindings.leader;
+        let bindings = BindingCandidates {
+            user: user_bindings
+                .map(|entries| normalize(entries, leader, Origin::User))
+                .transpose()?,
+            project: project_bindings
+                .map(|entries| normalize(entries, leader, Origin::Project))
+                .transpose()?,
+        };
+        Ok(Settings {
+            resolved,
+            bindings,
+            revisions,
+        })
+    }
+}
+
+fn flatten(fields: &mut Fields, section: &str, map: &str, reserved: &[&str]) -> Result<(), Error> {
+    if let Some(Data::Object(table)) = fields.get_mut(section)
+        && let Some(Data::Object(entries)) = table.remove(map)
+    {
+        for (key, value) in entries {
+            if reserved.contains(&key.as_str()) || table.insert(key, value).is_some() {
+                return Err(Error::Shape);
+            }
+        }
+    }
+    Ok(())
+}
+
+type RawBindings = Vec<(String, String)>;
+
+fn take_bindings(value: &mut Value, allowed: &[&str]) -> Result<Option<RawBindings>, Error> {
+    let Value::Struct { fields, .. } = value else {
+        return Err(Error::Shape);
+    };
+    let Some((_, Value::Struct { fields, .. })) =
+        fields.iter_mut().find(|(key, _)| key == "keybindings")
+    else {
+        return Ok(None);
+    };
+    let Some(index) = fields.iter().position(|(key, _)| key == "bindings") else {
+        return Ok(None);
+    };
+    match fields.swap_remove(index).1 {
+        Value::None => Ok(None),
+        Value::Map(entries) => entries
+            .into_iter()
+            .map(|(key, command)| match command {
+                Value::Symbol { ty, text }
+                    if ty == "CommandId" && allowed.contains(&text.as_str()) =>
+                {
+                    Ok((key, text))
+                }
+                _ => Err(Error::Binding),
+            })
+            .collect::<Result<_, _>>()
+            .map(Some),
+        _ => Err(Error::Binding),
+    }
+}
+
+fn normalize(
+    entries: RawBindings,
+    leader: &str,
+    origin: Origin,
+) -> Result<BTreeMap<Vec<Key>, Binding>, Error> {
+    let mut map = BTreeMap::new();
+    for (notation, command) in entries {
+        let sequence = parse_keys(&notation, leader).map_err(|_| Error::Binding)?;
+        if origin == Origin::Project
+            && sequence.first().is_some_and(|key| {
+                key.mods().contains(Mods::CTRL)
+                    && matches!(key.code(), KeyCode::Char('q' | 'c' | 'g'))
+            })
+        {
+            return Err(Error::ReservedBinding);
+        }
+        if map.insert(sequence, Binding { origin, command }).is_some() {
+            return Err(Error::Binding);
+        }
+    }
+    Ok(map)
+}
+
+/// Only struct fields use Option to represent omission. An empty collection
+/// remains present. Symbols must be taken from their typed field first.
+fn sparse(value: Value) -> Result<Data, Error> {
+    Ok(match value {
+        Value::Bool(v) => v.into(),
+        Value::Str(v) => v.into(),
+        Value::Int(v) => v.into(),
+        Value::Float(v) if v.is_finite() => v.into(),
+        Value::List(items) => Data::Array(items.into_iter().map(sparse).collect::<Result<_, _>>()?),
+        Value::Map(fields) => Data::Object(
+            fields
+                .into_iter()
+                .map(|(key, item)| Ok((key, sparse(item)?)))
+                .collect::<Result<_, Error>>()?,
+        ),
+        Value::Struct { fields, .. } => Data::Object(
+            fields
+                .into_iter()
+                .filter(|(_, item)| item != &Value::None)
+                .map(|(key, item)| Ok((key, sparse(item)?)))
+                .collect::<Result<_, Error>>()?,
+        ),
+        _ => return Err(Error::Shape),
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

@@ -1,0 +1,29 @@
+struct Provider { default_model: Option<Str> }
+struct Ui {
+    theme: Option<Str>
+    theme_dark: Option<Str>
+    theme_light: Option<Str>
+    mouse: Option<Bool>
+    editor: Option<Str>
+    input_min_lines: Option<Int>
+    input_max_lines: Option<Int>
+    thinking_level: Option<Str>
+    transcript_on_exit: Option<Str>
+    toast_position: Option<Str>
+}
+struct Loop {
+    compaction_threshold: Option<Float>
+    compaction_reserve_tokens: Option<Int>
+    max_provider_retries: Option<Int>
+}
+struct Agents {
+    max_depth: Option<Int>
+    max_running: Option<Int>
+    swarm_max_items: Option<Int>
+    swarm_timeout_ms: Option<Int>
+    model: Option<Str>
+    thinking: Option<Str>
+    max_turns: Option<Int>
+    timeout: Option<Int>
+    budget: Option<Int>
+}

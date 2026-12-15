@@ -90,6 +90,39 @@ pub struct InputError {
 }
 
 impl InputError {
+    /// The bounded headline diagnostic code, without input content.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    /// Whether a source could not be captured as readable UTF-8.
+    ///
+    /// This includes unavailable host support and missing, changed or
+    /// unusable paths. Invalid input names, size limits and document
+    /// validation errors are not availability failures.
+    #[must_use]
+    pub fn is_source_unavailable(&self) -> bool {
+        matches!(
+            self.code,
+            "invalid-root"
+                | "not-regular"
+                | "root-open"
+                | "root-stat"
+                | "source-alias"
+                | "source-changed"
+                | "source-missing"
+                | "source-open"
+                | "source-outside-root"
+                | "source-read"
+                | "source-stat"
+                | "source-utf8"
+                | "unsupported-open"
+                | "unsupported-platform"
+                | "unsupported-procfs"
+        )
+    }
+
     fn new(code: &'static str, input: usize, file: usize, offset: usize) -> Self {
         Self {
             code,

@@ -24,6 +24,7 @@ mod groups;
 mod kage;
 mod kimi;
 mod terminal;
+mod typed;
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -35,6 +36,7 @@ use ratatui::style::Color;
 pub use depth::ColorDepth;
 pub use groups::{ROLE_GROUPS, Slot, ThemeGroups, Themes, groups_for};
 pub use terminal::{detect_terminal_background, set_terminal_light, terminal_light};
+pub use typed::{CheckedTheme, ThemeReadError, TypedThemeListing, resolve_typed, scan_typed};
 
 #[cfg(not(test))]
 static CURRENT: RwLock<Option<Arc<Theme>>> = RwLock::new(None);

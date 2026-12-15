@@ -1,0 +1,17 @@
+struct Group {
+    fg: Option<Str>
+    bg: Option<Str>
+    bold: Bool = false
+    italic: Bool = false
+    underline: Bool = false
+    dim: Bool = false
+    reverse: Bool = false
+    link: Option<Str>
+}
+struct Root {
+    base: Option<Str>
+    transparent: Option<Bool>
+    colors: Map<Str, Str> = {}
+    groups: Map<Str, Group> = {}
+    gui: Map<Str, Str> = {}
+}

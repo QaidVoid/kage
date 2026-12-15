@@ -194,19 +194,27 @@ impl Themes {
     }
 
     fn default_groups(&self) -> ThemeGroups {
-        let option = if terminal_light() {
-            "theme_light"
-        } else {
-            "theme_dark"
-        };
-        self.options
-            .as_ref()
-            .and_then(|options| {
-                let pick = lock(options).get(option)?.as_str()?.to_owned();
-                groups_for(&pick, self.dir.as_deref()).ok()
-            })
-            .unwrap_or_else(|| ThemeGroups::from_theme(&Theme::default_for_terminal()))
+        default_groups(self.options.as_ref(), |pick| {
+            groups_for(pick, self.dir.as_deref())
+        })
     }
+}
+
+pub(super) fn default_groups(
+    options: Option<&SharedOptions>,
+    load: impl FnOnce(&str) -> Result<ThemeGroups, String>,
+) -> ThemeGroups {
+    let option = if terminal_light() {
+        "theme_light"
+    } else {
+        "theme_dark"
+    };
+    let configured =
+        options.and_then(|options| lock(options).get(option)?.as_str().map(str::to_owned));
+    configured
+        .as_deref()
+        .and_then(|pick| load(pick).ok())
+        .unwrap_or_else(|| ThemeGroups::from_theme(&Theme::default_for_terminal()))
 }
 
 impl kage_plugin::ThemeResolver for Themes {
@@ -323,19 +331,34 @@ struct ThemeFile {
 /// role, then `[groups]`.
 pub(super) fn parse_theme_file(toml: &str) -> Result<(String, ThemeGroups), String> {
     let file: ThemeFile = toml::from_str(toml).map_err(|e| e.to_string())?;
-    let base = Theme::by_name(file.base.as_deref().unwrap_or("default"));
+    compile_palette(
+        file.base.as_deref(),
+        file.transparent,
+        &file.colors,
+        file.groups,
+    )
+}
+
+/// Resolve the terminal fields of an already decoded theme.
+pub(super) fn compile_palette(
+    base: Option<&str>,
+    transparent: Option<bool>,
+    colors: &BTreeMap<String, String>,
+    groups: BTreeMap<String, HlSpec>,
+) -> Result<(String, ThemeGroups), String> {
+    let base = Theme::by_name(base.unwrap_or("default"));
     let mut out = ThemeGroups::from_theme(&base);
-    if let Some(t) = file.transparent {
+    if let Some(t) = transparent {
         out.transparent = t;
     }
-    for (role, value) in &file.colors {
+    for (role, value) in colors {
         let Some((_, group, slot)) = ROLE_GROUPS.iter().find(|(r, _, _)| r == role) else {
             return Err(format!("unknown theme color `{role}`"));
         };
         let color = color_string(parse_color(value)?);
         *slot_mut(out.groups.entry((*group).to_owned()).or_default(), *slot) = color;
     }
-    for (name, spec) in file.groups {
+    for (name, spec) in groups {
         let known = ROLE_GROUPS.iter().any(|(_, g, _)| *g == name)
             || EXTRA_GROUPS.iter().any(|(g, _)| *g == name);
         if name.starts_with("Kage") && !known {

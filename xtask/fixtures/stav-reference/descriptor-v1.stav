@@ -1,0 +1,15 @@
+#! interface 1 stav 0.4.0
+#! root Root
+#! profile config
+#! unique-attributes
+
+## Capabilities are requests, never grants.
+type Capability = draft_insert | session_status
+struct Root {
+    descriptor_version: Int
+    id: Str
+    version: Str
+    api: Int
+    capabilities: List<Capability>
+}
+# Kage descriptor/v1

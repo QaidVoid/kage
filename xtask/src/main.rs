@@ -17,6 +17,7 @@
 //!   by maintainers; `cargo build` itself is offline. `--check`
 //!   re-renders and diffs without writing (the CI drift gate).
 //! * `gen-lua-types`: regenerate `plugins/types/kage.lua`.
+//! * `gen-stav-reference`: regenerate the dormant Stav compiler references.
 //! * `check-ascii`: the ASCII-only source gate.
 
 use std::fmt::Write as _;
@@ -31,6 +32,7 @@ use kage_provider::catalog::source::{self, SUPPORTED_PROVIDERS, SourceModel, Sou
 
 mod ascii;
 mod luatypes;
+mod stav_reference;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -57,6 +59,12 @@ enum Command {
     GenLuaTypes {
         /// Do not write; fail if the committed file is out of date
         /// (the CI drift gate).
+        #[arg(long)]
+        check: bool,
+    },
+    /// Regenerate the dormant Stav compiler references for developers.
+    GenStavReference {
+        /// Do not write; fail if a committed reference is missing or out of date.
         #[arg(long)]
         check: bool,
     },
@@ -89,6 +97,20 @@ fn main() -> ExitCode {
             }
             Err(e) => {
                 eprintln!("xtask: gen-lua-types failed: {e}");
+                ExitCode::from(1)
+            }
+        },
+        Command::GenStavReference { check } => match stav_reference::run(check) {
+            Ok(path) => {
+                let verb = if check { "up to date" } else { "generated" };
+                eprintln!(
+                    "xtask: Stav compiler references {verb} at {}",
+                    path.display()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("xtask: gen-stav-reference failed: {e}");
                 ExitCode::from(1)
             }
         },

@@ -1,0 +1,20 @@
+#! interface 1 stav 0.4.0
+#! root Root
+#! profile config
+#! unique-attributes
+
+# Handler addresses name module functions directly.
+# Their input is unrefined Str or Int, possibly through a plain type alias.
+# Kage must check these address and domain rules separately before use.
+## Explicit commands may propose a draft insertion.
+type CommandEffect = insert(text: Str)
+## Automatic handlers may propose quiet status only.
+type StatusEffect = badge(text: Str)
+struct Command {
+    run: FnName<Fn(Str) -> List<CommandEffect>>
+}
+struct Root {
+    commands: Map<Str, Command> = {} block command
+    on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
+}
+# Kage extension/v1

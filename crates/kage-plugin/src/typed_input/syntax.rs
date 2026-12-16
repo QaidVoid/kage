@@ -94,6 +94,9 @@ pub(super) fn imports(
                     .and_then(stav::ast::Str::value)
                     .ok_or(("invalid-import", offset))?;
                 let path = resolve(name, &spelled).map_err(|code| (code, offset))?;
+                if role.extension() && imports.iter().any(|edge: &Import| edge.path == path) {
+                    return Err(("duplicate-module-alias", offset));
+                }
                 imports.push(Import { path, offset });
             }
             Item::Fn(f) if is_entry => return Err(("entry-function", f.syntax().span().start)),

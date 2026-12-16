@@ -4,6 +4,9 @@ pub mod api;
 pub mod settings;
 
 #[cfg(target_os = "linux")]
+pub use snapshot::extension;
+
+#[cfg(target_os = "linux")]
 mod syntax;
 
 #[cfg(target_os = "linux")]
@@ -87,6 +90,7 @@ pub struct CheckedInput {
 pub struct InputError {
     code: &'static str,
     input: usize,
+    hint: Option<&'static str>,
     locations: Vec<(&'static str, usize, usize)>,
 }
 
@@ -128,6 +132,7 @@ impl InputError {
         Self {
             code,
             input,
+            hint: None,
             locations: vec![(code, file, offset)],
         }
     }
@@ -136,6 +141,7 @@ impl InputError {
         Self {
             code,
             input,
+            hint: None,
             locations: Vec::new(),
         }
     }
@@ -150,6 +156,7 @@ impl InputError {
         Self {
             code,
             input,
+            hint: None,
             locations: diagnostics
                 .iter()
                 .filter(|item| item.diagnostic.severity == stav::Severity::Error)
@@ -179,6 +186,9 @@ impl fmt::Display for InputError {
         write!(f, "{} input {}", self.code, self.input)?;
         for &(code, file, offset) in &self.locations {
             write!(f, " {code}:{file}:{offset}")?;
+        }
+        if let Some(hint) = self.hint {
+            write!(f, ". {hint}")?;
         }
         Ok(())
     }

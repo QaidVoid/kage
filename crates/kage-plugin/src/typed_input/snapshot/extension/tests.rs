@@ -1,0 +1,509 @@
+use std::fs;
+
+use super::*;
+use api::{Profile, example};
+use stav::{Arg, CallOptions, Host, ImportRoot, MemoryLoader};
+
+type Files = [(&'static str, String); 3];
+
+const BOTH: &[Capability] = &[Capability::DraftInsert, Capability::SessionStatus];
+
+fn write(root: &Path, files: &Files) {
+    fs::create_dir_all(root.join("modules")).unwrap();
+    for (path, source) in files {
+        fs::write(root.join(path), source).unwrap();
+    }
+}
+
+fn facts<'a>(root: &'a Path, grants: &'a [Capability]) -> Result<ConsentV1<'a>, InputError> {
+    let input = Input {
+        root,
+        role: Role::Extension {
+            approved_revision: None,
+        },
+        schema: api::EXTENSION,
+    };
+    let revision = Snapshot::capture(&input, 0, &mut Budget::default())?.revision();
+    Ok(ConsentV1 {
+        root,
+        owner: "local-review",
+        revision,
+        grants,
+    })
+}
+
+fn verify(files: &Files, grants: &[Capability]) -> Result<Registration, InputError> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("local-review");
+    write(&root, files);
+    check(&facts(&root, grants)?, &["help", "local-review.exit"])
+}
+
+fn compiler(profile: Profile, files: &Files, entry: &str) -> Result<(), stav::Diagnostics> {
+    let interface = profile.interface().unwrap();
+    let mut loader = MemoryLoader::new();
+    for (path, source) in files {
+        loader = loader.with_file(Path::new("pkg").join(path), source);
+    }
+    let (host, mut spec) = Host::from_interface("api.stav", &interface, loader)?;
+    spec.entries.push(Path::new("pkg").join(entry));
+    spec.import_roots.push(ImportRoot::new("pkg"));
+    stav::check(&host, &spec).map(|_| ())
+}
+
+#[test]
+fn checked_example_resolves_both_handlers_and_returns_only_typed_data() {
+    let files = example(false);
+    compiler(Profile::DescriptorV1, &files, "plugin.stav").unwrap();
+    compiler(Profile::ExtensionV1, &files, "init.stav").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("local-review");
+    write(&root, &files);
+    let (metadata, revision) = inspect(&root, "local-review").unwrap();
+    assert_eq!(
+        metadata.requests,
+        BOTH.iter().copied().collect::<BTreeSet<_>>()
+    );
+    let consent = ConsentV1 {
+        root: &root,
+        owner: &metadata.owner,
+        revision,
+        grants: BOTH,
+    };
+    let (plan, program) = prepare(&consent, &[]).unwrap();
+    assert_eq!(plan.revision, consent.revision);
+    assert_eq!(plan.owner, "local-review");
+    assert_eq!(plan.version, semver::Version::new(0, 1, 0));
+    let command = &plan.commands["summarize"];
+    let event = plan.on_finish.unwrap();
+    assert_eq!(command, "review.summarize");
+    assert_eq!(event, "review.finished");
+    let mut options = CallOptions::default();
+    options.limits = limits();
+    let signature = Signature::new().param(Param::of::<String>());
+    let run = program.function_dyn(command, &signature).unwrap();
+    let draft = run
+        .call(&options, vec![Arg::Value(Value::Str("changes".into()))])
+        .unwrap();
+    assert_eq!(
+        draft.to_canonical_json(),
+        r#"[{"insert":{"text":"Summarize changes"}}]"#
+    );
+    assert!(run.call(&options, vec![Arg::Value(Value::Int(1))]).is_err());
+    assert!(program.function_dyn(&event, &signature).is_err());
+    assert!(program.function_dyn("review.missing", &signature).is_err());
+    let signature = Signature::new().param(Param::of::<i64>());
+    let finished = program.function_dyn(&event, &signature).unwrap();
+    let badge = finished
+        .call(&options, vec![Arg::Value(Value::Int(2))])
+        .unwrap();
+    assert_eq!(
+        badge.to_canonical_json(),
+        r#"[{"badge":{"text":"Finished 2 runs"}}]"#
+    );
+}
+
+#[test]
+fn parsed_examples_with_wrong_signatures_fail_the_interface_and_the_host_check() {
+    let mut arity = example(false);
+    arity[2].1 = arity[2].1.replace("scope: Str", "scope: Str, extra: Int");
+    let mut finish_arity = example(false);
+    finish_arity[2].1 = finish_arity[2]
+        .1
+        .replace("count: Int", "count: Int, extra: Int");
+    let mut missing = example(false);
+    missing[1]
+        .1
+        .push_str("command second { run = review.missing }\n");
+    let mut variant = example(false);
+    variant[2].1 = variant[2].1.replace("insert(", "badge(");
+    for files in [example(true), arity, finish_arity, missing, variant] {
+        for (_, source) in &files {
+            assert!(stav::parse(source).diagnostics.is_empty());
+        }
+        assert!(compiler(Profile::ExtensionV1, &files, "init.stav").is_err());
+        assert_eq!(verify(&files, BOTH).err().unwrap().code, "check");
+    }
+}
+
+#[test]
+fn descriptor_is_required_typed_data_and_cannot_select_an_entry_or_unknown_api() {
+    for (old, new, code) in [
+        (
+            "descriptor_version = 1",
+            "descriptor_version = 2",
+            "descriptor-version",
+        ),
+        ("api = 1", "api = 0", "extension-api"),
+        ("0.1.0", "latest", "package-version"),
+        ("local-review", "other", "extension-owner"),
+        ("draft_insert", "raw_process", "check"),
+        ("draft_insert", "session_status", "duplicate-capability"),
+        ("api = 1", "api = 1\nentry = \"other.stav\"", "check"),
+        (
+            "descriptor_version = 1",
+            "import \"./modules/review.stav\" as r\ndescriptor_version = 1",
+            "imports-denied",
+        ),
+    ] {
+        let mut files = example(false);
+        files[0].1 = files[0].1.replace(old, new);
+        assert_eq!(verify(&files, BOTH).err().unwrap().code, code, "{new}");
+    }
+    for index in [0, 1] {
+        let mut files = example(false);
+        files[index].0 = "other.stav";
+        assert!(verify(&files, BOTH).is_err());
+    }
+}
+
+#[test]
+fn compiler_acceptance_never_supplies_owner_consent_or_reusable_grants() {
+    let files = example(false);
+    compiler(Profile::ExtensionV1, &files, "init.stav").unwrap();
+    assert_eq!(verify(&files, &[]).err().unwrap().code, "extension-grants");
+    for (omit, granted) in [
+        ("draft_insert, ", Capability::SessionStatus),
+        (", session_status", Capability::DraftInsert),
+    ] {
+        let mut one = files.clone();
+        one[0].1 = one[0].1.replace(omit, "");
+        assert_eq!(
+            verify(&one, &[granted]).err().unwrap().code,
+            "undeclared-handler"
+        );
+        one[1].1 = one[1]
+            .1
+            .lines()
+            .filter(|line| match granted {
+                Capability::SessionStatus => !line.starts_with("command"),
+                Capability::DraftInsert => !line.starts_with("on_finish"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let plan = verify(&one, &[granted]).unwrap();
+        assert_eq!(
+            plan.on_finish.is_some(),
+            granted == Capability::SessionStatus
+        );
+        assert_eq!(
+            plan.commands.is_empty(),
+            granted == Capability::SessionStatus
+        );
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("local-review");
+    write(&root, &files);
+    let mut consent = facts(&root, BOTH).unwrap();
+    consent.owner = "other";
+    assert_eq!(check(&consent, &[]).err().unwrap().code, "extension-owner");
+    consent.owner = "local-review";
+    for (path, text) in &files {
+        fs::write(root.join(path), format!("{text}# changed\n")).unwrap();
+        assert_eq!(
+            check(&consent, &[]).err().unwrap().code,
+            "extension-not-approved"
+        );
+        fs::write(root.join(path), text).unwrap();
+    }
+}
+
+#[test]
+fn reserved_names_ambiguous_modules_and_duplicate_commands_never_register() {
+    for (addition, code) in [
+        (
+            "command help { run = review.summarize }",
+            "reserved-command",
+        ),
+        (
+            "command exit { run = review.summarize }",
+            "reserved-command",
+        ),
+        ("command summarize { run = review.summarize }", "check"),
+        ("commands = {}", "extension-entry"),
+        (
+            "import \"./modules/review.stav\" as review",
+            "duplicate-import-alias",
+        ),
+        (
+            "import \"./modules/./review.stav\" as other",
+            "duplicate-module-alias",
+        ),
+    ] {
+        let mut files = example(false);
+        if addition.starts_with("import") {
+            files[1].1 = format!("{addition}\n{}", files[1].1);
+        } else {
+            files[1].1.push_str(addition);
+        }
+        assert_eq!(
+            verify(&files, BOTH).err().map(|e| e.code),
+            Some(code),
+            "{addition}"
+        );
+    }
+}
+
+#[test]
+fn settings_cannot_register_handlers_and_extensions_cannot_access_host_services() {
+    let mut files = example(false);
+    for profile in [Profile::UserV1, Profile::ManagedV1, Profile::ProjectV1] {
+        assert!(compiler(profile, &files, "init.stav").is_err());
+    }
+    for source in [
+        "ui = { mouse = true }\n",
+        "permissions = { extra_dirs = [] }\n",
+        "shell = { program = \"fake\" }\n",
+    ] {
+        files[1].1 = source.to_owned();
+        assert!(compiler(Profile::ExtensionV1, &files, "init.stav").is_err());
+        assert_eq!(verify(&files, BOTH).err().unwrap().code, "extension-entry");
+    }
+    let mut files = example(false);
+    files[2].1.push_str("fn leak() -> Str = env(\"PRIVATE\")\n");
+    let error = verify(&files, BOTH).err().unwrap();
+    assert_eq!(error.code, "check");
+    assert!(!error.to_string().contains("PRIVATE"));
+}
+
+#[test]
+fn settings_can_only_bind_admitted_command_ids_in_their_own_role() {
+    use crate::typed_input::{check_inputs, settings};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join(".kage")).unwrap();
+    let binding = r#"keybindings = { bindings = { "r" = "local-review.summarize" } }"#;
+    for path in ["config.stav", ".kage/config.stav", "managed.stav"] {
+        fs::write(root.join(path), binding).unwrap();
+    }
+    let ids = CommandIds {
+        user: &["local-review.summarize"],
+        project: &["native.scroll"],
+    };
+    let input = |role, schema| Input { root, role, schema };
+    check_inputs(&[input(Role::User, settings::USER)], ids).unwrap();
+    let project = check_inputs(&[input(Role::Project, settings::PROJECT)], ids);
+    assert_eq!(project.err().unwrap().code, "command-not-approved");
+    let managed = check_inputs(&[input(Role::Managed, settings::MANAGED)], ids);
+    assert_eq!(managed.err().unwrap().code, "check");
+}
+
+#[test]
+fn compiler_does_not_negotiate_api_versions() {
+    let mut files = example(false);
+    files[0].1 = files[0].1.replace("api = 1", "api = 2");
+    compiler(Profile::DescriptorV1, &files, "plugin.stav").unwrap();
+    assert_eq!(verify(&files, BOTH).err().unwrap().code, "extension-api");
+}
+
+#[test]
+fn a_reserved_package_namespace_cannot_supply_qualified_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    for owner in ["native", "Kage", "other.path"] {
+        let mut files = example(false);
+        files[0].1 = files[0].1.replace("local-review", owner);
+        let root = tmp.path().join(owner);
+        write(&root, &files);
+        let mut consent = facts(&root, BOTH).unwrap();
+        consent.owner = owner;
+        assert_eq!(check(&consent, &[]).err().unwrap().code, "extension-owner");
+    }
+}
+
+#[test]
+fn missing_capabilities_pass_static_check_but_fail_before_entry_registration() {
+    let mut files = example(false);
+    files[0].1 = files[0]
+        .1
+        .replace("capabilities = [draft_insert, session_status]", "");
+    compiler(Profile::DescriptorV1, &files, "plugin.stav").unwrap();
+    files[1].1.push_str("command help { run = review.missing }");
+    let error = verify(&files, &[]).err().unwrap();
+    assert_eq!(error.code, "eval");
+    assert_eq!(error.locations[0].0, "E0801");
+    assert!(error.to_string().contains("Static checking passed"));
+    assert!(error.to_string().contains("capabilities"));
+}
+
+#[test]
+fn checked_command_and_finish_registrations_reject_narrow_inputs() {
+    for (alias, declared, narrow, kind) in [
+        (
+            "",
+            "count: Int",
+            "count: Int where 0..=1",
+            "review.finished",
+        ),
+        (
+            "type Tiny = Int where 0..=1\ntype Count = Tiny\n",
+            "count: Int",
+            "count: Count",
+            "review.finished",
+        ),
+        (
+            "",
+            "scope: Str",
+            "scope: Str where nonEmpty",
+            "review.summarize",
+        ),
+        (
+            "type Narrow = Str where nonEmpty\ntype Text = Narrow\n",
+            "scope: Str",
+            "scope: Text",
+            "review.summarize",
+        ),
+    ] {
+        let mut files = example(false);
+        files[2].1 = format!("{alias}{}", files[2].1.replace(declared, narrow));
+        assert!(stav::parse(&files[2].1).diagnostics.is_empty());
+        compiler(Profile::ExtensionV1, &files, "init.stav").unwrap();
+        let error = verify(&files, BOTH).err().unwrap();
+        assert_eq!(error.code, "handler-input-domain");
+        assert_eq!(
+            error.locations,
+            [("handler-input-domain", 2, files[1].1.find(kind).unwrap())]
+        );
+        assert!(error.to_string().contains("unrefined"));
+    }
+}
+
+#[test]
+fn callbacks_resolve_the_selected_module_and_allow_full_domain_aliases_and_pure_helpers() {
+    let files = example(false);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("local-review");
+    write(&root, &files);
+    let descriptor = root.join("init.stav");
+    let source = format!(
+        "import \"./modules/unused.stav\" as ignored\n{}",
+        files[1].1
+    );
+    fs::write(descriptor, source).unwrap();
+    fs::write(
+        root.join("modules/unused.stav"),
+        "fn finished(n: Int where 0..=1) -> List<StatusEffect> = [badge(\"unused\")]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("modules/domain.stav"),
+        "type Count = Int\ntype Arg = Str\n",
+    )
+    .unwrap();
+    let module = files[2]
+        .1
+        .replace("count: Int", "count: domain.Count")
+        .replace("scope: Str", "scope: Text")
+        .replace("Finished #{count} runs", "Finished #{add_one(count)} runs");
+    fs::write(
+        root.join("modules/review.stav"),
+        format!(
+            "import \"./domain.stav\" as domain\ntype Text = domain.Arg\n\
+             fn helper(n: Int where 0..=1) -> Int = n\n\
+             fn add_one(n: Int) -> Int = n + helper(1)\n{module}"
+        ),
+    )
+    .unwrap();
+    let (registration, program) = prepare(&facts(&root, BOTH).unwrap(), &[]).unwrap();
+    let signature = Signature::new().param(Param::of::<i64>());
+    let finished = program
+        .function_dyn(registration.on_finish.as_deref().unwrap(), &signature)
+        .unwrap();
+    let mut options = CallOptions::default();
+    options.limits = limits();
+    let result = finished
+        .call(&options, vec![Arg::Value(Value::Int(2))])
+        .unwrap();
+    assert_eq!(
+        result.to_canonical_json(),
+        r#"[{"badge":{"text":"Finished 3 runs"}}]"#
+    );
+    let signature = Signature::new().param(Param::of::<String>());
+    let command = program
+        .function_dyn(&registration.commands["summarize"], &signature)
+        .unwrap();
+    let result = command
+        .call(&options, vec![Arg::Value(Value::Str(String::new()))])
+        .unwrap();
+    assert_eq!(
+        result.to_canonical_json(),
+        r#"[{"insert":{"text":"Summarize "}}]"#
+    );
+}
+
+#[test]
+fn a_binding_that_only_holds_a_function_address_is_not_a_direct_handler() {
+    let mut files = example(false);
+    files[1].1 = files[1].1.replace("review.finished", "review.selected");
+    files[2]
+        .1
+        .push_str("let selected: FnName<Fn(Int) -> List<StatusEffect>> = finished\n");
+    compiler(Profile::ExtensionV1, &files, "init.stav").unwrap();
+    let error = verify(&files, BOTH).err().unwrap();
+    assert_eq!(error.code, "handler-direct");
+    assert!(
+        error
+            .to_string()
+            .contains("not a value holding its address")
+    );
+}
+
+#[test]
+fn a_refinement_in_an_imported_alias_cannot_narrow_the_finish_input() {
+    let files = example(false);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("local-review");
+    write(&root, &files);
+    fs::write(
+        root.join("modules/domain.stav"),
+        "type Count = Int where 0..=1\n",
+    )
+    .unwrap();
+    let module = files[2].1.replace("count: Int", "count: domain.Count");
+    fs::write(
+        root.join("modules/review.stav"),
+        format!("import \"./domain.stav\" as domain\n{module}"),
+    )
+    .unwrap();
+    let error = check(&facts(&root, BOTH).unwrap(), &[]).err().unwrap();
+    assert_eq!(error.code, "handler-input-domain");
+}
+
+#[test]
+fn a_version_one_handler_does_not_use_a_generic_alias_at_the_boundary() {
+    let mut files = example(false);
+    let module = files[2].1.replace("count: Int", "count: Identity<Int>");
+    files[2].1 = format!("type Identity<T> = T\n{module}");
+    compiler(Profile::ExtensionV1, &files, "init.stav").unwrap();
+    let error = verify(&files, BOTH).err().unwrap();
+    assert_eq!(error.code, "handler-input-domain");
+}
+
+#[test]
+fn inspection_cannot_approve_or_compile_the_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("local-review");
+    let mut files = example(false);
+    files[1].1 = files[1].1.replace("review.summarize", "review.missing");
+    write(&root, &files);
+    let (descriptor, revision) = inspect(&root, "local-review").unwrap();
+    let mut consent = ConsentV1 {
+        root: &root,
+        owner: &descriptor.owner,
+        revision,
+        grants: &[],
+    };
+    assert_eq!(
+        check(&consent, &[]).err().unwrap().code(),
+        "extension-grants"
+    );
+    consent.grants = BOTH;
+    assert_eq!(check(&consent, &[]).err().unwrap().code(), "check");
+    write(&root, &example(false));
+    assert_eq!(
+        check(&consent, &[]).err().unwrap().code(),
+        "extension-not-approved"
+    );
+    consent.revision = inspect(&root, "local-review").unwrap().1;
+    assert!(check(&consent, &[]).is_ok());
+}

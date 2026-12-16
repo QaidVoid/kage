@@ -11,6 +11,8 @@ use super::settings::session_group;
 use super::syntax::{self, CHAIN, FILE_BYTES, FILES, TOTAL_BYTES};
 use super::{CheckedInput, CommandIds, Input, InputError, Role};
 
+pub mod extension;
+
 const ROOTS: usize = 5;
 const EXTENSIONS: usize = 4;
 // Full palettes can include terminal roles, GUI tokens, and styled groups.
@@ -202,14 +204,37 @@ impl<'a> Snapshot<'a> {
         decoded_remaining: &mut usize,
         project_report: Option<&mut bool>,
     ) -> Result<CheckedInput, InputError> {
+        let revision = self.approved_revision()?;
+        let (value, _) = self.document(
+            self.input,
+            &self.entry,
+            command_ids,
+            decoded_remaining,
+            project_report,
+        )?;
+        Ok(CheckedInput { value, revision })
+    }
+
+    fn approved_revision(&self) -> Result<[u8; 32], InputError> {
         let revision = self.revision();
         if let Role::Extension { approved_revision } = self.input.role
             && approved_revision != Some(revision)
         {
             return Err(InputError::new("extension-not-approved", self.number, 0, 0));
         }
-        let schema = self.input.schema;
-        syntax::check_schema(schema, self.input.role.extension())
+        Ok(revision)
+    }
+
+    fn document(
+        &self,
+        input: &Input<'_>,
+        entry: &Path,
+        command_ids: CommandIds<'_>,
+        decoded_remaining: &mut usize,
+        project_report: Option<&mut bool>,
+    ) -> Result<(Value, stav::Checked), InputError> {
+        let schema = input.schema;
+        syntax::check_schema(schema, input.role.extension())
             .map_err(|(code, offset)| InputError::new(code, self.number, 0, offset))?;
 
         let root = Path::new("input");
@@ -219,8 +244,8 @@ impl<'a> Snapshot<'a> {
             .fold(MemoryLoader::new(), |loader, (path, item)| {
                 loader.with_file(root.join(path), item.text.clone())
             });
-        let (host, mut spec) = api::host(self.input.role, schema, loader, root, &self.entry);
-        if let Some(report) = project_report.filter(|_| self.input.role == Role::Project) {
+        let (host, mut spec) = api::host(input.role, schema, loader, root, entry);
+        if let Some(report) = project_report.filter(|_| input.role == Role::Project) {
             *report = self.project_group.map_err(|offset| {
                 InputError::new(
                     "project-session-group",
@@ -242,12 +267,7 @@ impl<'a> Snapshot<'a> {
             InputError::from_stav(self.number, code, errors, file_number)
         };
         let checked = stav::check(&host, &spec).map_err(|e| diagnose("check", &e))?;
-        let mut limits = stav::Limits::default();
-        limits.steps = 100_000;
-        limits.value_bytes = 131_072;
-        limits.string_bytes = 2_048;
-        limits.collection_len = 512;
-        limits.depth = 32;
+        let limits = limits();
         let eval = if spec.opaque.is_empty() {
             checked.eval(&limits)
         } else {
@@ -256,13 +276,13 @@ impl<'a> Snapshot<'a> {
         .map_err(|e| diagnose("eval", &e))?;
         let value = eval.value();
         let invalid = |code| InputError::unlocated(code, self.number);
-        if matches!(self.input.role, Role::User | Role::Project)
+        if matches!(input.role, Role::User | Role::Project)
             && let Some(bindings) = value.get("bindings")
             && !checked_bindings(bindings)
         {
             return Err(invalid("command-not-approved"));
         }
-        let allowed = match self.input.role {
+        let allowed = match input.role {
             Role::User => command_ids.user,
             Role::Project => command_ids.project,
             _ => &[],
@@ -281,11 +301,18 @@ impl<'a> Snapshot<'a> {
             return Err(invalid(code));
         }
         check_value(value, decoded_remaining).map_err(invalid)?;
-        Ok(CheckedInput {
-            value: value.clone(),
-            revision,
-        })
+        Ok((value.clone(), checked))
     }
+}
+
+fn limits() -> stav::Limits {
+    let mut limits = stav::Limits::default();
+    limits.steps = 100_000;
+    limits.value_bytes = 131_072;
+    limits.string_bytes = 2_048;
+    limits.collection_len = 512;
+    limits.depth = 32;
+    limits
 }
 
 fn checked_bindings(value: &Value) -> bool {

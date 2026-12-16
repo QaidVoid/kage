@@ -12,7 +12,7 @@ use crate::package::check_name;
 const DESCRIPTOR_VERSION: i64 = 1;
 const EXTENSION_API: i64 = 1;
 
-const DESCRIPTOR: &str = r"## Capabilities are requests, never grants.
+pub(super) const DESCRIPTOR: &str = r"## Capabilities are requests, never grants.
 type Capability = draft_insert | session_status
 struct Root {
     descriptor_version: Int
@@ -23,7 +23,7 @@ struct Root {
 }
 ";
 
-const EXTENSION: &str = r"# Handler addresses name module functions directly.
+pub(super) const EXTENSION: &str = r"# Handler addresses name module functions directly.
 # Their input is unrefined Str or Int, possibly through a plain type alias.
 # Kage must check these address and domain rules separately before use.
 ## Explicit commands may propose a draft insertion.
@@ -203,7 +203,15 @@ impl Descriptor {
         let [checked] = checked.as_slice() else {
             return Err(invalid("descriptor-shape"));
         };
-        let value = &checked.value;
+        Self::decode(root, expected_owner, &checked.value)
+    }
+
+    pub(super) fn decode(
+        root: &Path,
+        expected_owner: &str,
+        value: &Value,
+    ) -> Result<Self, InputError> {
+        let invalid = |code| InputError::unlocated(code, 0);
         if value.get("descriptor_version") != Some(&Value::Int(DESCRIPTOR_VERSION)) {
             return Err(invalid("descriptor-version"));
         }

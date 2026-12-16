@@ -5172,6 +5172,83 @@ for line in sys.stdin:
             assert!(session.detach(1));
         }
 
+        // The upstream cancellation outcome and downstream withdrawal can
+        // arrive in either order. Keep both without extending the deadline.
+        fn cancelled_ask_feedback(
+            inbox: &mpsc::Receiver<kage_jsonrpc::Inbound>,
+            id: &Value,
+            send_late_answer: impl FnOnce(),
+        ) -> String {
+            let deadline = Instant::now() + WAIT;
+            let mut text = None;
+            let mut late = Some(send_late_answer);
+            loop {
+                let inbound = inbox
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("missing ask withdrawal or cancelled feedback");
+                if let kage_jsonrpc::Inbound::Notification { method, params } = inbound {
+                    if method == "$/cancel_request" {
+                        assert_eq!(&params["requestId"], id);
+                        late.take().expect("duplicate ask withdrawal")();
+                    } else if method == "session/update"
+                        && params["update"]["sessionUpdate"] == "agent_message_chunk"
+                    {
+                        let feedback = params["update"]["content"]["text"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        assert!(
+                            text.replace(feedback).is_none(),
+                            "duplicate cancelled feedback"
+                        );
+                    }
+                }
+                if late.is_none()
+                    && let Some(text) = text.take()
+                {
+                    return text;
+                }
+            }
+        }
+
+        #[test]
+        fn cancelled_ask_feedback_keeps_both_delivery_orders() {
+            let id = json!(7);
+            for feedback_first in [false, true] {
+                let (tx, inbox) = mpsc::channel();
+                let withdraw = kage_jsonrpc::Inbound::Notification {
+                    method: "$/cancel_request".to_owned(),
+                    params: json!({"requestId": id}),
+                };
+                let feedback = kage_jsonrpc::Inbound::Notification {
+                    method: "session/update".to_owned(),
+                    params: json!({
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": "cancelled:"},
+                        },
+                    }),
+                };
+                let after_late_answer = if feedback_first {
+                    tx.send(feedback).unwrap();
+                    tx.send(withdraw).unwrap();
+                    None
+                } else {
+                    tx.send(withdraw).unwrap();
+                    Some(feedback)
+                };
+                let late_answer_sent = std::cell::Cell::new(false);
+                let text = cancelled_ask_feedback(&inbox, &id, || {
+                    late_answer_sent.set(true);
+                    if let Some(feedback) = after_late_answer {
+                        tx.send(feedback).unwrap();
+                    }
+                });
+                assert!(late_answer_sent.get());
+                assert_eq!(text, "cancelled:");
+            }
+        }
+
         #[test]
         fn cancelling_the_prompt_withdraws_its_ask() {
             let (peer, client, inbox) = unix_client();
@@ -5179,22 +5256,15 @@ for line in sys.stdin:
             let prompt = prompt_in_background(&session, "a");
             let (id, _) = next_request(&inbox);
             session.cancel(1);
-            loop {
-                if let kage_jsonrpc::Inbound::Notification { method, params } =
-                    inbox.recv_timeout(WAIT).unwrap()
-                    && method == "$/cancel_request"
-                {
-                    assert_eq!(params["requestId"], id);
-                    break;
-                }
-            }
-            client
-                .respond(
-                    &id,
-                    Ok(json!({"outcome": {"outcome": "selected", "optionId": "yes"}})),
-                )
-                .unwrap();
-            assert_eq!(next_text(&inbox), "cancelled:");
+            let text = cancelled_ask_feedback(&inbox, &id, || {
+                client
+                    .respond(
+                        &id,
+                        Ok(json!({"outcome": {"outcome": "selected", "optionId": "yes"}})),
+                    )
+                    .unwrap();
+            });
+            assert_eq!(text, "cancelled:");
             assert_eq!(
                 prompt.join().unwrap().unwrap().stop_reason,
                 StopReason::Cancelled

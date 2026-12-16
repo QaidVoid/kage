@@ -550,9 +550,20 @@ impl Engine {
     /// context history, `None` while a run owns the context.
     #[cfg(test)]
     pub(crate) fn hosted_sessions(&self) -> Vec<(SessionId, Option<usize>)> {
+        self.request_hosted_sessions()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_default()
+    }
+
+    /// Test-only: queue the same dispatcher query, so a fixture can wait
+    /// within a deadline it shares with other operations.
+    #[cfg(test)]
+    pub(crate) fn request_hosted_sessions(
+        &self,
+    ) -> crossbeam_channel::Receiver<Vec<(SessionId, Option<usize>)>> {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let _ = self.commander.0.send(Input::HostedSessions(tx));
-        rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default()
+        rx
     }
 
     /// Cancel every run and wait for the engine to stop.

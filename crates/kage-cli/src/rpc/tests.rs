@@ -122,10 +122,20 @@ impl Harness {
 
 /// Opens a second connection on `host`.
 fn connect(host: &Arc<Host>) -> Connection {
+    connect_with(host, |_| {})
+}
+
+fn connect_with(
+    host: &Arc<Host>,
+    prepare: impl FnOnce(&CliAcpAgent) + Send + 'static,
+) -> Connection {
     let (srv_r, cli_w) = std::io::pipe().unwrap();
     let (cli_r, srv_w) = std::io::pipe().unwrap();
     let host = Arc::clone(host);
-    std::thread::spawn(move || host.serve(BufReader::new(srv_r), srv_w).unwrap());
+    std::thread::spawn(move || {
+        host.serve_with(BufReader::new(srv_r), srv_w, prepare)
+            .unwrap();
+    });
     let (client, inbox, _reader) = kage_jsonrpc::connect(BufReader::new(cli_r), cli_w);
     Connection { client, inbox }
 }
@@ -5819,16 +5829,76 @@ impl RawClient {
 }
 
 impl Harness {
+    /// Attaches the survivor before starting the run. A load response alone
+    /// does not mean its held live updates have been sent.
+    fn connect_announced(&self, session: &str, cwd: &str) -> Connection {
+        let (opened, announced) = mpsc::channel();
+        let (session, cwd) = (session.to_owned(), cwd.to_owned());
+        let connection = connect_with(&self.host, move |agent| {
+            agent
+                .open_recorded(&session, &cwd, &[], None, false, None)
+                .unwrap();
+            // This returns after the held updates have been written, not
+            // just after the held queue has been removed from the map.
+            agent.session_announced(&session);
+            opened.send(()).unwrap();
+        });
+        announced.recv_timeout(WAIT).expect("survivor announced");
+        connection
+    }
+
+    /// Close the raw owner, fence its possible queued decision, and require
+    /// the survivor's wire to remain silent within one observation window.
+    fn assert_silent_detach(
+        &self,
+        raw: RawClient,
+        detached: &mpsc::Receiver<Result<(), RpcError>>,
+        c2: &Connection,
+        engine_id: SessionId,
+    ) {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        let remaining = || {
+            deadline
+                .checked_duration_since(Instant::now())
+                .expect("disconnect observation deadline elapsed")
+        };
+        drop(raw);
+        detached
+            .recv_timeout(remaining())
+            .expect("raw connection did not detach")
+            .expect("raw connection did not close cleanly");
+        // Detach joined the raw ask worker. This query follows any decision it
+        // or detach enqueued on the same dispatcher, before the survivor can allow.
+        let hosted = self
+            .host
+            .engine
+            .request_hosted_sessions()
+            .recv_timeout(remaining())
+            .expect("dispatcher did not reach the detach fence");
+        assert!(hosted.contains(&(engine_id, None)));
+        let message = c2.inbox.recv_timeout(remaining());
+        assert!(
+            matches!(message, Err(mpsc::RecvTimeoutError::Timeout)),
+            "unexpected message after peer disconnect: {message:?}"
+        );
+    }
+
     /// Opens a second connection on the same host, driven by hand.
-    fn connect_raw(&self) -> RawClient {
+    fn connect_raw(&self) -> (RawClient, mpsc::Receiver<Result<(), RpcError>>) {
         let (srv_r, cli_w) = std::io::pipe().unwrap();
         let (cli_r, srv_w) = std::io::pipe().unwrap();
         let host = Arc::clone(&self.host);
-        std::thread::spawn(move || host.serve(BufReader::new(srv_r), srv_w).unwrap());
-        RawClient {
-            writer: cli_w,
-            reader: BufReader::new(cli_r),
-        }
+        let (finished, detached) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = finished.send(host.serve(BufReader::new(srv_r), srv_w));
+        });
+        (
+            RawClient {
+                writer: cli_w,
+                reader: BufReader::new(cli_r),
+            },
+            detached,
+        )
     }
 }
 
@@ -5876,12 +5946,63 @@ fn the_first_answer_wins_and_the_other_ask_is_cancelled() {
     assert_eq!(announced, 1, "the tool ran more than once");
 }
 
+fn decision_or_call_execution(event: &kage_core::protocol::Event) -> bool {
+    use kage_core::protocol::Event;
+    match event {
+        Event::Host(HostEvent::PermissionResolved { .. }) => true,
+        Event::Loop(LoopEvent::ToolExecutionStart { id } | LoopEvent::ToolCallEnd { id, .. }) => {
+            id.0 == "call_1"
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn native_disconnect_oracle_distinguishes_call_execution_from_proposal() {
+    use kage_core::protocol::{Event, RequestId};
+
+    let id = ToolCallId::new("call_1");
+    assert!(!decision_or_call_execution(&Event::Loop(
+        LoopEvent::ToolCallStart {
+            id: id.clone(),
+            name: "ls".into(),
+            input_partial: serde_json::Value::Null,
+        }
+    )));
+    assert!(decision_or_call_execution(&Event::Host(
+        HostEvent::PermissionResolved {
+            request_id: RequestId(7),
+        }
+    )));
+    assert!(decision_or_call_execution(&Event::Loop(
+        LoopEvent::ToolExecutionStart { id }
+    )));
+}
+
 #[test]
 fn a_connection_that_closes_while_asked_sends_no_decision() {
+    struct Observer<'a> {
+        engine: &'a crate::engine::Engine,
+        id: crate::engine::SubscriptionId,
+    }
+    impl Drop for Observer<'_> {
+        fn drop(&mut self) {
+            self.engine.unsubscribe(self.id);
+        }
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().display().to_string();
     let path = dir.path().display().to_string();
-    let session = record(dir.path(), &cwd, "mock/m", 0, &[]);
+    let engine_id = SessionId::new();
+    let session = record_as(
+        dir.path(),
+        engine_id,
+        &cwd,
+        "mock/m",
+        0,
+        &[titled("Permission disconnect fixture")],
+    );
     let h = serve(
         vec![
             tool_turn("call_1", "ls", serde_json::json!({ "path": path })),
@@ -5890,14 +6011,41 @@ fn a_connection_that_closes_while_asked_sends_no_decision() {
         dir.path(),
         dir.path(),
     );
-    let c2 = h.connect();
-    let mut raw = h.connect_raw();
+    let (mut raw, detached) = h.connect_raw();
+    let before_allow = Arc::new(AtomicBool::new(true));
+    let premature = Arc::new(AtomicBool::new(false));
+    let _observer = Observer {
+        engine: &h.host.engine,
+        id: h.host.engine.subscribe(Box::new({
+            let before_allow = Arc::clone(&before_allow);
+            let premature = Arc::clone(&premature);
+            move |envelope| {
+                if envelope.session == engine_id
+                    && before_allow.load(Ordering::SeqCst)
+                    && decision_or_call_execution(&envelope.event)
+                {
+                    premature.store(true, Ordering::SeqCst);
+                }
+            }
+        })),
+    };
+    let engine_ask = || {
+        let asks = lock(&h.host.live).asks_under(engine_id);
+        let [ask] = asks.as_slice() else {
+            panic!("expected exactly one surviving engine permission request");
+        };
+        assert_eq!(ask.session, engine_id);
+        assert!(!ask.question);
+        ask.request_id
+    };
 
     let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
     raw.send(1, "session/resume", &params);
-    while raw.recv().is_some_and(|m| m["id"] != 1) {}
-    let params = serde_json::json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
-    c2.client.request("session/load", params).unwrap();
+    let resumed = std::iter::from_fn(|| raw.recv())
+        .find(|message| message["id"] == 1)
+        .expect("no raw resume response");
+    assert!(resumed.get("result").is_some(), "{resumed:?}");
+    let c2 = h.connect_announced(&session, &cwd);
 
     let params = serde_json::json!({
         "sessionId": session,
@@ -5905,16 +6053,36 @@ fn a_connection_that_closes_while_asked_sends_no_decision() {
     });
     raw.send(2, "session/prompt", &params);
     raw.until_ask();
-    let (ask_2, _) = until_ask(&c2.inbox, &mut Vec::new());
+    let (ask_2, params) = until_ask(&c2.inbox, &mut Vec::new());
+    assert_eq!(params["sessionId"], session);
+    assert_eq!(params["toolCall"]["toolCallId"], "call_1");
+    let pending = h.host.engine.hold_events(engine_ask);
 
-    drop(raw);
+    h.assert_silent_detach(raw, &detached, &c2, engine_id);
 
-    // The closed connection sent no decision: the engine request is
-    // still open, so the bystander's answer is what runs the tool.
-    assert!(c2.inbox.recv_timeout(Duration::from_millis(300)).is_err());
+    h.host
+        .engine
+        .hold_events(|| assert_eq!(engine_ask(), pending));
+    before_allow.store(false, Ordering::SeqCst);
     allow(&c2.client, &ask_2);
     let seen = updates_until(&c2.inbox, &session, "agent_message_chunk");
+    let terminal: Vec<_> = seen
+        .iter()
+        .filter_map(|params| {
+            let update = &params["update"];
+            let status = update["status"].as_str()?;
+            (update["sessionUpdate"] == "tool_call_update"
+                && update["toolCallId"] == "call_1"
+                && matches!(status, "completed" | "failed"))
+            .then_some(status)
+        })
+        .collect();
+    assert_eq!(terminal, ["completed"]);
     assert_eq!(chunk_texts(&seen).last().unwrap(), "done");
+    assert!(
+        !premature.load(Ordering::SeqCst),
+        "permission resolved or call_1 ran before survivor allow"
+    );
 }
 
 #[test]

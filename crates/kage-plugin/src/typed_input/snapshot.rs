@@ -7,6 +7,7 @@ use stav::{MemoryLoader, Value};
 
 use super::api;
 use super::linux::{Reader, Stamp};
+use super::settings::session_group;
 use super::syntax::{self, CHAIN, FILE_BYTES, FILES, TOTAL_BYTES};
 use super::{CheckedInput, CommandIds, Input, InputError, Role};
 
@@ -39,6 +40,7 @@ struct Snapshot<'a> {
     identity: (u64, u64),
     entry: PathBuf,
     files: BTreeMap<PathBuf, Captured>,
+    project_group: Result<bool, usize>,
 }
 
 impl<'a> Snapshot<'a> {
@@ -69,6 +71,7 @@ impl<'a> Snapshot<'a> {
             identity,
             entry: entry.clone(),
             files: BTreeMap::new(),
+            project_group: Ok(false),
         };
         if input.role.extension() {
             snapshot.visit(
@@ -127,8 +130,15 @@ impl<'a> Snapshot<'a> {
         budget.bytes += text.len();
         budget.files += 1;
         let file = budget.files;
-        let edges = syntax::imports(role, stack.is_empty(), path, &text, &mut budget.tokens)
-            .map_err(|(code, offset)| InputError::new(code, self.number, file, offset))?;
+        let edges = syntax::imports(
+            role,
+            stack.is_empty(),
+            path,
+            &text,
+            &mut budget.tokens,
+            &mut self.project_group,
+        )
+        .map_err(|(code, offset)| InputError::new(code, self.number, file, offset))?;
         self.files.insert(
             path.to_owned(),
             Captured {
@@ -190,6 +200,7 @@ impl<'a> Snapshot<'a> {
         &self,
         command_ids: CommandIds<'_>,
         decoded_remaining: &mut usize,
+        project_report: Option<&mut bool>,
     ) -> Result<CheckedInput, InputError> {
         let revision = self.revision();
         if let Role::Extension { approved_revision } = self.input.role
@@ -208,7 +219,18 @@ impl<'a> Snapshot<'a> {
             .fold(MemoryLoader::new(), |loader, (path, item)| {
                 loader.with_file(root.join(path), item.text.clone())
             });
-        let (host, spec) = api::host(self.input.role, schema, loader, root, &self.entry);
+        let (host, mut spec) = api::host(self.input.role, schema, loader, root, &self.entry);
+        if let Some(report) = project_report.filter(|_| self.input.role == Role::Project) {
+            *report = self.project_group.map_err(|offset| {
+                InputError::new(
+                    "project-session-group",
+                    self.number,
+                    self.files[&self.entry].file,
+                    offset,
+                )
+            })?;
+            spec.opaque.push(stav::FieldName::new("Root", "sessions"));
+        }
         let file_number = |name: &str| {
             Path::new(name)
                 .strip_prefix(root)
@@ -226,7 +248,12 @@ impl<'a> Snapshot<'a> {
         limits.string_bytes = 2_048;
         limits.collection_len = 512;
         limits.depth = 32;
-        let eval = checked.eval(&limits).map_err(|e| diagnose("eval", &e))?;
+        let eval = if spec.opaque.is_empty() {
+            checked.eval(&limits)
+        } else {
+            session_group::safe_values(&checked, &limits)
+        }
+        .map_err(|e| diagnose("eval", &e))?;
         let value = eval.value();
         let invalid = |code| InputError::unlocated(code, self.number);
         if matches!(self.input.role, Role::User | Role::Project)
@@ -325,6 +352,25 @@ fn check_at_barrier(
     command_ids: CommandIds<'_>,
     after_capture: impl FnOnce(),
 ) -> Result<Vec<CheckedInput>, InputError> {
+    check_batch(inputs, command_ids, None, after_capture)
+}
+
+/// Only the settings schema declares an opaque session grouping. Generic
+/// project schemas keep normal checking and evaluation of every field.
+pub(super) fn check_settings(
+    inputs: &[Input<'_>],
+    command_ids: CommandIds<'_>,
+    ignored: &mut bool,
+) -> Result<Vec<CheckedInput>, InputError> {
+    check_batch(inputs, command_ids, Some(ignored), || {})
+}
+
+fn check_batch(
+    inputs: &[Input<'_>],
+    command_ids: CommandIds<'_>,
+    mut project_report: Option<&mut bool>,
+    after_capture: impl FnOnce(),
+) -> Result<Vec<CheckedInput>, InputError> {
     if inputs.len() > ROOTS {
         return Err(InputError::unlocated("root-limit", ROOTS));
     }
@@ -360,7 +406,13 @@ fn check_at_barrier(
     };
     let results = snapshots
         .iter()
-        .map(|snapshot| snapshot.evaluate(command_ids, &mut decoded_remaining))
+        .map(|snapshot| {
+            snapshot.evaluate(
+                command_ids,
+                &mut decoded_remaining,
+                project_report.as_deref_mut(),
+            )
+        })
         .collect::<Result<Vec<_>, _>>()?;
     for snapshot in &snapshots {
         snapshot.verify()?;

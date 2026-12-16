@@ -11,6 +11,13 @@ use stav::Value;
 
 use super::{CommandIds, Input, InputError, Role, check_inputs};
 
+mod project_source;
+
+pub use project_source::ProjectSourceSelection;
+
+#[cfg(target_os = "linux")]
+pub(super) mod session_group;
+
 pub(super) const USER: &str = concat!(
     include_str!("settings/shared.stav"),
     "struct Keys { leader: Option<Str>, timeoutlen: Option<Int>, bindings: Option<Map<Str, CommandId>> }\n",
@@ -21,10 +28,27 @@ pub(super) const MANAGED: &str = concat!(
     "struct Keys { leader: Option<Str>, timeoutlen: Option<Int> }\n",
     include_str!("settings/user.stav"),
 );
-pub(super) const PROJECT: &str = concat!(
-    include_str!("settings/shared.stav"),
-    include_str!("settings/project.stav"),
-);
+macro_rules! project_schema {
+    ($metadata:literal) => {
+        concat!(
+            include_str!("settings/shared.stav"),
+            include_str!("settings/project.stav"),
+            "struct Root {
+    provider: Option<Provider>
+    ui: Option<Ui>
+    plugins: Option<Plugins>
+    keybindings: Option<Keys>
+    loop: Option<Loop>
+    agents: Option<Agents>
+",
+            $metadata,
+            "}\n",
+        )
+    };
+}
+
+pub(super) const PROJECT: &str = project_schema!("");
+const REPORTING_PROJECT: &str = project_schema!("    sessions: UserSessionGrouping\n");
 
 /// Host-selected roots for the settings documents that exist. A missing
 /// user directory requires no substitute. A selected but broken file fails.
@@ -110,11 +134,55 @@ impl Roots<'_> {
         builtin: &[&str],
         overridable: &[&str],
     ) -> Result<Settings, Error> {
+        self.resolve_batch(environment, commands, builtin, overridable, None)
+    }
+
+    /// Resolve as in [`Self::resolve`], but return a fixed explanation
+    /// instead of rejecting a single literal project `sessions.group`.
+    /// Only user settings and environment overrides select session storage.
+    ///
+    /// # Errors
+    ///
+    /// Refuses malformed or repeated grouping, unsupported fields and any
+    /// other failure of [`Self::resolve`]. No failed result is partially used.
+    pub fn resolve_with_report(
+        &self,
+        environment: &Environment,
+        commands: CommandIds<'_>,
+        builtin: &[&str],
+        overridable: &[&str],
+    ) -> Result<(Settings, Option<&'static str>), Error> {
+        let mut ignored = false;
+        let settings = self.resolve_batch(
+            environment,
+            commands,
+            builtin,
+            overridable,
+            Some(&mut ignored),
+        )?;
+        Ok((settings, ignored.then_some(
+            "Ignored project sessions.group. Choose the session directory grouping in user settings.",
+        )))
+    }
+
+    fn resolve_batch(
+        &self,
+        environment: &Environment,
+        commands: CommandIds<'_>,
+        builtin: &[&str],
+        overridable: &[&str],
+        project_report: Option<&mut bool>,
+    ) -> Result<Settings, Error> {
+        let project_schema = if project_report.is_some() {
+            REPORTING_PROJECT
+        } else {
+            PROJECT
+        };
         let mut inputs = Vec::new();
         for (root, role, schema) in [
             (self.user, Role::User, USER),
             (self.managed, Role::Managed, MANAGED),
-            (self.project, Role::Project, PROJECT),
+            (self.project, Role::Project, project_schema),
         ] {
             if let Some(root) = root {
                 inputs.push(Input { root, role, schema });
@@ -125,7 +193,11 @@ impl Roots<'_> {
         let mut revisions = BTreeMap::new();
         let mut user_bindings = None;
         let mut project_bindings = None;
-        let checked = check_inputs(&inputs, commands)?;
+        let checked = match project_report {
+            #[cfg(target_os = "linux")]
+            Some(ignored) => super::snapshot::check_settings(&inputs, commands, ignored)?,
+            _ => check_inputs(&inputs, commands)?,
+        };
         for (input, mut document) in inputs.iter().zip(checked) {
             let (origin, target) = match input.role {
                 Role::User => {

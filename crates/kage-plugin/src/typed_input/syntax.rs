@@ -61,6 +61,7 @@ pub(super) fn imports(
     name: &Path,
     text: &str,
     tokens: &mut usize,
+    project_group: &mut Result<bool, usize>,
 ) -> Result<Vec<Import>, Problem> {
     preflight(text, tokens, role.extension())?;
     let parsed = stav::parse(text);
@@ -68,6 +69,9 @@ pub(super) fn imports(
         return Err((error.code, error.span.start));
     }
     check_body(parsed.tree.root(), !role.imports())?;
+    if role == Role::Project {
+        *project_group = super::settings::session_group::inspect(parsed.file());
+    }
 
     let mut imports = Vec::new();
     let mut aliases = BTreeSet::new();

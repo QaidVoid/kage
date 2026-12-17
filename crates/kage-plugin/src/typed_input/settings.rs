@@ -1,5 +1,6 @@
 //! Capture and resolve settings without registering handlers, granting
-//! authority, writing anything or changing the active configuration loader.
+//! authority or changing the active configuration loader. Only the explicit
+//! managed writer publishes settings.
 
 #[cfg(target_os = "linux")]
 pub mod managed;
@@ -226,12 +227,8 @@ impl Roots<'_> {
         } else {
             PROJECT
         };
-        let mut documents = self.check(commands, project_schema, None, project_report)?;
-        documents.layers.filtered_project = std::mem::take(&mut documents.project);
-        let resolved = documents
-            .layers
-            .resolve(environment, builtin, overridable)?;
-        documents.finish(resolved)
+        self.check(commands, project_schema, None, project_report)?
+            .resolve(environment, builtin, overridable)
     }
 
     fn check(
@@ -241,13 +238,8 @@ impl Roots<'_> {
         project_root: Option<(u64, u64)>,
         project_report: Option<&mut bool>,
     ) -> Result<Documents, Error> {
-        let mut documents = self.capture(commands, project_schema, project_root, project_report)?;
-        #[cfg(target_os = "linux")]
-        managed::apply(&mut documents.layers)?;
-        native_fields(&mut documents.layers.user)?;
-        native_fields(&mut documents.layers.managed)?;
-        native_fields(&mut documents.project)?;
-        Ok(documents)
+        self.capture(commands, project_schema, project_root, project_report)?
+            .compose_ready()
     }
 
     fn capture(
@@ -257,6 +249,19 @@ impl Roots<'_> {
         project_root: Option<(u64, u64)>,
         project_report: Option<&mut bool>,
     ) -> Result<Documents, Error> {
+        self.capture_entry(commands, project_schema, project_root, project_report, None)
+    }
+
+    fn capture_entry(
+        &self,
+        commands: CommandIds<'_>,
+        project_schema: &'static str,
+        project_root: Option<(u64, u64)>,
+        project_report: Option<&mut bool>,
+        managed_entry: Option<&Path>,
+    ) -> Result<Documents, Error> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = managed_entry;
         let safe: Vec<_> = PROJECT_COMMANDS
             .iter()
             .copied()
@@ -285,6 +290,12 @@ impl Roots<'_> {
         let checked = match project_report {
             #[cfg(target_os = "linux")]
             Some(ignored) => super::snapshot::check_settings(&inputs, commands, ignored)?,
+            #[cfg(target_os = "linux")]
+            None if managed_entry.is_some() => super::snapshot::check_managed_candidate(
+                &inputs,
+                commands,
+                managed_entry.ok_or(Error::Managed)?,
+            )?,
             _ => check_inputs_in_project(&inputs, commands, project_root)?,
         };
         for (input, mut document) in inputs.iter().zip(checked) {
@@ -338,26 +349,46 @@ struct Documents {
 }
 
 impl Documents {
-    fn finish(self, resolved: Resolved) -> Result<Settings, Error> {
-        let Self {
-            user_bindings,
-            project_bindings,
-            revisions,
-            ..
-        } = self;
-        let leader = &resolved.config.keybindings.leader;
-        let bindings = BindingCandidates {
-            user: user_bindings
+    fn compose_ready(mut self) -> Result<Self, Error> {
+        #[cfg(target_os = "linux")]
+        managed::apply(&mut self.layers)?;
+        native_fields(&mut self.layers.user)?;
+        native_fields(&mut self.layers.managed)?;
+        native_fields(&mut self.project)?;
+        Ok(self)
+    }
+
+    fn resolve(
+        mut self,
+        environment: &Environment,
+        builtin: &[&str],
+        overridable: &[&str],
+    ) -> Result<Settings, Error> {
+        self.layers.filtered_project = std::mem::take(&mut self.project);
+        let resolved = self.layers.resolve(environment, builtin, overridable)?;
+        self.finish(resolved)
+    }
+
+    fn bindings(&self, leader: &str) -> Result<BindingCandidates, Error> {
+        Ok(BindingCandidates {
+            user: self
+                .user_bindings
+                .as_deref()
                 .map(|entries| normalize(entries, leader, Origin::User))
                 .transpose()?,
-            project: project_bindings
+            project: self
+                .project_bindings
+                .as_deref()
                 .map(|entries| normalize(entries, leader, Origin::Project))
                 .transpose()?,
-        };
+        })
+    }
+
+    fn finish(self, resolved: Resolved) -> Result<Settings, Error> {
         Ok(Settings {
+            bindings: self.bindings(&resolved.config.keybindings.leader)?,
             resolved,
-            bindings,
-            revisions,
+            revisions: self.revisions,
         })
     }
 }
@@ -433,13 +464,13 @@ fn take_bindings(value: &mut Value, allowed: &[&str]) -> Result<Option<RawBindin
 }
 
 fn normalize(
-    entries: RawBindings,
+    entries: &[(String, String)],
     leader: &str,
     origin: Origin,
 ) -> Result<BTreeMap<Vec<Key>, Binding>, Error> {
     let mut map = BTreeMap::new();
     for (notation, command) in entries {
-        let sequence = parse_keys(&notation, leader).map_err(|_| Error::Binding)?;
+        let sequence = parse_keys(notation, leader).map_err(|_| Error::Binding)?;
         if origin == Origin::Project
             && sequence.first().is_some_and(|key| {
                 key.mods().contains(Mods::CTRL)
@@ -448,7 +479,16 @@ fn normalize(
         {
             return Err(Error::ReservedBinding);
         }
-        if map.insert(sequence, Binding { origin, command }).is_some() {
+        if map
+            .insert(
+                sequence,
+                Binding {
+                    origin,
+                    command: command.clone(),
+                },
+            )
+            .is_some()
+        {
             return Err(Error::Binding);
         }
     }

@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
@@ -25,7 +25,10 @@ impl Stamp {
     }
 
     fn of(file: &File) -> Result<Self, Failure> {
-        let meta = file.metadata().map_err(|_| "source-stat")?;
+        Self::from_metadata(&file.metadata().map_err(|_| "source-stat")?)
+    }
+
+    pub(super) fn from_metadata(meta: &Metadata) -> Result<Self, Failure> {
         if !meta.is_file() {
             return Err("not-regular");
         }
@@ -45,7 +48,7 @@ impl Stamp {
 /// Open paths relative to a pinned directory rather than measuring a pathname
 /// and opening it again. The root is selected by the trusted native caller.
 pub(super) struct Reader {
-    root: File,
+    pub(super) root: File,
     proc_fds: File,
 }
 
@@ -83,36 +86,42 @@ impl Reader {
         self.read_after_pin(relative, limit, || {})
     }
 
+    pub(super) fn open(&self, relative: &Path, flags: OFlag) -> Result<File, Failure> {
+        let how = OpenHow::new().flags(flags | OFlag::O_CLOEXEC).resolve(
+            ResolveFlag::RESOLVE_BENEATH
+                | ResolveFlag::RESOLVE_NO_SYMLINKS
+                | ResolveFlag::RESOLVE_NO_XDEV,
+        );
+        openat2(&self.root, relative, how)
+            .map_err(open_error)
+            .map(Into::into)
+    }
+
+    pub(super) fn reopen(&self, pin: &File, flags: OFlag) -> Result<File, Failure> {
+        openat(
+            &self.proc_fds,
+            pin.as_raw_fd().to_string().as_str(),
+            flags | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_NOCTTY,
+            Mode::empty(),
+        )
+        .map_err(|_| "source-open")
+        .map(Into::into)
+    }
+
     pub(super) fn read_after_pin(
         &self,
         relative: &Path,
         limit: usize,
         after_pin: impl FnOnce(),
     ) -> Result<(String, Stamp), Failure> {
-        let how = OpenHow::new()
-            .flags(OFlag::O_PATH | OFlag::O_CLOEXEC)
-            .resolve(
-                ResolveFlag::RESOLVE_BENEATH
-                    | ResolveFlag::RESOLVE_NO_SYMLINKS
-                    | ResolveFlag::RESOLVE_NO_XDEV,
-            );
-        let pin: File = openat2(&self.root, relative, how)
-            .map_err(open_error)?
-            .into();
+        let pin = self.open(relative, OFlag::O_PATH)?;
         let stamp = Stamp::of(&pin)?;
         if stamp.len > limit as u64 {
             return Err("byte-limit");
         }
         after_pin();
 
-        let readable: File = openat(
-            &self.proc_fds,
-            pin.as_raw_fd().to_string().as_str(),
-            OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK | OFlag::O_NOCTTY,
-            Mode::empty(),
-        )
-        .map_err(|_| "source-open")?
-        .into();
+        let readable = self.reopen(&pin, OFlag::O_RDONLY)?;
 
         if Stamp::of(&readable)? != stamp {
             return Err("source-changed");

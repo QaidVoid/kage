@@ -1,8 +1,8 @@
-//! Prepare sparse, canonical user edits without authorizing or publishing them.
-//! Only the authored and generated roots participate. The eventual writer must
-//! recheck all selected sources and effective policy before publishing.
+//! Prepare sparse, canonical edits from the authored and generated user roots.
+//! The writer rechecks all selected sources and effective policy before publishing.
 
 mod literal;
+pub mod writer;
 
 use std::collections::BTreeSet;
 
@@ -10,7 +10,8 @@ use kage_core::config::composition::check_managed_shape;
 
 use super::super::{snapshot, syntax};
 use super::{
-    CommandIds, Data, Error, Fields, Layers, Origin, Roots, USER, Value, native_fields, sparse,
+    CommandIds, Data, Documents, Error, Fields, Layers, Origin, Roots, USER, Value, native_fields,
+    sparse,
 };
 
 /// Exact user and managed documents, including authored imports and absence.
@@ -71,7 +72,12 @@ impl Roots<'_> {
             project: None,
             ..*self
         };
-        let raw = selected.capture(commands, USER, None, None)?;
+        Patch::from_documents(selected.capture(commands, USER, None, None)?)
+    }
+}
+
+impl Patch {
+    fn from_documents(raw: Documents) -> Result<Self, Error> {
         let edits = Overrides::decode(raw.layers.managed)?;
         edits.validate(&raw.layers.user)?;
         Ok(Patch {
@@ -83,9 +89,7 @@ impl Roots<'_> {
             edits,
         })
     }
-}
 
-impl Patch {
     /// Precondition for an edit against these exact inputs.
     #[must_use]
     pub fn revision(&self) -> Revision {

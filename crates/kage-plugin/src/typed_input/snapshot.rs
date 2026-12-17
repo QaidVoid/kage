@@ -45,6 +45,29 @@ struct Snapshot<'a> {
     project_group: Result<bool, usize>,
 }
 
+/// Managed documents have no imports. Staged siblings use the final name
+/// so the checked revision must match a fresh read after publication.
+pub(super) fn managed_revision(identity: (u64, u64), text: &str) -> [u8; 32] {
+    source_revision(identity, [(b"managed.stav".as_slice(), text)])
+}
+
+/// Frame each path and its bytes under the selected directory identity.
+fn source_revision<'a>(
+    identity: (u64, u64),
+    files: impl IntoIterator<Item = (&'a [u8], &'a str)>,
+) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(identity.0.to_le_bytes());
+    hash.update(identity.1.to_le_bytes());
+    for (path, text) in files {
+        hash.update((path.len() as u64).to_le_bytes());
+        hash.update(path);
+        hash.update((text.len() as u64).to_le_bytes());
+        hash.update(text.as_bytes());
+    }
+    hash.finalize().into()
+}
+
 impl<'a> Snapshot<'a> {
     fn capture(
         input: &'a Input<'a>,
@@ -52,10 +75,22 @@ impl<'a> Snapshot<'a> {
         budget: &mut Budget,
         project_root: Option<(u64, u64)>,
     ) -> Result<Self, InputError> {
+        Self::capture_entry(input, number, budget, project_root, None)
+    }
+
+    fn capture_entry(
+        input: &'a Input<'a>,
+        number: usize,
+        budget: &mut Budget,
+        project_root: Option<(u64, u64)>,
+        managed_entry: Option<&Path>,
+    ) -> Result<Self, InputError> {
         let error = |code| InputError::new(code, number, 0, 0);
         let entry = match input.role {
             Role::User => PathBuf::from("config.stav"),
-            Role::Managed => PathBuf::from("managed.stav"),
+            Role::Managed => managed_entry
+                .unwrap_or(Path::new("managed.stav"))
+                .to_owned(),
             Role::Project => PathBuf::from(".kage/config.stav"),
             Role::Theme(name) => {
                 if !syntax::name_component(name) {
@@ -170,20 +205,16 @@ impl<'a> Snapshot<'a> {
         Ok(height)
     }
 
-    /// Paths and bytes are length framed, binding both the names and contents
-    /// to the selected directory's identity. Archive/publisher checks are separate.
     fn revision(&self) -> [u8; 32] {
-        let mut hash = Sha256::new();
-        hash.update(self.identity.0.to_le_bytes());
-        hash.update(self.identity.1.to_le_bytes());
-        for (path, captured) in &self.files {
-            let path = path.as_os_str().as_bytes();
-            hash.update((path.len() as u64).to_le_bytes());
-            hash.update(path);
-            hash.update((captured.text.len() as u64).to_le_bytes());
-            hash.update(captured.text.as_bytes());
+        if self.input.role == Role::Managed {
+            return managed_revision(self.identity, &self.files[&self.entry].text);
         }
-        hash.finalize().into()
+        source_revision(
+            self.identity,
+            self.files
+                .iter()
+                .map(|(path, captured)| (path.as_os_str().as_bytes(), captured.text.as_str())),
+        )
     }
 
     fn verify(&self) -> Result<(), InputError> {
@@ -406,7 +437,7 @@ fn check_at_barrier(
     project_root: Option<(u64, u64)>,
     after_capture: impl FnOnce(),
 ) -> Result<Vec<CheckedInput>, InputError> {
-    check_batch(inputs, command_ids, None, project_root, after_capture)
+    check_batch(inputs, command_ids, None, project_root, None, after_capture)
 }
 
 /// Only the settings schema declares an opaque session grouping. Generic
@@ -416,7 +447,15 @@ pub(super) fn check_settings(
     command_ids: CommandIds<'_>,
     ignored: &mut bool,
 ) -> Result<Vec<CheckedInput>, InputError> {
-    check_batch(inputs, command_ids, Some(ignored), None, || {})
+    check_batch(inputs, command_ids, Some(ignored), None, None, || {})
+}
+
+pub(super) fn check_managed_candidate(
+    inputs: &[Input<'_>],
+    command_ids: CommandIds<'_>,
+    entry: &Path,
+) -> Result<Vec<CheckedInput>, InputError> {
+    check_batch(inputs, command_ids, None, None, Some(entry), || {})
 }
 
 fn check_batch(
@@ -424,6 +463,7 @@ fn check_batch(
     command_ids: CommandIds<'_>,
     mut project_report: Option<&mut bool>,
     project_root: Option<(u64, u64)>,
+    managed_entry: Option<&Path>,
     after_capture: impl FnOnce(),
 ) -> Result<Vec<CheckedInput>, InputError> {
     if inputs.len() > ROOTS {
@@ -448,7 +488,13 @@ fn check_batch(
         ) {
             return Err(InputError::new("extension-not-approved", index, 0, 0));
         }
-        snapshots.push(Snapshot::capture(input, index, &mut budget, project_root)?);
+        snapshots.push(Snapshot::capture_entry(
+            input,
+            index,
+            &mut budget,
+            project_root,
+            managed_entry,
+        )?);
     }
     after_capture();
     let captures_package = inputs

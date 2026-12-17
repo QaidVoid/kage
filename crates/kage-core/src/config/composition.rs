@@ -295,6 +295,41 @@ impl Layers {
             .map(|(resolved, _)| resolved)
     }
 
+    /// Resolve a checked managed update, also validating newly persisted values
+    /// that would otherwise be hidden by the selected project or environment.
+    /// Use the preceding managed fields in the same native sparse representation.
+    /// Unchanged and removed fields retain their ordinary precedence.
+    /// Returns the effective configuration and, when an override was
+    /// omitted, the additional resolution for checking dependent bindings.
+    ///
+    /// # Errors
+    ///
+    /// Rejects failures of ordinary resolution and invalid new managed values
+    /// revealed when their higher overrides are omitted from a validation pass.
+    pub fn resolve_managed_update(
+        &self,
+        previous_managed: &Fields,
+        environment: &Environment,
+        builtin: &[&str],
+        overridable: &[&str],
+    ) -> Result<(Resolved, Option<Resolved>), Error> {
+        let resolved = self.resolve(environment, builtin, overridable)?;
+        if previous_managed == &self.managed {
+            return Ok((resolved, None));
+        }
+        let mut project = self.filtered_project.clone();
+        let mut env = Environment(environment.0.clone());
+        let project_shadows =
+            reveal_managed_changes(&mut project, Some(previous_managed), &self.managed);
+        let env_shadows = reveal_managed_changes(&mut env.0, Some(previous_managed), &self.managed);
+        let revealed = if project_shadows || env_shadows {
+            Some(self.compose(&project, &env, builtin, overridable)?.0)
+        } else {
+            None
+        };
+        Ok((resolved, revealed))
+    }
+
     fn compose(
         &self,
         project: &Fields,
@@ -386,6 +421,30 @@ impl Layers {
             without,
         ))
     }
+}
+
+fn reveal_managed_changes(
+    higher: &mut Fields,
+    previous: Option<&Fields>,
+    proposed: &Fields,
+) -> bool {
+    let mut revealed = false;
+    higher.retain(|name, upper| {
+        let Some(next) = proposed.get(name) else {
+            return true;
+        };
+        let prior = previous.and_then(|fields| fields.get(name));
+        if prior == Some(next) {
+            return true;
+        }
+        if let (Value::Object(upper), Value::Object(next)) = (upper, next) {
+            revealed |= reveal_managed_changes(upper, prior.and_then(Value::as_object), next);
+            return true;
+        }
+        revealed = true;
+        false
+    });
+    revealed
 }
 
 fn plugins<'a>(fields: &'a Fields, key: &str) -> Option<&'a Vec<Value>> {

@@ -29,7 +29,7 @@ pub fn inspect(root: &Path, owner: &str) -> Result<(Descriptor, [u8; 32]), Input
         },
         schema: api::EXTENSION,
     };
-    let snapshot = Snapshot::capture(&input, 0, &mut Budget::default())?;
+    let snapshot = Snapshot::capture(&input, 0, &mut Budget::default(), None)?;
     let mut remaining = PACKAGE_DECODED_BYTES;
     let descriptor = metadata(&snapshot, owner, &mut remaining)?;
     snapshot.verify()?;
@@ -93,7 +93,7 @@ fn prepare(
         },
         schema: api::EXTENSION,
     };
-    let snapshot = Snapshot::capture(&input, 0, &mut Budget::default())?;
+    let snapshot = Snapshot::capture(&input, 0, &mut Budget::default(), None)?;
     let revision = snapshot.approved_revision()?;
     let mut remaining = PACKAGE_DECODED_BYTES;
     let descriptor = metadata(&snapshot, consent.owner, &mut remaining)?;

@@ -23,7 +23,7 @@ fn facts<'a>(root: &'a Path, grants: &'a [Capability]) -> Result<ConsentV1<'a>, 
         },
         schema: api::EXTENSION,
     };
-    let revision = Snapshot::capture(&input, 0, &mut Budget::default())?.revision();
+    let revision = Snapshot::capture(&input, 0, &mut Budget::default(), None)?.revision();
     Ok(ConsentV1 {
         root,
         owner: "local-review",

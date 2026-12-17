@@ -29,7 +29,7 @@ pub(super) fn section(key: &str) -> bool {
     )
 }
 
-fn safe_project(key: &str, value: &Value) -> bool {
+pub(super) fn safe_project(key: &str, value: &Value) -> bool {
     match key {
         "provider" | "ui" | "loop" | "agents" => true,
         "plugins" => value
@@ -41,9 +41,6 @@ fn safe_project(key: &str, value: &Value) -> bool {
 
 pub(super) fn check(source: Origin, fields: &Fields) -> Result<(), Error> {
     for (key, value) in fields {
-        if source == Origin::Project && !safe_project(key, value) {
-            return Err(Error::Project);
-        }
         if !section(key) || !table(key, value) {
             return Err(Error::Unsupported(source));
         }

@@ -199,7 +199,7 @@ impl McpTool {
     /// Build an adapter for one discovered tool on `conn`.
     #[must_use]
     pub fn new(conn: Arc<McpConnection>, def: McpToolDef) -> Self {
-        let exposed_name = format!("{}__{}", conn.name(), def.name);
+        let exposed_name = crate::manager::qualified_tool_name(conn.name(), &def.name);
         Self {
             conn,
             original_name: def.name,

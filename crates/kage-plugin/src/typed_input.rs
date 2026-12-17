@@ -116,6 +116,7 @@ impl InputError {
                 | "root-stat"
                 | "source-alias"
                 | "source-changed"
+                | "project-root-changed"
                 | "source-missing"
                 | "source-open"
                 | "source-outside-root"
@@ -215,16 +216,24 @@ pub fn check_inputs(
     inputs: &[Input<'_>],
     command_ids: CommandIds<'_>,
 ) -> Result<Vec<CheckedInput>, InputError> {
+    check_inputs_in_project(inputs, command_ids, None)
+}
+
+fn check_inputs_in_project(
+    inputs: &[Input<'_>],
+    command_ids: CommandIds<'_>,
+    project_root: Option<(u64, u64)>,
+) -> Result<Vec<CheckedInput>, InputError> {
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
     #[cfg(target_os = "linux")]
     {
-        snapshot::check(inputs, command_ids)
+        snapshot::check(inputs, command_ids, project_root)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = command_ids;
+        let _ = (command_ids, project_root);
         Err(InputError::new("unsupported-platform", 0, 0, 0))
     }
 }

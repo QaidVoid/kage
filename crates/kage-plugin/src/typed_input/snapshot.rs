@@ -50,6 +50,7 @@ impl<'a> Snapshot<'a> {
         input: &'a Input<'a>,
         number: usize,
         budget: &mut Budget,
+        project_root: Option<(u64, u64)>,
     ) -> Result<Self, InputError> {
         let error = |code| InputError::new(code, number, 0, 0);
         let entry = match input.role {
@@ -67,6 +68,10 @@ impl<'a> Snapshot<'a> {
         };
         let reader = Reader::new(input.root).map_err(error)?;
         let identity = reader.identity().map_err(error)?;
+        if matches!(input.role, Role::Project) && project_root.is_some_and(|root| root != identity)
+        {
+            return Err(error("project-root-changed"));
+        }
         let mut snapshot = Self {
             input,
             number,
@@ -370,16 +375,18 @@ fn check_value(value: &Value, remaining: &mut usize) -> Result<(), Failure> {
 pub(super) fn check(
     inputs: &[Input<'_>],
     command_ids: CommandIds<'_>,
+    project_root: Option<(u64, u64)>,
 ) -> Result<Vec<CheckedInput>, InputError> {
-    check_at_barrier(inputs, command_ids, || {})
+    check_at_barrier(inputs, command_ids, project_root, || {})
 }
 
 fn check_at_barrier(
     inputs: &[Input<'_>],
     command_ids: CommandIds<'_>,
+    project_root: Option<(u64, u64)>,
     after_capture: impl FnOnce(),
 ) -> Result<Vec<CheckedInput>, InputError> {
-    check_batch(inputs, command_ids, None, after_capture)
+    check_batch(inputs, command_ids, None, project_root, after_capture)
 }
 
 /// Only the settings schema declares an opaque session grouping. Generic
@@ -389,13 +396,14 @@ pub(super) fn check_settings(
     command_ids: CommandIds<'_>,
     ignored: &mut bool,
 ) -> Result<Vec<CheckedInput>, InputError> {
-    check_batch(inputs, command_ids, Some(ignored), || {})
+    check_batch(inputs, command_ids, Some(ignored), None, || {})
 }
 
 fn check_batch(
     inputs: &[Input<'_>],
     command_ids: CommandIds<'_>,
     mut project_report: Option<&mut bool>,
+    project_root: Option<(u64, u64)>,
     after_capture: impl FnOnce(),
 ) -> Result<Vec<CheckedInput>, InputError> {
     if inputs.len() > ROOTS {
@@ -420,7 +428,7 @@ fn check_batch(
         ) {
             return Err(InputError::new("extension-not-approved", index, 0, 0));
         }
-        snapshots.push(Snapshot::capture(input, index, &mut budget)?);
+        snapshots.push(Snapshot::capture(input, index, &mut budget, project_root)?);
     }
     after_capture();
     let captures_package = inputs

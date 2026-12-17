@@ -44,7 +44,65 @@ use kage_plugin::{LogLevel, SharedHostLog, default_host_log};
 
 /// The `[permissions.mcp]` key that applies to every server, which a
 /// resource listing naming no server is judged by.
-const ANY_SERVER: &str = "*";
+pub(crate) const ANY_SERVER: &str = "*";
+
+/// Walk the permission-side alias path. A concrete dispatch name does not
+/// shadow the map here; missing terminal or a cycle is never a grant.
+pub(crate) fn canonical_tool<'a>(
+    aliases: &'a BTreeMap<String, String>,
+    name: &'a str,
+    mut visit: impl FnMut(&'a str),
+) -> Option<&'a str> {
+    let mut current = name;
+    for _ in 0..8 {
+        visit(current);
+        let Some(target) = aliases.get(current) else {
+            return Some(current);
+        };
+        if target == current {
+            return Some(current);
+        }
+        current = target;
+    }
+    None
+}
+
+/// Match exactly the owner the permission gate uses, not necessarily the
+/// supplier that was first able to register the qualified tool.
+pub(crate) fn longest_mcp_owner<'a>(
+    servers: impl Iterator<Item = &'a str>,
+    tool: &str,
+) -> Option<&'a str> {
+    servers
+        .filter(|server| {
+            kage_mcp::manager::qualified_suffix(server, tool).is_some_and(|name| !name.is_empty())
+        })
+        .max_by_key(|server| server.len())
+}
+
+/// Source of the configured gate policy, without pretending to have
+/// call arguments. Resource policy selects a server only on the actual call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfiguredRule<'a> {
+    Literal,
+    Server(&'a str),
+    Resource,
+    Fallback,
+}
+
+pub(crate) fn configured_rule_source<'a>(
+    rules: &PermissionsConfig,
+    servers: impl Iterator<Item = &'a str>,
+    tool: &str,
+) -> ConfiguredRule<'a> {
+    if tool == kage_mcp::RESOURCE_TOOL {
+        ConfiguredRule::Resource
+    } else if rules.tools.contains_key(tool) {
+        ConfiguredRule::Literal
+    } else {
+        longest_mcp_owner(servers, tool).map_or(ConfiguredRule::Fallback, ConfiguredRule::Server)
+    }
+}
 
 /// A tool call waiting for an interactive decision.
 pub(crate) struct PermissionPrompt {
@@ -272,31 +330,14 @@ impl PermissionGate {
     /// tool, and the caller must deny rather than judge the alias
     /// spelling.
     fn canonical(&self, name: &str) -> Option<String> {
-        let mut current = name.to_owned();
-        for _ in 0..8 {
-            let Some(target) = self.aliases.get(&current) else {
-                return Some(current);
-            };
-            if *target == current {
-                return Some(current);
-            }
-            current.clone_from(target);
-        }
-        None
+        canonical_tool(&self.aliases, name, |_| {}).map(str::to_owned)
     }
 
     /// The known MCP server `tool` belongs to. Matching by prefix
     /// against the known names keeps servers whose names contain `__`
     /// correct; the longest match wins.
     fn mcp_server_of(&self, tool: &str) -> Option<&str> {
-        self.mcp_servers
-            .iter()
-            .filter(|server| {
-                tool.strip_prefix(server.as_str())
-                    .is_some_and(|rest| rest.len() > 2 && rest.starts_with("__"))
-            })
-            .max_by_key(|server| server.len())
-            .map(String::as_str)
+        longest_mcp_owner(self.mcp_servers.iter().map(String::as_str), tool)
     }
 
     /// The server the resource tool call acts on: its `server`
@@ -407,26 +448,34 @@ impl PermissionGate {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn configured_verdict_fixture(
+        &self,
+        name: &str,
+        input: &serde_json::Value,
+    ) -> Option<PermissionAction> {
+        self.canonical(name)
+            .map(|name| self.configured_action(&name, input).0)
+    }
+
     /// What the configured rules say about a call of `name` on `input`.
     fn configured_action(&self, name: &str, input: &serde_json::Value) -> (PermissionAction, Rule) {
         let rules = lock(&self.rules);
-        if name == kage_mcp::RESOURCE_TOOL {
-            let server = Self::resource_server(input);
-            let Some(tool_action) = rules
-                .tools
-                .contains_key(name)
-                .then(|| rules.check_input(name, input))
-            else {
-                return (rules.mcp_action(&server), Rule::Mcp(server));
-            };
-            return Self::resource_verdict(tool_action, rules.mcp_action(&server), server);
-        }
-        if rules.tools.contains_key(name) {
-            (rules.check_input(name, input), Rule::Tool)
-        } else if let Some(server) = self.mcp_server_of_call(name, input) {
-            (rules.mcp_action(&server), Rule::Mcp(server))
-        } else {
-            (self.fallback, Rule::Tool)
+        match configured_rule_source(&rules, self.mcp_servers.iter().map(String::as_str), name) {
+            ConfiguredRule::Resource => {
+                let server = Self::resource_server(input);
+                let Some(tool_action) = rules
+                    .tools
+                    .contains_key(name)
+                    .then(|| rules.check_input(name, input))
+                else {
+                    return (rules.mcp_action(&server), Rule::Mcp(server));
+                };
+                Self::resource_verdict(tool_action, rules.mcp_action(&server), server)
+            }
+            ConfiguredRule::Literal => (rules.check_input(name, input), Rule::Tool),
+            ConfiguredRule::Server(name) => (rules.mcp_action(name), Rule::Mcp(name.to_owned())),
+            ConfiguredRule::Fallback => (self.fallback, Rule::Tool),
         }
     }
 

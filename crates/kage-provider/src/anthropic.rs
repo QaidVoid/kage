@@ -15,7 +15,8 @@ use crate::{
     StopReason, StreamRequest, ToolSpec,
 };
 
-const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
+/// Base URL used when no endpoint override is configured.
+pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4_096;
 /// Smallest `budget_tokens` Anthropic accepts.

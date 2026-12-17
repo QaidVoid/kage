@@ -60,7 +60,10 @@ impl Roots<'_> {
         roots.resolve_with_report(environment, commands, builtin, overridable)
     }
 
-    fn selected_project(&self, selection: ProjectSourceSelection) -> (Self, Option<&'static str>) {
+    pub(super) fn selected_project(
+        &self,
+        selection: ProjectSourceSelection,
+    ) -> (Self, Option<&'static str>) {
         let (project, notice) = match selection {
             ProjectSourceSelection::EvaluateSafeData => (self.project, None),
             ProjectSourceSelection::Exclude => (

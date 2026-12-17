@@ -65,12 +65,7 @@ impl GenerateSpeechTool {
             endpoint,
             model,
             timeout,
-            voice: cfg
-                .voice
-                .as_deref()
-                .map(str::trim)
-                .filter(|voice| !voice.is_empty())
-                .map(str::to_owned),
+            voice: media_tool::speech_voice(cfg).map(str::to_owned),
         })
     }
 }

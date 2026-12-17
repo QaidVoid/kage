@@ -42,6 +42,7 @@ mod external;
 mod external_host;
 mod folders;
 mod fs;
+pub(crate) use fs::READ_RULE as FS_READ_RULE;
 pub(crate) mod host;
 mod live;
 mod mcp;

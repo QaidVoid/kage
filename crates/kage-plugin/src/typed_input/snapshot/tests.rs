@@ -128,7 +128,7 @@ fn extension_needs_exact_prior_consent_and_typed_own_module_reference() {
         )),
         "extension-not-approved"
     );
-    let frozen = Snapshot::capture(&dormant, 0, &mut Budget::default()).unwrap();
+    let frozen = Snapshot::capture(&dormant, 0, &mut Budget::default(), None).unwrap();
     let active = |rev| {
         input(
             root,
@@ -155,7 +155,7 @@ fn extension_needs_exact_prior_consent_and_typed_own_module_reference() {
         "modules/handlers.stav",
         "fn start(n: Str) -> Str = n\n",
     );
-    let frozen = Snapshot::capture(&dormant, 0, &mut Budget::default()).unwrap();
+    let frozen = Snapshot::capture(&dormant, 0, &mut Budget::default(), None).unwrap();
     assert_eq!(
         code(check_inputs(&[active(frozen.revision())], &[])),
         "check"
@@ -329,7 +329,7 @@ fn discards_batch_after_captured_source_changes() {
     let flags = [input(root, Role::User)];
     for variant in 0..4 {
         write(root, "modules/a.stav", "let name = \"old\"\n");
-        let changed = check_at_barrier(&flags, CommandIds::default(), || match variant {
+        let changed = check_at_barrier(&flags, CommandIds::default(), None, || match variant {
             0 => write(root, "modules/a.stav", "let name = \"new\"\n"),
             1 => {
                 write(root, "modules/other.stav", "let name = \"old\"\n");
@@ -686,7 +686,7 @@ fn root_and_extension_caps_are_distinct_and_checked_before_reads() {
                 approved_revision: None,
             },
         );
-        let snapshot = Snapshot::capture(&unapproved, 0, &mut Budget::default()).unwrap();
+        let snapshot = Snapshot::capture(&unapproved, 0, &mut Budget::default(), None).unwrap();
         accepted.push(input(
             package,
             Role::Extension {
@@ -775,7 +775,7 @@ fn entry_cannot_supply_root_when_trusted_schema_omits_it() {
                 },
             )
         };
-        let source = Snapshot::capture(&package, 0, &mut Budget::default()).unwrap();
+        let source = Snapshot::capture(&package, 0, &mut Budget::default(), None).unwrap();
         package.role = Role::Extension {
             approved_revision: Some(source.revision()),
         };

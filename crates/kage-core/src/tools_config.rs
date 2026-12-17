@@ -275,6 +275,24 @@ tool_config! {
     }
 }
 
+impl WebSearchConfig {
+    /// The credential variable used when Brave has no explicit selector.
+    pub const BRAVE_KEY_ENV: &'static str = "BRAVE_API_KEY";
+
+    /// The URL and credential selector used by the selected search engine.
+    #[must_use]
+    pub fn endpoint_options(&self) -> (Option<&str>, Option<&str>) {
+        match self.engine {
+            SearchEngine::Duckduckgo => (None, None),
+            SearchEngine::Searxng => (self.url.as_deref(), None),
+            SearchEngine::Brave => (
+                None,
+                Some(self.api_key_env.as_deref().unwrap_or(Self::BRAVE_KEY_ENV)),
+            ),
+        }
+    }
+}
+
 /// A search engine `web_search` can ask.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

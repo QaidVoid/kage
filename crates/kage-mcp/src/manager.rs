@@ -302,10 +302,7 @@ impl McpManager {
         let connection_handler = sampling.wrap(handler.clone(), cfg.allow_sampling);
         let mut servers = Vec::new();
         let mut errors = Vec::new();
-        for (name, spec) in &cfg.servers {
-            if spec.disabled {
-                continue;
-            }
+        for (name, spec) in enabled_servers(cfg) {
             let timeout = spec
                 .startup_timeout_secs
                 .map_or(INITIALIZE_TIMEOUT, Duration::from_secs);
@@ -368,10 +365,7 @@ impl McpManager {
     ) -> Self {
         let sampling = crate::SamplingPolicy::default();
         sampling.set_allowed(cfg.allow_sampling);
-        let servers = cfg
-            .servers
-            .iter()
-            .filter(|(_, spec)| !spec.disabled)
+        let servers = enabled_servers(cfg)
             .map(|(name, spec)| {
                 let mut managed = Managed::unstarted(spec.clone());
                 managed.signed_in = managed.has_token(tokens.as_ref());
@@ -855,6 +849,32 @@ fn reload_connection(
     register_tools(&tools, conn, disabled, registered, reg)
 }
 
+const TOOL_SEPARATOR: &str = "__";
+
+/// Qualify the tool with its configured server namespace.
+#[must_use]
+pub fn qualified_tool_name(server: &str, tool: &str) -> String {
+    format!("{server}{TOOL_SEPARATOR}{tool}")
+}
+
+/// A configured server's suffix on a qualified tool name. Matching
+/// the delimiter after the complete server name permits nested names.
+#[must_use]
+pub fn qualified_suffix<'a>(server: &str, tool: &'a str) -> Option<&'a str> {
+    tool.strip_prefix(server)?.strip_prefix(TOOL_SEPARATOR)
+}
+
+/// Whether the manager would skip this qualified tool's configured name.
+#[must_use]
+pub fn configured_tool_disabled(server: &str, tool: &str, disabled: &[String]) -> bool {
+    qualified_suffix(server, tool).is_some_and(|name| disabled.iter().any(|drop| drop == name))
+}
+
+/// The configured servers considered by both manager startup paths.
+pub fn enabled_servers(cfg: &McpConfig) -> impl Iterator<Item = (&String, &McpServer)> {
+    cfg.servers.iter().filter(|(_, spec)| !spec.disabled)
+}
+
 /// Register discovered tools, skipping the `disabled` ones, and track
 /// the names the registry actually took. A name another server already
 /// exposed is reported as a conflict instead of replacing that tool,
@@ -874,10 +894,7 @@ fn register_tools(
     let mut conflicts = Vec::new();
     for tool in tools {
         let name = tool.name();
-        if disabled
-            .iter()
-            .any(|dropped| name == format!("{}__{dropped}", conn.name()))
-        {
+        if configured_tool_disabled(conn.name(), name, disabled) {
             continue;
         }
         if reg.get(name).is_some() {

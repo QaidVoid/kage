@@ -317,9 +317,7 @@ fn register_openai(
     registry: &mut ProviderRegistry,
 ) {
     let ov = config.providers.overrides.get("openai");
-    let env_name = ov
-        .and_then(|o| o.api_key_env.as_deref())
-        .unwrap_or_else(|| auth::env_var_for("openai"));
+    let env_name = configured_key_env("openai", ov);
     // An exported key wins over a stored login, matching the
     // env-first lookup everywhere else.
     let stored_key = match store.credential("openai") {
@@ -333,7 +331,7 @@ fn register_openai(
         };
         if let Some(o) = ov {
             provider = provider
-                .with_image_generation(o.image_generation)
+                .with_image_generation(hosted_images("openai", o))
                 .with_extra_headers(o.headers.clone());
         }
         provider = provider.with_models(models_with_overrides("openai", Vec::new(), ov));
@@ -401,7 +399,7 @@ fn register_chatgpt(
     ))
     .for_chatgpt_backend();
     if let Some(o) = ov {
-        provider = provider.with_image_generation(o.image_generation);
+        provider = provider.with_image_generation(hosted_images("openai", o));
     }
     registry.register(Arc::new(provider));
 }
@@ -416,9 +414,7 @@ fn register_compat_providers(
 ) {
     for entry in compat::COMPAT_PROVIDERS {
         let ov = config.providers.overrides.get(entry.id);
-        let env = ov
-            .and_then(|o| o.api_key_env.as_deref())
-            .unwrap_or_else(|| auth::env_var_for(entry.id));
+        let env = configured_key_env(entry.id, ov);
         if let Some(key) = lookup_key_with_env(entry.id, env, store) {
             let headers = ov.map(|o| o.headers.clone()).unwrap_or_default();
             let provider = entry.build_with_models(
@@ -489,6 +485,59 @@ fn models_with_overrides(
     models
 }
 
+pub(crate) fn custom_input_cache(cfg: &kage_core::config::CustomProviderConfig) -> bool {
+    cfg.kind == kage_core::config::CustomProviderKind::Anthropic && cfg.input_includes_cache
+}
+
+pub(crate) fn hosted_images(id: &str, cfg: &kage_core::config::BuiltinProviderOverride) -> bool {
+    id == "openai" && cfg.image_generation
+}
+
+pub(crate) fn configured_key_env<'a>(
+    id: &str,
+    cfg: Option<&'a kage_core::config::BuiltinProviderOverride>,
+) -> &'a str {
+    cfg.and_then(|o| o.api_key_env.as_deref())
+        .unwrap_or_else(|| auth::env_var_for(id))
+}
+
+/// Whether the catalog route can still be chosen when a same-ID custom
+/// route exists. These are selectors only: never read a credential here.
+pub(crate) fn catalog_may_supply(
+    id: &str,
+    selector: Option<&str>,
+    cfg: Option<&kage_core::config::BuiltinProviderOverride>,
+) -> bool {
+    is_compiled_provider(id)
+        && selector.is_none_or(|selector| {
+            if selector.is_empty() {
+                return false;
+            }
+            let catalog = configured_key_env(id, cfg);
+            id == "openai" || !catalog.is_empty() && catalog != selector
+        })
+}
+
+/// A provider native registration can actually compile into a slot.
+pub(crate) fn is_compiled_provider(id: &str) -> bool {
+    BUILTINS.iter().any(|entry| entry.id == id)
+        || compat::COMPAT_PROVIDERS.iter().any(|entry| entry.id == id)
+}
+
+/// The same compiled endpoint used when no override is supplied. `OpenAI`
+/// is deliberately not reduced here: absence also selects the OAuth URL.
+pub(crate) fn compiled_default_base(id: &str) -> Option<&'static str> {
+    match id {
+        "anthropic" => Some(anthropic::DEFAULT_BASE_URL),
+        "google" => Some(gemini::DEFAULT_BASE_URL),
+        "openai" => None,
+        _ => compat::COMPAT_PROVIDERS
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.base_url),
+    }
+}
+
 /// Register every custom provider declared under
 /// `[providers.custom.<id>]`. A provider with an explicitly empty
 /// `api_key_env` needs no key at all (local gateways); any other
@@ -501,10 +550,7 @@ fn register_custom_providers(
 ) -> Vec<String> {
     let mut replaced = Vec::new();
     for (id, cfg) in &config.providers.custom {
-        let env = cfg
-            .api_key_env
-            .clone()
-            .unwrap_or_else(|| format!("{}_API_KEY", id.to_uppercase()));
+        let env = cfg.key_env(id);
         let key = if env.is_empty() {
             String::new()
         } else {
@@ -552,7 +598,7 @@ fn register_custom_providers(
                     .with_metadata(metadata)
                     .with_extra_headers(cfg.headers.clone())
                     .with_models(models)
-                    .with_input_including_cache(cfg.input_includes_cache),
+                    .with_input_including_cache(custom_input_cache(cfg)),
             ),
             kage_core::config::CustomProviderKind::Gemini => Arc::new(
                 gemini::GeminiProvider::with_base_url(key, cfg.base_url.clone())

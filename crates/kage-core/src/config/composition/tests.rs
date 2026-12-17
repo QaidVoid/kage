@@ -675,3 +675,128 @@ fn endpoint_comparison_validates_with_and_without_real_environment() {
         Ok(())
     });
 }
+
+fn fixture_facts(request: project::FactRequest<'_>) -> project::AuthorityFacts {
+    let mut facts = project::AuthorityFacts::default();
+    for part in [
+        crate::config::TrustPart::Shell,
+        crate::config::TrustPart::Mcp,
+    ] {
+        if request.project.contains_key(part.as_str()) {
+            facts.parts.insert(part, [0; 32]);
+        }
+    }
+    facts.host_default = request.compare_host.then_some([0; 32]);
+    facts
+}
+
+#[test]
+fn project_review_uses_only_the_supplied_environment_snapshot() {
+    use super::project::{Decision, Files, Review, Status};
+    use crate::config::TrustPart;
+
+    let dir = tempfile::tempdir().unwrap();
+    let review = |env: &Environment, decision| {
+        Review {
+            workdir: dir.path(),
+            revision: [0; 32],
+            project: fields(json!({"shell":{"program":"fixture"}, "mcp":{"allow_sampling":true}})),
+            files: Files::new(),
+            stored: None,
+            decision,
+        }
+        .resolve(&Layers::default(), env, &[], &[], &|request| {
+            Ok(fixture_facts(request))
+        })
+    };
+    let snapshot = |mouse| {
+        Environment(fields(json!({
+            "trust": {"parts":{(dir.path().to_str().unwrap()):["shell"]}},
+            "ui": {"mouse":mouse}
+        })))
+    };
+    let (effective, report) = review(&snapshot(true), Decision::Inspect).unwrap();
+    assert!(effective.config.ui.mouse);
+    assert_eq!(effective.origin(&["ui", "mouse"]), Origin::Environment);
+    assert!(report.standing.contains(&TrustPart::Shell));
+    assert_eq!(effective.config.shell.program.as_deref(), Some("fixture"));
+    assert!(!effective.config.mcp.allow_sampling);
+    let Status::Pending(challenge) = report.status else {
+        panic!("expected request")
+    };
+    assert!(matches!(
+        review(&snapshot(false), Decision::Accept(&challenge)),
+        Err(Error::Stale)
+    ));
+    let malformed = Environment(fields(json!({"trust":{"paths":["relative"]}})));
+    assert!(matches!(
+        review(&malformed, Decision::Inspect),
+        Err(Error::Policy(Origin::Environment))
+    ));
+}
+
+#[test]
+fn native_facts_are_mandatory_for_prior_fresh_and_partial_admission() {
+    use project::{Decision, Files, Review, Status};
+
+    let root = tempfile::tempdir().unwrap();
+    let project = json!({"shell":{"program":"fixture"},"mcp":{"allow_sampling":true}});
+    let mut layers = Layers::default();
+    let env = Environment::default();
+    let review = |layers: &Layers, authority: &project::ProjectFacts<'_>, stored, decision| {
+        Review {
+            workdir: root.path(),
+            revision: [0; 32],
+            project: fields(project.clone()),
+            files: Files::new(),
+            stored,
+            decision,
+        }
+        .resolve(layers, &env, &[], &[], authority)
+    };
+    let check = review(
+        &layers,
+        &|request| Ok(fixture_facts(request)),
+        None,
+        Decision::Inspect,
+    )
+    .unwrap()
+    .1;
+    let Status::Pending(token) = check.status else {
+        panic!("expected prompt")
+    };
+    let missing = |_: project::FactRequest<'_>| Ok(project::AuthorityFacts::default());
+    assert!(matches!(
+        review(&layers, &missing, None, Decision::Accept(&token)),
+        Err(Error::ProjectAuthority)
+    ));
+    let passed = review(
+        &layers,
+        &|request| Ok(fixture_facts(request)),
+        None,
+        Decision::Accept(&token),
+    )
+    .unwrap()
+    .1;
+    let Status::Accepted(record) = passed.status else {
+        panic!("expected approval")
+    };
+    assert!(matches!(
+        review(&layers, &missing, Some(&record), Decision::Inspect),
+        Err(Error::ProjectAuthority)
+    ));
+    layers.user.insert(
+        "trust".into(),
+        json!({"parts":{(root.path().to_str().unwrap()):["shell"]}}),
+    );
+    let partial = |req: project::FactRequest<'_>| {
+        if !req.project.contains_key("mcp") {
+            return Err(Error::ProjectAuthority);
+        }
+        Ok(fixture_facts(req))
+    };
+    assert!(matches!(
+        review(&layers, &partial, None, Decision::Decline),
+        Err(Error::ProjectAuthority)
+    ));
+}

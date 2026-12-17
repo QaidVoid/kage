@@ -3,12 +3,13 @@
 //! Each tool supplies its table and name. Keys are looked up once at
 //! registration, and saved files stay inside the workspace.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use kage_core::ToolOutput;
-use kage_core::config::{Config, CustomProviderKind, MediaToolConfig};
+use kage_core::config::{Config, CustomProviderKind, MediaToolConfig, SpeechToolConfig};
 use kage_core::sync::lock;
 use kage_plugin::{LogLevel, SharedHostLog};
 use kage_provider::ProviderError;
@@ -124,7 +125,7 @@ impl WithMediaTools for ToolRegistry {
 }
 
 /// The nonempty model named by a media tool's table.
-pub(super) fn model(cfg: &MediaToolConfig) -> Result<String, String> {
+pub(crate) fn model(cfg: &MediaToolConfig) -> Result<String, String> {
     cfg.model
         .as_deref()
         .map(str::trim)
@@ -134,12 +135,54 @@ pub(super) fn model(cfg: &MediaToolConfig) -> Result<String, String> {
 }
 
 /// The configured whole-call timeout, or its default.
-pub(super) fn timeout(cfg: &MediaToolConfig) -> Result<Duration, String> {
+pub(crate) fn timeout(cfg: &MediaToolConfig) -> Result<Duration, String> {
     match cfg.timeout_secs {
         None => Ok(DEFAULT_TIMEOUT),
         Some(secs @ 1..=MAX_TIMEOUT_SECS) => Ok(Duration::from_secs(secs)),
         Some(_) => Err(format!("timeout_secs must be from 1 to {MAX_TIMEOUT_SECS}")),
     }
+}
+
+/// The model-facing default voice, without blank configured strings.
+pub(crate) fn speech_voice(cfg: &SpeechToolConfig) -> Option<&str> {
+    cfg.voice
+        .as_deref()
+        .map(str::trim)
+        .filter(|voice| !voice.is_empty())
+}
+
+/// Select the direct endpoint branch exactly as native setup does.
+pub(crate) fn direct_endpoint(cfg: &MediaToolConfig) -> Option<(&str, Option<&str>)> {
+    let url = cfg
+        .base_url
+        .as_deref()
+        .filter(|url| !url.trim().is_empty())?;
+    Some((
+        url,
+        cfg.api_key_env.as_deref().filter(|env| !env.is_empty()),
+    ))
+}
+
+/// Config-only registration outcome. Credential availability is unknown
+/// and never queried here.
+pub(crate) fn configured_registration(cfg: &MediaToolConfig, config: &Config) -> Option<bool> {
+    if !cfg.enabled || model(cfg).is_err() || timeout(cfg).is_err() {
+        return Some(false);
+    }
+    if let Some((_, selector)) = direct_endpoint(cfg) {
+        return selector.is_none().then_some(true);
+    }
+    let Some(id) = cfg.provider.as_deref().filter(|id| !id.is_empty()) else {
+        return Some(false);
+    };
+    if let Some(custom) = config.providers.custom.get(id) {
+        return if custom.kind == CustomProviderKind::OpenAi {
+            custom.key_env(id).is_empty().then_some(true)
+        } else {
+            Some(false)
+        };
+    }
+    catalog_media_base(id).err().map(|_| false)
 }
 
 /// The endpoint `cfg` names: its own `base_url`, with `headers` and the
@@ -151,8 +194,8 @@ pub(super) fn endpoint(
     config: &Config,
     store: &AuthStore,
 ) -> Result<MediaEndpoint, String> {
-    if let Some(base_url) = cfg.base_url.as_deref().filter(|url| !url.trim().is_empty()) {
-        let api_key = match cfg.api_key_env.as_deref().filter(|env| !env.is_empty()) {
+    if let Some((base_url, selector)) = direct_endpoint(cfg) {
+        let api_key = match selector {
             None => store.access_token(name).unwrap_or_default().to_owned(),
             Some(env) => {
                 crate::providers::lookup_key_with_env(name, env, store).ok_or_else(|| {
@@ -210,38 +253,57 @@ fn provider_endpoint(
             headers: custom.headers.clone(),
         });
     }
-    let default_base = if id == "openai" {
-        kage_provider::openai::DEFAULT_BASE_URL
-    } else {
-        match COMPAT_PROVIDERS.iter().find(|entry| entry.id == id) {
-            Some(entry) if entry.kind == CompatKind::OpenAi => entry.base_url,
-            Some(_) => {
-                return Err(format!(
-                    "provider `{id}` speaks the Anthropic API, which has no OpenAI media routes"
-                ));
-            }
-            None => {
-                return Err(format!(
-                    "provider `{id}` cannot serve this tool: it calls an OpenAI API, which kage reaches \
-                     through `openai`, an OpenAI-compatible \
-                     provider, or a [providers.custom.<id>] of kind openai"
-                ));
-            }
-        }
-    };
-    let ov = config.providers.overrides.get(id);
-    let env = ov
-        .and_then(|o| o.api_key_env.as_deref())
-        .unwrap_or_else(|| auth::env_var_for(id));
-    let api_key =
-        crate::providers::lookup_key_with_env(id, env, store).ok_or_else(|| no_key(env))?;
+    let config = catalog_endpoint_inputs(id, &config.providers)?;
+    let api_key = crate::providers::lookup_key_with_env(id, config.key_env, store)
+        .ok_or_else(|| no_key(config.key_env))?;
     Ok(MediaEndpoint {
-        base_url: ov
-            .and_then(|o| o.base_url.clone())
-            .unwrap_or_else(|| default_base.to_owned()),
+        base_url: config.base_url.to_owned(),
         api_key,
-        headers: ov.map(|o| o.headers.clone()).unwrap_or_default(),
+        headers: config.headers.cloned().unwrap_or_default(),
     })
+}
+
+/// Inputs of the catalog media branch, before any credential access.
+/// Missing and empty headers both mean no additional headers.
+#[derive(serde::Serialize)]
+pub(crate) struct CatalogEndpointInputs<'a> {
+    base_url: &'a str,
+    key_env: &'a str,
+    headers: Option<&'a BTreeMap<String, String>>,
+}
+
+pub(crate) fn catalog_endpoint_inputs<'a>(
+    id: &str,
+    providers: &'a kage_core::config::ProvidersConfig,
+) -> Result<CatalogEndpointInputs<'a>, String> {
+    let default_base = catalog_media_base(id)?;
+    let ov = providers.overrides.get(id);
+    Ok(CatalogEndpointInputs {
+        base_url: ov
+            .and_then(|o| o.base_url.as_deref())
+            .unwrap_or(default_base),
+        key_env: ov
+            .and_then(|o| o.api_key_env.as_deref())
+            .unwrap_or_else(|| auth::env_var_for(id)),
+        headers: ov.map(|o| &o.headers).filter(|headers| !headers.is_empty()),
+    })
+}
+
+fn catalog_media_base(id: &str) -> Result<&'static str, String> {
+    if id == "openai" {
+        return Ok(kage_provider::openai::DEFAULT_BASE_URL);
+    }
+    match COMPAT_PROVIDERS.iter().find(|entry| entry.id == id) {
+        Some(entry) if entry.kind == CompatKind::OpenAi => Ok(entry.base_url),
+        Some(_) => Err(format!(
+            "provider `{id}` speaks the Anthropic API, which has no OpenAI media routes"
+        )),
+        None => Err(format!(
+            "provider `{id}` cannot serve this tool: it calls an OpenAI API, which kage reaches \
+             through `openai`, an OpenAI-compatible \
+             provider, or a [providers.custom.<id>] of kind openai"
+        )),
+    }
 }
 
 /// `path` as an absolute path inside `workdir`, refusing one that leaves

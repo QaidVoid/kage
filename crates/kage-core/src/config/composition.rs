@@ -15,6 +15,8 @@ use crate::options::OptionStore;
 
 mod fields;
 
+pub mod project;
+
 #[cfg(test)]
 mod tests;
 
@@ -63,6 +65,27 @@ pub enum Error {
         "Project: filter settings before composition. Keep keymap policy and extension control in user settings. Other protected sections need separate admission."
     )]
     Project,
+    /// A native authority projection could not bind a supported route.
+    #[error(
+        "Project: this setting has no supported native authority. Move the affected policy to user or managed settings and review again."
+    )]
+    ProjectAuthority,
+    /// A project alias crosses incompatible lookup routes.
+    #[error(
+        "Project: choose a rename that does not shadow a native tool or route through a media tool. Keep those mappings in user or managed settings."
+    )]
+    ProjectRename,
+    /// The project requests out-of-workdir permission policy.
+    #[error(
+        "Project: move nonempty permissions.extra_dirs to user or managed settings. An explicit empty project list may only remove those entries."
+    )]
+    ProjectExtraDirs,
+    /// A review was answered against different inputs.
+    #[error("Project inputs or trust changed. Review the current request again.")]
+    Stale,
+    /// The host did not provide a complete, selected project snapshot.
+    #[error("Check the project directory and recapture the complete project inputs.")]
+    Incomplete,
     /// Replacing an allowlist would newly admit a plugin.
     #[error(
         "{0:?}: retain a nonempty subset of the earlier enabled list. An empty list would lift the restriction."
@@ -97,7 +120,8 @@ pub struct Resolved {
     /// of a project's default. None means the user supplied no model.
     pub user_model: Option<String>,
     origins: Origins,
-    /// Whether the environment changed or repaired the effective settings.
+    /// Whether the environment changed or repaired effective settings,
+    /// admitted project text, or the configured default used by the host.
     pub env_changes: bool,
 }
 
@@ -207,6 +231,13 @@ impl Origins {
 pub struct Environment(Fields);
 
 impl Environment {
+    /// Supply an already captured typed environment without reading process
+    /// variables. Resolution still validates every supplied field.
+    #[must_use]
+    pub fn from_fields(fields: Fields) -> Self {
+        Self(fields)
+    }
+
     /// Read only `KAGE_` settings. Controls such as `KAGE_STANDALONE` and
     /// `KAGE_HOST_IDLE_SECS` are not configuration sections.
     ///
@@ -241,11 +272,29 @@ impl Layers {
         builtin: &[&str],
         overridable: &[&str],
     ) -> Result<Resolved, Error> {
+        if self
+            .filtered_project
+            .iter()
+            .any(|(key, value)| !fields::safe_project(key, value))
+        {
+            return Err(Error::Project);
+        }
+        self.compose(&self.filtered_project, environment, builtin, overridable)
+            .map(|(resolved, _)| resolved)
+    }
+
+    fn compose(
+        &self,
+        project: &Fields,
+        environment: &Environment,
+        builtin: &[&str],
+        overridable: &[&str],
+    ) -> Result<(Resolved, Option<Config>), Error> {
         let env = &environment.0;
         let layers = [
             (Origin::User, &self.user),
             (Origin::Managed, &self.managed),
-            (Origin::Project, &self.filtered_project),
+            (Origin::Project, project),
             (Origin::Environment, env),
         ];
         let mut restriction: Option<&Vec<Value>> = None;
@@ -288,9 +337,12 @@ impl Layers {
                 .map_err(|_| Error::Provider)?;
             Ok(cfg)
         };
-        let without = extract(&config);
-        let mut effective = extract(&config.merge(Serialized::defaults(env)))?;
-        let mut without = without.ok();
+        let (mut effective, mut without) = if env.is_empty() {
+            (extract(&config)?, None)
+        } else {
+            let without = extract(&config).ok();
+            (extract(&config.merge(Serialized::defaults(env)))?, without)
+        };
         for (source, fields) in [(Origin::User, &self.user), (Origin::Managed, &self.managed)] {
             for name in plugins(fields, "disabled")
                 .into_iter()
@@ -312,12 +364,15 @@ impl Layers {
             }
         }
         origins.realign_model_sets(&effective.providers);
-        Ok(Resolved {
-            user_model,
-            origins,
-            env_changes: without.as_ref() != Some(&effective),
-            config: effective,
-        })
+        Ok((
+            Resolved {
+                user_model,
+                origins,
+                env_changes: !env.is_empty() && without.as_ref() != Some(&effective),
+                config: effective,
+            },
+            without,
+        ))
     }
 }
 

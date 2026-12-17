@@ -18,7 +18,7 @@ mod image_tool;
 pub(crate) mod images;
 mod mailbox_tool;
 mod mcp;
-mod media_tool;
+pub(crate) mod media_tool;
 mod music_tool;
 mod plan_tool;
 mod plugin_tools;
@@ -79,6 +79,25 @@ use shell::ShellDone;
 use swarm_tool::{SWARM_TOOL, SwarmTool};
 
 use crate::permissions::{Asker, PermissionGate, PermissionPrompt};
+
+fn delegation_available(depth: u8, max_depth: u8) -> bool {
+    depth < max_depth
+}
+
+fn question_available(interactive: bool, child: bool) -> bool {
+    interactive && !child
+}
+
+/// Optional tool names that the supported configured root mode registers.
+/// Child, plan, discovered tool and credential decisions stay out.
+pub(crate) fn configured_root_tool(config: &Config, tool: &str) -> Option<bool> {
+    match tool {
+        AGENT_TOOL | SWARM_TOOL => Some(delegation_available(0, config.agents.max_depth)),
+        ASK_USER_QUESTION_TOOL => Some(question_available(true, false)),
+        MAILBOX_TOOL => Some(true),
+        _ => None,
+    }
+}
 
 pub(crate) use edit_image_tool::EDIT_IMAGE_TOOL;
 
@@ -1399,7 +1418,7 @@ impl Dispatcher {
     /// a main session a client answers for.
     fn question_tool(&self, id: SessionId) -> Option<Arc<QuestionTool>> {
         let session = self.sessions.get(&id)?;
-        (session.interactive && session.link.is_none()).then(|| {
+        question_available(session.interactive, session.link.is_some()).then(|| {
             Arc::new(QuestionTool::new(
                 id,
                 Arc::clone(&self.bus),
@@ -2283,7 +2302,7 @@ fn run_tools(
     }
     if let Some(setup) = &session.agents {
         let allows = |name: &str| session.link.as_ref().is_none_or(|l| l.allows(name));
-        if depth_of(session) < setup.max_depth {
+        if delegation_available(depth_of(session), setup.max_depth) {
             let background = session.link.is_none() && setup.background != Background::Off;
             register_delegation_tools(&mut tools, id, tx, setup, background, allows);
         }

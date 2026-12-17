@@ -157,8 +157,12 @@ impl StandingTrust {
 /// is the project itself.
 #[must_use]
 pub fn standing_trust(workdir: &Path) -> StandingTrust {
+    standing_for(workdir, &user_trust())
+}
+
+/// Match a caller's trust snapshot without re-reading any settings.
+pub(crate) fn standing_for(workdir: &Path, trust: &TrustConfig) -> StandingTrust {
     let mut out = StandingTrust::default();
-    let trust = user_trust();
     let Some(dir) = std::fs::canonicalize(workdir).ok() else {
         return out;
     };

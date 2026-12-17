@@ -1,6 +1,8 @@
 //! Capture and resolve settings without registering handlers, granting
 //! authority, writing anything or changing the active configuration loader.
 
+pub mod preflight;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -9,7 +11,7 @@ use kage_core::keymap::{Key, KeyCode, Mods, parse_keys};
 use serde_json::Value as Data;
 use stav::Value;
 
-use super::{CommandIds, Input, InputError, Role, check_inputs};
+use super::{CommandIds, Input, InputError, Role, check_inputs_in_project};
 
 mod project_source;
 
@@ -58,7 +60,7 @@ pub struct Roots<'a> {
     pub user: Option<&'a Path>,
     /// User configuration directory, if it has managed settings.
     pub managed: Option<&'a Path>,
-    /// Project directory for the safe subset only. No trust is inferred.
+    /// Selected workdir. Ordinary resolution accepts only the safe subset.
     pub project: Option<&'a Path>,
 }
 
@@ -96,7 +98,7 @@ pub struct Binding {
 pub enum Error {
     /// The source failed bounded capture or checking.
     #[error(
-        "{0}. Correct the marked settings using the schema for this role. Keep keymap policy in user settings and use only approved command IDs."
+        "{0}. Correct the marked settings using the schema for this role. Keep keymap policy in user settings and use only approved command IDs. Migrate extension grants and package settings separately."
     )]
     Input(#[from] InputError),
     /// Data outside the supported sparse representation.
@@ -112,6 +114,11 @@ pub enum Error {
         "Project bindings cannot start with Ctrl+Q, Ctrl+C or Ctrl+G. Choose a different key sequence."
     )]
     ReservedBinding,
+    /// Project discovery or the inventory of project files was incomplete.
+    #[error(
+        "Cannot verify the complete project. Check the directory, instructions, agents, skills and their limits, then retry."
+    )]
+    Inventory,
     /// The effective native configuration was rejected.
     #[error(transparent)]
     Composition(#[from] composition::Error),
@@ -178,6 +185,30 @@ impl Roots<'_> {
         } else {
             PROJECT
         };
+        let mut documents = self.check(commands, project_schema, None, project_report)?;
+        documents.layers.filtered_project = std::mem::take(&mut documents.project);
+        let resolved = documents
+            .layers
+            .resolve(environment, builtin, overridable)?;
+        documents.finish(resolved)
+    }
+
+    fn check(
+        &self,
+        commands: CommandIds<'_>,
+        project_schema: &'static str,
+        project_root: Option<(u64, u64)>,
+        project_report: Option<&mut bool>,
+    ) -> Result<Documents, Error> {
+        let safe: Vec<_> = PROJECT_COMMANDS
+            .iter()
+            .copied()
+            .filter(|id| commands.project.contains(id))
+            .collect();
+        let commands = CommandIds {
+            user: commands.user,
+            project: &safe,
+        };
         let mut inputs = Vec::new();
         for (root, role, schema) in [
             (self.user, Role::User, USER),
@@ -190,13 +221,14 @@ impl Roots<'_> {
         }
 
         let mut layers = Layers::default();
+        let mut project = Fields::new();
         let mut revisions = BTreeMap::new();
         let mut user_bindings = None;
         let mut project_bindings = None;
         let checked = match project_report {
             #[cfg(target_os = "linux")]
             Some(ignored) => super::snapshot::check_settings(&inputs, commands, ignored)?,
-            _ => check_inputs(&inputs, commands)?,
+            _ => check_inputs_in_project(&inputs, commands, project_root)?,
         };
         for (input, mut document) in inputs.iter().zip(checked) {
             let (origin, target) = match input.role {
@@ -207,7 +239,7 @@ impl Roots<'_> {
                 Role::Managed => (Origin::Managed, &mut layers.managed),
                 Role::Project => {
                     project_bindings = take_bindings(&mut document.value, commands.project)?;
-                    (Origin::Project, &mut layers.filtered_project)
+                    (Origin::Project, &mut project)
                 }
                 _ => return Err(Error::Shape),
             };
@@ -246,7 +278,37 @@ impl Roots<'_> {
             )?;
             *target = fields;
         }
-        let resolved = layers.resolve(environment, builtin, overridable)?;
+        Ok(Documents {
+            layers,
+            project,
+            user_bindings,
+            project_bindings,
+            revisions,
+        })
+    }
+}
+
+/// Navigation only. A host catalog establishes availability, not safety.
+/// Reserve this ID for the native scroll action, never command-line lookup.
+/// No command namespace, alias or extension is trusted by prefix.
+const PROJECT_COMMANDS: &[&str] = &["native.scroll"];
+
+struct Documents {
+    layers: Layers,
+    project: Fields,
+    user_bindings: Option<RawBindings>,
+    project_bindings: Option<RawBindings>,
+    revisions: BTreeMap<Origin, [u8; 32]>,
+}
+
+impl Documents {
+    fn finish(self, resolved: Resolved) -> Result<Settings, Error> {
+        let Self {
+            user_bindings,
+            project_bindings,
+            revisions,
+            ..
+        } = self;
         let leader = &resolved.config.keybindings.leader;
         let bindings = BindingCandidates {
             user: user_bindings

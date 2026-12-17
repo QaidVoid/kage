@@ -16,7 +16,8 @@ use crate::{
     StopReason, StreamRequest, ToolSpec,
 };
 
-const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
+/// Base URL used when no endpoint override is configured.
+pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4_096;
 /// Placeholder Google documents for function calls that carry no real
 /// thought signature, such as history from another model.

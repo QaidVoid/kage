@@ -18,9 +18,6 @@ use serde::{Deserialize, Serialize};
 use crate::tool::run_cancellable;
 use crate::{Tool, ToolContext, ToolError, schema_for, ssrf};
 
-/// The variable the Brave Search key is read from by default.
-const BRAVE_KEY_ENV: &str = "BRAVE_API_KEY";
-
 /// The most results Brave's `count` parameter accepts. Its API documents
 /// 20 as the ceiling, and `[tools.web_search] max_count` does not bound
 /// it, so a call is clamped here whatever the config says.
@@ -127,8 +124,8 @@ impl Tool for WebSearchTool {
             .clamp(1, self.max_count().max(1));
         let timeout = Duration::from_millis(self.config.timeout_ms);
         let engine = self.config.engine;
-        let base = self.config.url.clone();
-        let api_key_env = self.config.api_key_env.clone();
+        let (base, api_key_env) = self.config.endpoint_options();
+        let (base, api_key_env) = (base.map(str::to_owned), api_key_env.map(str::to_owned));
         let query = query.to_owned();
         let output_query = query.clone();
         let cancel = cx.cancel_flag().clone();
@@ -143,7 +140,9 @@ impl Tool for WebSearchTool {
                 searxng(base, &query, timeout, &cancel)
             }
             SearchEngine::Brave => {
-                let env = api_key_env.as_deref().unwrap_or(BRAVE_KEY_ENV);
+                let env = api_key_env
+                    .as_deref()
+                    .unwrap_or(WebSearchConfig::BRAVE_KEY_ENV);
                 let key = std::env::var(env)
                     .ok()
                     .filter(|key| !key.is_empty())

@@ -26,6 +26,7 @@ fn capture_failure_categories_do_not_conflate_unreadable_and_invalid() {
         "not-regular",
         "source-alias",
         "source-changed",
+        "project-root-changed",
         "source-missing",
         "source-open",
         "source-outside-root",

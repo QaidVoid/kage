@@ -1,0 +1,245 @@
+use std::fs;
+use std::time::Duration;
+
+use super::super::{api::example, inspect};
+use super::*;
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
+fn package(owner: &str, files: [(&str, String); 3]) -> Prepared {
+    checked_package(owner, files, &[]).unwrap()
+}
+
+fn checked_package(
+    owner: &str,
+    mut files: [(&str, String); 3],
+    reserved: &[&str],
+) -> Result<Prepared, InputError> {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join(owner);
+    fs::create_dir_all(root.join("modules")).unwrap();
+    files[0].1 = files[0].1.replace("local-review", owner);
+    for (name, body) in files {
+        fs::write(root.join(name), body).unwrap();
+    }
+    let (_, revision) = inspect(&root, owner).unwrap();
+    let consent = ConsentV1 {
+        owner,
+        root: &root,
+        revision,
+        grants: &[Capability::SessionStatus, Capability::DraftInsert],
+    };
+    Prepared::new(&consent, reserved)
+}
+
+#[test]
+fn preview_preparation_preserves_the_registration_checks() {
+    let result = checked_package("sample", example(false), &["sample.summarize"]);
+    assert_eq!(result.err().unwrap().code(), "reserved-command");
+    let invalid = checked_package("sample", example(true), &[]);
+    assert_eq!(invalid.err().unwrap().code(), "check");
+}
+
+fn with_badge(owner: &str, text: &str) -> Prepared {
+    let mut files = example(false);
+    files[2].1 = files[2].1.replace("Finished #{count} runs", text);
+    package(owner, files)
+}
+
+#[test]
+fn only_the_registered_commands_and_finish_addresses_are_previewed() {
+    let package = package("sample", example(false));
+    let token = CancelToken::new();
+    let command = |name| package.preview_command(name, "changes", deadline(), &token);
+    for name in [
+        "review.finished",
+        "review.summarize",
+        "sample.summarize",
+        "missing",
+    ] {
+        assert_eq!(command(name).err().unwrap().code(), "preview-command");
+    }
+    let insert = command("summarize").unwrap().unwrap();
+    assert_eq!(insert.owner, "sample");
+    assert_eq!(insert.kind, Capability::DraftInsert);
+    assert_eq!(insert.text, "Summarize changes");
+    let result = Prepared::preview_finish(&[&package], 2, deadline(), &token).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].revision, insert.revision);
+    assert_eq!(result[0].owner, "sample");
+    assert_eq!(result[0].kind, Capability::SessionStatus);
+    assert_eq!(result[0].text, "Finished 2 runs");
+}
+
+#[test]
+fn command_limits_count_utf8_bytes_before_and_after_the_call() {
+    let mut files = example(false);
+    files[2].1 = files[2].1.replace("Summarize ", &"x".repeat(128));
+    let package = package("sample", files);
+    let invoke =
+        |text: &str| package.preview_command("summarize", text, deadline(), &CancelToken::new());
+    let exact = "\u{e9}".repeat(256);
+    assert_eq!(
+        invoke(&exact).unwrap().unwrap().text,
+        format!("{}{exact}", "x".repeat(128))
+    );
+    assert_eq!(
+        invoke(&format!("{exact}!")).err().unwrap().code(),
+        "preview-input-limit"
+    );
+    assert!(invoke("retry").is_ok());
+}
+
+#[test]
+fn rejected_batches_do_not_return_earlier_results_or_prevent_retry() {
+    let token = CancelToken::new();
+    let mut packages = [
+        with_badge("one", &"a".repeat(640)),
+        with_badge("two", &"b".repeat(641)),
+    ];
+    let preview = |items: &[&Prepared]| Prepared::preview_finish(items, 0, deadline(), &token);
+    let error = preview(&packages.each_ref()).err().unwrap();
+    assert_eq!(error.code(), "preview-output-limit");
+    assert_eq!(error.input, 1);
+    assert!(!error.to_string().contains("bbbb"));
+    packages[1] = with_badge("two", "new");
+    let badges = preview(&packages.each_ref()).unwrap();
+    assert_eq!(badges.len(), 2);
+    assert_eq!(badges[0].text, "a".repeat(640));
+    assert_eq!(badges[1].text, "new");
+    packages[1] = with_badge("two", "loud\\ntext");
+    assert_eq!(
+        preview(&packages.each_ref()).err().unwrap().code(),
+        "preview-output"
+    );
+}
+
+#[test]
+fn every_package_can_return_zero_or_one_proposal_only() {
+    let token = CancelToken::new();
+    let mut files = example(false);
+    files[2].1 = files[2].1.replace("[insert(\"Summarize #{scope}\")]", "[]");
+    files[1].1 = files[1].1.replace("on_finish = review.finished", "");
+    let empty = package("empty", files);
+    assert!(
+        empty
+            .preview_command("summarize", "", deadline(), &token)
+            .unwrap()
+            .is_none()
+    );
+    let mut files = example(false);
+    files[2].1 = files[2].1.replace(
+        "[insert(\"Summarize #{scope}\")]",
+        "[insert(\"one\"), insert(\"two\")]",
+    );
+    let multiple = package("multiple", files);
+    assert_eq!(
+        multiple
+            .preview_command("summarize", "", deadline(), &token)
+            .err()
+            .unwrap()
+            .code(),
+        "preview-output"
+    );
+    let result = Prepared::preview_finish(&[&empty, &multiple], 2, deadline(), &token).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].owner, "multiple");
+}
+
+#[test]
+fn a_finish_event_has_a_finite_unique_package_budget() {
+    let mut packages =
+        ["one", "two", "three", "four", "five"].map(|name| with_badge(name, &"b".repeat(640)));
+    let preview =
+        |items: &[&Prepared]| Prepared::preview_finish(items, 0, deadline(), &CancelToken::new());
+    let batch = preview(&packages.each_ref()[..4]).unwrap();
+    assert_eq!(batch.iter().map(|p| p.text.len()).sum::<usize>(), 2560);
+    assert_eq!(
+        preview(&packages.each_ref()).err().unwrap().code(),
+        "preview-package-limit"
+    );
+    packages[1] = with_badge("ONE", "duplicate");
+    assert_eq!(
+        preview(&packages.each_ref()[..2]).err().unwrap().code(),
+        "preview-duplicate-owner"
+    );
+}
+
+#[test]
+fn cancellation_deadlines_and_evaluator_failures_leave_the_program_reusable() {
+    let mut files = example(false);
+    files[2].1 = files[2]
+        .1
+        .replace("Summarize #{scope}", &"#{scope}".repeat(5));
+    let package = package("sample", files);
+    let stopped = CancelToken::new();
+    stopped.cancel();
+    let token = CancelToken::new();
+    let invoke = |input: &str, deadline, cancel: &CancelToken| {
+        package.preview_command("summarize", input, deadline, cancel)
+    };
+    assert_eq!(
+        invoke("test", deadline(), &stopped).err().unwrap().code(),
+        "preview-cancelled"
+    );
+    assert_eq!(
+        invoke("test", Instant::now(), &token).err().unwrap().code(),
+        "preview-deadline"
+    );
+    assert_eq!(
+        invoke(&"a".repeat(512), deadline(), &token)
+            .err()
+            .unwrap()
+            .code(),
+        "preview-call"
+    );
+    assert_eq!(
+        invoke("a", deadline(), &token).unwrap().unwrap().text,
+        "aaaaa"
+    );
+    assert_eq!(
+        Prepared::preview_finish(&[], 1, deadline(), &stopped)
+            .err()
+            .unwrap()
+            .code(),
+        "preview-cancelled"
+    );
+}
+
+#[test]
+fn a_641_byte_command_result_is_not_truncated() {
+    let mut files = example(false);
+    files[2].1 = files[2].1.replace("Summarize #{scope}", &"a".repeat(641));
+    let prepared = package("long", files);
+    let result = prepared.preview_command("summarize", "short", deadline(), &CancelToken::new());
+    assert_eq!(result.err().unwrap().code(), "preview-output-limit");
+}
+
+#[test]
+fn the_output_decoder_rejects_unexpected_kinds_and_fields() {
+    let check = |ty: &str, name: &str, fields: Vec<(String, Value)>| {
+        let value = Value::List(vec![Value::Variant {
+            ty: ty.into(),
+            name: name.into(),
+            fields: Some(fields),
+        }]);
+        assert_eq!(
+            decode(&value, Capability::SessionStatus)
+                .unwrap_err()
+                .code(),
+            "preview-output"
+        );
+    };
+    let field = || ("text".into(), Value::Str("a".into()));
+    check("CommandEffect", "insert", vec![field()]);
+    check("CommandEffect", "badge", vec![field()]);
+    check("StatusEffect", "insert", vec![field()]);
+    check("StatusEffect", "badge", vec![field(), field()]);
+    check(
+        "StatusEffect",
+        "badge",
+        vec![("text".into(), Value::Int(1))],
+    );
+}

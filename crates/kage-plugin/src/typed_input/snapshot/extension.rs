@@ -13,6 +13,19 @@ use super::{
 };
 use crate::package::check_name;
 
+mod preview;
+
+pub use preview::{Prepared, Proposal};
+pub use stav::CancelToken;
+
+fn signature(kind: Capability) -> Signature {
+    let parameter = match kind {
+        Capability::DraftInsert => Param::of::<String>(),
+        Capability::SessionStatus => Param::of::<i64>(),
+    };
+    Signature::new().param(parameter)
+}
+
 /// Inspect a complete local package without evaluating the extension entry.
 ///
 /// The returned digest binds its directory, descriptor, entry and transitive
@@ -337,12 +350,8 @@ impl Registration {
         let Some(Value::Str(address)) = address else {
             return Err(invalid("handler-address"));
         };
-        let parameter = match required {
-            Capability::DraftInsert => Param::of::<String>(),
-            Capability::SessionStatus => Param::of::<i64>(),
-        };
         program
-            .function_dyn(address, &Signature::new().param(parameter))
+            .function_dyn(address, &signature(required))
             .map_err(|_| invalid("handler-signature"))?;
         Ok(address.clone())
     }

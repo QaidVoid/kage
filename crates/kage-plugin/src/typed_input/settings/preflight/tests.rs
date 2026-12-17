@@ -393,9 +393,9 @@ permissions = { mcp = { "*" = "allow" } }"#,
         base,
         "managed.stav",
         &format!(
-            r#"trust = {{ parts = {{ "{}" = ["mcp"], "{}" = ["permissions"] }} }}"#,
-            child.display(),
-            base.join("rep").display()
+            r#"trust = {{ "parts" = {{ "{}" = ["permissions"], "{}" = ["mcp"] }} }}"#,
+            base.join("rep").display(),
+            child.display()
         ),
     );
     fs::create_dir(base.join("rep")).unwrap();
@@ -429,7 +429,7 @@ fn malformed_policy_blocks_even_a_later_repair_or_full_standing_trust() {
     let mut roots = project(root, r#"shell = { program = "fixture" }"#);
     roots.user = Some(root);
     roots.managed = Some(root);
-    write(root, "managed.stav", r#"trust = { paths = ["/"] }"#);
+    write(root, "managed.stav", r#"trust = { "paths" = ["/"] }"#);
     write(root, "config.stav", r#"trust = { paths = ["private"] }"#);
     let err = roots
         .review_fixture(&selected(None, Decision::Inspect))

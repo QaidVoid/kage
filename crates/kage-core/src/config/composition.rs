@@ -256,6 +256,18 @@ impl Environment {
     }
 }
 
+/// Check whether sparse managed fields have a supported native shape.
+/// This does not validate policy or resolve the result against other layers.
+///
+/// # Errors
+///
+/// Rejects unsupported field names, types and structures.
+pub fn check_managed_shape(fields: &Fields) -> Result<(), Error> {
+    fields
+        .iter()
+        .try_for_each(|(key, value)| fields::check_shape(Origin::Managed, key, value))
+}
+
 impl Layers {
     /// Resolve in native precedence order with one snapshot of process
     /// overrides. The host supplies its registered and overridable provider

@@ -39,11 +39,16 @@ pub(super) fn safe_project(key: &str, value: &Value) -> bool {
     }
 }
 
+pub(super) fn check_shape(source: Origin, key: &str, value: &Value) -> Result<(), Error> {
+    if !section(key) || !table(key, value) {
+        return Err(Error::Unsupported(source));
+    }
+    Ok(())
+}
+
 pub(super) fn check(source: Origin, fields: &Fields) -> Result<(), Error> {
     for (key, value) in fields {
-        if !section(key) || !table(key, value) {
-            return Err(Error::Unsupported(source));
-        }
+        check_shape(source, key, value)?;
         let valid = match key.as_str() {
             "permissions" => {
                 PermissionsConfig::deserialize(value).is_ok_and(|v| v.validate().is_ok())

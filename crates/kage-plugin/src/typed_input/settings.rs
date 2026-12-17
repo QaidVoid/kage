@@ -1,6 +1,8 @@
 //! Capture and resolve settings without registering handlers, granting
 //! authority, writing anything or changing the active configuration loader.
 
+#[cfg(target_os = "linux")]
+pub mod managed;
 pub mod preflight;
 
 use std::collections::BTreeMap;
@@ -20,15 +22,46 @@ pub use project_source::ProjectSourceSelection;
 #[cfg(target_os = "linux")]
 pub(super) mod session_group;
 
-pub(super) const USER: &str = concat!(
-    include_str!("settings/shared.stav"),
+macro_rules! user_schema {
+    ($keys:literal, $plugins:literal, $metadata:literal) => {
+        concat!(
+            include_str!("settings/shared.stav"),
+            $keys,
+            include_str!("settings/user.stav"),
+            "struct Root {
+    provider: Option<Provider>
+    ui: Option<Ui>
+",
+            $plugins,
+            "    keybindings: Option<Keys>
+    loop: Option<Loop>
+    agents: Option<Agents>
+    acp: Option<Acp>
+    mcp: Option<Mcp>
+    providers: Option<Providers>
+    permissions: Option<Permissions>
+    shell: Option<Shell>
+    tools: Option<Tools>
+    trust: Option<Trust>
+    host: Option<Host>
+    sessions: Option<Sessions>
+    models: Option<Models>
+",
+            $metadata,
+            "}\n",
+        )
+    };
+}
+
+pub(super) const USER: &str = user_schema!(
     "struct Keys { leader: Option<Str>, timeoutlen: Option<Int>, bindings: Option<Map<Str, CommandId>> }\n",
-    include_str!("settings/user.stav"),
+    "    plugins: Option<Plugins>\n",
+    ""
 );
-pub(super) const MANAGED: &str = concat!(
-    include_str!("settings/shared.stav"),
+pub(super) const MANAGED: &str = user_schema!(
     "struct Keys { leader: Option<Str>, timeoutlen: Option<Int> }\n",
-    include_str!("settings/user.stav"),
+    "",
+    "    masked: Option<List<List<Str>>>\n"
 );
 macro_rules! project_schema {
     ($metadata:literal) => {
@@ -106,6 +139,14 @@ pub enum Error {
         "Check the settings schema. Keep built-in tool settings separate from other tools and custom providers separate from overrides."
     )]
     Shape,
+    /// A conflicting operation or a patch outside the generated format.
+    #[error(
+        "Use typed, nonoverlapping managed edits. Check the generated file and refresh the user settings before editing."
+    )]
+    Managed,
+    /// A managed edit no longer refers to the captured user documents.
+    #[error("User settings changed. Refresh them and review the edit again.")]
+    Stale,
     /// An ambiguous or unsupported binding.
     #[error("Use unique key sequences bound to approved command IDs, not raw commands.")]
     Binding,
@@ -200,6 +241,22 @@ impl Roots<'_> {
         project_root: Option<(u64, u64)>,
         project_report: Option<&mut bool>,
     ) -> Result<Documents, Error> {
+        let mut documents = self.capture(commands, project_schema, project_root, project_report)?;
+        #[cfg(target_os = "linux")]
+        managed::apply(&mut documents.layers)?;
+        native_fields(&mut documents.layers.user)?;
+        native_fields(&mut documents.layers.managed)?;
+        native_fields(&mut documents.project)?;
+        Ok(documents)
+    }
+
+    fn capture(
+        &self,
+        commands: CommandIds<'_>,
+        project_schema: &'static str,
+        project_root: Option<(u64, u64)>,
+        project_report: Option<&mut bool>,
+    ) -> Result<Documents, Error> {
         let safe: Vec<_> = PROJECT_COMMANDS
             .iter()
             .copied()
@@ -255,27 +312,6 @@ impl Roots<'_> {
             {
                 fields.remove("keybindings");
             }
-            flatten(&mut fields, "providers", "overrides", &["custom"])?;
-            flatten(
-                &mut fields,
-                "tools",
-                "other",
-                &[
-                    "rename",
-                    "read",
-                    "edit",
-                    "grep",
-                    "find",
-                    "ls",
-                    "shell",
-                    "web_fetch",
-                    "web_search",
-                    "generate_image",
-                    "edit_image",
-                    "generate_music",
-                    "generate_speech",
-                ],
-            )?;
             *target = fields;
         }
         Ok(Documents {
@@ -324,6 +360,31 @@ impl Documents {
             revisions,
         })
     }
+}
+
+fn native_fields(fields: &mut Fields) -> Result<(), Error> {
+    flatten(fields, "providers", "overrides", &["custom"])?;
+    flatten(
+        fields,
+        "tools",
+        "other",
+        &[
+            "rename",
+            "read",
+            "edit",
+            "grep",
+            "find",
+            "ls",
+            "shell",
+            "web_fetch",
+            "web_search",
+            "generate_image",
+            "edit_image",
+            "generate_music",
+            "generate_speech",
+        ],
+    )?;
+    Ok(())
 }
 
 fn flatten(fields: &mut Fields, section: &str, map: &str, reserved: &[&str]) -> Result<(), Error> {

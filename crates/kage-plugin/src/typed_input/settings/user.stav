@@ -141,21 +141,3 @@ struct Host {
 }
 struct Sessions { group: Option<Str> }
 struct Models { auto_refresh: Option<Bool>, refresh_interval_hours: Option<Int> }
-struct Root {
-    provider: Option<Provider>
-    ui: Option<Ui>
-    plugins: Option<Plugins>
-    keybindings: Option<Keys>
-    loop: Option<Loop>
-    agents: Option<Agents>
-    acp: Option<Acp>
-    mcp: Option<Mcp>
-    providers: Option<Providers>
-    permissions: Option<Permissions>
-    shell: Option<Shell>
-    tools: Option<Tools>
-    trust: Option<Trust>
-    host: Option<Host>
-    sessions: Option<Sessions>
-    models: Option<Models>
-}

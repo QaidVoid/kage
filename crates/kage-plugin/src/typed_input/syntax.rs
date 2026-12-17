@@ -12,7 +12,7 @@ pub(super) const FILES: usize = 20;
 pub(super) const TOKENS: usize = 4096;
 pub(super) const CHAIN: usize = 4;
 const EDGES: usize = 8;
-const DEPTH: usize = 24;
+pub(super) const DEPTH: usize = 24;
 
 pub(super) type Problem = (&'static str, usize);
 

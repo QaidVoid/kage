@@ -7,7 +7,7 @@ use stav::{MemoryLoader, Value};
 
 use super::api;
 use super::linux::{Reader, Stamp};
-use super::settings::session_group;
+use super::settings::{self, session_group};
 use super::syntax::{self, CHAIN, FILE_BYTES, FILES, TOTAL_BYTES};
 use super::{CheckedInput, CommandIds, Input, InputError, Role};
 
@@ -217,6 +217,10 @@ impl<'a> Snapshot<'a> {
             decoded_remaining,
             project_report,
         )?;
+        if self.input.role == Role::Managed && self.input.schema == settings::MANAGED {
+            settings::managed::canonical(&self.files[&self.entry].text, &value)
+                .map_err(|_| InputError::unlocated("managed-format", self.number))?;
+        }
         Ok(CheckedInput { value, revision })
     }
 
@@ -308,6 +312,22 @@ impl<'a> Snapshot<'a> {
         check_value(value, decoded_remaining).map_err(invalid)?;
         Ok((value.clone(), checked))
     }
+}
+
+pub(super) fn check_generated(text: &str) -> Result<Value, settings::Error> {
+    let root = Path::new("input");
+    let entry = Path::new("managed.stav");
+    syntax::imports(Role::Managed, true, entry, text, &mut 0, &mut Ok(false))
+        .map_err(|_| settings::Error::Managed)?;
+    let loader = MemoryLoader::new().with_file(root.join(entry), text);
+    let (host, spec) = api::host(Role::Managed, settings::MANAGED, loader, root, entry);
+    let checked = stav::check(&host, &spec).map_err(|_| settings::Error::Managed)?;
+    let eval = checked
+        .eval(&limits())
+        .map_err(|_| settings::Error::Managed)?;
+    let mut remaining = DATA_DECODED_BYTES;
+    check_value(eval.value(), &mut remaining).map_err(|_| settings::Error::Managed)?;
+    Ok(eval.value().clone())
 }
 
 fn limits() -> stav::Limits {

@@ -139,8 +139,9 @@ fn exclusion_does_not_hide_a_bad_user_or_managed_policy() {
     let owner = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
     write_project(dir.path(), r#"ui = { theme = "night" }"#);
-    let bad = r#"permissions = { tools = { read = { default = "private_fixture_canary" } } }"#;
-    let good = r#"permissions = { tools = { read = { default = "deny" } } }"#;
+    let bad =
+        r#"permissions = { "tools" = { "read" = { "default" = "private_fixture_canary" } } }"#;
+    let good = r#"permissions = { "tools" = { "read" = { "default" = "deny" } } }"#;
     let roots = Roots {
         user: Some(owner.path()),
         managed: Some(owner.path()),

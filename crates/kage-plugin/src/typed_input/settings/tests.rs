@@ -79,8 +79,8 @@ fn language_priority_cannot_outrank_another_role() {
     let user = r#"ui = exact({ theme = "authored", mouse = false })
 shell = { scrub_env = ["TOKEN"] }
 plugins = { disabled = ["quiet"] }"#;
-    let managed = r#"ui = { theme = "managed" }
-shell = { scrub_env = [] }"#;
+    let managed = r#"shell = { "scrub_env" = [] }
+ui = { "theme" = "managed" }"#;
     let project = r#"ui = { theme = "project" }
 plugins = { disabled = ["local"] }"#;
     let result = resolve(user, Some(managed), Some(project))
@@ -183,7 +183,7 @@ fn a_bad_document_cannot_be_replaced_by_valid_later_settings() {
         r#"ui = { mouse = "private" }"#,
         r#"plugins = { config = { x = "private" } }"#,
     ] {
-        let err = resolve(source, Some("ui = { mouse = true }"), None)
+        let err = resolve(source, Some(r#"ui = { "mouse" = true }"#), None)
             .err()
             .unwrap();
         assert!(matches!(err, Error::Input(_)));
@@ -197,7 +197,7 @@ fn a_bad_document_cannot_be_replaced_by_valid_later_settings() {
     let large = format!(
         r#"providers = {{ custom = {{ demo = {{ base_url = "https://example.invalid", models = [{models}] }} }} }}"#
     );
-    let err = resolve(&large, Some("ui = { mouse = true }"), None)
+    let err = resolve(&large, Some(r#"ui = { "mouse" = true }"#), None)
         .err()
         .unwrap();
     assert!(err.to_string().contains("decoded-limit"));
@@ -281,4 +281,11 @@ fn project_binding_aliases_still_reject_same_role_duplicate_sequences() {
         resolve("", None, Some(project)),
         Err(Error::Binding)
     ));
+}
+
+#[test]
+fn managed_text_outside_the_generated_form_is_not_accepted() {
+    let input = "# handwritten\nui = { theme = \"fixture-value\" }";
+    let error = resolve("", Some(input), None).err().unwrap();
+    assert!(!format!("{error:?} {error}").contains("fixture-value"));
 }

@@ -1,5 +1,8 @@
 //! Theme, clipboard/paste, and overlay (picker/settings/tree) handling.
 
+#[cfg(target_os = "linux")]
+mod managed;
+
 use super::*;
 use kage_core::options::{OptionDef, option_from_json, save_options};
 

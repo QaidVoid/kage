@@ -60,6 +60,28 @@ pub(super) fn set(path: &std::path::Path, req: &OptionSetRequest) -> Result<(), 
     save_options(path, &[(def, value)]).map_err(|e| RpcError::internal(e.to_string()))
 }
 
+/// Internal option mutation against the same inspection used for review.
+/// The next wire schema will carry the winning origin to the client.
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "managed writes await wire negotiation")
+)]
+fn set_managed(
+    inspection: &kage_plugin::typed_input::settings::managed::writer::Inspection<'_>,
+    req: &OptionSetRequest,
+) -> Result<kage_core::config::composition::Origin, RpcError> {
+    let edit = kage_core::options::OptionEdit::parse(&req.name, &req.value)
+        .map_err(|_| RpcError::new(-32602, "invalid option name or value"))?;
+    let origins = inspection
+        .save_options(&[edit])
+        .map_err(|e| RpcError::internal(e.to_string()))?;
+    origins
+        .into_iter()
+        .next()
+        .ok_or_else(|| RpcError::internal("missing option origin"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{entries, set};
@@ -110,5 +132,70 @@ mod tests {
             value: serde_json::json!(true),
         };
         assert_eq!(set(&path, &unknown).unwrap_err().code, -32602);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn managed_set_reports_the_project_winner_and_rejects_stale_or_unknown_fields() {
+        use kage_core::config::composition::{Environment, Origin};
+        use kage_plugin::typed_input::CommandIds;
+        use kage_plugin::typed_input::settings::{Roots, managed::writer::Writer};
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".kage")).unwrap();
+        std::fs::write(root.join(".kage/config.stav"), "ui = { mouse = true }").unwrap();
+        let env = Environment::default();
+        let writer = Writer {
+            root,
+            environment: &env,
+            project: Some(root),
+            commands: CommandIds::default(),
+            builtin: &[],
+            overridable: &[],
+        };
+        let inspection = writer.inspect().unwrap();
+        let save = |name: &str, value| {
+            super::set_managed(
+                &inspection,
+                &OptionSetRequest {
+                    name: name.into(),
+                    value,
+                },
+            )
+        };
+        for name in [
+            "permissions.tools.shell.default",
+            "host.share",
+            "agent_max_depth",
+        ] {
+            assert_eq!(save(name, serde_json::json!(99)).unwrap_err().code, -32602);
+        }
+        assert!(!root.join("managed.stav").exists());
+        assert_eq!(
+            save("mouse", serde_json::json!(false)).unwrap(),
+            Origin::Project
+        );
+        assert!(save("mouse", serde_json::json!(true)).is_err());
+        for (project, expected) in [(Some(root), true), (None, false)] {
+            let read = Roots {
+                user: None,
+                managed: Some(root),
+                project,
+            }
+            .resolve(&env, CommandIds::default(), &[], &[])
+            .unwrap();
+            let list = entries(&read.resolved.config);
+            let mouse = list
+                .options
+                .iter()
+                .find(|entry| entry.name == "mouse")
+                .unwrap();
+            assert_eq!(mouse.value, serde_json::json!(expected));
+        }
+        assert!(!root.join("config.toml").exists());
     }
 }

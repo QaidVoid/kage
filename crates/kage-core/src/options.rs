@@ -629,6 +629,38 @@ impl OptionStore {
     }
 }
 
+/// A validated request to persist a registered option. The registry owns the
+/// destination path and the normalized value, including integer fractions.
+pub struct OptionEdit {
+    definition: &'static OptionDef,
+    value: OptionValue,
+}
+
+impl OptionEdit {
+    /// Check a JSON option against the same rules used by the live store.
+    ///
+    /// # Errors
+    ///
+    /// Refuses unknown names, nonscalar values and values outside the domain.
+    pub fn parse(name: &str, value: &serde_json::Value) -> Result<Self, OptionError> {
+        let definition = lookup(name)?;
+        let value = option_from_json(value).ok_or_else(|| OptionError::Invalid {
+            name: definition.name,
+            expected: definition.expected(),
+        })?;
+        Ok(Self {
+            definition,
+            value: definition.validate(value)?,
+        })
+    }
+
+    /// The registry entry and checked value to persist together.
+    #[must_use]
+    pub fn parts(&self) -> (&'static OptionDef, &OptionValue) {
+        (self.definition, &self.value)
+    }
+}
+
 /// Write `edits` into the config file at `path`, each at its option's
 /// TOML path, leaving the rest of the file as written.
 ///

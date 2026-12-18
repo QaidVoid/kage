@@ -1,6 +1,7 @@
 //! Publish reviewed managed settings without editing authored settings or activating them.
 
 mod disk;
+mod persistence;
 
 use std::collections::BTreeMap;
 use std::path::Path;

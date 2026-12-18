@@ -231,6 +231,13 @@ impl SettingsOverlay {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn invalid_draft(&self) -> bool {
+        self.draft
+            .as_deref()
+            .is_some_and(|draft| self.parse_draft(draft).is_none())
+    }
+
     fn parse_draft(&self, draft: &str) -> Option<OptionValue> {
         let def = self.row().def;
         let value = match def.kind {

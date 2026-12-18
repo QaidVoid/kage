@@ -404,7 +404,12 @@ impl PermissionGate {
     /// Resolve an `ask` verdict: forward to the host and park until
     /// it answers, the channel dies, or the run is cancelled. Returns
     /// `None` to run the tool or `Some(output)` to short-circuit.
-    fn ask_user(&self, mut prompt: PermissionPrompt, rule: &Rule) -> Option<ToolOutput> {
+    fn ask_user(
+        &self,
+        mut prompt: PermissionPrompt,
+        rule: &Rule,
+        persist: impl FnOnce(&str, &PermissionGrant),
+    ) -> Option<ToolOutput> {
         let grants = !matches!(rule, Rule::Review);
         let grant = self.grant_scope(&prompt.tool, &prompt.input, rule);
         prompt.grant = grant.clone();
@@ -432,7 +437,7 @@ impl PermissionGate {
                 Ok(PermissionDecision::AllowAlways) => {
                     if grants {
                         self.allow_for_session(tool, &grant);
-                        self.persist_allow_always(tool, &grant);
+                        persist(tool, &grant);
                     }
                     None
                 }
@@ -628,6 +633,53 @@ impl Hooks for PermissionGate {
         name: &str,
         input: &serde_json::Value,
     ) -> Option<ToolOutput> {
+        self.check_call(id, name, input, |tool, grant| {
+            self.persist_allow_always(tool, grant);
+        })
+    }
+}
+
+impl PermissionGate {
+    /// Process an answer against the inspection captured before the prompt.
+    /// A failed save grants only the current session. Refresh shared rules
+    /// after publication unless another decision has already changed them.
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "managed approvals await host selection")
+    )]
+    fn check_managed_call(
+        &self,
+        id: &ToolCallId,
+        name: &str,
+        input: &serde_json::Value,
+        inspection: &kage_plugin::typed_input::settings::managed::writer::Inspection<'_>,
+    ) -> Option<ToolOutput> {
+        let rules = lock(&self.rules).clone();
+        self.check_call(id, name, input, |tool, grant| {
+            let server = self.mcp_server_of_call(tool, input);
+            match inspection.save_always(tool, server.as_deref(), grant, &rules) {
+                Ok(saved) => {
+                    let mut current = lock(&self.rules);
+                    if *current == rules {
+                        *current = saved;
+                    }
+                }
+                Err(error) => lock(&self.sink).log(
+                    LogLevel::Warn,
+                    &format!("Permission granted for this session only. Could not save: {error}"),
+                ),
+            }
+        })
+    }
+
+    fn check_call(
+        &self,
+        id: &ToolCallId,
+        name: &str,
+        input: &serde_json::Value,
+        persist: impl FnOnce(&str, &PermissionGrant),
+    ) -> Option<ToolOutput> {
         let Some(resolved) = self.canonical(name) else {
             return Some(error_output(
                 name,
@@ -670,7 +722,7 @@ impl Hooks for PermissionGate {
                     input: input.clone(),
                     grant: PermissionGrant::Tool,
                 };
-                let answer = self.ask_user(prompt, &rule);
+                let answer = self.ask_user(prompt, &rule, persist);
                 return match rule {
                     Rule::Review => answer.map(plan_not_approved),
                     _ => answer,
@@ -728,6 +780,7 @@ impl Hooks for PermissionGate {
                     grant: PermissionGrant::Tool,
                 },
                 &rule,
+                persist,
             ),
         }
     }
@@ -858,6 +911,9 @@ mod tests {
     use kage_loop::NoopHooks;
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    mod managed;
 
     struct Ask {
         tool: String,

@@ -15,7 +15,7 @@ use crate::package::check_name;
 
 mod preview;
 
-pub use preview::{Prepared, Proposal};
+pub use preview::{Prepared, Proposal, dispatch};
 pub use stav::CancelToken;
 
 fn signature(kind: Capability) -> Signature {

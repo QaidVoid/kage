@@ -1,3 +1,5 @@
+pub mod dispatch;
+
 use std::time::Instant;
 
 use stav::{Arg, CallOptions, Program, Value};
@@ -101,19 +103,7 @@ impl Prepared {
         cancel: &CancelToken,
     ) -> Result<Vec<Proposal>, InputError> {
         active(deadline, cancel)?;
-        if packages.len() > EXTENSIONS {
-            return Err(invalid("preview-package-limit"));
-        }
-        for (index, package) in packages.iter().enumerate() {
-            if packages[..index].iter().any(|other| {
-                other
-                    .registration
-                    .owner
-                    .eq_ignore_ascii_case(&package.registration.owner)
-            }) {
-                return Err(InputError::unlocated("preview-duplicate-owner", index));
-            }
-        }
+        Self::check_packages(packages)?;
         let mut batch = Vec::new();
         for (index, package) in packages.iter().enumerate() {
             let Some(address) = &package.registration.on_finish else {
@@ -134,6 +124,23 @@ impl Prepared {
         }
         active(deadline, cancel)?;
         Ok(batch)
+    }
+
+    fn check_packages(packages: &[&Self]) -> Result<(), InputError> {
+        if packages.len() > EXTENSIONS {
+            return Err(invalid("preview-package-limit"));
+        }
+        for (index, package) in packages.iter().enumerate() {
+            if packages[..index].iter().any(|other| {
+                other
+                    .registration
+                    .owner
+                    .eq_ignore_ascii_case(&package.registration.owner)
+            }) {
+                return Err(InputError::unlocated("preview-duplicate-owner", index));
+            }
+        }
+        Ok(())
     }
 
     fn evaluate(

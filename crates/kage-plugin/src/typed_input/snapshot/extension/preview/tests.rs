@@ -8,7 +8,7 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 
-fn package(owner: &str, files: [(&str, String); 3]) -> Prepared {
+pub(super) fn package(owner: &str, files: [(&str, String); 3]) -> Prepared {
     checked_package(owner, files, &[]).unwrap()
 }
 
@@ -42,7 +42,7 @@ fn preview_preparation_preserves_the_registration_checks() {
     assert_eq!(invalid.err().unwrap().code(), "check");
 }
 
-fn with_badge(owner: &str, text: &str) -> Prepared {
+pub(super) fn with_badge(owner: &str, text: &str) -> Prepared {
     let mut files = example(false);
     files[2].1 = files[2].1.replace("Finished #{count} runs", text);
     package(owner, files)

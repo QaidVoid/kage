@@ -232,6 +232,7 @@ impl InputState {
     /// a submit boundary still allows undoing the pre-submit text.
     fn take_draft(&mut self) -> String {
         self.snapshot_for_undo();
+        self.reset_draft_grammar();
         let raw = std::mem::take(&mut self.content.text);
         let expanded = self.resolve_pastes(&raw);
         self.content.pastes.clear();

@@ -49,6 +49,8 @@ impl App {
             skill_specs: Vec::new(),
             keymap: kage_plugin::SharedKeymap::default(),
             sequencer: Sequencer::new(Duration::from_secs(1)),
+            #[cfg(target_os = "linux")]
+            replay: std::collections::VecDeque::new(),
             plugin_widgets: Vec::new(),
             plugin_widget_texts: Vec::new(),
             plugin_texts_refreshed_at: None,
@@ -682,9 +684,11 @@ impl App {
 
     /// Wire the slot specs `kage.ui.set_slot`, `set_header` and
     /// `set_footer` fill. Without this every slot paints its default
-    /// spec.
+    /// spec. A native shell keeps its retained slots.
     pub fn set_slots(&mut self, slots: kage_plugin::Slots) {
-        self.slots = Some(slots);
+        if !self.native_shell() {
+            self.slots = Some(super::SlotSource::Runtime(slots));
+        }
     }
 
     /// Wire the autocomplete provider stack from
@@ -711,6 +715,9 @@ impl App {
     /// Apply the configured editor model at startup (and live from
     /// the settings dialog). `true` selects non-modal editing.
     pub fn set_editor_modeless(&mut self, on: bool) {
+        if self.input.is_modeless() != on {
+            self.discard_native_input();
+        }
         self.input.set_modeless(on);
     }
 
@@ -724,8 +731,12 @@ impl App {
     /// Point theme resolution at the user theme directory
     /// (`~/.config/kage/themes`). Without this only bundled themes
     /// resolve; with it, `<name>.toml` files there become selectable
-    /// everywhere a bundled name is.
+    /// everywhere a bundled name is. A native shell ignores this path
+    /// and uses its checked theme until reload.
     pub fn set_themes_dir(&mut self, dir: std::path::PathBuf) {
+        if self.native_shell() {
+            return;
+        }
         self.themes_dir = Some(dir);
         self.theme_names_cache = None;
     }

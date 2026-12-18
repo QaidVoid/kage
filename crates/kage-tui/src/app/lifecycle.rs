@@ -26,7 +26,7 @@ impl App {
         // Shortest gap between two paints driven by engine events, so a
         // burst of streamed deltas repaints at most once per frame.
         const FRAME: Duration = Duration::from_millis(16);
-        let input = InputReader::spawn()?;
+        let mut input = InputReader::spawn()?;
         self.forward_engine_events();
         let mut engine = Some(self.wake.1.clone());
         // Always paint once before the steady-state loop.
@@ -82,15 +82,24 @@ impl App {
                 self.escalation = None;
                 needs_redraw = true;
             }
+            if self.native_shell() && self.keyboard_modal_open() {
+                self.invalidate_draft_bindings();
+            }
             if self.keymap_deadline().is_some_and(|at| at <= now) {
                 needs_redraw = true;
-                if let Some(exit) = self.apply_keeping_read_only_draft(|app| app.tick_keymap(now)) {
+                if let Some(exit) = self.expire_keymap(now) {
                     if let Some(state) = self.active_dialog.take() {
                         let _ = state.reply().send(None);
                     }
                     return Ok(exit);
                 }
-                self.refresh_input_completion();
+                if self.native_shell() && self.pending_login.is_some() {
+                    // Timer dispatch runs while the reader owns stdin. A
+                    // login flow needs exclusive terminal input.
+                    drop(input);
+                    self.consume_pending_login(tui);
+                    input = InputReader::spawn()?;
+                }
             }
             self.refresh_plugin_session_list_if_stale();
             if self.notification_revision() != last_notification_revision {
@@ -179,23 +188,32 @@ impl App {
                         needs_redraw = true;
                         // `Ctrl+G` suspends the terminal for an
                         // external editor, so it bypasses dispatch.
-                        if self.external_edit_key(key) {
-                            self.edit_in_external_editor(tui);
-                        } else if let Some(exit) = self.dispatch_key(key) {
+                        let exit = if self.external_edit_key(key) {
+                            let focus = self.focus;
+                            let exit = self.before_edit();
+                            if exit.is_none() && focus == self.focus && self.external_edit_key(key)
+                            {
+                                self.edit_in_external_editor(tui);
+                            }
+                            exit
+                        } else {
+                            self.dispatch_key(key)
+                        };
+                        if let Some(exit) = exit {
                             if let Some(state) = self.active_dialog.take() {
                                 let _ = state.reply().send(None);
                             }
                             return Ok(exit);
                         }
-                        // `:login` defers here: only this loop
-                        // owns the [`Tui`] it suspends.
-                        if self.consume_pending_login(tui) {
-                            needs_redraw = true;
-                        }
                     }
                     Event::Paste(text) => {
                         needs_redraw = true;
-                        self.handle_paste(&text);
+                        if let Some(exit) = self.handle_paste(&text) {
+                            if let Some(state) = self.active_dialog.take() {
+                                let _ = state.reply().send(None);
+                            }
+                            return Ok(exit);
+                        }
                     }
                     Event::Mouse(mouse) => {
                         if !matches!(mouse.kind, MouseEventKind::Moved) {
@@ -212,6 +230,9 @@ impl App {
                         buf.invalidate_all_heights();
                     }
                     _ => {}
+                }
+                if self.consume_pending_login(tui) {
+                    needs_redraw = true;
                 }
                 input.resume();
             } else if self.buffer_version() != last_buffer_version

@@ -722,7 +722,10 @@ impl App {
     /// read-only view cannot stay in Visual mode, so it starts no
     /// keyboard selection.
     pub(crate) fn enter_visual_mode(&mut self) {
-        if self.focused_read_only() {
+        if self.focused_read_only()
+            || (self.native_shell()
+                && (self.input.is_modeless() || self.input.mode() == Mode::Visual))
+        {
             return;
         }
         let anchor = {
@@ -853,6 +856,9 @@ impl App {
                 buf.block_at_screen_row(row)
             }
         };
+        if idx.is_some() {
+            self.invalidate_draft_bindings();
+        }
         self.context_menu = idx.map(|idx| ContextMenu::new(col, row, idx));
     }
 
@@ -964,7 +970,18 @@ impl App {
     /// then the keys the editor grammar handles and the two hatches.
     pub(crate) fn push_keybindings(&mut self) {
         use kage_core::keymap::Mode as KeymapMode;
-        let mut lines = vec!["key mappings (last set wins):".to_owned()];
+        let (heading, hatches) = match &self.slots {
+            #[cfg(target_os = "linux")]
+            Some(super::SlotSource::Retained { .. }) => (
+                "key mappings (user bindings take priority):",
+                "hatches (only config.stav can override these):",
+            ),
+            _ => (
+                "key mappings (last set wins):",
+                "hatches (above every layer; they yield only to init.lua or config.toml):",
+            ),
+        };
+        let mut lines = vec![heading.to_owned()];
         {
             let keymap = lock(&self.keymap);
             let entries = keymap.entries();
@@ -986,6 +1003,7 @@ impl App {
                             } => format!("action:{name}({arg})"),
                             Rhs::Action { name, arg: None } => format!("action:{name}"),
                             Rhs::Command(command) => format!(":{command}"),
+                            Rhs::Extension { id, .. } => format!("extension {id}"),
                             Rhs::Lua(_) => "lua function".to_owned(),
                             Rhs::Nop => "<Nop>".to_owned(),
                         };
@@ -1017,9 +1035,7 @@ impl App {
             lines.push(format!("  {row}"));
         }
         lines.push(String::new());
-        lines.push(
-            "hatches (above every layer; they yield only to init.lua or config.toml):".to_owned(),
-        );
+        lines.push(hatches.to_owned());
         lines.push("  ctrl+q         quit".to_owned());
         lines.push("  ctrl+c         interrupt the run, else twice to quit".to_owned());
 

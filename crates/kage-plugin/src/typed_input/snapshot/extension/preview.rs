@@ -39,6 +39,13 @@ pub struct Proposal {
 }
 
 impl Prepared {
+    /// The immutable registration checked with this exact program.
+    /// Identifies commands for an inactive keymap without granting access.
+    #[must_use]
+    pub fn registration(&self) -> &Registration {
+        &self.registration
+    }
+
     /// Check the package exactly as `check` does and retain the
     /// associated program for offline previews without rereading sources.
     ///

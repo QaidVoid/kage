@@ -57,6 +57,25 @@ pub(crate) enum CommandResult {
     ValidationError(String),
 }
 
+enum SlotSource {
+    Runtime(kage_plugin::Slots),
+    #[cfg(target_os = "linux")]
+    Retained {
+        specs: Box<kage_plugin::SlotSpecs>,
+        ui: kage_plugin::SharedUiState,
+    },
+}
+
+impl SlotSource {
+    fn ui_state(&self) -> kage_plugin::SharedUiState {
+        match self {
+            Self::Runtime(slots) => slots.ui_state(),
+            #[cfg(target_os = "linux")]
+            Self::Retained { ui, .. } => Arc::clone(ui),
+        }
+    }
+}
+
 /// What a key resolved to once the keymap and the editor grammar saw
 /// it, in the order to carry it out.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -65,6 +84,8 @@ pub(crate) enum Routed {
     Input(InputAction),
     /// A mapping's command line, run like the `:` cmdline.
     Command(String),
+    /// A checked extension shortcut that requires native invocation.
+    Extension { id: String, revision: [u8; 32] },
     /// A mapping's Lua handler, run by the worker.
     Lua(u64),
 }
@@ -884,6 +905,9 @@ pub struct App {
     keymap: kage_plugin::SharedKeymap,
     /// Pending key sequence state over [`Self::keymap`].
     sequencer: Sequencer,
+    /// Unconsumed suffix of a native sequence, in dispatch order.
+    #[cfg(target_os = "linux")]
+    replay: std::collections::VecDeque<kage_core::keymap::Key>,
     /// Status-bar widgets supplied by plugins via
     /// `kage.register_widget`. Each entry's `render(width)` runs on
     /// the plugin-refresh cadence and the resulting string is painted
@@ -979,7 +1003,7 @@ pub struct App {
     /// Slot specs from the plugin runtime, snapshotted per frame. Each
     /// frame also reports the width and editor mode back. `None` paints
     /// the default chrome.
-    slots: Option<kage_plugin::Slots>,
+    slots: Option<SlotSource>,
     /// Pending request to toggle terminal mouse capture, applied by
     /// `run` between iterations. `None` means leave the capture state
     /// as-is. The indirection exists because `run_command` can't
@@ -1172,6 +1196,8 @@ mod keys;
 mod lifecycle;
 mod overlays;
 mod plugin_sync;
+#[cfg(target_os = "linux")]
+pub mod shell;
 mod wiring;
 
 pub use acp::{AcpFeed, AcpUpdate};

@@ -256,22 +256,56 @@ impl Sequencer {
         }
     }
 
-    fn flush(&mut self, keymap: &Keymap, modes: &[Mode], steps: &mut Vec<Step>) {
+    /// Resolve only the first action. A mode or overlay change must take
+    /// effect before any remaining keys are dispatched. None means a tick.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn route_next(
+        &mut self,
+        keymap: &Keymap,
+        modes: &[Mode],
+        key: Option<Key>,
+        now: Instant,
+        replay: &mut std::collections::VecDeque<Key>,
+    ) -> Vec<Step> {
+        if let Some(key) = key {
+            self.keys.push(key);
+            if matches!(keymap.lookup(modes, &self.keys), Lookup::Prefix { .. }) {
+                return self.finish(now, Vec::new());
+            }
+        } else if self.deadline.is_none_or(|deadline| now < deadline) {
+            return Vec::new();
+        }
+        self.deadline = None;
         let keys = std::mem::take(&mut self.keys);
-        let longest = (1..=keys.len())
+        let (step, consumed) = match Self::longest(keymap, modes, &keys) {
+            Some((n, rhs)) => (Step::Fire(rhs), n),
+            None => (Step::Replay(vec![keys[0]]), 1),
+        };
+        for &key in keys[consumed..].iter().rev() {
+            replay.push_front(key);
+        }
+        vec![step]
+    }
+
+    fn longest(keymap: &Keymap, modes: &[Mode], keys: &[Key]) -> Option<(usize, Rhs)> {
+        (1..=keys.len())
             .rev()
             .find_map(|n| match keymap.lookup(modes, &keys[..n]) {
                 Lookup::Exact(mapping)
                 | Lookup::Prefix {
                     exact: Some(mapping),
-                } => Some((n, mapping)),
+                } => Some((n, mapping.rhs.clone())),
                 _ => None,
-            });
-        let Some((n, mapping)) = longest else {
+            })
+    }
+
+    fn flush(&mut self, keymap: &Keymap, modes: &[Mode], steps: &mut Vec<Step>) {
+        let keys = std::mem::take(&mut self.keys);
+        let Some((n, rhs)) = Self::longest(keymap, modes, &keys) else {
             steps.push(Step::Replay(keys));
             return;
         };
-        steps.push(Step::Fire(mapping.rhs.clone()));
+        steps.push(Step::Fire(rhs));
         for &key in &keys[n..] {
             self.push(keymap, modes, key, steps);
         }

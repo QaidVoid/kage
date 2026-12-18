@@ -77,11 +77,15 @@ impl App {
     /// Snapshot the slot specs for one frame and report the frame's
     /// width and editor mode to the plugin runtime.
     pub(crate) fn slot_frame(&self, width: u16) -> kage_plugin::SlotSpecs {
-        let Some(slots) = &self.slots else {
-            return kage_plugin::SlotSpecs::default();
-        };
-        slots.report(width, mode_label(self.input.mode()));
-        slots.specs()
+        match &self.slots {
+            None => kage_plugin::SlotSpecs::default(),
+            Some(super::SlotSource::Runtime(slots)) => {
+                slots.report(width, mode_label(self.input.mode()));
+                slots.specs()
+            }
+            #[cfg(target_os = "linux")]
+            Some(super::SlotSource::Retained { specs, .. }) => (**specs).clone(),
+        }
     }
 
     /// The hint for an armed quit or rewind, when one is live: the
@@ -264,7 +268,7 @@ impl App {
     }
 
     /// The key that runs `action` in the current editing state, as
-    /// `ctrl+p`. A mapping from `init.lua` or `config.toml` wins over
+    /// `ctrl+p`. An explicit user mapping wins over
     /// the defaults. Cached per keymap generation and editing state.
     pub(crate) fn key_label(&mut self, action: &'static str) -> Option<String> {
         let keymap = lock(&self.keymap);
@@ -288,7 +292,7 @@ impl App {
         let label = entries
             .iter()
             .filter(runs)
-            .find(|e| e.mapping.user_owned())
+            .find(|e| self.authored_mapping(e.mapping))
             .or_else(|| entries.iter().find(runs))
             .map(|e| crate::keymap::key_labels(e.lhs));
         self.key_labels.labels.push((action, label.clone()));

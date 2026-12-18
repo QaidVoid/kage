@@ -367,6 +367,12 @@ impl App {
     /// gesture.
     pub(crate) fn handle_mouse_event(&mut self, mouse: ratatui::crossterm::event::MouseEvent) {
         use ratatui::crossterm::event::MouseButton;
+        if matches!(mouse.kind, MouseEventKind::Down(_))
+            && self.native_shell()
+            && (self.keyboard_modal_open() || self.input.mode() != Mode::Insert)
+        {
+            self.sequencer.clear();
+        }
         self.toast_pointer = Some(ratatui::layout::Position::new(mouse.column, mouse.row));
         self.sync_toast_hover();
         if self.modal_open() {
@@ -505,15 +511,21 @@ impl App {
             // status clicks leave focus alone.
             self.screen_selection = None;
             self.mouse_drag_anchor = None;
-            if row >= area_y.saturating_add(area_height) {
-                self.input.set_focused_pane(Pane::Input);
+            if row >= area_y.saturating_add(area_height) && self.input.set_focused_pane(Pane::Input)
+            {
+                drop(buf);
+                self.invalidate_draft_bindings();
             }
             return;
         }
         // Modeless typing always goes to the input, so only vim mode
         // moves keyboard focus to the buffer on a click.
-        if !self.input.is_modeless() {
-            self.input.set_focused_pane(Pane::Buffer);
+        if !self.input.is_modeless()
+            && self.input.set_focused_pane(Pane::Buffer)
+            && self.native_shell()
+        {
+            self.sequencer.clear();
+            self.input_completion = None;
         }
         let vrow = buf
             .last_virtual_top()
@@ -656,7 +668,8 @@ impl App {
 
     /// Apply a key directly without going through crossterm. Used by
     /// tests and by external command handlers that want to
-    /// drive the modal state machine programmatically.
+    /// drive the modal state machine programmatically. Native shells
+    /// accept only press events, as in the terminal loop.
     pub fn handle_key(&mut self, key: ratatui::crossterm::event::KeyEvent) -> Option<AppExit> {
         self.dispatch_key(key)
     }

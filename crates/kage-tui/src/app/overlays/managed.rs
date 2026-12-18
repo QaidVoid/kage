@@ -35,6 +35,7 @@ impl App {
                 })
                 .map(|theme| theme.name.clone()),
         );
+        self.invalidate_draft_bindings();
         self.settings_overlay = Some(crate::overlay::SettingsOverlay::new(&store, themes));
         Ok(())
     }
@@ -95,10 +96,15 @@ impl App {
         }
         let origins = inspection.save_options(&edits)?;
         let mut shadowed = Vec::new();
+        let mut reload_theme = false;
         for (edit, origin) in edits.iter().zip(origins) {
             let (def, value) = edit.parts();
             if origin != Origin::Managed {
                 shadowed.push(def.name);
+                continue;
+            }
+            if self.native_shell() && matches!(def.name, "theme" | "theme_dark" | "theme_light") {
+                reload_theme = true;
                 continue;
             }
             if def.live || def.name == "thinking_level" {
@@ -115,6 +121,9 @@ impl App {
                     "settings: saved but could not send the thinking level to this session",
                 );
             }
+        }
+        if reload_theme {
+            self.notify("Reload the checked settings to apply the saved theme.");
         }
         if shadowed.is_empty() {
             self.notify("settings saved");

@@ -41,6 +41,10 @@ impl App {
                     self.push_error("theme set: usage `/theme set <name>`");
                     return;
                 }
+                if self.native_shell() {
+                    self.push_error("Live theme changes are unavailable. Update the checked settings and reload.");
+                    return;
+                }
                 self.set_option("theme", OptionValue::Str(sub_rest.to_owned()));
             }
             other => {
@@ -101,7 +105,7 @@ impl App {
                 self.toast_position =
                     crate::view::toast::ToastPosition::parse(position).unwrap_or_default();
             }
-            ("editor", OptionValue::Str(editor)) => self.input.set_modeless(editor == "modeless"),
+            ("editor", OptionValue::Str(editor)) => self.set_editor_modeless(editor == "modeless"),
             ("timeoutlen", OptionValue::Int(ms)) => {
                 let ms = u64::try_from(*ms).unwrap_or_default();
                 self.sequencer.set_timeout(Duration::from_millis(ms));
@@ -185,7 +189,19 @@ impl App {
     /// except on a read-only view, which has no input to receive it.
     /// A path that looks like an image but fails to load surfaces the
     /// error rather than silently pasting the path.
-    pub(crate) fn handle_paste(&mut self, text: &str) {
+    pub(crate) fn handle_paste(&mut self, text: &str) -> Option<AppExit> {
+        let focus = self.focus;
+        let exit = self.before_edit();
+        if exit.is_none() && focus == self.focus {
+            self.paste_on_surface(text);
+            if self.native_shell() && !self.keyboard_modal_open() {
+                self.refresh_input_completion();
+            }
+        }
+        exit
+    }
+
+    fn paste_on_surface(&mut self, text: &str) {
         if let Some(panel) = self.approval_panel.as_mut() {
             panel.paste(text);
             return;
@@ -265,6 +281,7 @@ impl App {
     /// them from the prompt rather than let the provider fail.
     fn attach(&mut self, att: crate::image::AttachedImage) {
         let note = att.placeholder();
+        self.invalidate_draft_bindings();
         self.input.attach_image(att);
         let text_only = self.session_usage.as_ref().and_then(|usage| {
             let usage = lock(usage);
@@ -686,6 +703,14 @@ impl App {
         &mut self,
         key: ratatui::crossterm::event::KeyEvent,
     ) -> Option<AppExit> {
+        if self.native_shell() {
+            if key.code == ratatui::crossterm::event::KeyCode::Esc {
+                self.settings_overlay = None;
+            } else {
+                self.push_error("Use the managed settings host to edit these settings.");
+            }
+            return None;
+        }
         let overlay = self.settings_overlay.as_mut()?;
         match crate::overlay::OverlayWidget::handle_key(overlay, key) {
             OverlayAction::Stay | OverlayAction::PropagateKey => {
@@ -760,6 +785,10 @@ impl App {
 
     /// Open the `/settings` dialog over the current option values.
     pub(crate) fn open_settings(&mut self) {
+        if self.native_shell() {
+            self.push_error("Settings require a managed writer in this session.");
+            return;
+        }
         let themes = crate::theme::Theme::available_names(self.themes_dir.as_deref());
         self.settings_overlay = Some(SettingsOverlay::new(&lock(&self.options), themes));
     }

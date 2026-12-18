@@ -1,6 +1,8 @@
 //! Check host-selected typed documents without activating them or looking up packages.
 
 pub mod api;
+#[cfg(target_os = "linux")]
+pub mod inventory;
 pub mod settings;
 
 #[cfg(target_os = "linux")]

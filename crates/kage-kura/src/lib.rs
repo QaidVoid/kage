@@ -13,13 +13,16 @@
 //! The client never grants capabilities. An install reports what the
 //! package declares, and the host asks the user.
 
+mod cache;
 pub mod index;
 mod install;
 pub mod lock;
 pub mod transport;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
+
+use cache::Cache;
 
 pub use index::{FileEntry, Index, Package, Release};
 pub use install::{Installed, Kind, PluginStatus, remove, status};
@@ -144,48 +147,41 @@ impl Registry {
     /// The registry cannot be reached and nothing is cached, or the
     /// index does not parse.
     pub fn index(&self, refresh: bool) -> Result<Fetched, Error> {
-        let cache = self.cache_paths();
-        let cached = cache.as_ref().and_then(|(body, etag)| {
-            let bytes = std::fs::read(body).ok()?;
-            let index = Index::parse(&bytes).ok()?;
-            let age = std::fs::metadata(body)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|at| SystemTime::now().duration_since(at).ok())
-                .unwrap_or(Duration::MAX);
-            let etag = std::fs::read_to_string(etag).ok();
-            Some((index, age, etag))
-        });
-        if let Some((index, age, _)) = &cached
-            && !refresh
-            && *age < INDEX_TTL
+        let cache = self
+            .cache_dir
+            .as_deref()
+            .map(|dir| Cache::new(dir, &self.url));
+        let cached = cache.as_ref().and_then(Cache::read);
+        if !refresh
+            && let Some(entry) = &cached
+            && entry.age < INDEX_TTL
         {
             return Ok(Fetched {
-                index: index.clone(),
+                index: entry.index.clone(),
                 stale: None,
             });
         }
-        let etag = cached.as_ref().and_then(|(_, _, etag)| etag.as_deref());
+        let etag = cached.as_ref().and_then(|entry| entry.etag.as_deref());
         match self.transport.get(&self.url, etag, INDEX_MAX_BYTES) {
             Ok(Reply::NotModified) => {
-                let (index, ..) = cached.ok_or_else(|| {
+                let entry = cached.filter(|e| e.etag.is_some()).ok_or_else(|| {
                     Error::Index("the registry answered 304 to an unconditional request".into())
                 })?;
-                if let Some((body, _)) = &cache {
-                    touch(body);
-                }
-                Ok(Fetched { index, stale: None })
+                Ok(Fetched {
+                    index: entry.revalidated(),
+                    stale: None,
+                })
             }
             Ok(Reply::Body { bytes, etag }) => {
                 let index = Index::parse(&bytes)?;
-                if let Some((body, etag_path)) = &cache {
-                    store_cache(body, etag_path, &bytes, etag.as_deref());
+                if let Some(cache) = cache {
+                    cache.store(&bytes, etag);
                 }
                 Ok(Fetched { index, stale: None })
             }
             Err(err) => match cached {
-                Some((index, ..)) => Ok(Fetched {
-                    index,
+                Some(entry) => Ok(Fetched {
+                    index: entry.index,
                     stale: Some(err),
                 }),
                 None => Err(Error::Network(err)),
@@ -219,89 +215,5 @@ impl Registry {
             release,
             force,
         )
-    }
-
-    /// The index body and etag files, named after the URL so two
-    /// registries never share a cache.
-    fn cache_paths(&self) -> Option<(PathBuf, PathBuf)> {
-        let dir = self.cache_dir.as_ref()?;
-        let key = &lock::sha256_hex(self.url.as_bytes())[..16];
-        Some((
-            dir.join(format!("{key}.json")),
-            dir.join(format!("{key}.etag")),
-        ))
-    }
-}
-
-/// Marks a revalidated cache as fresh again. A failure only means the
-/// next read revalidates once more.
-fn touch(path: &Path) {
-    if let Ok(file) = std::fs::File::options().append(true).open(path) {
-        let _ = file.set_modified(SystemTime::now());
-    }
-}
-
-/// Stores a fetched index. The cache is an optimization, so a failure to
-/// write it is not an error. The body and its entity tag are written as
-/// a pair: when either write fails, both are removed so a later
-/// conditional request cannot pair a stale body with a fresh validator.
-fn store_cache(body: &Path, etag_path: &Path, bytes: &[u8], etag: Option<&str>) {
-    if let Some(dir) = body.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let body_written = kage_core::fsutil::atomic_write(body, bytes).is_ok();
-    let etag_written = body_written
-        && match etag {
-            Some(etag) => kage_core::fsutil::atomic_write(etag_path, etag.as_bytes()).is_ok(),
-            None => match std::fs::remove_file(etag_path) {
-                Ok(()) => true,
-                Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-            },
-        };
-    if !etag_written {
-        let _ = std::fs::remove_file(body);
-        let _ = std::fs::remove_file(etag_path);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::store_cache;
-
-    #[test]
-    fn a_body_and_its_etag_are_written_together() {
-        let dir = tempfile::tempdir().unwrap();
-        let body = dir.path().join("index.json");
-        let etag = dir.path().join("index.etag");
-
-        store_cache(&body, &etag, b"{}", Some("\"v1\""));
-
-        assert_eq!(std::fs::read(&body).unwrap(), b"{}");
-        assert_eq!(std::fs::read_to_string(&etag).unwrap(), "\"v1\"");
-    }
-
-    #[test]
-    fn a_failed_etag_write_removes_the_new_body() {
-        let dir = tempfile::tempdir().unwrap();
-        let body = dir.path().join("index.json");
-        let etag = dir.path().join("index.etag");
-        std::fs::create_dir(&etag).unwrap();
-
-        store_cache(&body, &etag, b"{}", Some("\"v1\""));
-
-        assert!(!body.exists(), "a body must not outlive its failed etag");
-    }
-
-    #[test]
-    fn a_failed_body_write_removes_the_old_etag() {
-        let dir = tempfile::tempdir().unwrap();
-        let body = dir.path().join("index.json");
-        let etag = dir.path().join("index.etag");
-        std::fs::write(&etag, "\"old\"").unwrap();
-        std::fs::create_dir(&body).unwrap();
-
-        store_cache(&body, &etag, b"{}", Some("\"new\""));
-
-        assert!(!etag.exists(), "an etag must not outlive its failed body");
     }
 }

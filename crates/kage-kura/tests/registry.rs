@@ -880,3 +880,154 @@ fn a_failed_lock_save_restores_a_forced_over_script() {
         "nothing was installed"
     );
 }
+
+fn empty_release(commit: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({"schema":1,"base":BASE,"commit":commit,"packages":{}}))
+        .unwrap()
+}
+
+#[test]
+fn a_partial_cache_publication_cannot_validate_another_index() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    *fake.index.lock().unwrap() = Some((empty_release("published"), "old".into()));
+    let client = Registry::with_transport(INDEX_URL, Some(root.path().into()), Box::new(fake));
+    assert_eq!(client.index(true).unwrap().index.commit, "published");
+    let key = &sha(INDEX_URL.as_bytes())[..16];
+    std::fs::write(
+        root.path().join(format!("{key}.json")),
+        empty_release("unconfirmed"),
+    )
+    .unwrap();
+    assert_eq!(client.index(true).unwrap().index.commit, "published");
+}
+
+#[test]
+fn revalidating_an_index_cannot_refresh_its_replacement() {
+    struct Replace(std::path::PathBuf);
+    impl Transport for Replace {
+        fn get(&self, url: &str, tag: Option<&str>, _: u64) -> Result<Reply, String> {
+            assert_eq!(tag, Some("one"));
+            let next = Fake::default();
+            *next.index.lock().unwrap() = Some((empty_release("replacement"), "two".into()));
+            Registry::with_transport(url, Some(self.0.clone()), Box::new(next))
+                .index(true)
+                .unwrap();
+            for entry in std::fs::read_dir(&self.0).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_file() {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(path)
+                        .unwrap()
+                        .set_modified(std::time::UNIX_EPOCH)
+                        .unwrap();
+                }
+            }
+            Ok(Reply::NotModified)
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    *fake.index.lock().unwrap() = Some((empty_release("first"), "one".into()));
+    let client =
+        Registry::with_transport(INDEX_URL, Some(root.path().into()), Box::new(fake.clone()));
+    client.index(true).unwrap();
+    let slow = Registry::with_transport(
+        INDEX_URL,
+        Some(root.path().into()),
+        Box::new(Replace(root.path().into())),
+    );
+    slow.index(true).unwrap();
+    *fake.down.lock().unwrap() = true;
+    let fetched = client.index(false).unwrap();
+    assert_eq!(fetched.index.commit, "replacement");
+    assert!(
+        fetched.stale.is_some(),
+        "the old 304 refreshed the unrelated replacement"
+    );
+}
+
+#[test]
+fn a_legacy_cache_has_no_authority_to_revalidate_but_survives_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let key = &sha(INDEX_URL.as_bytes())[..16];
+    std::fs::write(
+        root.path().join(format!("{key}.json")),
+        empty_release("legacy"),
+    )
+    .unwrap();
+    std::fs::write(root.path().join(format!("{key}.etag")), "mismatched").unwrap();
+    let fake = Fake::default();
+    *fake.down.lock().unwrap() = true;
+    let client = registry(&fake, Some(root.path()));
+    let stale = client.index(false).unwrap();
+    assert_eq!(stale.index.commit, "legacy");
+    assert!(stale.stale.is_some());
+    *fake.down.lock().unwrap() = false;
+    *fake.index.lock().unwrap() = Some((empty_release("fresh"), "mismatched".into()));
+    assert_eq!(client.index(false).unwrap().index.commit, "fresh");
+    assert!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, tag)| tag.is_none())
+    );
+}
+
+#[test]
+fn a_response_without_a_tag_retires_the_old_validator() {
+    struct Untagged;
+    impl Transport for Untagged {
+        fn get(&self, _: &str, tag: Option<&str>, _: u64) -> Result<Reply, String> {
+            if tag.is_some() {
+                Ok(Reply::Body {
+                    bytes: empty_release("untagged"),
+                    etag: None,
+                })
+            } else {
+                Ok(Reply::NotModified)
+            }
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    *fake.index.lock().unwrap() = Some((empty_release("first"), "tag".into()));
+    let client = registry(&fake, Some(root.path()));
+    client.index(false).unwrap();
+    let change = Registry::with_transport(INDEX_URL, Some(root.path().into()), Box::new(Untagged));
+    assert_eq!(change.index(true).unwrap().index.commit, "untagged");
+    assert!(matches!(change.index(true), Err(Error::Index(_))));
+    assert_eq!(client.index(false).unwrap().index.commit, "untagged");
+    assert_eq!(client.index(true).unwrap().index.commit, "first");
+    assert_eq!(fake.calls.lock().unwrap().last().unwrap().1, None);
+}
+
+#[test]
+fn a_cache_publication_error_keeps_the_response_and_other_registry_intact() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Fake::default();
+    *fake.index.lock().unwrap() = Some((empty_release("first"), "one".into()));
+    let first = registry(&fake, Some(root.path()));
+    first.index(false).unwrap();
+    let second = Registry::with_transport(
+        "https://other.invalid/",
+        Some(root.path().into()),
+        Box::new(fake.clone()),
+    );
+    assert!(matches!(second.index(false), Err(Error::Network(_))));
+    let invalid = root.path().join("file");
+    std::fs::write(&invalid, b"keep").unwrap();
+    *fake.index.lock().unwrap() = Some((empty_release("second"), "two".into()));
+    assert_eq!(
+        registry(&fake, Some(&invalid))
+            .index(true)
+            .unwrap()
+            .index
+            .commit,
+        "second"
+    );
+    assert_eq!(std::fs::read(&invalid).unwrap(), b"keep");
+    assert_eq!(first.index(false).unwrap().index.commit, "first");
+}

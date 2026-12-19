@@ -17,6 +17,11 @@ Both read the registry's index, cached for an hour in
 `~/.cache/kage/kura/`. `--refresh` fetches it again. When the registry
 cannot be reached, a cached index stands in and kage says so.
 
+Each registry URL has its own cache file. A refresh saves the index and
+its validator together. If a previous version of kage cached them in
+separate files, kage keeps the old index available offline and requests
+a fresh copy on the next connection.
+
 ## installing
 
 ```sh

@@ -10,5 +10,6 @@
 //! The types live in [`schema`] and are re-exported at the crate root.
 
 pub mod schema;
+pub mod services;
 
 pub use schema::*;

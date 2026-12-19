@@ -1211,6 +1211,7 @@ impl Agent for CliAcpAgent {
             auth_methods: vec![],
             meta: Some(AgentMeta {
                 kage: Some(KageAgentInfo {
+                    services: None,
                     cwd: std::env::current_dir()
                         .ok()
                         .map(|dir| dir.display().to_string()),

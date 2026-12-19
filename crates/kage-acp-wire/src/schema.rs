@@ -77,6 +77,14 @@ pub struct ClientMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KageClientCapabilities {
+    /// Optional versioned services for this connection. Missing or
+    /// incompatible offers do not affect base ACP.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::services::read_offer"
+    )]
+    pub services: Option<crate::services::Offer>,
     /// How tools without a `[permissions]` rule are judged. Unset means
     /// [`UnconfiguredTools::Ask`], the editor default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,6 +281,14 @@ pub struct AgentMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KageAgentInfo {
+    /// Optional versioned services for this connection. Missing or
+    /// incompatible offers do not affect base ACP.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::services::read_offer"
+    )]
+    pub services: Option<crate::services::Offer>,
     /// The directory a session opened with an empty `cwd` runs in: the
     /// server's working directory. A client that knows no directory of
     /// its own, such as a browser, names its sessions' project by it.
@@ -3799,6 +3815,7 @@ mod tests {
         let caps = ClientCapabilities {
             meta: Some(ClientMeta {
                 kage: Some(KageClientCapabilities {
+                    services: None,
                     unconfigured_tools: Some(UnconfiguredTools::Allow),
                     plugin_host: false,
                     attempt_output: false,

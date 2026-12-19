@@ -338,6 +338,36 @@ pub(crate) fn relay(stream: &UnixStream) -> ExitCode {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_connected_host_requires_the_exact_local_version_before_negotiation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let publish = |version: &str| {
+            let record = crate::shared_host::Record {
+                pid: std::process::id(),
+                version: version.to_owned(),
+                protocol: crate::shared_host::PROTOCOL,
+                socket: dir.path().join(SOCKET),
+                started: chrono::Utc::now(),
+                web_active: None,
+                web_error: None,
+            };
+            fs::write(
+                dir.path().join(crate::shared_host::RECORD),
+                serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+        };
+        let ours = kage_core::build::version();
+        let other = format!("{ours}-other");
+        publish(&other);
+        assert!(
+            matches!(check_version(dir.path(),&stream,None),Err(Unavailable::Version(v)) if v==other)
+        );
+        publish(ours);
+        assert!(check_version(dir.path(), &stream, None).is_ok());
+    }
+
     fn exited(code: &str) -> Child {
         let mut child = Command::new("sh").args(["-c", code]).spawn().unwrap();
         child.wait().unwrap();

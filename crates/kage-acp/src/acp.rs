@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use kage_acp_wire as wire;
+pub use kage_acp_wire::services;
 
 pub use kage_acp_wire::schema::{
     UiAttachRequest, UiCommand, UiCommandArg, UiCommandRequest, UiDialogRequest, UiKeymapRequest,

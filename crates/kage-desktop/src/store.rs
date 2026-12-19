@@ -1127,6 +1127,7 @@ impl Store {
                 // a rule run, and configured asks and MCP tools ask.
                 meta: Some(kage_client::wire::ClientMeta {
                     kage: Some(kage_client::wire::KageClientCapabilities {
+                        services: None,
                         unconfigured_tools: Some(kage_client::wire::UnconfiguredTools::Allow),
                         plugin_host: false,
                         attempt_output: true,

@@ -240,12 +240,16 @@ impl AuthStore {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("auth: mkdir {}: {err}", parent.display()))?;
         }
+        kage_core::fsutil::atomic_write_private(path, &self.encoded()?)
+            .map_err(|err| format!("auth: write {}: {err}", path.display()))
+    }
+
+    /// Encode the current private on-disk format. Never send these bytes
+    /// through the client protocol.
+    pub(crate) fn encoded(&self) -> Result<Vec<u8>, String> {
         let mut bumped = self.clone();
         bumped.version = FORMAT_VERSION;
-        let raw =
-            serde_json::to_string_pretty(&bumped).map_err(|e| format!("auth: encode: {e}"))?;
-        kage_core::fsutil::atomic_write_private(path, raw.as_bytes())
-            .map_err(|err| format!("auth: write {}: {err}", path.display()))
+        serde_json::to_vec_pretty(&bumped).map_err(|e| format!("auth: encode: {e}"))
     }
 
     /// Apply `change` to the store at `path` under the store's

@@ -43,7 +43,7 @@ pub fn slashed(path: &Path) -> String {
 /// - An existing target's permissions could not be preserved.
 /// - A symbolic link chain is longer than [`MAX_SYMLINK_HOPS`].
 pub fn atomic_write(target: &Path, content: &[u8]) -> io::Result<()> {
-    write_via_temp(target, content, false)
+    write_via_temp(target, content, WriteMode::Preserve)
 }
 
 /// Like [`atomic_write`], for files holding secrets.
@@ -60,11 +60,53 @@ pub fn atomic_write(target: &Path, content: &[u8]) -> io::Result<()> {
 ///
 /// Same as [`atomic_write`].
 pub fn atomic_write_private(target: &Path, content: &[u8]) -> io::Result<()> {
-    write_via_temp(target, content, true)
+    write_via_temp(target, content, WriteMode::Private)
 }
 
-fn write_via_temp(target: &Path, content: &[u8], private: bool) -> io::Result<()> {
-    let target = resolve_symlinks(target)?;
+/// Publish private bytes at a host-resolved directory entry without a
+/// second symlink resolution. The caller must pin and verify the directory.
+/// A symbolic link in the final component is replaced, never followed.
+///
+/// # Errors
+///
+/// Returns any temporary file creation, writing, syncing or rename failure.
+#[cfg(target_os = "linux")]
+pub fn atomic_write_private_entry(target: &Path, content: &[u8]) -> io::Result<()> {
+    write_entry(target, content, WriteMode::PinnedPrivate)
+}
+
+/// Enforce owner access even when the process umask removes owner bits.
+/// Only use this with a file just created exclusively in a trusted directory.
+///
+/// # Errors
+///
+/// Fails if the descriptor cannot be set to or verified as mode 0600.
+#[cfg(target_os = "linux")]
+pub fn set_new_file_private(file: &fs::File) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    if file.metadata()?.permissions().mode() & 0o7777 != 0o600 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "private mode unavailable",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum WriteMode {
+    Preserve,
+    Private,
+    #[cfg(target_os = "linux")]
+    PinnedPrivate,
+}
+
+fn write_via_temp(target: &Path, content: &[u8], mode: WriteMode) -> io::Result<()> {
+    write_entry(&resolve_symlinks(target)?, content, mode)
+}
+
+fn write_entry(target: &Path, content: &[u8], mode: WriteMode) -> io::Result<()> {
     if target.parent().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -72,8 +114,9 @@ fn write_via_temp(target: &Path, content: &[u8], private: bool) -> io::Result<()
         ));
     }
 
-    let (mut file, temp) = create_temp(&target, private)?;
-    let result = fill_and_replace(&mut file, &temp, &target, content, private);
+    let private = !matches!(mode, WriteMode::Preserve);
+    let (mut file, temp) = create_temp(target, private)?;
+    let result = fill_and_replace(&mut file, &temp, target, content, mode);
     drop(file);
     if result.is_err() {
         let _ = fs::remove_file(&temp);
@@ -146,11 +189,17 @@ fn fill_and_replace(
     temp: &Path,
     target: &Path,
     content: &[u8],
-    private: bool,
+    mode: WriteMode,
 ) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if matches!(mode, WriteMode::PinnedPrivate) {
+        set_new_file_private(file)?;
+    }
     file.write_all(content)?;
     file.sync_all()?;
-    if !private && let Ok(meta) = fs::metadata(target) {
+    if matches!(mode, WriteMode::Preserve)
+        && let Ok(meta) = fs::metadata(target)
+    {
         fs::set_permissions(temp, meta.permissions())?;
     }
     replace_file(temp, target)?;

@@ -2121,6 +2121,7 @@ impl Pump {
         let capabilities = ClientCapabilities {
             meta: Some(ClientMeta {
                 kage: Some(KageClientCapabilities {
+                    services: None,
                     // Built-in tools run without asking, like the
                     // engine path of a default configuration.
                     unconfigured_tools: Some(UnconfiguredTools::Allow),

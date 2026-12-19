@@ -3,6 +3,16 @@
 //! validates one and writes it into the user `config.toml`, keeping
 //! the file's comments and layout.
 
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "host services remain inactive until the coordinated switch"
+    )
+)]
+mod services;
+
 use kage_acp::acp::{OptionEntry, OptionSetRequest, OptionsResponse};
 use kage_core::config::Config;
 use kage_core::options::{
@@ -61,12 +71,8 @@ pub(super) fn set(path: &std::path::Path, req: &OptionSetRequest) -> Result<(), 
 }
 
 /// Internal option mutation against the same inspection used for review.
-/// The next wire schema will carry the winning origin to the client.
+/// The negotiated service projects the winning origin for the client.
 #[cfg(target_os = "linux")]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "managed writes await wire negotiation")
-)]
 fn set_managed(
     inspection: &kage_plugin::typed_input::settings::managed::writer::Inspection<'_>,
     req: &OptionSetRequest,

@@ -49,6 +49,10 @@ script of the same name, a package you put there yourself, or an
 installed package you edited. A package that is a symlink, such as a
 checkout you are developing, is never replaced.
 
+Installation requires filesystem support for moving a package without
+overwriting a new occupant. If a move fails, check the reported backup
+paths before retrying.
+
 A running TUI loads the new package on its own. Other sessions load it
 when they next start.
 
@@ -85,9 +89,19 @@ kage plugin update web          # just web
 `list` shows each plugin's kind, version and source (`kura` or
 `local`), and flags one that is disabled, has an update, was yanked,
 was edited since it was installed, or came from a different registry
-than the one configured now. `update` skips an edited package unless
-you pass `--force`, which discards your edits. When a release you have
-is yanked, `update` says why and how to move off it.
+than the one configured now. If your release is yanked, `update` says
+why and how to move off it.
+
+Close editors before updating. Unless you pass `--force` to discard
+local edits, kage checks the package before and after download and
+again after moving it aside. An incomplete scan or a detected edit
+stops replacement. If the old package cannot be restored, the error
+gives its recovery location.
+
+After publication, a non-forced update checks the old files one last
+time before deleting them. If it detects late edits, it keeps the new
+installation and reports where to recover the edits. Writes after a
+file's final check can still be lost.
 
 ## turning plugins off
 

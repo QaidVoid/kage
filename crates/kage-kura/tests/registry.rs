@@ -1031,3 +1031,85 @@ fn a_cache_publication_error_keeps_the_response_and_other_registry_intact() {
     assert_eq!(std::fs::read(&invalid).unwrap(), b"keep");
     assert_eq!(first.index(false).unwrap().index.commit, "first");
 }
+
+#[test]
+fn edits_and_additions_during_a_download_survive_a_nonforced_update() {
+    use std::sync::mpsc::{SyncSender, sync_channel};
+    struct Paused {
+        inner: Fake,
+        start: Mutex<Option<SyncSender<SyncSender<()>>>>,
+    }
+    impl Transport for Paused {
+        fn get(&self, url: &str, etag: Option<&str>, limit: u64) -> Result<Reply, String> {
+            if let Some(start) = self.start.lock().unwrap().take() {
+                let (resume, wait) = sync_channel(0);
+                start.send(resume).unwrap();
+                wait.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            self.inner.get(url, etag, limit)
+        }
+    }
+    for file in ["init.lua", "notes.txt"] {
+        let fake = Fake::default();
+        let old = web(&fake, "0.1.0", 'a', None);
+        let new = web(&fake, "0.2.0", 'b', None);
+        let index = index(vec![("web", vec![new.clone(), old.clone()])]);
+        let plugins = tempfile::tempdir().unwrap();
+        let dir = plugins.path();
+        registry(&fake, None)
+            .install(dir, &index, "web", &old, false)
+            .unwrap();
+        let lock = std::fs::read(dir.join(LOCK_FILE)).unwrap();
+        let (start, waiting) = sync_channel(0);
+        let paused = Registry::with_transport(
+            INDEX_URL,
+            None,
+            Box::new(Paused {
+                inner: fake,
+                start: Mutex::new(Some(start)),
+            }),
+        );
+        let edit = dir.join("web").join(file);
+        let result = std::thread::scope(|scope| {
+            let update = scope.spawn(|| paused.install(dir, &index, "web", &new, false));
+            let resume = waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+            std::fs::write(&edit, "local edit").unwrap();
+            resume.send(()).unwrap();
+            update.join().unwrap()
+        });
+        assert!(matches!(result, Err(Error::Conflict(_))), "{result:?}");
+        assert_eq!(std::fs::read(&edit).unwrap(), b"local edit");
+        assert_eq!(std::fs::read(dir.join(LOCK_FILE)).unwrap(), lock);
+    }
+}
+
+#[test]
+fn a_failed_staging_write_does_not_block_retry() {
+    let fake = Fake::default();
+    let toml = manifest("web", "1.0.0", 3, &[]);
+    let bad = release(
+        &fake,
+        "web",
+        "1.0.0",
+        'a',
+        &[
+            ("plugin.toml", &toml),
+            ("init.lua", ""),
+            ("lua/a.lua", ""),
+            ("lua/a.lua/b.lua", ""),
+        ],
+        &[],
+    );
+    let good = pkg(&fake, "web", "2.0.0", 'b');
+    let index = index(vec![("web", vec![good.clone(), bad.clone()])]);
+    let dir = tempfile::tempdir().unwrap();
+    let client = registry(&fake, None);
+    assert!(
+        client
+            .install(dir.path(), &index, "web", &bad, false)
+            .is_err()
+    );
+    client
+        .install(dir.path(), &index, "web", &good, false)
+        .unwrap();
+}

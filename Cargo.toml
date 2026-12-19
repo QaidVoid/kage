@@ -85,6 +85,7 @@ semver = { version = "1.0.28", features = ["serde"] }
 same-file = "1.0.6"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 rusqlite = { version = "0.43", features = ["backup", "bundled"] }
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 serde_json = { version = "1.0.151", features = ["preserve_order", "raw_value"] }
 sha2 = "0.11.0"
 signal-hook = "0.4.4"

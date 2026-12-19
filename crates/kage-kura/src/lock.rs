@@ -119,18 +119,27 @@ impl Lock {
 impl Locked {
     /// The entries of the package at `dir` that differ from what was
     /// installed: changed or missing files, and anything added under
-    /// `dir` that the install did not create.
+    /// `dir` that the install did not create. An incomplete scan is always
+    /// reported as a change, even if every file checked so far matched.
     #[must_use]
     pub fn changed_files(&self, dir: &Path) -> Vec<String> {
-        let mut changed: Vec<String> = self
-            .files
-            .iter()
-            .filter(|(path, sha)| sha256_of(&dir.join(path)).as_deref() != Some(sha.as_str()))
-            .map(|(path, _)| path.clone())
-            .collect();
+        let Ok(actual) = package_entries(dir) else {
+            return vec!["<incomplete directory scan>".to_owned()];
+        };
+        let mut changed = Vec::new();
+        for (path, sha) in &self.files {
+            if actual.binary_search(path).is_err()
+                || sha256_of(&dir.join(path)).as_ref() != Some(sha)
+            {
+                changed.push(path.clone());
+            }
+        }
         let owned = self.owned_directories();
-        for path in package_entries(dir) {
-            if !self.files.contains_key(&path) && !owned.contains(&path) {
+        for path in actual {
+            if !self.files.contains_key(&path)
+                && (!owned.contains(&path)
+                    || !dir.join(&path).symlink_metadata().is_ok_and(|m| m.is_dir()))
+            {
                 changed.push(path);
             }
         }
@@ -155,6 +164,9 @@ impl Locked {
 
 /// The sha256 of the file at `path`, lowercase hex.
 pub(crate) fn sha256_of(path: &Path) -> Option<String> {
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
     std::fs::read(path).ok().map(|bytes| sha256_hex(&bytes))
 }
 
@@ -166,45 +178,46 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 /// Every entry under `dir`, relative to it, with `/` separators. A
 /// symlinked directory is not followed, so a cycle cannot hang the
 /// scan, and the link itself is reported.
-pub(crate) fn package_entries(dir: &Path) -> Vec<String> {
+fn package_entries(dir: &Path) -> std::io::Result<Vec<String>> {
     let mut out = Vec::new();
     let mut visited = HashSet::new();
     let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
     while let Some(next) = stack.pop() {
-        let Ok(canonical) = std::fs::canonicalize(&next) else {
-            continue;
-        };
-        if !visited.insert(canonical) {
-            continue;
+        if !next.symlink_metadata()?.is_dir() || !visited.insert(std::fs::canonicalize(&next)?) {
+            return Err(std::io::Error::other("package directory changed"));
         }
-        let Ok(entries) = std::fs::read_dir(&next) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            let path = entry.path();
-            if let Ok(rel) = path.strip_prefix(dir) {
-                let rel: Vec<_> = rel
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy())
-                    .collect();
-                out.push(rel.join("/"));
-            }
-            if file_type.is_dir() {
-                stack.push(path);
-            }
-        }
+        add_entries(dir, std::fs::read_dir(&next)?, &mut stack, &mut out)?;
     }
     out.sort();
-    out
+    Ok(out)
+}
+
+fn add_entries(
+    dir: &Path,
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+    stack: &mut Vec<PathBuf>,
+    out: &mut Vec<String>,
+) -> std::io::Result<()> {
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let relative = path.strip_prefix(dir).map_err(std::io::Error::other)?;
+        let relative = relative
+            .to_str()
+            .ok_or_else(|| std::io::Error::other("unrepresentable package path"))?;
+        out.push(relative.replace(std::path::MAIN_SEPARATOR, "/"));
+        if entry.file_type()?.is_dir() {
+            stack.push(path);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
 
+    #[cfg(unix)]
     use super::package_entries;
 
     #[cfg(unix)]
@@ -218,7 +231,7 @@ mod tests {
         std::os::unix::fs::symlink(pkg.join("lua"), pkg.join("lua/loop")).unwrap();
 
         assert_eq!(
-            package_entries(&pkg),
+            package_entries(&pkg).unwrap(),
             ["lua", "lua/a.lua", "lua/loop", "lua/sub", "lua/sub/b.lua"]
         );
     }
@@ -232,7 +245,10 @@ mod tests {
         fs::write(pkg.join("lua/a.lua"), "return {}").unwrap();
         std::os::unix::fs::symlink(pkg.join("lua/a.lua"), pkg.join("lua/link.lua")).unwrap();
 
-        assert_eq!(package_entries(&pkg), ["lua", "lua/a.lua", "lua/link.lua"]);
+        assert_eq!(
+            package_entries(&pkg).unwrap(),
+            ["lua", "lua/a.lua", "lua/link.lua"]
+        );
     }
 
     #[cfg(unix)]
@@ -246,7 +262,7 @@ mod tests {
         fs::write(modules.join("a.lua"), "return {}").unwrap();
         std::os::unix::fs::symlink(&modules, pkg.join("lua")).unwrap();
 
-        assert_eq!(package_entries(&pkg), ["lua"]);
+        assert_eq!(package_entries(&pkg).unwrap(), ["lua"]);
     }
 
     #[cfg(unix)]
@@ -261,8 +277,46 @@ mod tests {
         std::os::unix::fs::symlink(pkg.join("shared"), pkg.join("lua/linked")).unwrap();
 
         assert_eq!(
-            package_entries(&pkg),
+            package_entries(&pkg).unwrap(),
             ["lua", "lua/a.lua", "lua/linked", "shared", "shared/b.lua"]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_directory_open_is_never_a_clean_empty_package() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = super::Locked {
+            version: "1.0.0".parse().unwrap(),
+            registry: String::new(),
+            commit: String::new(),
+            files: std::collections::BTreeMap::new(),
+        };
+        let path = dir.path();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o100)).unwrap();
+        assert!(path.symlink_metadata().unwrap().is_dir());
+        let probe = fs::read_dir(path);
+        let entries = package_entries(path);
+        let changed = locked.changed_files(path);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        if let Err(e) = probe {
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(entries.unwrap_err().kind(), e.kind());
+            assert!(!changed.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_directory_failure_after_the_last_known_file_invalidates_the_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("init.lua"), "return {}").unwrap();
+        let iter = fs::read_dir(dir.path()).unwrap().chain(std::iter::once(Err(
+            std::io::ErrorKind::PermissionDenied.into(),
+        )));
+        let mut files = Vec::new();
+        let err = super::add_entries(dir.path(), iter, &mut Vec::new(), &mut files).unwrap_err();
+        assert_eq!(files, ["init.lua"]);
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }

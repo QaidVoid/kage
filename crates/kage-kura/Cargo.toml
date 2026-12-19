@@ -29,3 +29,9 @@ ureq.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+rustix.workspace = true
+
+[target."cfg(windows)".dependencies]
+atomicwrites = { version = "0.4.4", default-features = false }

@@ -402,14 +402,14 @@ impl Review<'_> {
     }
 }
 
-struct Context<'a> {
-    project: &'a Fields,
-    config: &'a Config,
-    trusted: &'a Config,
+pub(super) struct Context<'a> {
+    pub(super) project: &'a Fields,
+    pub(super) config: &'a Config,
+    pub(super) trusted: &'a Config,
 }
 
 impl Context<'_> {
-    fn facts(
+    pub(super) fn facts(
         &self,
         authority: &ProjectFacts<'_>,
         compare_host: bool,
@@ -450,6 +450,18 @@ fn nonstanding(parts: &Parts, standing: &StandingTrust) -> Parts {
         .filter(|(part, _)| !covered(standing, **part))
         .map(|(part, data)| (*part, *data))
         .collect()
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn standing_config<'a>(
+    project: &'a Fields,
+    standing: &StandingTrust,
+) -> Cow<'a, Fields> {
+    let withheld = GATED
+        .into_iter()
+        .filter(|part| !covered(standing, *part))
+        .collect();
+    admitted_config(project, &withheld)
 }
 
 fn admitted_config<'a>(project: &'a Fields, withheld: &BTreeSet<TrustPart>) -> Cow<'a, Fields> {
@@ -496,7 +508,7 @@ const MEDIA: [&str; 4] = [
 
 /// Use the safe resolver's closed list for everything not explicitly gated.
 /// Only fixed schema keys, not arbitrary document strings, enter the report.
-fn filter(project: &mut Fields) -> Result<BTreeSet<&'static str>, Error> {
+pub(super) fn filter(project: &mut Fields) -> Result<BTreeSet<&'static str>, Error> {
     if project
         .get("permissions")
         .and_then(|table| table.get("extra_dirs"))

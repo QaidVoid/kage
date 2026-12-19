@@ -399,7 +399,7 @@ fn project_table(workdir: &Path) -> Option<(toml::Table, bool)> {
 }
 
 /// [`project_table`] for an already-read file body.
-fn project_table_from(text: &str) -> Option<(toml::Table, bool)> {
+pub(crate) fn project_table_from(text: &str) -> Option<(toml::Table, bool)> {
     const MEDIA_TABLES: &[&str] = &[
         "generate_image",
         "edit_image",
@@ -529,7 +529,7 @@ fn gated_part(key: &str, value: &toml::Value) -> Option<toml::Value> {
 /// [`UNTRUSTED_SAFE_KEYS`] allows plus the gated keys whose part
 /// standing trust covers, and under the partially safe tables their
 /// gated sub-keys in the same way.
-fn retain_trusted(table: &mut toml::Table, standing: &StandingTrust) {
+pub(crate) fn retain_trusted(table: &mut toml::Table, standing: &StandingTrust) {
     let trusted = |key: &str| part_for_key(key).is_some_and(|part| standing.parts.contains(&part));
     table.retain(|key, value| {
         let Some(subkeys) = safe_subkeys(key) else {

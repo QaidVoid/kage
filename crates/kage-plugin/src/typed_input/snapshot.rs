@@ -52,7 +52,7 @@ pub(super) fn managed_revision(identity: (u64, u64), text: &str) -> [u8; 32] {
 }
 
 /// Frame each path and its bytes under the selected directory identity.
-fn source_revision<'a>(
+pub(super) fn source_revision<'a>(
     identity: (u64, u64),
     files: impl IntoIterator<Item = (&'a [u8], &'a str)>,
 ) -> [u8; 32] {

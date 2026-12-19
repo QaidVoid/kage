@@ -601,3 +601,70 @@ fn native_partial(root: &Path) {
         Err(Error::Composition(composition::Error::ProjectExtraDirs))
     ));
 }
+
+#[test]
+fn conversion_rejects_aliases_that_cannot_pass_native_project_review() {
+    use kage_plugin::typed_input::inventory::{
+        Action, Roots as Legacy,
+        conversion::{Decision as Choice, Error as Failure, Plan, Request as Stage},
+    };
+    use std::os::unix::fs::PermissionsExt;
+    for (user, project, valid) in [
+        (
+            "[trust.parts]\n\"/\"=['tools']",
+            "[mcp.servers.fixture]\ncommand='fixture'\n[tools.fixture__inspect]\nenabled=true",
+            false,
+        ),
+        (
+            "[tools.rename]\nagent='shell'\nshell='runner'\n[trust.parts]\n\"/\"=['permissions']",
+            "[tools.shell]\nenabled=false\n[permissions.tools.agent]\ndefault='ask'",
+            false,
+        ),
+        ("", "[tools.rename]\nread='agent'", false),
+        (
+            "[tools.rename]\nagent='shell'\n[trust]\npaths=['/']",
+            "[tools.rename]\nshell='runner'",
+            false,
+        ),
+        (
+            "",
+            "[agents]\nmax_depth=0\n[tools.rename]\nread='agent'",
+            true,
+        ),
+    ] {
+        let input = tempdir().unwrap();
+        let output = tempdir().unwrap();
+        fs::set_permissions(output.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        write(input.path(), "config.toml", user);
+        write(input.path(), ".kage/config.toml", project);
+        let mut plan = Plan::inspect(Legacy {
+            user: Some(input.path()),
+            project: Some(input.path()),
+            ..Legacy::default()
+        })
+        .unwrap();
+        for i in 0..plan.items().len() {
+            let decision = match plan.items()[i].action {
+                Action::Validate => Choice::Convert,
+                Action::Preserve => Choice::LeaveOriginal,
+                Action::ReviewPolicy => Choice::ReviewPolicy,
+                other => panic!("unexpected action {other:?}"),
+            };
+            plan.decide(i, decision).unwrap();
+        }
+        let result = plan.stage(&Stage {
+            parent: output.path(),
+            environment: &Environment::default(),
+            builtin: &[],
+            overridable: &[],
+            accept_provider_denial: true,
+            authority: &facts,
+            verify_theme: |_, _, _, _| panic!("unexpected theme"),
+        });
+        if valid {
+            result.unwrap();
+        } else {
+            assert_eq!(result, Err(Failure::Check));
+        }
+    }
+}

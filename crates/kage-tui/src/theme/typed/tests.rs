@@ -317,3 +317,76 @@ fn checked_themes_cannot_use_expressions_or_imports() {
         );
     }
 }
+
+#[test]
+fn migrating_a_palette_preserves_terminal_and_gui_data() {
+    use kage_plugin::typed_input::inventory::{
+        Action, Roots,
+        conversion::{Decision, Plan, Request},
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let stage = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let legacy = r##"base="kage-dawn"
+transparent=true
+[colors]
+muted_fg="bright-red"
+[groups]
+KageWarning={fg="#102030",bold=true}
+KageMarkdownLink={link="KageWarning"}
+[gui]
+"ui.foreground"="#abcdef"
+"##;
+    std::fs::create_dir(home.path().join("themes")).unwrap();
+    std::fs::write(home.path().join("themes/dusk.toml"), legacy).unwrap();
+    let mut plan = Plan::inspect(Roots {
+        user: Some(home.path()),
+        ..Roots::default()
+    })
+    .unwrap();
+    for i in 0..plan.items().len() {
+        let choice = match plan.items()[i].action {
+            Action::ComparePalette => Decision::Convert,
+            Action::Preserve => Decision::LeaveOriginal,
+            _ => panic!("unexpected palette row"),
+        };
+        plan.decide(i, choice).unwrap();
+    }
+    let request = Request {
+        parent: stage.path(),
+        environment: &kage_core::config::composition::Environment::default(),
+        builtin: &[],
+        overridable: &[],
+        accept_provider_denial: true,
+        authority: &|_| panic!("unexpected project"),
+        verify_theme: super::verify_converted_theme,
+    };
+    assert_eq!(plan.stage(&request).unwrap().themes, 1);
+    let root = stage.path().join("candidate/user");
+    let path = root.join("themes/dusk.stav");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let (checked, revision) = super::CheckedTheme::read_revision(&root, "dusk").unwrap();
+    let mut other = revision;
+    other[0] ^= 1;
+    assert!(!super::verify_converted_theme(&root, "dusk", legacy, other));
+    assert_eq!(checked.user_theme().gui["ui.foreground"], "#abcdef");
+    assert!(checked.terminal_groups().unwrap().groups["KageWarning"].bold);
+    assert!(!super::verify_converted_theme(
+        &root,
+        "dusk",
+        &legacy.replace("#abcdef", "#123456"),
+        revision
+    ));
+    assert!(!super::verify_converted_theme(
+        &root,
+        "dusk",
+        &legacy.replace("#102030", "#123456"),
+        revision
+    ));
+}

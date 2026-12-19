@@ -14,6 +14,8 @@ use super::{Config, CustomProviderModel, ProvidersConfig};
 use crate::options::OptionStore;
 
 mod fields;
+#[cfg(target_os = "linux")]
+pub mod migration;
 
 pub mod project;
 

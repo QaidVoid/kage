@@ -316,7 +316,7 @@ const SECTIONS: &[&str] = &[
     "models",
 ];
 
-fn setting(root: Root, path: &[Option<&str>], value: &DeValue<'_>) -> (Kind, Action) {
+pub(super) fn setting(root: Root, path: &[Option<&str>], value: &DeValue<'_>) -> (Kind, Action) {
     let project = root == Root::Project;
     match path {
         [Some("ui"), Some("theme" | "theme_dark" | "theme_light")]

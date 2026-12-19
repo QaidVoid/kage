@@ -63,6 +63,10 @@ impl CheckedTheme {
     /// Returns a bounded capture or shape error. A non-string GUI entry
     /// invalidates the document rather than being silently omitted.
     pub fn read(theme_root: &Path, name: &str) -> Result<Self, ThemeReadError> {
+        Self::read_revision(theme_root, name).map(|(theme, _)| theme)
+    }
+
+    fn read_revision(theme_root: &Path, name: &str) -> Result<(Self, [u8; 32]), ThemeReadError> {
         let input = Input {
             root: theme_root,
             role: Role::Theme(name),
@@ -73,10 +77,13 @@ impl CheckedTheme {
             return Err(ThemeReadError::Shape);
         };
         let palette = Palette::deserialize(&checked.value).map_err(|_| ThemeReadError::Shape)?;
-        Ok(Self {
-            name: name.to_owned(),
-            palette,
-        })
+        Ok((
+            Self {
+                name: name.to_owned(),
+                palette,
+            },
+            checked.revision,
+        ))
     }
 
     /// Project the palette tokens and raw base to the existing wire DTO.
@@ -229,6 +236,36 @@ pub fn resolve_typed(
     } else {
         pick(name)
     }
+}
+
+/// Compare a staged checked theme with a captured legacy palette during
+/// explicit migration. Match the checked revision to the expected staged
+/// document before comparing GUI tokens and terminal groups.
+/// The caller only receives a decision, never source-bearing parser errors.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn verify_converted_theme(root: &Path, name: &str, legacy: &str, expected: [u8; 32]) -> bool {
+    #[derive(Deserialize)]
+    struct Gui {
+        base: Option<String>,
+        #[serde(default)]
+        gui: BTreeMap<String, String>,
+    }
+    let Ok(before) = toml::from_str::<Gui>(legacy) else {
+        return false;
+    };
+    let Ok((_, groups)) = super::groups::parse_theme_file(legacy) else {
+        return false;
+    };
+    let Ok((checked, revision)) = CheckedTheme::read_revision(root, name) else {
+        return false;
+    };
+    revision == expected
+        && checked.palette.base == before.base
+        && checked.palette.gui == before.gui
+        && checked
+            .terminal_groups()
+            .is_ok_and(|candidate| candidate == groups)
 }
 
 #[cfg(all(test, target_os = "linux"))]

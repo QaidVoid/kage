@@ -5,6 +5,7 @@ use std::path::Path;
 
 mod capture;
 mod classify;
+pub mod conversion;
 #[cfg(test)]
 mod tests;
 

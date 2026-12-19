@@ -57,6 +57,49 @@ pub(super) struct Snapshot {
     pub entries: BTreeMap<(Root, PathBuf), Entry>,
 }
 
+impl Snapshot {
+    /// A palette omitted by exact suffix discovery may still be opened
+    /// by name on a folding filesystem. Preserve unrelated entries with
+    /// different identities on case-sensitive storage.
+    pub(super) fn has_theme_alias(&self, roots: Roots<'_>) -> Result<bool, Error> {
+        for (role, root) in [(Root::User, roots.user), (Root::Project, roots.project)] {
+            let mut reader = None;
+            for ((source, path), entry) in &self.entries {
+                if *source != role
+                    || local(role, path).parent() != Some(Path::new("themes"))
+                    || !matches!(entry.kind, Kind::Unknown | Kind::Directory)
+                    || path.extension().is_none_or(|ext| ext.len() < 4)
+                {
+                    continue;
+                }
+                let dir = match &reader {
+                    Some(dir) => dir,
+                    None => reader.insert(
+                        Reader::new(root.ok_or(Error::Unreadable)?)
+                            .map_err(|_| Error::Unreadable)?,
+                    ),
+                };
+                for extension in ["toml", "stav"] {
+                    match dir.open(
+                        &path.with_extension(extension),
+                        OFlag::O_PATH | OFlag::O_NOFOLLOW,
+                    ) {
+                        Ok(file) => {
+                            let m = file.metadata().map_err(|_| Error::Unreadable)?;
+                            if (m.dev(), m.ino()) == entry.identity {
+                                return Ok(true);
+                            }
+                        }
+                        Err("source-missing") => {}
+                        Err(_) => return Err(Error::Unreadable),
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
 pub(super) fn scan(roots: Roots<'_>) -> Result<Snapshot, Error> {
     let mut result = Snapshot::default();
     let mut remaining = 1024 * 1024;

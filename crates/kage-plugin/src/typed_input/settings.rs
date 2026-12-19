@@ -231,6 +231,19 @@ impl Roots<'_> {
             .resolve(environment, builtin, overridable)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn converted_layers(
+        &self,
+        expected: &BTreeMap<Origin, [u8; 32]>,
+    ) -> Result<Layers, Error> {
+        let mut documents = self.check(CommandIds::default(), USER, None, None)?;
+        if &documents.revisions != expected {
+            return Err(Error::Inventory);
+        }
+        documents.layers.filtered_project = documents.project;
+        Ok(documents.layers)
+    }
+
     fn check(
         &self,
         commands: CommandIds<'_>,

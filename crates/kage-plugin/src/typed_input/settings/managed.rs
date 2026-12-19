@@ -1,7 +1,7 @@
 //! Prepare sparse, canonical edits from the authored and generated user roots.
 //! The writer rechecks all selected sources and effective policy before publishing.
 
-mod literal;
+pub(in crate::typed_input) mod literal;
 pub mod writer;
 
 use std::collections::BTreeSet;

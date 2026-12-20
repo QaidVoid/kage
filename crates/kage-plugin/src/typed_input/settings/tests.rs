@@ -34,7 +34,7 @@ fn absent_user_and_empty_checked_roots_do_not_materialize_defaults() {
         .unwrap();
     assert_eq!(missing.resolved.config, Config::default());
     assert!(missing.revisions.is_empty());
-    let empty = resolve("", Some(""), Some("")).unwrap();
+    let empty = resolve("", Some("schema = 1\n"), Some("")).unwrap();
     assert_eq!(empty.resolved.config, Config::default());
     assert_eq!(empty.revisions.len(), 3);
     assert_eq!(empty.resolved.origin(&["ui", "mouse"]), Origin::Default);
@@ -79,8 +79,7 @@ fn language_priority_cannot_outrank_another_role() {
     let user = r#"ui = exact({ theme = "authored", mouse = false })
 shell = { scrub_env = ["TOKEN"] }
 plugins = { disabled = ["quiet"] }"#;
-    let managed = r#"shell = { "scrub_env" = [] }
-ui = { "theme" = "managed" }"#;
+    let managed = "ui { theme = \"managed\" }\nshell { scrub_env = [] }\nschema = 1\n";
     let project = r#"ui = { theme = "project" }
 plugins = { disabled = ["local"] }"#;
     let result = resolve(user, Some(managed), Some(project))
@@ -128,8 +127,8 @@ fn project_bindings_require_safe_symbols_and_cannot_retarget_global_mappings() {
     assert_eq!(settings.resolved.config.keybindings.leader, ",");
     assert!(settings.resolved.config.keybindings.bindings.is_empty());
     assert!(matches!(
-        resolve("", Some(safe), None),
-        Err(Error::Input(_))
+        resolve("", Some(&format!("schema = 1\n{safe}")), None),
+        Err(Error::Invalid(_))
     ));
     let duplicate =
         r#"keybindings = { bindings = { "<CR>" = "local.review", "enter" = "local.review" } }"#;
@@ -183,7 +182,7 @@ fn a_bad_document_cannot_be_replaced_by_valid_later_settings() {
         r#"ui = { mouse = "private" }"#,
         r#"plugins = { config = { x = "private" } }"#,
     ] {
-        let err = resolve(source, Some(r#"ui = { "mouse" = true }"#), None)
+        let err = resolve(source, Some("ui { mouse = true }\nschema = 1\n"), None)
             .err()
             .unwrap();
         assert!(matches!(err, Error::Input(_)));
@@ -197,7 +196,7 @@ fn a_bad_document_cannot_be_replaced_by_valid_later_settings() {
     let large = format!(
         r#"providers = {{ custom = {{ demo = {{ base_url = "https://example.invalid", models = [{models}] }} }} }}"#
     );
-    let err = resolve(&large, Some(r#"ui = { "mouse" = true }"#), None)
+    let err = resolve(&large, Some("ui { mouse = true }\nschema = 1\n"), None)
         .err()
         .unwrap();
     assert!(err.to_string().contains("decoded-limit"));
@@ -288,4 +287,10 @@ fn managed_text_outside_the_generated_form_is_not_accepted() {
     let input = "# handwritten\nui = { theme = \"fixture-value\" }";
     let error = resolve("", Some(input), None).err().unwrap();
     assert!(!format!("{error:?} {error}").contains("fixture-value"));
+}
+
+#[test]
+fn authored_settings_may_group_a_literal_in_parentheses() {
+    let settings = resolve("ui = { mouse = (false) }", None, None).unwrap();
+    assert!(!settings.resolved.config.ui.mouse);
 }

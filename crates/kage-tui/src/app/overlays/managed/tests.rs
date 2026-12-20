@@ -238,6 +238,6 @@ fn managed_theme_picker_uses_the_typed_listing_even_when_toml_is_present() {
     press(&mut app, &view, KeyCode::Enter);
     assert_eq!(
         fs::read_to_string(root.join("managed.stav")).unwrap(),
-        r#"ui = { "theme" = "ember" }"#
+        "ui { theme = \"ember\" }\nschema = 1\n"
     );
 }

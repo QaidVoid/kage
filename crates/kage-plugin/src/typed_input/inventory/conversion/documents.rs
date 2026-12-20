@@ -7,7 +7,7 @@ use toml::de::{DeTable, DeValue};
 
 use super::{Action, Error, Kind, capture::Snapshot, classify};
 use crate::typed_input::inventory::Root;
-use crate::typed_input::settings::managed::literal;
+use crate::typed_input::{Role, THEME_SCHEMA, render, settings as schemas};
 
 #[derive(Default)]
 pub(super) struct Documents<'a> {
@@ -41,7 +41,8 @@ pub(super) fn prepare(snapshot: &Snapshot) -> Result<Documents<'_>, Error> {
                 docs.themes.push((
                     name,
                     text,
-                    literal::authored(&fields).map_err(|_| Error::Unsupported)?,
+                    render::source(Role::Theme(name), THEME_SCHEMA, &fields)
+                        .ok_or(Error::Unsupported)?,
                 ));
             }
             _ => {}
@@ -98,7 +99,12 @@ fn settings(role: Root, text: &str) -> Result<String, Error> {
             "generate_speech",
         ],
     );
-    literal::authored(&fields).map_err(|_| Error::Unsupported)
+    let (role, schema) = match role {
+        Root::User => (Role::User, schemas::USER),
+        Root::Project => (Role::Project, schemas::USER),
+        _ => return Err(Error::Unsupported),
+    };
+    render::source(role, schema, &fields).ok_or(Error::Unsupported)
 }
 
 fn wrap(fields: &mut Fields, section: &str, map: &str, reserved: &[&str]) {
@@ -214,3 +220,6 @@ fn convert<'a>(
     };
     Ok(Some(data))
 }
+
+#[cfg(test)]
+mod tests;

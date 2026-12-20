@@ -131,6 +131,9 @@ pub(super) fn host(
         });
     }
     let mut spec = RootSpec::new("Root", vec![root.join(entry)], vec![ImportRoot::new(root)]);
+    if role == Role::Managed {
+        spec.editions = stav::Edition::FIRST..=stav::Edition::FIRST;
+    }
     spec.unique_attributes = true;
     (host, spec)
 }
@@ -140,26 +143,29 @@ pub(super) fn host(
 /// must fail checking. Neither package enables itself or installs anything.
 #[must_use]
 pub fn example(wrong_effect: bool) -> [(&'static str, String); 3] {
-    let descriptor = format!(
-        "descriptor_version = {DESCRIPTOR_VERSION}\nid = \"local-review\"\n\
-         version = \"0.1.0\"\napi = {EXTENSION_API}\n\
-         capabilities = [draft_insert, session_status]\n"
-    );
-    let entry = "import \"./modules/review.stav\" as review\n\
-                 command summarize { run = review.summarize }\non_finish = review.finished\n";
-    let finish = if wrong_effect {
-        "fn finished(count: Int) -> List<CommandEffect> = [insert(\"unexpected\")]"
+    let descriptor = r#"descriptor_version = 1
+id = "local-review"
+version = "0.1.0"
+api = 1
+capabilities = [draft_insert, session_status]
+"#;
+    let entry = r#"import "./modules/review.stav" as review
+command summarize { run = review.summarize }
+on_finish = review.finished
+"#;
+    let module = if wrong_effect {
+        r#"fn summarize(scope: Str) -> List<CommandEffect> = [insert("Summarize #{scope}")]
+fn finished(count: Int) -> List<CommandEffect> = [insert("unexpected")]
+"#
     } else {
-        "fn finished(count: Int) -> List<StatusEffect> = [badge(\"Finished #{count} runs\")]"
+        r#"fn summarize(scope: Str) -> List<CommandEffect> = [insert("Summarize #{scope}")]
+fn finished(count: Int) -> List<StatusEffect> = [badge("Finished #{count} runs")]
+"#
     };
-    let module = format!(
-        "fn summarize(scope: Str) -> List<CommandEffect> = [insert(\"Summarize #{{scope}}\")]\n\
-         {finish}\n"
-    );
     [
-        ("plugin.stav", descriptor),
+        ("plugin.stav", descriptor.to_owned()),
         ("init.stav", entry.to_owned()),
-        ("modules/review.stav", module),
+        ("modules/review.stav", module.to_owned()),
     ]
 }
 

@@ -163,7 +163,7 @@ fn dotted_mcp_approval_keeps_other_servers_and_explicit_tool_denies_separate() {
     }
     assert_eq!(
         fs::read_to_string(root.join("managed.stav")).unwrap(),
-        r#"permissions = { "mcp" = { "local.demo" = "allow" } }"#
+        "permissions { mcp = { \"local.demo\" = \"allow\" } }\nschema = 1\n"
     );
     assert_eq!(
         fs::read_to_string(root.join("config.stav")).unwrap(),

@@ -274,7 +274,7 @@ fn settings_can_only_bind_admitted_command_ids_in_their_own_role() {
     let root = tmp.path();
     fs::create_dir(root.join(".kage")).unwrap();
     let binding = r#"keybindings = { bindings = { "r" = "local-review.summarize" } }"#;
-    for path in ["config.stav", ".kage/config.stav", "managed.stav"] {
+    for path in ["config.stav", ".kage/config.stav"] {
         fs::write(root.join(path), binding).unwrap();
     }
     let ids = CommandIds {
@@ -285,6 +285,7 @@ fn settings_can_only_bind_admitted_command_ids_in_their_own_role() {
     check_inputs(&[input(Role::User, settings::USER)], ids).unwrap();
     let project = check_inputs(&[input(Role::Project, settings::PROJECT)], ids);
     assert_eq!(project.err().unwrap().code, "command-not-approved");
+    fs::write(root.join("managed.stav"), format!("schema = 1\n{binding}")).unwrap();
     let managed = check_inputs(&[input(Role::Managed, settings::MANAGED)], ids);
     assert_eq!(managed.err().unwrap().code, "check");
 }

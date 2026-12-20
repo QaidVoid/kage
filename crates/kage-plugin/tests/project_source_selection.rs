@@ -149,7 +149,12 @@ fn exclusion_does_not_hide_a_bad_user_or_managed_policy() {
     };
     for (user, managed, bad_origin) in [(bad, good, Origin::User), (good, bad, Origin::Managed)] {
         fs::write(owner.path().join("config.stav"), user).unwrap();
-        fs::write(owner.path().join("managed.stav"), managed).unwrap();
+        let action = if managed == bad {
+            "private_fixture_canary"
+        } else {
+            "deny"
+        };
+        fs::write(owner.path().join("managed.stav"), format!("permissions {{ tools = {{ \"read\" = {{ default = \"{action}\" }} }} }}\nschema = 1\n")).unwrap();
         for selection in [SELECT, EXCLUDE] {
             let error = load(&roots, selection).err().unwrap();
             assert!(matches!(

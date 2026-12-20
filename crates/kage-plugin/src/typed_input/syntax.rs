@@ -1,21 +1,30 @@
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
-use stav::ast::Item;
+use stav::ast::{self, Expr, Item};
 use stav::{NodeKind as N, SyntaxElement, SyntaxNode, TokenKind as T};
 
+#[cfg(target_os = "linux")]
 use super::Role;
 
+#[cfg(target_os = "linux")]
 pub(super) const FILE_BYTES: usize = 8192;
+#[cfg(target_os = "linux")]
 pub(super) const TOTAL_BYTES: usize = 32768;
+#[cfg(target_os = "linux")]
 pub(super) const FILES: usize = 20;
 pub(super) const TOKENS: usize = 4096;
+#[cfg(target_os = "linux")]
 pub(super) const CHAIN: usize = 4;
+#[cfg(target_os = "linux")]
 const EDGES: usize = 8;
 pub(super) const DEPTH: usize = 24;
 
 pub(super) type Problem = (&'static str, usize);
 
+#[cfg(target_os = "linux")]
 pub(super) struct Import {
     pub(super) path: PathBuf,
     pub(super) offset: usize,
@@ -23,7 +32,7 @@ pub(super) struct Import {
 
 /// Bound work before asking the parser to build a tree. The Stav parser also
 /// bounds tree depth independently, including unparenthesized operator chains.
-fn preflight(text: &str, tokens: &mut usize, extension: bool) -> Result<(), Problem> {
+fn preflight(text: &str, mut tokens: Option<&mut usize>, extension: bool) -> Result<(), Problem> {
     let lexed = stav::lex(text);
     if let Some(first) = lexed.diagnostics.first() {
         return Err((first.code, first.span.start));
@@ -31,14 +40,16 @@ fn preflight(text: &str, tokens: &mut usize, extension: bool) -> Result<(), Prob
     let mut depth = 0usize;
     for token in lexed.tokens.iter().filter(|t| !t.kind.is_trivia()) {
         let offset = token.span.start;
-        *tokens += 1;
-        if *tokens > TOKENS {
-            return Err(("token-limit", offset));
+        if let Some(count) = tokens.as_deref_mut() {
+            *count += 1;
+            if *count > TOKENS {
+                return Err(("token-limit", offset));
+            }
         }
         match token.kind {
             T::LParen | T::LBrace | T::LBracket | T::InterpStart => {
                 depth += 1;
-                if depth > DEPTH {
+                if tokens.is_some() && depth > DEPTH {
                     return Err(("nesting-limit", offset));
                 }
             }
@@ -55,6 +66,7 @@ fn preflight(text: &str, tokens: &mut usize, extension: bool) -> Result<(), Prob
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn imports(
     role: Role<'_>,
     is_entry: bool,
@@ -63,12 +75,12 @@ pub(super) fn imports(
     tokens: &mut usize,
     project_group: &mut Result<bool, usize>,
 ) -> Result<Vec<Import>, Problem> {
-    preflight(text, tokens, role.extension())?;
+    preflight(text, Some(tokens), role.extension())?;
     let parsed = stav::parse(text);
     if let Some(error) = parsed.diagnostics.first() {
         return Err((error.code, error.span.start));
     }
-    check_body(parsed.tree.root(), !role.imports())?;
+    check_body(parsed.tree.root(), !role.imports(), None)?;
     if role == Role::Project {
         *project_group = super::settings::session_group::inspect(parsed.file());
     }
@@ -106,13 +118,173 @@ pub(super) fn imports(
     Ok(imports)
 }
 
-fn check_body(root: SyntaxNode<'_>, data: bool) -> Result<(), Problem> {
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
+struct DataSchema<'a> {
+    structs: BTreeMap<&'a str, ast::StructDecl<'a>>,
+    owners: BTreeMap<&'a str, BTreeSet<&'a str>>,
+}
+
+impl<'a> DataSchema<'a> {
+    fn new(file: ast::SourceFile<'a>) -> Self {
+        let mut structs = BTreeMap::new();
+        let mut owners: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for item in file.items() {
+            match item {
+                Item::Struct(decl) => {
+                    if let Some(name) = decl.name() {
+                        structs.insert(name.text(), decl);
+                    }
+                }
+                Item::Type(decl) => {
+                    if let Some(owner) = decl.name() {
+                        for name in decl.variants().filter_map(ast::Variant::name) {
+                            owners.entry(name.text()).or_default().insert(owner.text());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self { structs, owners }
+    }
+
+    fn block_target(&self, parent: &str, block: ast::Block<'_>) -> Option<&'a str> {
+        if block.label().is_some() {
+            return None;
+        }
+        let kind = block.kind()?.text();
+        let field = self
+            .structs
+            .get(parent)?
+            .fields()
+            .find(|f| f.name().is_some_and(|n| n.text() == kind) && f.block_kind().is_none())?;
+        let ast::Type::Named(mut ty) = field.ty()? else {
+            return None;
+        };
+        if ty.path()?.syntax().text() == "Option" {
+            let ast::Type::Named(inner) = ty.args().next()? else {
+                return None;
+            };
+            ty = inner;
+        }
+        let name = ty.path()?.syntax().text();
+        self.structs.contains_key(name).then_some(name)
+    }
+
+    fn qualified_variant(&self, field: ast::FieldExpr<'_>) -> Option<usize> {
+        let Expr::Name(owner) = field.base()? else {
+            return None;
+        };
+        let variant = field.field()?;
+        (!field.is_optional()
+            && self
+                .owners
+                .get(variant.text())?
+                .contains(owner.token()?.text()))
+        .then_some(variant.span().start)
+    }
+
+    fn arguments<'d>(
+        &self,
+        call: ast::Call<'d>,
+        variants: &mut BTreeSet<usize>,
+    ) -> Option<ast::ArgList<'d>> {
+        let args = call.args()?;
+        let callee = match call.callee()? {
+            Expr::Name(name) => name,
+            Expr::Field(field) => {
+                variants.insert(self.qualified_variant(field)?);
+                return Some(args);
+            }
+            _ => return None,
+        };
+        match callee.token()?.text() {
+            name @ ("exact" | "path") => {
+                let mut values = args.args();
+                let arg = values.next()?;
+                if values.next().is_some() || arg.name().is_some() {
+                    return None;
+                }
+                if name == "path"
+                    && !matches!(arg.value(), Some(Expr::Str(s)) if s.kind() == Some(ast::StrKind::Plain))
+                {
+                    return None;
+                }
+            }
+            name if self.owners.contains_key(name) => {
+                variants.insert(callee.token()?.span().start);
+            }
+            _ => return None,
+        }
+        Some(args)
+    }
+}
+
+fn check_body(
+    root: SyntaxNode<'_>,
+    data: bool,
+    schema: Option<(&DataSchema<'_>, &str)>,
+) -> Result<BTreeSet<usize>, Problem> {
+    let mut variants = BTreeSet::new();
+    let mut pending = vec![(root, schema)];
+    while let Some((node, mut schema)) = pending.pop() {
         let offset = node.span().start;
+        if let Some((names, parent)) = schema {
+            let invalid = ("literal-required", offset);
+            match node.kind() {
+                N::Call => {
+                    let args = ast::Call::cast(node)
+                        .and_then(|call| names.arguments(call, &mut variants))
+                        .ok_or(("data-only", offset))?;
+                    for arg in args.args() {
+                        pending.push((arg.value().ok_or(invalid)?.syntax(), schema));
+                    }
+                    continue;
+                }
+                N::FieldExpr => {
+                    let variant = ast::FieldExpr::cast(node)
+                        .and_then(|field| names.qualified_variant(field))
+                        .ok_or(invalid)?;
+                    variants.insert(variant);
+                    continue;
+                }
+                N::Name | N::Symbol => {
+                    if !names.owners.contains_key(node.text()) {
+                        return Err(invalid);
+                    }
+                    variants.insert(offset);
+                }
+                N::TypePath if names.structs.contains_key(node.text()) => continue,
+                N::Block => {
+                    let target = ast::Block::cast(node)
+                        .and_then(|block| names.block_target(parent, block))
+                        .ok_or(invalid)?;
+                    schema = Some((names, target));
+                }
+                N::MapEntry
+                    if !node
+                        .children_with_tokens()
+                        .any(|e| matches!(e, SyntaxElement::Token(t) if t.kind() == T::Eq)) =>
+                {
+                    return Err(invalid);
+                }
+                N::Literal
+                    if ast::Literal::cast(node).and_then(ast::Literal::kind)
+                        == Some(ast::LiteralKind::Absent) =>
+                {
+                    return Err(invalid);
+                }
+                _ => {}
+            }
+        }
         match node.kind() {
             N::Include | N::PartExpr => return Err(("include-denied", offset)),
             N::Import if data => return Err(("imports-denied", offset)),
+            N::Paren if schema.is_some() => {
+                if node.text() == MINIMUM_INTEGER {
+                    continue;
+                }
+                return Err(("data-only", offset));
+            }
             N::File
             | N::Body
             | N::Attr
@@ -131,10 +303,13 @@ fn check_body(root: SyntaxNode<'_>, data: bool) -> Result<(), Problem> {
             _ if data => return Err(("data-only", offset)),
             _ => {}
         }
-        pending.extend(node.children());
+        pending.extend(node.children().map(|child| (child, schema)));
     }
-    Ok(())
+    Ok(variants)
 }
+
+/// The only parenthesized expression the renderer writes, for `i64::MIN`.
+const MINIMUM_INTEGER: &str = "(-9223372036854775807 - 1)";
 
 fn negative_number(node: SyntaxNode<'_>) -> bool {
     node.children_with_tokens()
@@ -147,6 +322,7 @@ fn negative_number(node: SyntaxNode<'_>) -> bool {
         })
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn name_component(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !name.contains(['/', '\\', ':'])
@@ -154,6 +330,7 @@ pub(super) fn name_component(name: &str) -> bool {
 }
 
 /// Mirror Stav's slash-relative resolution, then apply the narrower module tree.
+#[cfg(target_os = "linux")]
 fn resolve(from: &Path, import: &str) -> Result<PathBuf, &'static str> {
     const OUTSIDE: &str = "import-outside-modules";
     if !import.starts_with("./") && !import.starts_with("../") {
@@ -183,11 +360,12 @@ fn resolve(from: &Path, import: &str) -> Result<PathBuf, &'static str> {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn check_schema(schema: &str, extension: bool) -> Result<(), Problem> {
     if schema.len() > FILE_BYTES {
         return Err(("schema-limit", 0));
     }
-    preflight(schema, &mut 0, extension)?;
+    preflight(schema, Some(&mut 0), extension)?;
     let parsed = stav::parse(schema);
     if let Some(error) = parsed.diagnostics.first() {
         return Err((error.code, error.span.start));
@@ -208,5 +386,122 @@ pub(super) fn check_schema(schema: &str, extension: bool) -> Result<(), Problem>
     if !has_root {
         return Err(("schema-root", 0));
     }
-    check_body(parsed.tree.root(), false)
+    check_body(parsed.tree.root(), false, None).map(|_| ())
+}
+
+/// Select the version and collect uses that Stav must resolve to schema variants.
+pub(super) fn version(
+    text: &str,
+    current: i64,
+    class: Option<&super::data_document::Class>,
+) -> Result<BTreeSet<usize>, super::data_document::Error> {
+    use super::data_document::Error;
+    use stav::ast::{Key, Stmt};
+    let problem = |diagnostic| {
+        Error::Invalid(stav::Diagnostics::single(
+            "document".into(),
+            text,
+            diagnostic,
+        ))
+    };
+    match stav::edition(text) {
+        Ok(stav::Edition::FIRST) => {}
+        Ok(_) => return Err(Error::Newer),
+        Err(d) if d.code == "E0731" => return Err(Error::Newer),
+        Err(d) => return Err(problem(d)),
+    }
+    let parsed = stav::parse(text);
+    if let Some(d) = parsed.diagnostics.first() {
+        return Err(problem(d.clone()));
+    }
+    let mut found = false;
+    for item in parsed.file().items() {
+        let Item::Stmt(Stmt::Attr(attr)) = item else {
+            continue;
+        };
+        let Some(path) = attr.path() else { continue };
+        let mut keys = path.keys();
+        let schema = match keys.next() {
+            Some(Key::Name(n)) => n.text() == "schema",
+            Some(Key::Str(s)) => s.value().as_deref() == Some("schema"),
+            None => false,
+        };
+        if !schema || keys.next().is_some() {
+            continue;
+        }
+        let Some(Expr::Literal(lit)) = attr.value() else {
+            return Err(Error::problem_at(
+                text,
+                "schema-literal",
+                attr.syntax().span().start,
+            ));
+        };
+        let token = lit
+            .token()
+            .filter(|t| t.kind() == T::Int)
+            .ok_or_else(|| Error::problem_at(text, "schema-literal", attr.syntax().span().start))?;
+        let digits = token.text().replace('_', "");
+        let (digits, radix) = [("0x", 16), ("0o", 8), ("0b", 2)]
+            .iter()
+            .find_map(|(prefix, radix)| digits.strip_prefix(prefix).map(|d| (d, *radix)))
+            .unwrap_or((&digits, 10));
+        let value = i64::from_str_radix(digits, radix)
+            .map_err(|_| Error::problem_at(text, "schema-literal", token.span().start))?;
+        if value > current {
+            return Err(Error::Newer);
+        }
+        if value != current || found {
+            return Err(Error::problem_at(
+                text,
+                "unsupported-schema",
+                token.span().start,
+            ));
+        }
+        found = true;
+    }
+    if !found {
+        return Err(Error::problem_at(text, "missing-schema", 0));
+    }
+    let mut tokens = 0;
+    preflight(text, class.is_none().then_some(&mut tokens), false)
+        .map_err(|(code, offset)| Error::problem_at(text, code, offset))?;
+    let checked = if let Some(class) = class {
+        let declarations = stav::parse(class.schema);
+        let names = DataSchema::new(declarations.file());
+        check_body(parsed.tree.root(), true, Some((&names, class.root)))
+    } else {
+        check_body(parsed.tree.root(), true, None)
+    };
+    checked.map_err(|(code, offset)| Error::problem_at(text, code, offset))
+}
+
+/// Check the resolved meaning before evaluation. A schema variant may share
+/// its spelling with a built-in that Stav selects in a different field.
+pub(super) fn check_variant_uses(
+    checked: &stav::Checked,
+    entry: &Path,
+    text: &str,
+    mut offsets: BTreeSet<usize>,
+) -> Result<(), super::data_document::Error> {
+    if offsets.is_empty() {
+        return Ok(());
+    }
+    if let Some((file, _)) = checked
+        .files()
+        .find(|(id, _)| checked.path(*id).as_deref() == Some(entry))
+    {
+        for token in checked.highlight(file) {
+            if token.kind == stav::HighlightKind::Variant {
+                offsets.remove(&token.span.start);
+            }
+        }
+    }
+    match offsets.first() {
+        Some(&offset) => Err(super::data_document::Error::problem_at(
+            text,
+            "literal-required",
+            offset,
+        )),
+        None => Ok(()),
+    }
 }

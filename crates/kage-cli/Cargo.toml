@@ -63,5 +63,6 @@ kage-client.workspace = true
 kage-provider = { workspace = true, features = ["testing"] }
 kage-tools.workspace = true
 serde_json.workspace = true
+stav.workspace = true
 tempfile.workspace = true
 tungstenite.workspace = true

@@ -1,7 +1,6 @@
 //! Prepare sparse, canonical edits from the authored and generated user roots.
 //! The writer rechecks all selected sources and effective policy before publishing.
 
-pub(in crate::typed_input) mod literal;
 pub mod writer;
 
 use std::collections::BTreeSet;
@@ -128,8 +127,10 @@ impl Patch {
 
     /// Prepare canonical bytes for a freshly captured pair of user documents.
     /// The result may contain private values. No plugin edits are supported.
-    /// The total bytes of path segments plus rendered replacement literals
-    /// must fit the managed file budget, as must the finished document.
+    /// Both the cumulative edit input and the rendered document must fit the file budget.
+    /// The input charge bounds work before any edit applies: the bytes of every
+    /// path segment and the compact JSON length of every set value. The rendered
+    /// document is measured exactly afterwards.
     /// This checks the generated document, not full batch limits or effective
     /// policy. Capture again before encoding with an earlier revision.
     ///
@@ -144,17 +145,22 @@ impl Patch {
         if edits.len() > syntax::TOKENS {
             return Err(Error::Managed);
         }
+        let mut buffer = [0; syntax::FILE_BYTES];
+        let mut remaining = &mut buffer[..];
+        for edit in edits {
+            for segment in edit.path {
+                remaining = remaining.get_mut(segment.len()..).ok_or(Error::Managed)?;
+            }
+            if let Change::Set(value) = edit.change {
+                if value.is_object() || !valid_override(value, 0) {
+                    return Err(Error::Managed);
+                }
+                serde_json::to_writer(&mut remaining, value).map_err(|_| Error::Managed)?;
+            }
+        }
         let mut ordered = Vec::with_capacity(edits.len());
-        let mut size = 0;
         for edit in edits {
             let path = segments(edit.path)?;
-            size += path.iter().map(String::len).sum::<usize>();
-            if let Change::Set(value) = edit.change {
-                size += literal::size(value)?;
-            }
-            if size > syntax::FILE_BYTES {
-                return Err(Error::Managed);
-            }
             ordered.push((path, &edit.change));
         }
         ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -169,8 +175,9 @@ impl Patch {
             next.edit(self, &path, change)?;
         }
         next.validate(&self.user)?;
-        let fields = next.into_fields()?;
-        let text = literal::document(&fields)?;
+        let mut fields = next.into_fields()?;
+        fields.insert("schema".into(), Data::from(1));
+        let text = document(&fields)?;
         let checked = snapshot::check_generated(&text)?;
         if sparse(checked)?.as_object() != Some(&fields) {
             return Err(Error::Managed);
@@ -183,7 +190,7 @@ impl Patch {
 fn segments(path: &[&str]) -> Result<Vec<String>, Error> {
     if path.len() < 2
         || path.len() > syntax::DEPTH
-        || matches!(path[0], "masked" | "plugins")
+        || matches!(path[0], "schema" | "masked" | "plugins")
         || path
             .iter()
             .any(|s| s.is_empty() || s.len() > syntax::FILE_BYTES)
@@ -289,7 +296,7 @@ impl Overrides {
         self.masked.retain(|p| !p.starts_with(path));
         let removed = remove(&mut self.fields, path, true) || self.masked.len() != prior;
         match change {
-            Change::Set(value) if !value.is_object() => {
+            Change::Set(value) => {
                 let (last, parents) = path.split_last().ok_or(Error::Managed)?;
                 let mut fields = &mut self.fields;
                 for key in parents {
@@ -311,17 +318,47 @@ impl Overrides {
     }
 }
 
+fn valid_override(value: &Data, depth: usize) -> bool {
+    depth <= syntax::DEPTH
+        && match value {
+            Data::Null => false,
+            Data::String(s) => s != "<redacted>",
+            Data::Object(map) => {
+                !map.is_empty()
+                    && map
+                        .iter()
+                        .all(|(key, v)| !key.is_empty() && valid_override(v, depth + 1))
+            }
+            Data::Array(items) => items.iter().all(|v| valid_override(v, depth + 1)),
+            _ => true,
+        }
+}
+
+fn document(fields: &Fields) -> Result<String, Error> {
+    if !fields.values().all(|v| valid_override(v, 0)) {
+        return Err(Error::Managed);
+    }
+    let text =
+        crate::typed_input::render::source(super::super::Role::Managed, super::MANAGED, fields)
+            .ok_or(Error::Managed)?;
+    if text.len() > syntax::FILE_BYTES {
+        return Err(Error::Managed);
+    }
+    Ok(text)
+}
+
 pub(in crate::typed_input) fn canonical(text: &str, value: &Value) -> Result<(), Error> {
     let Data::Object(fields) = sparse(value.clone())? else {
         return Err(Error::Managed);
     };
-    if text != literal::document(&fields)? {
+    if text != document(&fields)? {
         return Err(Error::Managed);
     }
     native_shape(fields)
 }
 
 fn native_shape(mut fields: Fields) -> Result<(), Error> {
+    fields.remove("schema");
     fields.remove("masked");
     native_fields(&mut fields)?;
     check_managed_shape(&fields)?;

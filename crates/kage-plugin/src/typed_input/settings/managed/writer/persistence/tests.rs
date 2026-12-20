@@ -103,7 +103,7 @@ fn option_batch_reports_shadowing_and_never_publishes_duplicate_edits() {
     let text = fs::read_to_string(root.join("managed.stav")).unwrap();
     assert_eq!(
         text,
-        "loop = { \"compaction_threshold\" = 1.0 }\nui = { \"mouse\" = false, \"theme\" = \"chosen\" }"
+        "ui { theme = \"chosen\", mouse = false }\nloop { compaction_threshold = 1.0 }\nschema = 1\n"
     );
     assert!(matches!(
         inspection.save_options(&[make("mouse", json!(true))]),

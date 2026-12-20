@@ -8,7 +8,7 @@ use std::path::Path;
 
 use self::disk::{Directory, PrivateFile};
 use super::super::{Documents, Environment, PROJECT, Settings};
-use super::{CommandIds, Edit, Error, Origin, Patch, Roots};
+use super::{Change, CommandIds, Edit, Error, Origin, Patch, Roots};
 use crate::typed_input::snapshot::managed_revision;
 
 /// Host-selected sources and validators for one user-level write workflow.
@@ -158,7 +158,11 @@ impl Inspection<'_> {
         let text = self.patch.encode(self.patch.revision(), edits)?;
         let previous = data.compose_ready()?.layers.managed;
         let mut expected = before.revisions.clone();
-        if before.current.is_some() || !text.is_empty() {
+        if before.current.is_some()
+            || edits
+                .iter()
+                .any(|edit| !matches!(edit.change, Change::Keep(_)))
+        {
             expected.insert(Origin::Managed, managed_revision(dir.identity()?, &text));
         }
         let changed = before.revisions != expected;

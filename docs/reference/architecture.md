@@ -47,6 +47,18 @@ talks to it over ACP instead.
 | `kage-cli`       | The binary, CLI flags, the session engine, frontend wiring |
 | `kage-desktop`   | The desktop client, which runs the `kage rpc` shipped beside it, and its wasm build, the browser client `kage serve` hands out |
 
+## host-written Stav documents
+
+Managed settings carry `schema = 1`. The host renders only the selected
+overrides and masks. A save checks the existing file under the managed
+settings lock. A missing schema, invalid contents, or a newer schema or
+edition prevents replacement.
+
+The native data document API in `kage-plugin` also supports rebuildable
+caches. Reads leave invalid data in place. A successful refresh can
+replace a corrupt cache under its sibling lock. Preserved documents
+require valid existing data before replacement.
+
 ## the engine
 
 Every frontend drives the same engine. `kage rpc` for editors and

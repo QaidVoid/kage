@@ -208,7 +208,7 @@ mod metadata {
         compiler(Profile::UserV1, &files, "config.stav").unwrap();
         compiler(Profile::ProjectV1, &files, "config.stav").unwrap();
         assert!(compiler(Profile::ManagedV1, &files, "config.stav").is_err());
-        for path in ["config.stav", ".kage/config.stav", "managed.stav"] {
+        for path in ["config.stav", ".kage/config.stav"] {
             fs::write(root.join(path), binding).unwrap();
         }
         let ids = CommandIds {
@@ -219,6 +219,7 @@ mod metadata {
         check_inputs(&[input(Role::User, settings::USER)], ids).unwrap();
         let project = check_inputs(&[input(Role::Project, settings::PROJECT)], ids);
         assert_eq!(project.err().unwrap().code(), "command-not-approved");
+        fs::write(root.join("managed.stav"), format!("schema = 1\n{binding}")).unwrap();
         let managed = check_inputs(&[input(Role::Managed, settings::MANAGED)], ids);
         assert_eq!(managed.err().unwrap().code(), "check");
     }

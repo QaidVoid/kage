@@ -128,7 +128,10 @@ fn edits_are_sparse_even_when_shadowed_and_order_does_not_affect_bytes() {
         ],
     );
     assert_eq!(first, other);
-    assert_eq!(first, r#"ui = { "mouse" = true, "theme" = "night" }"#);
+    assert_eq!(
+        first,
+        "ui { theme = \"night\", mouse = true }\nschema = 1\n"
+    );
     assert_eq!(load(dir).resolved.config.ui.theme, "project");
     let mut env = Fields::new();
     env.insert("ui".into(), json!({"theme":"environment"}));
@@ -174,7 +177,7 @@ fn masks_hide_an_entry_and_reset_reveals_the_authored_value() {
     );
     assert_eq!(
         masked,
-        r#"masked = [["mcp", "servers", "s.one", "env", "x"]]"#
+        "schema = 1\nmasked = [[\"mcp\", \"servers\", \"s.one\", \"env\", \"x\"]]\n"
     );
     assert!(
         !load(dir).resolved.config.mcp.servers["s.one"]
@@ -205,7 +208,7 @@ fn masks_hide_an_entry_and_reset_reveals_the_authored_value() {
                 change: Change::Reset
             }]
         ),
-        ""
+        "schema = 1\n"
     );
     let after = load(dir).resolved;
     assert_eq!(after.config.mcp.servers["s.one"].env["x"], "old");
@@ -349,18 +352,17 @@ ui = { mouse = true }"#,
         base.encode(rev, &[set(mouse, &value), set(mouse, &value)])
             .is_err()
     );
-    assert_eq!(base.encode(rev, &[]).unwrap(), "");
+    assert_eq!(base.encode(rev, &[]).unwrap(), "schema = 1\n");
     for text in [
-        r#"masked = [["ui", "mouse"], ["ui", "mouse"]]"#,
-        r#"masked = [["plugins", "enabled"]]"#,
-        r#"masked = [["ui", "mouse"]]
-ui = { "mouse" = false }"#,
-        r#"masked = [["ui", "unknown"]]"#,
-        r#"ui = { "theme" = "<redacted>" }"#,
-        r#"ui = { "mouse" = true } # manual"#,
-        r#"ui = { "mouse" = (true) }"#,
-        r##"ui = { "theme" = "#{1}" }"##,
-        r#"ui = { "mouse" = true, "mouse" = false }"#,
+        "schema = 1\nmasked = [[\"ui\", \"mouse\"], [\"ui\", \"mouse\"]]\n",
+        "schema = 1\nmasked = [[\"plugins\", \"enabled\"]]\n",
+        "ui { mouse = false }\nschema = 1\nmasked = [[\"ui\", \"mouse\"]]\n",
+        "schema = 1\nmasked = [[\"ui\", \"unknown\"]]\n",
+        "ui { theme = \"<redacted>\" }\nschema = 1\n",
+        "ui { mouse = true } # manual\nschema = 1\n",
+        "ui { mouse = (true) }\nschema = 1\n",
+        "ui { theme = \"#{1}\" }\nschema = 1\n",
+        "ui { mouse = true, mouse = false }\nschema = 1\n",
     ] {
         fs::write(dir.join("managed.stav"), text).unwrap();
         let roles = roots(dir);
@@ -389,7 +391,10 @@ fn resetting_a_whole_entry_cannot_also_edit_a_child_in_either_order() {
         change: Change::Reset,
     };
     let value = json!("updated");
-    assert_eq!(base.encode(base.revision(), &[reset()]).unwrap(), "");
+    assert_eq!(
+        base.encode(base.revision(), &[reset()]).unwrap(),
+        "schema = 1\n"
+    );
     assert_ne!(
         base.encode(base.revision(), &[set(command, &value)])
             .unwrap(),
@@ -415,8 +420,8 @@ fn canonical_plugin_edits_are_refused_on_both_read_routes() {
     .unwrap();
     assert_eq!(load(dir).resolved.config.plugins.disabled, ["authored"]);
     for text in [
-        r#"plugins = { "disabled" = ["one"] }"#,
-        r#"plugins = { "enabled" = ["one"] }"#,
+        "plugins { disabled = [\"one\"] }\nschema = 1\n",
+        "plugins { enabled = [\"one\"] }\nschema = 1\n",
     ] {
         fs::write(dir.join("managed.stav"), text).unwrap();
         let selected = roots(dir);
@@ -438,7 +443,7 @@ fn media_voice_is_supported_only_for_the_native_speech_tool() {
             base.revision(),
             &[set(&["tools", tool, "voice"], &json!("fixture"))],
         );
-        let document = format!(r#"tools = {{ "{tool}" = {{ "voice" = "fixture" }} }}"#);
+        let document = format!("tools {{ {tool} {{ voice = \"fixture\" }} }}\nschema = 1\n");
         fs::write(dir.join("managed.stav"), document).unwrap();
         let selected = roots(dir);
         let resolve_rejected = selected
@@ -460,7 +465,7 @@ fn media_voice_is_supported_only_for_the_native_speech_tool() {
                 &json!("fixture")
             )]
         ),
-        r#"tools = { "generate_speech" = { "voice" = "fixture" } }"#
+        "tools { generate_speech { voice = \"fixture\" } }\nschema = 1\n"
     );
     assert_eq!(
         load(dir)
@@ -472,4 +477,46 @@ fn media_voice_is_supported_only_for_the_native_speech_tool() {
             .as_deref(),
         Some("fixture")
     );
+}
+
+#[test]
+fn set_edits_count_repeated_path_segments_toward_the_input_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = patch(temp.path());
+    let server = "s".repeat(1024);
+    let paths =
+        ["a", "b", "c", "d", "e", "f", "g", "h"].map(|key| ["mcp", "servers", &server, "env", key]);
+    let value = json!("v");
+    let edits = paths.each_ref().map(|path| set(path, &value));
+    assert!(base.encode(base.revision(), &edits[..7]).is_ok());
+    assert!(matches!(
+        base.encode(base.revision(), &edits),
+        Err(Error::Managed)
+    ));
+}
+
+#[test]
+fn keep_edits_count_repeated_path_segments_toward_the_input_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = "s".repeat(1700);
+    let user = format!(
+        r#"mcp = {{ servers = {{ "{server}" = {{ command = "cmd", env = {{ a = "v", b = "v", c = "v", d = "v", e = "v" }} }} }} }}"#
+    );
+    fs::write(temp.path().join("config.stav"), user).unwrap();
+    let base = patch(temp.path());
+    let paths = ["a", "b", "c", "d", "e"].map(|key| ["mcp", "servers", &server, "env", key]);
+    let refs = paths.each_ref().map(|path| base.reference(path).unwrap());
+    let edits: Vec<_> = paths
+        .iter()
+        .zip(&refs)
+        .map(|(path, reference)| Edit {
+            path,
+            change: Change::Keep(reference),
+        })
+        .collect();
+    assert!(base.encode(base.revision(), &edits[..4]).is_ok());
+    assert!(matches!(
+        base.encode(base.revision(), &edits),
+        Err(Error::Managed)
+    ));
 }

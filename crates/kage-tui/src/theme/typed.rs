@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::groups::{compile_palette, default_groups};
 use super::{Theme, ThemeGroups, groups_for};
 
-const SCHEMA: &str = include_str!("typed/theme.stav");
+const SCHEMA: &str = kage_plugin::typed_input::THEME_SCHEMA;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

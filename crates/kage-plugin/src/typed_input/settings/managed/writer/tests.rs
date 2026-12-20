@@ -97,7 +97,7 @@ fn effective_validation_uses_the_selected_role_and_returns_the_disk_revision() {
     assert_eq!(fs::read_to_string(root.join(AUTHORED)).unwrap(), authored);
     assert_eq!(
         fs::read_to_string(root.join(MANAGED)).unwrap(),
-        r#"ui = { "theme" = "desired" }"#
+        "ui { theme = \"desired\" }\nschema = 1\n"
     );
     assert_eq!(
         fs::metadata(root.join(MANAGED))
@@ -114,7 +114,10 @@ fn effective_validation_uses_the_selected_role_and_returns_the_disk_revision() {
         change: Change::Reset,
     };
     inspection.publish(&[THEME], &[reset]).unwrap();
-    assert_eq!(fs::read_to_string(root.join(MANAGED)).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(root.join(MANAGED)).unwrap(),
+        "schema = 1\n"
+    );
 }
 
 #[test]
@@ -123,7 +126,7 @@ fn private_replacement_retains_owner_mode_and_unchanged_bytes_are_not_replaced()
     let fixture = private_fixture();
     let root = fixture.path();
     let path = root.join(MANAGED);
-    private(&path, r#"ui = { "theme" = "first" }"#, 0o400);
+    private(&path, "ui { theme = \"first\" }\nschema = 1\n", 0o400);
     let env = Environment::default();
     let writer = writer(root, &env);
     let before = fs::metadata(&path).unwrap();
@@ -140,7 +143,7 @@ fn private_replacement_retains_owner_mode_and_unchanged_bytes_are_not_replaced()
     );
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        r#"ui = { "theme" = "second" }"#
+        "ui { theme = \"second\" }\nschema = 1\n"
     );
 }
 
@@ -176,7 +179,7 @@ fn concurrent_writers_serialize_then_report_stale_without_losing_an_edit() {
     };
     assert_eq!(
         fs::read_to_string(root.join(MANAGED)).unwrap(),
-        r#"ui = { "mouse" = false, "theme" = "saved" }"#
+        "ui { theme = \"saved\", mouse = false }\nschema = 1\n"
     );
     let latest = writer.inspect().unwrap();
     let stale = writer.inspect().unwrap();
@@ -233,7 +236,7 @@ fn scope_effective_validation_permissions_and_corruption_do_not_clobber() {
     let fixture = private_fixture();
     let root = fixture.path();
     let path = root.join(MANAGED);
-    let original = r#"ui = { "theme" = "private-fixture-value" }"#;
+    let original = "ui { theme = \"private-fixture-value\" }\nschema = 1\n";
     private(&path, original, 0o600);
     let env = Environment::default();
     let writer = writer(root, &env);
@@ -299,7 +302,7 @@ fn redirected_root_does_not_publish_through_its_new_link() {
     let other = base.join("other");
     private_directory(&root);
     private_directory(&other);
-    let original = r#"ui = { "theme" = "other" }"#;
+    let original = "ui { theme = \"other\" }\nschema = 1\n";
     private(&other.join(MANAGED), original, 0o600);
     let env = Environment::default();
     let writer = writer(&root, &env);
@@ -325,7 +328,7 @@ fn redirected_root_does_not_publish_through_its_new_link() {
 fn final_managed_symlink_is_neither_published_nor_followed() {
     let fixture = private_fixture();
     let root = fixture.path();
-    let original = r#"ui = { "theme" = "untouched" }"#;
+    let original = "ui { theme = \"untouched\" }\nschema = 1\n";
     let safe = root.join("not-managed.stav");
     private(&safe, original, 0o600);
     let env = Environment::default();
@@ -380,7 +383,11 @@ fn interrupted_process_never_exposes_partial_settings_or_blocks_the_next_save() 
     for (phase, expected, temporary) in [("before", "old", 1), ("after", "new", 0)] {
         let fixture = private_fixture();
         let root = fixture.path();
-        private(&root.join(MANAGED), r#"ui = { "theme" = "old" }"#, 0o600);
+        private(
+            &root.join(MANAGED),
+            "ui { theme = \"old\" }\nschema = 1\n",
+            0o600,
+        );
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -393,7 +400,7 @@ fn interrupted_process_never_exposes_partial_settings_or_blocks_the_next_save() 
         assert_eq!(output.status.code(), Some(73), "{output:?}");
         assert_eq!(
             fs::read_to_string(root.join(MANAGED)).unwrap(),
-            format!(r#"ui = {{ "theme" = "{expected}" }}"#)
+            format!("ui {{ theme = \"{expected}\" }}\nschema = 1\n")
         );
         let temporary_files = pending_names(root);
         assert_eq!(temporary_files.len(), temporary);
@@ -413,7 +420,7 @@ fn interrupted_process_never_exposes_partial_settings_or_blocks_the_next_save() 
             .unwrap();
         assert_eq!(
             fs::read_to_string(root.join(MANAGED)).unwrap(),
-            r#"ui = { "theme" = "next" }"#
+            "ui { theme = \"next\" }\nschema = 1\n"
         );
     }
 }
@@ -423,7 +430,7 @@ fn candidate_changed_after_validation_is_not_replaced() {
     let fixture = private_fixture();
     let root = fixture.path();
     let managed = root.join(MANAGED);
-    let original = r#"ui = { "theme" = "original" }"#;
+    let original = "ui { theme = \"original\" }\nschema = 1\n";
     private(&managed, original, 0o600);
     let env = Environment::default();
     let writer = writer(root, &env);
@@ -435,7 +442,7 @@ fn candidate_changed_after_validation_is_not_replaced() {
             }
             let pending = pending_names(root);
             assert_eq!(pending.len(), 1);
-            fs::write(&pending[0], r#"ui = { "theme" = "different" }"#).unwrap();
+            fs::write(&pending[0], "ui { theme = \"different\" }\nschema = 1\n").unwrap();
         });
     assert!(matches!(result, Err(WriteError::Changed)));
     assert_eq!(fs::read_to_string(&managed).unwrap(), original);
@@ -447,8 +454,8 @@ fn initial_publication_never_overwrites_a_name_appearing_at_replace() {
     let fixture = private_fixture();
     let root = fixture.path();
     let dest = root.join(MANAGED);
-    let created = r#"ui = { "theme" = "created" }"#;
-    let competing = r#"ui = { "theme" = "competing" }"#;
+    let created = "ui { theme = \"created\" }\nschema = 1\n";
+    let competing = "ui { theme = \"competing\" }\nschema = 1\n";
     let dir = Directory::open(root).unwrap();
     let _lock = dir.lock().unwrap();
 
@@ -501,7 +508,7 @@ fn a_project_winner_does_not_hide_an_invalid_managed_editor() {
     assert_eq!(without_project.resolved.origin(path), Origin::Managed);
     assert_eq!(
         fs::read_to_string(root.join(MANAGED)).unwrap(),
-        r#"ui = { "editor" = "modeless" }"#
+        "ui { editor = \"modeless\" }\nschema = 1\n"
     );
 }
 
@@ -552,7 +559,7 @@ fn an_unrelated_environment_repair_does_not_block_saving_a_shadowed_valid_value(
     );
     assert_eq!(
         fs::read_to_string(root.join(MANAGED)).unwrap(),
-        r#"ui = { "theme" = "new-theme" }"#
+        "ui { theme = \"new-theme\" }\nschema = 1\n"
     );
     assert_eq!(fs::read_to_string(root.join(AUTHORED)).unwrap(), author);
 }
@@ -607,7 +614,7 @@ fn removing_a_managed_value_does_not_remove_an_existing_environment_input() {
     let command = &["mcp", "servers", "fixture", "command"];
     private(
         &root.join(MANAGED),
-        r#"mcp = { "servers" = { "fixture" = { "command" = "old" } } }"#,
+        "mcp { servers = { \"fixture\" = { command = \"old\" } } }\nschema = 1\n",
         0o600,
     );
     let env = Environment::from_fields(
@@ -629,7 +636,10 @@ fn removing_a_managed_value_does_not_remove_an_existing_environment_input() {
         )
         .unwrap();
     assert_eq!(saved.resolved.origin(command), Origin::Environment);
-    assert_eq!(fs::read_to_string(root.join(MANAGED)).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(root.join(MANAGED)).unwrap(),
+        "schema = 1\n"
+    );
 }
 
 #[test]
@@ -670,7 +680,7 @@ fn validation_must_use_the_staged_bytes_before_it_can_report_ready() {
             assert!(boundary == Boundary::Staged);
             let pending = pending_names(root);
             assert_eq!(pending.len(), 1);
-            fs::write(&pending[0], r#"ui = { "theme" = "other" }"#).unwrap();
+            fs::write(&pending[0], "ui { theme = \"other\" }\nschema = 1\n").unwrap();
         });
     assert!(matches!(result, Err(WriteError::Changed)));
     assert!(!root.join(MANAGED).exists());
@@ -690,4 +700,26 @@ fn deleting_and_recreating_an_empty_root_invalidates_the_inspection() {
     let result = ready.publish(&[THEME], &[set(THEME, &json!("old"))]);
     assert!(matches!(result, Err(WriteError::Changed)));
     assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+}
+
+#[test]
+fn a_newer_managed_document_survives_inspection_and_publication() {
+    let fixture = private_fixture();
+    let env = Environment::default();
+    let writer = writer(fixture.path(), &env);
+    let path = fixture.path().join(MANAGED);
+    for text in ["schema = 2\nunknown = true\n", "#! edition 2\nschema = 1\n"] {
+        let ready = writer.inspect().unwrap();
+        private(&path, text, 0o600);
+        assert!(matches!(
+            writer.inspect(),
+            Err(WriteError::Settings(Error::Newer))
+        ));
+        assert!(matches!(
+            ready.publish(&[THEME], &[set(THEME, &json!("night"))]),
+            Err(WriteError::Settings(Error::Newer))
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        fs::remove_file(&path).unwrap();
+    }
 }

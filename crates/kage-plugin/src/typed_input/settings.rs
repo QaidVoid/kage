@@ -62,7 +62,7 @@ pub(super) const USER: &str = user_schema!(
 pub(super) const MANAGED: &str = user_schema!(
     "struct Keys { leader: Option<Str>, timeoutlen: Option<Int> }\n",
     "",
-    "    masked: Option<List<List<Str>>>\n"
+    "    schema: Int\n    masked: Option<List<List<Str>>>\n"
 );
 macro_rules! project_schema {
     ($metadata:literal) => {
@@ -135,6 +135,12 @@ pub enum Error {
         "{0}. Correct the marked settings using the schema for this role. Keep keymap policy in user settings and use only approved command IDs. Migrate extension grants and package settings separately."
     )]
     Input(#[from] InputError),
+    /// The managed document requires a newer schema or edition.
+    #[error("The managed settings require a newer reader.")]
+    Newer,
+    /// The existing managed document cannot be safely edited.
+    #[error("The stored managed settings are invalid.")]
+    Invalid(InputError),
     /// Data outside the supported sparse representation.
     #[error(
         "Check the settings schema. Keep built-in tool settings separate from other tools and custom providers separate from overrides."
@@ -302,15 +308,29 @@ impl Roots<'_> {
         let mut project_bindings = None;
         let checked = match project_report {
             #[cfg(target_os = "linux")]
-            Some(ignored) => super::snapshot::check_settings(&inputs, commands, ignored)?,
+            Some(ignored) => super::snapshot::check_settings(&inputs, commands, ignored),
             #[cfg(target_os = "linux")]
             None if managed_entry.is_some() => super::snapshot::check_managed_candidate(
                 &inputs,
                 commands,
                 managed_entry.ok_or(Error::Managed)?,
-            )?,
-            _ => check_inputs_in_project(&inputs, commands, project_root)?,
-        };
+            ),
+            _ => check_inputs_in_project(&inputs, commands, project_root),
+        }
+        .map_err(|error| {
+            if error.code() == "newer-document" {
+                Error::Newer
+            } else if inputs
+                .get(error.input)
+                .is_some_and(|i| i.role == Role::Managed)
+                && (!error.is_source_unavailable() || error.code() == "source-utf8")
+            {
+                Error::Invalid(error)
+            } else {
+                Error::Input(error)
+            }
+        })?;
+
         for (input, mut document) in inputs.iter().zip(checked) {
             let (origin, target) = match input.role {
                 Role::User => {
@@ -328,6 +348,9 @@ impl Roots<'_> {
             let Data::Object(mut fields) = sparse(document.value)? else {
                 return Err(Error::Shape);
             };
+            if origin == Origin::Managed {
+                fields.remove("schema");
+            }
             if origin == Origin::Project
                 && fields
                     .get("keybindings")

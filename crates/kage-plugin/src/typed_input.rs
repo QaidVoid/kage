@@ -1,6 +1,11 @@
 //! Check host-selected typed documents without activating them or looking up packages.
 
 pub mod api;
+pub mod data_document;
+mod render;
+
+/// Native palette declarations shared by the theme reader and configuration conversion.
+pub const THEME_SCHEMA: &str = include_str!("typed_input/theme.stav");
 #[cfg(target_os = "linux")]
 pub mod inventory;
 pub mod settings;
@@ -8,7 +13,6 @@ pub mod settings;
 #[cfg(target_os = "linux")]
 pub use snapshot::extension;
 
-#[cfg(target_os = "linux")]
 mod syntax;
 
 #[cfg(target_os = "linux")]

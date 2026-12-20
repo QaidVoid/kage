@@ -172,6 +172,15 @@ impl<'a> Snapshot<'a> {
         budget.bytes += text.len();
         budget.files += 1;
         let file = budget.files;
+        if role == Role::Managed && self.input.schema == settings::MANAGED {
+            syntax::version(&text, 1, None).map_err(|e| match e {
+                super::data_document::Error::Newer => at("newer-document"),
+                super::data_document::Error::Invalid(d) => {
+                    InputError::from_stav(self.number, "invalid-document", &d, |_| file)
+                }
+                _ => at("invalid-document"),
+            })?;
+        }
         let edges = syntax::imports(
             role,
             stack.is_empty(),

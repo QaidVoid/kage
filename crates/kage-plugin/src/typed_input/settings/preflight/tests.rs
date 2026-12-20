@@ -392,11 +392,8 @@ permissions = { mcp = { "*" = "allow" } }"#,
     write(
         base,
         "managed.stav",
-        &format!(
-            r#"trust = {{ "parts" = {{ "{}" = ["permissions"], "{}" = ["mcp"] }} }}"#,
-            base.join("rep").display(),
-            child.display()
-        ),
+        &crate::typed_input::render::source(crate::typed_input::Role::Managed, super::super::MANAGED,
+            serde_json::json!({"schema":1,"trust":{"parts":{(base.join("rep").to_str().unwrap()):["permissions"],(child.to_str().unwrap()):["mcp"]}}}).as_object().unwrap()).unwrap(),
     );
     fs::create_dir(base.join("rep")).unwrap();
     let roots = Roots {
@@ -429,7 +426,11 @@ fn malformed_policy_blocks_even_a_later_repair_or_full_standing_trust() {
     let mut roots = project(root, r#"shell = { program = "fixture" }"#);
     roots.user = Some(root);
     roots.managed = Some(root);
-    write(root, "managed.stav", r#"trust = { "paths" = ["/"] }"#);
+    write(
+        root,
+        "managed.stav",
+        "trust { paths = [\"/\"] }\nschema = 1\n",
+    );
     write(root, "config.stav", r#"trust = { paths = ["private"] }"#);
     let err = roots
         .review_fixture(&selected(None, Decision::Inspect))

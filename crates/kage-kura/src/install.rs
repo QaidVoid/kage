@@ -9,7 +9,7 @@ use semver::Version;
 
 use crate::lock::{Lock, Locked, sha256_hex};
 use crate::transport::{Reply, Transport};
-use crate::{Error, Index, Release};
+use crate::{Error, Index, Registry, Release};
 
 /// The most files one package may install.
 const MAX_FILES: usize = 256;
@@ -62,22 +62,36 @@ impl Drop for DirLock {
     }
 }
 
+fn check_update(
+    name: &str,
+    previous: Option<&Locked>,
+    expected: Option<&Locked>,
+) -> Result<(), Error> {
+    if expected.is_some() && previous != expected {
+        return Err(Error::Conflict(format!(
+            "{name} changed while fetching the index. Check the installed version and retry."
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn install(
-    transport: &dyn Transport,
-    registry: &str,
+    registry: &Registry,
     plugins_dir: &Path,
     index: &Index,
     name: &str,
     release: &Release,
     force: bool,
+    expected: Option<&Locked>,
 ) -> Result<Installed, Error> {
     package::check_name(name).map_err(Error::Integrity)?;
     check_commit(&release.commit)?;
     let _dir_lock = DirLock::acquire(plugins_dir)?;
     let mut lock = Lock::load(plugins_dir)?;
     let previous = lock.plugins.get(name);
+    check_update(name, previous, expected)?;
     let replacing = check_target(plugins_dir, name, previous, force)?;
-    let files = download(transport, index, name, release)?;
+    let files = download(registry.transport.as_ref(), index, name, release)?;
     let capabilities = check_manifest(name, release, &files)?;
 
     let io = |what: &str, path: &Path, err: std::io::Error| {
@@ -85,7 +99,7 @@ pub(crate) fn install(
     };
     let proposed = Locked {
         version: release.version.clone(),
-        registry: registry.to_owned(),
+        registry: registry.url().to_owned(),
         commit: release.commit.clone(),
         files: files
             .iter()

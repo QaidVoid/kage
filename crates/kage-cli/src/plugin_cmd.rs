@@ -262,7 +262,12 @@ impl Ctx {
         let names: Vec<String> = if names.is_empty() {
             lock.plugins.keys().cloned().collect()
         } else {
-            names.to_vec()
+            let mut seen = std::collections::HashSet::new();
+            names
+                .iter()
+                .filter(|name| seen.insert(name.as_str()))
+                .cloned()
+                .collect()
         };
         if names.is_empty() {
             println!("no plugin was installed from a registry");
@@ -304,7 +309,7 @@ impl Ctx {
             }
             match self
                 .registry
-                .install(&self.plugins_dir, &index, name, release, force)
+                .update(&self.plugins_dir, &index, name, release, force, locked)
             {
                 Ok(installed) => {
                     println!("updated {name} {} -> {}", locked.version, installed.version);
@@ -527,18 +532,4 @@ fn ask(question: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::parse_spec;
-
-    #[test]
-    fn a_spec_names_a_package_and_maybe_a_version() {
-        assert_eq!(parse_spec("web").unwrap(), ("web", None));
-        let (name, version) = parse_spec("web@1.2.3").unwrap();
-        assert_eq!(
-            (name, version.unwrap().to_string()),
-            ("web", "1.2.3".into())
-        );
-        assert!(parse_spec("web@latest").is_err());
-        assert!(parse_spec("../web").is_err());
-    }
-}
+mod tests;

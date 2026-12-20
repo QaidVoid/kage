@@ -206,14 +206,34 @@ impl Registry {
         release: &Release,
         force: bool,
     ) -> Result<Installed, Error> {
+        install::install(self, plugins_dir, index, name, release, force, None)
+    }
+
+    /// Installs a release only if the package still matches the lock entry
+    /// read before requesting the index. Force can discard local edits but
+    /// cannot override a concurrent removal or replacement.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Conflict`] if the package record changed, or any
+    /// error from [`Self::install`].
+    pub fn update(
+        &self,
+        plugins_dir: &Path,
+        index: &Index,
+        name: &str,
+        release: &Release,
+        force: bool,
+        expected: &Locked,
+    ) -> Result<Installed, Error> {
         install::install(
-            self.transport.as_ref(),
-            &self.url,
+            self,
             plugins_dir,
             index,
             name,
             release,
             force,
+            Some(expected),
         )
     }
 }

@@ -103,6 +103,12 @@ time before deleting them. If it detects late edits, it keeps the new
 installation and reports where to recover the edits. Writes after a
 file's final check can still be lost.
 
+Before installing an update, kage checks the package record it read
+before fetching the index. If the record changed or disappeared, kage
+skips that package and reports a conflict, even with `--force`. Check
+`kage plugin list` before retrying. Changes to other packages do not
+block the update.
+
 ## turning plugins off
 
 ```sh

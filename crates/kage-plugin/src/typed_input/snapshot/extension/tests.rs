@@ -86,7 +86,7 @@ fn checked_example_resolves_both_handlers_and_returns_only_typed_data() {
         .call(&options, vec![Arg::Value(Value::Str("changes".into()))])
         .unwrap();
     assert_eq!(
-        draft.to_canonical_json(),
+        draft.to_canonical_json().unwrap(),
         r#"[{"insert":{"text":"Summarize changes"}}]"#
     );
     assert!(run.call(&options, vec![Arg::Value(Value::Int(1))]).is_err());
@@ -98,7 +98,7 @@ fn checked_example_resolves_both_handlers_and_returns_only_typed_data() {
         .call(&options, vec![Arg::Value(Value::Int(2))])
         .unwrap();
     assert_eq!(
-        badge.to_canonical_json(),
+        badge.to_canonical_json().unwrap(),
         r#"[{"badge":{"text":"Finished 2 runs"}}]"#
     );
 }
@@ -415,7 +415,7 @@ fn callbacks_resolve_the_selected_module_and_allow_full_domain_aliases_and_pure_
         .call(&options, vec![Arg::Value(Value::Int(2))])
         .unwrap();
     assert_eq!(
-        result.to_canonical_json(),
+        result.to_canonical_json().unwrap(),
         r#"[{"badge":{"text":"Finished 3 runs"}}]"#
     );
     let signature = Signature::new().param(Param::of::<String>());
@@ -426,7 +426,7 @@ fn callbacks_resolve_the_selected_module_and_allow_full_domain_aliases_and_pure_
         .call(&options, vec![Arg::Value(Value::Str(String::new()))])
         .unwrap();
     assert_eq!(
-        result.to_canonical_json(),
+        result.to_canonical_json().unwrap(),
         r#"[{"insert":{"text":"Summarize "}}]"#
     );
 }

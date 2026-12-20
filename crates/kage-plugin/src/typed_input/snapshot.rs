@@ -400,6 +400,7 @@ fn check_value(value: &Value, remaining: &mut usize) -> Result<(), Failure> {
         Value::None | Value::Bool(_) => Ok(()),
         Value::Int(_) | Value::Float(_) => charge(remaining, 8),
         Value::Str(text) | Value::Ref(text) => charge(remaining, text.len()),
+        Value::Bytes(bytes) => charge(remaining, bytes.len()),
         Value::Path { .. } => Err("path-literal"),
         Value::Symbol { ty, text } => charge(remaining, ty.len() + text.len()),
         Value::List(children) | Value::Set(children) => {

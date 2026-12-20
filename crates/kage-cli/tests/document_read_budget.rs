@@ -140,21 +140,8 @@ fn measure_document_read() {
     let count = env::var(COUNT_ENV).unwrap().parse().unwrap();
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("stav") => {
-            let value = measure(|| CLASS.read(&path).unwrap());
-            let expected = fixture(count);
-            assert_eq!(value.get("schema"), Some(&Value::Int(expected.schema)));
-            let Some(Value::Map(entries)) = value.get("entries") else {
-                panic!("missing cache entries");
-            };
-            assert_eq!(entries.len(), count);
-            for (key, record) in entries {
-                let entry = &expected.entries[key];
-                assert!(matches!(record.get("name"), Some(Value::Str(s)) if s == &entry.name));
-                assert_eq!(record.get("revision"), Some(&Value::Int(entry.revision)));
-                assert_eq!(record.get("enabled"), Some(&Value::Bool(entry.enabled)));
-                let tags = entry.tags.iter().cloned().map(Value::Str).collect();
-                assert_eq!(record.get("tags"), Some(&Value::List(tags)));
-            }
+            let value = measure(|| CLASS.read::<Cache>(&path).unwrap());
+            assert_eq!(value, fixture(count));
         }
         Some("json") => {
             let value =

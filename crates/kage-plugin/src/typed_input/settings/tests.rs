@@ -203,6 +203,23 @@ fn a_bad_document_cannot_be_replaced_by_valid_later_settings() {
 }
 
 #[test]
+fn eighty_models_fit_in_user_and_generated_managed_settings() {
+    let models = (0..80)
+        .map(|n| format!(r#"{{id = "m{n:03}"}}"#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        r#"providers = {{ custom = {{ demo = {{ base_url = "https://example.invalid", models = [{models}] }} }} }}"#
+    );
+    let settings = resolve(&source, None, None).unwrap();
+    let custom = &settings.resolved.config.providers.custom;
+    assert_eq!(custom["demo"].models.len(), 80);
+
+    let managed = format!("schema = 1\n{source}\n");
+    assert!(crate::typed_input::snapshot::check_generated(&managed).is_ok());
+}
+
+#[test]
 fn legacy_text_cannot_stand_in_for_a_checked_symbol_with_the_same_spelling() {
     let mut value = Value::Struct {
         name: "Root".into(),

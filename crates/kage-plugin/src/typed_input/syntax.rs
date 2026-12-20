@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::IntErrorKind;
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
@@ -310,6 +311,28 @@ fn check_body(
 
 /// The only parenthesized expression the renderer writes, for `i64::MIN`.
 const MINIMUM_INTEGER: &str = "(-9223372036854775807 - 1)";
+const LARGEST_INTEGER: &str = "9223372036854775807";
+
+/// Whether `text` has none of the tokens that the data reader accepts and
+/// this module refuses: the name `FnName`, and [`MINIMUM_INTEGER`] in another
+/// spacing. Only a text that contains such a spelling is lexed, to tell a
+/// token from the content of a string.
+pub(super) fn passes_token_guards(text: &str) -> bool {
+    let canonical = |at: usize| {
+        let after = &text[at + LARGEST_INTEGER.len()..];
+        !after.trim_start().starts_with('-')
+            || text[..at].ends_with("(-") && after.starts_with(" - 1)")
+    };
+    let integers_pass = text
+        .match_indices(LARGEST_INTEGER)
+        .all(|(at, _)| canonical(at))
+        || stav::lex(text)
+            .tokens
+            .iter()
+            .filter(|t| t.kind == T::Int && t.text(text) == LARGEST_INTEGER)
+            .all(|t| canonical(t.span.start));
+    integers_pass && (!text.contains("FnName") || preflight(text, None, false).is_ok())
+}
 
 fn negative_number(node: SyntaxNode<'_>) -> bool {
     node.children_with_tokens()
@@ -389,6 +412,56 @@ pub(super) fn check_schema(schema: &str, extension: bool) -> Result<(), Problem>
     check_body(parsed.tree.root(), false, None).map(|_| ())
 }
 
+/// The top-level `schema` attributes of `file`, including those that the
+/// parser recovers around errors.
+fn schema_attributes(file: ast::SourceFile<'_>) -> impl Iterator<Item = ast::Attr<'_>> {
+    file.items().filter_map(|item| {
+        let Item::Stmt(ast::Stmt::Attr(attr)) = item else {
+            return None;
+        };
+        let mut keys = attr.path()?.keys();
+        let schema = match keys.next()? {
+            ast::Key::Name(name) => name.text() == "schema",
+            ast::Key::Str(name) => name.value().as_deref() == Some("schema"),
+        };
+        (schema && keys.next().is_none()).then_some(attr)
+    })
+}
+
+/// The integer literal that `attr` sets and its offset. A literal that is too
+/// large for `i64` counts as the largest integer.
+fn schema_version(attr: ast::Attr<'_>) -> Option<(i64, usize)> {
+    let Expr::Literal(literal) = attr.value()? else {
+        return None;
+    };
+    let token = literal.token().filter(|t| t.kind() == T::Int)?;
+    let digits = token.text().replace('_', "");
+    let (digits, radix) = [("0x", 16), ("0o", 8), ("0b", 2)]
+        .iter()
+        .find_map(|(prefix, radix)| digits.strip_prefix(prefix).map(|d| (d, *radix)))
+        .unwrap_or((&digits, 10));
+    let value = match i64::from_str_radix(digits, radix) {
+        Ok(value) => value,
+        Err(e) if *e.kind() == IntErrorKind::PosOverflow => i64::MAX,
+        Err(_) => return None,
+    };
+    Some((value, token.span().start))
+}
+
+/// Whether `text` clearly declares a newer edition or schema version, even
+/// when the rest of it is invalid. A byte order mark does not hide either.
+pub(super) fn declares_newer(text: &str, current: i64) -> bool {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let newer_edition = match stav::edition(text) {
+        Ok(edition) => edition != stav::Edition::FIRST,
+        Err(d) => d.code == "E0731",
+    };
+    newer_edition
+        || schema_attributes(stav::parse(text).file())
+            .filter_map(schema_version)
+            .any(|(value, _)| value > current)
+}
+
 /// Select the version and collect uses that Stav must resolve to schema variants.
 pub(super) fn version(
     text: &str,
@@ -396,7 +469,9 @@ pub(super) fn version(
     class: Option<&super::data_document::Class>,
 ) -> Result<BTreeSet<usize>, super::data_document::Error> {
     use super::data_document::Error;
-    use stav::ast::{Key, Stmt};
+    if declares_newer(text, current) {
+        return Err(Error::Newer);
+    }
     let problem = |diagnostic| {
         Error::Invalid(stav::Diagnostics::single(
             "document".into(),
@@ -404,58 +479,17 @@ pub(super) fn version(
             diagnostic,
         ))
     };
-    match stav::edition(text) {
-        Ok(stav::Edition::FIRST) => {}
-        Ok(_) => return Err(Error::Newer),
-        Err(d) if d.code == "E0731" => return Err(Error::Newer),
-        Err(d) => return Err(problem(d)),
-    }
+    stav::edition(text).map_err(problem)?;
     let parsed = stav::parse(text);
     if let Some(d) = parsed.diagnostics.first() {
         return Err(problem(d.clone()));
     }
     let mut found = false;
-    for item in parsed.file().items() {
-        let Item::Stmt(Stmt::Attr(attr)) = item else {
-            continue;
-        };
-        let Some(path) = attr.path() else { continue };
-        let mut keys = path.keys();
-        let schema = match keys.next() {
-            Some(Key::Name(n)) => n.text() == "schema",
-            Some(Key::Str(s)) => s.value().as_deref() == Some("schema"),
-            None => false,
-        };
-        if !schema || keys.next().is_some() {
-            continue;
-        }
-        let Some(Expr::Literal(lit)) = attr.value() else {
-            return Err(Error::problem_at(
-                text,
-                "schema-literal",
-                attr.syntax().span().start,
-            ));
-        };
-        let token = lit
-            .token()
-            .filter(|t| t.kind() == T::Int)
+    for attr in schema_attributes(parsed.file()) {
+        let (value, offset) = schema_version(attr)
             .ok_or_else(|| Error::problem_at(text, "schema-literal", attr.syntax().span().start))?;
-        let digits = token.text().replace('_', "");
-        let (digits, radix) = [("0x", 16), ("0o", 8), ("0b", 2)]
-            .iter()
-            .find_map(|(prefix, radix)| digits.strip_prefix(prefix).map(|d| (d, *radix)))
-            .unwrap_or((&digits, 10));
-        let value = i64::from_str_radix(digits, radix)
-            .map_err(|_| Error::problem_at(text, "schema-literal", token.span().start))?;
-        if value > current {
-            return Err(Error::Newer);
-        }
         if value != current || found {
-            return Err(Error::problem_at(
-                text,
-                "unsupported-schema",
-                token.span().start,
-            ));
+            return Err(Error::problem_at(text, "unsupported-schema", offset));
         }
         found = true;
     }

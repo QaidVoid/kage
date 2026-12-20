@@ -1,4 +1,17 @@
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
 use super::*;
+
+/// The exact compiler value, which the production read must agree to accept.
+fn read_value(class: &Class, path: &Path) -> Result<Value, Error> {
+    let text = class.existing(path)?.ok_or(Error::Storage)?;
+    let value = class.decode(parent(path)?, &text);
+    assert_eq!(class.read::<IgnoredAny>(path).is_ok(), value.is_ok());
+    value
+}
+
 fn record<const N: usize>(name: &str, fields: [(&str, Value); N]) -> Value {
     Value::Struct {
         name: name.into(),
@@ -38,7 +51,7 @@ fn rewriting_a_document_keeps_identical_bytes() {
     CLASS.write(&path, &fields).unwrap();
     let bytes = fs::read(&path).unwrap();
     assert_eq!(
-        CLASS.read(&path).unwrap().get("text"),
+        read_value(&CLASS, &path).unwrap().get("text"),
         Some(&Value::Str("quoted \"text\"".into()))
     );
     CLASS.write(&path, &fields).unwrap();
@@ -75,7 +88,7 @@ fn thousands_of_small_records_round_trip_with_identical_bytes() {
         "{}",
         bytes.len()
     );
-    assert_eq!(class.read(&path).unwrap(), fields);
+    assert_eq!(read_value(&class, &path).unwrap(), fields);
     class.write(&path, &fields).unwrap();
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
@@ -100,7 +113,7 @@ fn expressions_and_wrong_types_are_refused_without_replacing_the_source() {
         let text = format!("schema = 1\n{body}\n");
         fs::write(&path, &text).unwrap();
         assert!(
-            matches!(CLASS.read(&path), Err(Error::Invalid(_))),
+            matches!(CLASS.read::<IgnoredAny>(&path), Err(Error::Invalid(_))),
             "{body}"
         );
         assert!(matches!(
@@ -122,7 +135,7 @@ fn newer_data_survives_reads_and_refreshes_of_either_class() {
                 rebuildable,
                 ..CLASS
             };
-            assert!(matches!(class.read(&path), Err(Error::Newer)));
+            assert!(matches!(class.read::<IgnoredAny>(&path), Err(Error::Newer)));
             assert!(matches!(
                 class.write(&path, &text_value("ok")),
                 Err(Error::Newer)
@@ -141,7 +154,10 @@ fn only_a_successful_refresh_replaces_corrupt_rebuildable_data() {
         ..CLASS
     };
     fs::write(&path, [0xff]).unwrap();
-    assert!(matches!(class.read(&path), Err(Error::Invalid(_))));
+    assert!(matches!(
+        class.read::<IgnoredAny>(&path),
+        Err(Error::Invalid(_))
+    ));
     assert_eq!(fs::read(&path).unwrap(), [0xff]);
     assert!(matches!(
         CLASS.write(&path, &text_value("ok")),
@@ -150,7 +166,7 @@ fn only_a_successful_refresh_replaces_corrupt_rebuildable_data() {
     assert_eq!(fs::read(&path).unwrap(), [0xff]);
     class.write(&path, &text_value("ok")).unwrap();
     assert_eq!(
-        class.read(&path).unwrap().get("text"),
+        read_value(&class, &path).unwrap().get("text"),
         Some(&Value::Str("ok".into()))
     );
 }
@@ -170,9 +186,9 @@ fn one_byte_over_the_limit_refuses_input_and_leaves_the_previous_output_readable
         Err(Error::Size)
     ));
     assert_eq!(fs::read(&path).unwrap(), bytes);
-    class.read(&path).unwrap();
+    read_value(&class, &path).unwrap();
     fs::write(&path, vec![0xff; bytes.len() + 1]).unwrap();
-    assert!(matches!(class.read(&path), Err(Error::Size)));
+    assert!(matches!(class.read::<IgnoredAny>(&path), Err(Error::Size)));
 }
 
 #[test]
@@ -198,7 +214,7 @@ fn all_scalar_literal_shapes_round_trip_with_identical_bytes() {
         );
         class.write(&path, &fields).unwrap();
         let bytes = fs::read(&path).unwrap();
-        let value = class.read(&path).unwrap();
+        let value = read_value(&class, &path).unwrap();
         assert_eq!(value.get("bytes"), Some(&Value::Bytes(vec![0, 255])));
         assert_eq!(value.get("count"), Some(&Value::Int(-123)));
         assert_eq!(value.get("on"), Some(&Value::Bool(true)));
@@ -254,7 +270,7 @@ fn all_declared_field_shapes_round_trip_through_the_file_with_identical_bytes() 
     );
     SHAPES.write(&path, &fields).unwrap();
     let bytes = fs::read(&path).unwrap();
-    assert_eq!(SHAPES.read(&path).unwrap(), fields);
+    assert_eq!(read_value(&SHAPES, &path).unwrap(), fields);
     SHAPES.write(&path, &fields).unwrap();
     assert_eq!(fs::read(&path).unwrap(), bytes);
 }
@@ -289,7 +305,7 @@ fn reader_refuses_non_data_expressions_without_modifying_the_file() {
     ] {
         let text = format!("schema = 1\nchoice = {expr}\n");
         fs::write(&path, &text).unwrap();
-        let Err(Error::Invalid(diagnostics)) = class.read(&path) else {
+        let Err(Error::Invalid(diagnostics)) = class.read::<IgnoredAny>(&path) else {
             panic!("expected a syntax refusal for {expr}");
         };
         assert!(
@@ -312,7 +328,7 @@ fn reader_accepts_declared_struct_literals_and_struct_field_blocks() {
     let path = dir.path().join("value.stav");
     for child in ["child = Child { count = -2 }", "child { count = -2 }"] {
         fs::write(&path, format!("schema = 1\n{child}\n")).unwrap();
-        let value = class.read(&path).unwrap();
+        let value = read_value(&class, &path).unwrap();
         assert_eq!(
             value.get("child").unwrap().get("count"),
             Some(&Value::Int(-2))
@@ -330,7 +346,7 @@ fn a_declared_variant_spelling_does_not_enable_a_builtin_call() {
     let path = dir.path().join("value.stav");
     let text = "schema = 1\ncount = len(\"one\")\n";
     fs::write(&path, text).unwrap();
-    let Err(Error::Invalid(diagnostics)) = class.read(&path) else {
+    let Err(Error::Invalid(diagnostics)) = class.read::<IgnoredAny>(&path) else {
         panic!("expected the built-in call to be refused");
     };
     assert!(
@@ -343,23 +359,34 @@ fn a_declared_variant_spelling_does_not_enable_a_builtin_call() {
 }
 
 #[test]
-fn provisional_limit_refuses_a_valid_512_kib_document_before_reading() {
+fn no_class_reads_a_document_one_byte_over_the_shared_4_mib_limit() {
     use std::io::Seek;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("value.stav");
     let mut text = String::from("schema = 1\ntext = \"valid\"\n");
-    text.extend(std::iter::repeat_n(' ', 512 * 1024 - text.len()));
+    text.extend(std::iter::repeat_n(' ', 4 * 1024 * 1024 - text.len()));
+    let raised = Class {
+        limit: usize::MAX,
+        ..CLASS
+    };
     fs::write(&path, &text).unwrap();
+    for class in [CLASS, raised] {
+        class.read::<IgnoredAny>(&path).unwrap();
+    }
 
-    let mut file = File::open(&path).unwrap();
-    assert!(matches!(
-        CLASS.read_file(file.try_clone().unwrap(), &path),
-        Err(Error::Size)
-    ));
-    assert_eq!(file.stream_position().unwrap(), 0);
-    assert!(matches!(CLASS.read(&path), Err(Error::Size)));
-    assert_eq!(fs::read(path).unwrap(), text.as_bytes());
+    text.push(' ');
+    fs::write(&path, &text).unwrap();
+    for class in [CLASS, raised] {
+        let mut file = File::open(&path).unwrap();
+        assert!(matches!(
+            class.read_file(file.try_clone().unwrap()),
+            Err(Error::Size)
+        ));
+        assert_eq!(file.stream_position().unwrap(), 0);
+        assert!(matches!(class.read::<IgnoredAny>(&path), Err(Error::Size)));
+    }
+    assert!(fs::read(path).unwrap() == text.as_bytes());
 }
 
 #[test]
@@ -388,11 +415,11 @@ fn ambiguous_variants_round_trip_with_their_qualified_names() {
         let path = dir.path().join("value.stav");
         class.write(&path, &fields).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        assert_eq!(class.read(&path).unwrap(), fields);
+        assert_eq!(read_value(&class, &path).unwrap(), fields);
         class.write(&path, &fields).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
         fs::write(&path, format!("schema = 1\n{qualified_body}\n")).unwrap();
-        assert_eq!(class.read(&path).unwrap(), fields);
+        assert_eq!(read_value(&class, &path).unwrap(), fields);
     }
 }
 
@@ -501,10 +528,100 @@ fn minimum_integer_round_trips_with_identical_bytes() {
     let value = example("n", Value::Int(i64::MIN));
     INTEGER.write(&path, &value).unwrap();
     let bytes = fs::read(&path).unwrap();
-    let decoded = INTEGER.read(&path).unwrap();
+    let decoded = read_value(&INTEGER, &path).unwrap();
     assert_eq!(decoded, value);
     INTEGER.write(&path, &decoded).unwrap();
     assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn the_smallest_and_largest_integers_read_without_evaluation() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in ["(-9223372036854775807 - 1)", "9223372036854775807"] {
+        let text = format!("schema = 1\nn = {n}\n");
+        let direct = INTEGER.direct::<IgnoredAny>(dir.path(), &text);
+        assert!(matches!(direct, Some(Ok(_))), "{n}");
+    }
+}
+
+#[test]
+fn strings_that_look_like_refused_tokens_read_without_evaluation() {
+    #[derive(Deserialize)]
+    struct Example {
+        text: String,
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    for content in [
+        "9223372036854775807-orders",
+        "( - 9223372036854775807 - 1)",
+        "FnName",
+        "a \"FnName\" = 9223372036854775807 - 1",
+    ] {
+        CLASS.write(&path, &text_value(content)).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let Some(Ok(value)) = CLASS.direct::<Example>(dir.path(), &text) else {
+            panic!("expected a direct read of {content}");
+        };
+        assert_eq!(value.text, content);
+        assert_eq!(CLASS.read::<Example>(&path).unwrap().text, content);
+    }
+}
+
+#[test]
+fn a_string_does_not_hide_another_spelling_of_the_smallest_integer() {
+    let class = Class {
+        schema: "struct Example { schema: Int, text: Str, n: Int }",
+        ..CLASS
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    for (n, valid) in [
+        ("(-9223372036854775807 - 1)", true),
+        ("(-9223372036854775807  - 1)", false),
+        ("(-9223372036854775807\n- 1)", false),
+    ] {
+        let text = format!("schema = 1\ntext = \"9223372036854775807-orders\"\nn = {n}\n");
+        fs::write(&path, &text).unwrap();
+        let direct = class.direct::<IgnoredAny>(dir.path(), &text);
+        assert_eq!(direct.is_some(), valid, "{n}");
+        match class.read::<IgnoredAny>(&path) {
+            Ok(_) => assert!(valid, "{n}"),
+            Err(error) => assert!(!valid && matches!(error, Error::Invalid(_)), "{n}"),
+        }
+    }
+}
+
+#[test]
+fn a_field_named_like_a_function_reference_is_refused_on_read_and_write() {
+    let class = Class {
+        schema: "struct Example { schema: Int, FnName: Str }",
+        ..CLASS
+    };
+    let refused = |result: Result<(), Error>| {
+        let Err(Error::Invalid(diagnostics)) = result else {
+            panic!("expected a refusal");
+        };
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.diagnostic.code == "handler-role"),
+            "{diagnostics}"
+        );
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    for text in [
+        "schema = 1\nFnName = \"x\"\n",
+        "schema = 1\nFnName = \"x\" # edited\n",
+    ] {
+        fs::write(&path, text).unwrap();
+        refused(class.read::<IgnoredAny>(&path).map(drop));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+    fs::remove_file(&path).unwrap();
+    refused(class.write(&path, &example("FnName", Value::Str("x".into()))));
+    assert!(!path.exists());
 }
 
 #[test]
@@ -517,10 +634,14 @@ fn other_parenthesized_expressions_are_refused_without_replacement() {
         "(-9223372036854775807 - 0x1)",
         "(-9223372036854775807 - 1 # comment\n)",
         "(-9223372036854775807  - 1)",
+        "( - 9223372036854775807 - 1)",
     ] {
         let text = format!("schema = 1\nn = {expr}\n");
         fs::write(&path, &text).unwrap();
-        assert!(matches!(INTEGER.read(&path), Err(Error::Invalid(_))));
+        assert!(matches!(
+            INTEGER.read::<IgnoredAny>(&path),
+            Err(Error::Invalid(_))
+        ));
         assert!(matches!(
             INTEGER.write(&path, &example("n", Value::Int(2))),
             Err(Error::Invalid(_))
@@ -545,5 +666,298 @@ fn twenty_four_nested_lists_round_trip_in_a_data_document() {
     let nested = (0..24).fold(Value::Int(3), |v, _| Value::List(vec![v]));
     let value = example("child", record("Child", [("items", nested)]));
     class.write(&path, &value).unwrap();
-    assert_eq!(class.read(&path).unwrap(), value);
+    assert_eq!(read_value(&class, &path).unwrap(), value);
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Catalog {
+    schema: i64,
+    items: BTreeMap<String, Item>,
+    note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Item {
+    tags: Vec<String>,
+    kind: Kind,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Plain,
+    Sized { amount: i64 },
+}
+
+#[test]
+fn a_written_document_reads_into_a_rust_type_without_evaluation() {
+    let class = Class {
+        schema: "type Kind = plain | sized(amount: Int)\nstruct Item { tags: List<Str>, kind: Kind }\nstruct Catalog { schema: Int, items: Map<Str, Item>, note: Option<Str> }",
+        root: "Catalog",
+        ..CLASS
+    };
+    let item = |tag: &str, kind| {
+        let tags = Value::List(vec![Value::Str(tag.into())]);
+        record("Item", [("tags", tags), ("kind", kind)])
+    };
+    let value = record(
+        "Catalog",
+        [
+            ("schema", Value::Int(1)),
+            (
+                "items",
+                Value::Map(vec![
+                    ("a".into(), item("x", variant("Kind", "plain", None))),
+                    (
+                        "b".into(),
+                        item("y", variant("Kind", "sized", Some(("amount", 7)))),
+                    ),
+                ]),
+            ),
+            ("note", Value::None),
+        ],
+    );
+    let expected = Catalog {
+        schema: 1,
+        items: BTreeMap::from([
+            (
+                "a".into(),
+                Item {
+                    tags: vec!["x".into()],
+                    kind: Kind::Plain,
+                },
+            ),
+            (
+                "b".into(),
+                Item {
+                    tags: vec!["y".into()],
+                    kind: Kind::Sized { amount: 7 },
+                },
+            ),
+        ]),
+        note: None,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    class.write(&path, &value).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let direct = class.direct::<Catalog>(dir.path(), &text);
+    assert_eq!(direct.unwrap().unwrap(), expected);
+    assert_eq!(class.read::<Catalog>(&path).unwrap(), expected);
+
+    let edited = format!("{text}# edited\n");
+    assert!(class.direct::<Catalog>(dir.path(), &edited).is_none());
+    fs::write(&path, edited).unwrap();
+    assert_eq!(class.read::<Catalog>(&path).unwrap(), expected);
+}
+
+#[test]
+fn valid_documents_in_another_form_still_read_into_a_rust_type() {
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Child {
+        count: i64,
+    }
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Example {
+        title: String,
+        child: Child,
+    }
+    let class = Class {
+        schema: "struct Child { count: Int }\nstruct Example { schema: Int, title: Str, child: Child }",
+        ..CLASS
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    for text in [
+        "schema = 1\ntitle = \"a\"\nchild { count = 2 }\n",
+        "schema = 1\ntitle = \"a\"\nchild = Child { count = 2 }\n",
+        "schema = 1 # current\ntitle = \"a\"\nchild { count = 2 }\n",
+        "schema = 0x1\ntitle = \"a\"\nchild { count = 2 }\n",
+        "child { count = 2 }\ntitle = \"a\"\nschema = 1\n",
+    ] {
+        fs::write(&path, text).unwrap();
+        assert_eq!(
+            class.read::<Example>(&path).unwrap(),
+            Example {
+                title: "a".into(),
+                child: Child { count: 2 },
+            },
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_path_field_reads_into_a_path_below_the_document_directory() {
+    #[derive(Deserialize)]
+    struct Example {
+        location: PathBuf,
+    }
+    let class = Class {
+        schema: "struct Example { schema: Int, location: Path }",
+        ..CLASS
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    let location = Value::Path {
+        root: dir.path().into(),
+        rel: "data/input".into(),
+    };
+    class.write(&path, &example("location", location)).unwrap();
+    assert_eq!(
+        class.read::<Example>(&path).unwrap().location,
+        dir.path().join("data/input")
+    );
+}
+
+#[test]
+fn a_newer_version_with_the_same_shape_is_never_read_or_replaced() {
+    let class = Class {
+        rebuildable: true,
+        ..CLASS
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    for text in [
+        "schema = 2\ntext = \"old\"\n",
+        "schema    = 2\ntext = \"old\"\n",
+        "schema = 0x2\ntext = \"old\"\n",
+        "schema = 2 # next\ntext = \"old\"\n",
+        "text = \"old\"\nschema = 2\n",
+        "schema = 1\ntext = \"old\"\nschema = 2\n",
+        "#! edition 2\nschema = 1\ntext = \"old\"\n",
+    ] {
+        fs::write(&path, text).unwrap();
+        assert!(
+            matches!(class.read::<IgnoredAny>(&path), Err(Error::Newer)),
+            "{text}"
+        );
+        assert!(
+            matches!(class.write(&path, &text_value("new")), Err(Error::Newer)),
+            "{text}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_newer_version_survives_a_refresh_when_the_rest_of_the_document_is_invalid() {
+    let class = Class {
+        rebuildable: true,
+        ..CLASS
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    let documents: [&[u8]; 14] = [
+        b"schema = 2\ntext = \"unfinished",
+        b"schema = 0x2\ntext = \"unfinished",
+        b"\"schema\" = 2\ntext = [",
+        b"schema = 2\r\ntext = \"old\"\r\n",
+        b"\xef\xbb\xbfschema = 2\ntext = \"old\"\n",
+        b"schema = 99999999999999999999\ntext = \"old\"\n",
+        b"text = \"unfinished\nschema = 2\n",
+        b"schema = 0\nschema = 2\ntext = \"old\"\n",
+        b"schema = \"1\"\nschema = 2\ntext = \"old\"\n",
+        b"schema = 1\nschema = 2\ntext = \"unfinished",
+        b"#! edition x\nschema = 2\ntext = \"old\"\n",
+        b"schema = 2\ntext = \"\xff\"\n",
+        b"schema = 0\n\"schema\" = 0b10\ntext = \"\xff\"\n",
+        b"#! edition 2\nschema = 1\ntext = \"\xff\"\n",
+    ];
+    for bytes in documents {
+        let shown = bytes.escape_ascii();
+        fs::write(&path, bytes).unwrap();
+        assert!(
+            matches!(class.read::<IgnoredAny>(&path), Err(Error::Newer)),
+            "{shown}"
+        );
+        assert!(
+            matches!(class.write(&path, &text_value("new")), Err(Error::Newer)),
+            "{shown}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{shown}");
+    }
+}
+
+#[test]
+fn a_refresh_replaces_invalid_documents_that_declare_no_newer_version() {
+    let class = Class {
+        rebuildable: true,
+        ..CLASS
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    let documents: [&[u8]; 7] = [
+        b"schema = 1\ntext = \"unfinished",
+        b"schema = 1\ntext = \"\xff\"\n",
+        b"schema = 0\ntext = \"old\"\n",
+        b"schema = 1\ntext = \"schema = 2\" + \n",
+        b"schema = 1\n# schema = 2\ntext = \"\xff\"\n",
+        b"schema = 1\nother {\n  schema = 2\n}\n",
+        b"schema = 1\nother.schema = 2\n",
+    ];
+    for bytes in documents {
+        let shown = bytes.escape_ascii();
+        fs::write(&path, bytes).unwrap();
+        assert!(
+            matches!(class.read::<IgnoredAny>(&path), Err(Error::Invalid(_))),
+            "{shown}"
+        );
+        class.write(&path, &text_value("new")).unwrap();
+        assert_eq!(read_value(&class, &path).unwrap(), text_value("new"));
+    }
+}
+
+#[test]
+fn documents_without_a_current_version_or_valid_data_are_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    for text in [
+        "",
+        "text = \"private\"\n",
+        "schema = 0\ntext = \"private\"\n",
+        "schema = \"1\"\ntext = \"private\"\n",
+        "schema = 1\n",
+        "schema = 1\ntext = \"private",
+        "schema = 1\ntext = \"private\"\ntext = \"private\"\n",
+        "schema = 1\ntext = \"private\"\nother = 1\n",
+    ] {
+        fs::write(&path, text).unwrap();
+        let error = CLASS.read::<IgnoredAny>(&path).unwrap_err();
+        assert!(matches!(error, Error::Invalid(_)), "{text}");
+        assert!(!format!("{error} {error:?}").contains("private"));
+        assert!(matches!(
+            CLASS.write(&path, &text_value("new")),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_rust_type_that_does_not_fit_is_refused_without_evaluation() {
+    let dir = tempfile::tempdir().unwrap();
+    let direct = |text| CLASS.direct::<BTreeMap<String, i64>>(dir.path(), text);
+    assert!(matches!(
+        direct("schema = 1\ntext = \"a\"\n"),
+        Some(Err(Error::Type))
+    ));
+    assert!(direct("schema = 1\ntext = 7\n").is_none());
+}
+
+#[test]
+fn a_rust_type_that_does_not_fit_is_not_reported_as_an_invalid_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("value.stav");
+    for text in [
+        "schema = 1\ntext = \"private\"\n",
+        "schema = 1\ntext = \"private\" # edited\n",
+    ] {
+        fs::write(&path, text).unwrap();
+        let error = CLASS.read::<BTreeMap<String, i64>>(&path).unwrap_err();
+        assert!(matches!(error, Error::Type), "{text}");
+        assert!(!format!("{error} {error:?}").contains("private"));
+        CLASS.read::<IgnoredAny>(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
 }

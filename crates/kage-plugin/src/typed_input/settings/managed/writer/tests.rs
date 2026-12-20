@@ -708,7 +708,11 @@ fn a_newer_managed_document_survives_inspection_and_publication() {
     let env = Environment::default();
     let writer = writer(fixture.path(), &env);
     let path = fixture.path().join(MANAGED);
-    for text in ["schema = 2\nunknown = true\n", "#! edition 2\nschema = 1\n"] {
+    for text in [
+        "schema = 2\nunknown = true\n",
+        "schema = 2\nunknown = \"unfinished\n",
+        "#! edition 2\nschema = 1\n",
+    ] {
         let ready = writer.inspect().unwrap();
         private(&path, text, 0o600);
         assert!(matches!(

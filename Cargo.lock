@@ -5478,9 +5478,9 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stav"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f279c077129927af4d89b95b1284007e379ed01318727e47d01f66d9f5a3e9c"
+checksum = "fa304cba9df7175b816f5e9487c46837991f51eb21759cfb488dd84a405b568f"
 dependencies = [
  "blake3",
  "libc",

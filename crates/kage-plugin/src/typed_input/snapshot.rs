@@ -316,7 +316,10 @@ impl<'a> Snapshot<'a> {
             InputError::from_stav(self.number, code, errors, file_number)
         };
         let checked = stav::check(&host, &spec).map_err(|e| diagnose("check", &e))?;
-        let limits = limits();
+        let limits = match input.role {
+            Role::User | Role::Managed | Role::Project | Role::Theme(_) => data_limits(),
+            Role::Descriptor | Role::Extension { .. } => limits(),
+        };
         let eval = if spec.opaque.is_empty() {
             checked.eval(&limits)
         } else {
@@ -363,13 +366,14 @@ pub(super) fn check_generated(text: &str) -> Result<Value, settings::Error> {
     let (host, spec) = api::host(Role::Managed, settings::MANAGED, loader, root, entry);
     let checked = stav::check(&host, &spec).map_err(|_| settings::Error::Managed)?;
     let eval = checked
-        .eval(&limits())
+        .eval(&data_limits())
         .map_err(|_| settings::Error::Managed)?;
     let mut remaining = DATA_DECODED_BYTES;
     check_value(eval.value(), &mut remaining).map_err(|_| settings::Error::Managed)?;
     Ok(eval.value().clone())
 }
 
+/// Evaluator limits for descriptors and extension code.
 fn limits() -> stav::Limits {
     let mut limits = stav::Limits::default();
     limits.steps = 100_000;
@@ -377,6 +381,19 @@ fn limits() -> stav::Limits {
     limits.string_bytes = 2_048;
     limits.collection_len = 512;
     limits.depth = 32;
+    limits
+}
+
+/// Evaluator limits for settings and themes, with 1 MiB of built values.
+///
+/// Stav 0.6.0 charges bookkeeping for every field, including defaults. A
+/// theme of 148 groups that each set one style uses 8,180 of the
+/// [`DATA_DECODED_BYTES`] units and is charged 969,786 bytes, up from 21,392
+/// in 0.5.0. Settings with 80 models are charged 268,478 bytes. This limit
+/// lets the decoded budget decide the size of such documents.
+fn data_limits() -> stav::Limits {
+    let mut limits = limits();
+    limits.value_bytes = 1_048_576;
     limits
 }
 

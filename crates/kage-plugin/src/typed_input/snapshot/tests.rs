@@ -624,10 +624,12 @@ fn evaluator_limits_are_distinct_from_source_budgets() {
     let error = check_inputs(&user(), &[]).err().unwrap();
     assert!(error.to_string().contains("E0612"), "{error}");
 
-    let mut allocation = format!("let base = \"{}\"\nlet value = 1\n", "x".repeat(1536));
-    for n in 0..100 {
-        writeln!(allocation, "let v{n} = \"#{{base}}{n}\"").unwrap();
-    }
+    let mut allocation = format!("let base = \"{}\"\nlet value = 1\n", "x".repeat(2000));
+    let list = "= [for n in range(0, 200) -> \"#{base}#{n}\"]";
+    writeln!(allocation, "let first {list}").unwrap();
+    write(root, "modules/a.stav", &allocation);
+    check_inputs(&user(), &[]).unwrap();
+    writeln!(allocation, "let second {list}\nlet third {list}").unwrap();
     write(root, "modules/a.stav", allocation);
     let error = check_inputs(&user(), &[]).err().unwrap();
     assert!(error.to_string().contains("E0612"), "{error}");
@@ -656,6 +658,84 @@ fn evaluator_limits_are_distinct_from_source_budgets() {
     write(root, "modules/a.stav", functions);
     let error = check_inputs(&user(), &[]).err().unwrap();
     assert!(error.to_string().contains("E0611"), "{error}");
+}
+
+fn styled_groups(count: usize) -> String {
+    let groups: Vec<_> = (0..count)
+        .map(|n| format!("g{n:03} = {{ bold = true }}"))
+        .collect();
+    format!("groups = {{ {} }}\n", groups.join(", "))
+}
+
+#[test]
+fn the_decoded_budget_decides_how_many_groups_a_theme_can_style() {
+    let dir = fixture();
+    let root = dir.path();
+    let theme = [Input {
+        root,
+        role: Role::Theme("dense"),
+        schema: crate::typed_input::THEME_SCHEMA,
+    }];
+    write(root, "themes/dense.stav", styled_groups(148));
+    let checked = check_inputs(&theme, &[]).unwrap();
+    let Some(Value::Map(groups)) = checked[0].value.get("groups") else {
+        panic!("the theme should have groups");
+    };
+    assert_eq!(groups.len(), 148);
+    assert!(
+        groups
+            .iter()
+            .all(|(_, group)| group.get("bold") == Some(&Value::Bool(true)))
+    );
+    write(root, "themes/dense.stav", styled_groups(149));
+    assert_eq!(code(check_inputs(&theme, &[])), "decoded-limit");
+}
+
+#[test]
+fn packages_keep_a_smaller_allocation_limit_than_settings_and_themes() {
+    let dir = fixture();
+    let root = dir.path();
+    write(root, "plugin.stav", styled_groups(148));
+    let descriptor = Input {
+        root,
+        role: Role::Descriptor,
+        schema: crate::typed_input::THEME_SCHEMA,
+    };
+    let error = check_inputs(&[descriptor], &[]).err().unwrap();
+    assert_eq!(error.code, "eval");
+    assert!(error.to_string().contains("E0612"), "{error}");
+
+    let mut module = format!(
+        "fn start(n: Int) -> Int = n\nlet base = \"{}\"\nlet value = 1\n",
+        "x".repeat(1536)
+    );
+    for n in 0..100 {
+        writeln!(module, "let v{n} = \"#{{base}}{n}\"").unwrap();
+    }
+    write(root, "modules/a.stav", module);
+    write(
+        root,
+        "config.stav",
+        "import \"./modules/a.stav\" as a\nname = \"#{a.value}\"\n",
+    );
+    check_inputs(&[input(root, Role::User)], &[]).unwrap();
+
+    write(root, "plugin.stav", "name = \"package\"\n");
+    write(
+        root,
+        "init.stav",
+        "import \"./modules/a.stav\" as a\non_start = a.start\n",
+    );
+    let extension = |approved_revision| input(root, Role::Extension { approved_revision });
+    let dormant = extension(None);
+    let revision = Snapshot::capture(&dormant, 0, &mut Budget::default(), None)
+        .unwrap()
+        .revision();
+    let error = check_inputs(&[extension(Some(revision))], &[])
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "eval");
+    assert!(error.to_string().contains("E0612"), "{error}");
 }
 
 #[test]

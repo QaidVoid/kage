@@ -1,0 +1,5 @@
+# Versioned releases are held while this file exists.
+# See .github/release-hold-procedure.md before adding or deleting it.
+
+reason = "main carries dormant integration work that no versioned release may ship before its cutover."
+removal_condition = "The cutover change that activates the dormant work deletes this file."

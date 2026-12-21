@@ -1,0 +1,25 @@
+name: release hold
+
+# Fails on release PRs while the hold record is on main. A ruleset has
+# to require this check for merging into main. The check stays after a
+# hold ends and then passes.
+# `pull_request_target` takes this file from the default branch and the
+# checkout takes the script and the record from main, even on a rerun.
+# A PR cannot change the result, and none of its code is fetched or run.
+on:
+  pull_request_target:
+
+permissions:
+  contents: read
+
+jobs:
+  release-hold:
+    name: release hold
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check the release hold
+        run: python3 -I .github/scripts/release_hold.py pull-request "$GITHUB_EVENT_PATH"

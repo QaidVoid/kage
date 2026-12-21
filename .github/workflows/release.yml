@@ -4,7 +4,8 @@ name: release
 # publishes it: the `kage` archives, the web client bundle, and the
 # desktop archives and onelf bundles, which carry the same `kage`
 # binary beside the app. A manual run rebuilds the release of the
-# given tag.
+# given tag. Every run needs an existing tag and release. It only
+# replaces assets, because `gh release upload` creates neither one.
 on:
   release:
     types: [published]
@@ -29,8 +30,29 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # Stops before any build when there is no release to upload to.
+  existing:
+    name: existing release
+    if: startsWith(inputs.tag || github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require an existing tag and release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo '::error::The tag is not a version tag such as v0.1.0'
+            exit 1
+          fi
+          gh api --silent "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName
+
   binaries:
     name: ${{ matrix.name }}
+    needs: existing
     if: startsWith(inputs.tag || github.ref_name, 'v')
     runs-on: ${{ matrix.os }}
     strategy:
@@ -45,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
 
       - name: Toolchain
         run: |
@@ -124,13 +146,11 @@ jobs:
           path: kage-${{ matrix.name }}/kage*
           if-no-files-found: error
 
-      - uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # 2.11.5
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/*
-          file_glob: true
-          overwrite: true
-          tag: ${{ env.TAG }}
+      - name: Upload to the existing release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
 
       # Provenance for the archives. The GUI-side downloader and the
       # setup screen download read the archives alone; integrity rides
@@ -144,6 +164,7 @@ jobs:
   # built for wasm, its wasm-bindgen glue, the page and the icon set.
   web:
     name: web client
+    needs: existing
     if: startsWith(inputs.tag || github.ref_name, 'v')
     runs-on: ubuntu-latest
     defaults:
@@ -152,7 +173,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
 
       - name: Toolchain
         run: rustup target add wasm32-unknown-unknown
@@ -207,12 +228,10 @@ jobs:
             exit 1
           fi
 
-      - uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # 2.11.5
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: kage-web.tar.xz
-          overwrite: true
-          tag: ${{ env.TAG }}
+      - name: Upload to the existing release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" ../../kage-web.tar.xz --clobber --repo "$GITHUB_REPOSITORY"
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -247,7 +266,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -384,13 +403,10 @@ jobs:
         working-directory: dist
         run: echo "subjects=$(printf 'dist/%s\n' * | paste -sd, -)" >> "$GITHUB_OUTPUT"
 
-      - uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # 2.11.5
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/*
-          file_glob: true
-          overwrite: true
-          tag: ${{ env.TAG }}
+      - name: Upload to the existing release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" ../../dist/* --clobber --repo "$GITHUB_REPOSITORY"
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -429,13 +445,13 @@ jobs:
         working-directory: /
         run: |
           pacman -Syu --disable-sandbox --noconfirm --needed \
-            base-devel git curl tar xz rustup patchelf pkgconf \
+            base-devel git github-cli curl tar xz rustup patchelf pkgconf \
             libxcb libxkbcommon libxkbcommon-x11 wayland fontconfig \
             libxcursor libxi libxrender xorg-server-xvfb xorg-xauth
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -503,12 +519,12 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" timeout 60 \
             "../../dist/kage-desktop-${{ matrix.name }}.onelf" --replay --smoke 3000
 
-      - uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # 2.11.5
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/kage-desktop-${{ matrix.name }}.onelf
-          overwrite: true
-          tag: ${{ env.TAG }}
+      - name: Upload to the existing release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$TAG" "../../dist/kage-desktop-${{ matrix.name }}.onelf" \
+            --clobber --repo "$GITHUB_REPOSITORY"
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

@@ -25,6 +25,7 @@ kage is a coding agent written in Rust and extended in Lua. It ships a terminal 
 - Releases go through release-plz only (`.release-plz.toml` and `.github/workflows/release-plz.yml`). On every push to `main`, it opens or updates a release PR with the version bump and changelog, and publishes to crates.io when that PR is merged. `.github/workflows/release.yml` then attaches the CLI, desktop and web builds to the same `v<version>` release.
 - Never run `cargo publish`, never bump versions by hand, and never edit `CHANGELOG.md` by hand. release-plz derives all of them from the semantic commit messages, so write those messages with care. `feat` and `fix` commits appear in the changelog, and a `!` or a `BREAKING CHANGE:` footer marks a breaking change.
 - Every crate shares one version, and the CLI, desktop app and web bundle always release together. There is one changelog, the root `CHANGELOG.md` of `kage-cli`. Crates keep no changelog of their own.
+- Versioned releases are held while `.github/release-hold.toml` exists. Both release-plz jobs fail, and so does the required `release hold` check on every release PR. Nightly pre-releases and rebuilds of an existing release are not held. Enter, confirm and remove a hold only through the [release hold procedure](.github/release-hold-procedure.md). Each remote step in it needs the owner's fresh authorization. Delete the record only in the change that meets its removal condition.
 - When a new publishable crate is added, add it to `[workspace.dependencies]`, give it a `[[package]]` entry with `version_group = "kage"` in `.release-plz.toml`, and add it to `changelog_include` of `kage-cli`. A crate not meant for crates.io sets `publish = false`.
 
 ## Dependencies
@@ -97,6 +98,7 @@ cargo build -p kage-cli && ./target/debug/kage gen-manpage --out man/kage.1 --ch
 cargo test -p kage-desktop --all-targets
 cargo build --release --target wasm32-unknown-unknown -p kage-desktop --no-default-features
 cargo test --release -p kage-cli --test shared_host -- --ignored
+python3 .github/scripts/release_hold_test.py
 ```
 
 - Never claim work is done, fixed or passing without running the gates and reading their output. If a gate fails, fix it or report the failure exactly as it appeared. Never silence a lint with `allow` to pass a gate unless the lint is wrong for that spot, and then write the reason next to the `allow`.

@@ -1,7 +1,7 @@
 //! `check-ascii`: enforce the ASCII-only source rule.
 //!
-//! Scans the workspace Rust sources plus the Lua, Rust and markdown
-//! files under `plugins/` and `man/` for raw non-ASCII bytes. The TUI
+//! Scans the Rust, Lua, markdown and Stav files under `crates/`,
+//! `xtask/src`, `plugins/` and `man/` for raw non-ASCII bytes. The TUI
 //! renders Unicode glyphs through `\u{...}` escapes, which are ASCII in
 //! source, so this gate bans only literal multibyte characters and
 //! leaves intentional escapes alone. It mirrors the `gen-lua-types
@@ -28,8 +28,8 @@ fn skipped(dir: &Path) -> bool {
         .is_some_and(|n| n == "target" || n == "node_modules")
 }
 
-/// Scan every `*.rs`, `*.lua` and `*.md` under the default roots and
-/// fail on raw non-ASCII bytes.
+/// Scan every `*.rs`, `*.lua`, `*.md` and `*.stav` under the default
+/// roots and fail on raw non-ASCII bytes.
 ///
 /// # Errors
 ///
@@ -39,8 +39,8 @@ pub fn run() -> Result<(), String> {
     run_roots(&scan_roots())
 }
 
-/// Scan every `*.rs`, `*.lua` and `*.md` under `roots` and fail on raw
-/// non-ASCII bytes.
+/// Scan every `*.rs`, `*.lua`, `*.md` and `*.stav` under `roots` and
+/// fail on raw non-ASCII bytes.
 ///
 /// # Errors
 ///
@@ -62,7 +62,7 @@ pub fn run_roots(roots: &[PathBuf]) -> Result<(), String> {
                 dirs.push(path);
             } else if matches!(
                 path.extension().and_then(|s| s.to_str()),
-                Some("rs" | "lua" | "md")
+                Some("rs" | "lua" | "md" | "stav")
             ) {
                 scan_file(&path, &mut offenders)?;
             }
@@ -112,6 +112,17 @@ mod tests {
         let err = super::run_roots(&[dir.path().to_path_buf()]).unwrap_err();
         assert!(err.contains("bad.lua:1"), "{err}");
         assert!(!err.contains("ok.lua"), "{err}");
+    }
+
+    #[test]
+    fn non_ascii_stav_source_is_reported_with_path_and_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("bad.stav");
+        std::fs::write(&bad, "// ascii\n// caf\u{e9}\n").unwrap();
+        std::fs::write(dir.path().join("escaped.stav"), "// caf\\u{e9}\n").unwrap();
+        let err = super::run_roots(&[dir.path().to_path_buf()]).unwrap_err();
+        assert!(err.contains(&format!("{}:2", bad.display())), "{err}");
+        assert!(!err.contains("escaped.stav"), "{err}");
     }
 
     #[test]

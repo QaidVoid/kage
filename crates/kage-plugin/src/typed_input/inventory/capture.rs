@@ -1,8 +1,10 @@
 //! Only read metadata for code, links, special files and existing destinations.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, Metadata};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -17,8 +19,8 @@ const INPUTS: [&str; 10] = [
     "lua",
     "plugins",
     "themes",
-    "config.stav",
-    "managed.stav",
+    "kage.config.stav",
+    "kage.managed.stav",
     "modules",
     "plugins-v2",
     "init.stav",
@@ -79,11 +81,9 @@ impl Snapshot {
                             .map_err(|_| Error::Unreadable)?,
                     ),
                 };
-                for extension in ["toml", "stav"] {
-                    match dir.open(
-                        &path.with_extension(extension),
-                        OFlag::O_PATH | OFlag::O_NOFOLLOW,
-                    ) {
+                let toml = path.with_extension("toml");
+                for candidate in std::iter::once(toml).chain(folded_theme(path)) {
+                    match dir.open(&candidate, OFlag::O_PATH | OFlag::O_NOFOLLOW) {
                         Ok(file) => {
                             let m = file.metadata().map_err(|_| Error::Unreadable)?;
                             if (m.dev(), m.ino()) == entry.identity {
@@ -255,19 +255,48 @@ fn identify(role: Root, path: &Path, directory: bool) -> Kind {
     if local.starts_with("themes") && local != Path::new("themes") {
         return match local.extension().and_then(|e| e.to_str()) {
             Some("toml") => Kind::Theme,
-            Some("stav") => Kind::Destination,
+            _ if theme_destination(local) => Kind::Destination,
             _ if directory => Kind::Directory,
             _ => Kind::Unknown,
         };
     }
-    match local.to_str() {
-        Some("config.toml") => Kind::Config,
-        Some("init.lua") => Kind::Script,
-        Some("" | "themes") => Kind::Directory,
-        Some("config.stav" | "managed.stav" | "modules" | "plugins-v2" | "init.stav") => {
+    let Some(name) = local.to_str() else {
+        return Kind::Unknown;
+    };
+    match name {
+        "config.toml" => Kind::Config,
+        "init.lua" => Kind::Script,
+        "" | "themes" => Kind::Directory,
+        "kage.config.stav" | "kage.managed.stav" | "modules" | "plugins-v2" | "init.stav" => {
             Kind::Destination
         }
         _ => Kind::Unknown,
+    }
+}
+
+/// The name before the suffix can contain dots or bytes outside UTF-8.
+fn theme_destination(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.as_bytes().strip_suffix(b".theme.stav"))
+        .is_some_and(|name| !name.is_empty())
+}
+
+/// The current theme spelling that a folding filesystem could open as this
+/// path. Both parts of the suffix must fold to it, so an unrelated file never
+/// causes a lookup, and the result is never longer than the original name.
+fn folded_theme(path: &Path) -> Option<PathBuf> {
+    let stem = path.with_extension("");
+    (may_fold_to(path.extension()?, "stav") && may_fold_to(stem.extension()?, "theme"))
+        .then(|| stem.with_extension("theme.stav"))
+}
+
+/// ASCII letters fold only by case. Other characters can fold to several
+/// ASCII letters or to none, but never to more letters than their own bytes.
+fn may_fold_to(part: &OsStr, text: &str) -> bool {
+    if part.is_ascii() {
+        part.eq_ignore_ascii_case(text)
+    } else {
+        part.len() >= text.len()
     }
 }
 
@@ -293,5 +322,38 @@ fn module(path: &Path, directory: bool) -> Kind {
         Kind::Module
     } else {
         Kind::Unknown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_foldable_spellings_of_the_full_suffix_lead_to_a_theme_lookup() {
+        let theme = |name: &[u8]| Path::new("themes").join(OsStr::from_bytes(name));
+        let lookup = |name: &[u8]| folded_theme(&theme(name));
+        let dusk = Some(theme(b"dusk.theme.stav"));
+        assert_eq!(lookup(b"dusk.theme.STAV"), dusk);
+        assert_eq!(lookup(b"dusk.THEME.stav"), dusk);
+        assert_eq!(lookup("dusk.theme.\u{17f}tav".as_bytes()), dusk);
+        assert_eq!(lookup("dusk.the\u{200d}me.stav".as_bytes()), dusk);
+        assert_eq!(
+            lookup(b"deep.dusk.Theme.Stav"),
+            Some(theme(b"deep.dusk.theme.stav"))
+        );
+        assert_eq!(
+            lookup(b"caf\xe9.theme.STAV"),
+            Some(theme(b"caf\xe9.theme.stav"))
+        );
+        for name in [
+            "dusk.stav",
+            "dusk.v2.stav",
+            "dusk.theme.toml",
+            "theme.stav",
+            ".theme.stav",
+        ] {
+            assert_eq!(lookup(name.as_bytes()), None, "{name}");
+        }
     }
 }

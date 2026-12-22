@@ -15,8 +15,8 @@ use crate::typed_input::syntax::FILE_BYTES;
 
 use super::WriteError;
 
-const ENTRY: &str = "managed.stav";
-const LOCK: &str = "managed.stav.lock";
+const ENTRY: &str = "kage.managed.stav";
+const LOCK: &str = "kage.managed.stav.lock";
 
 pub(super) struct Directory(Reader);
 
@@ -43,7 +43,7 @@ impl Directory {
     }
 
     pub(super) fn authored(&self) -> Result<bool, WriteError> {
-        Ok(self.pin("config.stav")?.is_some())
+        Ok(self.pin("kage.config.stav")?.is_some())
     }
 
     pub(super) fn current(&self) -> Result<Option<PrivateFile>, WriteError> {

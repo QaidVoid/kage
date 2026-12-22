@@ -50,7 +50,8 @@ fn root() -> tempfile::TempDir {
 }
 
 fn source(dir: &Path, name: &str, contents: &str) {
-    fs::write(dir.join("themes").join(format!("{name}.stav")), contents).unwrap();
+    let file = dir.join("themes").join(format!("{name}.theme.stav"));
+    fs::write(file, contents).unwrap();
 }
 
 #[test]
@@ -60,7 +61,7 @@ fn checked_file_feeds_both_projections_after_source_changes() {
     let mut terminal = None;
     let listing = scan_typed(
         dir.path(),
-        ["ember.stav".into(), "ember.stav".into()],
+        ["ember.theme.stav".into(), "ember.theme.stav".into()],
         |name, checked| {
             assert_eq!(name, "ember");
             assert!(
@@ -109,24 +110,24 @@ fn sorted_names_keep_bundled_collisions_and_failed_files_separate() {
     source(dir.path(), "a", "");
     source(dir.path(), "kage-dawn", "base = \"kimi-dark\"");
     source(dir.path(), "broken", "base = {");
-    fs::create_dir(dir.path().join("themes/dir.stav")).unwrap();
-    fs::write(dir.path().join("themes/bytes.stav"), [0xff]).unwrap();
+    fs::create_dir(dir.path().join("themes/dir.theme.stav")).unwrap();
+    fs::write(dir.path().join("themes/bytes.theme.stav"), [0xff]).unwrap();
     let names = [
-        "z.stav",
+        "z.theme.stav",
         "not-a-theme.toml",
-        "missing.stav",
-        "nested/ignored.stav",
-        "a-a.stav",
-        "a.stav",
-        "kage-dawn.stav",
-        "broken.stav",
-        "dir.stav",
-        "bytes.stav",
+        "missing.theme.stav",
+        "nested/ignored.theme.stav",
+        "a-a.theme.stav",
+        "a.theme.stav",
+        "kage-dawn.theme.stav",
+        "broken.theme.stav",
+        "dir.theme.stav",
+        "bytes.theme.stav",
     ]
     .map(OsString::from);
-    let non_utf8 = OsString::from_vec(b"caf\xe9.stav".to_vec());
-    let also_non_utf8 = OsString::from_vec(b"caf\xe8.stav".to_vec());
-    let ignored = OsString::from_vec(b"caf\xe9.txt".to_vec());
+    let non_utf8 = OsString::from_vec(b"caf\xe9.theme.stav".to_vec());
+    let also_non_utf8 = OsString::from_vec(b"caf\xe8.theme.stav".to_vec());
+    let ignored = OsString::from_vec(b"caf\xe9.stav".to_vec());
     let mut visited = Vec::new();
     let got = scan_typed(
         dir.path(),
@@ -167,12 +168,12 @@ fn sorted_names_keep_bundled_collisions_and_failed_files_separate() {
     assert_eq!(
         got.rpc.skipped,
         [
-            "broken.stav: invalid",
-            "bytes.stav: unreadable",
-            "caf\u{fffd}.stav: non-utf8",
-            "caf\u{fffd}.stav: non-utf8",
-            "dir.stav: unreadable",
-            "missing.stav: unreadable",
+            "broken.theme.stav: invalid",
+            "bytes.theme.stav: unreadable",
+            "caf\u{fffd}.theme.stav: non-utf8",
+            "caf\u{fffd}.theme.stav: non-utf8",
+            "dir.theme.stav: unreadable",
+            "missing.theme.stav: unreadable",
         ]
     );
     assert_eq!(got.rpc.themes[2].base.as_deref(), Some("kimi-dark"));
@@ -184,6 +185,28 @@ fn sorted_names_keep_bundled_collisions_and_failed_files_separate() {
     });
     assert_eq!(empty.names, Theme::bundled_names());
     assert_eq!(empty.rpc, ThemesResult::default());
+}
+
+#[test]
+fn only_the_full_theme_suffix_names_a_theme_and_dots_stay_in_the_name() {
+    let dir = root();
+    source(dir.path(), "deep.blue", "base = \"kimi-dark\"");
+    let earlier = dir.path().join("themes/earlier.stav");
+    fs::write(earlier, "base = \"kimi-dark\"").unwrap();
+    let names = [
+        "deep.blue.theme.stav",
+        "earlier.stav",
+        ".theme.stav",
+        "theme.stav",
+        "loud.THEME.stav",
+    ];
+    let got = scan_typed(dir.path(), names.map(OsString::from), |_, _| ());
+    assert_eq!(&got.names[Theme::bundled_names().len()..], ["deep.blue"]);
+    assert_eq!(got.rpc.themes.len(), 1);
+    assert_eq!(got.rpc.themes[0].name, "deep.blue");
+    assert!(got.rpc.skipped.is_empty());
+    let error = CheckedTheme::read(dir.path(), "earlier").unwrap_err();
+    assert_eq!(error.skip_reason(), "unreadable");
 }
 
 #[test]
@@ -238,11 +261,11 @@ fn gui_data_is_typed_but_terminal_validation_does_not_filter_wire_results() {
     assert_eq!(doc.user_theme().gui["new_token"], "#010203");
     let out = scan_typed(
         dir.path(),
-        ["color.stav".into(), "nonstring.stav".into()],
+        ["color.theme.stav".into(), "nonstring.theme.stav".into()],
         |_, _| (),
     );
     assert_eq!(out.rpc.themes[0].name, "color");
-    assert_eq!(out.rpc.skipped, ["nonstring.stav: invalid"]);
+    assert_eq!(out.rpc.skipped, ["nonstring.theme.stav: invalid"]);
 }
 
 #[test]
@@ -319,6 +342,92 @@ fn checked_themes_cannot_use_expressions_or_imports() {
 }
 
 #[test]
+fn a_converted_tree_uses_the_current_names_and_loads_completely() {
+    use kage_core::config::composition::{Environment, project::AuthorityFacts};
+    use kage_plugin::typed_input::inventory::{
+        Action, Roots,
+        conversion::{Decision, Plan, Request},
+    };
+    use kage_plugin::typed_input::settings;
+    use std::os::unix::fs::PermissionsExt;
+    let home = root();
+    let work = tempfile::tempdir().unwrap();
+    let stage = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    fs::create_dir(work.path().join(".kage")).unwrap();
+    for (dir, path, text) in [
+        (&home, "config.toml", "[ui]\nmouse=false"),
+        (&home, "themes/dusk.toml", "base='kage-dawn'"),
+        (&home, "themes/deep.dusk.toml", "base='kimi-dark'"),
+        (&work, ".kage/config.toml", "[ui]\ntheme='deep.dusk'"),
+    ] {
+        fs::write(dir.path().join(path), text).unwrap();
+    }
+    let mut plan = Plan::inspect(Roots {
+        user: Some(home.path()),
+        project: Some(work.path()),
+        ..Roots::default()
+    })
+    .unwrap();
+    for i in 0..plan.items().len() {
+        let choice = match plan.items()[i].action {
+            Action::ComparePalette | Action::Validate => Decision::Convert,
+            Action::Preserve => Decision::LeaveOriginal,
+            other => panic!("unexpected action {other:?}"),
+        };
+        plan.decide(i, choice).unwrap();
+    }
+    let request = Request {
+        parent: stage.path(),
+        environment: &Environment::default(),
+        builtin: &[],
+        overridable: &[],
+        accept_provider_denial: true,
+        authority: &|_| Ok(AuthorityFacts::default()),
+        verify_theme: super::verify_converted_theme,
+    };
+    assert_eq!(plan.stage(&request).unwrap().themes, 2);
+
+    let candidate = stage.path().join("candidate");
+    for path in [
+        "user/kage.config.stav",
+        "user/themes/dusk.theme.stav",
+        "user/themes/deep.dusk.theme.stav",
+        "project/.kage/kage.config.stav",
+    ] {
+        assert!(candidate.join(path).is_file(), "{path}");
+    }
+    for path in [
+        "user/config.stav",
+        "user/themes/dusk.stav",
+        "user/themes/deep.dusk.stav",
+        "project/.kage/config.stav",
+    ] {
+        assert!(!candidate.join(path).exists(), "{path}");
+    }
+    let user = candidate.join("user");
+    let project = candidate.join("project");
+    let loaded = settings::Roots {
+        user: Some(&user),
+        project: Some(&project),
+        managed: None,
+    }
+    .resolve(&Environment::default(), CommandIds::default(), &[], &[])
+    .unwrap();
+    assert!(!loaded.resolved.config.ui.mouse);
+    assert_eq!(loaded.resolved.config.ui.theme, "deep.dusk");
+    let names = fs::read_dir(user.join("themes"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    let listing = scan_typed(&user, names, |_, _| ());
+    let themes = listing.rpc.themes.iter().map(|theme| theme.name.as_str());
+    assert_eq!(themes.collect::<Vec<_>>(), ["deep.dusk", "dusk"]);
+    assert!(listing.rpc.skipped.is_empty());
+}
+
+#[test]
 fn migrating_a_palette_preserves_terminal_and_gui_data() {
     use kage_plugin::typed_input::inventory::{
         Action, Roots,
@@ -366,7 +475,7 @@ KageMarkdownLink={link="KageWarning"}
     };
     assert_eq!(plan.stage(&request).unwrap().themes, 1);
     let root = stage.path().join("candidate/user");
-    let path = root.join("themes/dusk.stav");
+    let path = root.join("themes/dusk.theme.stav");
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600

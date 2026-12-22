@@ -8,9 +8,9 @@ use super::*;
 
 fn roots(dir: &Path) -> Roots<'_> {
     Roots {
-        user: dir.join("config.stav").exists().then_some(dir),
-        managed: dir.join("managed.stav").exists().then_some(dir),
-        project: dir.join(".kage/config.stav").exists().then_some(dir),
+        user: dir.join("kage.config.stav").exists().then_some(dir),
+        managed: dir.join("kage.managed.stav").exists().then_some(dir),
+        project: dir.join(".kage/kage.config.stav").exists().then_some(dir),
     }
 }
 
@@ -39,7 +39,7 @@ fn set<'a>(path: &'a [&'a str], value: &'a Data) -> Edit<'a> {
 fn round_trip(dir: &Path, edits: &[Edit<'_>]) -> String {
     let base = patch(dir);
     let bytes = base.encode(base.revision(), edits).unwrap();
-    fs::write(dir.join("managed.stav"), &bytes).unwrap();
+    fs::write(dir.join("kage.managed.stav"), &bytes).unwrap();
     let updated = patch(dir);
     assert_eq!(updated.encode(updated.revision(), &[]).unwrap(), bytes);
     bytes
@@ -53,7 +53,7 @@ fn literals_and_map_keys_survive_checking_and_native_extraction() {
     let text = "a \\\"quote\\\" #{} #{not.code}\nnext\r\n\t\0\u{1b}\u{1f4ab}";
     let user = r#"mcp = { servers = { "s.one" = { command = "fixture" } } }
 providers = { custom = { demo = { base_url = "https://example.invalid" } } }"#;
-    fs::write(dir.join("config.stav"), user).unwrap();
+    fs::write(dir.join("kage.config.stav"), user).unwrap();
     let models = json!([{"id":"m.1", "cost":{"input": 0.125, "output": 1.0}}]);
     let encoded = round_trip(
         dir,
@@ -94,17 +94,20 @@ providers = { custom = { demo = { base_url = "https://example.invalid" } } }"#;
     assert_eq!(model.cost.unwrap().input.to_bits(), 0.125f64.to_bits());
     assert!(checked.config.providers.overrides["native"].image_generation);
     assert!(checked.config.tools.disabled().contains("svc.one__tool"));
-    assert_eq!(fs::read_to_string(dir.join("config.stav")).unwrap(), user);
+    assert_eq!(
+        fs::read_to_string(dir.join("kage.config.stav")).unwrap(),
+        user
+    );
 }
 
 #[test]
 fn edits_are_sparse_even_when_shadowed_and_order_does_not_affect_bytes() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    fs::write(dir.join("config.stav"), "ui = { editor = \"vim\" }").unwrap();
+    fs::write(dir.join("kage.config.stav"), "ui = { editor = \"vim\" }").unwrap();
     fs::create_dir(dir.join(".kage")).unwrap();
     fs::write(
-        dir.join(".kage/config.stav"),
+        dir.join(".kage/kage.config.stav"),
         "ui = { theme = \"project\" }",
     )
     .unwrap();
@@ -119,7 +122,7 @@ fn edits_are_sparse_even_when_shadowed_and_order_does_not_affect_bytes() {
             ],
         )
         .unwrap();
-    assert!(!dir.join("managed.stav").exists());
+    assert!(!dir.join("kage.managed.stav").exists());
     let other = round_trip(
         dir,
         &[
@@ -154,7 +157,7 @@ fn masks_hide_an_entry_and_reset_reveals_the_authored_value() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(
-        dir.join("config.stav"),
+        dir.join("kage.config.stav"),
         r#"mcp = { servers = {
         "s.one" = { command = "first", env = { x = "old", y = "unchanged" } },
         "s" = { command = "other" }
@@ -221,7 +224,7 @@ fn keep_binds_the_exact_user_field_without_copying_or_moving_it() {
     let dir = temp.path();
     let user = r#"acp = { agents = { "a.env.b" = { command = "fixture", env = { c = "private-fixture" } },
                                   a = { command = "example", env = { "b.env.c" = "second" } } } }"#;
-    fs::write(dir.join("config.stav"), user).unwrap();
+    fs::write(dir.join("kage.config.stav"), user).unwrap();
     let path = &["acp", "agents", "a.env.b", "env", "c"];
     let other = &["acp", "agents", "a", "env", "b.env.c"];
     assert_eq!(path.join("."), other.join("."));
@@ -282,7 +285,7 @@ fn identical_values_after_an_import_edit_still_invalidate_an_old_request() {
     let module = dir.join("modules/theme.stav");
     fs::write(&module, "let title = \"night\"").unwrap();
     fs::write(
-        dir.join("config.stav"),
+        dir.join("kage.config.stav"),
         "import \"./modules/theme.stav\" as t\nui = { theme = t.title }",
     )
     .unwrap();
@@ -293,7 +296,7 @@ fn identical_values_after_an_import_edit_still_invalidate_an_old_request() {
         later.encode(original, &[set(&["ui", "theme"], &json!("day"))]),
         Err(Error::Stale)
     ));
-    assert!(!dir.join("managed.stav").exists());
+    assert!(!dir.join("kage.managed.stav").exists());
 }
 
 #[test]
@@ -301,7 +304,7 @@ fn invalid_shapes_manual_operations_and_conflicts_fail_closed() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(
-        dir.join("config.stav"),
+        dir.join("kage.config.stav"),
         r#"plugins = { enabled = ["one"], disabled = ["two"] }
 ui = { mouse = true }"#,
     )
@@ -364,7 +367,7 @@ ui = { mouse = true }"#,
         "ui { theme = \"#{1}\" }\nschema = 1\n",
         "ui { mouse = true, mouse = false }\nschema = 1\n",
     ] {
-        fs::write(dir.join("managed.stav"), text).unwrap();
+        fs::write(dir.join("kage.managed.stav"), text).unwrap();
         let roles = roots(dir);
         assert!(
             roles.managed_patch(CommandIds::default()).is_err(),
@@ -414,7 +417,7 @@ fn canonical_plugin_edits_are_refused_on_both_read_routes() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(
-        dir.join("config.stav"),
+        dir.join("kage.config.stav"),
         r#"plugins = { disabled = ["authored"] }"#,
     )
     .unwrap();
@@ -423,7 +426,7 @@ fn canonical_plugin_edits_are_refused_on_both_read_routes() {
         "plugins { disabled = [\"one\"] }\nschema = 1\n",
         "plugins { enabled = [\"one\"] }\nschema = 1\n",
     ] {
-        fs::write(dir.join("managed.stav"), text).unwrap();
+        fs::write(dir.join("kage.managed.stav"), text).unwrap();
         let selected = roots(dir);
         let resolve_rejected = selected
             .resolve(&Environment::default(), CommandIds::default(), &[], &[])
@@ -444,7 +447,7 @@ fn media_voice_is_supported_only_for_the_native_speech_tool() {
             &[set(&["tools", tool, "voice"], &json!("fixture"))],
         );
         let document = format!("tools {{ {tool} {{ voice = \"fixture\" }} }}\nschema = 1\n");
-        fs::write(dir.join("managed.stav"), document).unwrap();
+        fs::write(dir.join("kage.managed.stav"), document).unwrap();
         let selected = roots(dir);
         let resolve_rejected = selected
             .resolve(&Environment::default(), CommandIds::default(), &[], &[])
@@ -455,7 +458,7 @@ fn media_voice_is_supported_only_for_the_native_speech_tool() {
             (true, true, true),
             "{tool}"
         );
-        fs::remove_file(dir.join("managed.stav")).unwrap();
+        fs::remove_file(dir.join("kage.managed.stav")).unwrap();
     }
     assert_eq!(
         round_trip(
@@ -502,7 +505,7 @@ fn keep_edits_count_repeated_path_segments_toward_the_input_limit() {
     let user = format!(
         r#"mcp = {{ servers = {{ "{server}" = {{ command = "cmd", env = {{ a = "v", b = "v", c = "v", d = "v", e = "v" }} }} }} }}"#
     );
-    fs::write(temp.path().join("config.stav"), user).unwrap();
+    fs::write(temp.path().join("kage.config.stav"), user).unwrap();
     let base = patch(temp.path());
     let paths = ["a", "b", "c", "d", "e"].map(|key| ["mcp", "servers", &server, "env", key]);
     let refs = paths.each_ref().map(|path| base.reference(path).unwrap());

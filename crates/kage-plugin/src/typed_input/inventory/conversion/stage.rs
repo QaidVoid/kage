@@ -95,7 +95,7 @@ fn verify_tree(path: &Path, docs: &Documents<'_>) -> Result<(), Error> {
     check_directory(path, BTreeSet::from(["user".into(), "project".into()]))?;
     let mut names = BTreeSet::new();
     if docs.user.is_some() {
-        names.insert("config.stav".into());
+        names.insert("kage.config.stav".into());
     }
     if !docs.themes.is_empty() {
         names.insert("themes".into());
@@ -107,26 +107,26 @@ fn verify_tree(path: &Path, docs: &Documents<'_>) -> Result<(), Error> {
     }
     check_directory(&project, names)?;
     if let Some((_, text)) = &docs.user {
-        verify(&user, Path::new("config.stav"), text)?;
+        verify(&user, Path::new("kage.config.stav"), text)?;
     }
     if let Some((_, text)) = &docs.project {
         check_directory(
             &project.join(".kage"),
-            BTreeSet::from(["config.stav".into()]),
+            BTreeSet::from(["kage.config.stav".into()]),
         )?;
-        verify(&project, Path::new(".kage/config.stav"), text)?;
+        verify(&project, Path::new(".kage/kage.config.stav"), text)?;
     }
     if !docs.themes.is_empty() {
         let names = docs
             .themes
             .iter()
-            .map(|(name, _, _)| OsString::from(format!("{name}.stav")))
+            .map(|(name, _, _)| OsString::from(format!("{name}.theme.stav")))
             .collect();
         check_directory(&user.join("themes"), names)?;
         for (name, _, text) in &docs.themes {
             verify(
                 &user,
-                &Path::new("themes").join(format!("{name}.stav")),
+                &Path::new("themes").join(format!("{name}.theme.stav")),
                 text,
             )?;
         }
@@ -311,7 +311,7 @@ fn check_theme_destinations(roots: Roots<'_>, docs: &Documents<'_>) -> Result<()
     }
     let user = Reader::new(roots.user.ok_or(Error::Inventory)?).map_err(|_| Error::Inventory)?;
     for (name, _, _) in &docs.themes {
-        let entry = Path::new("themes").join(format!("{name}.stav"));
+        let entry = Path::new("themes").join(format!("{name}.theme.stav"));
         match user.open(&entry, OFlag::O_PATH | OFlag::O_NOFOLLOW) {
             Err("source-missing") => {}
             Ok(_) => return Err(Error::Unresolved),
@@ -357,29 +357,29 @@ pub(super) fn write(
             Origin::User,
             source_revision(
                 identity(&user)?,
-                [(b"config.stav".as_slice(), text.as_str())],
+                [(b"kage.config.stav".as_slice(), text.as_str())],
             ),
         );
-        save(&user, "config.stav", text)?;
+        save(&user, "kage.config.stav", text)?;
     }
     if let Some((_, text)) = &docs.project {
         expected.insert(
             Origin::Project,
             source_revision(
                 identity(&project)?,
-                [(b".kage/config.stav".as_slice(), text.as_str())],
+                [(b".kage/kage.config.stav".as_slice(), text.as_str())],
             ),
         );
-        save(&directory(&project, ".kage")?, "config.stav", text)?;
+        save(&directory(&project, ".kage")?, "kage.config.stav", text)?;
     }
     if !docs.themes.is_empty() {
         let themes = directory(&user, "themes")?;
         for (name, _, text) in &docs.themes {
-            save(&themes, &format!("{name}.stav"), text)?;
+            save(&themes, &format!("{name}.theme.stav"), text)?;
         }
     }
     for (name, legacy, text) in &docs.themes {
-        let entry = format!("themes/{name}.stav");
+        let entry = format!("themes/{name}.theme.stav");
         let expected_theme = source_revision(identity(&user)?, [(entry.as_bytes(), text.as_str())]);
         if !(req.verify_theme)(&user_path, name, legacy, expected_theme) {
             return Err(Error::Palette);

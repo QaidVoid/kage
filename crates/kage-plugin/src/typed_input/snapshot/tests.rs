@@ -21,6 +21,8 @@ struct Root {
 "#;
 const DATA: &str = r#"struct Root { name: Str = "fallback" }"#;
 const EXTENSION: &str = "struct Root { on_start: FnName<Fn(Int) -> Int> }";
+// Charges 43 decoded units ahead of the descriptor.
+const PACKAGE: &str = "name = \"package\"\nversion = \"1.0.0\"\n";
 
 fn fixture() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
@@ -51,7 +53,7 @@ fn typed_config_resolves_nested_modules_and_checked_command_ids() {
     let root = dir.path();
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/nested/rules.stav\" as r\nname = r.title\nbinding x { command = \"local.summarize\" }\n",
     );
     write(
@@ -73,11 +75,13 @@ fn typed_config_resolves_nested_modules_and_checked_command_ids() {
 fn four_data_roles_are_independent_and_cannot_import_or_execute() {
     let dir = fixture();
     let root = dir.path();
+    write(root, "stav.pkg.stav", PACKAGE);
     for (role, path) in [
-        (Role::Managed, "managed.stav"),
-        (Role::Project, ".kage/config.stav"),
-        (Role::Theme("blue"), "themes/blue.stav"),
-        (Role::Descriptor, "plugin.stav"),
+        (Role::Managed, "kage.managed.stav"),
+        (Role::Project, ".kage/kage.config.stav"),
+        (Role::Theme("blue"), "themes/blue.theme.stav"),
+        (Role::Theme("deep.blue"), "themes/deep.blue.theme.stav"),
+        (Role::Descriptor, "kage.plugin.stav"),
     ] {
         write(root, path, "name = \"data\"\n");
         let loaded = check_inputs(&[input(root, role)], &[]).unwrap();
@@ -100,11 +104,44 @@ fn four_data_roles_are_independent_and_cannot_import_or_execute() {
 }
 
 #[test]
+fn earlier_file_names_never_supply_a_role() {
+    let dir = fixture();
+    let root = dir.path();
+    for path in [
+        "config.stav",
+        "managed.stav",
+        ".kage/config.stav",
+        "themes/blue.stav",
+        "plugin.stav",
+    ] {
+        write(root, path, "name = \"earlier\"\n");
+    }
+    write(root, "stav.pkg.stav", PACKAGE);
+    for role in [
+        Role::User,
+        Role::Managed,
+        Role::Project,
+        Role::Theme("blue"),
+        Role::Descriptor,
+        Role::Extension {
+            approved_revision: Some([0; 32]),
+        },
+    ] {
+        assert_eq!(
+            code(check_inputs(&[input(root, role)], &[])),
+            "source-missing",
+            "{role:?}"
+        );
+    }
+}
+
+#[test]
 fn extension_needs_exact_prior_consent_and_typed_own_module_reference() {
     let dir = fixture();
     let root = dir.path();
     let descriptor = "name = \"package\"\n";
-    write(root, "plugin.stav", descriptor);
+    write(root, "stav.pkg.stav", PACKAGE);
+    write(root, "kage.plugin.stav", descriptor);
     write(
         root,
         "init.stav",
@@ -143,12 +180,12 @@ fn extension_needs_exact_prior_consent_and_typed_own_module_reference() {
         Some(&Value::Str("h.start".into()))
     );
 
-    write(root, "plugin.stav", "name = \"changed\"\n");
+    write(root, "kage.plugin.stav", "name = \"changed\"\n");
     assert_eq!(
         code(check_inputs(&[active(frozen.revision())], &[])),
         "extension-not-approved"
     );
-    write(root, "plugin.stav", descriptor);
+    write(root, "kage.plugin.stav", descriptor);
 
     write(
         root,
@@ -174,7 +211,7 @@ fn extension_needs_exact_prior_consent_and_typed_own_module_reference() {
         schema: EXTENSION,
         ..input(root, Role::User)
     };
-    write(root, "config.stav", "");
+    write(root, "kage.config.stav", "");
     assert_eq!(code(check_inputs(&[user], &[])), "handler-role");
 }
 
@@ -192,14 +229,18 @@ fn rejects_paths_that_are_not_local_imports_under_modules() {
         "./modules/foo:alternate.stav",
         r"./modules/foo\\outside.stav",
     ] {
-        write(root, "config.stav", format!("import \"{path}\" as r\n"));
+        write(
+            root,
+            "kage.config.stav",
+            format!("import \"{path}\" as r\n"),
+        );
         assert_eq!(
             code(check_inputs(&[input(root, Role::User)], &[])),
             "import-outside-modules",
             "path case {path}"
         );
     }
-    write(root, "config.stav", "include \"./modules/r.stav\"\n");
+    write(root, "kage.config.stav", "include \"./modules/r.stav\"\n");
     assert_eq!(
         code(check_inputs(&[input(root, Role::User)], &[])),
         "include-denied"
@@ -211,7 +252,7 @@ fn alias_cycle_missing_and_shared_module_have_distinct_outcomes() {
     let dir = fixture();
     let root = dir.path();
     let one = "import \"./modules/a.stav\" as r\nname = r.name\n";
-    write(root, "config.stav", one);
+    write(root, "kage.config.stav", one);
     assert_eq!(
         code(check_inputs(&[input(root, Role::User)], &[])),
         "source-missing"
@@ -234,7 +275,7 @@ fn alias_cycle_missing_and_shared_module_have_distinct_outcomes() {
     write(root, "modules/b.stav", "let name = \"ok\"\n");
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/a.stav\" as r\nimport \"./modules/b.stav\" as r\nname = r.name\n",
     );
     assert_eq!(
@@ -243,7 +284,7 @@ fn alias_cycle_missing_and_shared_module_have_distinct_outcomes() {
     );
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/a.stav\" as r\nimport \"./modules/b.stav\" as b\nname = r.name\n",
     );
     assert!(check_inputs(&[input(root, Role::User)], &[]).is_ok());
@@ -257,7 +298,7 @@ fn refuses_symlinks_hardlinks_nonregular_files_and_dangling_aliases() {
     let other = outside.path();
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/a.stav\" as a\nname = a.name\n",
     );
     write(other, "outside.stav", "let name = \"OUTSIDE\"\n");
@@ -300,14 +341,14 @@ fn confined_reader_never_opens_replaced_leaf_after_pin() {
     let inside = fixture();
     let outside = fixture();
     let root = inside.path();
-    write(root, "config.stav", "name = \"safe\"\n");
+    write(root, "kage.config.stav", "name = \"safe\"\n");
     write(outside.path(), "outside.stav", "name = \"NOT SAFE\"\n");
     let reader = Reader::new(root).unwrap();
-    let result = reader.read_after_pin(Path::new("config.stav"), FILE_BYTES, || {
-        fs::rename(root.join("config.stav"), root.join("saved.stav")).unwrap();
+    let result = reader.read_after_pin(Path::new("kage.config.stav"), FILE_BYTES, || {
+        fs::rename(root.join("kage.config.stav"), root.join("saved.stav")).unwrap();
         symlink(
             outside.path().join("outside.stav"),
-            root.join("config.stav"),
+            root.join("kage.config.stav"),
         )
         .unwrap();
     });
@@ -323,7 +364,7 @@ fn discards_batch_after_captured_source_changes() {
     let root = dir.path();
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/a.stav\" as a\nname = a.name\n",
     );
     let flags = [input(root, Role::User)];
@@ -350,17 +391,17 @@ fn byte_caps_cover_actual_file_and_batch_reads() {
     let dir = fixture();
     let root = dir.path();
     let user = || [input(root, Role::User)];
-    write(root, "config.stav", " ".repeat(FILE_BYTES));
+    write(root, "kage.config.stav", " ".repeat(FILE_BYTES));
     assert!(check_inputs(&user(), &[]).is_ok());
-    write(root, "config.stav", " ".repeat(FILE_BYTES + 1));
+    write(root, "kage.config.stav", " ".repeat(FILE_BYTES + 1));
     assert_eq!(code(check_inputs(&user(), &[])), "byte-limit");
-    write(root, "config.stav", "name = \"a\"\n");
+    write(root, "kage.config.stav", "name = \"a\"\n");
     let mut batch = vec![input(root, Role::User)];
     for index in 0..4 {
         let theme = ["zero", "one", "two", "three"][index];
         write(
             root,
-            &format!("themes/{theme}.stav"),
+            &format!("themes/{theme}.theme.stav"),
             " ".repeat(FILE_BYTES),
         );
         batch.push(input(root, Role::Theme(theme)));
@@ -369,8 +410,8 @@ fn byte_caps_cover_actual_file_and_batch_reads() {
     assert!(check_inputs(&batch[1..], &[]).is_ok());
 
     let regular = Reader::new(root).unwrap();
-    let result = regular.read_after_pin(Path::new("config.stav"), FILE_BYTES, || {
-        write(root, "config.stav", " ".repeat(FILE_BYTES + 1));
+    let result = regular.read_after_pin(Path::new("kage.config.stav"), FILE_BYTES, || {
+        write(root, "kage.config.stav", " ".repeat(FILE_BYTES + 1));
     });
     assert_eq!(result.err().unwrap(), "source-changed");
 }
@@ -380,11 +421,11 @@ fn file_token_edge_chain_and_delimiter_limits_reject_before_compile() {
     let dir = fixture();
     let root = dir.path();
     let user = || [input(root, Role::User)];
-    write(root, "config.stav", "\n".repeat(syntax::TOKENS + 1));
+    write(root, "kage.config.stav", "\n".repeat(syntax::TOKENS + 1));
     assert_eq!(code(check_inputs(&user(), &[])), "token-limit");
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         format!("name = {}\"value\"{}\n", "(".repeat(25), ")".repeat(25)),
     );
     assert_eq!(code(check_inputs(&user(), &[])), "nesting-limit");
@@ -392,11 +433,11 @@ fn file_token_edge_chain_and_delimiter_limits_reject_before_compile() {
     for n in 0..9 {
         writeln!(imports, "import \"./modules/a{n}.stav\" as a{n}").unwrap();
     }
-    write(root, "config.stav", imports);
+    write(root, "kage.config.stav", imports);
     assert_eq!(code(check_inputs(&user(), &[])), "import-limit");
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/a0.stav\" as a\nname = a.name\n",
     );
     for n in 0..4 {
@@ -420,7 +461,7 @@ fn formatted_diagnostics_do_not_leak_paths_values_or_flood_details() {
     for n in 0..100 {
         writeln!(invalid, "PRIVATE_FIELD{n} = \"PRIVATE_VALUE\"").unwrap();
     }
-    write(root, "config.stav", invalid);
+    write(root, "kage.config.stav", invalid);
     let err = check_inputs(&[input(root, Role::User)], &[]).err().unwrap();
     let display = err.to_string();
     assert_eq!(err.code, "check");
@@ -443,7 +484,7 @@ fn project_does_not_inherit_extension_command_ids_from_user_settings() {
     }];
     write(
         root,
-        ".kage/config.stav",
+        ".kage/kage.config.stav",
         "binding x { command = \"local.summarize\" }\n",
     );
     assert_eq!(
@@ -453,7 +494,7 @@ fn project_does_not_inherit_extension_command_ids_from_user_settings() {
 
     write(
         root,
-        ".kage/config.stav",
+        ".kage/kage.config.stav",
         "binding x { command = \"help\" }\n",
     );
     let commands = CommandIds {
@@ -482,7 +523,7 @@ fn actual_graph_cannot_load_more_than_twenty_files() {
         }
         text
     };
-    write(root, "config.stav", module_imports(0, 4, "modules/"));
+    write(root, "kage.config.stav", module_imports(0, 4, "modules/"));
     for hub in 0..4 {
         let start = 4 + 4 * hub;
         write(
@@ -513,14 +554,14 @@ fn data_decode_budget_is_shared_and_refuses_without_a_partial_result() {
     for (position, name) in names.iter().enumerate() {
         for limit in [8_191, 8_192, 8_193] {
             for earlier in &names[..position] {
-                write(root, &format!("themes/{earlier}.stav"), "parts = []");
+                write(root, &format!("themes/{earlier}.theme.stav"), "parts = []");
             }
             let payload = limit - (position + 1) * empty_charge - 4;
             let parts: Vec<_> = (0..4)
                 .map(|n| "r".repeat(payload / 4 + usize::from(n < payload % 4)))
                 .collect();
             let source = format!("parts = {parts:?}");
-            write(root, &format!("themes/{name}.stav"), source);
+            write(root, &format!("themes/{name}.theme.stav"), source);
             let inputs: Vec<_> = names[..=position]
                 .iter()
                 .map(|name| Input {
@@ -541,7 +582,7 @@ fn data_decode_budget_is_shared_and_refuses_without_a_partial_result() {
                 let error = result.err().unwrap();
                 assert_eq!(error.code, "decoded-limit");
                 assert_eq!(error.input, position);
-                write(root, &format!("themes/{name}.stav"), "parts = []");
+                write(root, &format!("themes/{name}.theme.stav"), "parts = []");
                 assert_eq!(check_inputs(&inputs, &[]).unwrap().len(), position + 1);
             }
         }
@@ -552,15 +593,16 @@ fn data_decode_budget_is_shared_and_refuses_without_a_partial_result() {
 fn descriptor_and_mixed_batches_keep_the_original_decode_budget() {
     let dir = fixture();
     let root = dir.path();
+    write(root, "stav.pkg.stav", PACKAGE);
     let descriptor = || input(root, Role::Descriptor);
-    for size in [1_013, 1_014, 1_015] {
+    for size in [970, 971, 972] {
         write(
             root,
-            "plugin.stav",
+            "kage.plugin.stav",
             format!("name = {:?}", "d".repeat(size)),
         );
         let result = check_inputs(&[descriptor()], &[]);
-        if size <= 1_014 {
+        if size <= 971 {
             assert_eq!(
                 result.unwrap()[0].value.get("name"),
                 Some(&Value::Str("d".repeat(size)))
@@ -569,23 +611,23 @@ fn descriptor_and_mixed_batches_keep_the_original_decode_budget() {
             assert_eq!(code(result), "decoded-limit");
         }
     }
-    write(root, "plugin.stav", "");
+    write(root, "kage.plugin.stav", "");
     let user = || Input {
         root,
         role: Role::User,
         schema: DATA,
     };
-    // Descriptor defaults to "fallback" (18 charged), leaving 1,006.
-    for size in [995, 996, 997] {
+    // The manifest charges 43 and the "fallback" descriptor 18, leaving 963.
+    for size in [952, 953, 954] {
         write(
             root,
-            "config.stav",
+            "kage.config.stav",
             format!("name = {:?}", "u".repeat(size)),
         );
         assert!(check_inputs(&[user()], &[]).is_ok());
         for inputs in [[user(), descriptor()], [descriptor(), user()]] {
             let result = check_inputs(&inputs, &[]);
-            if size <= 996 {
+            if size <= 953 {
                 assert_eq!(result.unwrap().len(), 2);
             } else {
                 let error = result.err().unwrap();
@@ -593,7 +635,7 @@ fn descriptor_and_mixed_batches_keep_the_original_decode_budget() {
             }
         }
     }
-    write(root, "config.stav", r#"name = "valid""#);
+    write(root, "kage.config.stav", r#"name = "valid""#);
     assert_eq!(check_inputs(&[user(), descriptor()], &[]).unwrap().len(), 2);
 }
 
@@ -604,7 +646,7 @@ fn evaluator_limits_are_distinct_from_source_budgets() {
     let user = || [input(root, Role::User)];
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         format!("name = \"{}\"\n", "a".repeat(2049)),
     );
     let error = check_inputs(&user(), &[]).err().unwrap();
@@ -613,7 +655,7 @@ fn evaluator_limits_are_distinct_from_source_budgets() {
 
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/a.stav\" as a\nname = \"#{a.value}\"\n",
     );
     write(
@@ -676,7 +718,7 @@ fn the_decoded_budget_decides_how_many_groups_a_theme_can_style() {
         role: Role::Theme("dense"),
         schema: crate::typed_input::THEME_SCHEMA,
     }];
-    write(root, "themes/dense.stav", styled_groups(148));
+    write(root, "themes/dense.theme.stav", styled_groups(148));
     let checked = check_inputs(&theme, &[]).unwrap();
     let Some(Value::Map(groups)) = checked[0].value.get("groups") else {
         panic!("the theme should have groups");
@@ -687,7 +729,7 @@ fn the_decoded_budget_decides_how_many_groups_a_theme_can_style() {
             .iter()
             .all(|(_, group)| group.get("bold") == Some(&Value::Bool(true)))
     );
-    write(root, "themes/dense.stav", styled_groups(149));
+    write(root, "themes/dense.theme.stav", styled_groups(149));
     assert_eq!(code(check_inputs(&theme, &[])), "decoded-limit");
 }
 
@@ -695,7 +737,8 @@ fn the_decoded_budget_decides_how_many_groups_a_theme_can_style() {
 fn packages_keep_a_smaller_allocation_limit_than_settings_and_themes() {
     let dir = fixture();
     let root = dir.path();
-    write(root, "plugin.stav", styled_groups(148));
+    write(root, "stav.pkg.stav", PACKAGE);
+    write(root, "kage.plugin.stav", styled_groups(148));
     let descriptor = Input {
         root,
         role: Role::Descriptor,
@@ -715,12 +758,12 @@ fn packages_keep_a_smaller_allocation_limit_than_settings_and_themes() {
     write(root, "modules/a.stav", module);
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/a.stav\" as a\nname = \"#{a.value}\"\n",
     );
     check_inputs(&[input(root, Role::User)], &[]).unwrap();
 
-    write(root, "plugin.stav", "name = \"package\"\n");
+    write(root, "kage.plugin.stav", "name = \"package\"\n");
     write(
         root,
         "init.stav",
@@ -750,10 +793,11 @@ fn root_and_extension_caps_are_distinct_and_checked_before_reads() {
         .map(|name| root.join(name))
         .collect();
     let mut accepted = Vec::new();
-    write(root, "config.stav", "name = \"user\"\n");
+    write(root, "kage.config.stav", "name = \"user\"\n");
     accepted.push(input(root, Role::User));
     for package in &dirs {
-        write(package, "plugin.stav", "name = \"extension\"\n");
+        write(package, "stav.pkg.stav", PACKAGE);
+        write(package, "kage.plugin.stav", "name = \"extension\"\n");
         write(
             package,
             "init.stav",
@@ -811,7 +855,7 @@ fn decoded_imports_require_stav_suffix_and_no_trailing_slash_before_open() {
     ] {
         write(
             root,
-            "config.stav",
+            "kage.config.stav",
             format!("import \"{import}\" as module\n"),
         );
         assert_eq!(
@@ -822,7 +866,7 @@ fn decoded_imports_require_stav_suffix_and_no_trailing_slash_before_open() {
 
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/nested/real.stav\" as module\nname = module.name\n",
     );
     assert!(check_inputs(&[input(root, Role::User)], &[]).is_ok());
@@ -834,10 +878,11 @@ fn entry_cannot_supply_root_when_trusted_schema_omits_it() {
     let root = dir.path();
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "struct Root { name: Str = \"source-owned\" }\n",
     );
-    write(root, "plugin.stav", "name = \"descriptor\"\n");
+    write(root, "stav.pkg.stav", PACKAGE);
+    write(root, "kage.plugin.stav", "name = \"descriptor\"\n");
     write(
         root,
         "init.stav",
@@ -878,11 +923,11 @@ fn entry_cannot_supply_root_when_trusted_schema_omits_it() {
 
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "struct Root { arbitrary: Bool }\narbitrary = true\n",
     );
     assert_eq!(code(check_inputs(&[input(root, Role::User)], &[])), "check");
-    write(root, "config.stav", "name = \"native\"\n");
+    write(root, "kage.config.stav", "name = \"native\"\n");
     assert!(check_inputs(&[input(root, Role::User)], &[]).is_ok());
     write(
         root,
@@ -898,7 +943,7 @@ fn warning_flood_cannot_hide_the_rejecting_module_diagnostic() {
     let root = dir.path();
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/PRIVATE_MODULE.stav\" as m\nname = m.name\n",
     );
     let doc_comments = "## PRIVATE_WARNING\n\n".repeat(6);
@@ -919,7 +964,7 @@ fn rejected_command_id_points_to_its_redacted_module_source() {
     let root = dir.path();
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         "import \"./modules/PRIVATE_MODULE.stav\" as m\nbinding b { command = m.id }\n",
     );
     let source = "# comment before declaration\nlet id: CommandId = \"PRIVATE_ID\"\n";

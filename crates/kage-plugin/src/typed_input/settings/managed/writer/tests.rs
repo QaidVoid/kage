@@ -10,8 +10,8 @@ use serde_json::json;
 use super::super::Change;
 use super::*;
 
-const MANAGED: &str = "managed.stav";
-const AUTHORED: &str = "config.stav";
+const MANAGED: &str = "kage.managed.stav";
+const AUTHORED: &str = "kage.config.stav";
 const THEME: &[&str] = &["ui", "theme"];
 const MOUSE: &[&str] = &["ui", "mouse"];
 
@@ -59,7 +59,7 @@ fn pending_names(root: &Path) -> Vec<PathBuf> {
                 && path
                     .file_name()
                     .and_then(OsStr::to_str)
-                    .is_some_and(|name| name.starts_with(".managed.stav."))
+                    .is_some_and(|name| name.starts_with(".kage.managed.stav."))
         })
         .collect()
 }
@@ -72,7 +72,7 @@ fn effective_validation_uses_the_selected_role_and_returns_the_disk_revision() {
     fs::write(root.join(AUTHORED), authored).unwrap();
     fs::create_dir(root.join(".kage")).unwrap();
     fs::write(
-        root.join(".kage/config.stav"),
+        root.join(".kage/kage.config.stav"),
         "ui = { theme = \"project\" }",
     )
     .unwrap();
@@ -118,6 +118,41 @@ fn effective_validation_uses_the_selected_role_and_returns_the_disk_revision() {
         fs::read_to_string(root.join(MANAGED)).unwrap(),
         "schema = 1\n"
     );
+}
+
+#[test]
+fn a_save_neither_reads_nor_replaces_files_with_earlier_names() {
+    let fixture = private_fixture();
+    let root = fixture.path();
+    let earlier = "ui { theme = \"earlier\" }\nschema = 1\n";
+    for name in ["managed.stav", "config.stav"] {
+        private(&root.join(name), earlier, 0o600);
+    }
+    let env = Environment::default();
+    let writer = writer(root, &env);
+    let saved = writer
+        .inspect()
+        .unwrap()
+        .publish(&[MOUSE], &[set(MOUSE, &json!(false))])
+        .unwrap();
+    assert_eq!(saved.resolved.origin(THEME), Origin::Default);
+    let mut names: Vec<_> = fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "config.stav",
+            "kage.managed.stav",
+            "kage.managed.stav.lock",
+            "managed.stav"
+        ]
+    );
+    for name in ["managed.stav", "config.stav"] {
+        assert_eq!(fs::read_to_string(root.join(name)).unwrap(), earlier);
+    }
 }
 
 #[test]
@@ -204,7 +239,7 @@ fn final_recapture_refuses_changed_imports_and_selected_project_settings() {
     fs::create_dir(root.join("modules")).unwrap();
     fs::create_dir(root.join(".kage")).unwrap();
     let module = root.join("modules/theme.stav");
-    let project = root.join(".kage/config.stav");
+    let project = root.join(".kage/kage.config.stav");
     fs::write(&module, "let val = \"first\"").unwrap();
     fs::write(&project, "ui = { theme = \"project\" }").unwrap();
     fs::write(
@@ -245,7 +280,7 @@ fn scope_effective_validation_permissions_and_corruption_do_not_clobber() {
         ready.publish(&[&["ui"]], &[set(THEME, &json!("x"))]),
         Err(WriteError::Scope)
     ));
-    assert!(!root.join("managed.stav.lock").exists());
+    assert!(!root.join("kage.managed.stav.lock").exists());
     let field = &["mcp", "servers", "private-fixture-server", "args"];
     let invalid = ready
         .publish(&[field], &[set(field, &json!(["private-fixture-arg"]))])
@@ -259,7 +294,7 @@ fn scope_effective_validation_permissions_and_corruption_do_not_clobber() {
     assert!(matches!(writer.inspect(), Err(WriteError::Private)));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let lock = root.join("managed.stav.lock");
+    let lock = root.join("kage.managed.stav.lock");
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
     let ready = writer.inspect().unwrap();
     assert!(matches!(
@@ -477,7 +512,8 @@ fn a_project_winner_does_not_hide_an_invalid_managed_editor() {
     let fixture = private_fixture();
     let root = fixture.path();
     fs::create_dir(root.join(".kage")).unwrap();
-    fs::write(root.join(".kage/config.stav"), r#"ui = { editor = "vim" }"#).unwrap();
+    let project = root.join(".kage/kage.config.stav");
+    fs::write(project, r#"ui = { editor = "vim" }"#).unwrap();
     let author = "# stays unchanged\nui = { theme = \"author\" }";
     fs::write(root.join(AUTHORED), author).unwrap();
     let env = Environment::default();
@@ -578,10 +614,10 @@ fn a_replaced_real_directory_never_gets_a_stale_inspections_lock() {
 
     let result = ready.publish(&[THEME], &[set(THEME, &json!("proposed"))]);
     assert!(matches!(result, Err(WriteError::Changed)));
-    assert!(!root.join("managed.stav.lock").exists());
+    assert!(!root.join("kage.managed.stav.lock").exists());
     assert!(!root.join(MANAGED).exists());
     assert!(pending_names(&root).is_empty());
-    assert!(!old.join("managed.stav.lock").exists());
+    assert!(!old.join("kage.managed.stav.lock").exists());
 }
 
 #[test]
@@ -589,7 +625,8 @@ fn both_higher_winners_are_omitted_when_validating_a_new_managed_value() {
     let fixture = private_fixture();
     let root = fixture.path();
     fs::create_dir(root.join(".kage")).unwrap();
-    fs::write(root.join(".kage/config.stav"), r#"ui = { editor = "vim" }"#).unwrap();
+    let project = root.join(".kage/kage.config.stav");
+    fs::write(project, r#"ui = { editor = "vim" }"#).unwrap();
     let env = Environment::from_fields(
         json!({"ui":{"editor":"modeless"}})
             .as_object()

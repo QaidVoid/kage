@@ -171,18 +171,21 @@ fn edits_use_a_registered_path_on_the_inspected_settings_only() {
     let mut wrong = request(scope);
     wrong.path = vec!["ui.mouse".into()];
     assert_eq!(peer.edit(wrong), Err(DENIED));
-    assert!(!root.join("managed.stav").exists());
+    assert!(!root.join("kage.managed.stav").exists());
     let scope = peer.issue(Review::Option(&inspection, option)).unwrap();
     let saved = peer.edit(request(scope)).unwrap();
     assert_eq!(
         serde_json::to_value(saved).unwrap(),
         json!({"optionPath":["ui","mouse"],"origin":"managed"})
     );
-    assert!(root.join("managed.stav").exists());
-    let prior = std::fs::read(root.join("managed.stav")).unwrap();
+    assert!(root.join("kage.managed.stav").exists());
+    let prior = std::fs::read(root.join("kage.managed.stav")).unwrap();
     let scope = peer.issue(Review::Option(&inspection, option)).unwrap();
     assert!(peer.edit(request(scope)).is_err());
-    assert_eq!(std::fs::read(root.join("managed.stav")).unwrap(), prior);
+    assert_eq!(
+        std::fs::read(root.join("kage.managed.stav")).unwrap(),
+        prior
+    );
     assert!(!root.join("config.toml").exists());
 }
 

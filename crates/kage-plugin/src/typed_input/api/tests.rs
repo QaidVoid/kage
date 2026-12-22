@@ -1,6 +1,6 @@
 use super::*;
 
-type Files = [(&'static str, String); 3];
+type Files = [(&'static str, String); 4];
 
 fn sources(files: &Files) -> MemoryLoader {
     files
@@ -51,7 +51,7 @@ fn valid_but_outdated_interfaces_fail_closed() {
 #[test]
 fn editor_and_host_declarations_agree_on_static_signatures() {
     let good = example(false);
-    compiler(Profile::DescriptorV1, &good, "plugin.stav").unwrap();
+    compiler(Profile::DescriptorV1, &good, "kage.plugin.stav").unwrap();
     let mut arity = example(false);
     arity[2].1 = arity[2].1.replace("scope: Str", "scope: Str, extra: Int");
     let mut finish_arity = example(false);
@@ -97,7 +97,7 @@ fn settings_and_package_declarations_cannot_stand_in_for_one_another() {
     let mut files = example(false);
     for profile in [Profile::UserV1, Profile::ManagedV1, Profile::ProjectV1] {
         assert!(compiler(profile, &files, "init.stav").is_err());
-        assert!(compiler(profile, &files, "plugin.stav").is_err());
+        assert!(compiler(profile, &files, "kage.plugin.stav").is_err());
     }
     files[1].1 = "ui = { mouse = true }\n".to_owned();
     compiler(Profile::UserV1, &files, "init.stav").unwrap();
@@ -110,53 +110,137 @@ mod metadata {
     use std::fs;
 
     use super::*;
+    use crate::typed_input::{CommandIds, Input, check_inputs};
 
     const OWNER: &str = "local-review";
 
-    fn read(text: &str, directory: &str, owner: &str) -> Result<Descriptor, InputError> {
+    fn read_from(files: &Files, directory: &str, owner: &str) -> Result<Descriptor, InputError> {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(directory);
         fs::create_dir(&root).unwrap();
-        fs::write(root.join("plugin.stav"), text).unwrap();
+        for (name, text) in [&files[0], &files[3]] {
+            fs::write(root.join(name), text).unwrap();
+        }
         Descriptor::read(&root, owner)
+    }
+
+    fn read(files: &Files) -> Result<Descriptor, InputError> {
+        read_from(files, OWNER, OWNER)
     }
 
     #[test]
     fn metadata_alone_describes_requests_without_an_entry() {
-        let [(name, text), (entry, _), _] = example(false);
-        assert_eq!((name, entry), ("plugin.stav", "init.stav"));
-        let parsed = read(&text, OWNER, OWNER).unwrap();
+        let mut files = example(false);
+        assert_eq!(
+            files.each_ref().map(|(name, _)| *name),
+            [
+                "kage.plugin.stav",
+                "init.stav",
+                "modules/review.stav",
+                "stav.pkg.stav"
+            ]
+        );
+        let parsed = read(&files).unwrap();
         assert_eq!(parsed.owner, OWNER);
         assert_eq!(parsed.version, semver::Version::new(0, 1, 0));
         assert_eq!(
             parsed.requests,
             BTreeSet::from([Capability::DraftInsert, Capability::SessionStatus])
         );
-        let no_requests = text.replace("draft_insert, session_status", "");
-        assert!(
-            read(&no_requests, OWNER, OWNER)
-                .unwrap()
-                .requests
-                .is_empty()
+        files[0].1 = files[0].1.replace("draft_insert, session_status", "");
+        assert!(read(&files).unwrap().requests.is_empty());
+    }
+
+    #[test]
+    fn descriptive_metadata_is_optional_and_typed() {
+        let mut files = example(false);
+        files[0].1.push_str(
+            r#"description = "Summarize a review"
+authors = ["Example Author"]
+license = "MIT"
+homepage = "https://example.invalid"
+repository = "https://example.invalid/source"
+tags = ["review"]
+"#,
         );
+        compiler(Profile::DescriptorV1, &files, "kage.plugin.stav").unwrap();
+        assert_eq!(read(&files).unwrap().owner, OWNER);
+        files[0].1 = files[0].1.replace("[\"review\"]", "\"review\"");
+        assert_eq!(read(&files).err().unwrap().code(), "check");
+    }
+
+    #[test]
+    fn metadata_needs_both_documents_under_their_current_names() {
+        for index in [0, 3] {
+            let mut files = example(false);
+            files[index].0 = "plugin.stav";
+            let error = read(&files).err().unwrap();
+            assert_eq!(error.code(), "source-missing");
+        }
+    }
+
+    #[test]
+    fn the_descriptor_cannot_name_or_version_the_package() {
+        for field in ["id = \"local-review\"\n", "version = \"0.1.0\"\n"] {
+            let mut files = example(false);
+            files[0].1.push_str(field);
+            assert_eq!(read(&files).err().unwrap().code(), "check", "{field}");
+        }
+        for field in ["name = \"local-review\"\n", "version = \"0.1.0\"\n"] {
+            let mut files = example(false);
+            files[3].1 = files[3].1.replace(field, "");
+            assert_eq!(read(&files).err().unwrap().code(), "check", "{field}");
+        }
     }
 
     #[test]
     fn owner_must_agree_with_both_host_and_directory_and_not_claim_reserved_names() {
-        let text = &example(false)[0].1;
         for (name, directory, owner) in [
             (OWNER, "different", OWNER),
             (OWNER, OWNER, "different"),
-            ("NaTiVe", "NaTiVe", "NaTiVe"),
-            ("KAGE", "KAGE", "KAGE"),
-            ("not.valid", "not.valid", "not.valid"),
+            ("native", "native", "native"),
+            ("kage", "kage", "kage"),
         ] {
-            let error = read(&text.replace(OWNER, name), directory, owner)
-                .err()
-                .unwrap();
-            assert_eq!(error.code(), "extension-owner");
-            assert!(!error.to_string().contains(name));
+            let mut files = example(false);
+            files[3].1 = files[3].1.replace(OWNER, name);
+            let error = read_from(&files, directory, owner).err().unwrap();
+            assert_eq!(error.to_string(), "extension-owner input 0");
         }
+    }
+
+    #[test]
+    fn an_invalid_package_name_reports_the_rule_and_not_the_name() {
+        let long = "a".repeat(65);
+        for name in ["NaTiVe", "not.valid", "snake_case", "1st", "", &long] {
+            let mut files = example(false);
+            files[3].1 = files[3].1.replace(OWNER, name);
+            let error = read(&files).err().unwrap();
+            assert_eq!(error.code(), "check");
+            let text = error.to_string();
+            assert!(text.contains("E0803:1:"), "{text}");
+            assert!(text.contains("[a-z][a-z0-9-]{0,63}"), "{text}");
+            assert!(name.is_empty() || !text.contains(name), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_manifest_cannot_declare_any_dependency() {
+        for dependency in [
+            "path = \"../private-canary\"",
+            "url = \"https://example.invalid/private-canary.tar.gz\"",
+        ] {
+            let mut files = example(false);
+            let deps = format!("deps = {{ helper = {{ {dependency} }} }}\n");
+            files[3].1.push_str(&deps);
+            let error = read(&files).err().unwrap();
+            assert_eq!(error.code(), "check");
+            let text = error.to_string();
+            assert!(text.contains("manifest-dependencies:1:0"), "{text}");
+            assert!(!text.contains("private-canary"), "{text}");
+        }
+        let mut files = example(false);
+        files[3].1.push_str("deps = {}\n");
+        assert!(read(&files).is_ok());
     }
 
     #[test]
@@ -173,15 +257,16 @@ mod metadata {
             ("capabilities = [draft_insert, session_status]", "", "eval"),
         ] {
             let mut files = example(false);
-            files[0].1 = files[0].1.replace(old, new);
-            compiler(Profile::DescriptorV1, &files, "plugin.stav").unwrap();
-            assert_eq!(read(&files[0].1, OWNER, OWNER).err().unwrap().code(), code);
+            for index in [0, 3] {
+                files[index].1 = files[index].1.replace(old, new);
+            }
+            compiler(Profile::DescriptorV1, &files, "kage.plugin.stav").unwrap();
+            assert_eq!(read(&files).err().unwrap().code(), code);
         }
     }
 
     #[test]
     fn a_descriptor_cannot_choose_an_entry_import_or_add_a_capability() {
-        let text = &example(false)[0].1;
         for (old, new, code) in [
             ("draft_insert", "unknown_request", "check"),
             ("api = 1", "api = 1\nentry = \"other.stav\"", "check"),
@@ -192,8 +277,9 @@ mod metadata {
                 "imports-denied",
             ),
         ] {
-            let error = read(&text.replace(old, new), OWNER, OWNER).err().unwrap();
-            assert_eq!(error.code(), code, "{new}");
+            let mut files = example(false);
+            files[0].1 = files[0].1.replace(old, new);
+            assert_eq!(read(&files).err().unwrap().code(), code, "{new}");
         }
     }
 
@@ -204,11 +290,11 @@ mod metadata {
         fs::create_dir(root.join(".kage")).unwrap();
         let binding = r#"keybindings = { bindings = { "r" = "local-review.summarize" } }"#;
         let mut files = example(false);
-        files[1] = ("config.stav", binding.to_owned());
-        compiler(Profile::UserV1, &files, "config.stav").unwrap();
-        compiler(Profile::ProjectV1, &files, "config.stav").unwrap();
-        assert!(compiler(Profile::ManagedV1, &files, "config.stav").is_err());
-        for path in ["config.stav", ".kage/config.stav"] {
+        files[1] = ("kage.config.stav", binding.to_owned());
+        compiler(Profile::UserV1, &files, "kage.config.stav").unwrap();
+        compiler(Profile::ProjectV1, &files, "kage.config.stav").unwrap();
+        assert!(compiler(Profile::ManagedV1, &files, "kage.config.stav").is_err());
+        for path in ["kage.config.stav", ".kage/kage.config.stav"] {
             fs::write(root.join(path), binding).unwrap();
         }
         let ids = CommandIds {
@@ -219,24 +305,36 @@ mod metadata {
         check_inputs(&[input(Role::User, settings::USER)], ids).unwrap();
         let project = check_inputs(&[input(Role::Project, settings::PROJECT)], ids);
         assert_eq!(project.err().unwrap().code(), "command-not-approved");
-        fs::write(root.join("managed.stav"), format!("schema = 1\n{binding}")).unwrap();
+        let managed = format!("schema = 1\n{binding}");
+        fs::write(root.join("kage.managed.stav"), managed).unwrap();
         let managed = check_inputs(&[input(Role::Managed, settings::MANAGED)], ids);
         assert_eq!(managed.err().unwrap().code(), "check");
     }
 
     #[test]
-    fn descriptor_decode_limit_charges_metadata_as_well_as_version_text() {
-        let text = example(false)[0]
-            .1
-            .replace("draft_insert, session_status", "");
-        // Root and fields cost 80 units with this ID, empty list and no version payload.
-        for size in [943, 944, 945, 944] {
+    fn descriptor_decode_limit_charges_every_manifest_field() {
+        // Both documents cost 153 units with this name and no version payload.
+        for (size, field, accepted) in [
+            (871, "", true),
+            (872, "", false),
+            (871, "deps = {}\n", true),
+            (871, "stav = \"0.6\"\n", false),
+            (868, "stav = \"0.6\"\n", true),
+            (869, "stav = \"0.6\"\n", false),
+            (868, "stav = (\"0.6\")\n", true),
+            (869, "stav = (\"0.6\")\n", false),
+        ] {
             let version = format!("0.1.0+{}", "v".repeat(size - 6));
-            let result = read(&text.replace("0.1.0", &version), OWNER, OWNER);
-            if size <= 944 {
+            let mut files = example(false);
+            files[0].1 = files[0].1.replace("draft_insert, session_status", "");
+            files[3].1 = files[3].1.replace("0.1.0", &version);
+            files[3].1.push_str(field);
+            let result = read(&files);
+            if accepted {
                 assert_eq!(result.unwrap().version.to_string(), version);
             } else {
-                assert_eq!(result.err().unwrap().code(), "decoded-limit");
+                let error = result.err().expect("the package exceeds the limit");
+                assert_eq!(error.to_string(), "decoded-limit input 0");
             }
         }
     }

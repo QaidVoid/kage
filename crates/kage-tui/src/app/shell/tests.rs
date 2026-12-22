@@ -21,9 +21,9 @@ use crate::theme::{CheckedTheme, Theme};
 fn settings(user: &str, project: &str) -> Settings {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(root.join("config.stav"), user).unwrap();
+    fs::write(root.join("kage.config.stav"), user).unwrap();
     fs::create_dir(root.join(".kage")).unwrap();
-    fs::write(root.join(".kage/config.stav"), project).unwrap();
+    fs::write(root.join(".kage/kage.config.stav"), project).unwrap();
     Roots {
         user: Some(root),
         project: Some(root),
@@ -57,7 +57,7 @@ fn program(owner: &str) -> Prepared {
     let root = dir.path().join(owner);
     fs::create_dir_all(root.join("modules")).unwrap();
     let mut files = example(false);
-    files[0].1 = files[0].1.replace("local-review", owner);
+    files[3].1 = files[3].1.replace("local-review", owner);
     for (name, source) in files {
         fs::write(root.join(name), source).unwrap();
     }
@@ -297,7 +297,7 @@ fn a_retained_theme_and_narrow_frame_remain_available_during_held_work() {
     let root = dir.path();
     fs::create_dir(root.join("themes")).unwrap();
     fs::write(
-        root.join("themes/ember.stav"),
+        root.join("themes/ember.theme.stav"),
         r##"groups = { KageMuted = {fg = "#123456"} }"##,
     )
     .unwrap();
@@ -321,7 +321,7 @@ fn a_retained_theme_and_narrow_frame_remain_available_during_held_work() {
         shell.highlights.resolve("KageMuted").fg.as_deref(),
         Some("#123456")
     );
-    fs::remove_file(root.join("themes/ember.stav")).unwrap();
+    fs::remove_file(root.join("themes/ember.theme.stav")).unwrap();
     let mut app = mount(shell);
     let mut host = Dispatcher::start().unwrap();
     host.install(vec![alpha]).unwrap();
@@ -447,7 +447,7 @@ fn keybindings_help_identifies_the_authorized_source_for_each_shell() {
         else {
             panic!("expected keybinding help");
         };
-        assert_eq!(text.contains("config.stav"), is_native);
+        assert_eq!(text.contains("only kage.config.stav"), is_native);
         assert_eq!(text.contains("init.lua or config.toml"), !is_native);
     }
 }

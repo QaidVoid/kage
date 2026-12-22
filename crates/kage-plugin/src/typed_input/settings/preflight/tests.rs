@@ -60,7 +60,7 @@ fn write(root: &Path, path: &str, text: &str) {
 }
 
 fn project<'a>(root: &'a Path, text: &str) -> Roots<'a> {
-    write(root, ".kage/config.stav", text);
+    write(root, ".kage/kage.config.stav", text);
     Roots {
         project: Some(root),
         ..Roots::default()
@@ -143,6 +143,21 @@ fn excluded_sources_are_not_opened_or_substituted_for_incomplete_selected_source
 }
 
 #[test]
+fn an_earlier_project_settings_name_is_not_discovered() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, ".kage/config.stav", GATED);
+    let roots = Roots {
+        project: Some(root),
+        ..Roots::default()
+    };
+    let (settings, report) = inspect(&roots, None);
+    assert!(matches!(report.status, Status::Covered));
+    assert!(settings.revisions.is_empty());
+    assert_eq!(settings.resolved.config, Config::default());
+}
+
+#[test]
 fn safe_data_and_fixed_reasons_survive_without_user_settings() {
     let dir = tempdir().unwrap();
     let roots = project(
@@ -211,7 +226,7 @@ fn full_standing_trust_never_allows_user_only_endpoints_or_package_controls() {
     let root = dir.path();
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         r#"trust = { paths = ["/"] }
 plugins = { enabled = ["keep"] }"#,
     );
@@ -351,7 +366,7 @@ fn both_sides_subtract_standing_but_new_approval_never_stores_it() {
     roots.user = Some(root);
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         r#"trust = { parts = { "/" = ["shell"] } }"#,
     );
     let (settings, report) = inspect(&roots, Some(&original));
@@ -361,7 +376,7 @@ fn both_sides_subtract_standing_but_new_approval_never_stores_it() {
         Origin::Project
     );
     let (_, partial) = approve(&roots);
-    write(root, "config.stav", "");
+    write(root, "kage.config.stav", "");
     let (settings, report) = inspect(&roots, Some(&partial));
     assert!(matches!(report.status, Status::Pending(_)));
     assert!(settings.resolved.config.mcp.servers.is_empty());
@@ -383,7 +398,7 @@ permissions = { mcp = { "*" = "allow" } }"#,
     symlink(base.join("repo"), &alias).unwrap();
     write(
         base,
-        "config.stav",
+        "kage.config.stav",
         &format!(
             r#"trust = {{ parts = {{ "{}" = ["shell"] }} }}"#,
             alias.display()
@@ -391,7 +406,7 @@ permissions = { mcp = { "*" = "allow" } }"#,
     );
     write(
         base,
-        "managed.stav",
+        "kage.managed.stav",
         &crate::typed_input::render::source(crate::typed_input::Role::Managed, super::super::MANAGED,
             serde_json::json!({"schema":1,"trust":{"parts":{(base.join("rep").to_str().unwrap()):["permissions"],(child.to_str().unwrap()):["mcp"]}}}).as_object().unwrap()).unwrap(),
     );
@@ -428,10 +443,14 @@ fn malformed_policy_blocks_even_a_later_repair_or_full_standing_trust() {
     roots.managed = Some(root);
     write(
         root,
-        "managed.stav",
+        "kage.managed.stav",
         "trust { paths = [\"/\"] }\nschema = 1\n",
     );
-    write(root, "config.stav", r#"trust = { paths = ["private"] }"#);
+    write(
+        root,
+        "kage.config.stav",
+        r#"trust = { paths = ["private"] }"#,
+    );
     let err = roots
         .review_fixture(&selected(None, Decision::Inspect))
         .err()
@@ -440,10 +459,10 @@ fn malformed_policy_blocks_even_a_later_repair_or_full_standing_trust() {
         err,
         Error::Composition(composition::Error::Policy(Origin::User))
     ));
-    write(root, "config.stav", "");
+    write(root, "kage.config.stav", "");
     write(
         root,
-        ".kage/config.stav",
+        ".kage/kage.config.stav",
         r#"permissions = { tools = { private = { deny = ["[private"] } } }"#,
     );
     let err = roots
@@ -491,11 +510,11 @@ fn fresh_consent_binds_safe_edits_trusted_inputs_and_the_selected_root() {
         Status::Pending(_)
     ));
     roots.user = Some(root);
-    write(root, "config.stav", r#"ui = { theme = "one" }"#);
+    write(root, "kage.config.stav", r#"ui = { theme = "one" }"#);
     let token = pending(inspect(&roots, None).1);
-    write(root, "config.stav", r#"ui = { theme = "two" }"#);
+    write(root, "kage.config.stav", r#"ui = { theme = "two" }"#);
     stale(&roots, &token);
-    write(root, "config.stav", r#"trust = { paths = ["/"] }"#);
+    write(root, "kage.config.stav", r#"trust = { paths = ["/"] }"#);
     stale(&roots, &token);
 }
 
@@ -556,7 +575,7 @@ fn pending_consent_includes_the_standing_inventory_and_the_previous_record() {
     roots.user = Some(root);
     write(
         root,
-        "config.stav",
+        "kage.config.stav",
         r#"trust = { parts = { "/" = ["instructions"] } }"#,
     );
     write(root, ".kage/AGENTS.md", "old");
@@ -566,7 +585,7 @@ fn pending_consent_includes_the_standing_inventory_and_the_previous_record() {
     assert!(matches!(report.status, Status::Reused));
     write(
         root,
-        ".kage/config.stav",
+        ".kage/kage.config.stav",
         r#"shell = { program = "changed" }"#,
     );
     let (_, report) = inspect(&roots, Some(&record));
@@ -589,7 +608,7 @@ fn selected_settings_share_one_checked_batch_and_never_skip_an_oversized_invento
         format!(r#"ui = {{ theme = "{name}", theme_dark = "{name}", theme_light = "{name}" }}"#);
     let mut roots = project(root, &data);
     inspect(&roots, None);
-    write(root, "config.stav", &data);
+    write(root, "kage.config.stav", &data);
     roots.user = Some(root);
     let err = roots
         .review_fixture(&selected(None, Decision::Inspect))
@@ -614,7 +633,7 @@ fn project_directory_expansion_is_refused_without_losing_user_policy_or_a_clear(
     let root = dir.path();
     let user = r#"permissions = { extra_dirs = ["/fixture-user"], tools = { edit = { deny = ["fixture-only"] } } }
         trust = { paths = ["/"] }"#;
-    write(root, "config.stav", user);
+    write(root, "kage.config.stav", user);
     let mut roots = project(
         root,
         r#"permissions = { extra_dirs = ["/fixture-project-private"] }"#,
@@ -626,7 +645,7 @@ fn project_directory_expansion_is_refused_without_losing_user_policy_or_a_clear(
         .expect("project paths must be refused even under standing trust");
     assert!(err.to_string().contains("user or managed"));
     assert!(!format!("{err} {err:?}").contains("fixture-project-private"));
-    write(root, ".kage/config.stav", "ui = { mouse = false }");
+    write(root, ".kage/kage.config.stav", "ui = { mouse = false }");
     assert_eq!(
         inspect(&roots, None)
             .0
@@ -638,7 +657,7 @@ fn project_directory_expansion_is_refused_without_losing_user_policy_or_a_clear(
     );
     write(
         root,
-        ".kage/config.stav",
+        ".kage/kage.config.stav",
         "permissions = { extra_dirs = [] }",
     );
     let (settings, report) = inspect(&roots, None);

@@ -14,6 +14,7 @@ use super::groups::{compile_palette, default_groups};
 use super::{Theme, ThemeGroups, groups_for};
 
 const SCHEMA: &str = kage_plugin::typed_input::THEME_SCHEMA;
+const SUFFIX: &str = ".theme.stav";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +54,7 @@ impl ThemeReadError {
 }
 
 impl CheckedTheme {
-    /// Read one named theme from `theme_root/themes/<name>.stav`.
+    /// Read one named theme from `theme_root/themes/<name>.theme.stav`.
     ///
     /// The root is an absolute, host-selected configuration directory and
     /// `name` is a stem. The data-only checker uses no client or callback.
@@ -144,13 +145,14 @@ pub fn scan_typed(
     let mut stems = BTreeSet::new();
     let mut non_utf8 = BTreeSet::new();
     for filename in filenames {
-        let path = Path::new(&filename);
-        if path.file_name() != Some(filename.as_os_str())
-            || path.extension() != Some(OsStr::new("stav"))
-        {
+        let named = filename
+            .as_encoded_bytes()
+            .strip_suffix(SUFFIX.as_bytes())
+            .is_some_and(|stem| !stem.is_empty());
+        if !named || Path::new(&filename).file_name() != Some(filename.as_os_str()) {
             continue;
         }
-        if let Some(stem) = path.file_stem().and_then(OsStr::to_str) {
+        if let Some(stem) = filename.to_str().and_then(|s| s.strip_suffix(SUFFIX)) {
             stems.insert(stem.to_owned());
         } else {
             non_utf8.insert(filename);
@@ -173,7 +175,7 @@ pub fn scan_typed(
                 themes.push(theme.user_theme());
             }
             Err(error) => {
-                let filename = OsString::from(format!("{stem}.stav"));
+                let filename = OsString::from(format!("{stem}{SUFFIX}"));
                 skipped.push(format!(
                     "{}: {}",
                     display_filename(&filename),

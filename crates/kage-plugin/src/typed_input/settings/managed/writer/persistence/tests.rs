@@ -63,10 +63,10 @@ fn option_batch_reports_shadowing_and_never_publishes_duplicate_edits() {
     let dir = fixture();
     let root = dir.path();
     let authored = "# keep\nui = { theme = \"user\" }";
-    fs::write(root.join("config.stav"), authored).unwrap();
+    fs::write(root.join("kage.config.stav"), authored).unwrap();
     fs::create_dir(root.join(".kage")).unwrap();
     fs::write(
-        root.join(".kage/config.stav"),
+        root.join(".kage/kage.config.stav"),
         r#"ui = { theme = "project" }"#,
     )
     .unwrap();
@@ -76,13 +76,13 @@ fn option_batch_reports_shadowing_and_never_publishes_duplicate_edits() {
     let inspection = writer.inspect().unwrap();
     let make = |name, value| OptionEdit::parse(name, &value).unwrap();
     assert!(inspection.save_options(&[]).unwrap().is_empty());
-    assert!(!root.join("managed.stav.lock").exists());
+    assert!(!root.join("kage.managed.stav.lock").exists());
     assert!(
         inspection
             .save_options(&[make("mouse", json!(true)), make("mouse", json!(false))])
             .is_err()
     );
-    assert!(!root.join("managed.stav").exists());
+    assert!(!root.join("kage.managed.stav").exists());
     assert!(OptionEdit::parse("permissions.tools.shell.default", &json!("allow")).is_err());
     assert!(OptionEdit::parse("theme", &json!(["wrong"])).is_err());
     let saved = inspection
@@ -97,10 +97,10 @@ fn option_batch_reports_shadowing_and_never_publishes_duplicate_edits() {
         [Origin::Project, Origin::Environment, Origin::Managed]
     );
     assert_eq!(
-        fs::read_to_string(root.join("config.stav")).unwrap(),
+        fs::read_to_string(root.join("kage.config.stav")).unwrap(),
         authored
     );
-    let text = fs::read_to_string(root.join("managed.stav")).unwrap();
+    let text = fs::read_to_string(root.join("kage.managed.stav")).unwrap();
     assert_eq!(
         text,
         "ui { theme = \"chosen\", mouse = false }\nloop { compaction_threshold = 1.0 }\nschema = 1\n"
@@ -109,7 +109,8 @@ fn option_batch_reports_shadowing_and_never_publishes_duplicate_edits() {
         inspection.save_options(&[make("mouse", json!(true))]),
         Err(WriteError::Changed)
     ));
-    assert_eq!(fs::read_to_string(root.join("managed.stav")).unwrap(), text);
+    let stored = fs::read_to_string(root.join("kage.managed.stav")).unwrap();
+    assert_eq!(stored, text);
 }
 
 #[test]
@@ -118,7 +119,7 @@ fn approvals_do_not_overwrite_a_hidden_deny_or_wildcard_or_follow_changed_rules(
     let root = dir.path();
     let text =
         r#"permissions = { tools = {shell = { default = "deny" }}, mcp = { "*" = "deny" } }"#;
-    fs::write(root.join("config.stav"), text).unwrap();
+    fs::write(root.join("kage.config.stav"), text).unwrap();
     let env = Environment::from_fields(
         json!({"permissions":{"tools":{"shell":{"default":"ask"}}, "mcp":{"*":"ask"}}})
             .as_object()
@@ -160,6 +161,7 @@ fn approvals_do_not_overwrite_a_hidden_deny_or_wildcard_or_follow_changed_rules(
         ready.save_always(EXIT_PLAN_TOOL, None, &PermissionGrant::Tool, &rules),
         Err(WriteError::Scope)
     ));
-    assert_eq!(fs::read_to_string(root.join("config.stav")).unwrap(), text);
-    assert!(!root.join("managed.stav").exists());
+    let authored = fs::read_to_string(root.join("kage.config.stav")).unwrap();
+    assert_eq!(authored, text);
+    assert!(!root.join("kage.managed.stav").exists());
 }

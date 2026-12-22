@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-use stav::{MemoryLoader, Value};
+use stav::{Host, ImportRoot, MemoryLoader, RootSpec, Source, Value};
 
 use super::api;
 use super::linux::{Reader, Stamp};
@@ -19,6 +19,11 @@ const EXTENSIONS: usize = 4;
 // Keep the larger logical allowance out of batches that capture packages.
 const DATA_DECODED_BYTES: usize = 8_192;
 const PACKAGE_DECODED_BYTES: usize = 1_024;
+
+/// Stav's own package manifest, the only source of a package name and version.
+const MANIFEST: &str = stav::manifest::FILE_NAME;
+/// Kage's package metadata beside the manifest.
+const DESCRIPTOR: &str = "kage.plugin.stav";
 
 type Failure = &'static str;
 
@@ -48,7 +53,7 @@ struct Snapshot<'a> {
 /// Managed documents have no imports. Staged siblings use the final name
 /// so the checked revision must match a fresh read after publication.
 pub(super) fn managed_revision(identity: (u64, u64), text: &str) -> [u8; 32] {
-    source_revision(identity, [(b"managed.stav".as_slice(), text)])
+    source_revision(identity, [(b"kage.managed.stav".as_slice(), text)])
 }
 
 /// Frame each path and its bytes under the selected directory identity.
@@ -87,18 +92,18 @@ impl<'a> Snapshot<'a> {
     ) -> Result<Self, InputError> {
         let error = |code| InputError::new(code, number, 0, 0);
         let entry = match input.role {
-            Role::User => PathBuf::from("config.stav"),
+            Role::User => PathBuf::from("kage.config.stav"),
             Role::Managed => managed_entry
-                .unwrap_or(Path::new("managed.stav"))
+                .unwrap_or(Path::new("kage.managed.stav"))
                 .to_owned(),
-            Role::Project => PathBuf::from(".kage/config.stav"),
+            Role::Project => PathBuf::from(".kage/kage.config.stav"),
             Role::Theme(name) => {
                 if !syntax::name_component(name) {
                     return Err(error("invalid-theme"));
                 }
-                Path::new("themes").join(format!("{name}.stav"))
+                Path::new("themes").join(format!("{name}.theme.stav"))
             }
-            Role::Descriptor => PathBuf::from("plugin.stav"),
+            Role::Descriptor => PathBuf::from(DESCRIPTOR),
             Role::Extension { .. } => PathBuf::from("init.stav"),
         };
         let reader = Reader::new(input.root).map_err(error)?;
@@ -115,11 +120,16 @@ impl<'a> Snapshot<'a> {
             files: BTreeMap::new(),
             project_group: Ok(false),
         };
-        if input.role.extension() {
+        let metadata: &[&str] = match input.role {
+            Role::Descriptor => &[MANIFEST],
+            Role::Extension { .. } => &[MANIFEST, DESCRIPTOR],
+            _ => &[],
+        };
+        for path in metadata {
             snapshot.visit(
                 &reader,
                 Role::Descriptor,
-                Path::new("plugin.stav"),
+                Path::new(path),
                 (0, 0),
                 budget,
                 &mut Vec::new(),
@@ -250,6 +260,9 @@ impl<'a> Snapshot<'a> {
         project_report: Option<&mut bool>,
     ) -> Result<CheckedInput, InputError> {
         let revision = self.approved_revision()?;
+        if self.input.role.package() {
+            self.manifest(decoded_remaining)?;
+        }
         let (value, _) = self.document(
             self.input,
             &self.entry,
@@ -272,6 +285,51 @@ impl<'a> Snapshot<'a> {
             return Err(InputError::new("extension-not-approved", self.number, 0, 0));
         }
         Ok(revision)
+    }
+
+    /// Check the captured manifest with Stav's own parser. No dependency is
+    /// admitted, so nothing outside the captured package is ever resolved.
+    fn manifest(&self, decoded_remaining: &mut usize) -> Result<stav::Manifest, InputError> {
+        let item = &self.files[Path::new(MANIFEST)];
+        let manifest = stav::manifest::check(&item.text).map_err(|errors| {
+            let mut error = InputError::from_stav(self.number, "check", &errors, |_| item.file);
+            if errors.iter().any(|entry| entry.diagnostic.code == "E0803") {
+                error.hint = Some("A package name must match [a-z][a-z0-9-]{0,63}.");
+            }
+            error
+        })?;
+        if !manifest.deps.is_empty() {
+            return Err(InputError {
+                hint: Some("Remove deps. A Kage package cannot declare dependencies."),
+                locations: vec![("manifest-dependencies", item.file, 0)],
+                ..InputError::unlocated("check", self.number)
+            });
+        }
+        self.charge_manifest(item, decoded_remaining)?;
+        Ok(manifest)
+    }
+
+    /// Charge the whole evaluated `Package` of an accepted manifest. Stav's
+    /// parser does not return the minimum release or the defaults, but both
+    /// count as decoded data. The evaluator limits match those of the parser.
+    fn charge_manifest(
+        &self,
+        item: &Captured,
+        decoded_remaining: &mut usize,
+    ) -> Result<(), InputError> {
+        let entry = PathBuf::from("package.stav");
+        let loader = MemoryLoader::new().with_file(entry.clone(), item.text.clone());
+        let mut host = Host::new(loader);
+        host.prelude
+            .push(Source::new("schema", stav::manifest::SCHEMA));
+        let spec = RootSpec::new("Package", vec![entry], vec![ImportRoot::new("")]);
+        let diagnose = |errors: stav::Diagnostics| {
+            InputError::from_stav(self.number, "check", &errors, |_| item.file)
+        };
+        let checked = stav::check(&host, &spec).map_err(diagnose)?;
+        let eval = checked.eval(&stav::Limits::default()).map_err(diagnose)?;
+        check_value(eval.value(), decoded_remaining)
+            .map_err(|code| InputError::unlocated(code, self.number))
     }
 
     fn document(
@@ -359,7 +417,7 @@ impl<'a> Snapshot<'a> {
 
 pub(super) fn check_generated(text: &str) -> Result<Value, settings::Error> {
     let root = Path::new("input");
-    let entry = Path::new("managed.stav");
+    let entry = Path::new("kage.managed.stav");
     syntax::imports(Role::Managed, true, entry, text, &mut 0, &mut Ok(false))
         .map_err(|_| settings::Error::Managed)?;
     let loader = MemoryLoader::new().with_file(root.join(entry), text);
@@ -524,9 +582,7 @@ fn check_batch(
         )?);
     }
     after_capture();
-    let captures_package = inputs
-        .iter()
-        .any(|input| matches!(input.role, Role::Descriptor | Role::Extension { .. }));
+    let captures_package = inputs.iter().any(|input| input.role.package());
     let mut decoded_remaining = if captures_package {
         PACKAGE_DECODED_BYTES
     } else {

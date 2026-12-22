@@ -9,7 +9,8 @@ use stav::{Checked, NodeKind, Param, Program, Signature, SourceSpan, Span, Synta
 
 use super::api::{Capability, Descriptor};
 use super::{
-    Budget, CommandIds, Input, InputError, PACKAGE_DECODED_BYTES, Role, Snapshot, api, limits,
+    Budget, CommandIds, DESCRIPTOR, Input, InputError, PACKAGE_DECODED_BYTES, Role, Snapshot, api,
+    limits,
 };
 use crate::package::check_name;
 
@@ -17,6 +18,9 @@ mod preview;
 
 pub use preview::{Prepared, Proposal, dispatch};
 pub use stav::CancelToken;
+
+const DESCRIPTOR_VERSION: i64 = 1;
+const EXTENSION_API: i64 = 1;
 
 fn signature(kind: Capability) -> Signature {
     let parameter = match kind {
@@ -28,21 +32,41 @@ fn signature(kind: Capability) -> Signature {
 
 /// Inspect a complete local package without evaluating the extension entry.
 ///
-/// The returned digest binds its directory, descriptor, entry and transitive
-/// imports. It identifies the bytes offered for review and conveys no grant.
+/// The returned digest binds its directory, manifest, descriptor, entry and
+/// transitive imports. It identifies the bytes offered for review and conveys
+/// no grant.
 ///
 /// # Errors
 ///
 /// Returns a bounded diagnostic for invalid sources, metadata, or owner.
 pub fn inspect(root: &Path, owner: &str) -> Result<(Descriptor, [u8; 32]), InputError> {
+    check_metadata(
+        &Input {
+            root,
+            role: Role::Extension {
+                approved_revision: None,
+            },
+            schema: api::EXTENSION,
+        },
+        owner,
+    )
+}
+
+/// Read the manifest and descriptor alone. The entry may be absent.
+pub(in crate::typed_input) fn read_metadata(
+    root: &Path,
+    owner: &str,
+) -> Result<Descriptor, InputError> {
     let input = Input {
         root,
-        role: Role::Extension {
-            approved_revision: None,
-        },
-        schema: api::EXTENSION,
+        role: Role::Descriptor,
+        schema: api::DESCRIPTOR,
     };
-    let snapshot = Snapshot::capture(&input, 0, &mut Budget::default(), None)?;
+    check_metadata(&input, owner).map(|(descriptor, _)| descriptor)
+}
+
+fn check_metadata(input: &Input<'_>, owner: &str) -> Result<(Descriptor, [u8; 32]), InputError> {
+    let snapshot = Snapshot::capture(input, 0, &mut Budget::default(), None)?;
     let mut remaining = PACKAGE_DECODED_BYTES;
     let descriptor = metadata(&snapshot, owner, &mut remaining)?;
     snapshot.verify()?;
@@ -54,9 +78,10 @@ pub fn inspect(root: &Path, owner: &str) -> Result<(Descriptor, [u8; 32]), Input
 pub struct ConsentV1<'a> {
     /// Absolute package directory selected by the native host.
     pub root: &'a Path,
-    /// Expected owner. Must match both the directory and the descriptor.
+    /// Expected owner. Must match both the directory and the manifest name.
     pub owner: &'a str,
-    /// Approved snapshot revision binding directory, descriptor, entry and imports.
+    /// Approved snapshot revision binding directory, manifest, descriptor, entry
+    /// and imports.
     pub revision: [u8; 32],
     /// Exact set of approved requests.
     pub grants: &'a [Capability],
@@ -65,9 +90,9 @@ pub struct ConsentV1<'a> {
 /// Inert, package-scoped registration data. No callable or authority is
 /// retained. A mutable copy of this data cannot authorize anything.
 pub struct Registration {
-    /// Package ID. A command ID is this owner, a dot and a local name.
+    /// Package name. A command ID is this owner, a dot and a local name.
     pub owner: String,
-    /// Semantic package version.
+    /// Semantic package version from the manifest.
     pub version: semver::Version,
     /// Exact immutable source identity.
     pub revision: [u8; 32],
@@ -79,7 +104,7 @@ pub struct Registration {
     pub on_finish: Option<String>,
 }
 
-/// Validate both documents from the same captured bytes. Native command
+/// Validate every document from the same captured bytes. Native command
 /// names and qualified IDs in the reserved list cannot be claimed. No
 /// function handle, effect or partial registration escapes this check.
 ///
@@ -145,11 +170,14 @@ fn prepare(
     Ok((registration, program))
 }
 
+/// The manifest alone supplies the owner and version. The descriptor holds
+/// only what Kage adds, so neither document can stand in for the other.
 fn metadata(
     snapshot: &Snapshot<'_>,
     owner: &str,
     remaining: &mut usize,
 ) -> Result<Descriptor, InputError> {
+    let manifest = snapshot.manifest(remaining)?;
     let (descriptor, _) = snapshot
         .document(
             &Input {
@@ -157,7 +185,7 @@ fn metadata(
                 role: Role::Descriptor,
                 schema: api::DESCRIPTOR,
             },
-            Path::new("plugin.stav"),
+            Path::new(DESCRIPTOR),
             CommandIds::default(),
             remaining,
             None,
@@ -167,12 +195,56 @@ fn metadata(
             {
                 error.hint = Some(
                     "Static checking passed, but descriptor evaluation found a missing field. \
-                 Set descriptor_version, id, version, api and capabilities explicitly.",
+                 Set descriptor_version, api and capabilities explicitly.",
                 );
             }
             error
         })?;
-    Descriptor::decode(snapshot.input.root, owner, &descriptor)
+    if descriptor.get("descriptor_version") != Some(&Value::Int(DESCRIPTOR_VERSION)) {
+        return Err(invalid("descriptor-version"));
+    }
+    if descriptor.get("api") != Some(&Value::Int(EXTENSION_API)) {
+        return Err(invalid("extension-api"));
+    }
+    let name = manifest.name;
+    if name != owner
+        || snapshot.input.root.file_name() != Some(name.as_ref())
+        || check_name(&name).is_err()
+        || name.eq_ignore_ascii_case("native")
+        || name.eq_ignore_ascii_case("kage")
+    {
+        return Err(invalid("extension-owner"));
+    }
+    let version = manifest
+        .version
+        .parse()
+        .map_err(|_| invalid("package-version"))?;
+    Ok(Descriptor {
+        owner: name,
+        version,
+        requests: requests(&descriptor)?,
+    })
+}
+
+fn requests(descriptor: &Value) -> Result<BTreeSet<Capability>, InputError> {
+    let Some(Value::List(requests)) = descriptor.get("capabilities") else {
+        return Err(invalid("descriptor-shape"));
+    };
+    let mut capabilities = BTreeSet::new();
+    for request in requests {
+        let Value::Variant { name, .. } = request else {
+            return Err(invalid("extension-capability"));
+        };
+        let capability = match name.as_str() {
+            "draft_insert" => Capability::DraftInsert,
+            "session_status" => Capability::SessionStatus,
+            _ => return Err(invalid("extension-capability")),
+        };
+        if !capabilities.insert(capability) {
+            return Err(invalid("duplicate-capability"));
+        }
+    }
+    Ok(capabilities)
 }
 
 /// Keep registrations literal. Computed maps, loops and merge strengths

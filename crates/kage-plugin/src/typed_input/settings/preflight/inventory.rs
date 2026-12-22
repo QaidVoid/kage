@@ -62,7 +62,7 @@ fn capture_with(
     if root != (meta.dev(), meta.ino()) {
         return Err(Error::Inventory);
     }
-    let config = pin(&dir, Path::new(".kage/config.stav"))?.is_some();
+    let config = pin(&dir, Path::new(".kage/kage.config.stav"))?.is_some();
     let mut files = Files::new();
     let mut count = 0;
     let mut remaining = TOTAL_BYTES;

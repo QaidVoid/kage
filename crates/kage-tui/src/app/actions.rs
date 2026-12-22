@@ -974,7 +974,7 @@ impl App {
             #[cfg(target_os = "linux")]
             Some(super::SlotSource::Retained { .. }) => (
                 "key mappings (user bindings take priority):",
-                "hatches (only config.stav can override these):",
+                "hatches (only kage.config.stav can override these):",
             ),
             _ => (
                 "key mappings (last set wins):",

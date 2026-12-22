@@ -165,9 +165,9 @@ fn mixed_trees_and_auth_are_unchanged_and_no_code_runs() {
         "themes/SECRET.toml",
         "base='default'\n[gui]\nbackground='SECRET'",
     );
-    write(p, "themes/SECRET.stav", "invalid");
-    write(p, "config.stav", "invalid");
-    write(p, "managed.stav", "unknown");
+    write(p, "themes/SECRET.theme.stav", "invalid");
+    write(p, "kage.config.stav", "invalid");
+    write(p, "kage.managed.stav", "unknown");
     let before = tree(p);
     let rows = inspect(user(p)).unwrap();
     assert_eq!(before, tree(p));
@@ -411,7 +411,7 @@ fn v2_destinations_include_aliases_without_inspecting_their_contents() {
             .any(|i| i.kind == Kind::Destination && i.action == Action::ReviewAlias)
     );
     fs::remove_file(p.join("plugins-v2")).unwrap();
-    write(p, "plugins-v2/example/plugin.stav", &"x".repeat(70000));
+    write(p, "plugins-v2/example/stav.pkg.stav", &"x".repeat(70000));
     let mixed = inspect(user(p)).unwrap();
     assert!(
         mixed
@@ -579,7 +579,7 @@ fn theme_directories_cannot_hide_occupied_destinations_or_broken_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path();
     write(p, "themes/dusk.toml", "base='default'");
-    write(p, "themes/dusk.stav/nested.toml", "base='default'");
+    write(p, "themes/dusk.theme.stav/nested.toml", "base='default'");
     write(p, "themes/broken.toml/extra.toml", "base='default'");
     let rows = inspect(user(p)).unwrap();
     assert!(
@@ -596,6 +596,38 @@ fn theme_directories_cannot_hide_occupied_destinations_or_broken_inputs() {
             .count(),
         2
     );
+}
+
+#[test]
+fn only_current_names_occupy_destinations_in_both_roots() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let roots = Roots {
+        user: Some(p),
+        project: Some(p),
+        ..Roots::default()
+    };
+    let destinations = || {
+        let rows = inspect(roots).unwrap();
+        rows.iter().filter(|r| r.kind == Kind::Destination).count()
+    };
+    for base in ["", ".kage/"] {
+        for name in ["config.stav", "managed.stav", "themes/dusk.stav"] {
+            write(p, &format!("{base}{name}"), "earlier");
+        }
+        write(p, &format!("{base}themes/.theme.stav"), "no name");
+    }
+    assert_eq!(destinations(), 0);
+    for base in ["", ".kage/"] {
+        for name in ["kage.config.stav", "kage.managed.stav"] {
+            write(p, &format!("{base}{name}"), "current");
+        }
+        write(p, &format!("{base}themes/deep.dusk.theme.stav"), "current");
+        let bytes = std::ffi::OsStr::from_bytes(b"caf\xe9.theme.stav");
+        fs::write(p.join(base).join("themes").join(bytes), "current").unwrap();
+    }
+    assert_eq!(destinations(), 8);
 }
 
 #[test]

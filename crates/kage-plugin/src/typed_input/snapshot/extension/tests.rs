@@ -4,7 +4,7 @@ use super::*;
 use api::{Profile, example};
 use stav::{Arg, CallOptions, Host, ImportRoot, MemoryLoader};
 
-type Files = [(&'static str, String); 3];
+type Files = [(&'static str, String); 4];
 
 const BOTH: &[Capability] = &[Capability::DraftInsert, Capability::SessionStatus];
 
@@ -54,7 +54,7 @@ fn compiler(profile: Profile, files: &Files, entry: &str) -> Result<(), stav::Di
 #[test]
 fn checked_example_resolves_both_handlers_and_returns_only_typed_data() {
     let files = example(false);
-    compiler(Profile::DescriptorV1, &files, "plugin.stav").unwrap();
+    compiler(Profile::DescriptorV1, &files, "kage.plugin.stav").unwrap();
     compiler(Profile::ExtensionV1, &files, "init.stav").unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("local-review");
@@ -147,13 +147,68 @@ fn descriptor_is_required_typed_data_and_cannot_select_an_entry_or_unknown_api()
         ),
     ] {
         let mut files = example(false);
-        files[0].1 = files[0].1.replace(old, new);
+        for index in [0, 3] {
+            files[index].1 = files[index].1.replace(old, new);
+        }
         assert_eq!(verify(&files, BOTH).err().unwrap().code, code, "{new}");
     }
-    for index in [0, 1] {
+    for index in [0, 1, 3] {
         let mut files = example(false);
-        files[index].0 = "other.stav";
-        assert!(verify(&files, BOTH).is_err());
+        files[index].0 = "plugin.stav";
+        let error = verify(&files, BOTH).err().unwrap();
+        assert_eq!(error.code, "source-missing");
+    }
+}
+
+#[test]
+fn a_manifest_change_alone_invalidates_the_approval() {
+    let files = example(false);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("local-review");
+    write(&root, &files);
+    let (before, revision) = inspect(&root, "local-review").unwrap();
+    let mut consent = ConsentV1 {
+        root: &root,
+        owner: "local-review",
+        revision,
+        grants: BOTH,
+    };
+    assert!(check(&consent, &[]).is_ok());
+    let manifest = files[3].1.replace("0.1.0", "0.1.1");
+    fs::write(root.join("stav.pkg.stav"), manifest).unwrap();
+    assert_eq!(
+        check(&consent, &[]).err().unwrap().code,
+        "extension-not-approved"
+    );
+    let (after, revision) = inspect(&root, "local-review").unwrap();
+    assert_ne!(consent.revision, revision);
+    assert_eq!(before.requests, after.requests);
+    consent.revision = revision;
+    let version = check(&consent, &[]).unwrap().version;
+    assert_eq!(version, semver::Version::new(0, 1, 1));
+}
+
+#[test]
+fn a_package_with_a_dependency_or_an_invalid_name_is_never_inspected_or_checked() {
+    for (old, new, reason) in [
+        (
+            "version",
+            "deps = { helper = { path = \"../helper\" } }\nversion",
+            "manifest-dependencies",
+        ),
+        ("local-review", "Local-Review", "[a-z][a-z0-9-]{0,63}"),
+    ] {
+        let mut files = example(false);
+        files[3].1 = files[3].1.replace(old, new);
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("local-review");
+        write(&root, &files);
+        let inspected = inspect(&root, "local-review").err().unwrap();
+        let checked = check(&facts(&root, BOTH).unwrap(), &[]).err().unwrap();
+        for error in [inspected, checked] {
+            assert_eq!(error.code, "check");
+            assert!(error.to_string().contains(reason), "{error}");
+        }
     }
 }
 
@@ -274,7 +329,7 @@ fn settings_can_only_bind_admitted_command_ids_in_their_own_role() {
     let root = tmp.path();
     fs::create_dir(root.join(".kage")).unwrap();
     let binding = r#"keybindings = { bindings = { "r" = "local-review.summarize" } }"#;
-    for path in ["config.stav", ".kage/config.stav"] {
+    for path in ["kage.config.stav", ".kage/kage.config.stav"] {
         fs::write(root.join(path), binding).unwrap();
     }
     let ids = CommandIds {
@@ -285,7 +340,8 @@ fn settings_can_only_bind_admitted_command_ids_in_their_own_role() {
     check_inputs(&[input(Role::User, settings::USER)], ids).unwrap();
     let project = check_inputs(&[input(Role::Project, settings::PROJECT)], ids);
     assert_eq!(project.err().unwrap().code, "command-not-approved");
-    fs::write(root.join("managed.stav"), format!("schema = 1\n{binding}")).unwrap();
+    let managed = format!("schema = 1\n{binding}");
+    fs::write(root.join("kage.managed.stav"), managed).unwrap();
     let managed = check_inputs(&[input(Role::Managed, settings::MANAGED)], ids);
     assert_eq!(managed.err().unwrap().code, "check");
 }
@@ -294,21 +350,26 @@ fn settings_can_only_bind_admitted_command_ids_in_their_own_role() {
 fn compiler_does_not_negotiate_api_versions() {
     let mut files = example(false);
     files[0].1 = files[0].1.replace("api = 1", "api = 2");
-    compiler(Profile::DescriptorV1, &files, "plugin.stav").unwrap();
+    compiler(Profile::DescriptorV1, &files, "kage.plugin.stav").unwrap();
     assert_eq!(verify(&files, BOTH).err().unwrap().code, "extension-api");
 }
 
 #[test]
 fn a_reserved_package_namespace_cannot_supply_qualified_ids() {
     let tmp = tempfile::tempdir().unwrap();
-    for owner in ["native", "Kage", "other.path"] {
+    for (owner, code) in [
+        ("native", "extension-owner"),
+        ("kage", "extension-owner"),
+        ("Kage", "check"),
+        ("other.path", "check"),
+    ] {
         let mut files = example(false);
-        files[0].1 = files[0].1.replace("local-review", owner);
+        files[3].1 = files[3].1.replace("local-review", owner);
         let root = tmp.path().join(owner);
         write(&root, &files);
         let mut consent = facts(&root, BOTH).unwrap();
         consent.owner = owner;
-        assert_eq!(check(&consent, &[]).err().unwrap().code, "extension-owner");
+        assert_eq!(check(&consent, &[]).err().unwrap().code, code);
     }
 }
 
@@ -318,7 +379,7 @@ fn missing_capabilities_pass_static_check_but_fail_before_entry_registration() {
     files[0].1 = files[0]
         .1
         .replace("capabilities = [draft_insert, session_status]", "");
-    compiler(Profile::DescriptorV1, &files, "plugin.stav").unwrap();
+    compiler(Profile::DescriptorV1, &files, "kage.plugin.stav").unwrap();
     files[1].1.push_str("command help { run = review.missing }");
     let error = verify(&files, &[]).err().unwrap();
     assert_eq!(error.code, "eval");
@@ -363,7 +424,7 @@ fn checked_command_and_finish_registrations_reject_narrow_inputs() {
         assert_eq!(error.code, "handler-input-domain");
         assert_eq!(
             error.locations,
-            [("handler-input-domain", 2, files[1].1.find(kind).unwrap())]
+            [("handler-input-domain", 3, files[1].1.find(kind).unwrap())]
         );
         assert!(error.to_string().contains("unrefined"));
     }

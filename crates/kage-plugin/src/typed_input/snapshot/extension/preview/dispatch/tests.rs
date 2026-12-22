@@ -134,7 +134,7 @@ fn invalid_install_and_pinned_retirement_preserve_the_current_generation() {
     let old = host.bind(SessionId::new()).unwrap();
     let retired = Arc::downgrade(&host.current);
     assert!(
-        host.install(vec![with_badge("one", "a"), with_badge("ONE", "b")])
+        host.install(vec![with_badge("one", "a"), with_badge("one", "b")])
             .is_err()
     );
     let five = ["a", "b", "c", "d", "e"].map(|name| with_badge(name, "test"));

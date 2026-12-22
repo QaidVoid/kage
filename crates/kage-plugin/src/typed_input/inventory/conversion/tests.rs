@@ -89,7 +89,7 @@ enabled = false
     assert!(report.baseline.user.is_empty());
     assert!(!format!("{report:?}").contains("SECRET"));
     let root = output.path().join("candidate/user");
-    let path = root.join("config.stav");
+    let path = root.join("kage.config.stav");
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
@@ -102,7 +102,7 @@ enabled = false
         fs::read_to_string(input.path().join("config.toml")).unwrap(),
         original
     );
-    assert!(!input.path().join("config.stav").exists());
+    assert!(!input.path().join("kage.config.stav").exists());
     let candidate = settings::Roots {
         user: Some(&root),
         ..settings::Roots::default()
@@ -151,9 +151,9 @@ fn project_settings_stay_separate_and_lost_authority_is_reported() {
         .unwrap();
     assert!(report.effective.safe.is_empty());
     assert_eq!(report.effective.approved, ["plugins"]);
-    let user = fs::read_to_string(output.path().join("candidate/user/config.stav")).unwrap();
-    let project =
-        fs::read_to_string(output.path().join("candidate/project/.kage/config.stav")).unwrap();
+    let user = fs::read_to_string(output.path().join("candidate/user/kage.config.stav")).unwrap();
+    let root = output.path().join("candidate/project/.kage");
+    let project = fs::read_to_string(root.join("kage.config.stav")).unwrap();
     assert!(!user.contains("local"));
     assert!(project.contains("local") && project.contains("deny"));
     assert!(!project.contains("capabilities"));
@@ -186,7 +186,8 @@ fn grants_state_and_unrecognized_code_need_explicit_dispositions() {
     req.accept_provider_denial = true;
     let report = reviewed(roots).stage(&req).unwrap();
     assert_eq!(report.effective.user, ["plugins"]);
-    let generated = fs::read_to_string(output.path().join("candidate/user/config.stav")).unwrap();
+    let generated =
+        fs::read_to_string(output.path().join("candidate/user/kage.config.stav")).unwrap();
     assert!(!generated.contains("SECRET") && !generated.contains("exec"));
     assert!(!output.path().join("candidate/user/init.stav").exists());
 }
@@ -269,7 +270,7 @@ fn omitted_and_explicit_default_models_differ_even_under_a_project_override() {
         assert!(report.baseline.safe.is_empty() && report.effective.safe.is_empty());
         let user = output.path().join("candidate/user");
         let work = output.path().join("candidate/project");
-        assert_eq!(user.join("config.stav").exists(), present);
+        assert_eq!(user.join("kage.config.stav").exists(), present);
         let candidate = settings::Roots {
             user: present.then_some(user.as_path()),
             project: Some(&work),
@@ -356,10 +357,10 @@ fn a_user_allowlist_narrower_than_the_project_retains_future_restrictions() {
         .stage(&request(output.path(), &Environment::default()))
         .unwrap();
     assert_eq!(report.baseline.approved, ["plugins"]);
-    let user = fs::read_to_string(output.path().join("candidate/user/config.stav")).unwrap();
+    let user = fs::read_to_string(output.path().join("candidate/user/kage.config.stav")).unwrap();
     assert!(user.contains("one") && !user.contains("two"));
-    let project =
-        fs::read_to_string(output.path().join("candidate/project/.kage/config.stav")).unwrap();
+    let root = output.path().join("candidate/project/.kage");
+    let project = fs::read_to_string(root.join("kage.config.stav")).unwrap();
     assert!(!project.contains("enabled"));
 }
 
@@ -387,7 +388,7 @@ fn configured_paths_require_a_separate_choice_and_stay_out_of_the_candidate() {
         .stage(&request(output.path(), &Environment::default()))
         .unwrap();
     assert_eq!(report.baseline.user, ["plugins"]);
-    let user = fs::read_to_string(output.path().join("candidate/user/config.stav")).unwrap();
+    let user = fs::read_to_string(output.path().join("candidate/user/kage.config.stav")).unwrap();
     assert!(!user.contains("SECRET"));
 }
 
@@ -419,13 +420,13 @@ fn unexpected_staged_inputs_or_changed_palettes_prevent_a_success_report() {
     for change in [
         (|root: &Path, name: &str, _: &str, _: [u8; 32]| {
             if name == "b" {
-                fs::write(root.join("themes/a.stav"), "base = \"other\"").unwrap();
+                fs::write(root.join("themes/a.theme.stav"), "base = \"other\"").unwrap();
             }
             true
         }) as fn(&Path, &str, &str, [u8; 32]) -> bool,
         |root, name, _, _| {
             if name == "b" {
-                fs::write(root.join("managed.stav"), "ui = { mouse = false }").unwrap();
+                fs::write(root.join("kage.managed.stav"), "ui = { mouse = false }").unwrap();
             }
             true
         },
@@ -468,7 +469,7 @@ fn a_literal_redaction_marker_survives_in_an_authored_argument() {
         .unwrap();
     assert!(report.baseline.user.is_empty());
     assert!(
-        fs::read_to_string(output.path().join("candidate/user/config.stav"))
+        fs::read_to_string(output.path().join("candidate/user/kage.config.stav"))
             .unwrap()
             .contains("<redacted>")
     );
@@ -489,7 +490,8 @@ fn missing_optional_state_and_project_roots_remain_absent() {
         .stage(&request(output.path(), &Environment::default()))
         .unwrap();
     assert!(!absent.exists());
-    assert!(output.path().join("candidate/user/config.stav").is_file());
+    let user = output.path().join("candidate/user");
+    assert!(user.join("kage.config.stav").is_file());
 }
 
 #[test]
@@ -507,13 +509,15 @@ fn checking_a_temporary_substitution_never_validates_the_generated_project() {
     let env = Environment::default();
     let mut req = request(output.path(), &env);
     req.verify_theme = |root, _, _, _| {
-        let target = root.parent().unwrap().join("project/.kage/config.stav");
+        let project = root.parent().unwrap().join("project/.kage");
+        let target = project.join("kage.config.stav");
         fs::rename(&target, target.with_extension("original")).unwrap();
         fs::write(&target, "ui = { mouse = false }").unwrap();
         true
     };
     let restore = |_: kage_core::config::composition::project::FactRequest<'_>| {
-        let target = output.path().join("candidate/project/.kage/config.stav");
+        let project = output.path().join("candidate/project/.kage");
+        let target = project.join("kage.config.stav");
         let orig = target.with_extension("original");
         if orig.exists() {
             fs::rename(orig, &target).unwrap();
@@ -657,8 +661,8 @@ fn case_alias_of_a_renamed_palette_does_not_count_as_a_discoverable_theme() {
     req.verify_theme = |root, name, _, _| {
         if name == "b" {
             let dir = root.join("themes");
-            fs::rename(dir.join("a.stav"), dir.join("tmp")).unwrap();
-            fs::rename(dir.join("tmp"), dir.join("a.STAV")).unwrap();
+            fs::rename(dir.join("a.theme.stav"), dir.join("tmp")).unwrap();
+            fs::rename(dir.join("tmp"), dir.join("a.theme.STAV")).unwrap();
         }
         true
     };
@@ -672,26 +676,83 @@ fn case_alias_of_an_existing_source_theme_destination_blocks_staging() {
     let themes = home.path().join("themes");
     fs::create_dir(&themes).unwrap();
     fs::write(themes.join("dusk.toml"), "base='default'").unwrap();
-    fs::write(themes.join("dusk.STAV"), "retain").unwrap();
+    fs::write(themes.join("dusk.theme.STAV"), "retain").unwrap();
     let env = Environment::default();
     let mut req = request(output.path(), &env);
     req.verify_theme = |_, _, _, _| true;
     let plan = reviewed(user(home.path()));
-    if themes.join("dusk.stav").exists() {
+    if themes.join("dusk.theme.stav").exists() {
         assert_eq!(plan.stage(&req), Err(Error::Unresolved));
         assert!(!output.path().join("candidate").exists());
     } else {
         assert_eq!(plan.stage(&req).unwrap().themes, 1);
     }
     assert_eq!(
-        fs::read_to_string(themes.join("dusk.STAV")).unwrap(),
+        fs::read_to_string(themes.join("dusk.theme.STAV")).unwrap(),
         "retain"
     );
 }
 
 #[test]
+fn only_a_current_theme_name_occupies_the_staging_destination() {
+    let home = private();
+    let themes = home.path().join("themes");
+    fs::create_dir(&themes).unwrap();
+    fs::write(themes.join("dusk.toml"), "base='default'").unwrap();
+    fs::write(themes.join("dusk.stav"), "retain").unwrap();
+    fs::write(home.path().join("config.stav"), "retain").unwrap();
+    let env = Environment::default();
+    let output = private();
+    let mut req = request(output.path(), &env);
+    req.verify_theme = |_, _, _, _| true;
+    let plan = reviewed(user(home.path()));
+    assert_eq!(plan.stage(&req).unwrap().themes, 1);
+    let staged = output.path().join("candidate/user/themes");
+    assert!(staged.join("dusk.theme.stav").is_file());
+    assert!(!staged.join("dusk.stav").exists());
+    let earlier = fs::read_to_string(themes.join("dusk.stav")).unwrap();
+    assert_eq!(earlier, "retain");
+
+    fs::write(themes.join("dusk.theme.stav"), "retain").unwrap();
+    let plan = Plan::inspect(user(home.path())).unwrap();
+    assert!(
+        plan.items()
+            .iter()
+            .any(|i| i.kind == Kind::Destination && disposition(i).is_none())
+    );
+}
+
+#[test]
+fn an_unrelated_theme_file_with_the_longest_name_does_not_block_staging() {
+    for suffix in [".stav", ".v2.stav"] {
+        let home = private();
+        let output = private();
+        let themes = home.path().join("themes");
+        fs::create_dir(&themes).unwrap();
+        fs::write(home.path().join("config.toml"), "[ui]\nmouse=true").unwrap();
+        let name = "a".repeat(255 - suffix.len());
+        let earlier = themes.join(format!("{name}{suffix}"));
+        fs::write(&earlier, "retain").unwrap();
+        let report = reviewed(user(home.path()))
+            .stage(&request(output.path(), &Environment::default()))
+            .unwrap();
+        assert_eq!(report.themes, 0);
+        let staged = output.path().join("candidate/user");
+        let config = fs::read_to_string(staged.join("kage.config.stav")).unwrap();
+        assert!(config.contains("mouse = true"), "{config}");
+        assert!(!staged.join("themes").exists());
+        assert_eq!(fs::read_to_string(&earlier).unwrap(), "retain");
+    }
+}
+
+#[test]
 fn case_alias_of_a_palette_selected_without_discovery_needs_manual_review() {
-    for suffixes in [&["TOML", "STAV"][..], &["TOML"][..], &["STAV"][..]] {
+    for suffixes in [
+        &["TOML", "theme.STAV"][..],
+        &["TOML"][..],
+        &["theme.STAV"][..],
+        &["THEME.stav"][..],
+    ] {
         let home = private();
         let output = private();
         let themes = home.path().join("themes");
@@ -702,7 +763,7 @@ fn case_alias_of_a_palette_selected_without_discovery_needs_manual_review() {
         }
         let result =
             reviewed(user(home.path())).stage(&request(output.path(), &Environment::default()));
-        if themes.join("dusk.stav").exists() || themes.join("dusk.toml").exists() {
+        if themes.join("dusk.theme.stav").exists() || themes.join("dusk.toml").exists() {
             assert_eq!(result, Err(Error::Unresolved));
             assert!(!output.path().join("candidate").exists());
         } else {

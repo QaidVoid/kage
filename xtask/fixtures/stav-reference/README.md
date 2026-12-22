@@ -4,8 +4,10 @@ These two files are development references for the pinned Stav compiler.
 They are not an installable extension and are not read by Kage startup,
 the registry, or a session. Neither loading nor dispatch is enabled.
 
-- `descriptor-v1.stav` describes the static `plugin.stav` metadata shape.
-  A capability in that shape is a request, not permission.
+- `descriptor-v1.stav` describes the static `kage.plugin.stav` metadata
+  shape. A capability in that shape is a request, not permission. The
+  package name and version are not part of it. They come from
+  `stav.pkg.stav`, whose shape the Stav library defines.
 - `extension-v1.stav` describes the static signature types for the fixed
   entry. It does not check package identity, import boundaries, direct
   handler addresses, full input domains, grants, or any runtime outcome.

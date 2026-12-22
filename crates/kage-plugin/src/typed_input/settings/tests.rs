@@ -7,13 +7,13 @@ use kage_core::permissions::PermissionAction;
 fn resolve(user: &str, managed: Option<&str>, project: Option<&str>) -> Result<Settings, Error> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(root.join("config.stav"), user).unwrap();
+    fs::write(root.join("kage.config.stav"), user).unwrap();
     if let Some(text) = managed {
-        fs::write(root.join("managed.stav"), text).unwrap();
+        fs::write(root.join("kage.managed.stav"), text).unwrap();
     }
     if let Some(text) = project {
         fs::create_dir(root.join(".kage")).unwrap();
-        fs::write(root.join(".kage/config.stav"), text).unwrap();
+        fs::write(root.join(".kage/kage.config.stav"), text).unwrap();
     }
     let roles = Roots {
         user: Some(root),

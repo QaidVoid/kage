@@ -28,7 +28,7 @@ pub struct Prepared {
 /// Inert, untrusted text from a single checked handler. This is not evidence
 /// of live consent, intent or a current owner. Never log the text.
 pub struct Proposal {
-    /// Package name from the checked descriptor.
+    /// Package name from the checked manifest.
     pub owner: String,
     /// Captured revision of that package.
     pub revision: [u8; 32],

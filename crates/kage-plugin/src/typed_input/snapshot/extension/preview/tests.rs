@@ -8,19 +8,19 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 
-pub(super) fn package(owner: &str, files: [(&str, String); 3]) -> Prepared {
+pub(super) fn package(owner: &str, files: [(&str, String); 4]) -> Prepared {
     checked_package(owner, files, &[]).unwrap()
 }
 
 fn checked_package(
     owner: &str,
-    mut files: [(&str, String); 3],
+    mut files: [(&str, String); 4],
     reserved: &[&str],
 ) -> Result<Prepared, InputError> {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join(owner);
     fs::create_dir_all(root.join("modules")).unwrap();
-    files[0].1 = files[0].1.replace("local-review", owner);
+    files[3].1 = files[3].1.replace("local-review", owner);
     for (name, body) in files {
         fs::write(root.join(name), body).unwrap();
     }
@@ -160,7 +160,7 @@ fn a_finish_event_has_a_finite_unique_package_budget() {
         preview(&packages.each_ref()).err().unwrap().code(),
         "preview-package-limit"
     );
-    packages[1] = with_badge("ONE", "duplicate");
+    packages[1] = with_badge("one", "duplicate");
     assert_eq!(
         preview(&packages.each_ref()[..2]).err().unwrap().code(),
         "preview-duplicate-owner"

@@ -153,7 +153,7 @@ mod tests {
             .unwrap();
         let root = dir.path();
         std::fs::create_dir(root.join(".kage")).unwrap();
-        std::fs::write(root.join(".kage/config.stav"), "ui = { mouse = true }").unwrap();
+        std::fs::write(root.join(".kage/kage.config.stav"), "ui = { mouse = true }").unwrap();
         let env = Environment::default();
         let writer = Writer {
             root,
@@ -180,7 +180,7 @@ mod tests {
         ] {
             assert_eq!(save(name, serde_json::json!(99)).unwrap_err().code, -32602);
         }
-        assert!(!root.join("managed.stav").exists());
+        assert!(!root.join("kage.managed.stav").exists());
         assert_eq!(
             save("mouse", serde_json::json!(false)).unwrap(),
             Origin::Project

@@ -42,7 +42,7 @@ fn write(root: &Path, path: &str, text: &str) {
 }
 
 fn project<'a>(root: &'a Path, text: &str) -> Roots<'a> {
-    write(root, ".kage/config.stav", text);
+    write(root, ".kage/kage.config.stav", text);
     Roots {
         project: Some(root),
         ..Roots::default()
@@ -95,11 +95,11 @@ fn inherited_launch_and_server_rules_reapprove_on_material_endpoint_change() {
         let mut roots = project(root, data);
         roots.user = Some(root);
         let original = format!(r#"mcp = {{ servers = {{ "x.y" = {{ {field} = "private1" }} }} }}"#);
-        write(root, "config.stav", &original);
+        write(root, "kage.config.stav", &original);
         let (_, record) = approve(&roots);
         write(
             root,
-            "config.stav",
+            "kage.config.stav",
             &original.replace("private1", "private2"),
         );
         let (settings, report) = inspect(&roots, Some(&record));
@@ -124,9 +124,17 @@ fn a_shell_permission_targets_the_effective_program() {
         r#"permissions = { tools = { shell = { default = "allow" } } }"#,
     );
     roots.user = Some(root);
-    write(root, "config.stav", r#"shell = { program = "initial" }"#);
+    write(
+        root,
+        "kage.config.stav",
+        r#"shell = { program = "initial" }"#,
+    );
     let (_, record) = approve(&roots);
-    write(root, "config.stav", r#"shell = { program = "changed" }"#);
+    write(
+        root,
+        "kage.config.stav",
+        r#"shell = { program = "changed" }"#,
+    );
     let (settings, report) = inspect(&roots, Some(&record));
     assert!(settings.resolved.config.permissions.is_default());
     assert_eq!(report.withheld, BTreeSet::from([TrustPart::Permissions]));
@@ -157,7 +165,7 @@ fn media_permissions_follow_the_selected_endpoint_for_all_four_tools() {
             let mut roots = project(root, &data);
             roots.user = Some(root);
             let user = format!("{provider}\n{}", media(name, id, None));
-            write(root, "config.stav", &user);
+            write(root, "kage.config.stav", &user);
             let request = |stored, decision| Request {
                 builtin: &["openai"],
                 overridable: &["openai"],
@@ -177,7 +185,7 @@ fn media_permissions_follow_the_selected_endpoint_for_all_four_tools() {
                 user.replace("old.invalid", "new.invalid"),
                 user.replace("FIXTURE_KEY_REF", "ANOTHER_KEY_REF"),
             ] {
-                write(root, "config.stav", &changed);
+                write(root, "kage.config.stav", &changed);
                 let (settings, report) = roots
                     .review_fixture(&request(Some(&record), Decision::Inspect))
                     .unwrap();
@@ -216,11 +224,11 @@ fn unrelated_and_direct_media_provider_edits_keep_exact_approval() {
             other = { base_url = "https://independent.invalid", models_url = "https://models.invalid" }
         } }"#;
         let user = format!("{provider}\n{tools}");
-        write(root, "config.stav", &user);
+        write(root, "kage.config.stav", &user);
         let (_, record) = approve(&roots);
         write(
             root,
-            "config.stav",
+            "kage.config.stav",
             &user.replace("independent.invalid", "different.invalid"),
         );
         assert!(matches!(
@@ -229,7 +237,7 @@ fn unrelated_and_direct_media_provider_edits_keep_exact_approval() {
         ));
         write(
             root,
-            "config.stav",
+            "kage.config.stav",
             &user.replace("selected.invalid", "different.invalid"),
         );
         let report = inspect(&roots, Some(&record)).1;
@@ -294,7 +302,7 @@ fn project_native_alias_collision_is_refused_when_dispatch_and_gate_can_disagree
     roots.user = Some(path);
     write(
         path,
-        "config.stav",
+        "kage.config.stav",
         r#"tools = { rename = { agent = "shell" } }
     trust = { paths = ["/"] }"#,
     );
@@ -321,7 +329,7 @@ fn project_native_alias_collision_is_refused_when_dispatch_and_gate_can_disagree
 
     write(
         path,
-        ".kage/config.stav",
+        ".kage/kage.config.stav",
         r#"tools = { rename = { read = "viewer" } }"#,
     );
     assert!(matches!(inspect(&roots, None).1.status, Status::Covered));
@@ -341,7 +349,7 @@ fn project_permission_follows_inherited_route_until_real_registration_shadows_it
             r#"tools = {{ rename = {{ read = "shell", shell = "fixture_runner" }}, shell = {{ enabled = {enabled} }} }}"#
         )
     };
-    write(path, "config.stav", &policy(false));
+    write(path, "kage.config.stav", &policy(false));
     let (settings, record) = approve(&roots);
     let mut native = settings.resolved.config;
     let registry = kage_tools::configured_registry(&native.tools, &native.shell);
@@ -354,7 +362,7 @@ fn project_permission_follows_inherited_route_until_real_registration_shadows_it
     let registry = kage_tools::configured_registry(&native.tools, &native.shell);
     assert_eq!(registry.get("fixture_runner").unwrap().name(), "shell");
     assert_eq!(aliases, registry.alias_map());
-    write(path, "config.stav", &policy(true));
+    write(path, "kage.config.stav", &policy(true));
     let err = roots
         .review_fixture(&selected(Some(&record), Decision::Inspect))
         .err()
@@ -428,7 +436,7 @@ fn native_acceptance(root: &Path) {
     "#;
     write(
         &user,
-        "config.stav",
+        "kage.config.stav",
         "tools = { other = { mcp_resource = { enabled = false } } }\nmodels = { auto_refresh = false }",
     );
     let excluded_path = root.join("excluded-absent");
@@ -501,7 +509,7 @@ fn native_acceptance(root: &Path) {
     // Reload here is a fresh snapshot + redecision, not a live host reload.
     write(
         &one,
-        ".kage/config.stav",
+        ".kage/kage.config.stav",
         &config.replace("endpoint.invalid", "different.invalid"),
     );
     let (updated, report) = review(&one_roots, Some(&record), Decision::Inspect).unwrap();
@@ -548,7 +556,7 @@ fn native_partial(root: &Path) {
     let standing_path = serde_json::to_string(&selected_root).unwrap();
     write(
         &user,
-        "config.stav",
+        "kage.config.stav",
         &format!(
             r#"trust = {{ parts = {{ {standing_path} = ["permissions"] }} }}
         mcp = {{ servers = {{ fixture = {{ url = "https://trusted.invalid" }} }} }}
@@ -590,7 +598,7 @@ fn native_partial(root: &Path) {
 
     write(
         &selected_root,
-        ".kage/config.stav",
+        ".kage/kage.config.stav",
         &format!(
             "permissions = {{ extra_dirs = [{}] }}",
             serde_json::to_string(&root.join("wont-be-opened")).unwrap()

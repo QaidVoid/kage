@@ -18,8 +18,8 @@ use kage_plugin::{SharedOptions, SlotSpecs};
 use super::{App, RunRequest, Sender, SharedBuffer, SlotSource};
 use crate::theme::{ThemeGroups, resolve_typed};
 
-pub(super) const USER: &str = "config.stav";
-const PROJECT: &str = ".kage/config.stav";
+pub(super) const USER: &str = "kage.config.stav";
+const PROJECT: &str = ".kage/kage.config.stav";
 
 /// Host-approved default shortcuts for one checked package. Only local
 /// commands in this program can be named. Supplying the package without

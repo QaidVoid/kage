@@ -54,6 +54,27 @@ overrides and masks. A save checks the existing file under the managed
 settings lock. A missing schema, invalid contents, or a newer schema or
 edition prevents replacement.
 
+`kage-plugin` also has checked readers for Stav settings, themes and
+packages. They are built for Linux only and are not active. kage starts
+from `config.toml` and `init.lua` and does not read the files below. Each
+role has one fixed name, and no other name is tried:
+
+| file                       | role                                                 |
+| -------------------------- | ---------------------------------------------------- |
+| `kage.config.stav`         | User settings                                        |
+| `.kage/kage.config.stav`   | Project settings                                     |
+| `kage.managed.stav`        | Managed settings, locked by `kage.managed.stav.lock` |
+| `themes/<name>.theme.stav` | One theme. The name can contain dots                 |
+
+A package holds three required files. `stav.pkg.stav` is the Stav
+manifest with the package `name` and `version`. The name must match
+`[a-z][a-z0-9-]{0,63}` and the directory name, and any entry in `deps`
+is an error. `kage.plugin.stav` holds `descriptor_version`, `api` and
+`capabilities`, with optional `description`, `authors`, `license`,
+`homepage`, `repository` and `tags`. `init.stav` is the entry. An
+approval covers the bytes of all three files and of the modules that
+the entry imports.
+
 The native data document API in `kage-plugin` also supports rebuildable
 caches. Reads leave invalid data in place. A successful refresh can
 replace a corrupt cache under its sibling lock. Preserved documents

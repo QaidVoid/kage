@@ -38,9 +38,10 @@ pub enum Role<'a> {
     Managed,
     /// Data-only settings under the selected project root.
     Project,
-    /// A single data-only theme name, without a path or extension.
+    /// A single data-only theme name, without a path or the `.theme.stav` suffix.
     Theme(&'a str),
-    /// A data-only extension descriptor under the selected package root.
+    /// The data-only package metadata under the selected package root. Both the
+    /// Stav manifest and the Kage descriptor are captured and required.
     Descriptor,
     /// The selected package entry, admitted only for the approved snapshot revision.
     Extension {
@@ -57,6 +58,10 @@ impl Role<'_> {
 
     fn extension(self) -> bool {
         matches!(self, Self::Extension { .. })
+    }
+
+    fn package(self) -> bool {
+        matches!(self, Self::Descriptor | Self::Extension { .. })
     }
 }
 
@@ -144,6 +149,7 @@ impl InputError {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn unlocated(code: &'static str, input: usize) -> Self {
         Self {
             code,

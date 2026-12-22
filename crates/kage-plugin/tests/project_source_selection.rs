@@ -20,7 +20,7 @@ const NOTICE: &str =
 
 fn write_project(dir: &Path, text: &str) -> PathBuf {
     fs::create_dir_all(dir.join(".kage")).unwrap();
-    let path = dir.join(".kage/config.stav");
+    let path = dir.join(".kage/kage.config.stav");
     fs::write(&path, text).unwrap();
     path
 }
@@ -47,7 +47,7 @@ fn excluded_source_is_never_opened_even_when_another_project_is_admitted() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
     fs::write(
-        owner.path().join("config.stav"),
+        owner.path().join("kage.config.stav"),
         r#"ui = { theme = "day" }"#,
     )
     .unwrap();
@@ -148,13 +148,13 @@ fn exclusion_does_not_hide_a_bad_user_or_managed_policy() {
         project: Some(dir.path()),
     };
     for (user, managed, bad_origin) in [(bad, good, Origin::User), (good, bad, Origin::Managed)] {
-        fs::write(owner.path().join("config.stav"), user).unwrap();
+        fs::write(owner.path().join("kage.config.stav"), user).unwrap();
         let action = if managed == bad {
             "private_fixture_canary"
         } else {
             "deny"
         };
-        fs::write(owner.path().join("managed.stav"), format!("permissions {{ tools = {{ \"read\" = {{ default = \"{action}\" }} }} }}\nschema = 1\n")).unwrap();
+        fs::write(owner.path().join("kage.managed.stav"), format!("permissions {{ tools = {{ \"read\" = {{ default = \"{action}\" }} }} }}\nschema = 1\n")).unwrap();
         for selection in [SELECT, EXCLUDE] {
             let error = load(&roots, selection).err().unwrap();
             assert!(matches!(
@@ -171,7 +171,7 @@ fn selected_data_does_not_silently_drop_project_restrictions_or_gain_authority()
     let owner = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let standing = format!("trust = {{ paths = [\"{}\"] }}", dir.path().display());
-    fs::write(owner.path().join("config.stav"), standing).unwrap();
+    fs::write(owner.path().join("kage.config.stav"), standing).unwrap();
     let roots = Roots {
         user: Some(owner.path()),
         project: Some(dir.path()),

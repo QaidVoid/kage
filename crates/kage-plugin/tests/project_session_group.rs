@@ -12,10 +12,14 @@ use kage_plugin::typed_input::settings::{Error, Roots, Settings};
 fn project_session_group_leaves_safe_settings_and_user_storage_intact() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(root.join("config.stav"), r#"sessions = { group = "cwd" }"#).unwrap();
+    fs::write(
+        root.join("kage.config.stav"),
+        r#"sessions = { group = "cwd" }"#,
+    )
+    .unwrap();
     fs::create_dir(root.join(".kage")).unwrap();
     fs::write(
-        root.join(".kage/config.stav"),
+        root.join(".kage/kage.config.stav"),
         r#"ui = { theme = "night" }
 sessions = { group = "repo" }
 plugins = { disabled = ["quiet"] }"#,
@@ -50,7 +54,7 @@ fn load(project: &str) -> Result<(Settings, Option<&'static str>), Error> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir(root.join(".kage")).unwrap();
-    fs::write(root.join(".kage/config.stav"), project).unwrap();
+    fs::write(root.join(".kage/kage.config.stav"), project).unwrap();
     Roots {
         project: Some(root),
         ..Roots::default()
@@ -175,7 +179,7 @@ fn ignored_input_stays_in_the_byte_budget_and_snapshot_identity() {
     let root = dir.path();
     fs::create_dir(root.join(".kage")).unwrap();
     let read = |text: &str| {
-        fs::write(root.join(".kage/config.stav"), text).unwrap();
+        fs::write(root.join(".kage/kage.config.stav"), text).unwrap();
         Roots {
             project: Some(root),
             ..Roots::default()
@@ -198,7 +202,11 @@ fn generic_project_schema_does_not_use_the_settings_exception() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir(root.join(".kage")).unwrap();
-    fs::write(root.join(".kage/config.stav"), r#"sessions = "custom""#).unwrap();
+    fs::write(
+        root.join(".kage/kage.config.stav"),
+        r#"sessions = "custom""#,
+    )
+    .unwrap();
     let inputs = [Input {
         root,
         role: Role::Project,

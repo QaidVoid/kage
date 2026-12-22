@@ -14,7 +14,7 @@ fn fixture(settings: &str) -> tempfile::TempDir {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
-    fs::write(fixture.path().join("config.stav"), settings).unwrap();
+    fs::write(fixture.path().join("kage.config.stav"), settings).unwrap();
     fixture
 }
 
@@ -32,7 +32,7 @@ fn writer<'a>(root: &'a Path, environment: &'a Environment) -> Writer<'a> {
 fn reload(root: &Path) -> PermissionsConfig {
     Roots {
         user: Some(root),
-        managed: root.join("managed.stav").exists().then_some(root),
+        managed: root.join("kage.managed.stav").exists().then_some(root),
         project: None,
     }
     .resolve(&Environment::default(), CommandIds::default(), &[], &[])
@@ -78,8 +78,11 @@ fn only_always_reaches_a_fresh_session_and_never_removes_a_deny() {
             gate.session_allows("shell", &shell_input()),
             durable || decision == PermissionDecision::AllowSession
         );
-        assert_eq!(root.join("managed.stav").exists(), durable);
-        assert_eq!(fs::read_to_string(root.join("config.stav")).unwrap(), SHELL);
+        assert_eq!(root.join("kage.managed.stav").exists(), durable);
+        assert_eq!(
+            fs::read_to_string(root.join("kage.config.stav")).unwrap(),
+            SHELL
+        );
         let mut current = gate.clone().with_asker(panicking_asker());
         assert!(
             current
@@ -162,11 +165,11 @@ fn dotted_mcp_approval_keeps_other_servers_and_explicit_tool_denies_separate() {
         );
     }
     assert_eq!(
-        fs::read_to_string(root.join("managed.stav")).unwrap(),
+        fs::read_to_string(root.join("kage.managed.stav")).unwrap(),
         "permissions { mcp = { \"local.demo\" = \"allow\" } }\nschema = 1\n"
     );
     assert_eq!(
-        fs::read_to_string(root.join("config.stav")).unwrap(),
+        fs::read_to_string(root.join("kage.config.stav")).unwrap(),
         authored
     );
 }
@@ -179,7 +182,7 @@ fn an_edit_during_the_prompt_leaves_only_a_session_grant_and_warns() {
     let writer = writer(root, &env);
     let inspection = writer.inspect().unwrap();
     let sink = RecordingSink::default();
-    let path = root.join("config.stav");
+    let path = root.join("kage.config.stav");
     let gate = PermissionGate::new(reload(root))
         .with_log(Arc::new(Mutex::new(Box::new(sink.clone()))))
         .with_asker(Arc::new(move |_| {
@@ -198,7 +201,7 @@ fn an_edit_during_the_prompt_leaves_only_a_session_grant_and_warns() {
         .is_none()
     );
     assert!(gate.session_allows("shell", &shell_input()));
-    assert!(!root.join("managed.stav").exists());
+    assert!(!root.join("kage.managed.stav").exists());
     gate.reset_session();
     assert!(!gate.session_allows("shell", &shell_input()));
     assert_eq!(
@@ -235,7 +238,7 @@ fn plan_review_and_configured_deny_never_write_an_allow() {
             .is_none()
     );
     assert!(!gate.session_allows(EXIT_PLAN_TOOL, &json!({})));
-    assert!(!root.join("managed.stav").exists());
+    assert!(!root.join("kage.managed.stav").exists());
 }
 
 #[test]
@@ -306,6 +309,6 @@ fn a_transient_literal_rule_cannot_create_an_exception_to_a_stored_server_deny()
             next.configured_verdict_fixture("demo__read", &json!({})),
             Some(PermissionAction::Deny)
         );
-        assert!(!root.join("managed.stav").exists());
+        assert!(!root.join("kage.managed.stav").exists());
     }
 }

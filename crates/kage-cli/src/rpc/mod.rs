@@ -123,6 +123,7 @@ use host::Host;
 use live::Seed;
 use mcp::editor_servers;
 use options::{Changed, Settings, Shown, config_options};
+pub(crate) use options::{MODES, PLAN_MODE, PermissionMode, offered_modes};
 use sessions::list_page;
 
 use crate::engine::{AUTO_THINKING, Background, Recorder, SessionSpec, SubscriptionId};

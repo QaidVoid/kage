@@ -12,7 +12,7 @@ use crate::{acp_glue, auth, chatgpt, state};
 /// A provider kage knows by id, and which config tables may name it.
 /// `kage providers` lists these, and `[providers]` validation reads
 /// the same list, so what kage reports is what it accepts.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct KnownProvider {
     /// The id, the `provider` in `provider/model`.
     pub(crate) id: &'static str,

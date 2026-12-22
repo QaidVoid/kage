@@ -78,6 +78,63 @@ const PRESERVE_HEAD_TOKENS: u64 = 2_000;
 
 pub use kage_core::message::{COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_SUFFIX};
 
+/// One stage of a compaction pass.
+///
+/// Three triggers start a pass: the automatic check before a turn, a
+/// forced compaction ([`force_compact`]) and recovery from a turn the
+/// provider rejected for size. A trigger decides whether a pass runs and
+/// how many recent turns it keeps, and every pass goes through these
+/// same stages. The automatic check also has [`Self::Frame`] end the
+/// message with a note to continue the work in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactionStage {
+    /// Splits history into the turns to summarize and the recent ones to
+    /// keep. A pass with nothing to summarize ends here.
+    Split,
+    /// Writes the turns to summarize as one plain-text transcript.
+    Serialize,
+    /// Hands the plan to [`Hooks::prepare_compaction`], which may change
+    /// it or supply the summary itself.
+    Prepare,
+    /// Asks the model for the summary. Skipped when the hook supplied
+    /// one.
+    Summarize,
+    /// Refuses a blank summary, which leaves history as it was.
+    Validate,
+    /// Wraps the summary and the user's preserved messages into one
+    /// handoff message.
+    Frame,
+    /// Puts that message in place of the summarized turns.
+    Splice,
+}
+
+impl CompactionStage {
+    /// Every stage, in the order a pass runs them.
+    pub const ALL: [Self; 7] = [
+        Self::Split,
+        Self::Serialize,
+        Self::Prepare,
+        Self::Summarize,
+        Self::Validate,
+        Self::Frame,
+        Self::Splice,
+    ];
+
+    /// The stage's name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Split => "split",
+            Self::Serialize => "serialize",
+            Self::Prepare => "prepare",
+            Self::Summarize => "summarize",
+            Self::Validate => "validate",
+            Self::Frame => "frame",
+            Self::Splice => "splice",
+        }
+    }
+}
+
 /// Inspect the agent context and, if usage is past the threshold, summarize
 /// the oldest turns and replace them with one synthetic user message that
 /// frames the summary so downstream providers accept the conversation.
@@ -159,6 +216,7 @@ impl CompactionFailure {
     }
 }
 
+/// Run one pass through every [`CompactionStage`], in order.
 fn run_compaction<F: FnMut(LoopEvent)>(
     cx: &mut AgentContext,
     provider: &dyn Provider,
@@ -741,6 +799,8 @@ const TRUNCATED_SUMMARY_NOTE: &str =
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use kage_core::{Content, Role, TokenUsage};
     use kage_provider::testing::{MockProvider, user_msg};
     use kage_provider::{ProviderEvent, StopReason};
@@ -1694,6 +1754,61 @@ mod tests {
                 usage: TokenUsage::default(),
             }),
         ]
+    }
+
+    /// The order is rebuilt from what real passes do. A blank summary
+    /// stops a pass, which shows where the blank check sits.
+    #[test]
+    fn a_pass_runs_the_listed_stages_in_order() {
+        use CompactionStage::{Frame, Prepare, Serialize, Splice, Split, Summarize, Validate};
+
+        struct Watch<'a>(&'a RefCell<Vec<CompactionStage>>);
+        impl Hooks for Watch<'_> {
+            fn prepare_compaction(&mut self, prep: &mut CompactionPrep) -> Result<(), String> {
+                assert_eq!(
+                    (prep.summarized, prep.kept),
+                    (10 - KEEP_RECENT, KEEP_RECENT)
+                );
+                assert!(prep.transcript.contains("turn 0"));
+                self.0.borrow_mut().extend([Split, Serialize, Prepare]);
+                Ok(())
+            }
+        }
+
+        let pass = |script: Vec<Result<ProviderEvent, kage_provider::ProviderError>>| {
+            let seen = RefCell::new(Vec::new());
+            let mut cx = loaded_context(150_000, 10);
+            let result = force_compact(
+                &mut cx,
+                &MockProvider::replaying(script),
+                &CancelFlag::new(),
+                &mut Watch(&seen),
+                &mut |event| match event {
+                    LoopEvent::CompactionStarted { .. } => seen.borrow_mut().push(Summarize),
+                    LoopEvent::Compaction { summary, .. } => {
+                        assert!(summary.starts_with(COMPACTION_SUMMARY_PREFIX));
+                        seen.borrow_mut().push(Frame);
+                    }
+                    _ => {}
+                },
+            );
+            if cx.history.len() < 10 {
+                seen.borrow_mut().push(Splice);
+            }
+            (seen.into_inner(), result)
+        };
+
+        let (mut order, result) = pass(summary_script());
+        assert!(result.unwrap());
+        let blank = vec![Ok(ProviderEvent::MessageEnd {
+            stop_reason: StopReason::EndTurn,
+            usage: TokenUsage::default(),
+        })];
+        let (refused, result) = pass(blank);
+        assert!(matches!(result, Err(LoopError::Compaction { .. })));
+        assert!(order.starts_with(&refused), "{refused:?}");
+        order.insert(refused.len(), Validate);
+        assert_eq!(order, CompactionStage::ALL);
     }
 
     /// The reserve guard: with a threshold the fill never reaches, a

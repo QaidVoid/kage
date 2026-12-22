@@ -305,9 +305,18 @@ impl From<&SessionState> for Settings {
     }
 }
 
-/// The values of the `mode` option, named as `/permission` names them,
-/// with the override each applies, a label and a description.
-const MODES: [(&str, Option<PermissionAction>, &str, &str); 4] = [
+/// A permission mode: its value in the `mode` option, the override it
+/// applies, a label and a description.
+pub(crate) type PermissionMode = (
+    &'static str,
+    Option<PermissionAction>,
+    &'static str,
+    &'static str,
+);
+
+/// The permission modes of the `mode` option, named as `/permission`
+/// names them.
+pub(crate) const MODES: [PermissionMode; 4] = [
     (
         "default",
         None,
@@ -336,7 +345,24 @@ const MODES: [(&str, Option<PermissionAction>, &str, &str); 4] = [
 
 /// The id of plan mode in the `mode` option and on
 /// `current_mode_update`.
-const PLAN_MODE: &str = "plan";
+pub(crate) const PLAN_MODE: &str = "plan";
+
+/// The id of every mode [`config_options`] offers: each value of a list
+/// of modes, and the option itself for one that switches on and off.
+pub(crate) fn offered_modes() -> Vec<String> {
+    let mut ids = Vec::new();
+    for option in config_options(&[], &Settings::from(&SessionState::default())) {
+        if option.category != Some(SessionConfigCategory::Mode) {
+            continue;
+        }
+        if option.options.iter().any(|choice| choice.value == "on") {
+            ids.push(option.id);
+        } else {
+            ids.extend(option.options.into_iter().map(|choice| choice.value));
+        }
+    }
+    ids
+}
 
 /// The model, thinking and mode options showing `settings`. The model
 /// option offers `models`, plus the current model when they lack it.

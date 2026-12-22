@@ -1,23 +1,29 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::Mutex;
 
-use kage_core::CancelFlag;
-use kage_core::agents::AgentDefs;
-use kage_loop::{AgentContext, LoopConfig};
+use kage_core::keymap::{Rhs, find_action};
+use kage_core::options::OptionStore;
+use kage_core::protocol::PermissionDecision;
+use kage_core::{CancelFlag, Content, ToolCallId};
+use kage_loop::{AgentContext, Hooks, LoopConfig};
 use kage_mcp::RESOURCE_TOOL;
-use kage_plugin::PluginRuntime;
 use kage_plugin::session_plugins::SessionPlugins;
+use kage_plugin::{PluginRuntime, SlotSpecs, ThemeResolver};
 use kage_provider::ProviderRegistry;
 use kage_tools::{ToolContext, builtin_registry};
+use kage_tui::theme::{Themes, terminal_light};
 
 use super::*;
+use crate::engine::swarm_tool::SWARM_MODE_ON;
 use crate::engine::tests::mcp_connection;
 use crate::engine::{
     AgentLink, AgentSetup, Background, Bus, Dispatcher, MEDIA_TOOLS, PER_RUN_TOOLS, SessionSpec,
     run_tools,
 };
-use crate::permissions::PermissionGate;
+use crate::permissions::{Asker, PermissionGate, PermissionPrompt};
+use crate::providers::is_compiled_provider;
 
 fn agents(max_depth: u8) -> AgentSetup {
     let config: Config = toml::from_str(&format!("[agents]\nmax_depth = {max_depth}\n")).unwrap();
@@ -167,7 +173,11 @@ fn lua_tool(function: &str, name: &str) -> String {
 }
 
 fn check(catalog: &Catalog, tools: &NativeTools) -> Result<(), CatalogError> {
-    catalog.check(tools, BUILTIN_COMMANDS)
+    catalog.check(tools, BUILTIN_COMMANDS, &native_items())
+}
+
+fn category(item: &str) -> &str {
+    item.split_once(':').expect("a category and a name").0
 }
 
 fn position(catalog: &Catalog, id: ComponentId) -> usize {
@@ -176,6 +186,69 @@ fn position(catalog: &Catalog, id: ComponentId) -> usize {
         .iter()
         .position(|component| component.id == id)
         .unwrap_or_else(|| panic!("{id} has no entry"))
+}
+
+/// What a call meets at the gate.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Runs,
+    RunsOnceApproved,
+    Refused,
+}
+
+/// The gate of a session with the base tools, whose user answers every
+/// prompt by allowing the tool for the session.
+struct Gated {
+    gate: PermissionGate,
+    prompts: mpsc::Receiver<String>,
+}
+
+impl Gated {
+    /// `rules` is the TOML of a config with `[permissions]` tables.
+    fn new(rules: &str, mode: Option<PermissionAction>) -> Self {
+        let config: Config = toml::from_str(rules).unwrap();
+        let (tx, prompts) = mpsc::channel();
+        let asker: Asker = Arc::new(move |prompt: PermissionPrompt| {
+            let (reply, answer) = crossbeam_channel::bounded(1);
+            reply.send(PermissionDecision::AllowSession).ok()?;
+            tx.send(prompt.tool).ok()?;
+            Some(answer)
+        });
+        let gate = PermissionGate::new(config.permissions).with_asker(asker);
+        gate.set_risks(builtin_registry().risks());
+        gate.set_mode(mode);
+        Self { gate, prompts }
+    }
+
+    fn call(&mut self, tool: &str) -> Verdict {
+        let input = serde_json::json!({ "command": "mkdir made" });
+        let refusal = self
+            .gate
+            .before_tool_call(&ToolCallId::new("call"), tool, &input);
+        let prompted = self.prompts.try_iter().count() > 0;
+        match (refusal, prompted) {
+            (Some(_), _) => Verdict::Refused,
+            (None, true) => Verdict::RunsOnceApproved,
+            (None, false) => Verdict::Runs,
+        }
+    }
+}
+
+/// The entry of a permission mode and the override the mode applies.
+fn permission_mode<'a>(
+    catalog: &'a Catalog,
+    name: &str,
+) -> (&'a Component, Option<PermissionAction>) {
+    catalog
+        .components()
+        .iter()
+        .find_map(|component| match component.id {
+            ComponentId::Mode(ModeId::Permission(mode)) if mode.0 == name => {
+                Some((component, mode.1))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{name} is no permission mode"))
 }
 
 /// The `enabled` and `description` pair of a tool's typed settings.
@@ -191,7 +264,15 @@ fn toggle(settings: Settings<'_>) -> Option<ToolToggle> {
         Settings::Media(c) => (c.enabled, c.description.clone()),
         Settings::Speech(c) => (c.endpoint.enabled, c.endpoint.description.clone()),
         Settings::Toggle(toggle) | Settings::Delegation { toggle, .. } => return Some(toggle),
-        Settings::None | Settings::Permissions(_) | Settings::Command(_) => return None,
+        Settings::None
+        | Settings::Permissions(_)
+        | Settings::Command(_)
+        | Settings::Action(_)
+        | Settings::Slot(_)
+        | Settings::Theme { .. }
+        | Settings::Provider(_)
+        | Settings::Acp(_)
+        | Settings::Agent { .. } => return None,
     };
     Some(ToolToggle {
         enabled,
@@ -265,13 +346,52 @@ fn a_run_adds_the_tools_its_session_may_use() {
 fn a_missing_entry_fails_the_check() {
     let tools = native_tools();
     let catalog = Catalog::builtin();
+    let mut categories = BTreeSet::new();
     for (index, component) in catalog.components().iter().enumerate() {
         let mut partial = catalog.clone();
         partial.components.remove(index);
+        let name = component.id.to_string();
+        categories.insert(category(&name).to_owned());
+        assert_eq!(check(&partial, &tools), Err(CatalogError::Missing(name)));
+    }
+    let expected = [
+        "action",
+        "agent",
+        "command",
+        "compaction",
+        "hook",
+        "host",
+        "mode",
+        "provider",
+        "segment",
+        "slot",
+        "theme",
+        "tool",
+    ];
+    assert!(categories.iter().eq(expected), "{categories:?}");
+}
+
+#[test]
+fn a_native_item_the_catalog_does_not_know_fails_the_check() {
+    let tools = native_tools();
+    let catalog = Catalog::builtin();
+    let items = native_items();
+    let categories: BTreeSet<&str> = items.iter().map(|item| category(item)).collect();
+    for name in categories {
+        let mut more = items.clone();
+        more.push(format!("{name}:fixture"));
         assert_eq!(
-            check(&partial, &tools),
-            Err(CatalogError::Missing(component.id.to_string()))
+            catalog.check(&tools, BUILTIN_COMMANDS, &more),
+            Err(CatalogError::Missing(format!("{name}:fixture")))
         );
+
+        let mut fewer = items.clone();
+        fewer.retain(|item| category(item) != name);
+        let Err(CatalogError::Unreachable(id)) = catalog.check(&tools, BUILTIN_COMMANDS, &fewer)
+        else {
+            panic!("the {name} entries lead nowhere");
+        };
+        assert_eq!(category(&id.to_string()), name);
     }
 }
 
@@ -353,6 +473,29 @@ fn nothing_requires_a_component_it_works_without() {
         let tool = catalog.get(ComponentId::Tool(id)).unwrap();
         assert_eq!(tool.requires, [ComponentId::Approval], "{}", id.name());
     }
+}
+
+/// Swarm mode only adds a prompt, which reaches the model whether or
+/// not the session has the `swarm` tool.
+#[test]
+fn swarm_mode_works_without_the_swarm_tool() {
+    let without_agents = SessionSpec {
+        agents: None,
+        ..spec()
+    };
+    let mut host = Host::open(without_agents, None);
+    host.dispatcher.set_swarm_mode(host.id, true);
+    assert!(host.run().get(SWARM_TOOL).is_none());
+    assert!(host.session().state.swarm);
+    let prompts = &host.session().pending_history;
+    assert!(matches!(
+        prompts[0].content.as_slice(),
+        [Content::Text { text }] if text == SWARM_MODE_ON
+    ));
+
+    let catalog = Catalog::builtin();
+    let mode = catalog.get(ComponentId::Mode(ModeId::Swarm)).unwrap();
+    assert!(mode.requires.is_empty());
 }
 
 #[test]
@@ -460,6 +603,239 @@ fn a_tool_and_a_command_with_one_name_stay_separate() {
 }
 
 #[test]
+fn session_modes_are_not_key_contexts_or_flags() {
+    let catalog = Catalog::builtin();
+    let modes: Vec<ModeId> = catalog
+        .components()
+        .iter()
+        .filter_map(|component| match component.id {
+            ComponentId::Mode(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    let named = |name: &str| modes.iter().any(|mode| mode.name() == name);
+    for context in kage_core::keymap::Mode::ALL {
+        assert!(!named(context.as_str()), "{context}");
+    }
+    assert!(!named("yolo"));
+
+    let allowing: Vec<&str> = modes
+        .iter()
+        .filter(|mode| {
+            matches!(
+                mode,
+                ModeId::Permission((_, Some(PermissionAction::Allow), ..))
+            )
+        })
+        .map(|mode| mode.name())
+        .collect();
+    assert_eq!(allowing, ["allow"]);
+}
+
+/// Plan mode limits the modes that otherwise run a call unasked, and an
+/// approved command runs while it stays on. The notes must not promise
+/// a session without prompts or without changes.
+#[test]
+fn mode_notes_admit_the_limits_of_plan_mode() {
+    let catalog = Catalog::builtin();
+    let plan = catalog.get(ComponentId::Mode(ModeId::Plan)).unwrap();
+    assert_eq!(plan.requires, [ComponentId::Approval]);
+    assert!(plan.note.contains("commands"), "{}", plan.note);
+
+    for name in ["default", "allow"] {
+        let (mode, action) = permission_mode(&catalog, name);
+        let mut session = Gated::new("", action);
+        assert_eq!(session.call("write"), Verdict::Runs, "{name}");
+        assert_eq!(session.call("shell"), Verdict::Runs, "{name}");
+
+        session.gate.set_plan(true);
+        assert_eq!(session.call("write"), Verdict::Refused, "{name}");
+        for _ in 0..2 {
+            assert_eq!(session.call("shell"), Verdict::RunsOnceApproved, "{name}");
+        }
+        assert!(session.gate.plan(), "{name}");
+        let note = mode.note.to_lowercase();
+        assert!(note.contains("plan mode"), "{name}: {note}");
+    }
+}
+
+#[test]
+fn mode_notes_admit_configured_denies_and_session_approvals() {
+    let catalog = Catalog::builtin();
+    let rules = "[permissions.tools.grep]\ndefault = \"deny\"\n";
+    for name in ["default", "ask", "allow", "deny"] {
+        let (mode, action) = permission_mode(&catalog, name);
+        assert_eq!(mode.requires, [ComponentId::Approval], "{name}");
+        let mut session = Gated::new(rules, action);
+        assert_eq!(session.call("grep"), Verdict::Refused, "{name}");
+        let note = mode.note.to_lowercase();
+        assert!(note.contains("configured"), "{name}: {note}");
+    }
+
+    let (ask, action) = permission_mode(&catalog, "ask");
+    let mut session = Gated::new(rules, action);
+    assert_eq!(session.call("shell"), Verdict::RunsOnceApproved);
+    assert_eq!(session.call("shell"), Verdict::Runs);
+    assert!(ask.note.contains("approved"), "{}", ask.note);
+
+    let (deny, action) = permission_mode(&catalog, "deny");
+    session.gate.set_mode(action);
+    assert_eq!(session.call("shell"), Verdict::Refused);
+    assert_eq!(session.call("read"), Verdict::Runs);
+    assert!(deny.note.contains("reads"), "{}", deny.note);
+}
+
+#[test]
+fn slots_take_their_built_in_layout() {
+    let config = Config::default();
+    let catalog = Catalog::builtin();
+    let unset = SlotSpecs::default();
+    for slot in SlotName::ALL {
+        let component = catalog.get(ComponentId::Slot(slot)).unwrap();
+        let Settings::Slot(layout) = component.settings(&config) else {
+            panic!("{} takes a layout", slot.name());
+        };
+        assert_eq!(layout, unset.get(slot), "{}", slot.name());
+        let rows = if slot == SlotName::Footer { 2 } else { 0 };
+        assert_eq!(layout.rows.len(), rows, "{}", slot.name());
+    }
+}
+
+/// The resolver has no themes directory, so it reads no file. It shows
+/// the theme for the background this process assumes, and the palettes
+/// of both picks are checked by name.
+#[test]
+fn the_default_theme_takes_a_theme_for_each_background() {
+    let catalog = Catalog::builtin();
+    let entry = catalog.get(ComponentId::Theme(ThemeId("default"))).unwrap();
+    assert!(entry.requires.is_empty());
+
+    for (dark, light) in [
+        (None, None),
+        (Some("kimi-dark"), None),
+        (None, Some("kimi-light")),
+        (Some("kimi-dark"), Some("kimi-light")),
+    ] {
+        let mut config = Config::default();
+        config.ui.theme_dark = dark.map(str::to_owned);
+        config.ui.theme_light = light.map(str::to_owned);
+        let Settings::Theme {
+            dark: on_dark,
+            light: on_light,
+        } = entry.settings(&config)
+        else {
+            panic!("default takes a theme for each background");
+        };
+        assert_eq!((on_dark, on_light), (dark, light));
+
+        let on_dark = on_dark.unwrap_or("kage-shadow");
+        let on_light = on_light.unwrap_or("kage-dawn");
+        assert!(!Theme::by_name(on_dark).bg_is_light(), "{on_dark}");
+        assert!(Theme::by_name(on_light).bg_is_light(), "{on_light}");
+
+        let (options, errors) = OptionStore::from_config(&config);
+        assert!(errors.is_empty());
+        let themes = Themes::new(None).with_options(Arc::new(Mutex::new(options)));
+        let shown = if terminal_light() { on_light } else { on_dark };
+        assert_eq!(themes.groups("default"), themes.groups(shown));
+    }
+}
+
+#[test]
+fn only_the_default_theme_takes_settings() {
+    let config = Config::default();
+    for component in Catalog::builtin().components() {
+        if let ComponentId::Theme(id) = component.id {
+            let takes_none = matches!(component.settings(&config), Settings::None);
+            assert_eq!(takes_none, id.0 != "default", "{}", id.0);
+        }
+    }
+}
+
+/// A bundled name [`Theme::by_name`] did not know would show the
+/// default palette.
+#[test]
+fn every_theme_entry_leads_to_its_own_palette() {
+    for component in Catalog::builtin().components() {
+        if let ComponentId::Theme(id) = component.id {
+            assert_eq!(Theme::by_name(id.0).name, id.0);
+        }
+    }
+}
+
+#[test]
+fn providers_read_the_table_that_configures_them() {
+    let tables = "[providers.openai]\nbase_url = \"http://127.0.0.1:1\"\n\
+                  [providers.groq]\nbase_url = \"http://127.0.0.1:2\"\n";
+    let config: Config = toml::from_str(tables).unwrap();
+    let mut configured = Vec::new();
+    for component in Catalog::builtin().components() {
+        let ComponentId::Provider(provider) = component.id else {
+            continue;
+        };
+        assert!(is_compiled_provider(provider.id), "{}", provider.id);
+        match component.settings(&config) {
+            Settings::Acp(acp) => {
+                assert!(!provider.overridable, "{}", provider.id);
+                assert!(std::ptr::eq(acp, &raw const config.acp));
+            }
+            Settings::Provider(table) => {
+                assert!(provider.overridable, "{}", provider.id);
+                configured.extend(table.map(|t| (provider.id, t.base_url.as_deref())));
+            }
+            other => panic!("{} takes {other:?}", provider.id),
+        }
+    }
+    assert_eq!(
+        configured,
+        [
+            ("openai", Some("http://127.0.0.1:1")),
+            ("groq", Some("http://127.0.0.1:2")),
+        ]
+    );
+}
+
+#[test]
+fn agents_run_with_their_definition_and_the_agent_defaults() {
+    let config: Config = toml::from_str("[agents]\nmax_turns = 7\n").unwrap();
+    let native = AgentDefs::builtin();
+    for component in Catalog::builtin().components() {
+        let ComponentId::Agent(agent) = component.id else {
+            continue;
+        };
+        match component.settings(&config) {
+            Settings::Agent {
+                definition,
+                defaults,
+            } => {
+                assert_eq!(native.get(&agent.name), Some(definition));
+                assert_eq!(defaults, &config.agents);
+                assert_eq!(defaults.max_turns, 7);
+            }
+            other => panic!("{} takes {other:?}", agent.name),
+        }
+    }
+}
+
+/// The argument each action takes is what a key mapping to it accepts.
+#[test]
+fn actions_take_the_argument_their_mappings_accept() {
+    let config = Config::default();
+    for component in Catalog::builtin().components() {
+        let ComponentId::Action(action) = component.id else {
+            continue;
+        };
+        let name = action.name;
+        let Settings::Action(def) = component.settings(&config) else {
+            panic!("{name} takes an action definition");
+        };
+        assert_eq!(find_action(name), Some(def));
+        assert_eq!(Rhs::action(name, Some(1)).is_ok(), def.arg, "{name}");
+        assert_eq!(Rhs::action(name, None).is_ok(), !def.arg, "{name}");
+    }
+}
+
+#[test]
 fn the_recovery_shell_is_not_the_shell_tool() {
     let catalog = Catalog::builtin();
     let config: Config = toml::from_str("[tools.shell]\nenabled = false\n").unwrap();
@@ -549,12 +925,23 @@ fn dynamic_names_are_not_builtin_commands() {
     }
 }
 
-/// A row whose command was renamed would silently drop its requirements.
+/// A row whose item was renamed would silently drop its requirements.
 #[test]
-fn every_requirement_row_names_a_builtin_command() {
+fn every_requirement_row_names_a_builtin() {
     for (name, _) in COMMAND_REQUIRES {
         let command = CommandId::find(name).unwrap_or_else(|| panic!("{name} is no command"));
         assert_eq!(command.spec().name, *name);
+    }
+    let items = native_items();
+    for (category, rows) in [
+        ("action", ACTION_REQUIRES),
+        ("segment", SEGMENT_REQUIRES),
+        ("hook", HOOK_REQUIRES),
+    ] {
+        for (name, _) in rows {
+            let item = format!("{category}:{name}");
+            assert!(items.contains(&item), "{item}");
+        }
     }
 }
 

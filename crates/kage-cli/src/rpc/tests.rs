@@ -3487,6 +3487,24 @@ fn the_mode_option_selects_and_leaves_plan_mode() {
 }
 
 #[test]
+fn every_offered_mode_applies_and_leaves_swarm_alone() {
+    let empty = ProviderRegistry::new();
+    let (switches, modes): (Vec<String>, Vec<String>) =
+        offered_modes().into_iter().partition(|id| id == "swarm");
+    assert_eq!(switches, ["swarm"]);
+    assert!(!modes.is_empty());
+    for id in &modes {
+        let state = kage_core::protocol::SessionState::default();
+        let mut settings = Settings::from(&state);
+        settings.apply(&[], &empty, "swarm", "on").unwrap();
+        settings.apply(&[], &empty, "mode", id).unwrap();
+        assert!(settings.swarm, "{id}");
+        settings.apply(&[], &empty, "swarm", "off").unwrap();
+        assert_eq!(settings.mode_id(), id);
+    }
+}
+
+#[test]
 fn setting_options_changes_the_next_turn() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(vec![text_turn("ok")], dir.path(), dir.path());

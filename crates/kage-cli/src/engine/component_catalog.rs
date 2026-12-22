@@ -1,24 +1,31 @@
 //! Typed catalog of the components compiled into the host: every
-//! built-in tool and slash command, and the native services no
-//! customization may replace.
+//! built-in tool, slash command, keymap action, slot, status segment,
+//! theme, provider, agent, session mode, compaction stage and hook
+//! point, and the native services no customization may replace.
 //!
 //! The catalog is inert data. Reading it registers no tool, runs no
-//! command and changes no session. Tools and commands that arrive at run
-//! time (plugins, MCP servers, prompts and skills) are not components.
+//! command and changes no session. Items that arrive at run time
+//! (plugins, MCP servers, prompts, skills, and the themes, providers,
+//! agents and key mappings a user defines) are not components.
 
 use std::fmt;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, LazyLock, mpsc};
 
 use kage_core::SessionId;
+use kage_core::agents::{AgentDef, AgentDefs};
 use kage_core::config::{
-    AgentsConfig, Config, EditToolConfig, GrepToolConfig, ListingToolConfig, MediaToolConfig,
-    ReadToolConfig, ShellConfig, ShellToolConfig, SpeechToolConfig, ToolToggle, WebFetchToolConfig,
-    WebSearchConfig,
+    AcpConfig, AgentsConfig, BuiltinProviderOverride, Config, EditToolConfig, GrepToolConfig,
+    ListingToolConfig, MediaToolConfig, ReadToolConfig, ShellConfig, ShellToolConfig,
+    SpeechToolConfig, ToolToggle, WebFetchToolConfig, WebSearchConfig,
 };
-use kage_core::permissions::PermissionsConfig;
+use kage_core::keymap::{ACTIONS, ActionDef};
+use kage_core::permissions::{PermissionAction, PermissionsConfig};
+use kage_loop::compact::CompactionStage;
 use kage_mcp::McpManager;
-use kage_plugin::SharedHostLog;
+use kage_plugin::slots::{BUILTIN_COMPONENTS, default_spec};
+use kage_plugin::{KNOWN_EVENTS, SharedHostLog, SlotName, SlotSpec};
 use kage_tools::{Tool, ToolRegistry, configured_registry};
+use kage_tui::Theme;
 use kage_tui::command::{BUILTIN_COMMANDS, CommandSpec, find_builtin_command};
 
 use super::media_tool::register_media_tools;
@@ -28,13 +35,15 @@ use super::{
     Session, per_run_tools,
 };
 use crate::auth::AuthStore;
+use crate::providers::{KnownProvider, known_providers};
+use crate::rpc::{MODES, PLAN_MODE, PermissionMode, offered_modes};
 
 #[cfg(test)]
 mod tests;
 
-/// Identity of a component. A tool and a command that share a name are
-/// different components, and [`fmt::Display`] keeps them apart as
-/// `tool:<name>` and `command:<name>`.
+/// Identity of a component. Items of two categories that share a name
+/// are different components, and [`fmt::Display`] keeps them apart as
+/// `<category>:<name>`, for example `tool:agent` and `segment:model`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ComponentId {
     /// The permission gate that judges tool calls.
@@ -51,6 +60,26 @@ pub(crate) enum ComponentId {
     Tool(ToolId),
     /// A built-in slash command.
     Command(CommandId),
+    /// An action a key mapping can name, held as its entry in
+    /// [`ACTIONS`].
+    Action(&'static ActionDef),
+    /// A region of the terminal UI that components fill.
+    Slot(SlotName),
+    /// A built-in component a slot can show.
+    Segment(SegmentId),
+    /// A bundled theme.
+    Theme(ThemeId),
+    /// A provider kage registers by id.
+    Provider(KnownProvider),
+    /// A built-in agent definition.
+    Agent(&'static AgentDef),
+    /// A session mode.
+    Mode(ModeId),
+    /// A stage of a compaction pass. What triggers a pass is no
+    /// component.
+    Compaction(CompactionStage),
+    /// An event plugins can hook.
+    Hook(HookId),
 }
 
 impl fmt::Display for ComponentId {
@@ -62,6 +91,15 @@ impl fmt::Display for ComponentId {
             Self::RecoveryShell => f.write_str("host:recovery_shell"),
             Self::Tool(id) => write!(f, "tool:{}", id.name()),
             Self::Command(id) => write!(f, "command:{}", id.spec().name),
+            Self::Action(def) => write!(f, "action:{}", def.name),
+            Self::Slot(slot) => write!(f, "slot:{}", slot.name()),
+            Self::Segment(id) => write!(f, "segment:{}", id.0),
+            Self::Theme(id) => write!(f, "theme:{}", id.0),
+            Self::Provider(provider) => write!(f, "provider:{}", provider.id),
+            Self::Agent(def) => write!(f, "agent:{}", def.name),
+            Self::Mode(id) => write!(f, "mode:{}", id.name()),
+            Self::Compaction(stage) => write!(f, "compaction:{}", stage.name()),
+            Self::Hook(id) => write!(f, "hook:{}", id.0.0),
         }
     }
 }
@@ -273,6 +311,53 @@ impl PartialEq for CommandId {
 
 impl Eq for CommandId {}
 
+/// A built-in status segment, by its name in [`BUILTIN_COMPONENTS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SegmentId(&'static str);
+
+/// A bundled theme, by its name in [`Theme::bundled_names`]. `default`
+/// is one of them and shows another one's colors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ThemeId(&'static str);
+
+/// A hook point, held as its entry in [`KNOWN_EVENTS`]: the event's
+/// name, how handlers are called and a summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HookId(&'static (&'static str, &'static str, &'static str));
+
+/// A mode of a session. The vim-style modes that select key mappings
+/// ([`kage_core::keymap::Mode`]) are contexts of the editor and not
+/// session modes.
+///
+/// The three kinds are independent flags. Plan mode rides above the
+/// permission mode, which returns when planning ends, and swarm mode
+/// combines with either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModeId {
+    /// A permission mode, held as its entry in [`MODES`]. `--yolo`
+    /// opens sessions in the one that allows, so it has no identity of
+    /// its own.
+    Permission(&'static PermissionMode),
+    /// Plan mode.
+    Plan,
+    /// Swarm mode.
+    Swarm,
+}
+
+impl ModeId {
+    /// The id clients know the mode by.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Permission(mode) => mode.0,
+            Self::Plan => PLAN_MODE,
+            Self::Swarm => "swarm",
+        }
+    }
+}
+
+/// The definitions embedded in kage, without any a user or project adds.
+static BUILTIN_AGENTS: LazyLock<AgentDefs> = LazyLock::new(AgentDefs::builtin);
+
 /// The settings a component takes, as the host types that hold them.
 #[derive(Debug)]
 pub(crate) enum Settings<'a> {
@@ -314,6 +399,28 @@ pub(crate) enum Settings<'a> {
     },
     /// The arguments and subcommands a slash command accepts.
     Command(&'static CommandSpec),
+    /// Whether a keymap action takes an argument.
+    Action(&'static ActionDef),
+    /// The built-in layout of a slot.
+    Slot(Arc<SlotSpec>),
+    /// The themes `default` shows, `None` where the config names none.
+    Theme {
+        /// `ui.theme_dark`, for a dark terminal.
+        dark: Option<&'a str>,
+        /// `ui.theme_light`, for a light terminal.
+        light: Option<&'a str>,
+    },
+    /// `[providers.<id>]`, when the config has it.
+    Provider(Option<&'a BuiltinProviderOverride>),
+    /// `[acp]`, which the `acp` provider reads instead.
+    Acp(&'a AcpConfig),
+    /// What a built-in agent runs with.
+    Agent {
+        /// The embedded definition, which wins where it sets a value.
+        definition: &'static AgentDef,
+        /// `[agents]`, for the values the definition leaves open.
+        defaults: &'a AgentsConfig,
+    },
 }
 
 /// A host service that at most one component may own.
@@ -375,36 +482,232 @@ impl Component {
         }
     }
 
-    fn command(spec: &'static CommandSpec) -> Self {
-        let requires = COMMAND_REQUIRES
-            .iter()
-            .find(|(name, _)| *name == spec.name)
-            .map(|(_, requires)| *requires)
-            .unwrap_or_default();
+    /// A component that owns no service and may be replaced.
+    const fn open(id: ComponentId, requires: &'static [ComponentId], note: &'static str) -> Self {
         Self {
-            id: ComponentId::Command(CommandId(spec)),
+            id,
             requires,
             owns: &[],
             protected: false,
-            note: spec.description,
+            note,
         }
+    }
+
+    fn command(spec: &'static CommandSpec) -> Self {
+        Self::open(
+            ComponentId::Command(CommandId(spec)),
+            required(COMMAND_REQUIRES, spec.name),
+            spec.description,
+        )
+    }
+
+    fn action(def: &'static ActionDef) -> Self {
+        Self::open(
+            ComponentId::Action(def),
+            required(ACTION_REQUIRES, def.name),
+            def.doc,
+        )
+    }
+
+    fn slot(slot: SlotName) -> Self {
+        let note = match slot {
+            SlotName::Header => "The top row of the terminal UI.",
+            SlotName::Footer => "The status rows at the bottom of the terminal UI.",
+            SlotName::InputPill => "The rule above the input.",
+            SlotName::Start => "The card shown while the conversation is empty.",
+            SlotName::Activity => "The working row above the input.",
+        };
+        Self::open(ComponentId::Slot(slot), &[], note)
+    }
+
+    /// `None` for a segment nobody described, which [`Catalog::check`]
+    /// then reports as missing.
+    fn segment(name: &'static str) -> Option<Self> {
+        let note = match name {
+            "mark" => "Shows the kage mark on the start card.",
+            "brand" => "Shows the name kage, with its version on the start card.",
+            "breadcrumb" => "Shows which agent is on screen and how it is doing.",
+            "title" => "Shows the session title while no agent is on screen.",
+            "model" => "Shows the model in use.",
+            "widgets" => "Shows the widgets and status texts plugins set.",
+            "search" => "Counts the matches of the open search.",
+            "session" => "Shows the session id.",
+            "working" => "Spins while a run is in progress.",
+            "activity" => "Says what the run is doing.",
+            "context" => "Shows how full the context window is.",
+            "tokens" => "Shows the tokens used and their cost.",
+            "thinking" => "Shows the thinking level.",
+            "permission" => "Shows the permission mode.",
+            "plan" => "Shows that plan mode is on.",
+            "swarm" => "Shows that swarm mode is on.",
+            "agents" => "Counts the live agents.",
+            "tasks" => "Counts the background shell commands still running.",
+            "mode" => "Shows the editor's vim mode, or that shell input is armed.",
+            "hint" => "Shows a hint about keys that work now.",
+            "cwd" => "Shows the working directory and its branch.",
+            "version" => "Shows the kage version.",
+            "sessions" => "Lists recent sessions on the start card.",
+            "notices" => "Lists startup notices on the start card.",
+            _ => return None,
+        };
+        let id = ComponentId::Segment(SegmentId(name));
+        Some(Self::open(id, required(SEGMENT_REQUIRES, name), note))
+    }
+
+    /// `None` for a theme nobody described, which [`Catalog::check`]
+    /// then reports as missing.
+    fn theme(name: &'static str) -> Option<Self> {
+        let note = match name {
+            "default" => {
+                "Shows the theme set for a dark or light terminal, else kage-shadow or kage-dawn."
+            }
+            "kage-shadow" => "A dark theme with a violet undertone.",
+            "kage-dawn" => "A light theme on violet-tinted paper.",
+            "kimi-dark" => "A dark theme on neutral grey with a blue accent.",
+            "kimi-light" => "A light theme on white.",
+            _ => return None,
+        };
+        Some(Self::open(ComponentId::Theme(ThemeId(name)), &[], note))
+    }
+
+    /// `None` for a wire protocol nobody described, which
+    /// [`Catalog::check`] then reports as a missing provider.
+    fn provider(provider: KnownProvider) -> Option<Self> {
+        let note = match provider.api {
+            "acp" => "Runs an external ACP agent as the model.",
+            "anthropic" => "Serves models over the Anthropic Messages format.",
+            "gemini" => "Serves models over the Gemini format.",
+            "openai" => "Serves models over the OpenAI Chat Completions format.",
+            "openai-responses" => "Serves models over the OpenAI Responses format.",
+            _ => return None,
+        };
+        Some(Self::open(ComponentId::Provider(provider), &[], note))
+    }
+
+    /// `None` for an agent nobody described, which [`Catalog::check`]
+    /// then reports as missing.
+    fn agent(def: &'static AgentDef) -> Option<Self> {
+        let note = match def.name.as_str() {
+            "general" => "Handles a self-contained task that needs many tool calls.",
+            "explore" => "Searches and reads to answer a question and changes nothing.",
+            _ => return None,
+        };
+        Some(Self::open(ComponentId::Agent(def), &[], note))
+    }
+
+    /// The descriptions in [`MODES`] are short labels for a client's
+    /// picker. These notes also name the limits that outlast a mode.
+    fn mode(id: ModeId) -> Self {
+        let (requires, note): (&'static [ComponentId], _) = match id {
+            ModeId::Permission((_, None, ..)) => (
+                GATED,
+                "Applies configured rules and session approvals. Plan mode adds its own limits.",
+            ),
+            ModeId::Permission((_, Some(PermissionAction::Ask), ..)) => (
+                GATED,
+                "Asks before calls not yet approved for the session. Configured denies refuse.",
+            ),
+            ModeId::Permission((_, Some(PermissionAction::Allow), ..)) => (
+                GATED,
+                "Skips prompts, but configured denies and the limits of plan mode still apply.",
+            ),
+            ModeId::Permission((_, Some(PermissionAction::Deny), ..)) => (
+                GATED,
+                "Runs only questions, reads, searches and fetches that no configured rule denies.",
+            ),
+            ModeId::Plan => (
+                GATED,
+                "Refuses write tools. Asks before commands, which can change things if approved.",
+            ),
+            ModeId::Swarm => (
+                &[],
+                "Adds a prompt that asks the model to split work early and delegate it.",
+            ),
+        };
+        Self::open(ComponentId::Mode(id), requires, note)
+    }
+
+    /// A stage requires the stages whose output it reads. The summary
+    /// comes from the model or from a hook, so no stage requires
+    /// [`CompactionStage::Summarize`].
+    fn compaction(stage: CompactionStage) -> Self {
+        let (requires, note): (&'static [ComponentId], _) = match stage {
+            CompactionStage::Split => (
+                &[],
+                "Splits history into turns to summarize and recent ones to keep.",
+            ),
+            CompactionStage::Serialize => (
+                &[ComponentId::Compaction(CompactionStage::Split)],
+                "Writes the turns to summarize as a plain-text transcript.",
+            ),
+            CompactionStage::Prepare => (
+                &[ComponentId::Compaction(CompactionStage::Serialize)],
+                "Lets a hook change the summary request or supply the summary.",
+            ),
+            CompactionStage::Summarize => (
+                &[ComponentId::Compaction(CompactionStage::Serialize)],
+                "Asks the model for the summary unless a hook supplied it.",
+            ),
+            CompactionStage::Validate => (
+                &[],
+                "Refuses a blank summary so history is never dropped for nothing.",
+            ),
+            CompactionStage::Frame => (
+                &[ComponentId::Compaction(CompactionStage::Split)],
+                "Wraps the summary and the user's own messages into one message.",
+            ),
+            CompactionStage::Splice => (
+                &[ComponentId::Compaction(CompactionStage::Frame)],
+                "Puts the framed message in place of the summarized turns.",
+            ),
+        };
+        Self::open(ComponentId::Compaction(stage), requires, note)
+    }
+
+    fn hook(event: &'static (&'static str, &'static str, &'static str)) -> Self {
+        Self::open(
+            ComponentId::Hook(HookId(event)),
+            required(HOOK_REQUIRES, event.0),
+            event.2,
+        )
     }
 
     /// The settings `config` gives this component.
     pub(crate) fn settings<'a>(&self, config: &'a Config) -> Settings<'a> {
         match self.id {
             ComponentId::Approval => Settings::Permissions(&config.permissions),
+            ComponentId::Slot(slot) => Settings::Slot(default_spec(slot)),
+            ComponentId::Theme(ThemeId("default")) => Settings::Theme {
+                dark: config.ui.theme_dark.as_deref(),
+                light: config.ui.theme_light.as_deref(),
+            },
             ComponentId::Persistence
             | ComponentId::CredentialStore
-            | ComponentId::RecoveryShell => Settings::None,
+            | ComponentId::RecoveryShell
+            | ComponentId::Segment(_)
+            | ComponentId::Theme(_)
+            | ComponentId::Mode(_)
+            | ComponentId::Compaction(_)
+            | ComponentId::Hook(_) => Settings::None,
             ComponentId::Tool(id) => id.settings(config),
             ComponentId::Command(id) => Settings::Command(id.spec()),
+            ComponentId::Action(def) => Settings::Action(def),
+            ComponentId::Provider(provider) if provider.api == "acp" => Settings::Acp(&config.acp),
+            ComponentId::Provider(provider) => {
+                Settings::Provider(config.providers.overrides.get(provider.id))
+            }
+            ComponentId::Agent(definition) => Settings::Agent {
+                definition,
+                defaults: &config.agents,
+            },
         }
     }
 }
 
 const GATED: &[ComponentId] = &[ComponentId::Approval];
 const RECORDED: &[ComponentId] = &[ComponentId::Persistence];
+const PLANNING: &[ComponentId] = &[ComponentId::Mode(ModeId::Plan)];
+const ON_START: &[ComponentId] = &[ComponentId::Slot(SlotName::Start)];
 
 /// The protected services and the built-in tools. Commands come from
 /// [`BUILTIN_COMMANDS`].
@@ -506,9 +809,19 @@ static SERVICES_AND_TOOLS: &[Component] = &[
     ),
 ];
 
-/// What a command needs, by primary name. A command without a row needs
-/// no other component.
-const COMMAND_REQUIRES: &[(&str, &[ComponentId])] = &[
+/// What the items of one category need, by name. An item without a row
+/// needs no other component.
+type Requirements = &'static [(&'static str, &'static [ComponentId])];
+
+fn required(rows: Requirements, name: &str) -> &'static [ComponentId] {
+    rows.iter()
+        .find(|(item, _)| *item == name)
+        .map(|(_, requires)| *requires)
+        .unwrap_or_default()
+}
+
+/// Requirements of commands, by primary name.
+const COMMAND_REQUIRES: Requirements = &[
     ("undo", RECORDED),
     ("rewind", RECORDED),
     ("plan", GATED),
@@ -522,16 +835,76 @@ const COMMAND_REQUIRES: &[(&str, &[ComponentId])] = &[
     ("clone", RECORDED),
 ];
 
+/// Requirements of keymap actions.
+const ACTION_REQUIRES: Requirements = &[
+    ("OpenSessionPicker", RECORDED),
+    ("TogglePlanMode", PLANNING),
+];
+
+/// Requirements of status segments. Most paint in any slot.
+const SEGMENT_REQUIRES: Requirements = &[
+    ("mark", ON_START),
+    (
+        "sessions",
+        &[ComponentId::Slot(SlotName::Start), ComponentId::Persistence],
+    ),
+    ("notices", ON_START),
+    ("permission", GATED),
+    ("plan", PLANNING),
+    ("swarm", &[ComponentId::Mode(ModeId::Swarm)]),
+];
+
+/// Requirements of hook points.
+const HOOK_REQUIRES: Requirements = &[
+    (
+        "compact_prepare",
+        &[ComponentId::Compaction(CompactionStage::Prepare)],
+    ),
+    ("permission_mode_select", GATED),
+    ("session_before_switch", RECORDED),
+    ("session_before_fork", RECORDED),
+];
+
+/// The identity, as `<category>:<name>`, of every built-in item that is
+/// not a tool or a command. Each category is read from the table the
+/// host itself runs on, and the modes from the options clients are
+/// offered.
+pub(crate) fn native_items() -> Vec<String> {
+    fn named<'a>(category: &str, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let names = names.into_iter();
+        names.map(|name| format!("{category}:{name}")).collect()
+    }
+
+    [
+        named("action", ACTIONS.iter().map(|def| def.name)),
+        named("slot", SlotName::ALL.map(SlotName::name)),
+        named("segment", BUILTIN_COMPONENTS.iter().copied()),
+        named("theme", Theme::bundled_names().iter().copied()),
+        named("provider", known_providers().iter().map(|known| known.id)),
+        named(
+            "agent",
+            AgentDefs::builtin().iter().map(|def| def.name.as_str()),
+        ),
+        named("mode", offered_modes().iter().map(String::as_str)),
+        named(
+            "compaction",
+            CompactionStage::ALL.map(CompactionStage::name),
+        ),
+        named("hook", KNOWN_EVENTS.iter().map(|(name, ..)| *name)),
+    ]
+    .concat()
+}
+
 /// Why a catalog does not describe the host it was checked against.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CatalogError {
-    /// A tool, command or protected service has no entry.
+    /// A native item or protected service has no entry.
     #[error("{0} has no catalog entry")]
     Missing(String),
     /// Two entries share an identity.
     #[error("{0} has more than one catalog entry")]
     Duplicate(ComponentId),
-    /// An entry leads to no native tool or command.
+    /// An entry leads to no native item.
     #[error("{0} leads to no built-in")]
     Unreachable(ComponentId),
     /// A protected service is marked removable, or another component is
@@ -558,14 +931,41 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    /// Every protected service, built-in tool and built-in command.
+    /// Every protected service and built-in item.
     pub(crate) fn builtin() -> Self {
+        let modes = MODES.iter().map(ModeId::Permission);
+        let modes = modes.chain([ModeId::Plan, ModeId::Swarm]);
+
         let mut components = SERVICES_AND_TOOLS.to_vec();
         components.extend(BUILTIN_COMMANDS.iter().map(Component::command));
+        components.extend(ACTIONS.iter().map(Component::action));
+        components.extend(SlotName::ALL.map(Component::slot));
+        components.extend(
+            BUILTIN_COMPONENTS
+                .iter()
+                .copied()
+                .filter_map(Component::segment),
+        );
+        components.extend(
+            Theme::bundled_names()
+                .iter()
+                .copied()
+                .filter_map(Component::theme),
+        );
+        components.extend(
+            known_providers()
+                .into_iter()
+                .filter_map(Component::provider),
+        );
+        components.extend(BUILTIN_AGENTS.iter().filter_map(Component::agent));
+        components.extend(modes.map(Component::mode));
+        components.extend(CompactionStage::ALL.map(Component::compaction));
+        components.extend(KNOWN_EVENTS.iter().map(Component::hook));
         Self { components }
     }
 
-    /// Every entry: services, then tools, then commands.
+    /// Every entry: services, then tools, then commands, then the other
+    /// categories.
     pub(crate) fn components(&self) -> &[Component] {
         &self.components
     }
@@ -576,7 +976,8 @@ impl Catalog {
     }
 
     /// Compare the catalog with the native registries. `tools` must hold
-    /// every built-in tool, conditional ones included.
+    /// every built-in tool, conditional ones included, and `items` the
+    /// identities [`native_items`] reads.
     ///
     /// # Errors
     ///
@@ -585,7 +986,10 @@ impl Catalog {
         &self,
         tools: &NativeTools,
         commands: &[CommandSpec],
+        items: &[String],
     ) -> Result<(), CatalogError> {
+        let entries = self.components.iter();
+        let names: Vec<String> = entries.map(|entry| entry.id.to_string()).collect();
         let has = |wanted: &dyn Fn(ComponentId) -> bool| {
             self.components.iter().any(|component| wanted(component.id))
         };
@@ -599,6 +1003,9 @@ impl Catalog {
                 return Err(CatalogError::Missing(format!("command:{}", spec.name)));
             }
         }
+        if let Some(item) = items.iter().find(|item| !names.contains(item)) {
+            return Err(CatalogError::Missing(item.clone()));
+        }
         for id in PROTECTED {
             if self.get(id).is_none() {
                 return Err(CatalogError::Missing(id.to_string()));
@@ -607,7 +1014,7 @@ impl Catalog {
         let mut owned = Vec::new();
         for (index, component) in self.components.iter().enumerate() {
             let id = component.id;
-            if self.components[..index].iter().any(|other| other.id == id) {
+            if names[..index].contains(&names[index]) {
                 return Err(CatalogError::Duplicate(id));
             }
             let reachable = match id {
@@ -619,6 +1026,15 @@ impl Catalog {
                 | ComponentId::Persistence
                 | ComponentId::CredentialStore
                 | ComponentId::RecoveryShell => true,
+                ComponentId::Action(_)
+                | ComponentId::Slot(_)
+                | ComponentId::Segment(_)
+                | ComponentId::Theme(_)
+                | ComponentId::Provider(_)
+                | ComponentId::Agent(_)
+                | ComponentId::Mode(_)
+                | ComponentId::Compaction(_)
+                | ComponentId::Hook(_) => items.contains(&names[index]),
             };
             if !reachable {
                 return Err(CatalogError::Unreachable(id));

@@ -308,7 +308,7 @@ impl CommandSpec {
 /// Built-in commands offered by the slash palette and the `:` line.
 /// Plugin commands join this set at runtime via
 /// [`crate::App::set_plugin_commands`].
-pub(crate) static BUILTIN_COMMANDS: &[CommandSpec] = &[
+pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "model",
         aliases: &[],

@@ -76,51 +76,63 @@ impl WithMediaTools for ToolRegistry {
             return self;
         }
         let store = AuthStore::load().unwrap_or_else(|_| AuthStore::empty());
-        if tools.generate_image.is_wanted() {
-            match GenerateImageTool::from_config(config, &store) {
-                Ok(tool) => self.register(Arc::new(tool)),
-                Err(reason) => {
-                    lock(sink).log(
-                        LogLevel::Warn,
-                        &format!("[tools.generate_image] {reason}; {GENERATE_IMAGE_TOOL} is off"),
-                    );
-                }
-            }
-        }
-        if tools.edit_image.is_wanted() {
-            match EditImageTool::from_config(config, &store) {
-                Ok(tool) => self.register(Arc::new(tool)),
-                Err(reason) => {
-                    lock(sink).log(
-                        LogLevel::Warn,
-                        &format!("[tools.edit_image] {reason}; {EDIT_IMAGE_TOOL} is off"),
-                    );
-                }
-            }
-        }
-        if tools.generate_speech.is_wanted() {
-            match GenerateSpeechTool::from_config(config, &store) {
-                Ok(tool) => self.register(Arc::new(tool)),
-                Err(reason) => {
-                    lock(sink).log(
-                        LogLevel::Warn,
-                        &format!("[tools.generate_speech] {reason}; {GENERATE_SPEECH_TOOL} is off"),
-                    );
-                }
-            }
-        }
-        if tools.generate_music.is_wanted() {
-            match GenerateMusicTool::from_config(config, &store) {
-                Ok(tool) => self.register(Arc::new(tool)),
-                Err(reason) => {
-                    lock(sink).log(
-                        LogLevel::Warn,
-                        &format!("[tools.generate_music] {reason}; {GENERATE_MUSIC_TOOL} is off"),
-                    );
-                }
-            }
-        }
+        register_media_tools(&mut self, config, &store, sink);
         self
+    }
+}
+
+/// Register each wanted media tool that resolves with the keys in
+/// `store`, and report the others through `sink`.
+pub(super) fn register_media_tools(
+    registry: &mut ToolRegistry,
+    config: &Config,
+    store: &AuthStore,
+    sink: &SharedHostLog,
+) {
+    let tools = &config.tools;
+    if tools.generate_image.is_wanted() {
+        match GenerateImageTool::from_config(config, store) {
+            Ok(tool) => registry.register(Arc::new(tool)),
+            Err(reason) => {
+                lock(sink).log(
+                    LogLevel::Warn,
+                    &format!("[tools.generate_image] {reason}; {GENERATE_IMAGE_TOOL} is off"),
+                );
+            }
+        }
+    }
+    if tools.edit_image.is_wanted() {
+        match EditImageTool::from_config(config, store) {
+            Ok(tool) => registry.register(Arc::new(tool)),
+            Err(reason) => {
+                lock(sink).log(
+                    LogLevel::Warn,
+                    &format!("[tools.edit_image] {reason}; {EDIT_IMAGE_TOOL} is off"),
+                );
+            }
+        }
+    }
+    if tools.generate_speech.is_wanted() {
+        match GenerateSpeechTool::from_config(config, store) {
+            Ok(tool) => registry.register(Arc::new(tool)),
+            Err(reason) => {
+                lock(sink).log(
+                    LogLevel::Warn,
+                    &format!("[tools.generate_speech] {reason}; {GENERATE_SPEECH_TOOL} is off"),
+                );
+            }
+        }
+    }
+    if tools.generate_music.is_wanted() {
+        match GenerateMusicTool::from_config(config, store) {
+            Ok(tool) => registry.register(Arc::new(tool)),
+            Err(reason) => {
+                lock(sink).log(
+                    LogLevel::Warn,
+                    &format!("[tools.generate_music] {reason}; {GENERATE_MUSIC_TOOL} is off"),
+                );
+            }
+        }
     }
 }
 

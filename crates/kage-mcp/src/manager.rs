@@ -786,9 +786,10 @@ impl McpManager {
         failures.into_iter().next().map_or(Ok(()), Err)
     }
 
-    /// Register [`McpResourceTool`] over the live servers that advertise
-    /// resources, or unregister it when there are none.
-    fn sync_resource_tool(&mut self, reg: &mut ToolRegistry) {
+    /// The tool over the cached lists of the live servers that advertise
+    /// resources, or `None` when there are none. Registers nothing.
+    #[must_use]
+    pub fn resource_tool(&self) -> Option<McpResourceTool> {
         let servers: Vec<ResourceServer> = self
             .servers
             .iter()
@@ -802,13 +803,17 @@ impl McpManager {
                 })
             })
             .collect();
-        if servers.is_empty() {
-            if std::mem::take(&mut self.resource_tool) {
-                reg.unregister(RESOURCE_TOOL);
-            }
-        } else {
-            reg.register(Arc::new(McpResourceTool::new(servers)));
+        (!servers.is_empty()).then(|| McpResourceTool::new(servers))
+    }
+
+    /// Register [`Self::resource_tool()`], or unregister the one this
+    /// manager registered when there is none.
+    fn sync_resource_tool(&mut self, reg: &mut ToolRegistry) {
+        if let Some(tool) = self.resource_tool() {
+            reg.register(Arc::new(tool));
             self.resource_tool = true;
+        } else if std::mem::take(&mut self.resource_tool) {
+            reg.unregister(RESOURCE_TOOL);
         }
     }
 

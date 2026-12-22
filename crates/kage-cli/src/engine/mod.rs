@@ -12,6 +12,11 @@
 mod agent_tool;
 mod agents;
 mod bus;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the catalog has no active callers until cutover")
+)]
+pub(crate) mod component_catalog;
 mod cost;
 mod edit_image_tool;
 mod image_tool;
@@ -56,7 +61,7 @@ use kage_loop::{AgentContext, LoopConfig};
 use kage_mcp::{McpError, McpManager};
 use kage_plugin::session_plugins::SessionPlugins;
 use kage_provider::ProviderRegistry;
-use kage_tools::ToolRegistry;
+use kage_tools::{Tool, ToolRegistry};
 
 use self::swarm_tool::SwarmInfo;
 
@@ -422,30 +427,9 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         let bus = Arc::new(Bus::new());
         let (closed, closed_sessions) = crossbeam_channel::unbounded();
-        let dispatcher = Dispatcher {
-            bus: Arc::clone(&bus),
-            registry,
-            sessions: HashMap::new(),
-            active: None,
-            tx: tx.clone(),
-            asks: Arc::default(),
-            next_request: Arc::default(),
-            questions: Arc::default(),
-            waiting: VecDeque::new(),
-            shutting_down: false,
-            engine_shutdown: Arc::new(AtomicBool::new(false)),
-            watchdogs: HashMap::new(),
-            swarm_requeues: HashMap::new(),
-            fork_snapshot: None,
-            forks_handled: HashMap::new(),
-            checkouts: HashMap::new(),
-            // Test-only clone: the dispatcher's own sender is the
-            // only one the move consumes.
-            #[cfg(test)]
-            closed: closed.clone(),
-            #[cfg(not(test))]
-            closed,
-        };
+        #[cfg(test)]
+        let closed_for_test = closed.clone();
+        let dispatcher = Dispatcher::new(registry, Arc::clone(&bus), tx.clone(), closed);
         let thread = thread::spawn(move || dispatcher.run(&rx));
         Self {
             commander: Commander(tx),
@@ -453,7 +437,7 @@ impl Engine {
             thread: Some(thread),
             closed_sessions,
             #[cfg(test)]
-            closed_for_test: closed,
+            closed_for_test,
         }
     }
 
@@ -762,6 +746,34 @@ struct Dispatcher {
 }
 
 impl Dispatcher {
+    /// A dispatcher that hosts no session yet.
+    fn new(
+        registry: Arc<ProviderRegistry>,
+        bus: Arc<Bus>,
+        tx: mpsc::Sender<Input>,
+        closed: crossbeam_channel::Sender<(SessionId, Option<u64>)>,
+    ) -> Self {
+        Self {
+            bus,
+            registry,
+            sessions: HashMap::new(),
+            active: None,
+            tx,
+            asks: Arc::default(),
+            next_request: Arc::default(),
+            questions: Arc::default(),
+            waiting: VecDeque::new(),
+            shutting_down: false,
+            engine_shutdown: Arc::new(AtomicBool::new(false)),
+            watchdogs: HashMap::new(),
+            swarm_requeues: HashMap::new(),
+            fork_snapshot: None,
+            forks_handled: HashMap::new(),
+            checkouts: HashMap::new(),
+            closed,
+        }
+    }
+
     fn run(mut self, rx: &mpsc::Receiver<Input>) {
         while let Ok(input) = rx.recv() {
             match input {
@@ -2284,12 +2296,8 @@ impl Dispatcher {
     }
 }
 
-/// The tools one run of `session` may call: its own, the delegation
-/// and mailbox tools its agent setup allows, and `exit_plan` in plan
-/// mode. Records their risks in the gate for plan mode to judge.
-/// The tools of one run: the session's own, the delegation and mailbox
-/// tools its agent setup allows, `question` when the session may ask
-/// its user, and `exit_plan` in plan mode. The gate learns their risks.
+/// The tools of one run: the session's own and the ones
+/// [`per_run_tools`] adds. The gate learns their risks.
 fn run_tools(
     session: &Session,
     id: SessionId,
@@ -2297,29 +2305,45 @@ fn run_tools(
     question: Option<Arc<QuestionTool>>,
 ) -> ToolRegistry {
     let mut tools = session.tools.clone();
+    for tool in per_run_tools(session, id, tx, question) {
+        tools.register(tool);
+    }
+    session.gate.set_risks(tools.risks());
+    tools
+}
+
+/// The tools built for one run of `session`: `question` when the
+/// session may ask its user, the delegation and mailbox tools its agent
+/// setup allows, and `exit_plan` in plan mode.
+fn per_run_tools(
+    session: &Session,
+    id: SessionId,
+    tx: &mpsc::Sender<Input>,
+    question: Option<Arc<QuestionTool>>,
+) -> Vec<Arc<dyn Tool>> {
+    let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
     if let Some(question) = question {
-        tools.register(question);
+        tools.push(question);
     }
     if let Some(setup) = &session.agents {
         let allows = |name: &str| session.link.as_ref().is_none_or(|l| l.allows(name));
         if delegation_available(depth_of(session), setup.max_depth) {
             let background = session.link.is_none() && setup.background != Background::Off;
-            register_delegation_tools(&mut tools, id, tx, setup, background, allows);
+            push_delegation_tools(&mut tools, id, tx, setup, background, allows);
         }
         // Mailboxing does not nest, so every agent-enabled session
         // gets it whatever its depth.
         if allows(MAILBOX_TOOL) {
-            tools.register(Arc::new(MailboxTool::new(id, tx.clone())));
+            tools.push(Arc::new(MailboxTool::new(id, tx.clone())));
         }
     }
     if session.gate.plan() {
-        tools.register(Arc::new(ExitPlanTool::new(
+        tools.push(Arc::new(ExitPlanTool::new(
             id,
             tx.clone(),
             session.gate.clone(),
         )));
     }
-    session.gate.set_risks(tools.risks());
     tools
 }
 
@@ -2365,12 +2389,12 @@ fn mcp_lease(bus: &Bus, id: SessionId, session: &mut Session) -> Option<McpLease
     })
 }
 
-/// Register the delegation tools a session may call while its depth
+/// Add the delegation tools a session may call while its depth
 /// is under the limit: the single `agent` tool, taking `background`
 /// when asked, and the `swarm` tool, each when the session's agent
 /// definition `allows` it.
-fn register_delegation_tools(
-    tools: &mut ToolRegistry,
+fn push_delegation_tools(
+    tools: &mut Vec<Arc<dyn Tool>>,
     id: SessionId,
     tx: &mpsc::Sender<Input>,
     setup: &AgentSetup,
@@ -2378,7 +2402,7 @@ fn register_delegation_tools(
     allows: impl Fn(&str) -> bool,
 ) {
     if allows(AGENT_TOOL) {
-        tools.register(Arc::new(AgentTool::new(
+        tools.push(Arc::new(AgentTool::new(
             id,
             tx.clone(),
             &setup.defs,
@@ -2386,7 +2410,7 @@ fn register_delegation_tools(
         )));
     }
     if allows(SWARM_TOOL) {
-        tools.register(Arc::new(SwarmTool::new(
+        tools.push(Arc::new(SwarmTool::new(
             id,
             tx.clone(),
             &setup.defs,

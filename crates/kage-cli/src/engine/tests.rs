@@ -4780,7 +4780,7 @@ fn print_mode_text_names_agents_and_how_they_ended() {
 /// An in-process MCP server with tool `t`, resource `test://doc` whose
 /// text is `doc body`, and prompt `greet(name)`. Reading any other URI
 /// fails with `resource not found`.
-fn mcp_connection() -> Arc<kage_mcp::McpConnection> {
+pub(super) fn mcp_connection() -> Arc<kage_mcp::McpConnection> {
     use kage_jsonrpc::{Inbound, RpcError};
     use serde_json::json;
 

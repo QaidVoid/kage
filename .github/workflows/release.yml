@@ -1,11 +1,12 @@
 name: release
 
 # Builds everything a `v<version>` release ships when release-plz
-# publishes it: the `kage` archives, the web client bundle, and the
-# desktop archives and onelf bundles, which carry the same `kage`
-# binary beside the app. A manual run rebuilds the release of the
-# given tag. Every run needs an existing tag and release. It only
-# replaces assets, because `gh release upload` creates neither one.
+# publishes it: the `kage` archives and their SHA256SUMS list, the web
+# client bundle, and the desktop archives and onelf bundles, which
+# carry the same `kage` binary beside the app. A manual run rebuilds
+# the release of the given tag. Every run needs an existing tag and
+# release. It only replaces assets, because `gh release upload` creates
+# neither one.
 on:
   release:
     types: [published]
@@ -159,6 +160,47 @@ jobs:
         with:
           subject-path: |
             dist/kage-${{ matrix.name }}.${{ matrix.ext }}
+
+  # Lists the digest of every engine archive the desktop client can
+  # install, read back from the release once all of them are uploaded.
+  # The list is unsigned: it catches a corrupted or mismatched
+  # download, not a compromised release. There is no checkout, so a
+  # rebuild of an older tag needs nothing from that tag.
+  checksums:
+    name: checksum list
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ENGINE_ARCHIVES: >-
+        kage-x86_64-linux.tar.xz
+        kage-aarch64-linux.tar.xz
+        kage-aarch64-macos.tar.xz
+        kage-x86_64-macos.tar.xz
+        kage-x86_64-windows.zip
+    steps:
+      - name: Download the engine archives
+        run: |
+          mkdir engines
+          for archive in $ENGINE_ARCHIVES; do
+            gh release download "$TAG" --pattern "$archive" --dir engines \
+              --repo "$GITHUB_REPOSITORY"
+          done
+
+      - name: Write the checksum list
+        run: |
+          cd engines
+          for archive in $ENGINE_ARCHIVES; do
+            sha256sum "$archive"
+          done > ../SHA256SUMS
+
+      - name: Upload to the existing release
+        run: gh release upload "$TAG" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
 
   # The browser client `kage serve --fetch-web` installs: kage-desktop
   # built for wasm, its wasm-bindgen glue, the page and the icon set.

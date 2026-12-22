@@ -28,7 +28,8 @@ env:
   CARGO_TERM_COLOR: always
   # Every archive a nightly release carries. The skip check and the
   # publish inventory read this one list, so a skipped run cannot hide
-  # a missing asset and a publication cannot drop one.
+  # a missing asset and a publication cannot drop one. The skip check
+  # also expects SHA256SUMS, which the publish job writes itself.
   RELEASE_ASSETS: >-
     kage-x86_64-linux.tar.xz
     kage-aarch64-linux.tar.xz
@@ -75,7 +76,7 @@ jobs:
             assets="$(gh release view nightly --repo "$GITHUB_REPOSITORY" \
               --json assets --jq '.assets[].name' 2>/dev/null || true)"
             complete=true
-            for wanted in $RELEASE_ASSETS; do
+            for wanted in $RELEASE_ASSETS SHA256SUMS; do
               if ! printf '%s\n' "$assets" | grep -qx "$wanted"; then
                 complete=false
               fi
@@ -568,6 +569,18 @@ jobs:
           done
           exit "$missing"
 
+      # Every engine archive the desktop client can install. The list
+      # stays out of dist, so the upload below cannot publish it before
+      # the archives it names.
+      - name: Write the checksum list
+        run: |
+          (cd dist && sha256sum \
+            kage-x86_64-linux.tar.xz \
+            kage-aarch64-linux.tar.xz \
+            kage-aarch64-macos.tar.xz \
+            kage-x86_64-macos.tar.xz \
+            kage-x86_64-windows.zip) > SHA256SUMS
+
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: nightly
@@ -577,6 +590,11 @@ jobs:
           body_path: NIGHTLY_NOTES.md
           files: dist/*
           fail_on_unmatched_files: true
+
+      - name: Upload the checksum list
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload nightly SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
 
       # The tag records a publication that finished. A failed upload
       # leaves it on the previous commit, so the next scheduled run

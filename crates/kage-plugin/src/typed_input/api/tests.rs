@@ -49,6 +49,24 @@ fn valid_but_outdated_interfaces_fail_closed() {
 }
 
 #[test]
+fn invalid_declarations_are_refused_with_their_location() {
+    let check = |source: &str| check_declarations("fixture.stav", source, "Root");
+    check("struct Root { size: Int = 1 }\n").unwrap();
+    for source in [
+        "struct Root { size: }\n",
+        "struct Root { size: Option<> }\n",
+        "struct Root { size: Missing }\n",
+        "struct Root { size: Int = \"1\" }\n",
+        "struct Root {}\nstruct Root {}\n",
+        "type Size = small | small\nstruct Root { size: Size }\n",
+    ] {
+        let reason = check(source).unwrap_err();
+        assert!(reason.contains("fixture.stav:"), "{source}{reason}");
+    }
+    assert!(check("struct Other {}\n").is_err());
+}
+
+#[test]
 fn editor_and_host_declarations_agree_on_static_signatures() {
     let good = example(false);
     compiler(Profile::DescriptorV1, &good, "kage.plugin.stav").unwrap();

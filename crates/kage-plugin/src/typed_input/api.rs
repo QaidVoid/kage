@@ -110,6 +110,30 @@ impl Profile {
     }
 }
 
+/// Check generated Stav declarations with the pinned compiler, as the
+/// prelude of an empty document whose root struct is `root`. `name` is what
+/// the reported locations call the declarations. Nothing is evaluated and no
+/// file is read. Only pass text the host generated, because the errors
+/// describe it.
+///
+/// # Errors
+///
+/// Returns every error of the compiler with its line and column, such as a
+/// missing or unknown type, a repeated name or a default of another type.
+pub fn check_declarations(name: &str, declarations: &str, root: &str) -> Result<(), String> {
+    let mut host = Host::new(MemoryLoader::new().with_file("input/entry.stav", ""));
+    host.prelude.push(Source::new(name, declarations));
+    let spec = RootSpec::new(
+        root,
+        vec!["input/entry.stav".into()],
+        vec![ImportRoot::new("input")],
+    );
+    match stav::check(&host, &spec) {
+        Ok(_) => Ok(()),
+        Err(errors) => Err(errors.to_string().trim_end().to_owned()),
+    }
+}
+
 pub(super) fn host(
     role: Role<'_>,
     schema: &str,

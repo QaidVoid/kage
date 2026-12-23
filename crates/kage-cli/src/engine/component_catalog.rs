@@ -38,6 +38,7 @@ use crate::auth::AuthStore;
 use crate::providers::{KnownProvider, known_providers};
 use crate::rpc::{MODES, PLAN_MODE, PermissionMode, offered_modes};
 
+pub(crate) mod reference;
 #[cfg(test)]
 mod tests;
 
@@ -988,18 +989,42 @@ impl Catalog {
         commands: &[CommandSpec],
         items: &[String],
     ) -> Result<(), CatalogError> {
-        let entries = self.components.iter();
-        let names: Vec<String> = entries.map(|entry| entry.id.to_string()).collect();
-        let has = |wanted: &dyn Fn(ComponentId) -> bool| {
-            self.components.iter().any(|component| wanted(component.id))
-        };
         for name in tools.names() {
-            if !has(&|id| matches!(id, ComponentId::Tool(tool) if tool.name() == name)) {
+            if !self.has(|id| matches!(id, ComponentId::Tool(tool) if tool.name() == name)) {
                 return Err(CatalogError::Missing(format!("tool:{name}")));
             }
         }
+        self.check_entries(commands, items)?;
+        for component in &self.components {
+            if let ComponentId::Tool(tool) = component.id
+                && tool.native(tools).is_none()
+            {
+                return Err(CatalogError::Unreachable(component.id));
+            }
+        }
+        Ok(())
+    }
+
+    fn has(&self, wanted: impl Fn(ComponentId) -> bool) -> bool {
+        self.components.iter().any(|component| wanted(component.id))
+    }
+
+    /// The part of [`Self::check`] that needs no registered tool, so it
+    /// cannot tell whether every built-in tool has an entry.
+    ///
+    /// # Errors
+    ///
+    /// The first [`CatalogError`] found, missing entries first.
+    fn check_entries(
+        &self,
+        commands: &[CommandSpec],
+        items: &[String],
+    ) -> Result<(), CatalogError> {
+        let entries = self.components.iter();
+        let names: Vec<String> = entries.map(|entry| entry.id.to_string()).collect();
         for spec in commands {
-            if !has(&|id| matches!(id, ComponentId::Command(c) if std::ptr::eq(c.spec(), spec))) {
+            if !self.has(|id| matches!(id, ComponentId::Command(c) if std::ptr::eq(c.spec(), spec)))
+            {
                 return Err(CatalogError::Missing(format!("command:{}", spec.name)));
             }
         }
@@ -1018,11 +1043,11 @@ impl Catalog {
                 return Err(CatalogError::Duplicate(id));
             }
             let reachable = match id {
-                ComponentId::Tool(tool) => tool.native(tools).is_some(),
                 ComponentId::Command(command) => commands
                     .iter()
                     .any(|spec| std::ptr::eq(spec, command.spec())),
-                ComponentId::Approval
+                ComponentId::Tool(_)
+                | ComponentId::Approval
                 | ComponentId::Persistence
                 | ComponentId::CredentialStore
                 | ComponentId::RecoveryShell => true,

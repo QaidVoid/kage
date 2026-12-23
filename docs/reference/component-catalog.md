@@ -2,9 +2,17 @@
 
 This page describes an internal inventory for people who work on kage
 itself. The catalog lives in `kage-cli`, in
-`crates/kage-cli/src/engine/component_catalog.rs`. No command, client or
-session reads it, and it changes nothing about how kage runs. It is not
-a public API, and nothing can be configured through it.
+`crates/kage-cli/src/engine/component_catalog.rs`. Ordinary sessions,
+clients and documented commands do not read it, and it changes nothing
+about how kage runs. It is not a public API, and nothing can be
+configured through it.
+
+Two generators in this repository read the catalog through an internal
+command of the `kage` binary. `cargo xtask gen-component-docs` writes the
+page of [built-in components](./components.md), which lists every entry
+with the type and the default of its settings.
+`cargo xtask gen-component-prelude` writes the same types and defaults as
+Stav declarations for development. No session loads either file.
 
 An entry describes one item compiled into the host. It holds the item's
 identity, the components it cannot work without, the host services it

@@ -58,6 +58,8 @@ These files are generated and committed. Never edit them by hand. Regenerate the
 - The Lua type definitions `plugins/types/kage.lua`: `cargo xtask gen-lua-types` after changing the plugin API.
 - The model catalog `crates/kage-provider/src/catalog/generated.rs`: `cargo xtask refresh-models`.
 - The man page `man/kage.1`: `cargo build -p kage-cli && ./target/debug/kage gen-manpage --out man/kage.1` after changing CLI flags.
+- The Stav prelude of the built-in components `xtask/fixtures/stav-reference/components.stav`: `cargo xtask gen-component-prelude` after changing a built-in component, its description, its settings, their bounds or their defaults.
+- The reference page of the built-in components `docs/reference/components.md`: `cargo xtask gen-component-docs` after the same changes.
 
 ## Comments and documentation
 
@@ -95,6 +97,8 @@ Add these when the change touches what they cover:
 cargo xtask gen-lua-types --check
 cargo xtask refresh-models --check --source file://xtask/fixtures/catalog.json
 cargo build -p kage-cli && ./target/debug/kage gen-manpage --out man/kage.1 --check
+cargo xtask gen-component-prelude --check
+cargo xtask gen-component-docs --check
 cargo test -p kage-desktop --all-targets
 cargo build --release --target wasm32-unknown-unknown -p kage-desktop --no-default-features
 cargo test --release -p kage-cli --test shared_host -- --ignored

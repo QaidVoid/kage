@@ -75,6 +75,59 @@ pub fn atomic_write_private_entry(target: &Path, content: &[u8]) -> io::Result<(
     write_entry(target, content, WriteMode::PinnedPrivate)
 }
 
+/// Atomically replace the directory entry `target` with a file that holds
+/// `content`, without following a symbolic link there.
+///
+/// An existing file keeps its permissions, and a new one gets the default
+/// permissions of the process. A link that appears after the entry was
+/// inspected is replaced, so its target stays as it is. The directories that
+/// lead to `target` are resolved as usual, so a caller that does not trust
+/// them must pin them first.
+///
+/// # Errors
+///
+/// - The entry exists and is not a regular file, such as a symbolic link.
+/// - I/O failure inspecting the entry, or creating, writing, syncing or
+///   renaming the temp file. The entry is then unchanged.
+pub fn atomic_write_entry(target: &Path, content: &[u8]) -> io::Result<()> {
+    let permissions = match fs::symlink_metadata(target) {
+        Ok(meta) if meta.is_file() => Some(meta.permissions()),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a regular file", target.display()),
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err),
+    };
+    let temp = temp_sibling(target);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let result = fill_entry(file, permissions, content).and_then(|()| replace_file(&temp, target));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+        return result;
+    }
+    #[cfg(unix)]
+    sync_parent_entry(target);
+    Ok(())
+}
+
+fn fill_entry(
+    mut file: fs::File,
+    permissions: Option<fs::Permissions>,
+    content: &[u8],
+) -> io::Result<()> {
+    file.write_all(content)?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
+    file.sync_all()
+}
+
 /// Enforce owner access even when the process umask removes owner bits.
 /// Only use this with a file just created exclusively in a trusted directory.
 ///
@@ -433,6 +486,32 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_write_keeps_the_mode_and_refuses_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("page.md");
+        atomic_write_entry(&file, b"old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write_entry(&file, b"new").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+
+        let link = dir.path().join("link.md");
+        for target in ["page.md", "missing.md"] {
+            symlink(target, &link).unwrap();
+            let err = atomic_write_entry(&link, b"other").unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new(target));
+            fs::remove_file(&link).unwrap();
+        }
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert_eq!(entries(dir.path()), ["page.md"]);
     }
 
     #[cfg(unix)]

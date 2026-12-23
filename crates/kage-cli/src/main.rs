@@ -111,6 +111,7 @@ pub(crate) use providers::{
     validate_providers,
 };
 
+use crate::engine::component_catalog::reference::Artifact;
 use crate::plugins::setup_runtime;
 
 /// The system prompt role when `--system` is not given.
@@ -1229,7 +1230,30 @@ fn subcommand_print_conflict(cli: &Cli) -> Option<ExitCode> {
     })
 }
 
+/// Prints a file generated from the built-in components. `cargo xtask`
+/// asks for it before the command line is parsed, so it is part of no
+/// help, completion or man page and reads nothing of the user's.
+fn print_component_reference(artifact: Artifact) -> ExitCode {
+    let text = match artifact.render() {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("kage: component reference: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    match io::stdout().lock().write_all(text.as_bytes()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("kage: component reference: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    if let Some(artifact) = Artifact::requested(std::env::args_os().skip(1)) {
+        return print_component_reference(artifact);
+    }
     kage_core::build::set_version(env!("KAGE_VERSION"));
     let cli = Cli::parse();
 

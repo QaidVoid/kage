@@ -18,6 +18,10 @@
 //!   re-renders and diffs without writing (the CI drift gate).
 //! * `gen-lua-types`: regenerate `plugins/types/kage.lua`.
 //! * `gen-stav-reference`: regenerate the dormant Stav compiler references.
+//! * `gen-component-prelude`: regenerate the Stav prelude of the built-in
+//!   components, `xtask/fixtures/stav-reference/components.stav`.
+//! * `gen-component-docs`: regenerate their reference page,
+//!   `docs/reference/components.md`.
 //! * `check-ascii`: the ASCII-only source gate.
 
 use std::fmt::Write as _;
@@ -30,7 +34,10 @@ use clap::{Parser, Subcommand};
 use kage_core::{Modalities, Reasoning};
 use kage_provider::catalog::source::{self, SUPPORTED_PROVIDERS, SourceModel, SourceProvider};
 
+use component_reference::Output;
+
 mod ascii;
+mod component_reference;
 mod luatypes;
 mod stav_reference;
 
@@ -65,6 +72,18 @@ enum Command {
     /// Regenerate the dormant Stav compiler references for developers.
     GenStavReference {
         /// Do not write; fail if a committed reference is missing or out of date.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Regenerate the Stav prelude of the built-in components.
+    GenComponentPrelude {
+        /// Fail without writing if the committed prelude is missing or out of date.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Regenerate the reference page of the built-in components.
+    GenComponentDocs {
+        /// Fail without writing if the committed page is missing or out of date.
         #[arg(long)]
         check: bool,
     },
@@ -114,6 +133,8 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Command::GenComponentPrelude { check } => component_reference(Output::Prelude, check),
+        Command::GenComponentDocs { check } => component_reference(Output::Docs, check),
         Command::CheckAscii => match ascii::run() {
             Ok(()) => {
                 eprintln!("xtask: source is ASCII-only");
@@ -124,6 +145,21 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+    }
+}
+
+/// Generate or check one file of the built-in components and report it.
+fn component_reference(output: Output, check: bool) -> ExitCode {
+    match component_reference::run(output, check) {
+        Ok(path) => {
+            let verb = if check { "up to date" } else { "wrote" };
+            eprintln!("xtask: {verb} {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("xtask: {} failed: {e}", output.command());
+            ExitCode::from(1)
+        }
     }
 }
 

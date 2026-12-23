@@ -14,7 +14,10 @@ mod agents;
 mod bus;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the catalog has no active callers until cutover")
+    expect(
+        dead_code,
+        reason = "only the reference generators read the catalog until cutover"
+    )
 )]
 pub(crate) mod component_catalog;
 mod cost;

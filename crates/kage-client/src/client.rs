@@ -29,6 +29,7 @@ use kage_acp_wire::{
 };
 
 use crate::change::Change;
+use crate::display::discard_details;
 use crate::frame::{Frame, RequestId, RpcError};
 use crate::state::{
     DialogAsk, PermissionAsk, PluginUi, QueuedPrompt, Session, State, ToolCallItem, TranscriptItem,
@@ -112,7 +113,9 @@ pub enum PermissionDecision {
 /// What the client is still waiting to hear back about a request.
 #[derive(Debug, Clone, PartialEq)]
 enum Pending {
-    Initialize,
+    /// Holds the request, because the optional capabilities need both
+    /// initialization messages.
+    Initialize(Box<InitializeRequest>),
     NewSession {
         cwd: String,
         external_agent: Option<String>,
@@ -372,14 +375,15 @@ impl Client {
             session.draft = held.draft;
             session.queue = held.queue;
         }
+        let request = InitializeRequest {
+            protocol_version: PROTOCOL_VERSION,
+            client_capabilities,
+            client_info,
+        };
         self.request(
             "initialize",
-            params(&InitializeRequest {
-                protocol_version: PROTOCOL_VERSION,
-                client_capabilities,
-                client_info,
-            }),
-            Pending::Initialize,
+            params(&request),
+            Pending::Initialize(Box::new(request)),
         )
     }
 
@@ -1830,7 +1834,12 @@ impl Client {
                         }
                         Vec::new()
                     }
-                    Ok(note) => self.apply_update(&note.session_id, note.update),
+                    Ok(mut note) => {
+                        if !self.state.display_details {
+                            discard_details(&mut note.update);
+                        }
+                        self.apply_update(&note.session_id, note.update)
+                    }
                     Err(error) => {
                         log::debug!("an unreadable session/update arrived: {error}");
                         vec![Change::Unknown {
@@ -1933,7 +1942,7 @@ impl Client {
             return Vec::new();
         };
         match pending {
-            Pending::Initialize => self.apply_initialize(id, result),
+            Pending::Initialize(request) => self.apply_initialize(id, &request, result),
             Pending::NewSession {
                 cwd,
                 external_agent,
@@ -2054,12 +2063,18 @@ impl Client {
         }
     }
 
-    /// Records what the agent said of itself in its `initialize`
-    /// answer.
-    fn apply_initialize(&mut self, id: u64, result: Value) -> Vec<Change> {
+    /// Records what the agent said of itself in its answer to the
+    /// `initialize` `request`, and what the two agreed on.
+    fn apply_initialize(
+        &mut self,
+        id: u64,
+        request: &InitializeRequest,
+        result: Value,
+    ) -> Vec<Change> {
         match answer::<kage_acp_wire::InitializeResponse>(id, result, "initialize result") {
             Err(failed) => failed,
             Ok(response) => {
+                self.state.display_details = kage_acp_wire::display::negotiate(request, &response);
                 self.state.protocol_version = Some(response.protocol_version);
                 self.state.capabilities = Some(response.agent_capabilities);
                 self.state.agent = response.agent_info;
@@ -2562,8 +2577,11 @@ impl Client {
         session_id: String,
         cursor: Option<u64>,
         lands: bool,
-        page: SessionHistoryResponse,
+        mut page: SessionHistoryResponse,
     ) -> Vec<Change> {
+        if !self.state.display_details {
+            page.updates.iter_mut().for_each(discard_details);
+        }
         let mut changes = Vec::new();
         if let Some(session) = self.state.sessions.get_mut(&session_id)
             && lands

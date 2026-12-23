@@ -85,6 +85,14 @@ pub struct KageClientCapabilities {
         deserialize_with = "crate::services::read_offer"
     )]
     pub services: Option<crate::services::Offer>,
+    /// The client reads typed display details on tool content. Missing
+    /// or incompatible offers do not affect base ACP.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::services::read_offer"
+    )]
+    pub display: Option<crate::display::Offer>,
     /// How tools without a `[permissions]` rule are judged. Unset means
     /// [`UnconfiguredTools::Ask`], the editor default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,6 +297,14 @@ pub struct KageAgentInfo {
         deserialize_with = "crate::services::read_offer"
     )]
     pub services: Option<crate::services::Offer>,
+    /// The agent can add typed display details to tool content. Missing
+    /// or incompatible offers do not affect base ACP.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::services::read_offer"
+    )]
+    pub display: Option<crate::display::Offer>,
     /// The directory a session opened with an empty `cwd` runs in: the
     /// server's working directory. A client that knows no directory of
     /// its own, such as a browser, names its sessions' project by it.
@@ -3328,6 +3344,12 @@ pub struct KageMeta {
     /// the request, the user's answer on the response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Box<QuestionMeta>>,
+    /// Typed display details of the text block that carries this
+    /// `_meta`, sent only to a peer that agreed to them. The value stays
+    /// raw so that a version or kind this build does not know leaves the
+    /// block's text intact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Box<serde_json::Value>>,
 }
 
 /// One question's payload. `prompt` rides the
@@ -3816,6 +3838,7 @@ mod tests {
             meta: Some(ClientMeta {
                 kage: Some(KageClientCapabilities {
                     services: None,
+                    display: None,
                     unconfigured_tools: Some(UnconfiguredTools::Allow),
                     plugin_host: false,
                     attempt_output: false,

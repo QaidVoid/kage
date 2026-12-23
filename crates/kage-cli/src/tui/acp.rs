@@ -2122,6 +2122,7 @@ impl Pump {
             meta: Some(ClientMeta {
                 kage: Some(KageClientCapabilities {
                     services: None,
+                    display: None,
                     // Built-in tools run without asking, like the
                     // engine path of a default configuration.
                     unconfigured_tools: Some(UnconfiguredTools::Allow),
@@ -8425,10 +8426,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn the_bootstrap_advertises_subagents() {
-        let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
-        // A pipe whose read half this test holds: the frames bootstrap
+    /// Bootstraps `pump` and returns the `initialize` message it sent.
+    fn bootstrap_initialize(pump: &mut Pump) -> Value {
+        // A pipe whose read half this helper holds: the frames bootstrap
         // flushes land here instead of the leaked ends.
         let (to_agent, mut from_pump) = crate::tui::pipe::channel_pair();
         let (_, from_agent) = crate::tui::pipe::channel_pair();
@@ -8452,14 +8452,70 @@ mod tests {
             }
             lines.push(String::from_utf8_lossy(&line).to_string());
         }
-        let initialize = lines
+        lines
             .iter()
             .find_map(|line| {
                 serde_json::from_str::<Value>(line.trim())
                     .ok()
                     .filter(|frame| frame["method"] == "initialize")
             })
-            .expect("bootstrap initializes");
+            .expect("bootstrap initializes")
+    }
+
+    /// Bootstraps `pump`, checks that `settings` are all the kage
+    /// settings it asks for, and answers with an agent that offers
+    /// display details.
+    fn assert_bootstrap_without_display_details(pump: &mut Pump, settings: &Value) {
+        let initialize = bootstrap_initialize(pump);
+        assert_eq!(
+            &initialize["params"]["clientCapabilities"]["_meta"]["kage"],
+            settings
+        );
+        pump.store.absorb(Frame::Success {
+            id: RequestId::from_value(&initialize["id"]).unwrap(),
+            result: serde_json::json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {},
+                "_meta": {"kage": {"display": {"version": 1}}},
+            }),
+        });
+        assert!(pump.store.state().capabilities.is_some());
+        assert!(!pump.store.state().display_details);
+    }
+
+    #[test]
+    fn the_bootstrap_does_not_ask_for_display_details() {
+        let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
+        assert_bootstrap_without_display_details(
+            &mut pump,
+            &serde_json::json!({
+                "unconfiguredTools": "allow",
+                "attemptOutput": true,
+                "historyWindow": HISTORY_WINDOW,
+            }),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_bootstrap_of_a_plugin_host_does_not_ask_for_display_details() {
+        let (mut pump, _app, dir) = hosted_pump();
+        assert_bootstrap_without_display_details(
+            &mut pump,
+            &serde_json::json!({
+                "unconfiguredTools": "allow",
+                "pluginHost": true,
+                "attemptOutput": true,
+                "historyWindow": HISTORY_WINDOW,
+            }),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_bootstrap_advertises_subagents() {
+        let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
+        let initialize = bootstrap_initialize(&mut pump);
         assert_eq!(
             initialize["params"]["clientCapabilities"]["subagents"],
             serde_json::json!({})

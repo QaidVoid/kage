@@ -11,6 +11,7 @@ pub mod catalog_url;
 pub mod config;
 pub mod config_edit;
 pub mod cost_status;
+pub mod display;
 pub mod environment;
 pub mod error;
 pub mod event;

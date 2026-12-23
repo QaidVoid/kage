@@ -16,7 +16,9 @@ use kage_acp_wire::{
     SubagentSessionCapabilities, SubagentState, SubagentSwarm, SwarmMeta, ToolCallContent,
     ToolCallLocation, ToolCallStatus, ToolCallUpdate, ToolKind, TurnReason, UsageTokens,
 };
+use kage_core::display::Display;
 
+use crate::display::decode;
 use crate::frame::RequestId;
 
 /// What the client knows after the frames it handled.
@@ -36,6 +38,9 @@ pub struct State {
     pub agent_defaults: Vec<kage_acp_wire::SessionConfigOption>,
     /// Whether the current host advertised external session creation.
     pub external_sessions: bool,
+    /// Whether both peers agreed at `initialize` to exchange typed
+    /// display details on tool content.
+    pub display_details: bool,
     /// The sessions this connection holds or hears updates for, by id.
     pub sessions: BTreeMap<String, Session>,
     /// The recorded sessions a `session/list` answered with, in page
@@ -57,6 +62,19 @@ impl State {
     #[must_use]
     pub fn steer_available(&self) -> bool {
         self.capabilities.as_ref().is_some_and(|caps| caps.steer)
+    }
+
+    /// What `call`, one of this connection's tool calls, has to show, one
+    /// entry per content block with text. The texts are those
+    /// [`ToolCallItem::text`] joins. Details are present only when the
+    /// peers had agreed to them before the content arrived and this build
+    /// can read them.
+    #[must_use]
+    pub fn displays(&self, call: &ToolCallItem) -> Vec<Display> {
+        call.content
+            .iter()
+            .filter_map(|content| decode(content, self.display_details))
+            .collect()
     }
 
     /// The open or heard-from session `id`.

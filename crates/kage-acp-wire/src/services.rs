@@ -1,9 +1,12 @@
 //! Optional native host services. Both initialization messages must opt in.
 //! These records are separate from legacy script, callback and option calls.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::{InitializeRequest, InitializeResponse, PROTOCOL_VERSION};
+use crate::{
+    InitializeRequest, InitializeResponse, KageAgentInfo, KageClientCapabilities, PROTOCOL_VERSION,
+};
 
 /// One side's advertised version and independent capabilities.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -26,12 +29,32 @@ pub struct Offer {
 }
 
 /// Treat malformed optional metadata as unsupported, without failing ACP.
-pub(crate) fn read_offer<'de, D: Deserializer<'de>>(de: D) -> Result<Option<Offer>, D::Error> {
+pub(crate) fn read_offer<'de, D, T>(de: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
     let raw = serde_json::Value::deserialize(de)?;
     if !raw.is_object() {
         return Ok(None);
     }
     Ok(serde_json::from_value(raw).ok())
+}
+
+/// The kage facts both endpoints sent, when they agreed on a base ACP
+/// version this crate implements. Optional features need both.
+pub(crate) fn kage_peers<'a>(
+    request: &'a InitializeRequest,
+    response: &'a InitializeResponse,
+) -> Option<(&'a KageClientCapabilities, &'a KageAgentInfo)> {
+    if response.protocol_version != PROTOCOL_VERSION
+        || request.protocol_version < response.protocol_version
+    {
+        return None;
+    }
+    let client = request.client_capabilities.meta.as_ref()?.kage.as_ref()?;
+    let agent = response.meta.as_ref()?.kage.as_ref()?;
+    Some((client, agent))
 }
 
 /// Features agreed by the two endpoints. This cannot grant access to any
@@ -47,27 +70,12 @@ pub struct Negotiated {
 /// the optional services disabled. Legacy plugin hosting alone grants none.
 #[must_use]
 pub fn negotiate(request: &InitializeRequest, response: &InitializeResponse) -> Negotiated {
-    let client = &request.client_capabilities;
-    let pair = client
-        .meta
-        .as_ref()
-        .and_then(|m| m.kage.as_ref())
-        .and_then(|m| m.services)
-        .zip(
-            response
-                .meta
-                .as_ref()
-                .and_then(|m| m.kage.as_ref())
-                .and_then(|m| m.services),
-        );
+    let pair = kage_peers(request, response)
+        .and_then(|(client, agent)| client.services.zip(agent.services));
     let Some((a, b)) = pair else {
         return Negotiated::default();
     };
-    if a.schema != 1
-        || b.schema != 1
-        || response.protocol_version != PROTOCOL_VERSION
-        || request.protocol_version < response.protocol_version
-    {
+    if a.schema != 1 || b.schema != 1 {
         return Negotiated::default();
     }
     let descriptor = a.descriptor == 1 && b.descriptor == 1;
@@ -80,7 +88,7 @@ pub fn negotiate(request: &InitializeRequest, response: &InitializeResponse) -> 
             descriptor: u32::from(descriptor),
             handlers,
         },
-        client_host: handlers && client.hosts_plugins(),
+        client_host: handlers && request.client_capabilities.hosts_plugins(),
     }
 }
 

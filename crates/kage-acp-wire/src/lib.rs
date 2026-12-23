@@ -9,6 +9,7 @@
 //!
 //! The types live in [`schema`] and are re-exported at the crate root.
 
+pub mod display;
 pub mod schema;
 pub mod services;
 

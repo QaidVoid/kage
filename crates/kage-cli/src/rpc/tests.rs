@@ -2070,6 +2070,62 @@ fn initialize_advertises_image_audio_and_embedded_context() {
 }
 
 #[test]
+fn a_client_that_offers_display_details_still_gets_plain_tool_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+    let path = dir.path().display().to_string();
+    let h = serve(
+        vec![
+            tool_turn("call_ls", "ls", serde_json::json!({ "path": path })),
+            text_turn("done"),
+        ],
+        dir.path(),
+        sessions.path(),
+    );
+    let params = serde_json::json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "clientCapabilities": {"_meta": {"kage": {"display": {"version": 1}}}},
+    });
+    let init = h.client.request("initialize", params).unwrap();
+    assert!(init["_meta"]["kage"].is_object());
+    assert_eq!(init["_meta"]["kage"].get("display"), None);
+
+    let prompt_end = prompt_async(&h.client, &h.session, "go");
+    let mut updates = Vec::new();
+    let (ask, _) = until_ask(&h.inbox, &mut updates);
+    allow(&h.client, &ask);
+    let response = prompt_end.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(response["stopReason"], "end_turn");
+    updates.extend(drain(&h.inbox));
+    let ended = updates
+        .iter()
+        .map(|params| &params["update"])
+        .find(|update| update["toolCallId"] == "call_ls" && update["status"] == "completed")
+        .expect("the call completed");
+    assert_eq!(
+        ended["content"],
+        serde_json::json!([{
+            "type": "content",
+            "content": {"type": "text", "text": "f a.txt"},
+        }])
+    );
+    let requests = h.mock.requests();
+    let told: Vec<&str> = requests
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            Content::ToolResultBlock { output, .. } => Some(output.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, ["f a.txt"], "the model reads the same text");
+}
+
+#[test]
 fn prompt_blocks_reach_the_engine_as_content() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(vec![text_turn("ok")], dir.path(), dir.path());

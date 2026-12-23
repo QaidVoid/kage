@@ -1128,6 +1128,7 @@ impl Store {
                 meta: Some(kage_client::wire::ClientMeta {
                     kage: Some(kage_client::wire::KageClientCapabilities {
                         services: None,
+                        display: None,
                         unconfigured_tools: Some(kage_client::wire::UnconfiguredTools::Allow),
                         plugin_host: false,
                         attempt_output: true,
@@ -3215,6 +3216,40 @@ mod tests {
             params["clientCapabilities"]["_meta"]["kage"]["attemptOutput"],
             true
         );
+    }
+
+    #[test]
+    fn handshake_does_not_ask_for_display_details() {
+        let mut store = Store::new("/w", false);
+        store.handshake(false);
+        let (id, params) = store
+            .take_outgoing()
+            .into_iter()
+            .find_map(|frame| match frame {
+                Frame::Request { id, method, params } if method == "initialize" => {
+                    Some((id, params))
+                }
+                _ => None,
+            })
+            .expect("initialize was sent");
+        assert_eq!(
+            params["clientCapabilities"]["_meta"]["kage"],
+            serde_json::json!({
+                "unconfiguredTools": "allow",
+                "attemptOutput": true,
+                "historyWindow": super::HISTORY_WINDOW,
+            })
+        );
+        store.absorb(Frame::Success {
+            id,
+            result: serde_json::json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {},
+                "_meta": {"kage": {"display": {"version": 1}}},
+            }),
+        });
+        assert!(store.state().capabilities.is_some());
+        assert!(!store.state().display_details);
     }
 
     /// Every store method that queues a frame leaves exactly its

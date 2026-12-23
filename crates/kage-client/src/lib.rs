@@ -22,6 +22,7 @@
 pub mod agent_text;
 mod change;
 mod client;
+pub mod display;
 mod frame;
 mod state;
 

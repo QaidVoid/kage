@@ -36,6 +36,8 @@ pub(crate) mod client_plugins;
 pub(crate) mod config_set;
 mod content;
 mod directory;
+#[cfg(test)]
+mod display;
 // Retained for future transport work, but external session creation is disabled.
 #[allow(dead_code)]
 mod external;
@@ -1213,6 +1215,7 @@ impl Agent for CliAcpAgent {
             meta: Some(AgentMeta {
                 kage: Some(KageAgentInfo {
                     services: None,
+                    display: None,
                     cwd: std::env::current_dir()
                         .ok()
                         .map(|dir| dir.display().to_string()),

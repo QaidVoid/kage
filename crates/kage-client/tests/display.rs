@@ -4,10 +4,13 @@
 //! as a transport would hand it over.
 
 use kage_acp_wire::display::{Offer, VERSION};
-use kage_acp_wire::{ClientCapabilities, ClientMeta, KageClientCapabilities};
+use kage_acp_wire::{
+    ClientCapabilities, ClientMeta, ContentBlock, KageClientCapabilities, TurnReason,
+};
 use kage_client::display::encode;
 use kage_client::{Change, Client, Frame, ToolCallItem, TranscriptItem};
 use kage_core::display::{Body, Details, Display, Facts, ListItem};
+use kage_core::message::ShellRun;
 use serde_json::{Value, json};
 
 const TEXT: &str = "one\n  two\t\u{2713}\n";
@@ -326,6 +329,381 @@ fn history_pages_keep_only_details_that_were_agreed_to() {
             assert_eq!(shown(&client, "latest"), [plain(TEXT)]);
         }
     }
+}
+
+/// The text and the encoded details of everything `item` shows. Each
+/// record is read back first, as a client that received it would.
+fn item_shows(client: &Client, item: &TranscriptItem) -> Vec<(String, Value)> {
+    client
+        .state()
+        .transcript_displays(item)
+        .into_iter()
+        .map(|display| {
+            let details = display.details.unwrap();
+            assert_eq!(
+                Details::from_record(&details.to_record()).as_ref(),
+                Some(&details)
+            );
+            (display.text, serde_json::to_value(details).unwrap())
+        })
+        .collect()
+}
+
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUg==";
+
+/// Delivers a prompt of every block type and one of every other update
+/// that adds to the transcript.
+fn converse(client: &mut Client) {
+    let prompt = [
+        json!({"type": "text", "text": TEXT}),
+        json!({"type": "image", "data": PNG, "mimeType": "image/png"}),
+        json!({"type": "audio", "data": "SUQz", "mimeType": "audio/mpeg"}),
+        json!({"type": "resource_link", "uri": "https://example.invalid/a", "name": "a"}),
+        json!({"type": "resource", "resource": {"uri": "test://a", "text": " held\n"}}),
+        json!({"type": "resource", "resource": {"uri": "test://b", "blob": "aGk="}}),
+        json!({"type": "hologram", "beams": 3}),
+    ];
+    for content in prompt {
+        notify(
+            client,
+            &json!({"sessionUpdate": "user_message_chunk", "content": content}),
+        );
+    }
+    for update in [
+        json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "hm\n"},
+            "_meta": {"kage": {"durationMs": 40}},
+        }),
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": TEXT},
+        }),
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "image", "data": "aGVsbG8gd29ybGQ=", "mimeType": "image/png"},
+        }),
+        tool_call("c1", &detailed_content()),
+        json!({
+            "sessionUpdate": "plan",
+            "entries": [{"content": "Build", "priority": "medium", "status": "in_progress"}],
+        }),
+        json!({"sessionUpdate": "_kage/notice", "tone": "warn", "text": "careful"}),
+        json!({
+            "sessionUpdate": "_kage/compaction",
+            "phase": "complete",
+            "kept": 2,
+            "summarized": 5,
+            "before": 900,
+            "summary": " Earlier.\n",
+        }),
+        json!({"sessionUpdate": "_kage/turn", "phase": "end", "tookMs": 70}),
+    ] {
+        notify(client, &update);
+    }
+}
+
+#[test]
+fn every_transcript_item_shows_its_exact_text_with_details() {
+    let mut client = capable();
+    converse(&mut client);
+    let items = &client.state().sessions["s1"].items;
+    let kinds: Vec<&str> = items.iter().map(kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            "user",
+            "thinking",
+            "assistant",
+            "media",
+            "tool call",
+            "plan",
+            "notice",
+            "compaction",
+            "turn end",
+        ]
+    );
+    let shown: Vec<Value> = items
+        .iter()
+        .flat_map(|item| item_shows(&client, item))
+        .map(|(text, details)| json!([text, details["facts"], details["body"]]))
+        .collect();
+    let list = json!({"kind": "list", "items": [{"text": "one"}]});
+    let markdown = json!({"kind": "text", "language": "markdown"});
+    let image = json!({"kind": "image", "mime": "image/png", "data": PNG});
+    let tasks = json!({
+        "kind": "table",
+        "columns": ["status", "task"],
+        "rows": [["in progress", "Build"]],
+    });
+    let compacted = json!({
+        "title": "Compacted context",
+        "counts": [
+            {"label": "summarized", "value": 5},
+            {"label": "kept", "value": 2},
+            {"label": "tokens before", "value": 900},
+        ],
+    });
+    let ms = |ms: u64| json!([{"label": "ms", "value": ms}]);
+    let warning = json!([{"label": "warning", "tone": "warning"}]);
+    let text = json!({"kind": "text"});
+    assert_eq!(
+        json!(shown),
+        json!([
+            [TEXT, {}, text],
+            ["[image/png]", {}, image],
+            ["[audio/mpeg]", {}, text],
+            ["hm\n", {"title": "Thinking", "counts": ms(40)}, text],
+            [TEXT, {}, markdown],
+            ["[image/png]", {}, text],
+            [TEXT, {"title": "Items"}, list],
+            ["in progress: Build", {"title": "Plan"}, tasks],
+            ["careful", {"badges": warning}, text],
+            ["Compacted older turns, kept 2, summarized 5", compacted, text],
+            ["Turn ended", {"counts": ms(70)}, text],
+        ])
+    );
+}
+
+fn kind(item: &TranscriptItem) -> &'static str {
+    match item {
+        TranscriptItem::User { .. } => "user",
+        TranscriptItem::Assistant { .. } => "assistant",
+        TranscriptItem::Media { .. } => "media",
+        TranscriptItem::Thinking { .. } => "thinking",
+        TranscriptItem::ToolCall(_) => "tool call",
+        TranscriptItem::TurnEnd { .. } => "turn end",
+        TranscriptItem::Notice { .. } => "notice",
+        TranscriptItem::Compaction { .. } => "compaction",
+        TranscriptItem::Plan { .. } => "plan",
+        TranscriptItem::Decision { .. } => "decision",
+    }
+}
+
+#[test]
+fn a_decision_shows_the_answer_and_not_what_it_allows() {
+    let decision = |allowed| TranscriptItem::Decision {
+        subject: "Shell".into(),
+        label: "Reject".into(),
+        allowed,
+        feedback: Some("use make".into()),
+    };
+    let client = capable();
+    let shown = item_shows(&client, &decision(false));
+    assert_eq!(
+        shown,
+        [(
+            "Shell: Reject\nuse make".to_owned(),
+            json!({
+                "facts": {},
+                "body": {"kind": "key_value", "entries": [
+                    {"key": "request", "value": "Shell"},
+                    {"key": "answer", "value": "Reject"},
+                    {"key": "feedback", "value": "use make"},
+                ]},
+            }),
+        )]
+    );
+    assert_eq!(item_shows(&client, &decision(true)), shown);
+}
+
+#[test]
+fn a_prompt_that_carries_a_command_or_a_report_says_how_it_ended() {
+    let client = capable();
+    let facts = |text: &str, steered| {
+        let item = TranscriptItem::User {
+            content: vec![ContentBlock::text(text)],
+            steered,
+        };
+        let mut shown = item_shows(&client, &item);
+        assert_eq!(shown.len(), 1);
+        let (canonical, mut details) = shown.remove(0);
+        assert_eq!(canonical, text);
+        (
+            details["body"]["kind"].take(),
+            details["facts"]["exit"].take(),
+            details["facts"]["badges"].take(),
+        )
+    };
+    let run = |exit_code, output: &str| {
+        ShellRun {
+            command: "make".into(),
+            exit_code,
+            output: output.into(),
+        }
+        .to_text()
+    };
+    assert_eq!(
+        facts(&run(Some(2), "no rule"), false),
+        (
+            json!("run"),
+            json!({"state": "exited", "code": 2}),
+            Value::Null
+        )
+    );
+    assert_eq!(
+        facts(&run(None, "partly\ncancelled"), false),
+        (
+            json!("run"),
+            Value::Null,
+            json!([{"label": "ended by a signal", "tone": "error"}])
+        ),
+        "the last line of the output is not how the command ended"
+    );
+    let report = "<agent name=\"explore\" session=\"01K62W8Q3T9V5M2C7X4B1N0R6S\" \
+                  state=\"completed\">\nFound it.\n</agent>";
+    assert_eq!(
+        facts(report, true),
+        (
+            json!("key_value"),
+            Value::Null,
+            json!([
+                {"label": "completed", "tone": "success"},
+                {"label": "steered", "tone": "neutral"},
+            ])
+        )
+    );
+    let failed = report.replace("completed", "failed");
+    assert_eq!(
+        facts(&format!("{report}\n\n{failed}"), false),
+        (json!("text"), Value::Null, Value::Null),
+        "two reports have no single outcome"
+    );
+}
+
+#[test]
+fn an_attachment_of_a_prompt_stays_out_of_what_the_user_said() {
+    let client = capable();
+    let held = "private attachment contents";
+    let framed = kage_core::resource_block::render("test://a", None, None, held);
+    let live = json!({"type": "resource", "resource": {"uri": "test://a", "text": held}});
+    let recorded = json!({"type": "text", "text": framed});
+    let link = json!({"type": "resource_link", "uri": "file:///a", "name": "a"});
+    for attached in [live, recorded, link] {
+        let content = json!([
+            {"type": "text", "text": "review this"},
+            attached,
+            {"type": "image", "data": PNG, "mimeType": "image/png"},
+        ]);
+        let item = TranscriptItem::User {
+            content: serde_json::from_value(content).unwrap(),
+            steered: false,
+        };
+        let texts: Vec<String> = item_shows(&client, &item)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(texts, ["review this", "[image/png]"], "{attached}");
+    }
+}
+
+#[test]
+fn a_turn_that_goes_on_with_tool_calls_has_not_ended() {
+    let client = capable();
+    let texts = |reason| -> Vec<String> {
+        let item = TranscriptItem::TurnEnd {
+            reason,
+            at: None,
+            took_ms: Some(70),
+        };
+        let shown = item_shows(&client, &item).into_iter();
+        shown.map(|(text, _)| text).collect()
+    };
+    assert!(texts(Some(TurnReason::ToolCalls)).is_empty());
+    assert_eq!(texts(Some(TurnReason::NoToolCalls)), ["Turn ended"]);
+    assert_eq!(texts(None), ["Turn ended"]);
+}
+
+#[test]
+fn a_compaction_shows_the_counts_it_reported_and_not_its_summary() {
+    let client = capable();
+    let shown = |kept, before, after, summarized| {
+        let item = TranscriptItem::Compaction {
+            kept,
+            before,
+            after,
+            summarized,
+            summary: Some("for the model".into()),
+        };
+        let (text, details) = item_shows(&client, &item).remove(0);
+        assert_eq!(details["body"], json!({"kind": "text"}));
+        let counts: Vec<(String, u64)> = details["facts"]["counts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|count| {
+                let label = count["label"].as_str().unwrap().to_owned();
+                (label, count["value"].as_u64().unwrap())
+            })
+            .collect();
+        (text, counts)
+    };
+    let count = |label: &str, value: u64| (label.to_owned(), value);
+    assert_eq!(
+        shown(4, None, None, None),
+        (
+            "Compacted older turns, kept 4".to_owned(),
+            vec![count("kept", 4)]
+        )
+    );
+    assert_eq!(
+        shown(0, None, Some(100), Some(5)),
+        (
+            "Compacted older turns, kept 0, summarized 5".to_owned(),
+            vec![
+                count("summarized", 5),
+                count("kept", 0),
+                count("tokens after", 100)
+            ]
+        )
+    );
+    assert_eq!(
+        shown(0, Some(900), Some(100), None),
+        (
+            "Compacted older turns, kept 0 (900 to 100 tokens)".to_owned(),
+            vec![count("tokens before", 900), count("tokens after", 100)]
+        ),
+        "an unreported number is not a count"
+    );
+}
+
+#[test]
+fn a_call_without_details_shows_its_text_and_what_the_call_says() {
+    let mut client = connected(None, &json!({}));
+    notify(
+        &mut client,
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c1",
+            "title": "Read",
+            "locations": [{"path": "/w/a.rs", "line": 3}],
+        }),
+    );
+    let mut facts = json!({
+        "title": "Read",
+        "target": {"kind": "path", "path": "/w/a.rs", "line": 3},
+    });
+    let item = |client: &Client| TranscriptItem::ToolCall(call(client, "c1").clone());
+    let details = |facts: &Value| json!({"facts": facts, "body": {"kind": "text"}});
+    assert_eq!(
+        item_shows(&client, &item(&client)),
+        [("Read".to_owned(), details(&facts))]
+    );
+
+    notify(
+        &mut client,
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "failed",
+            "content": [detailed_content()],
+        }),
+    );
+    facts["badges"] = json!([{"label": "failed", "tone": "error"}]);
+    assert_eq!(
+        item_shows(&client, &item(&client)),
+        [(TEXT.to_owned(), details(&facts))]
+    );
 }
 
 #[test]

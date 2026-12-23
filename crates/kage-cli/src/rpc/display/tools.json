@@ -1,0 +1,496 @@
+[
+  {
+    "name": "read",
+    "input": {"path": "src/main.rs", "start_line": 2},
+    "output": {"text": "fn main() {\n\tgo();\n}\n", "is_error": false},
+    "details": {
+      "facts": {"title": "read", "target": {"kind": "path", "path": "src/main.rs", "line": 2}},
+      "body": {"kind": "text"}
+    }
+  },
+  {
+    "name": "write",
+    "input": {"path": "notes.txt", "content": "hello\n"},
+    "output": {
+      "text": "wrote 6 bytes to notes.txt",
+      "is_error": false,
+      "structured": {"path": "notes.txt", "bytes": 6}
+    },
+    "details": {
+      "facts": {
+        "title": "write",
+        "target": {"kind": "path", "path": "notes.txt"},
+        "counts": [{"label": "bytes", "value": 6}]
+      },
+      "body": {
+        "kind": "key_value",
+        "entries": [{"key": "path", "value": "notes.txt"}, {"key": "bytes", "value": "6"}]
+      }
+    }
+  },
+  {
+    "name": "edit",
+    "input": {"path": "src/a.rs", "old_str": "two", "new_str": "2"},
+    "output": {
+      "text": "edited src/a.rs (1 change)",
+      "is_error": false,
+      "structured": {
+        "path": "src/a.rs",
+        "replacements": 1,
+        "diff": "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -4,3 +4,3 @@\n one\n-two\n+2\n three\n"
+      }
+    },
+    "details": {
+      "facts": {
+        "title": "edit",
+        "target": {"kind": "path", "path": "src/a.rs"},
+        "counts": [
+          {"label": "changes", "value": 1},
+          {"label": "lines added", "value": 1},
+          {"label": "lines removed", "value": 1}
+        ]
+      },
+      "body": {
+        "kind": "diff",
+        "files": [
+          {
+            "path": "src/a.rs",
+            "hunks": [
+              {
+                "oldStart": 4,
+                "newStart": 4,
+                "lines": [
+                  {"change": "context", "text": "one"},
+                  {"change": "removed", "text": "two"},
+                  {"change": "added", "text": "2"},
+                  {"change": "context", "text": "three"}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "shell",
+    "input": {"command": "make"},
+    "output": {
+      "text": "stdout:\nbuilt\n\nexit: 0",
+      "is_error": false,
+      "structured": {
+        "exit_code": 0,
+        "stdout_truncated": false,
+        "stderr_truncated": false,
+        "cwd": "/w"
+      }
+    },
+    "details": {
+      "facts": {"title": "shell", "exit": {"state": "exited", "code": 0}},
+      "body": {"kind": "run", "command": "make", "cwd": "/w"}
+    }
+  },
+  {
+    "name": "shell",
+    "input": {"command": "make all"},
+    "output": {
+      "text": "stderr:\nno rule\n\nexit: 2",
+      "is_error": true,
+      "structured": {
+        "exit_code": 2,
+        "stdout_truncated": true,
+        "stderr_truncated": false,
+        "cwd": "/w"
+      }
+    },
+    "details": {
+      "facts": {
+        "title": "shell",
+        "badges": [
+          {"label": "truncated", "tone": "warning"},
+          {"label": "failed", "tone": "error"}
+        ],
+        "exit": {"state": "exited", "code": 2}
+      },
+      "body": {"kind": "run", "command": "make all", "cwd": "/w"}
+    }
+  },
+  {
+    "name": "grep",
+    "input": {"pattern": "let", "path": "src"},
+    "output": {
+      "text": "main.rs:2:let x = 1;\nsub/a.rs:7:  let y: u8 = 2;\n(2 matches)\n",
+      "is_error": false,
+      "structured": {"pattern": "let", "matches": 2, "truncated": false}
+    },
+    "details": {
+      "facts": {
+        "title": "grep",
+        "target": {"kind": "path", "path": "src"},
+        "counts": [{"label": "matches", "value": 2}]
+      },
+      "body": {
+        "kind": "list",
+        "items": [
+          {
+            "text": "let x = 1;",
+            "target": {"kind": "path", "path": "src/main.rs", "line": 2}
+          },
+          {
+            "text": "  let y: u8 = 2;",
+            "target": {"kind": "path", "path": "src/sub/a.rs", "line": 7}
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "find",
+    "input": {"pattern": "*.rs"},
+    "output": {
+      "text": "main.rs\nsub/a.rs",
+      "is_error": false,
+      "structured": {"pattern": "*.rs", "matches": 2, "truncated": false}
+    },
+    "details": {
+      "facts": {"title": "find", "counts": [{"label": "matches", "value": 2}]},
+      "body": {
+        "kind": "list",
+        "items": [
+          {"text": "main.rs", "target": {"kind": "path", "path": "main.rs"}},
+          {"text": "sub/a.rs", "target": {"kind": "path", "path": "sub/a.rs"}}
+        ]
+      }
+    }
+  },
+  {
+    "name": "ls",
+    "input": {"path": "src"},
+    "output": {
+      "text": "d sub\nf my file.rs",
+      "is_error": false,
+      "structured": {"count": 2, "truncated": false}
+    },
+    "details": {
+      "facts": {
+        "title": "ls",
+        "target": {"kind": "path", "path": "src"},
+        "counts": [{"label": "entries", "value": 2}]
+      },
+      "body": {
+        "kind": "table",
+        "columns": ["kind", "name"],
+        "rows": [["directory", "sub"], ["file", "my file.rs"]]
+      }
+    }
+  },
+  {
+    "name": "web_fetch",
+    "input": {"url": "https://example.invalid/a"},
+    "output": {
+      "text": "Moved here.\n",
+      "is_error": false,
+      "structured": {
+        "url": "https://example.invalid/b",
+        "status": 200,
+        "content_type": "text/plain",
+        "truncated": false
+      }
+    },
+    "details": {
+      "facts": {
+        "title": "web_fetch",
+        "target": {"kind": "url", "url": "https://example.invalid/b"},
+        "badges": [{"label": "HTTP 200", "tone": "neutral"}]
+      },
+      "body": {"kind": "text"}
+    }
+  },
+  {
+    "name": "web_search",
+    "input": {"query": "one"},
+    "output": {
+      "text": "1. One\n   https://example.invalid/1\n   First.\n2. Two\n   https://example.invalid/2",
+      "is_error": false,
+      "structured": {
+        "query": "one",
+        "results": [
+          {"title": "One", "url": "https://example.invalid/1", "snippet": "First."},
+          {"title": "Two", "url": "https://example.invalid/2", "snippet": ""}
+        ]
+      }
+    },
+    "details": {
+      "facts": {"title": "web_search", "counts": [{"label": "results", "value": 2}]},
+      "body": {
+        "kind": "list",
+        "items": [
+          {
+            "text": "One\nFirst.",
+            "target": {"kind": "url", "url": "https://example.invalid/1"}
+          },
+          {"text": "Two", "target": {"kind": "url", "url": "https://example.invalid/2"}}
+        ]
+      }
+    }
+  },
+  {
+    "name": "todo_list",
+    "input": {
+      "todos": [
+        {"title": "Plan", "status": "done"},
+        {"title": "Build", "status": "in_progress"},
+        {"title": "Test", "status": "pending"}
+      ]
+    },
+    "output": {
+      "text": "Todo list updated.\nCurrent todo list:\n  [x] Plan\n  [~] Build\n  [ ] Test",
+      "is_error": false,
+      "structured": [
+        {"title": "Plan", "status": "done"},
+        {"title": "Build", "status": "in_progress"},
+        {"title": "Test", "status": "pending"}
+      ]
+    },
+    "details": {
+      "facts": {
+        "title": "todo_list",
+        "counts": [{"label": "tasks", "value": 3}, {"label": "done", "value": 1}]
+      },
+      "body": {
+        "kind": "table",
+        "columns": ["status", "task"],
+        "rows": [["done", "Plan"], ["in progress", "Build"], ["pending", "Test"]]
+      }
+    }
+  },
+  {
+    "name": "agent",
+    "input": {"description": "Look around", "prompt": "Find the entry point."},
+    "output": {
+      "text": "<agent name=\"explore\" session=\"01K62W8Q3T9V5M2C7X4B1N0R6S\" state=\"completed\" model=\"mock/m\" tools=\"2\" in=\"10\" out=\"5\">\nIt is main.\n</agent>",
+      "is_error": false
+    },
+    "details": {
+      "facts": {
+        "title": "agent",
+        "counts": [
+          {"label": "tool calls", "value": 2},
+          {"label": "input tokens", "value": 10},
+          {"label": "output tokens", "value": 5}
+        ],
+        "badges": [{"label": "completed", "tone": "success"}]
+      },
+      "body": {
+        "kind": "key_value",
+        "entries": [
+          {"key": "agent", "value": "explore"},
+          {"key": "model", "value": "mock/m"},
+          {"key": "report", "value": "It is main."}
+        ]
+      }
+    }
+  },
+  {
+    "name": "agent",
+    "input": {"description": "Look again", "prompt": "Find the tests."},
+    "output": {
+      "text": "<agent name=\"explore\" session=\"01K62W8Q3T9V5M2C7X4B1N0R6S\" state=\"failed\">\nGave up.\n</agent>",
+      "is_error": true
+    },
+    "details": {
+      "facts": {"title": "agent", "badges": [{"label": "failed", "tone": "error"}]},
+      "body": {
+        "kind": "key_value",
+        "entries": [
+          {"key": "agent", "value": "explore"},
+          {"key": "report", "value": "Gave up."}
+        ]
+      }
+    }
+  },
+  {
+    "name": "swarm",
+    "input": {
+      "description": "fix things",
+      "items": ["a & b", "c"],
+      "prompt_template": "Fix {{item}}."
+    },
+    "output": {
+      "text": "completed: 1, failed: 1, cancelled: 0\n<swarm description=\"fix things\" item=\"a &amp; b\">\n<agent name=\"general\" session=\"01K62W8Q3T9V5M2C7X4B1N0R6S\" state=\"completed\">\nDone.\nTwice.\n</agent>\n</swarm>\n<swarm description=\"fix things\" item=\"c\">\n<agent name=\"general\" session=\"01K62W8Q3T9V5M2C7X4B1N0R6T\" state=\"failed\">\nBroke.\n</agent>\n</swarm>\n[hint: some children did not complete. Call swarm again with resume, mapping their session ids above to a follow-up prompt.]",
+      "is_error": false
+    },
+    "details": {
+      "facts": {
+        "title": "swarm",
+        "counts": [
+          {"label": "completed", "value": 1},
+          {"label": "failed", "value": 1},
+          {"label": "cancelled", "value": 0}
+        ]
+      },
+      "body": {
+        "kind": "table",
+        "columns": ["item", "agent", "state", "report"],
+        "rows": [
+          ["a & b", "general", "completed", "Done.\nTwice."],
+          ["c", "general", "failed", "Broke."]
+        ]
+      }
+    }
+  },
+  {
+    "name": "send_message",
+    "input": {"to": "01K62W8Q3T9V5M2C7X4B1N0R6S", "text": "Look at main."},
+    "output": {
+      "text": "Delivered to session 01K62W8Q3T9V5M2C7X4B1N0R6S. It reads the message when it starts.",
+      "is_error": false
+    },
+    "details": {"facts": {"title": "send_message"}, "body": {"kind": "text"}}
+  },
+  {
+    "name": "ask_user_question",
+    "input": {
+      "questions": [
+        {
+          "header": "Store",
+          "question": "Where should it live?",
+          "options": [
+            {"label": "Disk", "description": "A file."},
+            {"label": "Memory", "description": "Nothing kept."}
+          ]
+        },
+        {
+          "header": "Name",
+          "question": "What is it called?",
+          "options": [
+            {"label": "cache", "description": "Short."},
+            {"label": "store", "description": "Plain."}
+          ]
+        }
+      ]
+    },
+    "output": {
+      "text": "The user answered:\n- Where should it live?: Disk\n- What is it called?: cache",
+      "is_error": false
+    },
+    "details": {
+      "facts": {"title": "ask_user_question"},
+      "body": {
+        "kind": "key_value",
+        "entries": [
+          {"key": "Where should it live?", "value": "Disk"},
+          {"key": "What is it called?", "value": "cache"}
+        ]
+      }
+    }
+  },
+  {
+    "name": "exit_plan",
+    "input": {"plan": "1. Build."},
+    "output": {
+      "text": "The user approved the plan. Plan mode is off: carry out the plan now.",
+      "is_error": false
+    },
+    "details": {"facts": {"title": "exit_plan"}, "body": {"kind": "text"}}
+  },
+  {
+    "name": "generate_image",
+    "input": {"prompt": "a dot", "path": "art"},
+    "output": {
+      "text": "Generated an image (image/png, 16 B). It comes with this result, and the user sees it. Saved as art/dot.png.",
+      "is_error": false,
+      "structured": {"model": "mock/draw", "note": null, "path": "/w/art/dot.png"},
+      "media": [{"mime": "image/png", "data": "iVBORw0KGgoAAAANSUhEUg=="}]
+    },
+    "details": {
+      "facts": {
+        "title": "generate_image",
+        "target": {"kind": "path", "path": "/w/art/dot.png"}
+      },
+      "body": {"kind": "image", "mime": "image/png", "data": "iVBORw0KGgoAAAANSUhEUg=="}
+    }
+  },
+  {
+    "name": "edit_image",
+    "input": {"prompt": "make it red", "image": "dot.png"},
+    "output": {
+      "text": "Edited dot.png (image/png, 16 B). It comes with this result, and the user sees it.",
+      "is_error": false,
+      "structured": {"model": "mock/draw", "source": "dot.png", "note": null, "path": null},
+      "media": [{"mime": "image/png", "data": "iVBORw0KGgoAAAANSUhEUg=="}]
+    },
+    "details": {
+      "facts": {"title": "edit_image"},
+      "body": {"kind": "image", "mime": "image/png", "data": "iVBORw0KGgoAAAANSUhEUg=="}
+    }
+  },
+  {
+    "name": "generate_speech",
+    "input": {"text": "hello"},
+    "output": {
+      "text": "Read 5 characters aloud (audio/mpeg, 9 B). The clip plays where the client plays audio, and it is kept in the session.",
+      "is_error": false,
+      "structured": {"model": "mock/say", "voice": "calm", "path": null},
+      "media": [{"mime": "audio/mpeg", "data": "SUQzBAAAAAAA"}]
+    },
+    "details": {
+      "facts": {"title": "generate_speech"},
+      "body": {
+        "kind": "key_value",
+        "entries": [{"key": "model", "value": "mock/say"}, {"key": "voice", "value": "calm"}]
+      }
+    }
+  },
+  {
+    "name": "generate_music",
+    "input": {"prompt": "a waltz"},
+    "output": {
+      "text": "Made a song (audio/mpeg, 9 B). It comes with this result, and the user can play it. Seed 7: the same prompt, lyrics and seed make it again.",
+      "is_error": false,
+      "structured": {
+        "model": "mock/sing",
+        "seed": 7,
+        "note": null,
+        "link": null,
+        "path": null
+      },
+      "media": [{"mime": "audio/mpeg", "data": "SUQzBAAAAAAA"}]
+    },
+    "details": {
+      "facts": {"title": "generate_music"},
+      "body": {
+        "kind": "key_value",
+        "entries": [{"key": "model", "value": "mock/sing"}, {"key": "seed", "value": "7"}]
+      }
+    }
+  },
+  {
+    "name": "mcp_resource",
+    "input": {"server": "srv"},
+    "output": {
+      "text": "Resources of `srv`:\n- https://example.invalid/readme (README) [text/markdown]: the readme\n- test://b (B)\n\nResource templates of `srv` (fill in the braces to build a URI):\n- test://r/{id} (R)",
+      "is_error": false
+    },
+    "details": {
+      "facts": {"title": "mcp_resource", "counts": [{"label": "entries", "value": 3}]},
+      "body": {
+        "kind": "tree",
+        "rows": [
+          {"depth": 0, "text": "Resources of `srv`"},
+          {
+            "depth": 1,
+            "text": "https://example.invalid/readme (README) [text/markdown]: the readme",
+            "target": {"kind": "url", "url": "https://example.invalid/readme"}
+          },
+          {"depth": 1, "text": "test://b (B)"},
+          {
+            "depth": 0,
+            "text": "Resource templates of `srv` (fill in the braces to build a URI)"
+          },
+          {"depth": 1, "text": "test://r/{id} (R)"}
+        ]
+      }
+    }
+  }
+]

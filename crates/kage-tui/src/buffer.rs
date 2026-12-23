@@ -646,6 +646,7 @@ pub(crate) const MAX_BLOCKS: usize = kage_core::protocol::MAX_TRANSCRIPT_BLOCKS;
 /// cap only binds when text genuinely piles up.
 const MAX_BYTES: usize = 48 * 1024 * 1024;
 
+mod display;
 mod edit;
 mod view;
 

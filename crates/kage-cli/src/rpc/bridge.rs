@@ -573,15 +573,13 @@ impl Bridge {
                 .or_default()
                 .insert(id.to_string(), name.clone());
         }
+        let ended = match event {
+            LoopEvent::ToolCallEnd { id, .. } => self.call_name(session, id).map(str::to_owned),
+            _ => None,
+        };
         let seen = self.seen.entry(session).or_default();
-        if let Some(update) = to_update(seen, event) {
+        for update in event_updates(seen, ended.as_deref(), event) {
             self.send(session, client_id, update);
-        }
-        if let LoopEvent::ToolCallEnd { id, output } = event
-            && self.call_name(session, id) == Some("todo_list")
-            && let Some(plan) = todo_plan(output)
-        {
-            self.send(session, client_id, plan);
         }
     }
 
@@ -1554,6 +1552,23 @@ fn describe_call(name: &str, input: &serde_json::Value) -> String {
     }
 }
 
+/// The updates a loop event sends, in order: its translation, then the
+/// todo plan card when it ends a `todo_list` write. `ended` is the real
+/// name of the tool whose call the event ends.
+pub(super) fn event_updates(
+    seen: &mut HashMap<String, SeenCall>,
+    ended: Option<&str>,
+    event: &LoopEvent,
+) -> Vec<SessionUpdate> {
+    let mut updates: Vec<SessionUpdate> = to_update(seen, event).into_iter().collect();
+    if let LoopEvent::ToolCallEnd { output, .. } = event
+        && ended == Some("todo_list")
+    {
+        updates.extend(todo_plan(output));
+    }
+    updates
+}
+
 /// Translate a loop event into the matching ACP `session/update`. The
 /// first sighting of a tool call id sends `tool_call`. After it, streamed
 /// input for that id sends a `tool_call_update` only when the input
@@ -1738,8 +1753,8 @@ fn streamed_call(
 /// last streamed and the swarm meta last sent for it.
 #[derive(Debug, Clone)]
 pub(super) struct SeenCall {
-    name: String,
-    input: serde_json::Value,
+    pub(super) name: String,
+    pub(super) input: serde_json::Value,
     meta: Option<ToolCallMeta>,
 }
 
@@ -2009,11 +2024,13 @@ fn media_block(kind: kage_core::Modality, mime: &str, data: &str) -> ContentBloc
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use kage_core::agent_report::AgentReport;
 
-    fn held_bridge() -> (crate::engine::Engine, Bridge, SessionId) {
+    /// A bridge whose one session keeps its updates in `held` instead of
+    /// sending them.
+    pub(in crate::rpc) fn held_bridge() -> (crate::engine::Engine, Bridge, SessionId) {
         let engine = crate::engine::Engine::start(Arc::default());
         let commander = engine.commander();
         let (peer, _, _) = kage_jsonrpc::connect(std::io::empty(), std::io::sink());

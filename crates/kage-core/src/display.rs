@@ -9,10 +9,13 @@
 //! No type here contains itself. A tree is a flat list of rows with a
 //! depth, so untrusted details cannot nest without limit.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ToolMedia;
+use crate::agent_report::{AgentText, ReportState, split_agent_text};
+use crate::{MediaSource, ToolMedia};
 
 /// Version of the encoded [`Details`]. A change that an existing reader
 /// would misread needs a new version.
@@ -28,6 +31,23 @@ pub struct Display {
     /// The typed details, or `None` when there are none this build can
     /// read.
     pub details: Option<Details>,
+}
+
+impl Display {
+    /// A display whose content is `text` itself, written in `language`
+    /// when that is known.
+    #[must_use]
+    pub fn prose(text: impl Into<String>, language: Option<&str>, facts: Facts) -> Self {
+        Self {
+            text: text.into(),
+            details: Some(Details {
+                facts,
+                body: Body::Text {
+                    language: language.map(str::to_owned),
+                },
+            }),
+        }
+    }
 }
 
 /// What a result is about and how its content is structured.
@@ -59,6 +79,51 @@ impl Details {
         let details = Self::deserialize(record.get("details")?).ok()?;
         details.body.is_consistent().then_some(details)
     }
+
+    /// How the agent run that `text` reports stands, what it used and what
+    /// it said. `None` unless `text` is one report and nothing else,
+    /// because several runs have no single outcome. A count of zero is
+    /// left out, because a report that lacks a number reads as zero.
+    #[must_use]
+    pub fn agent_report(text: &str) -> Option<Self> {
+        let burst = split_agent_text(text)?;
+        let [AgentText::Report(report)] = burst.parts.as_slice() else {
+            return None;
+        };
+        if !burst.words.is_empty() || !burst.prose.is_empty() {
+            return None;
+        }
+        let tone = match report.state {
+            ReportState::Started => Tone::Neutral,
+            ReportState::Completed => Tone::Success,
+            ReportState::Cancelled => Tone::Warning,
+            ReportState::Failed => Tone::Error,
+        };
+        let mut facts = Facts::default().badge(report.state.as_str(), tone);
+        if let Some(limit) = report.limit {
+            facts = facts.badge(limit.label(), Tone::Warning);
+        }
+        let mut entries = vec![KeyValue::new("agent", &report.name)];
+        if let Some(stats) = &report.stats {
+            for (label, value) in [
+                ("tool calls", u64::from(stats.tool_calls)),
+                ("input tokens", stats.usage.total.input),
+                ("output tokens", stats.usage.total.output),
+            ] {
+                if value > 0 {
+                    facts = facts.count(label, value);
+                }
+            }
+            if !stats.model.is_empty() {
+                entries.push(KeyValue::new("model", &stats.model));
+            }
+        }
+        entries.push(KeyValue::new("report", &report.body));
+        Some(Self {
+            facts,
+            body: Body::KeyValue { entries },
+        })
+    }
 }
 
 /// Facts about a result, independent of its body.
@@ -81,6 +146,37 @@ pub struct Facts {
     pub exit: Option<Exit>,
 }
 
+impl Facts {
+    /// Facts that hold a title alone.
+    #[must_use]
+    pub fn titled(title: impl Into<String>) -> Self {
+        Self {
+            title: Some(title.into()),
+            ..Self::default()
+        }
+    }
+
+    /// These facts with one more count.
+    #[must_use]
+    pub fn count(mut self, label: impl Into<String>, value: u64) -> Self {
+        self.counts.push(Count {
+            label: label.into(),
+            value,
+        });
+        self
+    }
+
+    /// These facts with one more badge.
+    #[must_use]
+    pub fn badge(mut self, label: impl Into<String>, tone: Tone) -> Self {
+        self.badges.push(Badge {
+            label: label.into(),
+            tone,
+        });
+        self
+    }
+}
+
 /// Something a result refers to. Naming a target neither opens nor
 /// fetches it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +195,16 @@ pub enum Target {
         /// The address.
         url: String,
     },
+}
+
+impl Target {
+    /// The web address `url`, or `None` for another scheme or plain text.
+    #[must_use]
+    pub fn web(url: &str) -> Option<Self> {
+        (url.starts_with("https://") || url.starts_with("http://")).then(|| Self::Url {
+            url: url.to_owned(),
+        })
+    }
 }
 
 /// One labelled quantity.
@@ -207,6 +313,28 @@ pub enum Body {
 }
 
 impl Body {
+    /// The image in `data`, which is standard or URL-safe base64. The
+    /// type comes from the bytes, so data that is not a known image has
+    /// no body, whatever `mime` declares. Neither has data that is not
+    /// base64 to its end, which is only checked once its head is an image.
+    #[must_use]
+    pub fn image(mime: &str, data: &str) -> Option<Self> {
+        if !mime.starts_with("image/") {
+            return None;
+        }
+        let head = MediaSource::Base64 {
+            data: data.get(..64).unwrap_or(data).to_owned(),
+        };
+        let mime = head.sniff(crate::image::sniff_any_mime)?;
+        let whole = STANDARD.decode(data).is_ok() || URL_SAFE.decode(data).is_ok();
+        whole.then(|| {
+            Self::Image(ToolMedia {
+                mime: mime.to_owned(),
+                data: data.to_owned(),
+            })
+        })
+    }
+
     /// Whether table rows fill their columns and tree rows descend one
     /// level at a time, as the variants document.
     fn is_consistent(&self) -> bool {
@@ -302,11 +430,124 @@ pub struct KeyValue {
     pub value: String,
 }
 
+impl KeyValue {
+    /// The entry that gives `key` the value `value`.
+    #[must_use]
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn only_bytes_of_a_known_image_make_an_image_body() {
+        let png = "iVBORw0KGgoAAAANSUhEUg==";
+        let image = |mime: &str| {
+            Some(Body::Image(ToolMedia {
+                mime: mime.into(),
+                data: png.into(),
+            }))
+        };
+        assert_eq!(Body::image("image/png", png), image("image/png"));
+        assert_eq!(
+            Body::image("image/jpeg", png),
+            image("image/png"),
+            "the bytes name the type"
+        );
+        for (mime, data) in [
+            ("audio/mpeg", png),
+            ("application/octet-stream", png),
+            ("image/png", "aGVsbG8gd29ybGQ="),
+            ("image/png", "not base64 \u{e9}"),
+            ("image/png", ""),
+        ] {
+            assert_eq!(Body::image(mime, data), None, "{mime} {data}");
+        }
+    }
+
+    #[test]
+    fn an_image_body_holds_base64_to_its_last_byte() {
+        let head = "iVBORw0KGgoAAAANSUhEUgAA".repeat(4);
+        for end in ["", "AAAA", "AA==", "AAA=", "+/+/", "-_-_"] {
+            let data = format!("{head}{end}");
+            assert!(Body::image("image/png", &data).is_some(), "{end}");
+        }
+        for end in ["!", "=", "A", "AA", "AB==", "AA==AAAA", "AAAA\n", "+/-_"] {
+            let data = format!("{head}{end}");
+            assert_eq!(Body::image("image/png", &data), None, "{end}");
+        }
+        assert_eq!(Body::image("image/png", "iVBORw0KGgo=!"), None);
+    }
+
+    #[test]
+    fn only_web_addresses_make_a_web_target() {
+        assert!(Target::web("https://example.invalid/").is_some());
+        for other in ["file:///etc/hosts", "test://readme", "example.invalid", ""] {
+            assert_eq!(Target::web(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn an_agent_report_keeps_its_state_limit_use_and_words() {
+        let text = "<agent name=\"explore\" session=\"01K62W8Q3T9V5M2C7X4B1N0R6S\" \
+                    state=\"cancelled\" limit=\"time\" model=\"mock/m\" tools=\"2\" in=\"10\" \
+                    out=\"5\">\nPartly done.\n</agent>";
+        let details = Details::agent_report(text).unwrap();
+        assert_eq!(
+            serde_json::to_value(details).unwrap(),
+            json!({
+                "facts": {
+                    "counts": [
+                        {"label": "tool calls", "value": 2},
+                        {"label": "input tokens", "value": 10},
+                        {"label": "output tokens", "value": 5},
+                    ],
+                    "badges": [
+                        {"label": "cancelled", "tone": "warning"},
+                        {"label": "timed out", "tone": "warning"},
+                    ],
+                },
+                "body": {"kind": "key_value", "entries": [
+                    {"key": "agent", "value": "explore"},
+                    {"key": "model", "value": "mock/m"},
+                    {"key": "report", "value": "Partly done."},
+                ]},
+            })
+        );
+    }
+
+    #[test]
+    fn only_one_whole_agent_report_has_an_outcome() {
+        let done = "<agent name=\"explore\" session=\"01K62W8Q3T9V5M2C7X4B1N0R6S\" \
+                    state=\"completed\" tools=\"2\">\nok\n</agent>";
+        let details = Details::agent_report(done).unwrap();
+        assert_eq!(
+            serde_json::to_value(details.facts).unwrap(),
+            json!({
+                "counts": [{"label": "tool calls", "value": 2}],
+                "badges": [{"label": "completed", "tone": "success"}],
+            }),
+            "numbers the report lacks are not zero"
+        );
+
+        let failed = done.replace("completed", "failed");
+        for text in [
+            format!("{done}\n\n{failed}"),
+            format!("look at this\n{done}"),
+            format!("{done}\nand this"),
+            "plain words".to_owned(),
+        ] {
+            assert_eq!(Details::agent_report(&text), None, "{text}");
+        }
+    }
 
     fn record(body: &Value) -> Value {
         json!({ "version": VERSION, "details": { "body": body } })

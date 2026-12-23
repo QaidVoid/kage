@@ -36,8 +36,7 @@ use super::Host;
 use super::live::Live;
 
 use super::SessionSettings;
-use super::bridge::to_update;
-use super::bridge::user_chunk;
+use super::bridge::{SeenCall, to_update, user_chunk};
 use super::content::source_block;
 use super::mcp::editor_servers;
 use super::options::config_options;
@@ -799,6 +798,16 @@ pub(super) fn replay_updates<'a>(
     timeline: &'a [TimelineItem],
     opener: Option<&'a Message>,
 ) -> Vec<SessionUpdate> {
+    replay_with(timeline, opener, to_update)
+}
+
+/// [`replay_updates`] with `project` in place of [`to_update`], which
+/// gets every replayed event with the calls seen before it.
+pub(super) fn replay_with<'a>(
+    timeline: &'a [TimelineItem],
+    opener: Option<&'a Message>,
+    project: impl Fn(&mut HashMap<String, SeenCall>, &LoopEvent) -> Option<SessionUpdate>,
+) -> Vec<SessionUpdate> {
     let mut seen = HashMap::new();
     let mut called = HashMap::new();
     let mut run: Option<(&Message, Option<&Message>)> = opener.map(|start| (start, None));
@@ -857,11 +866,11 @@ pub(super) fn replay_updates<'a>(
                 (Role::ToolResult, Content::ToolResultBlock { call_id, .. }) => {
                     replay_event(message.id, block)
                         .map(|event| with_tool_media(event, message, call_id))
-                        .and_then(|e| to_update(&mut seen, &e))
+                        .and_then(|e| project(&mut seen, &e))
                         .map(|update| timed(update, recorded_ms(message, block, &mut called)))
                 }
                 (_, block) => replay_event(message.id, block)
-                    .and_then(|e| to_update(&mut seen, &e))
+                    .and_then(|e| project(&mut seen, &e))
                     .map(|update| timed(update, recorded_ms(message, block, &mut called))),
             };
             updates.extend(update);

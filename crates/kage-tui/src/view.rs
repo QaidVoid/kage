@@ -12,6 +12,7 @@
 pub mod assistant;
 pub mod compaction;
 pub mod custom;
+pub mod display;
 pub(crate) mod mark;
 pub mod plugin_block;
 pub mod registry;
@@ -28,6 +29,7 @@ pub mod widget;
 pub use assistant::AssistantBlockWidget;
 pub use compaction::CompactionBlockWidget;
 pub use custom::CustomBlockWidget;
+pub use display::DisplayBlockWidget;
 pub use registry::{BlockFactory, BlockRenderer, BuiltinKind};
 pub use thinking::ThinkingBlockWidget;
 pub use toast::render_toasts;

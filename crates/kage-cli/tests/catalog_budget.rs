@@ -1,8 +1,8 @@
 //! The catalog read path, measured as the shipped command: a full
-//! `kage models refresh` against the published catalog frozen as a
-//! fixture. The budgets below keep a future catalog format from
-//! quietly growing the read path: a change that exceeds them must
-//! re-measure and reset them deliberately.
+//! `kage models refresh` against the frozen catalog baseline. The
+//! budgets below keep a future catalog format from quietly growing
+//! the read path: a change that exceeds them must re-measure and
+//! reset them deliberately.
 
 #![cfg(target_os = "linux")]
 
@@ -10,27 +10,26 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Wall-clock ceiling for one refresh. Release runs measured 4 to
-/// 19 ms; the ceiling sits far above that so scheduler noise on
-/// shared CI runners cannot fail it, while a read path grown tens of
-/// times over still trips it.
+/// Wall-clock ceiling for one refresh. Release runs measured well
+/// under a tenth of it; the distance absorbs scheduler noise on
+/// shared CI runners, while a read path grown tens of times over
+/// still trips it.
 const TIME_BUDGET: Duration = Duration::from_millis(300);
 
 /// Peak resident memory (`VmHWM`) ceiling for one refresh. Release
-/// runs measured 5,976 to 7,744 KiB; the budget stays over twice the
-/// observed peak because CI runners and allocators differ, so no
-/// machine's peak sits exactly on the line a catalog format change
-/// has to squeeze under.
+/// runs of the frozen fixture measured peaks of 6,396 to 8,384 KiB;
+/// the budget sits roughly twice the observed peak because CI
+/// runners and allocators differ, so no machine's peak sits exactly
+/// on the line a catalog format change has to squeeze under.
 const MEMORY_BUDGET_KIB: u64 = 16 * 1024;
 
-/// Byte length of the frozen fixture, today's published catalog: a
-/// different catalog must fail the test loudly instead of quietly
-/// re-baselining the budgets.
-const FROZEN_CATALOG_BYTES: u64 = 291_678;
+/// Byte length of the frozen fixture: a different catalog must fail
+/// the test loudly instead of quietly re-baselining the budgets.
+const FROZEN_CATALOG_BYTES: u64 = 246_436;
 
 /// Tool-calling models the frozen catalog exposes across kage's
 /// supported providers, which the refresh must report unchanged.
-const FROZEN_CATALOG_MODELS: usize = 801;
+const FROZEN_CATALOG_MODELS: usize = 715;
 
 /// Measured runs per test; the spread between them shows the noise
 /// the budgets absorb.

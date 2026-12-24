@@ -163,6 +163,7 @@ jobs:
         with:
           key: memory
       - run: cargo test --locked --release -p kage-cli --test shared_host -- --ignored
+      - run: cargo test --locked --release -p kage-cli --test catalog_budget -- --ignored
       - run: cargo test --locked --release -p kage-cli --bin kage -- --ignored external_backend
 
   desktop:

@@ -16,9 +16,23 @@ use serde_json::{Value, json};
 /// What a provider's cache file holds: the list, and the URL it was read
 /// from, so a changed `models_url` reads as no cache at all.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Cached {
-    url: String,
-    models: Vec<CustomProviderModel>,
+pub(crate) struct Cached {
+    pub(crate) url: String,
+    pub(crate) models: Vec<CustomProviderModel>,
+}
+
+/// The directory under the cache root that provider caches live in,
+/// refused for an `id` that is not a provider id the config accepts,
+/// so it cannot name a file outside the cache.
+fn providers_dir(id: &str) -> Result<PathBuf, String> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(format!("`{id}` is not a provider id"));
+    }
+    Ok(crate::paths::cache_root()?.join("providers"))
 }
 
 /// The file custom provider `id`'s listed models are cached in.
@@ -28,16 +42,18 @@ struct Cached {
 /// When `id` is not a provider id the config accepts, so it cannot name
 /// a file outside the cache, or there is no cache directory.
 pub(crate) fn cache_path(id: &str) -> Result<PathBuf, String> {
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-    {
-        return Err(format!("`{id}` is not a provider id"));
-    }
-    Ok(crate::paths::cache_root()?
-        .join("providers")
-        .join(format!("{id}.json")))
+    Ok(providers_dir(id)?.join(format!("{id}.json")))
+}
+
+/// The Stav cache custom provider `id`'s listed models convert into:
+/// `$XDG_CACHE_HOME/kage/providers/<id>.cache.stav`.
+///
+/// # Errors
+///
+/// As [`cache_path`].
+#[allow(dead_code)]
+pub(crate) fn stav_cache_path(id: &str) -> Result<PathBuf, String> {
+    Ok(providers_dir(id)?.join(format!("{id}.cache.stav")))
 }
 
 /// The models cached for custom provider `id` from `url`, empty when

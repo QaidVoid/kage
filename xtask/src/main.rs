@@ -61,6 +61,12 @@ enum Command {
         /// (the CI drift gate).
         #[arg(long)]
         check: bool,
+        /// Read the source as the published Stav artifact instead of
+        /// the JSON bundle, through the catalog reader's Stav adapter.
+        /// Check only; the artifact path never writes. Hidden while
+        /// the Stav paths are dormant.
+        #[arg(long, hide = true)]
+        stav: bool,
     },
     /// Regenerate `plugins/types/kage.lua` from the in-tree spec.
     GenLuaTypes {
@@ -95,19 +101,21 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Command::RefreshModels { source, check } => {
-            match refresh_models(source.as_deref(), check) {
-                Ok(path) => {
-                    let verb = if check { "up to date" } else { "wrote" };
-                    eprintln!("xtask: {verb} {}", path.display());
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("xtask: refresh-models failed: {e}");
-                    ExitCode::from(1)
-                }
+        Command::RefreshModels {
+            source,
+            check,
+            stav,
+        } => match refresh_models(source.as_deref(), check, stav) {
+            Ok(path) => {
+                let verb = if check { "up to date" } else { "wrote" };
+                eprintln!("xtask: {verb} {}", path.display());
+                ExitCode::SUCCESS
             }
-        }
+            Err(e) => {
+                eprintln!("xtask: refresh-models failed: {e}");
+                ExitCode::from(1)
+            }
+        },
         Command::GenLuaTypes { check } => match luatypes::run(check) {
             Ok(path) => {
                 let verb = if check { "up to date" } else { "wrote" };
@@ -174,10 +182,18 @@ const CATALOG_FIXTURE: &str = "xtask/fixtures/catalog.json";
 /// Hard cap on a downloaded catalog body.
 const DOWNLOAD_LIMIT: usize = 32 * 1024 * 1024;
 
-fn refresh_models(source: Option<&str>, check: bool) -> Result<PathBuf, String> {
+fn refresh_models(source: Option<&str>, check: bool, stav: bool) -> Result<PathBuf, String> {
+    if stav && !check {
+        return Err("--stav is a check-only rehearsal; pass --check".to_owned());
+    }
     let url = source.map_or_else(source::catalog_url, str::to_owned);
     let raw = fetch(&url)?;
-    let providers = source::parse(&raw)?;
+    let providers = if stav {
+        let artifact = kage_provider::catalog::stav::read_artifact(&raw)?;
+        kage_provider::catalog::stav::providers(&artifact)
+    } else {
+        source::parse(&raw)?
+    };
     for map in SUPPORTED_PROVIDERS {
         if !providers.iter().any(|p| p.id == map.kage_id) {
             return Err(format!("catalog missing provider '{}'", map.api_id));
@@ -432,6 +448,13 @@ fn workspace_root() -> PathBuf {
 mod tests {
     use super::*;
 
+    /// Repo path of the committed Stav artifact the offline artifact
+    /// gate reads, relative to the workspace root. The published
+    /// artifact the catalog producer writes beside the JSON bundle,
+    /// staged from the JSON fixture so the two gates cover the same
+    /// catalog.
+    const CATALOG_ARTIFACT: &str = "xtask/fixtures/catalog.stav";
+
     /// Upstream model names carry whatever Unicode models.dev publishes;
     /// the rendered catalog must stay ASCII or `check-ascii` fails on a
     /// file whose header says not to edit it by hand.
@@ -526,5 +549,49 @@ mod tests {
         let body = fetch(&format!("file://{}", path.display())).expect("reads the fixture");
         assert!(body.starts_with('{'), "fixture is a JSON object");
         assert!(fetch("file:///nonexistent/kage/catalog.json").is_err());
+    }
+
+    /// The committed Stav artifact must render into the committed
+    /// `generated.rs` byte for byte, through the reader's Stav adapter:
+    /// the artifact path and the JSON path publish the same snapshot.
+    /// The offline artifact gate
+    /// (`refresh-models --stav --check --source
+    /// file://xtask/fixtures/catalog.stav`) asserts the same thing.
+    #[test]
+    fn committed_stav_artifact_renders_into_the_committed_snapshot() {
+        let root = workspace_root();
+        let artifact = fs::read_to_string(root.join(CATALOG_ARTIFACT)).expect("artifact committed");
+        let on_disk = fs::read_to_string(root.join(GENERATED_CATALOG)).expect("snapshot committed");
+        let read = kage_provider::catalog::stav::read_artifact(&artifact).expect("artifact reads");
+        let providers = kage_provider::catalog::stav::providers(&read);
+        for map in SUPPORTED_PROVIDERS {
+            assert!(
+                providers.iter().any(|p| p.id == map.kage_id),
+                "the artifact is missing provider '{}'",
+                map.api_id
+            );
+        }
+        let total: usize = providers.iter().map(|p| p.models.len()).sum();
+        assert!(total > 100, "artifact converted only {total} models");
+        let formatted = rustfmt_formatted(&render(&providers)).expect("renders and formats");
+        assert_eq!(formatted, on_disk);
+    }
+
+    /// The committed Stav artifact must be byte-equal to what the
+    /// adapter renders from the committed JSON fixture, so the two
+    /// offline gates cover the same catalog and a fixture drift shows
+    /// up as a diff instead of a silent split.
+    #[test]
+    fn the_committed_stav_artifact_matches_the_committed_json_fixture() {
+        let root = workspace_root();
+        let fixture = fs::read_to_string(root.join(CATALOG_FIXTURE)).expect("catalog committed");
+        let artifact = fs::read_to_string(root.join(CATALOG_ARTIFACT)).expect("artifact committed");
+        let providers = source::parse(&fixture).expect("catalog parses");
+        let rendered = kage_provider::catalog::stav::render_catalog(
+            kage_provider::catalog::stav::CATALOG_SCHEMA_VERSION,
+            &providers,
+        )
+        .expect("renders");
+        assert_eq!(rendered, artifact);
     }
 }

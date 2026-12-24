@@ -48,6 +48,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 signal-hook.workspace = true
+stav.workspace = true
 toml.workspace = true
 ureq.workspace = true
 url.workspace = true

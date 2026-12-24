@@ -24,6 +24,12 @@ pub(crate) fn models_cache_path() -> Result<PathBuf, String> {
     Ok(cache_root()?.join("models.json"))
 }
 
+/// The Stav catalog cache the dormant adapter writes:
+/// `$XDG_CACHE_HOME/kage/models.cache.stav`.
+pub(crate) fn stav_models_cache_path() -> Result<PathBuf, String> {
+    Ok(cache_root()?.join("models.cache.stav"))
+}
+
 /// Resolve the directory for sockets and other per-boot files:
 /// `$XDG_RUNTIME_DIR/kage`, or `$XDG_DATA_HOME/kage/run` when no
 /// runtime directory is set.

@@ -455,6 +455,13 @@ pub fn models_cache_path() -> Result<PathBuf, String> {
     Ok(crate::paths::cache_root()?.join("chatgpt-models.json"))
 }
 
+/// Where the plan's model list converts into:
+/// `$XDG_CACHE_HOME/kage/chatgpt.cache.stav`.
+#[allow(dead_code)]
+pub(crate) fn stav_cache_path() -> Result<PathBuf, String> {
+    Ok(crate::paths::cache_root()?.join("chatgpt.cache.stav"))
+}
+
 /// Refresh the plan's model list when a `ChatGPT` login is stored,
 /// renewing the login first when it is about to expire. Returns how
 /// many models were cached and where, or `None` without a login.

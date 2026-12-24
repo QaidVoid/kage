@@ -87,6 +87,10 @@ mod serve;
 #[cfg(unix)]
 mod shared_host;
 mod state;
+// The Stav caches and the converters an explicit migration runs;
+// rehearsal only until then.
+#[allow(dead_code)]
+mod stav_cache;
 mod title;
 mod trust;
 mod tui;
@@ -459,6 +463,11 @@ pub(crate) enum ModelsAction {
         /// environment variable sets the same thing.
         #[arg(long)]
         source: Option<String>,
+        /// Read the source as the published Stav artifact and write the
+        /// Stav catalog cache, `models.cache.stav`, instead of the JSON
+        /// one. Hidden while the Stav paths are dormant.
+        #[arg(long, hide = true)]
+        stav: bool,
     },
     /// List the models a provider endpoint serves. Names a saved
     /// provider to test its saved settings; the flags fill what the
@@ -707,7 +716,7 @@ pub(crate) fn run_subcommand(command: Command, standalone: bool, flags: SessionF
         }),
         Command::Trust { revoke } => trust::run(revoke),
         Command::Models { action } => match action {
-            ModelsAction::Refresh { source } => run_models_refresh(source.as_deref()),
+            ModelsAction::Refresh { source, stav } => run_models_refresh(source.as_deref(), stav),
             ModelsAction::Fetch {
                 provider,
                 base_url,
@@ -744,9 +753,16 @@ pub(crate) fn run_subcommand(command: Command, standalone: bool, flags: SessionF
 
 /// Implement `kage models refresh`: download the catalog into the model
 /// cache, and with a `ChatGPT` login the plan's model list into its own.
-/// `source` overrides the published feed for this run only.
-fn run_models_refresh(source: Option<&str>) -> ExitCode {
-    let dest = match models_cache_path() {
+/// `source` overrides the published feed for this run only. With
+/// `stav`, the source is read as the published Stav artifact and the
+/// Stav catalog cache is written instead of the JSON one; the other
+/// legs are unchanged.
+fn run_models_refresh(source: Option<&str>, stav: bool) -> ExitCode {
+    let dest = match if stav {
+        crate::paths::stav_models_cache_path()
+    } else {
+        models_cache_path()
+    } {
         Ok(path) => path,
         Err(e) => {
             eprintln!("kage: {e}");
@@ -754,7 +770,12 @@ fn run_models_refresh(source: Option<&str>) -> ExitCode {
         }
     };
     let url = source.map_or_else(kage_provider::catalog::source::catalog_url, str::to_owned);
-    let mut code = match kage_provider::catalog::refresh(&url, &dest) {
+    let fetched = if stav {
+        kage_provider::catalog::stav::refresh(&url, &dest)
+    } else {
+        kage_provider::catalog::refresh(&url, &dest)
+    };
+    let mut code = match fetched {
         Ok(count) => {
             println!("wrote {count} models to {}", dest.display());
             ExitCode::SUCCESS

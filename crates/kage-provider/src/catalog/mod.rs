@@ -15,6 +15,7 @@
 
 mod generated;
 pub mod source;
+pub mod stav;
 
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
@@ -111,7 +112,7 @@ pub fn loaded_digest() -> Option<[u8; 32]> {
 }
 
 /// The SHA-256 digest of `bytes`.
-fn digest(bytes: &[u8]) -> [u8; 32] {
+pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes).into()
 }
@@ -226,7 +227,7 @@ fn cached_etag(url: &str, dest: &Path) -> Option<String> {
 }
 
 /// `bytes` as lowercase hexadecimal.
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut out, byte| {
         let _ = write!(out, "{byte:02x}");
@@ -236,7 +237,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The file beside the cache at `dest` holding the entity tag its body
 /// was served with, the digest of that body and the URL that served it.
-fn etag_path(dest: &Path) -> PathBuf {
+pub(crate) fn etag_path(dest: &Path) -> PathBuf {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".etag");
     dest.with_file_name(name)
@@ -244,7 +245,10 @@ fn etag_path(dest: &Path) -> PathBuf {
 
 /// The catalog body at `url` and its entity tag, or `None` when the
 /// server answers that the body tagged `etag` is still current.
-fn fetch(url: &str, etag: Option<&str>) -> Result<Option<(String, Option<String>)>, String> {
+pub(crate) fn fetch(
+    url: &str,
+    etag: Option<&str>,
+) -> Result<Option<(String, Option<String>)>, String> {
     if let Some(path) = url.strip_prefix("file://") {
         let file = std::fs::File::open(path).map_err(|e| format!("read {path}: {e}"))?;
         return Ok(Some((read_limited(file, DOWNLOAD_LIMIT)?, None)));

@@ -2731,6 +2731,8 @@ dependencies = [
  "compak",
  "getrandom 0.4.3",
  "hex",
+ "icu_properties",
+ "icu_segmenter",
  "js-sys",
  "kage-client",
  "kage-core",

@@ -19,6 +19,7 @@ pub mod composer;
 pub mod controls;
 pub mod detail;
 pub mod dialogs;
+pub mod display;
 pub mod find;
 pub mod fonts;
 pub mod images;

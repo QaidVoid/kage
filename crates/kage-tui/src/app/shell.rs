@@ -4,8 +4,10 @@
 
 mod commands;
 mod defaults;
+mod reload;
 
 pub(super) use commands::Commands;
+pub use reload::{SelectedTheme, StagedReload};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

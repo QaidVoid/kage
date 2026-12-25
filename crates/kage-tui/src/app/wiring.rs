@@ -306,7 +306,10 @@ impl App {
     /// in a previous call reuses that call's leaked spec, so repeated
     /// hot reloads of an unchanged plugin set do not grow the leak;
     /// it grows only when a reload actually changes the command set.
-    /// MCP prompt commands are rebuilt so plugin names win over them.
+    /// Cached specs no live command list references are dropped after
+    /// each rebuild, so the reuse cache stays bounded by the commands
+    /// the app has ever shown at once, not by every reload. MCP
+    /// prompt commands are rebuilt so plugin names win over them.
     pub fn set_plugin_commands(&mut self, mut commands: Vec<PluginCommand>) {
         // A regular plugin command (or any of its aliases) may not
         // shadow a builtin; an `override_command` is allowed to and
@@ -482,6 +485,20 @@ impl App {
             .into_iter()
             .map(|cmd| self.leaked_spec(cmd))
             .collect();
+        self.evict_stale_leaked_specs();
+    }
+
+    /// Drop the cached leaked specs no live command list references,
+    /// so repeated changed reloads cannot grow the reuse cache without
+    /// bound. An unchanged reload keeps every entry, because the
+    /// rebuilt specs are pointer-equal to the cached ones.
+    fn evict_stale_leaked_specs(&mut self) {
+        self.plugin_commands_leaked.retain(|(_, spec)| {
+            self.plugin_command_specs
+                .iter()
+                .chain(&self.mcp_command_specs)
+                .any(|live| std::ptr::eq(*live, *spec))
+        });
     }
 
     /// Hand the App a shared handle on the active `provider/model`
@@ -731,13 +748,10 @@ impl App {
 
     /// Point theme resolution at the user theme directory
     /// (`~/.config/kage/themes`). Without this only bundled themes
-    /// resolve; with it, `<name>.toml` files there become selectable
-    /// everywhere a bundled name is. A native shell ignores this path
-    /// and uses its checked theme until reload.
+    /// resolve; with it, `<name>.theme.stav` files there become
+    /// selectable wherever a theme name is. A native shell reads only
+    /// the checked documents in this directory.
     pub fn set_themes_dir(&mut self, dir: std::path::PathBuf) {
-        if self.native_shell() {
-            return;
-        }
         self.themes_dir = Some(dir);
         self.theme_names_cache = None;
     }

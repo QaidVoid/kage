@@ -351,6 +351,42 @@ impl Theme {
         names
     }
 
+    /// Every checked theme name the directory admits: the bundled set
+    /// first, then the stems of every `<stem>.theme.stav` file directly
+    /// inside `themes_dir`, sorted, with dot entries and names that
+    /// shadow a bundled theme dropped. This is the checked counterpart
+    /// of [`Theme::available_names`], which scans legacy `.toml`
+    /// documents. Names are only hints: a listed theme must still pass
+    /// a bounded capture when it is read.
+    #[must_use]
+    pub fn available_checked_names(themes_dir: Option<&Path>) -> Vec<String> {
+        let suffix = b".theme.stav";
+        let mut names: Vec<String> = Self::bundled_names()
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        if let Some(dir) = themes_dir
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            let mut user: Vec<String> = entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let name = entry.file_name();
+                    let stem = name.as_encoded_bytes().strip_suffix(suffix)?;
+                    if stem.is_empty() || stem.starts_with(b".") {
+                        return None;
+                    }
+                    std::str::from_utf8(stem).ok().map(str::to_owned)
+                })
+                .filter(|stem| !names.contains(stem))
+                .collect();
+            user.sort();
+            user.dedup();
+            names.extend(user);
+        }
+        names
+    }
+
     /// Look up a color role by name (`"muted_fg"`, `"tool_error_fg"`).
     /// `None` for anything that is not a role.
     #[must_use]

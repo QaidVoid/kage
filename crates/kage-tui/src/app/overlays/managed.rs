@@ -103,7 +103,13 @@ impl App {
                 shadowed.push(def.name);
                 continue;
             }
-            if self.native_shell() && matches!(def.name, "theme" | "theme_dark" | "theme_light") {
+            if self.native_shell() && def.name == "theme" {
+                if let OptionValue::Str(name) = value {
+                    self.apply_checked_theme(name);
+                }
+                continue;
+            }
+            if self.native_shell() && matches!(def.name, "theme_dark" | "theme_light") {
                 reload_theme = true;
                 continue;
             }

@@ -1351,3 +1351,87 @@ fn only_a_press_can_answer_a_native_approval() {
     ));
     assert!(app.approval_panel.is_none());
 }
+
+/// A native shell app pointed at a checked theme directory beside
+/// `config/themes`.
+fn theme_app(user: &str) -> (tempfile::TempDir, App) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = mount(build(&settings(user, ""), &[]));
+    app.set_themes_dir(dir.path().join("themes"));
+    (dir, app)
+}
+
+fn write_theme(dir: &tempfile::TempDir, name: &str, body: &str) {
+    let themes = dir.path().join("themes");
+    fs::create_dir_all(&themes).unwrap();
+    fs::write(themes.join(format!("{name}.theme.stav")), body).unwrap();
+}
+
+#[test]
+fn a_live_theme_switch_swaps_the_palette_and_records_the_option() {
+    let (dir, mut app) = theme_app("ui = {theme = \"kage-shadow\"}");
+    write_theme(&dir, "ember", "groups = { KageMuted = {fg = \"#123456\"} }");
+    app.run_theme_command("set ember");
+    let highlights = lock(app.highlights.as_ref().unwrap());
+    assert_eq!(highlights.theme(), "ember");
+    assert_eq!(
+        highlights.resolve("KageMuted").fg.as_deref(),
+        Some("#123456")
+    );
+    drop(highlights);
+    assert_eq!(
+        lock(&app.options).get("theme"),
+        Some(&kage_core::options::OptionValue::Str("ember".into()))
+    );
+    // The switched name is listed by the completion cache.
+    assert!(app.theme_names().contains(&"ember".to_owned()));
+}
+
+#[test]
+fn a_failed_theme_check_keeps_the_highlights_and_explains() {
+    let (dir, mut app) = theme_app("ui = {theme = \"kage-shadow\"}");
+    let before = serde_json::to_value(lock(app.highlights.as_ref().unwrap()).clone()).unwrap();
+    write_theme(&dir, "ember", "groups = 5");
+    app.run_theme_command("set ember");
+    let after = serde_json::to_value(lock(app.highlights.as_ref().unwrap()).clone()).unwrap();
+    assert_eq!(before, after, "a failed check leaves the palette untouched");
+    assert_eq!(
+        lock(&app.options).get("theme"),
+        Some(&kage_core::options::OptionValue::Str("kage-shadow".into()))
+    );
+    let notifications = lock(app.toasts.as_ref().unwrap());
+    assert!(!notifications.history.is_empty());
+    assert!(
+        notifications.history.back().unwrap().text.contains("ember"),
+        "{}",
+        notifications.history.back().unwrap().text
+    );
+}
+
+#[test]
+fn a_live_theme_switch_keeps_the_draft_cursor_scroll_and_approval() {
+    let (dir, mut app) = theme_app("ui = {theme = \"kage-shadow\"}");
+    write_theme(&dir, "ember", "groups = { KageMuted = {fg = \"#123456\"} }");
+    app.input.paste("drafted");
+    for _ in 0..3 {
+        app.handle_key(key("<Left>"));
+    }
+    let cursor = app.input.cursor();
+    let text = app.input.text().to_owned();
+    app.set_scroll(3);
+    let scroll = lock(&app.buffer).scroll();
+    app.approval_panel = Some(crate::overlay::ApprovalPanel::new(
+        "shell",
+        &serde_json::json!({"command":"ls"}),
+        None,
+        Instant::now(),
+    ));
+
+    app.run_theme_command("set ember");
+
+    assert_eq!(lock(app.highlights.as_ref().unwrap()).theme(), "ember");
+    assert_eq!(app.input.text(), text);
+    assert_eq!(app.input.cursor(), cursor);
+    assert_eq!(lock(&app.buffer).scroll(), scroll);
+    assert!(app.approval_panel.is_some());
+}

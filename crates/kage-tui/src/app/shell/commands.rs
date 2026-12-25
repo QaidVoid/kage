@@ -7,6 +7,7 @@
 //! transcript, approves anything, or alerts success on its own.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::RecvTimeoutError;
@@ -19,7 +20,9 @@ use kage_plugin::typed_input::extension::dispatch::{Binding, Completion, Dispatc
 use kage_plugin::typed_input::extension::state::{EventState, Facts, Scope};
 use kage_plugin::typed_input::extension::{Prepared, Proposal};
 
-use super::super::App;
+use super::super::{App, SlotSource};
+use super::Shell;
+use super::reload::StagedReload;
 use crate::hostlog::notification_host_log;
 use crate::input::{EditorSnapshot, InputState};
 
@@ -62,6 +65,11 @@ pub(crate) struct Commands {
     runs: u64,
     generation: u64,
     revisions: BTreeMap<String, [u8; 32]>,
+    /// The fingerprint of the generation the dispatcher has installed,
+    /// as its staged reload hashed it. `None` while the installed
+    /// generation was mounted without staging, so the next staged
+    /// reload always swaps.
+    fingerprint: Option<[u8; 32]>,
     pending: Option<Pending>,
     held: Option<Held>,
 }
@@ -105,6 +113,7 @@ impl Commands {
             runs: 0,
             generation: 1,
             revisions,
+            fingerprint: None,
             pending: None,
             held: None,
         })
@@ -155,13 +164,57 @@ impl Commands {
 
     /// Install the next generation of checked packages. The previous
     /// attachment is revoked, its event state retires with its
-    /// generation, and the session rebinds to the new generation.
+    /// generation, and the session rebinds to the new generation. An
+    /// unstaged install drops the installed fingerprint, so the next
+    /// staged reload always swaps.
     ///
     /// # Errors
     ///
     /// Returns the dispatcher's install failure; the attachment is
     /// restored to the generation that stayed installed.
     pub(super) fn install(&mut self, packages: Vec<Prepared>) -> Result<(), String> {
+        self.swap(packages)?;
+        self.fingerprint = None;
+        Ok(())
+    }
+
+    /// Install the staged generation. The caller gates on the
+    /// fingerprint, so a changed fingerprint is the only path into
+    /// this swap, which keeps today's discipline: revoke the old
+    /// attachment, install, and on failure restore the previous
+    /// attachment.
+    ///
+    /// # Errors
+    ///
+    /// Returns the dispatcher's install failure; the attachment is
+    /// restored to the generation that stayed installed.
+    pub(super) fn install_staged(&mut self, staged: StagedReload) -> Result<(), String> {
+        let fingerprint = staged.fingerprint();
+        let (_, packages) = staged.into_parts();
+        self.swap(packages)?;
+        self.fingerprint = Some(fingerprint);
+        Ok(())
+    }
+
+    /// Whether the installed generation was mounted from a staging with
+    /// this exact fingerprint.
+    #[must_use]
+    pub(super) fn is_installed(&self, fingerprint: [u8; 32]) -> bool {
+        self.fingerprint == Some(fingerprint)
+    }
+
+    /// Record that the checked inputs equal the running generation.
+    pub(super) fn identical_notice(&self) {
+        self.notice(
+            LogLevel::Info,
+            "the checked settings, theme and packages are unchanged; nothing was reloaded",
+        );
+    }
+
+    /// Revoke, install and rebind. On an install failure the previous
+    /// attachment is restored and the dispatcher's refusal code
+    /// returned, so the old generation keeps running.
+    fn swap(&mut self, packages: Vec<Prepared>) -> Result<(), String> {
         let mut revisions = BTreeMap::new();
         for package in &packages {
             let registration = package.registration();
@@ -483,6 +536,53 @@ impl App {
             Some(commands) => commands.install(packages),
             None => Err("no scoped commands are mounted".into()),
         }
+    }
+
+    /// Swap the whole native shell to a staged reload. An identical
+    /// fingerprint performs no swap and reports through the
+    /// notification history; a changed fingerprint is the only path
+    /// into the swap. The staged shell is applied only after the
+    /// dispatcher accepted the staged packages; the build itself runs
+    /// before the swap, so a failed build refuses before anything
+    /// changes and a refused install leaves the keymap, slots, options
+    /// and highlights of the running shell intact. Returns whether the
+    /// shell changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the dispatcher's install failure or the staged shell's
+    /// build failure.
+    pub fn reload_native_shell(&mut self, staged: StagedReload) -> Result<bool, String> {
+        let Some(commands) = self.extensions.as_mut() else {
+            return Err("no scoped commands are mounted".into());
+        };
+        if commands.is_installed(staged.fingerprint()) {
+            commands.identical_notice();
+            return Ok(false);
+        }
+        let shell = staged.build_shell()?;
+        commands.install_staged(staged)?;
+        self.apply_shell(shell);
+        Ok(true)
+    }
+
+    /// Move the running app onto `shell`: keymap, options, palette,
+    /// retained slots. The draft and pending-approval state of the
+    /// editor keep their text; only completed shortcut sequences are
+    /// dropped because the keymap they were resolving against is gone.
+    fn apply_shell(&mut self, shell: Shell) {
+        self.set_keymap(Arc::new(Mutex::new(shell.keys)));
+        self.set_options(shell.options, None);
+        self.set_highlights(Arc::new(Mutex::new(shell.highlights)));
+        self.slots = match self.slots.take() {
+            Some(SlotSource::Retained { ui, .. }) => Some(SlotSource::Retained {
+                specs: Box::new(shell.slots),
+                ui,
+            }),
+            other => other,
+        };
+        self.invalidate_draft_bindings();
+        self.theme_names_cache = None;
     }
 
     /// Run one checked extension command behind a user gesture. Without

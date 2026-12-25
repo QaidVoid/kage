@@ -107,6 +107,7 @@ impl App {
         self.agent_buffers.clear();
         self.evicted_agents.clear();
         self.drafts.clear();
+        self.switch_extension_session(session);
         if switched {
             self.pending.clear();
             self.swarm_oneshot = None;

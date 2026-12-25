@@ -74,42 +74,42 @@ an unknown name. Every switch fires the `color_scheme` event (see
 
 ## writing a custom theme
 
-A user theme is a TOML file at `~/.config/kage/themes/<name>.toml`
-(honoring `XDG_CONFIG_HOME`). The file name is the theme name. There
-is no `name` key. Five top-level keys are accepted, and an unknown key
-is an error:
+A user theme is a checked document at
+`~/.config/kage/themes/<name>.theme.stav` (honoring
+`XDG_CONFIG_HOME`). The file name without the `.theme.stav` suffix is
+the theme name, and the name can contain dots. The document is a set
+of `key = value` fields checked against the theme schema. Five fields
+are accepted, and an unknown field is an error:
 
-```toml
-# Palette to start from. One of the bundled names. Defaults to
-# "default" (kage-shadow or kage-dawn, following the terminal), so you
-# only list what you want to change.
+```stav
 base = "kage-dawn"
-
-# See "transparency" below. Defaults to false (fully opaque).
 transparent = false
 
-[colors]
-bg = "#11131a"
-assistant_fg = "#e5e5e5"
-focus_color = "#f4a72b"
-match_color = "#fbbf24"
+colors = { bg = "#11131a", assistant_fg = "#e5e5e5", focus_color = "#f4a72b", match_color = "#fbbf24" }
 
-[groups]
-KageToolError = { fg = "#ff6b6b", bg = "#2a1618" }
-KageMarkdownLink = { link = "KageWarning" }
-MyAccent = { fg = "#f4a72b", bold = true }
+groups = {
+  KageToolError = { fg = "#ff6b6b", bg = "#2a1618" }
+  KageMarkdownLink = { link = "KageWarning" }
+  MyAccent = { fg = "#f4a72b", bold = true }
+}
 
-# Palette tokens for the desktop and web client. See "the gui section".
-[gui]
+gui = {}
 ```
 
-Every key under `[colors]` is a role name (full list below). A typo
-in a role name or an unparseable color aborts the load with a message
-naming the offender. The theme is not partially applied.
+`base` names the bundled palette to start from and defaults to
+`default` (kage-shadow or kage-dawn, following the terminal), so you
+only list what you want to change. `transparent` defaults to false
+(fully opaque). See "transparency" below.
+
+Every key of `colors` is a role name (full list below). A typo in a
+role name or an unparseable color aborts the load with a message
+naming the offender. The theme is not partially applied: a document
+that fails its check keeps the palette that was running, and the
+terminal reports the reason.
 
 ### color syntax
 
-`[colors]` values use ratatui's grammar:
+`colors` values use ratatui's grammar:
 
 - 24-bit hex: `#rrggbb` (e.g. `#1f2430`)
 - a named color: `black`, `red`, `green`, `yellow`, `blue`,
@@ -118,7 +118,7 @@ naming the offender. The theme is not partially applied.
 - a 256-color index as a string: `"244"`
 - `reset`, the terminal's default color
 
-`[groups]` colors take the same forms except `reset`. Leave the field
+`groups` colors take the same forms except `reset`. Leave the field
 out to get the terminal default.
 
 kage reads `COLORTERM` and `TERM` once at startup. When the terminal
@@ -129,7 +129,7 @@ the nearest of the 16 ANSI colors.
 
 ### color roles
 
-`[colors]` accepts these keys. Anything you omit keeps the value from
+`colors` accepts these keys. Anything you omit keeps the value from
 `base`. Each role is one color of a highlight group, shown in the
 second column.
 
@@ -180,14 +180,14 @@ second column.
 
 ### groups
 
-`[groups]` sets whole highlight groups. It is applied after `[colors]`,
+`groups` sets whole highlight groups. It is applied after `colors`,
 and each entry replaces its group, so list both colors of a group that
 has two. An entry takes `fg`, `bg`, `bold`, `italic`, `underline`,
 `dim`, `reverse` and `link`. A `link` follows another group and wins
 over the other fields.
 
 Five chrome groups are not theme roles. Every theme links them to
-another group, and `[groups]` can replace them like any other:
+another group, and `groups` can replace them like any other:
 
 | Group | Default link | Colors |
 | --- | --- | --- |
@@ -198,10 +198,11 @@ another group, and `[groups]` can replace them like any other:
 | `KageDiffAdd` | `KageSuccess` | `+` lines in edit rows and approvals |
 | `KageDiffDelete` | `KageToolErrorRule` | `-` lines in edit rows and approvals |
 
-```toml
-[groups]
-KageApproval = { fg = "#e0af68", bold = true }
-KageDiffAdd = { fg = "#9ece6a" }
+```stav
+groups = {
+  KageApproval = { fg = "#e0af68", bold = true }
+  KageDiffAdd = { fg = "#9ece6a" }
+}
 ```
 
 A `Kage*` name must be one of the groups in the two tables above, and
@@ -215,21 +216,16 @@ renderer reads only the colors of `Kage*` groups. Attributes such as
 
 ## the gui section
 
-`[gui]` holds palette tokens for the desktop and web client, which
-draw their own palette. The terminal ignores the table, so one file
+`gui` holds palette tokens for the desktop and web client, which
+draws its own palette. The terminal ignores the field, so one file
 themes both.
 
-```toml
+```stav
 base = "kimi-dark"
 
-[colors]
-focus_color = "#fe8019"
+colors = { focus_color = "#fe8019" }
 
-[gui]
-accent = "#fe8019"
-accent_soft = "#fe80191f"
-bg = "#1d2021"
-surface = "#282828"
+gui = { accent = "#fe8019", accent_soft = "#fe80191f", bg = "#1d2021", surface = "#282828" }
 ```
 
 The client asks the engine for the themes, so it lists the ones on
@@ -237,7 +233,7 @@ the machine kage runs on, a remote engine's included. A theme shows
 in Settings as a card beside the bundled ones. Settings rereads the
 folder each time it opens, so a new or edited file needs no restart.
 
-The client draws a user theme as its `base` with the `[gui]` tokens
+The client draws a user theme as its `base` with the `gui` tokens
 over it, and takes light or dark from the base. A theme without a
 `base`, or with `default`, starts from `kage-shadow` on a dark
 desktop and `kage-dawn` on a light one. A color is `#rrggbb`, or

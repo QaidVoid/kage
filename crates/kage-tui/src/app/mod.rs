@@ -688,6 +688,9 @@ struct AppResolver<'a> {
     plugin_commands: &'a [(String, String)],
     sessions: Option<&'a SessionLister>,
     themes_dir: Option<&'a std::path::Path>,
+    /// A native shell completes only names it can read as checked
+    /// documents.
+    native: bool,
     permission_modes: Option<Vec<String>>,
 }
 
@@ -695,7 +698,13 @@ impl Resolver for AppResolver<'_> {
     fn dynamic_choice(&self, source: &ArgSource) -> Vec<String> {
         match source {
             ArgSource::Models => self.models.iter().map(|p| p.value.clone()).collect(),
-            ArgSource::Themes => crate::theme::Theme::available_names(self.themes_dir),
+            ArgSource::Themes => {
+                if self.native {
+                    crate::theme::Theme::available_checked_names(self.themes_dir)
+                } else {
+                    crate::theme::Theme::available_names(self.themes_dir)
+                }
+            }
             ArgSource::PluginCommands => self
                 .plugin_commands
                 .iter()

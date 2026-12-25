@@ -31,6 +31,7 @@ struct Palette {
 pub struct CheckedTheme {
     name: String,
     palette: Palette,
+    revision: [u8; 32],
 }
 
 /// A theme could not be captured or had an incompatible checked shape.
@@ -67,7 +68,10 @@ impl CheckedTheme {
         Self::read_revision(theme_root, name).map(|(theme, _)| theme)
     }
 
-    fn read_revision(theme_root: &Path, name: &str) -> Result<(Self, [u8; 32]), ThemeReadError> {
+    pub(crate) fn read_revision(
+        theme_root: &Path,
+        name: &str,
+    ) -> Result<(Self, [u8; 32]), ThemeReadError> {
         let input = Input {
             root: theme_root,
             role: Role::Theme(name),
@@ -82,9 +86,19 @@ impl CheckedTheme {
             Self {
                 name: name.to_owned(),
                 palette,
+                revision: checked.revision,
             },
             checked.revision,
         ))
+    }
+
+    /// The checked revision of the captured theme source: directory
+    /// identity, path and bytes. It identifies the document this theme
+    /// was checked from, the way a package revision identifies a
+    /// package.
+    #[must_use]
+    pub fn revision(&self) -> [u8; 32] {
+        self.revision
     }
 
     /// Project the palette tokens and raw base to the existing wire DTO.

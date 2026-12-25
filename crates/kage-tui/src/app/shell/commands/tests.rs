@@ -20,7 +20,7 @@ use kage_plugin::typed_input::settings::{Roots, Settings};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
-use super::super::{PackageKeys, Shell};
+use super::super::{PackageKeys, Shell, StagedReload};
 use crate::app::{App, Routed, RunRequest};
 use crate::events::shared_buffer;
 use crate::keymap::event_from_key;
@@ -480,4 +480,347 @@ fn without_a_mounted_host_extension_shortcuts_stay_refused() {
     );
     drop(notifications);
     assert!(rx_idle(&rx));
+}
+
+/// The scope of the first run of one session under `generation`.
+fn held_scope_at(session: SessionId, generation: u64) -> Scope {
+    Scope::new("alpha", Profile::ExtensionV1, session, 0, generation)
+}
+
+/// One prepared package under `parent/<owner>`, re-preparable from the
+/// same directory so repeated preparations carry one revision.
+fn prepared_at(parent: &std::path::Path, owner: &str) -> Prepared {
+    let root = parent.join(owner);
+    fs::create_dir_all(root.join("modules")).unwrap();
+    let mut files = example(false);
+    files[3].1 = files[3].1.replace("local-review", owner);
+    for (name, body) in &files {
+        fs::write(root.join(name), body).unwrap();
+    }
+    let (descriptor, revision) = inspect(&root, owner).unwrap();
+    let grants = descriptor.requests.iter().copied().collect::<Vec<_>>();
+    Prepared::new(
+        &ConsentV1 {
+            root: &root,
+            owner,
+            revision,
+            grants: &grants,
+        },
+        &[],
+    )
+    .unwrap()
+}
+
+/// A staging whose settings document carries `bindings` and `theme`,
+/// resolved from `root` so repeated calls with identical inputs hash
+/// the same fingerprint. Returns the refusal when any input fails.
+fn stage_at(
+    root: &std::path::Path,
+    bindings: &[(&str, &str)],
+    theme: Option<&str>,
+    packages: Vec<Prepared>,
+) -> Result<StagedReload, String> {
+    let mut user = String::new();
+    if let Some(theme) = theme {
+        let _ = writeln!(user, "ui = {{ theme = \"{theme}\" }}");
+    }
+    if !bindings.is_empty() {
+        user.push_str("keybindings = {bindings = {\n");
+        for (keys, id) in bindings {
+            let _ = writeln!(user, "\"{keys}\" = \"{id}\"");
+        }
+        user.push_str("}}\n");
+    }
+    fs::create_dir_all(root.join(".kage")).unwrap();
+    fs::write(root.join("kage.config.stav"), &user).unwrap();
+    fs::write(root.join(".kage/kage.config.stav"), "").unwrap();
+    let ids: Vec<&str> = bindings.iter().map(|(_, id)| *id).collect();
+    let defaults = packages.iter().map(|_| Vec::new()).collect();
+    StagedReload::stage(
+        &Roots {
+            user: Some(root),
+            managed: None,
+            project: Some(root),
+        },
+        &Environment::default(),
+        CommandIds {
+            user: &ids,
+            project: &["native.scroll"],
+        },
+        &[],
+        &[],
+        None,
+        0,
+        packages,
+        defaults,
+    )
+}
+
+/// Mount a native shell whose inputs equal `staged`, then land one
+/// staged reload so the installed generation carries a fingerprint.
+/// Later identical stagings can meet it.
+fn mounted_over_staged(
+    staged: StagedReload,
+    packages: Vec<Prepared>,
+    session: SessionId,
+) -> (App, mpsc::Receiver<RunRequest>) {
+    let (mut app, rx) = mounted_app(staged.build_shell().unwrap(), packages, session);
+    app.reload_native_shell(staged).unwrap();
+    (app, rx)
+}
+
+#[test]
+fn an_identical_staged_reload_reports_and_keeps_the_running_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config");
+    let packages = dir.path().join("packages");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&packages).unwrap();
+    let session = SessionId::new();
+    let staged = |packages: Vec<Prepared>| {
+        stage_at(&root, &[("<F5>", "alpha.summarize")], None, packages).unwrap()
+    };
+    let (mut app, _rx) = mounted_over_staged(
+        staged(vec![prepared_at(&packages, "alpha")]),
+        vec![prepared_at(&packages, "alpha")],
+        session,
+    );
+    let commands = app.extensions.as_ref().unwrap();
+    assert_eq!(commands.generation, 2);
+
+    // A raced gesture holds a proposal under the running generation.
+    type_text(&mut app, "a");
+    gesture(&mut app, "<F5>");
+    type_text(&mut app, "b");
+    drain(&mut app);
+    assert!(
+        app.extensions
+            .as_ref()
+            .unwrap()
+            .state
+            .entry(&held_scope_at(session, 2))
+            .unwrap()
+            .held
+            .is_some()
+    );
+
+    // An identical staging reports and swaps nothing: no revoke, no
+    // generation change, no retirement, and the held proposal stays.
+    let before = lock(app.toasts.as_ref().unwrap()).history.len();
+    assert!(
+        !app.reload_native_shell(staged(vec![prepared_at(&packages, "alpha")]))
+            .unwrap()
+    );
+    let commands = app.extensions.as_ref().unwrap();
+    assert_eq!(commands.generation, 2);
+    assert!(
+        commands
+            .state
+            .entry(&held_scope_at(session, 2))
+            .unwrap()
+            .held
+            .is_some()
+    );
+    let notifications = lock(app.toasts.as_ref().unwrap());
+    assert_eq!(notifications.history.len(), before + 1);
+    let entry = notifications.history.back().unwrap();
+    assert_eq!(entry.kind, ToastKind::Info);
+    let text = entry.text.clone();
+    drop(notifications);
+    assert!(text.contains("unchanged"), "{text}");
+
+    // The held proposal still applies on the repeat gesture.
+    gesture(&mut app, "<F5>");
+    drain(&mut app);
+    assert_eq!(app.input.text(), "abSummarize a");
+}
+
+#[test]
+fn a_changed_staged_reload_swaps_the_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config");
+    let packages = dir.path().join("packages");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&packages).unwrap();
+    let session = SessionId::new();
+    let staged = |bindings: &[(&str, &str)], theme: Option<&str>, packages: Vec<Prepared>| {
+        stage_at(&root, bindings, theme, packages).unwrap()
+    };
+    let (mut app, _rx) = mounted_over_staged(
+        staged(
+            &[("<F5>", "alpha.summarize")],
+            Some("kage-shadow"),
+            vec![prepared_at(&packages, "alpha")],
+        ),
+        vec![prepared_at(&packages, "alpha")],
+        session,
+    );
+    assert_eq!(
+        lock(app.highlights.as_ref().unwrap()).theme(),
+        "kage-shadow"
+    );
+
+    let changed = staged(
+        &[("<F5>", "alpha.summarize"), ("<F6>", "alpha.summarize")],
+        Some("kimi-dark"),
+        vec![prepared_at(&packages, "alpha")],
+    );
+    assert!(app.reload_native_shell(changed).unwrap());
+    assert_eq!(app.extensions.as_ref().unwrap().generation, 3);
+    assert_eq!(lock(app.highlights.as_ref().unwrap()).theme(), "kimi-dark");
+    assert_eq!(
+        lock(&app.options).get("theme"),
+        Some(&kage_core::options::OptionValue::Str("kimi-dark".into()))
+    );
+
+    // The new binding serves gestures against the new generation.
+    type_text(&mut app, "go");
+    gesture(&mut app, "<F6>");
+    drain(&mut app);
+    assert_eq!(app.input.text(), "goSummarize go");
+}
+
+#[test]
+fn a_refused_staged_install_keeps_the_running_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config");
+    let packages = dir.path().join("packages");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&packages).unwrap();
+    let session = SessionId::new();
+    let staged = |packages: Vec<Prepared>| {
+        stage_at(
+            &root,
+            &[("<F5>", "alpha.summarize")],
+            Some("kage-shadow"),
+            packages,
+        )
+        .unwrap()
+    };
+    let (mut app, _rx) = mounted_over_staged(
+        staged(vec![prepared_at(&packages, "alpha")]),
+        vec![prepared_at(&packages, "alpha")],
+        session,
+    );
+    type_text(&mut app, "kept");
+    gesture(&mut app, "<F5>");
+    drain(&mut app);
+    assert_eq!(app.input.text(), "keptSummarize kept");
+    let generation = app.extensions.as_ref().unwrap().generation;
+
+    // Two packages with one owner refuse the whole generation at the
+    // dispatcher, so nothing of the staged shell applies.
+    let refused = staged(vec![
+        prepared_at(&packages, "alpha"),
+        prepared_at(&packages, "alpha"),
+    ]);
+    let error = app.reload_native_shell(refused).unwrap_err();
+    assert_eq!(error, "preview-duplicate-owner");
+    let commands = app.extensions.as_ref().unwrap();
+    assert_eq!(commands.generation, generation);
+    assert_eq!(
+        lock(app.highlights.as_ref().unwrap()).theme(),
+        "kage-shadow"
+    );
+    assert_eq!(
+        lock(&app.options).get("theme"),
+        Some(&kage_core::options::OptionValue::Str("kage-shadow".into()))
+    );
+
+    // The restored attachment still serves gestures.
+    type_text(&mut app, "more");
+    gesture(&mut app, "<F5>");
+    drain(&mut app);
+    assert_eq!(
+        app.input.text(),
+        "keptSummarize keptmoreSummarize keptSummarize keptmore"
+    );
+}
+
+#[test]
+fn an_in_flight_gesture_across_a_staged_reload_never_lands_a_stale_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config");
+    let packages = dir.path().join("packages");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&packages).unwrap();
+    let session = SessionId::new();
+    let staged = |bindings: &[(&str, &str)], theme: Option<&str>| {
+        stage_at(
+            &root,
+            bindings,
+            theme,
+            vec![prepared_at(&packages, "alpha")],
+        )
+        .unwrap()
+    };
+    let (mut app, _rx) = mounted_over_staged(
+        staged(&[("<F5>", "alpha.summarize")], Some("kage-shadow")),
+        vec![prepared_at(&packages, "alpha")],
+        session,
+    );
+
+    // The gesture starts work that pins its generation; the reload at
+    // once either lands (the work finished before install) or meets
+    // the dispatcher's retiring refusal while the worker still holds
+    // the generation.
+    type_text(&mut app, "typed");
+    gesture(&mut app, "<F5>");
+    let changed = staged(
+        &[("<F5>", "alpha.summarize"), ("<F6>", "alpha.summarize")],
+        Some("kimi-dark"),
+    );
+    let outcome = app.reload_native_shell(changed);
+    drain(&mut app);
+    assert_eq!(app.input.text(), "typed");
+    let theme = lock(app.highlights.as_ref().unwrap()).theme().to_owned();
+    if outcome.is_ok() {
+        assert_eq!(theme, "kimi-dark");
+    } else {
+        assert_eq!(theme, "kage-shadow");
+    }
+
+    // Whatever the outcome, the next gesture serves a live generation.
+    type_text(&mut app, "after");
+    gesture(&mut app, "<F5>");
+    drain(&mut app);
+    assert_eq!(app.input.text(), "typedafterSummarize typedafter");
+}
+
+#[test]
+fn an_adopted_session_rebinds_the_scoped_commands() {
+    let alpha = program("alpha");
+    let shell = shell(&[("<F5>", "alpha.summarize")], &[&alpha]);
+    let parent = SessionId::new();
+    let child = SessionId::new();
+    let (mut app, rx) = mounted_app(shell, vec![alpha], parent);
+    type_text(&mut app, "one");
+    gesture(&mut app, "<F5>");
+    app.session_adopted(child);
+    drain(&mut app);
+    assert_eq!(app.input.text(), "one");
+    assert!(rx_idle(&rx));
+    assert!(lock(app.toasts.as_ref().unwrap()).history.is_empty());
+
+    // The new attachment serves the adopted session, and the run
+    // state of the session left stays apart.
+    gesture(&mut app, "<F5>");
+    drain(&mut app);
+    assert_eq!(app.input.text(), "oneSummarize one");
+    let commands = app.extensions.as_ref().unwrap();
+    assert_eq!(commands.session, child);
+    assert_eq!(
+        commands
+            .state
+            .entry(&Scope::new("alpha", Profile::ExtensionV1, child, 0, 1))
+            .unwrap()
+            .runs,
+        1
+    );
+    assert!(
+        commands
+            .state
+            .entry(&Scope::new("alpha", Profile::ExtensionV1, parent, 0, 1))
+            .is_none()
+    );
 }

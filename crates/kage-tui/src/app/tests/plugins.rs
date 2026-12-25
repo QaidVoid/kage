@@ -73,22 +73,126 @@ fn set_plugin_commands_reuses_leaked_specs_on_unchanged_reload() {
     );
     assert_eq!(app.plugin_commands_leaked.len(), 1);
 
-    // A changed command leaks one fresh spec, which the next
-    // unchanged reload then reuses.
+    // A changed command leaks one fresh spec; the entry it replaces
+    // is evicted at once, because its spec no longer appears in the
+    // live registry.
     let mut changed = cmd();
     changed.description = "say hello loudly".into();
     app.set_plugin_commands(vec![changed.clone()]);
     assert_eq!(
         app.plugin_commands_leaked.len(),
-        2,
-        "changed command leaks a fresh spec"
+        1,
+        "changed command leaks a fresh spec and retires the old entry"
     );
     assert!(!std::ptr::eq(app.plugin_command_specs[0], first));
     app.set_plugin_commands(vec![changed]);
     assert_eq!(
         app.plugin_commands_leaked.len(),
-        2,
+        1,
         "changed reload reuses too"
+    );
+}
+
+#[test]
+fn a_gone_command_evicts_its_cached_spec_and_mcp_prompts_evict_too() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.set_plugin_commands(vec![PluginCommand {
+        name: "greet".into(),
+        aliases: Vec::new(),
+        is_override: false,
+        description: "say hello".into(),
+        args: Vec::new(),
+    }]);
+    assert_eq!(app.plugin_commands_leaked.len(), 1);
+
+    app.set_plugin_commands(Vec::new());
+    assert_eq!(
+        app.plugin_commands_leaked.len(),
+        0,
+        "a command that no longer presents a claim is evicted"
+    );
+
+    let server = |status| kage_core::protocol::McpServerInfo {
+        name: "docs".into(),
+        status,
+        tools: 0,
+        resources: Vec::new(),
+        templates: Vec::new(),
+        prompts: vec![kage_core::protocol::McpPrompt {
+            name: "summarize".into(),
+            description: Some("summarize a file".into()),
+            arguments: Vec::new(),
+        }],
+    };
+    app.set_mcp_servers(vec![server(
+        kage_core::protocol::McpServerStatus::Connected,
+    )]);
+    assert_eq!(
+        app.plugin_commands_leaked.len(),
+        1,
+        "a live MCP prompt spec is cached for reuse"
+    );
+    let mcp_spec = app.mcp_command_specs[0];
+
+    app.set_mcp_servers(vec![server(kage_core::protocol::McpServerStatus::Failed {
+        error: "transport died".into(),
+    })]);
+    assert!(
+        app.mcp_command_specs.is_empty(),
+        "a disconnected server presents no commands"
+    );
+    assert_eq!(
+        app.plugin_commands_leaked.len(),
+        0,
+        "the retired MCP prompt spec is evicted"
+    );
+    // Reconnecting leaks a fresh spec; the evicted one never
+    // resurrects through the cache.
+    app.set_mcp_servers(vec![server(
+        kage_core::protocol::McpServerStatus::Connected,
+    )]);
+    assert_eq!(app.plugin_commands_leaked.len(), 1);
+    assert!(!std::ptr::eq(app.mcp_command_specs[0], mcp_spec));
+}
+
+#[test]
+fn an_evicted_stale_entry_is_not_resurrected_by_a_distinct_shape() {
+    let buffer = shared_buffer();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    let greet = |description: &str, args: Vec<crate::command::OwnedArgSpec>| PluginCommand {
+        name: "greet".into(),
+        aliases: Vec::new(),
+        is_override: false,
+        description: description.into(),
+        args,
+    };
+    app.set_plugin_commands(vec![greet("say hello", Vec::new())]);
+    let first = app.plugin_command_specs[0];
+    app.set_plugin_commands(Vec::new());
+    assert!(app.plugin_commands_leaked.is_empty());
+
+    // The same description with a different argument list is a
+    // distinct command and must leak a fresh spec, not reuse the
+    // evicted entry.
+    let with_args = vec![crate::command::OwnedArgSpec::Text {
+        name: "who".into(),
+        optional: false,
+        hint: "<who>".into(),
+    }];
+    app.set_plugin_commands(vec![greet("say hello", with_args)]);
+    assert_eq!(app.plugin_commands_leaked.len(), 1);
+    assert!(!std::ptr::eq(app.plugin_command_specs[0], first));
+
+    // Re-registering the original shape again also leaks fresh: the
+    // evicted entry is gone from the cache.
+    app.set_plugin_commands(vec![greet("say hello", Vec::new())]);
+    assert_eq!(app.plugin_commands_leaked.len(), 1);
+    assert!(
+        !std::ptr::eq(app.plugin_command_specs[0], first),
+        "an evicted entry never resurrects"
     );
 }
 

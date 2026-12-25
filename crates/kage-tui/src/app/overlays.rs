@@ -4,7 +4,9 @@
 mod managed;
 
 use super::*;
+use kage_core::highlight::Highlights;
 use kage_core::options::{OptionDef, option_from_json, save_options};
+use std::path::Path;
 
 use super::ivy::candidate_value;
 use crate::overlay::ivy::{CandidateKind, CandidatePayload, PreviewSpec, from_pick_items};
@@ -22,7 +24,12 @@ impl App {
             }
             "list" => {
                 let cur = crate::theme::current().name.clone();
-                let names = crate::theme::Theme::available_names(self.themes_dir.as_deref())
+                let names = if self.native_shell() {
+                    crate::theme::Theme::available_checked_names(self.themes_dir.as_deref())
+                } else {
+                    crate::theme::Theme::available_names(self.themes_dir.as_deref())
+                };
+                let names = names
                     .iter()
                     .map(|n| {
                         if *n == cur {
@@ -42,7 +49,7 @@ impl App {
                     return;
                 }
                 if self.native_shell() {
-                    self.push_error("Live theme changes are unavailable. Update the checked settings and reload.");
+                    self.apply_checked_theme(sub_rest);
                     return;
                 }
                 self.set_option("theme", OptionValue::Str(sub_rest.to_owned()));
@@ -53,6 +60,40 @@ impl App {
                 ));
             }
         }
+    }
+
+    /// Apply one named theme to the native shell at once. The checked
+    /// document behind a custom name is captured and its terminal
+    /// groups compiled; highlight links are checked before anything is
+    /// replaced. A failed capture or check leaves the running
+    /// highlights untouched and reports the reason. A successful one
+    /// swaps the palette before the option records the new name, so
+    /// the option never runs ahead of the palette.
+    fn apply_checked_theme(&mut self, name: &str) {
+        let theme_root = self.themes_dir.as_deref().and_then(Path::parent);
+        let groups = crate::theme::resolve_typed(name, Some(&self.options), |custom| {
+            let root = theme_root
+                .ok_or_else(|| format!("theme `{custom}`: no checked theme directory"))?;
+            let checked = crate::theme::CheckedTheme::read(root, custom)
+                .map_err(|error| format!("theme `{custom}`: {error}"))?;
+            checked.terminal_groups()
+        });
+        let groups = match groups {
+            Ok(groups) => groups,
+            Err(error) => {
+                self.notify(error);
+                return;
+            }
+        };
+        let mut highlights = Highlights::new();
+        highlights.set_base(name.to_owned(), groups.transparent, groups.groups);
+        if let Err(error) = highlights.check_links() {
+            self.notify(format!("theme `{name}`: {error}"));
+            return;
+        }
+        self.set_highlights(Arc::new(Mutex::new(highlights)));
+        self.theme_names_cache = None;
+        self.set_option("theme", OptionValue::Str(name.to_owned()));
     }
 
     /// Set option `name` with source `runtime`, through the plugin
@@ -224,12 +265,14 @@ impl App {
         }
         let registry = self.command_registry();
         let permission_modes = self.agent_mode_values();
+        let native = self.native_shell();
         if let Some(cl) = self.cmdline.as_mut() {
             let resolver = AppResolver {
                 models: &self.model_choices,
                 plugin_commands: &self.plugin_commands,
                 sessions: self.session_lister.as_ref(),
                 themes_dir: self.themes_dir.as_deref(),
+                native,
                 permission_modes,
             };
             cl.paste_str(text, &registry, &resolver);

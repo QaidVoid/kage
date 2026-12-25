@@ -43,7 +43,7 @@ struct Root {
 /// Host-selected schema identity, independent of the Stav interface format.
 /// Settings cannot choose their own role. The descriptor names the API for
 /// the fixed extension entry, not a runtime or a source path.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Profile {
     /// Authored settings with checked command references.
     UserV1,

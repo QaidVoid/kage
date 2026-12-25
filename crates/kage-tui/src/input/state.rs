@@ -26,6 +26,22 @@ impl EditorSnapshot {
     pub(crate) fn into_content(self) -> Draft {
         self.content
     }
+
+    /// The cursor captured with the draft.
+    pub(crate) fn cursor(&self) -> usize {
+        self.content.cursor
+    }
+
+    /// Whether the draft text, cursor, selection anchor and attached
+    /// images are still exactly what this snapshot captured. A scoped
+    /// command applies its proposal only when the initiating selection
+    /// passes this check.
+    pub(crate) fn same_selection(&self, other: &EditorSnapshot) -> bool {
+        self.content.text == other.content.text
+            && self.content.cursor == other.content.cursor
+            && self.content.attached.len() == other.content.attached.len()
+            && self.visual_anchor == other.visual_anchor
+    }
 }
 
 impl InputState {

@@ -94,6 +94,7 @@ impl App {
             last_cursor_style: None,
             session_usage: None,
             toasts: Some(toast::shared_toasts()),
+            extensions: None,
             toast_position: crate::view::toast::ToastPosition::default(),
             toast_hit: None,
             toast_pointer: None,

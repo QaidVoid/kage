@@ -1060,6 +1060,10 @@ pub struct App {
     /// Session-local notification history and transient acknowledgements,
     /// shared with runtime sinks and retained across conversation switches.
     toasts: Option<SharedToasts>,
+    /// Mounted scoped-command host of a native shell app: the dispatcher,
+    /// event state and binding behind extension shortcuts. `None` keeps
+    /// every extension shortcut refused.
+    extensions: Option<shell::Commands>,
     /// Corner used for transient notification cards.
     toast_position: crate::view::toast::ToastPosition,
     /// Last painted card geometry and stable acknowledgement identity.

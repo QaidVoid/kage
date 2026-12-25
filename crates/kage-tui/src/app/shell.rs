@@ -2,8 +2,10 @@
 //! No package runs while building a frame. Shortcut resolution records
 //! extension identity without invoking the command or forwarding a line.
 
+mod commands;
 mod defaults;
 
+pub(super) use commands::Commands;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

@@ -99,12 +99,27 @@ pub trait HostLog: Send {
 #[derive(Debug, Default)]
 pub struct StderrHostLog;
 
+/// The exact stderr line of one notification, shared by print mode and
+/// [`StderrHostLog`], so a notice reaches the terminal with the same
+/// shape whether `kage.notify` or the engine wrote it.
+#[must_use]
+pub fn stderr_notice(message: &str) -> String {
+    format!("kage: {message}")
+}
+
+/// The exact stderr line of one log entry, shared by print mode and
+/// [`StderrHostLog`].
+#[must_use]
+pub fn stderr_log(level: LogLevel, message: &str) -> String {
+    format!("kage [{level:?}] {message}")
+}
+
 impl HostLog for StderrHostLog {
     fn notify(&mut self, message: &str) {
-        eprintln!("kage: {message}");
+        eprintln!("{}", stderr_notice(message));
     }
     fn log(&mut self, level: LogLevel, message: &str) {
-        eprintln!("kage [{level:?}] {message}");
+        eprintln!("{}", stderr_log(level, message));
     }
 }
 
@@ -717,12 +732,46 @@ mod tests {
                     .load(format!("{function}('x', '{level}')"))
                     .exec()
                     .unwrap_err();
-                assert!(err.to_string().contains("level"));
+                assert!(
+                    err.to_string().contains(&format!(
+                        "kage.ui.notify: level must be \"info\", \"warning\", or \"error\", \
+                         got \"{level}\""
+                    )),
+                    "{err}"
+                );
             }
         }
         let r = rec.lock().unwrap();
         assert!(r.notifies.is_empty());
         assert!(r.logs.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_log_level_is_written_once_at_info() {
+        let lua = Lua::new();
+        let rec = install_recording(&lua);
+        assert_eq!(LogLevel::parse("loud"), LogLevel::Info);
+        lua.load("kage.log('loud', 'careful')").exec().unwrap();
+        let r = rec.lock().unwrap();
+        assert_eq!(r.logs, vec![(LogLevel::Info, "careful".to_owned())]);
+        assert!(r.notifies.is_empty());
+    }
+
+    #[test]
+    fn print_mode_lines_match_the_default_sink_shapes() {
+        assert_eq!(stderr_notice("hello"), "kage: hello");
+        assert_eq!(
+            stderr_log(LogLevel::Info, "one line"),
+            "kage [Info] one line"
+        );
+        assert_eq!(
+            stderr_log(LogLevel::Warn, "one line"),
+            "kage [Warn] one line"
+        );
+        assert_eq!(
+            stderr_log(LogLevel::Error, "one line"),
+            "kage [Error] one line"
+        );
     }
 
     #[test]

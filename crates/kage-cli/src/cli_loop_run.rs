@@ -168,7 +168,9 @@ pub(crate) fn print_envelope<W: io::Write>(
     }
     match &envelope.event {
         Event::Loop(event) if envelope.session == session => print_loop_event(out, event),
-        Event::Host(HostEvent::Notice { text, .. }) => eprintln!("kage: {text}"),
+        Event::Host(HostEvent::Notice { text, .. }) => {
+            eprintln!("{}", kage_plugin::api::stderr_notice(text));
+        }
         _ => {}
     }
 }

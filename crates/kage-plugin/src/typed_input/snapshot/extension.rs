@@ -16,7 +16,7 @@ use crate::package::check_name;
 
 mod preview;
 
-pub use preview::{Prepared, Proposal, dispatch};
+pub use preview::{Prepared, Proposal, dispatch, state};
 pub use stav::CancelToken;
 
 const DESCRIPTOR_VERSION: i64 = 1;

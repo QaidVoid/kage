@@ -1,4 +1,5 @@
 pub mod dispatch;
+pub mod state;
 
 use std::time::Instant;
 
@@ -27,6 +28,7 @@ pub struct Prepared {
 
 /// Inert, untrusted text from a single checked handler. This is not evidence
 /// of live consent, intent or a current owner. Never log the text.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Proposal {
     /// Package name from the checked manifest.
     pub owner: String,

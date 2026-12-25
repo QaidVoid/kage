@@ -78,6 +78,9 @@ impl App {
             if self.tick_ivy_preview(now) {
                 needs_redraw = true;
             }
+            if self.tick_commands() {
+                needs_redraw = true;
+            }
             if self.escalation.is_some_and(|(_, until)| until <= now) {
                 self.escalation = None;
                 needs_redraw = true;
@@ -128,7 +131,8 @@ impl App {
             let animating = self.opening.is_some()
                 || self.is_working()
                 || self.is_run_in_flight()
-                || self.has_running_tool_call();
+                || self.has_running_tool_call()
+                || self.extension_pending();
             let tick = if animating {
                 // 50ms keeps the spinner and the timers moving, and
                 // shaves the worst-case lag after `working` flips false

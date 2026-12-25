@@ -696,8 +696,8 @@ impl App {
             let exit = match item {
                 Routed::Input(action) => self.apply(action),
                 Routed::Command(command) => self.run_mapped_command(&command),
-                Routed::Extension { .. } => {
-                    self.push_error("Extension commands are unavailable in this session.");
+                Routed::Extension { id, revision } => {
+                    self.run_extension_command(&id, revision);
                     None
                 }
                 Routed::Lua(id) => {

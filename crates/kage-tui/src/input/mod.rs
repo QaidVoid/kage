@@ -16,6 +16,7 @@
 //! selection through [`InputAction::ClearSelection`].
 
 pub(crate) use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+pub(crate) use state::EditorSnapshot;
 
 /// Editing mode of the input area.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

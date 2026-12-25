@@ -250,3 +250,6 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod prepared_preview;
+
+#[cfg(all(test, target_os = "linux"))]
+mod scoped_commands;

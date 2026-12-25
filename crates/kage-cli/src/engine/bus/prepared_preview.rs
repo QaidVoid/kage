@@ -59,7 +59,7 @@ fn finish(bus: &Bus, id: SessionId) {
     );
 }
 
-fn package(prefix: &str) -> Prepared {
+pub(super) fn package(prefix: &str) -> Prepared {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("local-review");
     fs::create_dir_all(root.join("modules")).unwrap();

@@ -29,6 +29,621 @@
       },
       "deltas": [0, 1, 2],
       "golden": "golden.json"
+    },
+    {
+      "expectation": "shared",
+      "lua_fixture": "cmd_shape.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "command-registry-shape-shared",
+      "owner": "cmd-shape",
+      "stav_command": "cmd-shape.echo",
+      "relation": "commands-match-view",
+      "capture": [
+        "commands",
+        "view"
+      ]
+    },
+    {
+      "expectation": "shared",
+      "lua_fixture": "cmd_invoke.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "command-args-context-shared",
+      "owner": "cmd-invoke",
+      "stav_command": "cmd-invoke.audit",
+      "args": "hello",
+      "given": [
+        [
+          "cwd",
+          "/parity/session"
+        ],
+        [
+          "rest",
+          "hello"
+        ]
+      ]
+    },
+    {
+      "expectation": "shared",
+      "lua_fixture": "cmd_args.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "command-typed-args-shared",
+      "owner": "cmd-args",
+      "stav_command": "cmd-args.audit",
+      "args": "up yes three",
+      "given": [
+        [
+          "mode",
+          "up"
+        ],
+        [
+          "verbose",
+          "yes"
+        ],
+        [
+          "count",
+          "three"
+        ]
+      ]
+    },
+    {
+      "expectation": "shared",
+      "lua_fixture": "cmd_structured.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "command-structured-return-shared",
+      "owner": "cmd-structured",
+      "stav_command": "cmd-structured.audit"
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "cmd_error.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "command-handler-error-refused",
+      "owner": "cmd-error",
+      "stav_command": "cmd-error.audit",
+      "relation": "handler-failure-refused-both"
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "key_rhs.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "keymap-rhs-kinds-and-scroll-counts-route",
+      "owner": "key-rhs",
+      "relation": "routes-match-keymap",
+      "keys": [
+        {
+          "mode": "g",
+          "lhs": "<C-p>",
+          "expect": "action"
+        },
+        {
+          "mode": "b",
+          "lhs": "<PageDown>",
+          "expect": "action"
+        },
+        {
+          "mode": "b",
+          "lhs": "<PageUp>",
+          "expect": "action"
+        },
+        {
+          "mode": "n",
+          "lhs": "\\t",
+          "expect": "command"
+        },
+        {
+          "mode": "b",
+          "lhs": "\\t",
+          "expect": "command"
+        },
+        {
+          "mode": "n",
+          "lhs": "x",
+          "expect": "both"
+        },
+        {
+          "mode": "i",
+          "lhs": "<C-l>",
+          "expect": "lua-only"
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "action_surface.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "action-surface-count-pinned",
+      "owner": "action-surface",
+      "relation": "the-action-surface-is-pinned",
+      "capture": [
+        "actions"
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "key_invalid.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "keymap-invalid-forms-raise",
+      "owner": "key-invalid",
+      "relation": "routes-match-keymap",
+      "refusals": [
+        "bad-mode",
+        "bad-key",
+        "no-rhs",
+        "del-missing"
+      ],
+      "keys": [
+        {
+          "mode": "n",
+          "lhs": "x",
+          "expect": "none"
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "key_leader.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "keymap-leader-expands-at-set-time",
+      "owner": "key-leader",
+      "relation": "routes-match-keymap",
+      "keys": [
+        {
+          "mode": "n",
+          "lhs": "\\s",
+          "expect": "command"
+        },
+        {
+          "mode": "n",
+          "lhs": "\\k",
+          "expect": "lua-only"
+        },
+        {
+          "mode": "n",
+          "lhs": "<Space>b",
+          "expect": "lua-only"
+        },
+        {
+          "mode": "n",
+          "lhs": "\\b",
+          "expect": "none"
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "keymap-owner-layers",
+      "owner": "key-layers",
+      "relation": "routes-match-keymap",
+      "reload": true,
+      "keys": [
+        {
+          "mode": "g",
+          "lhs": "<C-p>",
+          "expect": "command"
+        },
+        {
+          "mode": "g",
+          "lhs": "<C-t>",
+          "expect": "command"
+        },
+        {
+          "mode": "g",
+          "lhs": "<C-s>",
+          "expect": "none"
+        },
+        {
+          "mode": "g",
+          "lhs": "<F3>",
+          "expect": "action"
+        },
+        {
+          "mode": "g",
+          "lhs": "<C-k>",
+          "expect": "lua-only"
+        },
+        {
+          "mode": "g",
+          "lhs": "\\m",
+          "expect": "lua-only"
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "keymap-register-keybinding-and-reload",
+      "owner": "key-register",
+      "relation": "routes-match-keymap",
+      "reload": true,
+      "lua_reload": true,
+      "keys": [
+        {
+          "mode": "g",
+          "lhs": "<C-g>",
+          "expect": "live"
+        },
+        {
+          "mode": "g",
+          "lhs": "<C-y>",
+          "expect": "none"
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "keymap-replace-same-layer-refused",
+      "owner": "key-replace",
+      "relation": "replace-refused-in-layer",
+      "reload": true,
+      "refusals": [
+        "double-bind"
+      ],
+      "keys": [
+        {
+          "mode": "g",
+          "lhs": "<C-l>",
+          "expect": "live"
+        },
+        {
+          "mode": "g",
+          "lhs": "<C-k>",
+          "expect": "none"
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "key_defaults.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "keymap-embedded-defaults-match",
+      "owner": "key-defaults",
+      "relation": "the-default-layers-match",
+      "capture": [
+        "keymap-all",
+        "bindings"
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "terminal-hooks-verdicts",
+      "owner": "term-hooks",
+      "relation": "verdicts-stop-at-the-first-consume",
+      "events": [
+        {
+          "key": "x",
+          "descriptor": { "code": "char", "char": "x" }
+        },
+        {
+          "key": "y",
+          "descriptor": { "code": "char", "char": "y" }
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "terminal-hook-off-removes-own",
+      "owner": "term-off",
+      "relation": "off-removes-exactly-its-own",
+      "capture": [
+        "hooks"
+      ],
+      "reload": true,
+      "events": [
+        {
+          "key": "x",
+          "descriptor": { "code": "char", "char": "x" }
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "terminal-hook-slow-passes-once",
+      "owner": "term-slow",
+      "relation": "a-late-or-slow-verdict-passes-through",
+      "events": [
+        {
+          "key": "enter",
+          "descriptor": { "code": "enter" },
+          "deadline_ms": 5000
+        },
+        {
+          "key": "s",
+          "descriptor": { "code": "slow" },
+          "deadline_ms": 20,
+          "late": true
+        },
+        {
+          "key": "s",
+          "descriptor": { "code": "slow" },
+          "deadline_ms": 20,
+          "late": true
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "observer-load-order-first-consume",
+      "owner": "obs-order",
+      "relation": "verdicts-stop-at-the-first-consume",
+      "extras": [
+        "alpha"
+      ],
+      "events": [
+        {
+          "key": "x",
+          "descriptor": { "code": "char", "char": "x" }
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "observer-first-consume-stops-rest",
+      "owner": "obs-first",
+      "relation": "verdicts-stop-at-the-first-consume",
+      "extras": [
+        "beta"
+      ],
+      "events": [
+        {
+          "key": "x",
+          "descriptor": { "code": "char", "char": "x" }
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "keys-before-observers-reach-zero",
+      "owner": "obs-hatch",
+      "relation": "hatch-keys-reach-zero-observers",
+      "keys": [
+        {
+          "mode": "g",
+          "lhs": "<C-q>",
+          "expect": "lua-only"
+        },
+        {
+          "mode": "i",
+          "lhs": "<C-c>",
+          "expect": "lua-only"
+        }
+      ],
+      "events": [
+        {
+          "key": "x",
+          "descriptor": { "code": "char", "char": "x" }
+        },
+        {
+          "key": "y",
+          "descriptor": { "code": "char", "char": "y" },
+          "source": "approval",
+          "stav_only": true
+        },
+        {
+          "key": "y",
+          "descriptor": { "code": "char", "char": "y" },
+          "source": "recovery",
+          "stav_only": true
+        },
+        {
+          "key": "y",
+          "descriptor": { "code": "char", "char": "y" },
+          "source": "confidential",
+          "stav_only": true
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "audit_entry.lua",
+      "lua_command": "audit",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "binding-removal-refused-the-second-time",
+      "owner": "key-remover",
+      "relation": "removal-refused-the-second-time",
+      "removal": true,
+      "keys": [
+        {
+          "mode": "g",
+          "lhs": "<C-p>",
+          "expect": "none"
+        }
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "cmd_alias.lua",
+      "lua_command": "greet",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "command-alias-text-arg",
+      "owner": "cmd-alias",
+      "relation": "alias-resolves-to-the-handler",
+      "stav_command": "hi",
+      "args": "name=sam",
+      "given": [
+        ["name", "sam"]
+      ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "cmd_choice.lua",
+      "lua_command": "go",
+      "deltas": [],
+      "golden": "golden.json",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "name": "command-choice-refused",
+      "owner": "cmd-choice",
+      "relation": "choice-refused-before-the-handler",
+      "stav_command": "cmd-choice.go",
+      "args": "east",
+      "given": [
+        ["direction", "east"]
+      ]
     }
   ]
 }

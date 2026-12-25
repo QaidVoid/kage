@@ -1,72 +1,469 @@
 //! The Stav leg: the case package through the real Stav host. The
 //! harness materializes the package under its owner name, inspects it,
-//! prepares it against the descriptor's own requests, and runs the
-//! entry command through a dispatcher with the delivery loop the
-//! engine's scoped commands use.
+//! prepares it against the descriptor's own requests, merges its
+//! declarations into the host registry, runs the entry command through
+//! a dispatcher with the delivery loop the engine's scoped commands
+//! use, and drives the rehearsal entry points for the keys, events and
+//! refusals the manifest asks about.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use kage_core::SessionId;
+use kage_core::keymap::{Mode, parse_keys};
+use kage_plugin::registry::{ArgsError, CheckError, Client, DEFAULT_LEADER, KeySource, Registry};
 use kage_plugin::typed_input::extension::dispatch::{Dispatcher, Request};
 use kage_plugin::typed_input::extension::{ConsentV1, Prepared, Proposal, inspect};
 use serde::{Deserialize, Serialize};
+use stav::CancelToken;
 
 use crate::manifest::{self, Case};
+use crate::rehearsal::{self, KeyRoute, host_registry};
 
 /// How long one delivery wait may hold the host before the leg gives
 /// up, matching the engine's scoped command window.
 const WAIT: Duration = Duration::from_secs(20);
+
+/// The deadline one observer verdict may take before the verdict is
+/// late, when the case names no shorter window.
+const OBSERVE_WAIT_MS: u64 = 5_000;
 
 /// The outcome the Stav leg observed for one case.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct StavOutcome {
     /// Texts of the proposals the dispatcher delivered, in order.
     pub proposals: Vec<String>,
+    /// The registry route of every probed key, in manifest order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<serde_json::Value>,
+    /// The observer verdicts of every delivered key event, in manifest
+    /// order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observations: Vec<serde_json::Value>,
+    /// The typed resolution of the entry command, when the case offers
+    /// one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved: Vec<serde_json::Value>,
+    /// Codes of the refusals the leg observed: failed package checks,
+    /// failed deliveries and a removal re-merge that must not succeed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<String>,
+    /// The slash view rows of the case package, when captured.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub view: Vec<serde_json::Value>,
+    /// The help view action table of the registry, when captured.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<serde_json::Value>,
+    /// The keymap view rows of the registry, when captured.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<serde_json::Value>,
 }
 
-/// Run the Stav leg of `case`: materialize, inspect, prepare, bind and
-/// deliver the entry command.
+/// Run the Stav leg of `case`: materialize, inspect, prepare, merge,
+/// resolve, deliver and observe.
 ///
 /// # Errors
 ///
 /// Returns a case-named error for any materialization, check, dispatch
-/// or delivery failure.
+/// or delivery failure the case did not ask to observe.
 pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
     let case_name = case.name.as_str();
     let dir = tempfile::tempdir().map_err(|e| format!("case {case_name}: tempdir: {e}"))?;
-    let root = materialize(case, dir.path())?;
-    let owner = case.owner.as_str();
-    let (descriptor, revision) =
-        inspect(&root, owner).map_err(|e| format!("case {case_name}: package inspect: {e}"))?;
-    let grants: Vec<_> = descriptor.requests.iter().copied().collect();
-    let consent = ConsentV1 {
-        root: &root,
-        owner,
-        revision,
-        grants: &grants,
+    let base = dir.path();
+    let mut refusals = Vec::new();
+
+    // The load order: the extra packages first, then the case package,
+    // then the reload generation when the case names one. A reload
+    // overwrites the case package's materialized files in place, so the
+    // owner sees exactly the generation the merge sees.
+    let mut load_order: Vec<(String, PathBuf)> = Vec::new();
+    for extra in &case.extras {
+        let root = base.join(extra);
+        copy_tree(&manifest::extra_root(case).join(extra), &root)?;
+        load_order.push((extra.clone(), root));
+    }
+    let root = base.join(&case.owner);
+    copy_tree(&package_fixture_dir(case), &root)?;
+    load_order.push((case.owner.clone(), root));
+    if case.reload {
+        let root = base.join(&case.owner);
+        copy_tree(&manifest::reload_dir(case), &root)?;
+        let position = load_order
+            .iter()
+            .position(|(owner, _)| owner == &case.owner)
+            .ok_or_else(|| format!("case {case_name}: no package slot for the reload"))?;
+        load_order[position] = (case.owner.clone(), root);
+    }
+
+    // Every refused variant must fail: against the descriptor check or
+    // against a pristine host registry.
+    for variant in &case.refusals {
+        let refuse_dir =
+            tempfile::tempdir().map_err(|e| format!("case {case_name}: tempdir: {e}"))?;
+        let refuse_root = refuse_dir.path().join(&case.owner);
+        copy_tree(&manifest::refuse_root(case).join(variant), &refuse_root)?;
+        refusals.push(refused_code(case, &refuse_root, variant)?);
+    }
+
+    // Prepare the load order twice: once owned for the dispatcher, once
+    // shared for the observer runtime, exactly as the engine keeps both
+    // sides of one generation, and merge the declarations in load
+    // order after the built-in layer.
+    let mut registry =
+        host_registry(&[]).map_err(|e| format!("case {case_name}: host registry: {e}"))?;
+    let mut layer = 0_u64;
+    let mut declarations = Vec::new();
+    for (owner, root) in &load_order {
+        let prepared = prepare_package(case, root, owner)?;
+        registry
+            .merge_package(
+                &prepared.registration().declarations,
+                layer + 1,
+                DEFAULT_LEADER,
+            )
+            .map_err(|e| format!("case {case_name}: package {owner}: {e}"))?;
+        layer += 1;
+        declarations.push(prepared.registration().declarations.clone());
+    }
+    let install_list = load_order
+        .iter()
+        .map(|(owner, root)| prepare_package(case, root, owner))
+        .collect::<Result<Vec<_>, _>>()?;
+    let packages = load_order
+        .iter()
+        .map(|(owner, root)| prepare_package(case, root, owner).map(Arc::new))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // The removal case merges the main declarations a second time; the
+    // second merge must fail, because the first already removed the
+    // binding it names.
+    if case.removal {
+        let main_declarations = declarations
+            .last()
+            .ok_or_else(|| format!("case {case_name}: no declarations to re-merge"))?;
+        match registry.merge_package(main_declarations, layer + 1, DEFAULT_LEADER) {
+            Ok(()) => refusals.push("merged".to_owned()),
+            Err(error) => refusals.push(check_code(&error).to_owned()),
+        }
+    }
+
+    // Resolve the typed entry command when the manifest hands named
+    // arguments; otherwise the leg delivers the raw hook input, the
+    // form the coalescing and clock cases serve their handlers.
+    let (resolved, delivery_input) = resolve_entry(case, &registry);
+
+    // Deliver the entry command: with named arguments only when the
+    // resolution carried an id, otherwise whenever the case names one.
+    let deliverable = if case.given.is_empty() {
+        !case.stav_command.is_empty()
+    } else {
+        resolved
+            .first()
+            .is_some_and(|entry| entry.get("id").is_some())
     };
-    let prepared = Prepared::new(&consent, &[])
-        .map_err(|e| format!("case {case_name}: package prepare: {e}"))?;
+    let mut proposals: Vec<Proposal> = Vec::new();
+    if deliverable {
+        // The engine offers the command the registry resolved the typed
+        // word to, so an alias delivers under its resolved qualified id.
+        let id = resolved
+            .first()
+            .and_then(|entry| entry.get("id"))
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(
+                || case.stav_command.clone(),
+                std::string::ToString::to_string,
+            );
+        let delivery = deliver_command(case, install_list, &id, &delivery_input);
+        match delivery {
+            Ok(batch) => proposals = batch,
+            Err(code) => refusals.push(code),
+        }
+    }
+
+    Ok(StavOutcome {
+        proposals: proposals.iter().map(|p| p.text.clone()).collect(),
+        routes: capture_routes(case, &registry)?,
+        observations: capture_observations(case, &registry, &packages)?,
+        resolved,
+        refusals,
+        view: capture_view(case, &registry),
+        actions: capture_actions(case, &registry),
+        bindings: capture_bindings(case, &registry),
+    })
+}
+
+/// Start the dispatcher, install the packages and offer the entry
+/// command of `case`. The error is the refusal code the host names.
+fn deliver_command(
+    case: &Case,
+    install_list: Vec<Prepared>,
+    id: &str,
+    delivery_input: &str,
+) -> Result<Vec<Proposal>, String> {
+    let case_name = case.name.as_str();
     let mut host =
         Dispatcher::start().map_err(|e| format!("case {case_name}: dispatcher start: {e}"))?;
-    host.install(vec![prepared])
+    host.install(install_list)
         .map_err(|e| format!("case {case_name}: package install: {e}"))?;
     let binding = host
         .bind(SessionId::new())
         .map_err(|e| format!("case {case_name}: session bind: {e}"))?;
     let request = host
-        .user_command(&binding, &case.stav_command, &manifest::hook_input(case))
+        .user_command(&binding, id, delivery_input)
         .map_err(|e| format!("case {case_name}: command offer: {e}"))?;
-    let proposals = settle(&mut host, &request)
-        .map_err(|e| format!("case {case_name}: command delivery: {e}"))?;
-    Ok(StavOutcome {
-        proposals: proposals
-            .iter()
-            .map(|proposal| proposal.text.clone())
-            .collect(),
-    })
+    settle(&mut host, &request)
+}
+
+/// Resolve the typed entry command of `case` when the manifest hands
+/// named arguments; otherwise the leg delivers the raw hook input, the
+/// form the coalescing and clock cases serve their handlers.
+#[must_use]
+fn resolve_entry(case: &Case, registry: &Registry) -> (Vec<serde_json::Value>, String) {
+    let mut resolved = Vec::new();
+    let mut delivery_input = manifest::hook_input(case);
+    if case.given.is_empty() {
+        return (resolved, delivery_input);
+    }
+    let given: Vec<(&str, &str)> = case
+        .given
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    match rehearsal::resolve_invocation(registry, &case.stav_command, &given, |_fact| true) {
+        Ok(found) => {
+            delivery_input.clone_from(&found.input);
+            resolved.push(serde_json::json!({
+                "given": case.given,
+                "id": found.id,
+                "input": found.input,
+            }));
+        }
+        Err(error) => {
+            resolved.push(serde_json::json!({
+                "given": case.given,
+                "refused": args_code(&error),
+            }));
+        }
+    }
+    (resolved, delivery_input)
+}
+
+/// The slash rows of the case package, when the manifest asks for the
+/// view capture.
+#[must_use]
+fn capture_view(case: &Case, registry: &Registry) -> Vec<serde_json::Value> {
+    if !case.capture.iter().any(|token| token == "view") {
+        return Vec::new();
+    }
+    rehearsal::views(registry)
+        .slash
+        .iter()
+        .filter(|row| row.owner == case.owner)
+        .map(row_value)
+        .collect()
+}
+
+/// The help view action table, when the manifest asks for the action
+/// capture.
+#[must_use]
+fn capture_actions(case: &Case, registry: &Registry) -> Vec<serde_json::Value> {
+    if !case.capture.iter().any(|token| token == "actions") {
+        return Vec::new();
+    }
+    rehearsal::views(registry)
+        .help
+        .actions
+        .iter()
+        .map(row_value)
+        .collect()
+}
+
+/// Every keymap view row of the registry, when the manifest asks for
+/// the binding capture.
+#[must_use]
+fn capture_bindings(case: &Case, registry: &Registry) -> Vec<serde_json::Value> {
+    if !case.capture.iter().any(|token| token == "bindings") {
+        return Vec::new();
+    }
+    rehearsal::views(registry)
+        .keymap
+        .iter()
+        .map(row_value)
+        .collect()
+}
+
+/// Render one serializable rehearsal view row.
+fn row_value<T: serde::Serialize>(row: &T) -> serde_json::Value {
+    serde_json::to_value(row).unwrap_or(serde_json::Value::Null)
+}
+
+/// The registry route of every probed key, in manifest order.
+fn capture_routes(case: &Case, registry: &Registry) -> Result<Vec<serde_json::Value>, String> {
+    let mut rows = Vec::new();
+    for probe in &case.keys {
+        let Some(mode) = Mode::parse(&probe.mode) else {
+            return Err(format!(
+                "case {}: probe mode {} does not parse",
+                case.name, probe.mode
+            ));
+        };
+        let keys = parse_keys(&probe.lhs, DEFAULT_LEADER)
+            .map_err(|e| format!("case {}: probe lhs {}: {e}", case.name, probe.lhs))?;
+        // A global binding answers in every mode, under the exact-mode
+        // row when one exists.
+        let route = [
+            rehearsal::route_key(registry, mode, Client::Terminal, &keys, |_fact| true),
+            rehearsal::route_key(registry, Mode::Global, Client::Terminal, &keys, |_fact| {
+                true
+            }),
+        ]
+        .into_iter()
+        .find(|route| *route != KeyRoute::Unbound)
+        .unwrap_or(KeyRoute::Unbound);
+        let route = match route {
+            KeyRoute::Command { id } => serde_json::json!({ "kind": "command", "id": id }),
+            KeyRoute::Action { name, count } => {
+                serde_json::json!({ "kind": "action", "name": name, "count": count })
+            }
+            KeyRoute::Nop => serde_json::json!({ "kind": "nop" }),
+            KeyRoute::Unbound => serde_json::json!({ "kind": "unbound" }),
+        };
+        rows.push(serde_json::json!({
+            "mode": probe.mode,
+            "lhs": probe.lhs,
+            "route": route,
+        }));
+    }
+    Ok(rows)
+}
+
+/// The observer verdicts of every key event, in manifest order. An
+/// event the Lua fixture registers no hook for still reaches the
+/// observers, so the manifest marks it stav-only and each leg records
+/// its own side of the same key.
+fn capture_observations(
+    case: &Case,
+    registry: &Registry,
+    packages: &[Arc<Prepared>],
+) -> Result<Vec<serde_json::Value>, String> {
+    let cancel = CancelToken::new();
+    let mut rows = Vec::new();
+    for event in &case.events {
+        let source = match event.source.as_str() {
+            "" | "user" => KeySource::User,
+            "approval" => KeySource::ApprovalPrompt,
+            "recovery" => KeySource::RecoveryShell,
+            "confidential" => KeySource::Confidential,
+            other => return Err(format!("case {}: unknown key source {other}", case.name)),
+        };
+        let deadline = if event.late {
+            Instant::now()
+        } else {
+            Instant::now() + Duration::from_millis(event.deadline_ms.max(OBSERVE_WAIT_MS))
+        };
+        let observed = rehearsal::observe_key(
+            registry,
+            packages,
+            &event.key,
+            source,
+            |_fact| true,
+            deadline,
+            &cancel,
+        );
+        rows.push(serde_json::json!({
+            "key": event.key,
+            "observed": observed
+                .iter()
+                .map(|verdict| {
+                    serde_json::json!({
+                        "owner": verdict.owner,
+                        "observer": verdict.observer,
+                        "consumed": verdict.consumed,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        }));
+    }
+    Ok(rows)
+}
+
+/// The refusal code one variant of the case package must produce: the
+/// descriptor prepare error, the registry check error, or `merged`
+/// when neither refuses it.
+fn refused_code(case: &Case, root: &Path, variant: &str) -> Result<String, String> {
+    let owner = case.owner.as_str();
+    let (descriptor, revision) = inspect(root, owner)
+        .map_err(|e| format!("case {}: refusal {variant}: inspect: {e}", case.name))?;
+    let grants: Vec<_> = descriptor.requests.iter().copied().collect();
+    let consent = ConsentV1 {
+        root,
+        owner,
+        revision,
+        grants: &grants,
+    };
+    match Prepared::new(&consent, &[]) {
+        Err(error) => Ok(error.code().to_owned()),
+        Ok(prepared) => {
+            let mut registry = host_registry(&[])
+                .map_err(|e| format!("case {}: refusal {variant}: registry: {e}", case.name))?;
+            match registry.merge_package(&prepared.registration().declarations, 1, DEFAULT_LEADER) {
+                Ok(()) => Ok("merged".to_owned()),
+                Err(error) => Ok(check_code(&error).to_owned()),
+            }
+        }
+    }
+}
+
+/// Check the package under `root` exactly as the host loads one: the
+/// manifest owner and the directory must agree, and the grants come
+/// from the descriptor's own requests.
+fn prepare_package(case: &Case, root: &Path, owner: &str) -> Result<Prepared, String> {
+    let (descriptor, revision) = inspect(root, owner)
+        .map_err(|e| format!("case {}: package {owner}: inspect: {e}", case.name))?;
+    let grants: Vec<_> = descriptor.requests.iter().copied().collect();
+    let consent = ConsentV1 {
+        root,
+        owner,
+        revision,
+        grants: &grants,
+    };
+    Prepared::new(&consent, &[])
+        .map_err(|e| format!("case {}: package {owner}: prepare: {e}", case.name))
+}
+
+/// The refusal code of one registry check failure.
+#[must_use]
+fn check_code(error: &CheckError) -> &'static str {
+    match error {
+        CheckError::MalformedChord { .. } => "malformed-chord",
+        CheckError::UnknownCommand { .. } => "unknown-command",
+        CheckError::UnknownAction { .. } => "unknown-action",
+        CheckError::ActionCount { .. } => "action-count",
+        CheckError::ChoiceWithoutValues { .. } => "choice-without-values",
+        CheckError::DuplicateKey { .. } => "duplicate-key",
+        CheckError::RemoveMissing { .. } => "remove-missing",
+        CheckError::RemoveObserverMissing { .. } => "remove-observer-missing",
+        CheckError::DuplicateRemoval { .. } => "duplicate-removal",
+        CheckError::DuplicateObserverRemoval { .. } => "duplicate-observer-removal",
+        CheckError::DuplicateAlias { .. } => "duplicate-alias",
+        CheckError::ValuesOutsideChoice { .. } => "values-outside-choice",
+        CheckError::ObserverWithoutHandler { .. } => "observer-without-handler",
+    }
+}
+
+/// The refusal code of one typed argument refusal.
+#[must_use]
+fn args_code(error: &ArgsError) -> &'static str {
+    match error {
+        ArgsError::UnknownCommand { .. } => "unknown-command",
+        ArgsError::Unavailable { .. } => "unavailable",
+        ArgsError::UnknownArg { .. } => "unknown-arg",
+        ArgsError::MissingArg { .. } => "missing-arg",
+        ArgsError::NotInChoices { .. } => "not-in-choices",
+        ArgsError::BadFlag { .. } => "bad-flag",
+    }
 }
 
 /// Validate and deliver one finished request. The delivery fails with
@@ -93,16 +490,8 @@ fn settle(host: &mut Dispatcher, request: &Request) -> Result<Vec<Proposal>, Str
     }
 }
 
-/// Copy the fixture package of `case` into a directory named after the
-/// owner under `base`, preserving the relative layout, so the package
-/// check sees an owner whose directory name it matches.
-fn materialize(case: &Case, base: &Path) -> Result<PathBuf, String> {
-    let root = base.join(&case.owner);
-    copy_tree(&package_fixture_dir(case), &root)?;
-    Ok(root)
-}
-
-/// Recursively copy every entry of `src` into `dst`.
+/// Recursively copy every entry of `src` into `dst`, replacing files
+/// that already exist so a reload generation overwrites its package.
 fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("copy {}: {e}", dst.display()))?;
     for entry in fs::read_dir(src).map_err(|e| format!("read {}: {e}", src.display()))? {

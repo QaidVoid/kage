@@ -71,6 +71,7 @@ pub mod messages;
 pub(crate) mod options;
 pub mod package;
 pub mod providers;
+pub mod registry;
 pub(crate) mod require;
 pub(crate) mod retained;
 pub mod runtime;

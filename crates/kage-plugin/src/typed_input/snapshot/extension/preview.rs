@@ -95,6 +95,58 @@ impl Prepared {
         )
     }
 
+    /// Ask the named key observer for one verdict on `key`, the key in
+    /// host notation. True only when the handler returned a consuming
+    /// effect; every other verdict, an empty list, a failed call or a
+    /// stopped or expired call passes the key through.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an unknown observer, excessive input or an invalid
+    /// result. A refused call is a pass-through, never a swallowed key.
+    pub fn observe_key(
+        &self,
+        name: &str,
+        key: &str,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<bool, InputError> {
+        active(deadline, cancel)?;
+        if key.len() > INPUT_BYTES {
+            return Err(invalid("preview-input-limit"));
+        }
+        let address = self
+            .registration
+            .declarations
+            .observers
+            .iter()
+            .find(|decl| {
+                decl.name == name || format!("{}.{}", self.registration.owner, decl.name) == name
+            })
+            .and_then(|decl| decl.handler.as_deref())
+            .ok_or_else(|| invalid("preview-observer"))?;
+        active(deadline, cancel)?;
+        let handler = self
+            .program
+            .function_dyn(address, &signature(Capability::ObserveKeys))
+            .map_err(|_| invalid("handler-signature"))?;
+        let mut options = CallOptions::default();
+        options.limits = limits();
+        options.deadline = Some(deadline);
+        options.cancel = Some(cancel);
+        let result = handler.call(&options, vec![Arg::Value(Value::Str(key.to_owned()))]);
+        active(deadline, cancel)?;
+        let value = result.map_err(|_| invalid("preview-call"))?;
+        let consumed = match &value {
+            Value::List(items) => items
+                .iter()
+                .any(|item| matches!(item, Value::Variant { name, .. } if name == "consume")),
+            _ => return Err(invalid("preview-output")),
+        };
+        active(deadline, cancel)?;
+        Ok(consumed)
+    }
+
     /// Preview up to four distinct borrowed packages in order. Each finish handler
     /// can propose one single-line badge without control characters. Absent
     /// handlers and empty lists contribute nothing. The entire batch shares
@@ -217,6 +269,9 @@ fn decode(value: &Value, kind: Capability) -> Result<Option<&str>, InputError> {
     let expected = match kind {
         Capability::DraftInsert => ("CommandEffect", "insert"),
         Capability::SessionStatus => ("StatusEffect", "badge"),
+        // An observer verdict never reaches this decode; the
+        // consume list is read in `observe_key` directly.
+        Capability::ObserveKeys => ("KeyEffect", "consume"),
     };
     if (ty.as_str(), name.as_str()) != expected || key != "text" {
         return Err(malformed());

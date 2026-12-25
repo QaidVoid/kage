@@ -1,0 +1,166 @@
+{
+  "case": "keymap-owner-layers",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [],
+    "logs": [
+      [
+        "Error",
+        "keybindings: unknown key `ctrl+x`; mappings go in the `bindings` table, as in `bindings = { \"ctrl+x\" = \"...\" }`"
+      ],
+      [
+        "Error",
+        "keybindings: `<Bogus>` = \"compact\": invalid key notation `<Bogus>`: unknown key <Bogus>"
+      ],
+      [
+        "Error",
+        "keybindings: `ctrl+j` = \"action:Scroll\": action `Scroll` needs an integer argument"
+      ],
+      [
+        "Error",
+        "keybindings: `ctrl+o` = \"action:Nope\": unknown action `Nope`"
+      ],
+      [
+        "Error",
+        "keybindings: unknown key `ctrl+x`; mappings go in the `bindings` table, as in `bindings = { \"ctrl+x\" = \"...\" }`"
+      ],
+      [
+        "Error",
+        "keybindings: `<Bogus>` = \"compact\": invalid key notation `<Bogus>`: unknown key <Bogus>"
+      ],
+      [
+        "Error",
+        "keybindings: `ctrl+j` = \"action:Scroll\": action `Scroll` needs an integer argument"
+      ],
+      [
+        "Error",
+        "keybindings: `ctrl+o` = \"action:Nope\": unknown action `Nope`"
+      ]
+    ],
+    "messages": [],
+    "session_ops": [],
+    "keymap": [
+      {
+        "mode": "g",
+        "lhs": "<C-p>",
+        "owner": "p",
+        "rhs": {
+          "kind": "command",
+          "command": "one"
+        },
+        "found": true
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-t>",
+        "owner": "init.lua",
+        "rhs": {
+          "kind": "command",
+          "command": "mine"
+        },
+        "found": true
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-s>",
+        "found": false
+      },
+      {
+        "mode": "g",
+        "lhs": "<F3>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenJumpPicker",
+          "count": null
+        },
+        "desc": "jump to a message",
+        "group": "general",
+        "found": true
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-k>",
+        "owner": "init.lua",
+        "rhs": {
+          "kind": "command",
+          "command": "from init"
+        },
+        "found": true
+      },
+      {
+        "mode": "g",
+        "lhs": "\\m",
+        "owner": "config.toml",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenModelPicker",
+          "count": null
+        },
+        "found": true
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "routes": [
+      {
+        "mode": "g",
+        "lhs": "<C-p>",
+        "route": {
+          "kind": "command",
+          "id": "key-layers.one"
+        }
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-t>",
+        "route": {
+          "kind": "command",
+          "id": "key-layers.three"
+        }
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-s>",
+        "route": {
+          "kind": "unbound"
+        }
+      },
+      {
+        "mode": "g",
+        "lhs": "<F3>",
+        "route": {
+          "kind": "action",
+          "name": "OpenJumpPicker",
+          "count": null
+        }
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-k>",
+        "route": {
+          "kind": "unbound"
+        }
+      },
+      {
+        "mode": "g",
+        "lhs": "\\m",
+        "route": {
+          "kind": "unbound"
+        }
+      }
+    ]
+  }
+}

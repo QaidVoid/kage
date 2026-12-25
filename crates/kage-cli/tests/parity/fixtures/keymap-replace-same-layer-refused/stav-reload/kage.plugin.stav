@@ -1,0 +1,11 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]
+commands = {
+  "after" = {
+    description = "the binding that replaces it"
+  }
+}
+keybindings = [
+  { lhs = "<C-l>", mode = "global", client = "terminal", command = "after" }
+]

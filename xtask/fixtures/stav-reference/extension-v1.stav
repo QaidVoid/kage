@@ -10,11 +10,17 @@
 type CommandEffect = insert(text: Str)
 ## Automatic handlers may propose quiet status only.
 type StatusEffect = badge(text: Str)
+## A key observer may consume the key it saw.
+type KeyEffect = consume
 struct Command {
     run: FnName<Fn(Str) -> List<CommandEffect>>
 }
+struct Observer {
+    run: FnName<Fn(Str) -> List<KeyEffect>>
+}
 struct Root {
     commands: Map<Str, Command> = {} block command
+    observers: Map<Str, Observer> = {} block observer
     on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
 }
 # Kage extension/v1

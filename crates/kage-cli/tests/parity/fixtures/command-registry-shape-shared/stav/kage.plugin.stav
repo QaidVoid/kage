@@ -1,0 +1,22 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]
+commands = {
+  "echo" = {
+    description = "shouts the args back"
+  }
+  "git-status" = {
+    description = "show git status"
+    aliases = ["gst", "gs"]
+  }
+  "noargs" = {
+    description = "takes nothing"
+  }
+  "probe" = {
+    description = "typed args"
+    args = [
+      { name = "query", kind = "text", optional = true }
+      { name = "scope", kind = "choice", values = ["all", "mine"], optional = false }
+    ]
+  }
+}

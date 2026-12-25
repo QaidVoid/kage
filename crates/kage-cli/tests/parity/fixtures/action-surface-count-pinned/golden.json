@@ -1,0 +1,210 @@
+{
+  "case": "action-surface-count-pinned",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "count": 30,
+      "readonly": true,
+      "value": "ok",
+      "openhelp_not_callable": true,
+      "scroll_callable": true
+    },
+    "notifies": [],
+    "logs": [],
+    "messages": [],
+    "session_ops": []
+  },
+  "stav": {
+    "proposals": [],
+    "actions": [
+      {
+        "name": "AttachClipboardImage",
+        "doc": "Attach an image from the clipboard.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "BeginCommand",
+        "doc": "Open the `:` command line.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "BeginSearch",
+        "doc": "Open the `/` search line.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "Cancel",
+        "doc": "Cancel the in-flight turn.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "ClearSelection",
+        "doc": "Drop the active selection.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "CyclePane",
+        "doc": "Toggle focus between the input and the conversation.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "CycleThinkingLevel",
+        "doc": "Cycle the thinking level.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "EnterVisual",
+        "doc": "Enter visual selection.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "FocusNext",
+        "doc": "Focus the next foldable block.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "FocusPrev",
+        "doc": "Focus the previous foldable block.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "FoldAll",
+        "doc": "Close every foldable block.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "OpenAgents",
+        "doc": "Open the agents list: every agent of the session.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "OpenHelp",
+        "doc": "Open the keyboard reference.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "OpenIvyPicker",
+        "doc": "Open the file picker.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "OpenJumpPicker",
+        "doc": "Open the jump-to-message picker.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "OpenModelPicker",
+        "doc": "Open the model picker.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "OpenSessionPicker",
+        "doc": "Open the session picker.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "QueuePrompt",
+        "doc": "Queue the prompt until the run ends. Does nothing while idle.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "RecallPrompt",
+        "doc": "Pull the newest pending prompt back into the editor to edit. Does nothing while idle.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "Scroll",
+        "doc": "Scroll the conversation by a line count (negative scrolls up).",
+        "takes_arg": true,
+        "default_keys": []
+      },
+      {
+        "name": "ScrollToBottom",
+        "doc": "Scroll the conversation to the bottom.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "ScrollToTop",
+        "doc": "Scroll the conversation to the top.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "SearchNext",
+        "doc": "Focus the next search match.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "SearchPrev",
+        "doc": "Focus the previous search match.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "SteerNow",
+        "doc": "Stop the run and send the prompt at once. Does nothing while idle.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "ToggleFold",
+        "doc": "Toggle the fold of the focused block.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "TogglePlanMode",
+        "doc": "Turn plan mode on or off.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "UnfoldAll",
+        "doc": "Open every foldable block.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "Yank",
+        "doc": "Copy the active selection to the clipboard.",
+        "takes_arg": false,
+        "default_keys": []
+      },
+      {
+        "name": "YankFocusedBlock",
+        "doc": "Copy the focused block.",
+        "takes_arg": false,
+        "default_keys": []
+      }
+    ]
+  }
+}

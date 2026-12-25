@@ -24,7 +24,7 @@ const EXTENSION_API: i64 = 1;
 
 fn signature(kind: Capability) -> Signature {
     let parameter = match kind {
-        Capability::DraftInsert => Param::of::<String>(),
+        Capability::DraftInsert | Capability::ObserveKeys => Param::of::<String>(),
         Capability::SessionStatus => Param::of::<i64>(),
     };
     Signature::new().param(parameter)
@@ -68,7 +68,7 @@ pub(in crate::typed_input) fn read_metadata(
 fn check_metadata(input: &Input<'_>, owner: &str) -> Result<(Descriptor, [u8; 32]), InputError> {
     let snapshot = Snapshot::capture(input, 0, &mut Budget::default(), None)?;
     let mut remaining = PACKAGE_DECODED_BYTES;
-    let descriptor = metadata(&snapshot, owner, &mut remaining)?;
+    let (descriptor, _) = metadata(&snapshot, owner, &mut remaining)?;
     snapshot.verify()?;
     Ok((descriptor, snapshot.revision()))
 }
@@ -102,6 +102,10 @@ pub struct Registration {
     pub commands: BTreeMap<String, String>,
     /// Optional automatic finish handler, never a command.
     pub on_finish: Option<String>,
+    /// Registry declarations joined from the descriptor and the entry,
+    /// with handler addresses already checked. The host validates them
+    /// once more against the merged registry when it applies the layer.
+    pub declarations: crate::registry::PackageDeclarations,
 }
 
 /// Validate every document from the same captured bytes. Native command
@@ -134,7 +138,7 @@ fn prepare(
     let snapshot = Snapshot::capture(&input, 0, &mut Budget::default(), None)?;
     let revision = snapshot.approved_revision()?;
     let mut remaining = PACKAGE_DECODED_BYTES;
-    let descriptor = metadata(&snapshot, consent.owner, &mut remaining)?;
+    let (descriptor, descriptor_value) = metadata(&snapshot, consent.owner, &mut remaining)?;
     let capabilities = descriptor.requests;
     if capabilities.len() != consent.grants.len()
         || !capabilities.iter().all(|cap| consent.grants.contains(cap))
@@ -164,19 +168,41 @@ fn prepare(
         capabilities,
         commands: BTreeMap::new(),
         on_finish: None,
+        declarations: crate::registry::PackageDeclarations {
+            owner: consent.owner.to_owned(),
+            ..crate::registry::PackageDeclarations::default()
+        },
     };
     registration.handlers(&value, &program, reserved)?;
+    registration.join_declarations(&descriptor_value)?;
+    // The check runs against the built-in layer alone: the actions and
+    // the embedded default keys. Other packages and the host's live
+    // built-in commands do not exist yet, so a removal or a command
+    // reference that only load time can decide re-runs against the
+    // merged registry when the host applies the layer.
+    crate::registry::Registry::builtin()
+        .check_package(&registration.declarations, crate::registry::DEFAULT_LEADER)
+        .map_err(|_| {
+            let mut failure = invalid("declaration-check");
+            failure.hint = Some(
+                "Run the registry check on Registration.declarations for the named \
+                 binding or argument.",
+            );
+            failure
+        })?;
     snapshot.verify()?;
     Ok((registration, program))
 }
 
 /// The manifest alone supplies the owner and version. The descriptor holds
 /// only what Kage adds, so neither document can stand in for the other.
+/// Returns the whole descriptor document with its metadata, so the
+/// registry declarations can be read from the same evaluation.
 fn metadata(
     snapshot: &Snapshot<'_>,
     owner: &str,
     remaining: &mut usize,
-) -> Result<Descriptor, InputError> {
+) -> Result<(Descriptor, Value), InputError> {
     let manifest = snapshot.manifest(remaining)?;
     let (descriptor, _) = snapshot
         .document(
@@ -212,6 +238,7 @@ fn metadata(
         || check_name(&name).is_err()
         || name.eq_ignore_ascii_case("native")
         || name.eq_ignore_ascii_case("kage")
+        || name.eq_ignore_ascii_case("builtin")
     {
         return Err(invalid("extension-owner"));
     }
@@ -219,11 +246,12 @@ fn metadata(
         .version
         .parse()
         .map_err(|_| invalid("package-version"))?;
-    Ok(Descriptor {
+    let metadata = Descriptor {
         owner: name,
         version,
         requests: requests(&descriptor)?,
-    })
+    };
+    Ok((metadata, descriptor.clone()))
 }
 
 fn requests(descriptor: &Value) -> Result<BTreeSet<Capability>, InputError> {
@@ -238,6 +266,7 @@ fn requests(descriptor: &Value) -> Result<BTreeSet<Capability>, InputError> {
         let capability = match name.as_str() {
             "draft_insert" => Capability::DraftInsert,
             "session_status" => Capability::SessionStatus,
+            "observe_keys" => Capability::ObserveKeys,
             _ => return Err(invalid("extension-capability")),
         };
         if !capabilities.insert(capability) {
@@ -265,9 +294,16 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
             Item::Import(_) => continue,
             Item::Stmt(Stmt::Attr(attr)) => (direct(attr, "on_finish"), Capability::SessionStatus),
             Item::Stmt(Stmt::Block(block))
-                if block.kind().is_some_and(|name| name.text() == "command")
-                    && matches!(block.label(), Some(Key::Name(_))) =>
+                if matches!(
+                    block.kind().map(stav::SyntaxToken::text),
+                    Some("command" | "observer")
+                ) && matches!(block.label(), Some(Key::Name(_))) =>
             {
+                let capability = if block.kind().is_some_and(|name| name.text() == "observer") {
+                    Capability::ObserveKeys
+                } else {
+                    Capability::DraftInsert
+                };
                 let mut fields = block.body().ok_or_else(invalid)?.statements();
                 let Some(Stmt::Attr(attr)) = fields.next() else {
                     return Err(invalid());
@@ -275,7 +311,7 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
                 if fields.next().is_some() {
                     return Err(invalid());
                 }
-                (direct(attr, "run"), Capability::DraftInsert)
+                (direct(attr, "run"), capability)
             }
             _ => return Err(invalid()),
         };
@@ -286,6 +322,133 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
 
 fn definition(checked: &Checked, node: SyntaxNode<'_>) -> Option<SourceSpan> {
     checked.describe(node)?.definition
+}
+
+/// The text of a Str field.
+fn text(value: Option<&Value>) -> Option<&str> {
+    match value {
+        Some(Value::Str(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// The texts of a List<Str> field.
+fn text_list(value: Option<&Value>) -> Option<Vec<String>> {
+    let Some(Value::List(items)) = value else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| match item {
+            Value::Str(text) => Ok(text.clone()),
+            _ => Err(invalid("declaration-list")),
+        })
+        .collect::<Result<_, _>>()
+        .ok()
+}
+
+/// The availability condition of a List<Str> fact field. Every name
+/// must be in the host fact set.
+fn facts(value: Option<&Value>) -> Option<crate::registry::Availability> {
+    let Some(Value::List(items)) = value else {
+        return None;
+    };
+    let mut names = Vec::new();
+    for item in items {
+        match item {
+            Value::Str(name) => match crate::registry::Fact::parse(name) {
+                Some(fact) => names.push(fact),
+                None => return None,
+            },
+            _ => return None,
+        }
+    }
+    Some(crate::registry::Availability::new(names))
+}
+
+/// The typed arguments of a List<Arg> field. A choice argument carries
+/// its values here; the registry check refuses an empty list.
+fn args(value: Option<&Value>) -> Option<Vec<crate::registry::ArgSpec>> {
+    let Some(Value::List(items)) = value else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let name = text(item.get("name"))?.to_owned();
+        let kind = crate::registry::ArgKind::parse(text(item.get("kind"))?)?;
+        let values = text_list(item.get("values"))?;
+        let optional = matches!(item.get("optional"), Some(Value::Bool(true)));
+        out.push(crate::registry::ArgSpec {
+            name,
+            kind,
+            values,
+            optional,
+        });
+    }
+    Some(out)
+}
+
+/// The mode of a declared binding: the host letters and their full words.
+/// The descriptor default is the word `global`.
+fn mode_declared(name: &str) -> Option<kage_core::keymap::Mode> {
+    match name {
+        "normal" => Some(kage_core::keymap::Mode::Normal),
+        "buffer" => Some(kage_core::keymap::Mode::Buffer),
+        "insert" => Some(kage_core::keymap::Mode::Insert),
+        "visual" => Some(kage_core::keymap::Mode::Visual),
+        "global" => Some(kage_core::keymap::Mode::Global),
+        name => kage_core::keymap::Mode::parse(name),
+    }
+}
+
+/// One declared binding, with exactly one rhs.
+fn binding_decl(value: &Value) -> Result<crate::registry::BindingDecl, InputError> {
+    let lhs = text(value.get("lhs"))
+        .ok_or_else(|| invalid("declaration-binding"))?
+        .to_owned();
+    let mode = text(value.get("mode"))
+        .and_then(mode_declared)
+        .ok_or_else(|| invalid("declaration-mode"))?;
+    let client = text(value.get("client"))
+        .and_then(crate::registry::ClientScope::parse)
+        .ok_or_else(|| invalid("declaration-client"))?;
+    let availability = facts(value.get("when")).ok_or_else(|| invalid("declaration-fact"))?;
+    let command = text(value.get("command")).unwrap_or_default();
+    let action = text(value.get("action")).unwrap_or_default();
+    let nop = matches!(value.get("nop"), Some(Value::Bool(true)));
+    let remove = matches!(value.get("remove"), Some(Value::Bool(true)));
+    let set = [
+        (!command.is_empty()).then(|| command.to_owned()),
+        (!action.is_empty()).then(|| action.to_owned()),
+        nop.then(|| "nop".to_owned()),
+        remove.then(|| "remove".to_owned()),
+    ];
+    if set.iter().filter(|rhs| rhs.is_some()).count() != 1 {
+        return Err(invalid("declaration-rhs"));
+    }
+    // A count of 0 means unset, like an absent count; Scroll then
+    // refuses the declaration as a missing count.
+    let count = match value.get("count") {
+        Some(Value::Int(count)) if *count != 0 => Some(*count),
+        _ => None,
+    };
+    let rhs = match set {
+        [Some(_), None, None, None] => crate::registry::RhsDecl::Command(command.to_owned()),
+        [None, Some(_), None, None] => crate::registry::RhsDecl::Action {
+            name: action.to_owned(),
+            count,
+        },
+        [None, None, Some(_), None] => crate::registry::RhsDecl::Nop,
+        [None, None, None, Some(_)] => crate::registry::RhsDecl::Remove,
+        _ => return Err(invalid("declaration-rhs")),
+    };
+    Ok(crate::registry::BindingDecl {
+        lhs,
+        mode,
+        client,
+        rhs,
+        availability,
+    })
 }
 
 /// Check the exact function the compiler resolved, not a spelling match or
@@ -328,13 +491,14 @@ fn check_handler_domains(
             return Err(invalid("handler-signature"));
         };
         let expected = match capability {
-            Capability::DraftInsert => "Str",
+            Capability::DraftInsert | Capability::ObserveKeys => "Str",
             Capability::SessionStatus => "Int",
         };
         if !full_domain(checked, ty, expected) {
             let mut error = InputError::new("handler-input-domain", 0, file, span.start);
             error.hint = Some(
-                "Use an unrefined Str command input or Int finish input, directly or through a plain type alias.",
+                "Use an unrefined Str command or observer input, an Int finish input, \
+                 directly or through a plain type alias.",
             );
             return Err(error);
         }
@@ -399,10 +563,101 @@ impl Registration {
                 return Err(invalid("duplicate-command"));
             }
         }
+        if let Some(Value::Map(observers)) = value.get("observers") {
+            for (name, observer) in observers {
+                if check_name(name).is_err() {
+                    return Err(invalid("reserved-observer"));
+                }
+                let address =
+                    self.handler(program, observer.get("run"), Capability::ObserveKeys)?;
+                self.declarations
+                    .observers
+                    .push(crate::registry::ObserverDecl {
+                        name: name.clone(),
+                        handler: Some(address),
+                        condition: crate::registry::Availability::always(),
+                        remove: false,
+                    });
+            }
+        }
         if let Some(event) = value.get("on_finish")
             && !matches!(event, Value::None)
         {
             self.on_finish = Some(self.handler(program, Some(event), Capability::SessionStatus)?);
+        }
+        Ok(())
+    }
+
+    /// Join the descriptor's data-only declarations with the entry
+    /// handlers `handlers` already checked: command metadata must name a
+    /// checked command, an observer needs its entry handler unless it
+    /// removes one, and a binding carries exactly one rhs.
+    fn join_declarations(&mut self, descriptor: &Value) -> Result<(), InputError> {
+        let mut meta = BTreeMap::new();
+        if let Some(Value::Map(commands)) = descriptor.get("commands") {
+            for (name, command) in commands {
+                if !self.commands.contains_key(name) {
+                    return Err(invalid("declaration-command"));
+                }
+                meta.insert(name.clone(), command);
+            }
+        }
+        for name in self.commands.keys() {
+            let meta = meta.get(name.as_str());
+            let args = match meta.map(|meta| args(meta.get("args"))) {
+                None => Vec::new(),
+                Some(parsed) => parsed.ok_or_else(|| invalid("declaration-list"))?,
+            };
+            let availability = match meta.map(|meta| facts(meta.get("when"))) {
+                None => crate::registry::Availability::always(),
+                Some(parsed) => parsed.ok_or_else(|| invalid("declaration-fact"))?,
+            };
+            self.declarations
+                .commands
+                .push(crate::registry::CommandDecl {
+                    name: name.clone(),
+                    description: meta
+                        .and_then(|meta| text(meta.get("description")))
+                        .unwrap_or_default()
+                        .to_owned(),
+                    aliases: meta
+                        .and_then(|meta| text_list(meta.get("aliases")))
+                        .unwrap_or_default(),
+                    args,
+                    availability,
+                });
+        }
+        if let Some(Value::List(bindings)) = descriptor.get("keybindings") {
+            for binding in bindings {
+                self.declarations.bindings.push(binding_decl(binding)?);
+            }
+        }
+        if let Some(Value::Map(observers)) = descriptor.get("observers") {
+            for (name, meta) in observers {
+                let removal = matches!(meta.get("remove"), Some(Value::Bool(true)));
+                if removal {
+                    self.declarations
+                        .observers
+                        .push(crate::registry::ObserverDecl {
+                            name: name.clone(),
+                            handler: None,
+                            condition: facts(meta.get("when"))
+                                .ok_or_else(|| invalid("declaration-fact"))?,
+                            remove: true,
+                        });
+                    continue;
+                }
+                let Some(decl) = self
+                    .declarations
+                    .observers
+                    .iter_mut()
+                    .find(|decl| decl.name == *name)
+                else {
+                    return Err(invalid("declaration-observer"));
+                };
+                decl.condition =
+                    facts(meta.get("when")).ok_or_else(|| invalid("declaration-fact"))?;
+            }
         }
         Ok(())
     }

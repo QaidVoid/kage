@@ -1,0 +1,12 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]
+commands = {
+  "greet" = {
+    description = "greets by name"
+    aliases = ["hi"]
+    args = [
+      { name = "name", kind = "text", optional = false }
+    ]
+  }
+}

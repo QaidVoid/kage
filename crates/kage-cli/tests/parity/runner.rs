@@ -51,10 +51,14 @@ fn run_case(case: &Case, recording: bool) -> Result<Vec<String>, String> {
     let mut failures = golden::echo_failures(case, &frozen);
     failures.extend(golden::lua_failures(&case.name, &lua_live, &frozen.lua));
     failures.extend(golden::stav_failures(&case.name, &stav_live, &frozen.stav));
-    match case.expectation.as_str() {
-        "shared" => failures.extend(golden::shared_failures(&frozen, &stav_live)),
-        "paired" => failures.extend(golden::relation_failures(&frozen)),
-        other => failures.push(format!("case {}: unknown expectation {other}", case.name)),
+    if case.relation.is_empty() {
+        match case.expectation.as_str() {
+            "shared" => failures.extend(golden::shared_failures(&frozen, &stav_live)),
+            "paired" => failures.extend(golden::relation_failures(&frozen)),
+            other => failures.push(format!("case {}: unknown expectation {other}", case.name)),
+        }
+    } else {
+        failures.extend(golden::relation_check(case, &frozen));
     }
     Ok(failures)
 }

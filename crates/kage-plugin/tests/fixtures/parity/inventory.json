@@ -5722,6 +5722,11 @@
       "target": "E11-S15-T05"
     },
     {
+      "test": "loader::tests::a_failed_reload_leaves_the_registry_untouched",
+      "disposition": "internal",
+      "reason": "Reload atomicity of the dormant registry: no package can observe a failed reload while no live client reads the registry."
+    },
+    {
       "test": "loader::tests::a_failing_plugin_leaves_no_acp_permission_handler",
       "disposition": "paired",
       "target": "E11-S05-T02"
@@ -6100,6 +6105,179 @@
       "test": "redo_survives_a_turn_between_undo_and_redo",
       "disposition": "successor",
       "target": "E11-S16-T02"
+    },
+    {
+      "test": "registry::tests::a_choice_argument_without_values_is_refused",
+      "disposition": "internal",
+      "reason": "Registry check mechanic over declaration data; packages cannot declare commands until the dormant registry cuts over."
+    },
+    {
+      "test": "registry::tests::a_failing_check_applies_nothing",
+      "disposition": "internal",
+      "reason": "Registry atomicity mechanic; a refused layer leaves no trace, which no package can observe while dormant."
+    },
+    {
+      "test": "registry::tests::a_later_layer_removes_an_earlier_layers_binding",
+      "disposition": "internal",
+      "reason": "Registry layering mechanic between package layers; observable only at a later cutover task, not through this surface."
+    },
+    {
+      "test": "registry::tests::a_later_layer_removes_an_earlier_layers_observer",
+      "disposition": "internal",
+      "reason": "Registry layering mechanic over observer declarations; observable only at a later cutover task."
+    },
+    {
+      "test": "registry::tests::a_later_layer_replaces_the_same_key_silently",
+      "disposition": "internal",
+      "reason": "Registry layering mechanic between package layers; observable only at a later cutover task, not through this surface."
+    },
+    {
+      "test": "registry::tests::a_local_command_rhs_resolves_to_the_package",
+      "disposition": "internal",
+      "reason": "Registry check mechanic over declaration data; packages cannot declare bindings until the dormant registry cuts over."
+    },
+    {
+      "test": "registry::tests::a_malformed_chord_is_refused",
+      "disposition": "internal",
+      "reason": "Registry check mechanic over declaration data; packages cannot declare bindings until the dormant registry cuts over."
+    },
+    {
+      "test": "registry::tests::a_reload_drops_the_earlier_entries_the_new_layer_omits",
+      "disposition": "internal",
+      "reason": "Registry reload sweep over one owner's earlier layers; no package can observe the sweep while the registry stays dormant.",
+      "target": "E11-S13-T01"
+    },
+    {
+      "test": "registry::tests::a_removal_may_follow_an_addition_in_one_layer",
+      "disposition": "internal",
+      "reason": "Registry merge mechanic within one package layer; no package can observe it while the registry stays dormant."
+    },
+    {
+      "test": "registry::tests::a_removal_of_a_built_in_binding_applies",
+      "disposition": "internal",
+      "reason": "Registry merge mechanic over built-in data; no package can observe the merge while the registry stays dormant."
+    },
+    {
+      "test": "registry::tests::a_removal_of_an_absent_binding_is_refused",
+      "disposition": "internal",
+      "reason": "Registry check mechanic for removals; packages cannot declare removals until the dormant registry cuts over."
+    },
+    {
+      "test": "registry::tests::an_alias_from_a_later_layer_wins_over_an_earlier_one",
+      "disposition": "internal",
+      "reason": "Alias resolution precedence across layers serving rehearsal dispatch only; no package-visible surface exists while dormant.",
+      "target": "E11-S13-T01"
+    },
+    {
+      "test": "registry::tests::an_exact_client_scope_wins_over_both",
+      "disposition": "internal",
+      "reason": "Registry lookup precedence mechanic; no package can observe it while the registry stays dormant."
+    },
+    {
+      "test": "registry::tests::an_observer_needs_a_handler_and_a_removal_needs_a_target",
+      "disposition": "internal",
+      "reason": "Registry check mechanic for observer declarations; packages cannot declare observers until the dormant registry cuts over."
+    },
+    {
+      "test": "registry::tests::an_omitted_non_optional_flag_parses_as_false",
+      "disposition": "internal",
+      "reason": "Argument parsing mechanic serving rehearsal dispatch only; no package-visible surface exists while dormant.",
+      "target": "E11-S13-T01"
+    },
+    {
+      "test": "registry::tests::an_unknown_action_rhs_is_refused",
+      "disposition": "internal",
+      "reason": "Registry check mechanic over declaration data; packages cannot declare bindings until the dormant registry cuts over."
+    },
+    {
+      "test": "registry::tests::an_unknown_command_rhs_is_refused",
+      "disposition": "internal",
+      "reason": "Registry check mechanic over declaration data; packages cannot declare bindings until the dormant registry cuts over."
+    },
+    {
+      "test": "registry::tests::arguments_parse_by_name_and_optional_arguments_may_be_omitted",
+      "disposition": "internal",
+      "reason": "Argument parsing mechanic serving rehearsal dispatch only; no package-visible surface exists while dormant."
+    },
+    {
+      "test": "registry::tests::availability_gates_on_the_fact_answers",
+      "disposition": "internal",
+      "reason": "Availability condition mechanic over the fixed fact set; no package can observe it while dormant."
+    },
+    {
+      "test": "registry::tests::choice_outside_declared_values_is_refused_before_any_handler",
+      "disposition": "internal",
+      "reason": "Argument parsing mechanic serving rehearsal dispatch only; no package-visible surface exists while dormant."
+    },
+    {
+      "test": "registry::tests::flag_arguments_parse_yes_no_and_reject_other_words",
+      "disposition": "internal",
+      "reason": "Argument parsing mechanic serving rehearsal dispatch only; no package-visible surface exists while dormant."
+    },
+    {
+      "test": "registry::tests::leader_expands_at_composition",
+      "disposition": "internal",
+      "reason": "Registry merge mechanic over chord notation; no package can observe the expansion while dormant."
+    },
+    {
+      "test": "registry::tests::only_user_keys_reach_observers",
+      "disposition": "internal",
+      "reason": "Key source classification mechanic serving the rehearsal observer runtime; no package-visible surface exists while dormant."
+    },
+    {
+      "test": "registry::tests::resolve_command_finds_ids_and_aliases",
+      "disposition": "internal",
+      "reason": "Registry lookup mechanic serving rehearsal dispatch only; no package-visible surface exists while dormant."
+    },
+    {
+      "test": "registry::tests::resolve_key_routes_to_command_action_and_nop",
+      "disposition": "internal",
+      "reason": "Registry lookup mechanic serving rehearsal dispatch only; no package-visible surface exists while dormant."
+    },
+    {
+      "test": "registry::tests::scroll_requires_a_count_and_other_actions_refuse_one",
+      "disposition": "internal",
+      "reason": "Registry check mechanic over action counts; packages cannot declare bindings until the dormant registry cuts over."
+    },
+    {
+      "test": "registry::tests::the_builtin_layer_carries_every_action",
+      "disposition": "internal",
+      "reason": "Built-in action layer assembled from compiled-in data; the registry stays dormant, so no package can observe it."
+    },
+    {
+      "test": "registry::tests::the_builtin_layer_carries_the_embedded_default_bindings",
+      "disposition": "internal",
+      "reason": "Built-in default-key layer assembled from compiled-in data; the registry stays dormant, so no package can observe it.",
+      "target": "E11-S13-T01"
+    },
+    {
+      "test": "registry::tests::the_embedded_defaults_match_the_runtime_keymap",
+      "disposition": "internal",
+      "reason": "Pin of the compiled-in defaults table to the runtime keymap data; the registry stays dormant, so no package can observe it.",
+      "target": "E11-S13-T01"
+    },
+    {
+      "test": "registry::tests::two_bindings_of_one_key_in_one_layer_are_refused_with_provenance",
+      "disposition": "internal",
+      "reason": "Registry layering mechanic; the check error fires before any merge and no package can observe it while dormant."
+    },
+    {
+      "test": "registry::tests::two_commands_sharing_an_alias_in_one_layer_are_refused_with_provenance",
+      "disposition": "internal",
+      "reason": "Registry check mechanic for aliases; the check error fires before any merge and no package can observe it while dormant.",
+      "target": "E11-S13-T01"
+    },
+    {
+      "test": "registry::tests::two_removals_of_one_key_in_one_layer_are_refused_with_provenance",
+      "disposition": "internal",
+      "reason": "Registry check mechanic for repeated removals; the check error fires before any merge and no package can observe it while dormant.",
+      "target": "E11-S13-T01"
+    },
+    {
+      "test": "registry::tests::two_removals_of_one_observer_in_one_layer_are_refused",
+      "disposition": "internal",
+      "reason": "Registry check mechanic for repeated observer removals; the check error fires before any merge and no package can observe it while dormant.",
+      "target": "E11-S13-T01"
     },
     {
       "test": "rewind_disables_itself_without_session_write",
@@ -7185,6 +7363,12 @@
       "test": "valid_group_cannot_relax_other_rejections",
       "disposition": "internal",
       "reason": "Host project grouping policy with no plugin-visible surface and no matrix row."
+    },
+    {
+      "test": "registry::tests::values_on_a_non_choice_argument_are_refused",
+      "disposition": "internal",
+      "reason": "Registry check mechanic over argument schemas; packages cannot declare commands until the dormant registry cuts over.",
+      "target": "E11-S13-T01"
     },
     {
       "test": "watchdog::tests::aborts_runaway_bridged_coroutine",

@@ -1,0 +1,34 @@
+{
+  "case": "command-choice-refused",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "go: arg `direction`: expected one of north|south, got `east`",
+    "structured": null,
+    "is_error": true,
+    "notifies": [],
+    "logs": [],
+    "messages": [],
+    "session_ops": []
+  },
+  "stav": {
+    "proposals": [],
+    "resolved": [
+      {
+        "given": [
+          [
+            "direction",
+            "east"
+          ]
+        ],
+        "refused": "not-in-choices"
+      }
+    ]
+  }
+}

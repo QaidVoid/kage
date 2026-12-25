@@ -1,0 +1,2 @@
+fn one(input: Str) -> List<CommandEffect> = [insert("one #{len(input)}")]
+fn three(input: Str) -> List<CommandEffect> = [insert("three #{len(input)}")]

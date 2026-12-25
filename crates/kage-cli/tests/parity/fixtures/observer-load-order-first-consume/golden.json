@@ -1,0 +1,49 @@
+{
+  "case": "observer-load-order-first-consume",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "hooks": [
+      {
+        "key": "x",
+        "verdicts": [
+          true
+        ]
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "observations": [
+      {
+        "key": "x",
+        "observed": [
+          {
+            "owner": "alpha",
+            "observer": "a_pass",
+            "consumed": false
+          },
+          {
+            "owner": "obs-order",
+            "observer": "b_consume",
+            "consumed": true
+          }
+        ]
+      }
+    ]
+  }
+}

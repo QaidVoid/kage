@@ -20,6 +20,40 @@ mod runner;
 #[path = "stav_leg.rs"]
 mod stav_leg;
 
+/// The engine's rehearsal serving, compiled into the harness so the
+/// Stav leg drives the same `host_registry`, `resolve_invocation`,
+/// `route_key` and `observe_key` entry points the host reaches the
+/// registry through. The copy under `rehearsal/` carries the engine
+/// source minus its unit-test declaration; the drift check below
+/// holds it against the engine file.
+mod rehearsal;
+
+/// The copy of the engine's rehearsal serving tracks the engine file:
+/// the engine source minus its unit-test declaration equals the copy,
+/// so the harness never drives a stale serving.
+#[test]
+fn the_rehearsal_copy_tracks_the_engine_source() {
+    let engine = std::fs::read_to_string(format!(
+        "{}/src/engine/rehearsal.rs",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("the engine rehearsal source reads");
+    let copy = std::fs::read_to_string(format!(
+        "{}/tests/parity/rehearsal/mod.rs",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("the harness rehearsal copy reads");
+    let stripped = engine
+        .replace("#[cfg(test)]\nmod tests;\n", "")
+        .trim_end()
+        .to_owned();
+    assert_eq!(
+        stripped,
+        copy.trim_end(),
+        "the harness rehearsal copy drifted from the engine source"
+    );
+}
+
 /// Every harness case matches its golden, and the manifest enumerates
 /// the fixture tree completely.
 #[test]

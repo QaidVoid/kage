@@ -1,0 +1,12 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]
+commands = {
+  "audit" = {
+    description = "case entry"
+    args = [
+      { name = "cwd", kind = "text", optional = false }
+      { name = "rest", kind = "text", optional = false }
+    ]
+  }
+}

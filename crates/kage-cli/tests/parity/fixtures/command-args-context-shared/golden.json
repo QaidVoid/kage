@@ -1,0 +1,42 @@
+{
+  "case": "command-args-context-shared",
+  "expectation": "shared",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "/parity/session :: hello",
+    "structured": {
+      "value": "/parity/session :: hello"
+    },
+    "notifies": [],
+    "logs": [],
+    "messages": [],
+    "session_ops": []
+  },
+  "stav": {
+    "proposals": [
+      "/parity/session :: hello"
+    ],
+    "resolved": [
+      {
+        "given": [
+          [
+            "cwd",
+            "/parity/session"
+          ],
+          [
+            "rest",
+            "hello"
+          ]
+        ],
+        "id": "cmd-invoke.audit",
+        "input": "cwd=/parity/session rest=hello"
+      }
+    ]
+  }
+}

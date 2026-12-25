@@ -1,0 +1,81 @@
+{
+  "case": "terminal-hook-slow-passes-once",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [],
+    "logs": [
+      [
+        "Warn",
+        "plugin on_terminal_input #0: no verdict within 20 ms (Lua thread busy or hook too slow); passing keys through"
+      ]
+    ],
+    "messages": [],
+    "session_ops": [],
+    "hooks": [
+      {
+        "key": "enter",
+        "verdicts": [
+          true
+        ]
+      },
+      {
+        "key": "s",
+        "verdicts": [
+          false
+        ]
+      },
+      {
+        "key": "s",
+        "verdicts": [
+          false
+        ]
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "observations": [
+      {
+        "key": "enter",
+        "observed": [
+          {
+            "owner": "term-slow",
+            "observer": "watch",
+            "consumed": false
+          }
+        ]
+      },
+      {
+        "key": "s",
+        "observed": [
+          {
+            "owner": "term-slow",
+            "observer": "watch",
+            "consumed": false
+          }
+        ]
+      },
+      {
+        "key": "s",
+        "observed": [
+          {
+            "owner": "term-slow",
+            "observer": "watch",
+            "consumed": false
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,1198 @@
+{
+  "case": "keymap-embedded-defaults-match",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "keymap": [
+      {
+        "mode": "g",
+        "lhs": "<C-p>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenModelPicker",
+          "count": null
+        },
+        "desc": "model picker",
+        "group": "general"
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-s>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenSessionPicker",
+          "count": null
+        },
+        "desc": "session picker",
+        "group": "general"
+      },
+      {
+        "mode": "g",
+        "lhs": "<F3>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenJumpPicker",
+          "count": null
+        },
+        "desc": "jump to a message",
+        "group": "general"
+      },
+      {
+        "mode": "g",
+        "lhs": "<F4>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenIvyPicker",
+          "count": null
+        },
+        "desc": "file picker",
+        "group": "general"
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-t>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenAgents",
+          "count": null
+        },
+        "desc": "agents",
+        "group": "general"
+      },
+      {
+        "mode": "g",
+        "lhs": "<S-Tab>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "TogglePlanMode",
+          "count": null
+        },
+        "desc": "toggle plan mode",
+        "group": "general"
+      },
+      {
+        "mode": "g",
+        "lhs": "<M-t>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "CycleThinkingLevel",
+          "count": null
+        },
+        "desc": "cycle thinking level",
+        "group": "general"
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-v>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "AttachClipboardImage",
+          "count": null
+        },
+        "desc": "attach image from clipboard",
+        "group": "general"
+      },
+      {
+        "mode": "i",
+        "lhs": "<Tab>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "QueuePrompt",
+          "count": null
+        },
+        "desc": "queue the prompt until the run ends",
+        "group": "general"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-x>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "SteerNow",
+          "count": null
+        },
+        "desc": "stop the run and send the prompt now",
+        "group": "general"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-f>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "BeginSearch",
+          "count": null
+        },
+        "desc": "search the conversation",
+        "group": "general"
+      },
+      {
+        "mode": "i",
+        "lhs": "<PageUp>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -10
+        },
+        "desc": "scroll up ten lines",
+        "group": "conversation"
+      },
+      {
+        "mode": "n",
+        "lhs": "<PageUp>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -10
+        },
+        "desc": "scroll up ten lines",
+        "group": "conversation"
+      },
+      {
+        "mode": "i",
+        "lhs": "<PageDown>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 10
+        },
+        "desc": "scroll down ten lines",
+        "group": "conversation"
+      },
+      {
+        "mode": "n",
+        "lhs": "<PageDown>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 10
+        },
+        "desc": "scroll down ten lines",
+        "group": "conversation"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-Up>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -1
+        },
+        "desc": "scroll up one line",
+        "group": "conversation"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-Down>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 1
+        },
+        "desc": "scroll down one line",
+        "group": "conversation"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-Home>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "ScrollToTop",
+          "count": null
+        },
+        "desc": "jump to top",
+        "group": "conversation"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-End>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "ScrollToBottom",
+          "count": null
+        },
+        "desc": "jump to bottom",
+        "group": "conversation"
+      },
+      {
+        "mode": "i",
+        "lhs": "<M-p>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusPrev",
+          "count": null
+        },
+        "desc": "focus previous block",
+        "group": "conversation"
+      },
+      {
+        "mode": "i",
+        "lhs": "<M-n>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusNext",
+          "count": null
+        },
+        "desc": "focus next block",
+        "group": "conversation"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-n>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusNext",
+          "count": null
+        },
+        "desc": "focus next block",
+        "group": "conversation"
+      },
+      {
+        "mode": "n",
+        "lhs": ":",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "BeginCommand",
+          "count": null
+        },
+        "desc": "command line",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "/",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "BeginSearch",
+          "count": null
+        },
+        "desc": "search the conversation",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "n",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "SearchNext",
+          "count": null
+        },
+        "desc": "next search match",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "N",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "SearchPrev",
+          "count": null
+        },
+        "desc": "previous search match",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "?",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenHelp",
+          "count": null
+        },
+        "desc": "this reference",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "[",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusPrev",
+          "count": null
+        },
+        "desc": "focus previous block",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "]",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusNext",
+          "count": null
+        },
+        "desc": "focus next block",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "<C-o>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "ToggleFold",
+          "count": null
+        },
+        "desc": "fold or unfold the focused block",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "zo",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "ToggleFold",
+          "count": null
+        },
+        "desc": "fold or unfold the focused block",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "zc",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "ToggleFold",
+          "count": null
+        },
+        "desc": "fold or unfold the focused block",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "zR",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "UnfoldAll",
+          "count": null
+        },
+        "desc": "unfold all blocks",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "zM",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "FoldAll",
+          "count": null
+        },
+        "desc": "fold all blocks",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "<C-w>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "CyclePane",
+          "count": null
+        },
+        "desc": "switch between input and conversation",
+        "group": "normal mode"
+      },
+      {
+        "mode": "n",
+        "lhs": "gw",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "CyclePane",
+          "count": null
+        },
+        "desc": "switch between input and conversation",
+        "group": "normal mode"
+      },
+      {
+        "mode": "b",
+        "lhs": "j",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 1
+        },
+        "desc": "scroll down one line",
+        "group": "conversation pane"
+      },
+      {
+        "mode": "b",
+        "lhs": "<Down>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 1
+        },
+        "desc": "scroll down one line",
+        "group": "conversation pane"
+      },
+      {
+        "mode": "b",
+        "lhs": "k",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -1
+        },
+        "desc": "scroll up one line",
+        "group": "conversation pane"
+      },
+      {
+        "mode": "b",
+        "lhs": "<Up>",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -1
+        },
+        "desc": "scroll up one line",
+        "group": "conversation pane"
+      },
+      {
+        "mode": "b",
+        "lhs": "gg",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "ScrollToTop",
+          "count": null
+        },
+        "desc": "jump to top",
+        "group": "conversation pane"
+      },
+      {
+        "mode": "b",
+        "lhs": "G",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "ScrollToBottom",
+          "count": null
+        },
+        "desc": "jump to bottom",
+        "group": "conversation pane"
+      },
+      {
+        "mode": "b",
+        "lhs": "y",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "Yank",
+          "count": null
+        },
+        "desc": "yank the selection or the focused block",
+        "group": "conversation pane"
+      },
+      {
+        "mode": "b",
+        "lhs": "Y",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "YankFocusedBlock",
+          "count": null
+        },
+        "desc": "yank the focused block",
+        "group": "conversation pane"
+      },
+      {
+        "mode": "b",
+        "lhs": "v",
+        "owner": "defaults",
+        "rhs": {
+          "kind": "action",
+          "name": "EnterVisual",
+          "count": null
+        },
+        "desc": "start a visual selection",
+        "group": "conversation pane"
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "bindings": [
+      {
+        "mode": "n",
+        "lhs": "/",
+        "keys": "/",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "BeginSearch",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": ":",
+        "keys": ":",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "BeginCommand",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "?",
+        "keys": "?",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenHelp",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "N",
+        "keys": "N",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "SearchPrev",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "[",
+        "keys": "[",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusPrev",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "]",
+        "keys": "]",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusNext",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "gw",
+        "keys": "gw",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "CyclePane",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "n",
+        "keys": "n",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "SearchNext",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "<C-o>",
+        "keys": "<C-o>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "ToggleFold",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "<C-w>",
+        "keys": "<C-w>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "CyclePane",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "zM",
+        "keys": "zM",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "FoldAll",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "zR",
+        "keys": "zR",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "UnfoldAll",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "zc",
+        "keys": "zc",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "ToggleFold",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "zo",
+        "keys": "zo",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "ToggleFold",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "<PageUp>",
+        "keys": "<PageUp>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -10
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "n",
+        "lhs": "<PageDown>",
+        "keys": "<PageDown>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 10
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "b",
+        "lhs": "G",
+        "keys": "G",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "ScrollToBottom",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "b",
+        "lhs": "Y",
+        "keys": "Y",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "YankFocusedBlock",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "b",
+        "lhs": "gg",
+        "keys": "gg",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "ScrollToTop",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "b",
+        "lhs": "j",
+        "keys": "j",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 1
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "b",
+        "lhs": "k",
+        "keys": "k",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -1
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "b",
+        "lhs": "v",
+        "keys": "v",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "EnterVisual",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "b",
+        "lhs": "y",
+        "keys": "y",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Yank",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "b",
+        "lhs": "<Up>",
+        "keys": "<Up>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -1
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "b",
+        "lhs": "<Down>",
+        "keys": "<Down>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 1
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-f>",
+        "keys": "<C-f>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "BeginSearch",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-n>",
+        "keys": "<C-n>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusNext",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<M-n>",
+        "keys": "<M-n>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusNext",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<M-p>",
+        "keys": "<M-p>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "FocusPrev",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-x>",
+        "keys": "<C-x>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "SteerNow",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<Tab>",
+        "keys": "<Tab>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "QueuePrompt",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-Up>",
+        "keys": "<C-Up>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -1
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-Down>",
+        "keys": "<C-Down>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 1
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-Home>",
+        "keys": "<C-Home>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "ScrollToTop",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<C-End>",
+        "keys": "<C-End>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "ScrollToBottom",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<PageUp>",
+        "keys": "<PageUp>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": -10
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "i",
+        "lhs": "<PageDown>",
+        "keys": "<PageDown>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "Scroll",
+          "count": 10
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-p>",
+        "keys": "<C-p>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenModelPicker",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-s>",
+        "keys": "<C-s>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenSessionPicker",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-t>",
+        "keys": "<C-t>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenAgents",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "g",
+        "lhs": "<M-t>",
+        "keys": "<M-t>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "CycleThinkingLevel",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-v>",
+        "keys": "<C-v>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "AttachClipboardImage",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "g",
+        "lhs": "<S-Tab>",
+        "keys": "<S-Tab>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "TogglePlanMode",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "g",
+        "lhs": "<F3>",
+        "keys": "<F3>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenJumpPicker",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      },
+      {
+        "mode": "g",
+        "lhs": "<F4>",
+        "keys": "<F4>",
+        "client": "both",
+        "rhs": {
+          "kind": "action",
+          "name": "OpenIvyPicker",
+          "count": null
+        },
+        "when": [],
+        "layer": 0,
+        "owner": "builtin"
+      }
+    ]
+  }
+}

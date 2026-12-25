@@ -1,6 +1,7 @@
 use super::*;
 use kage_acp::acp::services::negotiate;
 use kage_core::config::composition::Environment;
+use kage_plugin::registry::PackageDeclarations;
 use kage_plugin::typed_input::settings::managed::writer::Writer;
 use serde_json::{from_value, json};
 use std::os::unix::fs::PermissionsExt;
@@ -198,6 +199,7 @@ fn handler_identity_expires_with_its_registration_or_attachment() {
         capabilities: std::collections::BTreeSet::new(),
         commands: [("append".into(), "private.handler".into())].into(),
         on_finish: None,
+        declarations: PackageDeclarations::default(),
     };
     let original = registration(1);
     let mut peer = Peer::new(current());

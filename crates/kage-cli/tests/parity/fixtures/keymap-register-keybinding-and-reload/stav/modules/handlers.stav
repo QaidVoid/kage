@@ -1,0 +1,2 @@
+fn keep(input: Str) -> List<CommandEffect> = [insert("keep #{len(input)}")]
+fn drop(input: Str) -> List<CommandEffect> = [insert("drop #{len(input)}")]

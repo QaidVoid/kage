@@ -1,0 +1,14 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]
+commands = {
+  "theme" = {
+    description = "set the theme"
+  }
+}
+keybindings = [
+  { lhs = "<PageDown>", mode = "buffer", client = "terminal", action = "Scroll", count = 20 }
+  { lhs = "<PageUp>", mode = "buffer", client = "terminal", action = "Scroll", count = -20 }
+  { lhs = "\\t", mode = "global", client = "terminal", command = "theme" }
+  { lhs = "x", mode = "normal", client = "terminal", nop = true }
+]

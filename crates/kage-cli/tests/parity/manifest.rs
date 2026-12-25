@@ -22,12 +22,14 @@ pub struct Inputs {
 }
 
 /// One harness case: a Lua fixture, a Stav package, and a golden file.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct Case {
     /// Case name in kebab case, also the fixture directory name.
     pub name: String,
     /// `shared` when both legs produce one equal value, `paired` when
-    /// the legs produce related pieces.
+    /// the legs produce related pieces. A named `relation` replaces the
+    /// built-in comparison of this kind.
     pub expectation: String,
     /// Stav package owner, equal to the materialized directory name.
     pub owner: String,
@@ -35,8 +37,10 @@ pub struct Case {
     pub lua_fixture: String,
     /// Lua command the harness invokes as the case entry point.
     pub lua_command: String,
-    /// Qualified Stav command the harness offers as the case entry
-    /// point.
+    /// Stav command word the harness resolves through the registry
+    /// and offers as the case entry point. Empty when the case
+    /// delivers no command.
+    #[serde(default)]
     pub stav_command: String,
     /// Fixed clock and entropy injected into both legs.
     pub inputs: Inputs,
@@ -50,6 +54,104 @@ pub struct Case {
     /// case, so a committed row must never set this.
     #[serde(default)]
     pub skipped: bool,
+    /// Name of the frozen relation check the case carries. Empty for
+    /// the built-in shared and paired comparisons.
+    #[serde(default)]
+    pub relation: String,
+    /// Raw text the Lua leg hands the entry command instead of the hook
+    /// input.
+    #[serde(default)]
+    pub args: String,
+    /// Name and value pairs the rehearsal resolves the Stav entry
+    /// command with, parsed against its declared arguments.
+    #[serde(default)]
+    pub given: Vec<(String, String)>,
+    /// Surfaces the legs capture beyond the entry outcome: `commands`
+    /// and `hooks` on the Lua leg, `view`, `actions` and `bindings` on
+    /// the Stav leg.
+    #[serde(default)]
+    pub capture: Vec<String>,
+    /// Keys both legs answer: the Lua leg reads the keymap mapping, the
+    /// Stav leg routes the key through the rehearsal.
+    #[serde(default)]
+    pub keys: Vec<KeyProbe>,
+    /// Key events both legs deliver: the Lua leg feeds the descriptor
+    /// to its terminal-input hooks, the Stav leg delivers the key to
+    /// the observers.
+    #[serde(default)]
+    pub events: Vec<KeyEvent>,
+    /// Packages under `stav-refuse/` that must fail to check, in order.
+    #[serde(default)]
+    pub refusals: Vec<String>,
+    /// Packages under `stav-extra/` installed ahead of the case
+    /// package, in load order.
+    #[serde(default)]
+    pub extras: Vec<String>,
+    /// Whether a second package generation under `stav-reload/`
+    /// replaces the case files before one load and merge. The harness
+    /// reloads by replacing files, so the sweep of a same-owner
+    /// earlier layer is proven by the engine rehearsal tests, not
+    /// here.
+    #[serde(default)]
+    pub reload: bool,
+    /// Whether the case package declares a removal: the leg merges it a
+    /// second time and the second merge must fail.
+    #[serde(default)]
+    pub removal: bool,
+    /// The leader option value the Lua leg sets before loading its
+    /// fixture, so `<leader>` notation expands with it at set time.
+    #[serde(default)]
+    pub leader: String,
+    /// Whether the Lua leg reloads its fixture directory after the
+    /// entry command, before the captures run.
+    #[serde(default)]
+    pub lua_reload: bool,
+}
+
+/// What the case expects of one probed key on both legs.
+#[derive(Clone, Debug, Deserialize)]
+pub struct KeyProbe {
+    /// The mode letter the key is answered in.
+    pub mode: String,
+    /// The key notation, with the default leader written out.
+    pub lhs: String,
+    /// `both` when both legs must answer the key with the same rhs
+    /// kind, `action` when both must answer with the same action and
+    /// count, `live` when both must answer but the rhs forms may
+    /// differ, `lua-only` when only the Lua keymap answers, and `none`
+    /// when neither answers.
+    #[serde(default)]
+    pub expect: String,
+}
+
+/// One key event the harness delivers on both legs.
+#[derive(Clone, Debug, Deserialize)]
+pub struct KeyEvent {
+    /// The key the Stav observer reads.
+    pub key: String,
+    /// The descriptor table the Lua terminal-input hook reads.
+    pub descriptor: serde_json::Value,
+    /// The key source class: `user`, `approval`, `recovery` or
+    /// `confidential`. Empty means `user`.
+    #[serde(default)]
+    pub source: String,
+    /// Whether the delivery deadline has already passed, so a late
+    /// observer or a slow hook must pass the key through.
+    #[serde(default)]
+    pub late: bool,
+    /// How long the Lua hook may take to answer, in milliseconds.
+    #[serde(default = "default_deadline_ms")]
+    pub deadline_ms: u64,
+    /// Whether the event is delivered on the Stav leg only: the Lua
+    /// fixture registers no hook for it.
+    #[serde(default)]
+    pub stav_only: bool,
+}
+
+/// The default Lua hook deadline.
+#[must_use]
+fn default_deadline_ms() -> u64 {
+    5_000
 }
 
 /// The committed enumeration of the harness cases.
@@ -72,6 +174,38 @@ pub fn fixtures_root() -> PathBuf {
 #[must_use]
 pub fn fixture_dir(case: &Case) -> PathBuf {
     fixtures_root().join(&case.name)
+}
+
+/// Absolute path of the optional Lua plugin directory of `case`, loaded
+/// through `load_all` ahead of the user init.
+#[must_use]
+pub fn lua_plugins_dir(case: &Case) -> PathBuf {
+    fixture_dir(case).join("lua-plugins")
+}
+
+/// Absolute path of the optional Lua user directory of `case`, whose
+/// `init.lua` loads last.
+#[must_use]
+pub fn lua_user_dir(case: &Case) -> PathBuf {
+    fixture_dir(case).join("lua-user")
+}
+
+/// Absolute path of the refused package variants of `case`.
+#[must_use]
+pub fn refuse_root(case: &Case) -> PathBuf {
+    fixture_dir(case).join("stav-refuse")
+}
+
+/// Absolute path of the extra packages of `case`.
+#[must_use]
+pub fn extra_root(case: &Case) -> PathBuf {
+    fixture_dir(case).join("stav-extra")
+}
+
+/// Absolute path of the second package generation of `case`.
+#[must_use]
+pub fn reload_dir(case: &Case) -> PathBuf {
+    fixture_dir(case).join("stav-reload")
 }
 
 /// Absolute path of the manifest fixture.

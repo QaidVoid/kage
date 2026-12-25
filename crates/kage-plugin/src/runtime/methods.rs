@@ -649,6 +649,32 @@ impl PluginRuntime {
         lock(&self.terminal_hooks).clone()
     }
 
+    /// Snapshot the dormant command and key registry: the built-in and
+    /// package layers the host has merged so far. No live client reads
+    /// it; the host serves it only through rehearsal entry points.
+    #[must_use]
+    pub fn registered_registry(&self) -> crate::registry::Registry {
+        lock(&self.registry).clone()
+    }
+
+    /// Merge one checked package's declarations into the registry as
+    /// layer `layer`, with `<leader>` expanded to
+    /// [`crate::registry::DEFAULT_LEADER`]. The merge is all or
+    /// nothing: a failed check leaves the registry untouched, and a
+    /// failed reload rolls it back with everything else.
+    ///
+    /// # Errors
+    ///
+    /// Returns the package check error, naming the failing declaration.
+    pub fn merge_registry_layer(
+        &self,
+        declarations: &crate::registry::PackageDeclarations,
+        layer: u64,
+    ) -> Result<(), crate::registry::CheckError> {
+        let mut registry = lock(&self.registry);
+        registry.merge_package(declarations, layer, crate::registry::DEFAULT_LEADER)
+    }
+
     /// Cloneable handle to the queue of plugin-supplied messages.
     /// Hosts that want to sample the queue without consuming it (for
     /// diagnostics) hold onto this; production drain goes through
@@ -1005,6 +1031,7 @@ impl PluginRuntime {
             block_renderers: Arc::clone(&self.block_renderers),
             autocomplete: Arc::clone(&self.autocomplete),
             terminal_hooks: Arc::clone(&self.terminal_hooks),
+            registry: Arc::clone(&self.registry),
             acp_agents: Arc::clone(&self.acp_agents),
             acp_owners: Arc::clone(&self.acp_owners),
             mcp_servers: Arc::clone(&self.mcp_servers),

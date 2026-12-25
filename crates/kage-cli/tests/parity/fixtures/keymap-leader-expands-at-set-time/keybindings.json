@@ -1,0 +1,6 @@
+{
+  "bindings": {
+    "<leader>x": "compact"
+  },
+  "leader": ","
+}

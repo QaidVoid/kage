@@ -1,0 +1,65 @@
+{
+  "case": "keymap-register-keybinding-and-reload",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok",
+      "notes": {
+        "f5_off_no_error": true,
+        "off_second_ok": true,
+        "desc_off_callable": true,
+        "off_first_ok": true
+      }
+    },
+    "notifies": [],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "keymap": [
+      {
+        "mode": "g",
+        "lhs": "<C-g>",
+        "owner": "reg",
+        "rhs": {
+          "kind": "lua",
+          "return": "fired-g"
+        },
+        "group": "plugins",
+        "found": true
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-y>",
+        "found": false
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "routes": [
+      {
+        "mode": "g",
+        "lhs": "<C-g>",
+        "route": {
+          "kind": "command",
+          "id": "key-register.keep"
+        }
+      },
+      {
+        "mode": "g",
+        "lhs": "<C-y>",
+        "route": {
+          "kind": "unbound"
+        }
+      }
+    ]
+  }
+}

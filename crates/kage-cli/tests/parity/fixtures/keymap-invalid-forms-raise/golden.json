@@ -1,0 +1,66 @@
+{
+  "case": "keymap-invalid-forms-raise",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "probes": {
+        "register_no_key_msg": "kage.register_keybinding: spec table needs a string `key`\nstack traceback:\n\t[C]: in field 'register_keybinding'\n\t[string \"key_invalid\"]:24: in function <[string \"key_invalid\"]:23>\n\t[C]: in function 'pcall'\n\t[string \"key_invalid\"]:10: in local 'probe'\n\t[string \"key_invalid\"]:23: in function <[string \"key_invalid\"]:7>\n",
+        "register_no_key": true,
+        "bad_key_notation_msg": "keymap_set: invalid key notation `<Nope>`: unknown key <Nope>\nstack traceback:\n\t[C]: in upvalue 'set'\n\tkage/keymap.lua:22: in field 'set'\n\t[string \"key_invalid\"]:15: in function <[string \"key_invalid\"]:15>\n\t[C]: in function 'pcall'\n\t[string \"key_invalid\"]:10: in local 'probe'\n\t[string \"key_invalid\"]:15: in function <[string \"key_invalid\"]:7>\n",
+        "bad_rhs_string": true,
+        "bad_mode_letter": true,
+        "del_missing": true,
+        "register_bad_key": true,
+        "register_bad_key_msg": "kage.register_keybinding: invalid key notation `ctrl+nope+`: unknown modifier `nope`\nstack traceback:\n\t[C]: in field 'register_keybinding'\n\t[string \"key_invalid\"]:21: in function <[string \"key_invalid\"]:20>\n\t[C]: in function 'pcall'\n\t[string \"key_invalid\"]:10: in local 'probe'\n\t[string \"key_invalid\"]:20: in function <[string \"key_invalid\"]:7>\n",
+        "bad_mode_letter_msg": "keymap_set: unknown mode 'q' (expected n, b, i, v or g)\nstack traceback:\n\t[C]: in upvalue 'set'\n\tkage/keymap.lua:22: in field 'set'\n\t[string \"key_invalid\"]:14: in function <[string \"key_invalid\"]:14>\n\t[C]: in function 'pcall'\n\t[string \"key_invalid\"]:10: in local 'probe'\n\t[string \"key_invalid\"]:14: in function <[string \"key_invalid\"]:7>\n",
+        "bad_rhs_table_msg": "keymap_set: rhs must be a kage.action value, a \":command\" string, a function or \"<Nop>\"\nstack traceback:\n\t[C]: in upvalue 'set'\n\tkage/keymap.lua:22: in field 'set'\n\t[string \"key_invalid\"]:17: in function <[string \"key_invalid\"]:17>\n\t[C]: in function 'pcall'\n\t[string \"key_invalid\"]:10: in local 'probe'\n\t[string \"key_invalid\"]:17: in function <[string \"key_invalid\"]:7>\n",
+        "bad_rhs_string_msg": "keymap_set: rhs must be a kage.action value, a \":command\" string, a function or \"<Nop>\"\nstack traceback:\n\t[C]: in upvalue 'set'\n\tkage/keymap.lua:22: in field 'set'\n\t[string \"key_invalid\"]:16: in function <[string \"key_invalid\"]:16>\n\t[C]: in function 'pcall'\n\t[string \"key_invalid\"]:10: in local 'probe'\n\t[string \"key_invalid\"]:16: in function <[string \"key_invalid\"]:7>\n",
+        "bad_key_notation": true,
+        "register_bad_spec": true,
+        "register_bad_spec_msg": "kage.register_keybinding: spec must be a chord string or a table\nstack traceback:\n\t[C]: in field 'register_keybinding'\n\t[string \"key_invalid\"]:26: in function <[string \"key_invalid\"]:26>\n\t[C]: in function 'pcall'\n\t[string \"key_invalid\"]:10: in local 'probe'\n\t[string \"key_invalid\"]:26: in function <[string \"key_invalid\"]:7>\n",
+        "del_missing_msg": "keymap_del: no mapping for x in mode n\nstack traceback:\n\t[C]: in upvalue 'del'\n\tkage/keymap.lua:28: in field 'del'\n\t[string \"key_invalid\"]:19: in function <[string \"key_invalid\"]:19>\n\t[C]: in function 'pcall'\n\t[string \"key_invalid\"]:10: in local 'probe'\n\t[string \"key_invalid\"]:19: in function <[string \"key_invalid\"]:7>\n",
+        "bad_rhs_table": true,
+        "bad_mode_type": true,
+        "bad_mode_type_msg": "[string \"key_invalid\"]:18: kage.keymap.set: mode must be a letter or a list of letters"
+      },
+      "value": "ok"
+    },
+    "notifies": [],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "keymap": [
+      {
+        "mode": "n",
+        "lhs": "x",
+        "found": false
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "routes": [
+      {
+        "mode": "n",
+        "lhs": "x",
+        "route": {
+          "kind": "unbound"
+        }
+      }
+    ],
+    "refusals": [
+      "declaration-mode",
+      "declaration-check",
+      "declaration-rhs",
+      "declaration-check"
+    ]
+  }
+}

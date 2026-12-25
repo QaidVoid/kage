@@ -218,6 +218,7 @@ tags = ["review"]
             (OWNER, OWNER, "different"),
             ("native", "native", "native"),
             ("kage", "kage", "kage"),
+            ("builtin", "builtin", "builtin"),
         ] {
             let mut files = example(false);
             files[3].1 = files[3].1.replace(OWNER, name);
@@ -331,16 +332,15 @@ tags = ["review"]
 
     #[test]
     fn descriptor_decode_limit_charges_every_manifest_field() {
-        // Both documents cost 153 units with this name and no version payload.
+        // Both documents cost 184 units with this name and no version payload.
         for (size, field, accepted) in [
-            (871, "", true),
-            (872, "", false),
-            (871, "deps = {}\n", true),
-            (871, "stav = \"0.6\"\n", false),
-            (868, "stav = \"0.6\"\n", true),
-            (869, "stav = \"0.6\"\n", false),
-            (868, "stav = (\"0.6\")\n", true),
-            (869, "stav = (\"0.6\")\n", false),
+            (840, "", true),
+            (841, "", false),
+            (840, "deps = {}\n", true),
+            (837, "stav = \"0.6\"\n", true),
+            (838, "stav = \"0.6\"\n", false),
+            (837, "stav = (\"0.6\")\n", true),
+            (838, "stav = (\"0.6\")\n", false),
         ] {
             let version = format!("0.1.0+{}", "v".repeat(size - 6));
             let mut files = example(false);

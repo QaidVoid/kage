@@ -34,6 +34,7 @@ use crate::keymap::Keymaps;
 use crate::mcp::{SharedMcpOwners, SharedMcpServers};
 use crate::package::{self, Found};
 use crate::providers::RegisteredProviders;
+use crate::registry::{Registry, SharedRegistry};
 use crate::runtime::{EvalState, PluginRuntime};
 use crate::schedule;
 use crate::slots::{self, Slots};
@@ -123,6 +124,8 @@ pub(crate) struct Registrations {
     pub(crate) mcp_owners: SharedMcpOwners,
     pub(crate) keymaps: Keymaps,
     pub(crate) slots: Slots,
+    /// The dormant command and key registry, joined into the snapshot.
+    pub(crate) registry: SharedRegistry,
 }
 
 struct Snapshot {
@@ -147,6 +150,7 @@ struct Snapshot {
     keymap: crate::keymap::Snapshot,
     slots: slots::Snapshot,
     schedule: schedule::Snapshot,
+    registry: Registry,
 }
 
 impl Registrations {
@@ -172,6 +176,7 @@ impl Registrations {
             keymap: self.keymaps.snapshot(lua)?,
             slots: self.slots.snapshot(lua),
             schedule: schedule::snapshot(lua)?,
+            registry: lock(&self.registry).clone(),
         })
     }
 
@@ -196,6 +201,7 @@ impl Registrations {
         self.keymaps.restore(lua, snapshot.keymap)?;
         self.slots.restore(lua, snapshot.slots);
         schedule::restore(lua, snapshot.schedule)?;
+        *lock(&self.registry) = snapshot.registry;
         Ok(())
     }
 }
@@ -794,6 +800,57 @@ mod tests {
         let report = load_dir(Path::new("/nonexistent/here"), &rt).unwrap();
         assert!(report.loaded.is_empty());
         assert!(report.failed.is_empty());
+    }
+
+    #[test]
+    fn a_failed_reload_leaves_the_registry_untouched() {
+        use crate::registry::{
+            Availability, BindingDecl, ClientScope, CommandDecl, PackageDeclarations, RhsDecl,
+        };
+        use kage_core::keymap::Mode;
+
+        let rt = PluginRuntime::new().unwrap();
+        let declarations = PackageDeclarations {
+            owner: "acme".to_owned(),
+            commands: vec![CommandDecl {
+                name: "summarize".to_owned(),
+                description: "summarize".to_owned(),
+                aliases: vec!["sum".to_owned()],
+                args: Vec::new(),
+                availability: Availability::always(),
+            }],
+            bindings: Vec::new(),
+            observers: Vec::new(),
+        };
+        rt.merge_registry_layer(&declarations, 1).unwrap();
+        assert!(rt.registered_registry().command("acme.summarize").is_some());
+
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("broken.lua"), "this is not lua = =").unwrap();
+        let report = rt.reload_dir(dir.path()).unwrap();
+        assert_eq!(report.failed.len(), 1);
+        assert!(
+            rt.registered_registry().command("acme.summarize").is_some(),
+            "the failed reload rolled the registry back to the merged layer"
+        );
+
+        let bad = PackageDeclarations {
+            owner: "beta".to_owned(),
+            commands: Vec::new(),
+            bindings: vec![BindingDecl {
+                lhs: "<C-g>".to_owned(),
+                mode: Mode::Global,
+                client: ClientScope::Both,
+                rhs: RhsDecl::Command("beta.missing".to_owned()),
+                availability: Availability::always(),
+            }],
+            observers: Vec::new(),
+        };
+        assert!(rt.merge_registry_layer(&bad, 2).is_err());
+        assert!(
+            rt.registered_registry().command("beta.summarize").is_none(),
+            "a refused layer must not land"
+        );
     }
 
     #[test]

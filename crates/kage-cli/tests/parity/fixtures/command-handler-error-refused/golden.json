@@ -1,0 +1,31 @@
+{
+  "case": "command-handler-error-refused",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "lua error: runtime error: [string \"cmd_error\"]:5: nope\nstack traceback:\n\t[C]: in ?\n\t[C]: in function 'error'\n\t[string \"cmd_error\"]:5: in function <[string \"cmd_error\"]:5>",
+    "structured": null,
+    "is_error": true,
+    "notifies": [],
+    "logs": [
+      [
+        "Error",
+        "plugin command 'audit' raised: lua error: runtime error: [string \"cmd_error\"]:5: nope\nstack traceback:\n\t[C]: in ?\n\t[C]: in function 'error'\n\t[string \"cmd_error\"]:5: in function <[string \"cmd_error\"]:5>"
+      ]
+    ],
+    "messages": [],
+    "session_ops": []
+  },
+  "stav": {
+    "proposals": [],
+    "refusals": [
+      "preview-call"
+    ]
+  }
+}

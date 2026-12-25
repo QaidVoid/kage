@@ -1,0 +1,11 @@
+{
+  "bindings": {
+    "ctrl+t": "theme set dark",
+    "<leader>m": "action:OpenModelPicker",
+    "ctrl+k": "compact",
+    "ctrl+o": "action:Nope",
+    "<Bogus>": "compact",
+    "ctrl+j": "action:Scroll"
+  },
+  "ctrl+x": "compact"
+}

@@ -90,6 +90,7 @@ pub(crate) use crate::messages::{
 };
 pub(crate) use crate::options::{self, Options, SharedOptions};
 pub(crate) use crate::providers::{self, LuaProvider, RegisteredProviders, registered_providers};
+pub(crate) use crate::registry::{SharedRegistry, shared_registry};
 pub(crate) use crate::schedule;
 pub(crate) use crate::session_write::{
     self, SharedSessionEntries, SharedSwitchRequest, SwitchTarget,
@@ -153,6 +154,10 @@ pub struct PluginRuntime {
     block_renderers: SharedBlockRenderers,
     autocomplete: RegisteredAutocompleteProviders,
     terminal_hooks: RegisteredTerminalHooks,
+    /// The dormant command and key registry of the loaded Stav
+    /// packages, joined into the loader snapshot so a failed reload
+    /// leaves it untouched.
+    registry: SharedRegistry,
     /// Autocmd metadata, read without a round trip to the owner thread.
     autocmds: SharedAutocmds,
     /// Option store, highlight table and the theme resolver.

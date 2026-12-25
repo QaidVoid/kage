@@ -1,0 +1,2 @@
+fn echo(input: Str) -> List<CommandEffect> = [insert("echo:#{input}")]
+fn ok(input: Str) -> List<CommandEffect> = [insert("ok from #{len(input)} bytes")]

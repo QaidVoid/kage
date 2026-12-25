@@ -1,15 +1,27 @@
 //! The Lua leg: the case fixture through a real plugin runtime with the
 //! injected clock and entropy, loaded from its fixture directory into
-//! isolated in-process state paths, invoked at its entry command.
+//! isolated in-process state paths, invoked at its entry command, and
+//! held against the surfaces the manifest asks the leg to capture.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use kage_core::keymap::{Lookup, Mapping, Mode, Rhs, display_keys, parse_keys};
+use kage_core::options::{OptionSource, OptionValue};
+use kage_core::sync::lock;
 use kage_plugin::{HostLog, LogLevel, PluginRuntime, SharedHostLog};
 use serde::{Deserialize, Serialize};
 
 use crate::clock;
 use crate::manifest::{self, Case};
+
+/// The session context the harness hands every entry command. The fixed
+/// working directory keeps the recorded outcomes deterministic.
+fn session_context() -> serde_json::Value {
+    serde_json::json!({ "cwd": "/parity/session" })
+}
 
 /// The outcome the Lua leg observed for one case.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -19,6 +31,9 @@ pub struct LuaOutcome {
     /// Structured payload the entry command returned, null when it
     /// returned none.
     pub structured: serde_json::Value,
+    /// Whether the entry command reported failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
     /// Notifications the fixture emitted, in order.
     pub notifies: Vec<String>,
     /// Log lines the fixture emitted, as level and message.
@@ -27,6 +42,17 @@ pub struct LuaOutcome {
     pub messages: Vec<String>,
     /// Session operations the fixture queued, as host payloads.
     pub session_ops: Vec<serde_json::Value>,
+    /// Captured command registrations, when the case asks for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<serde_json::Value>,
+    /// Captured keymap mappings of the probed keys, when the case
+    /// names keys, or every entry for `keymap-all`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keymap: Vec<serde_json::Value>,
+    /// Captured terminal-input hook verdicts, when the case names
+    /// events or asks for the hook capture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<serde_json::Value>,
 }
 
 /// What the recording sink collected.
@@ -76,15 +102,12 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
     let case_name = case.name.as_str();
     let dir = tempfile::tempdir().map_err(|e| format!("case {case_name}: tempdir: {e}"))?;
     let (recording, sink) = shared_sink();
-    let runtime = PluginRuntime::builder()
-        .sink(sink)
-        .workdir(dir.path().to_path_buf())
-        .state_dir(Some(dir.path().join("state").join("plugin-state")))
-        .build()
-        .map_err(|e| format!("case {case_name}: plugin runtime: {e}"))?;
+    let plugins = manifest::lua_plugins_dir(case);
+    let user = manifest::lua_user_dir(case);
+    let bindings = manifest::fixture_dir(case).join("keybindings.json");
+    let runtime = build_runtime(case, dir.path(), &user, &bindings, sink)?;
     clock::install_overrides(&runtime, &case.inputs)?;
-    kage_plugin::load_dir(&lua_fixture_dir(case), &runtime)
-        .map_err(|e| format!("case {case_name}: lua fixture load: {e}"))?;
+    load_fixture(case, &runtime, &plugins)?;
     let command = runtime
         .registered_commands()
         .into_iter()
@@ -95,13 +118,57 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
                 case.lua_command
             )
         })?;
+    let input = if case.args.is_empty() {
+        manifest::hook_input(case)
+    } else {
+        case.args.clone()
+    };
     let output = command
-        .invoke(&manifest::hook_input(case), &serde_json::json!(null))
+        .invoke(&input, &session_context())
         .map_err(|e| format!("case {case_name}: lua command invoke: {e}"))?;
+    let mut structured = output.structured.clone().unwrap_or(serde_json::Value::Null);
+    if case.capture.iter().any(|token| token == "actions") {
+        // The read-only surface lives on the shared `kage` table; a
+        // plugin handler sees a private writable copy.
+        let readonly = kage_plugin::api::lua_to_json(
+            runtime
+                .eval("return not pcall(function() kage.action.Bogus = 1 end)")
+                .map_err(|e| format!("case {case_name}: shared surface probe: {e}"))?,
+        )
+        .map_err(|e| format!("case {case_name}: shared surface probe: {e}"))?;
+        structured["readonly"] = readonly;
+    }
+    if case.lua_reload {
+        runtime
+            .reload_dir(&lua_fixture_dir(case))
+            .map_err(|e| format!("case {case_name}: lua fixture reload: {e}"))?;
+    }
+    let mut commands = Vec::new();
+    if case.capture.iter().any(|token| token == "commands") {
+        commands = capture_commands(&runtime);
+    }
+    let mut keymap = Vec::new();
+    if case.capture.iter().any(|token| token == "keymap-all") {
+        keymap = capture_keymap_all(&runtime);
+    } else if !case.keys.is_empty() {
+        keymap = capture_probes(case, &runtime);
+    }
+    let mut hooks = Vec::new();
+    if !case.events.is_empty() {
+        hooks = feed_events(case, &runtime);
+    }
+    if case.capture.iter().any(|token| token == "hooks") {
+        hooks.push(serde_json::json!({
+            "remaining": runtime.registered_terminal_hooks().len(),
+        }));
+    }
+    // Freeze the recording after the events feed so warnings the hooks
+    // raise during it land in the frozen logs.
     let inner = Clone::clone(&*recording.0.lock().expect("lua recording"));
     Ok(LuaOutcome {
         text: output.text,
-        structured: output.structured.unwrap_or(serde_json::Value::Null),
+        structured,
+        is_error: output.is_error,
         notifies: inner.notifies,
         logs: inner.logs,
         messages: runtime
@@ -114,7 +181,147 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
             .into_iter()
             .map(session_op_payload)
             .collect(),
+        commands,
+        keymap,
+        hooks,
     })
+}
+
+/// The shape of every registered command, in registration order.
+fn capture_commands(runtime: &PluginRuntime) -> Vec<serde_json::Value> {
+    runtime
+        .registered_commands()
+        .into_iter()
+        .map(|command| {
+            serde_json::json!({
+                "name": command.name(),
+                "description": command.description(),
+                "aliases": command.aliases(),
+                "args": command.args().iter().map(arg_shape).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+/// The declaration shape of one argument schema entry.
+fn arg_shape(spec: &kage_plugin::commands::PluginArgSpec) -> serde_json::Value {
+    use kage_plugin::commands::PluginArgSpec as Arg;
+    match spec {
+        Arg::Text {
+            name,
+            optional,
+            hint,
+        } => serde_json::json!({
+            "name": name, "kind": "text", "values": [], "optional": optional, "hint": hint,
+        }),
+        Arg::Choice {
+            name,
+            values,
+            optional,
+        } => serde_json::json!({
+            "name": name, "kind": "choice", "values": values, "optional": optional,
+        }),
+        Arg::Path { name, optional } => serde_json::json!({
+            "name": name, "kind": "path", "values": [], "optional": optional,
+        }),
+        Arg::Session { name, optional } => serde_json::json!({
+            "name": name, "kind": "session", "values": [], "optional": optional,
+        }),
+        Arg::Flag { name } => serde_json::json!({
+            "name": name, "kind": "flag", "values": [], "optional": false,
+        }),
+    }
+}
+
+/// Every keymap entry, in keymap order, as the defaults layer records
+/// it.
+fn capture_keymap_all(runtime: &PluginRuntime) -> Vec<serde_json::Value> {
+    let keymap = runtime.keymap();
+    let guard = lock(&keymap);
+    guard
+        .entries()
+        .iter()
+        .map(|entry| mapping_shape(entry.mode, &display_keys(entry.lhs), entry.mapping))
+        .collect()
+}
+
+/// The keymap answer for every probed key of `case`, in manifest order.
+fn capture_probes(case: &Case, runtime: &PluginRuntime) -> Vec<serde_json::Value> {
+    let keymap = runtime.keymap();
+    let guard = lock(&keymap);
+    case.keys
+        .iter()
+        .map(|probe| {
+            let Some(mode) = Mode::parse(&probe.mode) else {
+                return serde_json::json!({ "mode": probe.mode, "lhs": probe.lhs, "found": false });
+            };
+            let Ok(keys) = parse_keys(&probe.lhs, "\\") else {
+                return serde_json::json!({ "mode": probe.mode, "lhs": probe.lhs, "found": false });
+            };
+            let modes = [mode, Mode::Global];
+            match guard.lookup(&modes, &keys) {
+                Lookup::Exact(mapping)
+                | Lookup::Prefix {
+                    exact: Some(mapping),
+                } => {
+                    let mut shape = mapping_shape(mode, &probe.lhs, mapping);
+                    shape["found"] = serde_json::Value::Bool(true);
+                    if let Rhs::Lua(id) = &mapping.rhs {
+                        shape["rhs"]["return"] = lua_handler_return(runtime, *id);
+                    }
+                    shape
+                }
+                _ => serde_json::json!({ "mode": probe.mode, "lhs": probe.lhs, "found": false }),
+            }
+        })
+        .collect()
+}
+
+/// One keymap mapping as the golden records it.
+fn mapping_shape(mode: Mode, lhs: &str, mapping: &Mapping) -> serde_json::Value {
+    let mut shape = serde_json::json!({
+        "mode": mode.as_str(),
+        "lhs": lhs,
+        "owner": mapping.owner,
+    });
+    match &mapping.rhs {
+        Rhs::Action { name, arg } => {
+            shape["rhs"] = serde_json::json!({
+                "kind": "action", "name": name, "count": arg,
+            });
+        }
+        Rhs::Command(line) => {
+            shape["rhs"] = serde_json::json!({ "kind": "command", "command": line });
+        }
+        Rhs::Extension { id, .. } => {
+            shape["rhs"] = serde_json::json!({ "kind": "extension", "id": id });
+        }
+        Rhs::Lua(_) => {
+            shape["rhs"] = serde_json::json!({ "kind": "lua", "return": serde_json::Value::Null });
+        }
+        Rhs::Nop => {
+            shape["rhs"] = serde_json::json!({ "kind": "nop" });
+        }
+    }
+    if let Some(desc) = &mapping.desc {
+        shape["desc"] = serde_json::json!(desc);
+    }
+    if let Some(group) = &mapping.group {
+        shape["group"] = serde_json::json!(group);
+    }
+    shape
+}
+
+/// What the Lua handler behind `id` returns when the bridge runs it,
+/// or null when the call fails or the handler is stale.
+fn lua_handler_return(runtime: &PluginRuntime, id: u64) -> serde_json::Value {
+    let Ok(handler) = runtime.keymap_handler(id) else {
+        return serde_json::Value::Null;
+    };
+    match runtime.bridge_call(&handler, &[]) {
+        Ok(kage_plugin::BridgeStep::Done(value)) => value,
+        _ => serde_json::Value::Null,
+    }
 }
 
 /// The host payload of one queued session operation.
@@ -133,4 +340,84 @@ fn session_op_payload(op: kage_plugin::PendingSessionOp) -> serde_json::Value {
 #[must_use]
 fn lua_fixture_dir(case: &Case) -> PathBuf {
     manifest::fixture_dir(case).join("lua")
+}
+
+/// Build the isolated runtime for `case`: the recording sink, the
+/// workdir and state dir, the user init directory when the fixture
+/// carries one, and the composed keybindings when the fixture ships a
+/// `keybindings.json`.
+fn build_runtime(
+    case: &Case,
+    workdir: &Path,
+    user: &Path,
+    bindings: &Path,
+    sink: SharedHostLog,
+) -> Result<PluginRuntime, String> {
+    let case_name = case.name.as_str();
+    let mut builder = PluginRuntime::builder()
+        .sink(sink)
+        .workdir(workdir.to_path_buf())
+        .state_dir(Some(workdir.join("state").join("plugin-state")));
+    if user.is_dir() {
+        builder = builder.user_dir(Some(user.to_path_buf()));
+    }
+    if bindings.is_file() {
+        let text = fs::read_to_string(bindings)
+            .map_err(|e| format!("case {case_name}: keybindings.json: {e}"))?;
+        let config: kage_core::config::KeybindingsConfig = serde_json::from_str(&text)
+            .map_err(|e| format!("case {case_name}: keybindings.json: {e}"))?;
+        builder = builder.keybindings(config);
+    }
+    builder
+        .build()
+        .map_err(|e| format!("case {case_name}: plugin runtime: {e}"))
+}
+
+/// Load the Lua fixtures of `case`: the case entry first, then the
+/// plugin and user layers, so every later full load keeps earlier
+/// registrations and the later layers win over the re-applied
+/// defaults.
+fn load_fixture(case: &Case, runtime: &PluginRuntime, plugins: &Path) -> Result<(), String> {
+    let case_name = case.name.as_str();
+    if !plugins.is_dir() {
+        return kage_plugin::load_dir(&lua_fixture_dir(case), runtime)
+            .map_err(|e| format!("case {case_name}: lua fixture load: {e}"))
+            .map(|_| ());
+    }
+    if !case.leader.is_empty() {
+        lock(&runtime.options())
+            .set(
+                "leader",
+                OptionValue::Str(case.leader.clone()),
+                OptionSource::Toml,
+            )
+            .map_err(|e| format!("case {case_name}: leader option: {e}"))?;
+    }
+    kage_plugin::load_dir(&lua_fixture_dir(case), runtime)
+        .map_err(|e| format!("case {case_name}: lua fixture load: {e}"))?;
+    kage_plugin::loader::load_all(Some(plugins), runtime)
+        .map_err(|e| format!("case {case_name}: lua fixture load: {e}"))
+        .map(|_| ())
+}
+
+/// Deliver every non-stav-only event of `case` to the registered
+/// terminal-input hooks, in registration order, and record the
+/// verdicts per event.
+fn feed_events(case: &Case, runtime: &PluginRuntime) -> Vec<serde_json::Value> {
+    let mut rows = Vec::new();
+    for event in &case.events {
+        if event.stav_only {
+            continue;
+        }
+        let hooks = runtime.registered_terminal_hooks();
+        let verdicts: Vec<bool> = hooks
+            .iter()
+            .map(|hook| hook.handle(&event.descriptor, Duration::from_millis(event.deadline_ms)))
+            .collect();
+        rows.push(serde_json::json!({
+            "key": event.key,
+            "verdicts": verdicts,
+        }));
+    }
+    rows
 }

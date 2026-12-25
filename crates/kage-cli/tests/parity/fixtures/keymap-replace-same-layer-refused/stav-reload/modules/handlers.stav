@@ -1,0 +1,1 @@
+fn after(input: Str) -> List<CommandEffect> = [insert("after #{len(input)}")]

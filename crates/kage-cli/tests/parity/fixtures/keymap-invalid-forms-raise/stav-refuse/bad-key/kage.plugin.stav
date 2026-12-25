@@ -1,0 +1,11 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]
+commands = {
+  "audit" = {
+    description = "case entry"
+  }
+}
+keybindings = [
+  { lhs = "<Nope>", mode = "normal", client = "terminal", nop = true }
+]

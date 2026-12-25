@@ -1,12 +1,54 @@
 use std::fs;
 
 use super::*;
+use crate::registry::{ArgKind, ArgSpec, Availability, ClientScope, Fact, RhsDecl};
 use api::{Profile, example};
+use kage_core::keymap::Mode;
 use stav::{Arg, CallOptions, Host, ImportRoot, MemoryLoader};
 
 type Files = [(&'static str, String); 4];
 
 const BOTH: &[Capability] = &[Capability::DraftInsert, Capability::SessionStatus];
+const ALL: &[Capability] = &[
+    Capability::DraftInsert,
+    Capability::SessionStatus,
+    Capability::ObserveKeys,
+];
+
+/// The example descriptor extended with registry declarations and the
+/// `observe_keys` request, plus the matching entry observer and handler.
+fn declared_example() -> Files {
+    let mut files = example(false);
+    files[0].1 = files[0].1.replace(
+        "capabilities = [draft_insert, session_status]",
+        "capabilities = [draft_insert, session_status, observe_keys]",
+    );
+    files[0].1 = files[0].1.replace(
+        "api = 1",
+        r#"api = 1
+commands = {
+  summarize = {
+    description = "Summarize the review"
+    aliases = ["s"]
+    args = [{ name = "scope", kind = "choice", values = ["all", "mine"] }]
+    when = ["run_idle"]
+  }
+}
+keybindings = [
+  { lhs = "<leader>s", mode = "n", client = "terminal", command = "summarize" },
+  { lhs = "zz", action = "Scroll", count = 3 },
+]
+observers = { watch = { when = ["run_idle"] } }
+"#,
+    );
+    files[1]
+        .1
+        .push_str("observer watch { run = review.watch }\n");
+    files[2]
+        .1
+        .push_str("fn watch(key: Str) -> List<KeyEffect> = [consume]\n");
+    files
+}
 
 fn write(root: &Path, files: &Files) {
     fs::create_dir_all(root.join("modules")).unwrap();
@@ -233,6 +275,7 @@ fn compiler_acceptance_never_supplies_owner_consent_or_reusable_grants() {
             .filter(|line| match granted {
                 Capability::SessionStatus => !line.starts_with("command"),
                 Capability::DraftInsert => !line.starts_with("on_finish"),
+                Capability::ObserveKeys => !line.starts_with("observer"),
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -360,6 +403,7 @@ fn a_reserved_package_namespace_cannot_supply_qualified_ids() {
     for (owner, code) in [
         ("native", "extension-owner"),
         ("kage", "extension-owner"),
+        ("builtin", "extension-owner"),
         ("Kage", "check"),
         ("other.path", "check"),
     ] {
@@ -568,4 +612,234 @@ fn inspection_cannot_approve_or_compile_the_entry() {
     );
     consent.revision = inspect(&root, "local-review").unwrap().1;
     assert!(check(&consent, &[]).is_ok());
+}
+
+#[test]
+fn descriptor_declarations_join_entry_handlers_into_a_checked_package() {
+    let plan = verify(&declared_example(), ALL).unwrap();
+    let commands = &plan.declarations.commands;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].name, "summarize");
+    assert_eq!(commands[0].description, "Summarize the review");
+    assert_eq!(commands[0].aliases, ["s"]);
+    assert_eq!(
+        commands[0].args,
+        [ArgSpec {
+            name: "scope".into(),
+            kind: ArgKind::Choice,
+            values: vec!["all".into(), "mine".into()],
+            optional: false,
+        }]
+    );
+    assert_eq!(commands[0].availability, Availability::new([Fact::RunIdle]));
+    let bindings = &plan.declarations.bindings;
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings[0].lhs, "<leader>s");
+    assert_eq!(bindings[0].mode, Mode::Normal);
+    assert_eq!(bindings[0].client, ClientScope::Terminal);
+    assert_eq!(bindings[0].rhs, RhsDecl::Command("summarize".into()));
+    assert_eq!(bindings[0].availability, Availability::always());
+    assert_eq!(
+        bindings[1].rhs,
+        RhsDecl::Action {
+            name: "Scroll".into(),
+            count: Some(3),
+        }
+    );
+    let observers = &plan.declarations.observers;
+    assert_eq!(observers.len(), 1);
+    assert_eq!(observers[0].name, "watch");
+    assert_eq!(observers[0].handler.as_deref(), Some("review.watch"));
+    assert_eq!(observers[0].condition, Availability::new([Fact::RunIdle]));
+    assert!(!observers[0].remove);
+}
+
+#[test]
+fn a_descriptor_command_without_an_entry_handler_is_refused() {
+    let mut files = example(false);
+    files[0].1 = files[0].1.replace(
+        "api = 1",
+        "api = 1\ncommands = { ghost = { description = \"missing\" } }\n",
+    );
+    assert_eq!(
+        verify(&files, BOTH).err().unwrap().code,
+        "declaration-command"
+    );
+}
+
+#[test]
+fn an_observer_declaration_without_an_entry_handler_is_refused() {
+    let mut files = declared_example();
+    files[0].1 = files[0].1.replace(
+        "observers = { watch = { when = [\"run_idle\"] } }",
+        "observers = { watch = { when = [\"run_idle\"] }, ghost = { } }",
+    );
+    assert_eq!(
+        verify(&files, ALL).err().unwrap().code,
+        "declaration-observer"
+    );
+}
+
+#[test]
+fn registry_check_failures_surface_as_declaration_check() {
+    for (item, reason) in [
+        (
+            "  { lhs = \"<leader>s\", mode = \"n\", client = \"terminal\", command = \"summarize\" },\n",
+            "duplicate key",
+        ),
+        (
+            "  { lhs = \"<leader>x\", remove = true },\n",
+            "removal of an absent binding",
+        ),
+        (
+            "  { lhs = \"zz\", action = \"Cancel\", count = 2 },\n",
+            "count on an action without one",
+        ),
+        ("  { lhs = \"zz\", action = \"Nope\" },\n", "unknown action"),
+    ] {
+        let mut files = declared_example();
+        files[0].1 = files[0]
+            .1
+            .replace("keybindings = [\n", &format!("keybindings = [\n{item}"));
+        let error = verify(&files, ALL).err().unwrap();
+        assert_eq!(error.code, "declaration-check", "{reason}: {error}");
+    }
+}
+
+#[test]
+fn removing_a_built_in_default_key_passes_the_prepare_check() {
+    let mut files = declared_example();
+    files[0].1 = files[0].1.replace(
+        "keybindings = [\n",
+        "keybindings = [\n  { lhs = \"?\", mode = \"n\", remove = true },\n",
+    );
+    let plan = verify(&files, ALL).unwrap();
+    let removal = plan
+        .declarations
+        .bindings
+        .iter()
+        .find(|binding| binding.rhs == RhsDecl::Remove)
+        .unwrap();
+    assert_eq!(removal.lhs, "?");
+}
+
+#[test]
+fn an_observer_name_outside_the_name_rules_is_reserved_observer() {
+    let files = declared_example();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("local-review");
+    write(&root, &files);
+    let (mut plan, program) = prepare(&facts(&root, ALL).unwrap(), &[]).unwrap();
+    let value = stav::Value::Map(vec![
+        ("commands".to_owned(), stav::Value::Map(Vec::new())),
+        (
+            "observers".to_owned(),
+            stav::Value::Map(vec![(
+                "bad name".to_owned(),
+                stav::Value::Map(vec![(
+                    "run".to_owned(),
+                    stav::Value::Str("review.watch".to_owned()),
+                )]),
+            )]),
+        ),
+    ]);
+    assert_eq!(
+        plan.handlers(&value, &program, &[]).unwrap_err().code(),
+        "reserved-observer"
+    );
+}
+
+#[test]
+fn an_observer_handler_requires_the_capability_and_the_exact_signature() {
+    let observer = "observer watch { run = review.watch }\n";
+    let watch = "fn watch(key: Str) -> List<KeyEffect> = [consume]\n";
+    let mut files = example(false);
+    files[1].1.push_str(observer);
+    files[2].1.push_str(watch);
+    assert_eq!(
+        verify(&files, BOTH).err().unwrap().code,
+        "undeclared-handler"
+    );
+    for (module, code, reason) in [
+        (
+            watch.replace("key: Str", "key: Int"),
+            "check",
+            "the key parameter must be Str",
+        ),
+        (
+            watch.replace("List<KeyEffect>", "List<CommandEffect>"),
+            "check",
+            "the return must be List<KeyEffect>",
+        ),
+        (
+            watch.replace("key: Str", "key: Str where nonEmpty"),
+            "handler-input-domain",
+            "the key input must be unrefined",
+        ),
+    ] {
+        let mut files = declared_example();
+        let suffix = files[2].1.len();
+        files[2].1.truncate(suffix - watch.len());
+        files[2].1.push_str(&module);
+        assert_eq!(verify(&files, ALL).err().unwrap().code, code, "{reason}");
+    }
+}
+
+#[test]
+fn unknown_fact_names_and_argument_kinds_are_refused_not_dropped() {
+    for (addition, code) in [
+        (
+            "commands = { summarize = { when = [\"run_idel\"] } }",
+            "declaration-fact",
+        ),
+        (
+            "commands = { summarize = { args = [{ name = \"scope\", kind = \"number\" }] } }",
+            "declaration-list",
+        ),
+        (
+            "observers = { \"other.watch\" = { remove = true, when = [\"nope\"] } }",
+            "declaration-fact",
+        ),
+    ] {
+        let mut files = example(false);
+        files[0].1.push_str(addition);
+        let error = verify(&files, BOTH).err().unwrap();
+        assert_eq!(error.code, code, "{addition}");
+    }
+    let mut files = declared_example();
+    files[0].1 = files[0].1.replace(
+        "observers = { watch = { when = [\"run_idle\"] } }",
+        "observers = { watch = { when = [\"nope\"] } }",
+    );
+    assert_eq!(verify(&files, ALL).err().unwrap().code, "declaration-fact");
+}
+
+#[test]
+fn malformed_binding_fields_carry_their_own_codes() {
+    for (item, code) in [
+        (
+            "  { lhs = \"q\", mode = \"x\", command = \"summarize\" },",
+            "declaration-mode",
+        ),
+        (
+            "  { lhs = \"q\", client = \"either\", command = \"summarize\" },",
+            "declaration-client",
+        ),
+        (
+            "  { lhs = \"q\", command = \"summarize\", nop = true },",
+            "declaration-rhs",
+        ),
+        ("  { lhs = \"q\" },", "declaration-rhs"),
+        (
+            "  { lhs = \"q\", command = \"summarize\", when = [\"bogus\"] },",
+            "declaration-fact",
+        ),
+    ] {
+        let mut files = example(false);
+        files[0]
+            .1
+            .push_str(format!("keybindings = [\n{item}\n]\n").as_str());
+        let error = verify(&files, BOTH).err().unwrap();
+        assert_eq!(error.code, code, "{item}");
+    }
 }

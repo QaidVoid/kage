@@ -1,0 +1,12 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]
+commands = {
+  "before" = {
+    description = "the binding the reload replaces"
+  }
+}
+keybindings = [
+  { lhs = "<C-l>", mode = "global", client = "terminal", command = "before" }
+  { lhs = "<C-l>", mode = "global", client = "terminal", command = "before" }
+]

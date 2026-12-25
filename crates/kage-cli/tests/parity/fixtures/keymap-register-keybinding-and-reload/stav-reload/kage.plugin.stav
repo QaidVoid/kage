@@ -1,0 +1,11 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]
+commands = {
+  "keep" = {
+    description = "first layer command"
+  }
+}
+keybindings = [
+  { lhs = "<C-g>", mode = "global", client = "terminal", command = "keep" }
+]

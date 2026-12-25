@@ -10,7 +10,45 @@ use super::{InputError, Role, settings};
 
 pub(super) const DESCRIPTOR: &str = r#"# The package name and version belong to stav.pkg.stav.
 ## Capabilities are requests, never grants.
-type Capability = draft_insert | session_status
+type Capability = draft_insert | session_status | observe_keys
+# One typed argument of a declared command. The kind names the same
+# kinds the host accepts: text, choice, path, session and flag. A
+# choice declares its accepted values.
+struct Arg {
+    name: Str
+    kind: Str
+    values: List<Str> = []
+    optional: Bool = false
+}
+# Availability is data over the host fact set: run_idle, run_busy,
+# plan_mode and plan_off. Every listed fact must hold.
+struct CommandMeta {
+    description: Str = ""
+    aliases: List<Str> = []
+    args: List<Arg> = []
+    when: List<Str> = []
+}
+# One key binding. Exactly one of command, action, nop and remove is
+# set. The notation is the host key notation, and <leader> expands at
+# composition. A remove names an existing binding to drop.
+struct KeyBinding {
+    lhs: Str
+    mode: Str = "global"
+    client: Str = "both"
+    when: List<Str> = []
+    command: Str = ""
+    action: Str = ""
+    count: Int = 0
+    nop: Bool = false
+    remove: Bool = false
+}
+# One key observer. The name keys the handler the entry declares; a
+# remove names the qualified observer id to drop and carries no
+# handler here.
+struct ObserverMeta {
+    when: List<Str> = []
+    remove: Bool = false
+}
 struct Root {
     descriptor_version: Int
     api: Int
@@ -21,6 +59,9 @@ struct Root {
     homepage: Option<Str>
     repository: Option<Str>
     tags: List<Str> = []
+    commands: Map<Str, CommandMeta> = {}
+    keybindings: List<KeyBinding> = []
+    observers: Map<Str, ObserverMeta> = {}
 }
 "#;
 
@@ -31,11 +72,17 @@ pub(super) const EXTENSION: &str = r"# Handler addresses name module functions d
 type CommandEffect = insert(text: Str)
 ## Automatic handlers may propose quiet status only.
 type StatusEffect = badge(text: Str)
+## A key observer may consume the key it saw.
+type KeyEffect = consume
 struct Command {
     run: FnName<Fn(Str) -> List<CommandEffect>>
 }
+struct Observer {
+    run: FnName<Fn(Str) -> List<KeyEffect>>
+}
 struct Root {
     commands: Map<Str, Command> = {} block command
+    observers: Map<Str, Observer> = {} block observer
     on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
 }
 ";
@@ -203,6 +250,8 @@ pub enum Capability {
     DraftInsert,
     /// A finish event may propose a quiet session badge.
     SessionStatus,
+    /// A declared key observer may see keys and consume them.
+    ObserveKeys,
 }
 
 /// Checked package metadata only. This is not an approval, a package

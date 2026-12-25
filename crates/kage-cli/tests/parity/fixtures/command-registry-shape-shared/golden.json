@@ -1,0 +1,136 @@
+{
+  "case": "command-registry-shape-shared",
+  "expectation": "shared",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "bad_kind_refused": true,
+      "bad_aliases_refused": true
+    },
+    "notifies": [],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "commands": [
+      {
+        "name": "echo",
+        "description": "shouts the args back",
+        "aliases": [],
+        "args": []
+      },
+      {
+        "name": "git-status",
+        "description": "show git status",
+        "aliases": [
+          "gst",
+          "gs"
+        ],
+        "args": []
+      },
+      {
+        "name": "noargs",
+        "description": "takes nothing",
+        "aliases": [],
+        "args": []
+      },
+      {
+        "name": "probe",
+        "description": "typed args",
+        "aliases": [],
+        "args": [
+          {
+            "name": "query",
+            "kind": "text",
+            "values": [],
+            "optional": true,
+            "hint": "what to look for"
+          },
+          {
+            "name": "scope",
+            "kind": "choice",
+            "values": [
+              "all",
+              "mine"
+            ],
+            "optional": false
+          }
+        ]
+      },
+      {
+        "name": "audit",
+        "description": "case entry",
+        "aliases": [],
+        "args": []
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [
+      "echo:1767281400 32400 20260101 -"
+    ],
+    "view": [
+      {
+        "id": "cmd-shape.echo",
+        "aliases": [],
+        "description": "shouts the args back",
+        "when": [],
+        "args": [],
+        "layer": 1,
+        "owner": "cmd-shape"
+      },
+      {
+        "id": "cmd-shape.git-status",
+        "aliases": [
+          "gst",
+          "gs"
+        ],
+        "description": "show git status",
+        "when": [],
+        "args": [],
+        "layer": 1,
+        "owner": "cmd-shape"
+      },
+      {
+        "id": "cmd-shape.noargs",
+        "aliases": [],
+        "description": "takes nothing",
+        "when": [],
+        "args": [],
+        "layer": 1,
+        "owner": "cmd-shape"
+      },
+      {
+        "id": "cmd-shape.probe",
+        "aliases": [],
+        "description": "typed args",
+        "when": [],
+        "args": [
+          {
+            "name": "query",
+            "kind": "text",
+            "values": [],
+            "optional": true
+          },
+          {
+            "name": "scope",
+            "kind": "choice",
+            "values": [
+              "all",
+              "mine"
+            ],
+            "optional": false
+          }
+        ],
+        "layer": 1,
+        "owner": "cmd-shape"
+      }
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]
+commands = {
+  "one" = {
+    description = "first layer command"
+  }
+  "two" = {
+    description = "command the reload drops"
+  }
+}
+keybindings = [
+  { lhs = "<C-p>", mode = "global", client = "terminal", command = "one" }
+  { lhs = "<C-t>", mode = "global", client = "terminal", command = "two" }
+]

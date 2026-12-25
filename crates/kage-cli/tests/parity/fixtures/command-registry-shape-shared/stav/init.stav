@@ -1,0 +1,5 @@
+import "./modules/handlers.stav" as handlers
+command echo { run = handlers.echo }
+command git-status { run = handlers.ok }
+command noargs { run = handlers.ok }
+command probe { run = handlers.ok }

@@ -212,11 +212,14 @@ fn bundled_revision(name: &str) -> [u8; 32] {
     hash.finalize().into()
 }
 
-/// One stable byte per checked capability.
+/// One stable byte per checked capability. Existing letters must stay
+/// fixed: they feed the reload fingerprint, so a re-lettering would
+/// read as a spurious change.
 fn capability_byte(capability: Capability) -> u8 {
     match capability {
         Capability::DraftInsert => b'd',
         Capability::SessionStatus => b's',
+        Capability::ObserveKeys => b'o',
     }
 }
 

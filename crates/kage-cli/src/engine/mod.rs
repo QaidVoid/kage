@@ -32,6 +32,10 @@ mod plan_tool;
 mod plugin_tools;
 mod question_tool;
 mod recorder;
+/// Rehearsal serving of the dormant registry. Nothing at startup reads
+/// it, so it compiles for tests only until a later task cuts over.
+#[cfg(test)]
+mod rehearsal;
 mod runner;
 mod sessions;
 mod shell;

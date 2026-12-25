@@ -1,0 +1,120 @@
+#![cfg(target_os = "linux")]
+//! The paired parity harness. Every case in the committed manifest runs
+//! a Lua fixture through a real plugin runtime and a Stav package
+//! through the real Stav host, both in isolated in-process state with
+//! the injected clock and entropy, and holds both legs against the
+//! committed golden files. The goldens are recorded from the Lua leg
+//! and the Stav leg through the test-only `KAGE_PARITY_RECORD`
+//! environment variable; the specs never serve as the Lua oracle.
+
+#[path = "clock.rs"]
+mod clock;
+#[path = "golden.rs"]
+mod golden;
+#[path = "lua_leg.rs"]
+mod lua_leg;
+#[path = "manifest.rs"]
+mod manifest;
+#[path = "runner.rs"]
+mod runner;
+#[path = "stav_leg.rs"]
+mod stav_leg;
+
+/// Every harness case matches its golden, and the manifest enumerates
+/// the fixture tree completely.
+#[test]
+fn harness_cases_match_their_goldens() {
+    let manifest = manifest::load_manifest();
+    if let Err(failures) = runner::run_all(&manifest) {
+        panic!("parity harness failures:\n{failures}");
+    }
+}
+
+/// A deliberately altered copy of a shared expectation fails the
+/// Lua-side check and names its case, without touching committed data.
+#[test]
+fn an_altered_shared_expectation_fails_naming_the_case() {
+    let manifest = manifest::load_manifest();
+    let case = manifest
+        .cases
+        .iter()
+        .find(|case| case.expectation == "shared")
+        .expect("the manifest lists a shared case");
+    let live = lua_leg::run_case(case).expect("the lua leg of the shared case runs");
+    let mut altered = golden::load(case).expect("the shared case golden loads");
+    altered.lua.text = "altered".to_owned();
+    altered.lua.structured = serde_json::json!({ "value": "altered" });
+    let failures = golden::lua_failures(&altered.case, &live, &altered.lua);
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.contains(altered.case.as_str())),
+        "expected a failure naming {}, got:\n{}",
+        altered.case,
+        failures.join("\n")
+    );
+}
+
+/// Altering only the frozen Stav expectation of the relation case in a
+/// copy breaks the relation check, which reads the two frozen
+/// expectations alone.
+#[test]
+fn an_altered_stav_expectation_breaks_the_relation() {
+    let manifest = manifest::load_manifest();
+    let case = manifest
+        .cases
+        .iter()
+        .find(|case| case.expectation == "paired")
+        .expect("the manifest lists a paired case");
+    let mut altered = golden::load(case).expect("the paired case golden loads");
+    let proposal = altered
+        .stav
+        .proposals
+        .first_mut()
+        .expect("the frozen stav expectation holds a proposal");
+    proposal.push('9');
+    let failures = golden::relation_failures(&altered);
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.contains(altered.case.as_str())),
+        "expected a failure naming {}, got:\n{}",
+        altered.case,
+        failures.join("\n")
+    );
+}
+
+/// Losing one manifest row reports the orphaned fixture by name, and
+/// marking another row skipped reports that case too.
+#[test]
+fn a_lost_manifest_row_and_a_skip_are_both_reported() {
+    let mut manifest = manifest::load_manifest();
+    let lost = manifest
+        .cases
+        .first()
+        .expect("the manifest lists a case to drop")
+        .name
+        .clone();
+    manifest.cases.remove(0);
+    let skipped = manifest
+        .cases
+        .first_mut()
+        .expect("the manifest keeps a case to mark skipped");
+    skipped.skipped = true;
+    let name = skipped.name.clone();
+    let failures = manifest::enumeration_failures(&manifest, true);
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.contains(lost.as_str())),
+        "expected a failure naming the orphaned fixture {lost}, got:\n{}",
+        failures.join("\n")
+    );
+    assert!(
+        failures
+            .iter()
+            .any(|failure| failure.contains(name.as_str()) && failure.contains("skipped")),
+        "expected a failure naming the skipped case {name}, got:\n{}",
+        failures.join("\n")
+    );
+}

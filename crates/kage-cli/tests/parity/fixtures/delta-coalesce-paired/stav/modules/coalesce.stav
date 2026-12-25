@@ -1,0 +1,25 @@
+# Pieces of the injected clock reading, coalesced into one text. The
+# command input carries the epoch seconds, the zone offset seconds, the
+# entropy seed and the delta minutes, space separated, as ordinary
+# handler inputs.
+
+# Two digit rendering of a small number.
+fn pad(n: Int) -> Str = if n < 10 { "0" ++ toStr(n) } else { toStr(n) }
+
+# The minute-of-day stamp of a local Unix time in seconds.
+fn piece(local: Int) -> Str = let secs = local % 86400, hh = secs / 3600,
+  mm = (secs % 3600) / 60
+  in pad(hh) ++ ":" ++ pad(mm)
+
+# The paired case command: one coalesced text for every delta, with the
+# piece count in front so the relation can check that nothing was lost.
+fn coalesce(input: Str) -> List<CommandEffect> = let parts = split(input, " "),
+  epoch = parseInt(first(parts) ?? fail("coalesce: the clock input carries no epoch"))
+    ?? fail("coalesce: the epoch is not a number"),
+  offset = parseInt(get(parts, 1) ?? fail("coalesce: the clock input carries no offset"))
+    ?? fail("coalesce: the offset is not a number"),
+  deltas = split(last(parts) ?? fail("coalesce: the clock input carries no deltas"), ","),
+  base = epoch + offset,
+  stamped = map(deltas,
+    fn(d: Str) = piece(base + (parseInt(d) ?? fail("coalesce: a delta is not a number")) * 60))
+  in [insert(toStr(len(deltas)) ++ "|" ++ join(stamped, ""))]

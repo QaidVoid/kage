@@ -1,0 +1,25 @@
+# Local wall-clock stamps derived from the injected clock inputs. The
+# command input carries the epoch seconds, the zone offset seconds and
+# the entropy seed, space separated, as ordinary handler inputs.
+
+# Two digit rendering of a small number.
+fn pad(n: Int) -> Str = if n < 10 { "0" ++ toStr(n) } else { toStr(n) }
+
+# Civil calendar date and time of a local Unix time in seconds.
+fn civil(local: Int) -> Str = let days = local / 86400, secs = local % 86400, z = days + 719468,
+  era = z / 146097, doe = z - era * 146097,
+  yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365,
+  y = yoe + era * 400, doy = doe - (yoe * 365 + yoe / 4 - yoe / 100),
+  mp = (5 * doy + 2) / 153, d = doy - (153 * mp + 2) / 5 + 1,
+  m = if mp < 10 { mp + 3 } else { mp - 9 },
+  year = if m <= 2 { y + 1 } else { y },
+  hh = secs / 3600, mm = (secs % 3600) / 60
+  in toStr(year) ++ "-" ++ pad(m) ++ "-" ++ pad(d) ++ " " ++ pad(hh) ++ ":" ++ pad(mm)
+
+# The shared case command: one stamp for the injected clock reading.
+fn stamp(input: Str) -> List<CommandEffect> = let parts = split(input, " "),
+  epoch = parseInt(first(parts) ?? fail("stamp: the clock input carries no epoch"))
+    ?? fail("stamp: the epoch is not a number"),
+  offset = parseInt(get(parts, 1) ?? fail("stamp: the clock input carries no offset"))
+    ?? fail("stamp: the offset is not a number")
+  in [insert(civil(epoch + offset))]

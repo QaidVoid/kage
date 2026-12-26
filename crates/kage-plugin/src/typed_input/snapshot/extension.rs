@@ -120,6 +120,10 @@ pub struct Registration {
     /// once more against the merged hook registry when it applies the
     /// layer.
     pub hooks: crate::hooks::HookDeclarations,
+    /// Declared resource directories per class, joined from the
+    /// descriptor. The host chains them onto the `resources_discover`
+    /// result in load order.
+    pub resources: crate::events::DiscoveryEntries,
 }
 
 /// Validate every document from the same captured bytes. Native command
@@ -192,6 +196,7 @@ fn prepare(
             groups: Vec::new(),
             hooks: Vec::new(),
         },
+        resources: crate::events::DiscoveryEntries::default(),
     };
     registration.handlers(&value, &program, reserved)?;
     registration.join_declarations(&descriptor_value)?;
@@ -686,6 +691,7 @@ impl Registration {
             }
         }
         self.join_hooks(descriptor)?;
+        self.join_resources(descriptor)?;
         Ok(())
     }
 
@@ -790,6 +796,43 @@ impl Registration {
                     priority: *priority,
                     remove: false,
                 });
+            }
+        }
+        Ok(())
+    }
+
+    /// Join the descriptor's declared resource directories: each key
+    /// names a directory class and each entry a directory path. The
+    /// declaration rides the `resources_discover` point, whose result
+    /// can shadow the host's own directories, so it needs the context
+    /// grant, and every path must be a non-empty directory path.
+    fn join_resources(&mut self, descriptor: &Value) -> Result<(), InputError> {
+        let Some(Value::Struct { fields, .. }) = descriptor.get("resources") else {
+            return Ok(());
+        };
+        if !self.capabilities.contains(&Capability::Context) {
+            let mut failure = invalid("declaration-resources-capability");
+            failure.hint = Some(
+                "declared directories shadow the discovered ones, so declare the \
+                 context capability too",
+            );
+            return Err(failure);
+        }
+        for (key, list) in fields {
+            let Some(paths) = text_list(Some(list)) else {
+                return Err(invalid("declaration-resources"));
+            };
+            for path in paths {
+                if path.is_empty() {
+                    return Err(invalid("declaration-resources"));
+                }
+                let target = match key.as_str() {
+                    "skills" => &mut self.resources.skills,
+                    "templates" => &mut self.resources.templates,
+                    "themes" => &mut self.resources.themes,
+                    _ => return Err(invalid("declaration-resources")),
+                };
+                target.push(std::path::PathBuf::from(path));
             }
         }
         Ok(())

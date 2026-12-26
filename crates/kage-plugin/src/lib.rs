@@ -50,6 +50,7 @@ pub fn check_syntax(source: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 pub mod chrome;
+pub mod coalesce;
 pub mod commands;
 pub(crate) mod crypto;
 pub(crate) mod env;

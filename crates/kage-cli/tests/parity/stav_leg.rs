@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use kage_core::SessionId;
 use kage_core::keymap::{Mode, parse_keys};
+use kage_plugin::coalesce::{DeltaCoalescer, coalesce_by_key};
 use kage_plugin::registry::{ArgsError, CheckError, Client, DEFAULT_LEADER, KeySource, Registry};
 use kage_plugin::typed_input::extension::dispatch::{Dispatcher, Request};
 use kage_plugin::typed_input::extension::{ConsentV1, Prepared, Proposal, inspect};
@@ -21,6 +22,10 @@ use stav::CancelToken;
 
 use crate::manifest::{self, Case};
 use crate::rehearsal::{self, KeyRoute, host_registry};
+
+/// The key one queued notification coalesces by: the event, the
+/// session and the invoking client.
+type QueuedKey = (String, String, Option<u64>);
 
 /// How long one delivery wait may hold the host before the leg gives
 /// up, matching the engine's scoped command window.
@@ -203,6 +208,12 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
     if !case.hook_fires.is_empty() {
         fires = run_hook_fires(case, &mut hooks, &mut hook_layers)?;
     }
+    if !case.message_deltas.is_empty() {
+        fires.extend(run_message_deltas(case, &mut hooks, &hook_layers)?);
+    }
+    if !case.queued.is_empty() {
+        fires.extend(run_queued(case, &mut hooks, &hook_layers)?);
+    }
 
     Ok(StavOutcome {
         proposals: proposals.iter().map(|p| p.text.clone()).collect(),
@@ -332,6 +343,10 @@ fn run_hook_fires(
         if mid_pending && index == 1 {
             merge_mid_package(case, hooks, hook_layers)?;
         }
+        if fire.event == "resources_discover" {
+            rows.push(resource_fire_row(case, hook_layers, fire)?);
+            continue;
+        }
         let payload_text = match &fire.payload {
             serde_json::Value::String(text) => text.clone(),
             other => serde_json::to_string(other)
@@ -386,6 +401,226 @@ fn hook_fuel(fire: &crate::manifest::HookFire) -> kage_plugin::hooks::Fuel {
         },
         _ => budget,
     }
+}
+
+/// The frozen row of a `resources_discover` fire: a declaration fold
+/// the leg assembles itself, not a registry dispatch. The declared
+/// resource directories of every loaded package chain onto the
+/// manifest payload base in load order; the changes rows record each
+/// contributing package's byte growth, and the counts stay zero
+/// because the typed registry holds no handlers for the point.
+fn resource_fire_row(
+    case: &Case,
+    hook_layers: &[(u64, Arc<Prepared>)],
+    fire: &crate::manifest::HookFire,
+) -> Result<serde_json::Value, String> {
+    let case_name = case.name.as_str();
+    let mut payload = fire.payload.clone();
+    let object = payload
+        .as_object_mut()
+        .ok_or_else(|| format!("case {case_name}: a resources fire payload must be an object"))?;
+    let mut before_bytes = serde_json::to_string(&fire.payload)
+        .map_err(|e| format!("case {case_name}: fire payload: {e}"))?
+        .len();
+    let mut ran = Vec::new();
+    let mut changes = Vec::new();
+    for (_, prepared) in hook_layers {
+        let resources = &prepared.registration().resources;
+        if resources.skills.is_empty()
+            && resources.templates.is_empty()
+            && resources.themes.is_empty()
+        {
+            continue;
+        }
+        let owner = prepared.registration().owner.as_str();
+        append_dirs(object, "skills", &resources.skills);
+        append_dirs(object, "templates", &resources.templates);
+        append_dirs(object, "themes", &resources.themes);
+        let payload_text = serde_json::to_string(&object)
+            .map_err(|e| format!("case {case_name}: fire payload: {e}"))?;
+        let after_bytes = payload_text.len();
+        changes.push(serde_json::json!({
+            "owner": owner,
+            "handler": format!("{owner}.resources"),
+            "before_bytes": before_bytes,
+            "after_bytes": after_bytes,
+        }));
+        before_bytes = after_bytes;
+        ran.push(owner.to_owned());
+    }
+    Ok(serde_json::json!({
+        "event": fire.event,
+        "mode": "transform",
+        "ran": ran,
+        "before": 0,
+        "remaining": 0,
+        "payload": serde_json::to_string(&payload)
+            .map_err(|e| format!("case {case_name}: fire payload: {e}"))?,
+        "notes": [],
+        "changes": changes,
+        "failures": [],
+    }))
+}
+
+/// Append one directory class of declared paths onto the payload
+/// object, creating an empty list when the manifest carried none.
+fn append_dirs(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    dirs: &[std::path::PathBuf],
+) {
+    if dirs.is_empty() {
+        return;
+    }
+    let list = object
+        .entry(key.to_owned())
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let array = list
+        .as_array_mut()
+        .expect("a resource directory list is an array");
+    for dir in dirs {
+        array.push(serde_json::json!(dir.display().to_string()));
+    }
+}
+
+/// Fold every delta batch of `case` with the coalescer and dispatch
+/// one payload per batch through the merged hook registry: the
+/// handler runs once per batch, never once per delta. Each row
+/// carries its batch's coalesced payload text.
+fn run_message_deltas(
+    case: &Case,
+    hooks: &mut kage_plugin::hooks::HookRegistry,
+    hook_layers: &[(u64, Arc<Prepared>)],
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    let cancel = CancelToken::new();
+    let mut rows = Vec::new();
+    for batch_row in &case.message_deltas {
+        let mut coalescer = DeltaCoalescer::default();
+        for batch in &batch_row.batches {
+            let before = hooks.count("message_update");
+            for delta in batch {
+                coalescer.push(&batch_row.id, delta);
+            }
+            let drained = coalescer
+                .drain(&batch_row.id)
+                .ok_or_else(|| format!("case {case_name}: a delta batch drains nothing"))?;
+            let text = serde_json::to_string(&drained.payload())
+                .map_err(|e| format!("case {case_name}: coalesced payload: {e}"))?;
+            let dispatch = hooks.begin("message_update", None);
+            let fuel = kage_plugin::hooks::Fuel::budget();
+            let mut ran = Vec::new();
+            let outcome = dispatch.run(&text, None, 1, fuel, |entry, payload, fuel| {
+                ran.push(entry.id.clone());
+                let package = hook_layers
+                    .iter()
+                    .find(|(layer, _)| *layer == entry.provenance.layer)
+                    .map(|(_, package)| package)
+                    .ok_or_else(|| {
+                        kage_plugin::hooks::Fault::Raised("no package for this layer".to_owned())
+                    })?;
+                package.call_hook(
+                    &entry.handler,
+                    dispatch.mode(),
+                    payload,
+                    fuel.deadline,
+                    &cancel,
+                )
+            });
+            rows.push(serde_json::json!({
+                "event": "message_update",
+                "id": batch_row.id,
+                "mode": "observe",
+                "ran": ran,
+                "before": before,
+                "remaining": hooks.count("message_update"),
+                "payload": text,
+                "notes": outcome
+                    .notes
+                    .iter()
+                    .map(|note| {
+                        serde_json::json!({ "owner": note.owner, "text": note.text })
+                    })
+                    .collect::<Vec<_>>(),
+                "changes": [],
+                "failures": outcome
+                    .failures
+                    .iter()
+                    .map(|failure| {
+                        serde_json::json!({
+                            "owner": failure.owner,
+                            "handler": failure.handler,
+                            "fault": failure.fault.as_str(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            }));
+        }
+    }
+    Ok(rows)
+}
+
+/// Coalesce the queued notifications of `case` by event and
+/// invocation and dispatch one payload per surviving key, in
+/// first-appearance key order: a repeat delivers once, with the
+/// newest payload. Each row carries the key it survived for.
+fn run_queued(
+    case: &Case,
+    hooks: &mut kage_plugin::hooks::HookRegistry,
+    hook_layers: &[(u64, Arc<Prepared>)],
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    let entries: Vec<(QueuedKey, serde_json::Value)> = case
+        .queued
+        .iter()
+        .map(|entry| {
+            (
+                (entry.event.clone(), entry.session.clone(), entry.client),
+                entry.payload.clone(),
+            )
+        })
+        .collect();
+    let cancel = CancelToken::new();
+    let mut rows = Vec::new();
+    for ((event, session, client), payload) in &coalesce_by_key(&entries) {
+        let payload_text = serde_json::to_string(&payload)
+            .map_err(|e| format!("case {case_name}: queued payload: {e}"))?;
+        let fire = crate::manifest::HookFire {
+            event: event.clone(),
+            payload: payload.clone(),
+            calls: 0,
+            late: false,
+            denies: String::new(),
+            stops: false,
+            tightens: String::new(),
+        };
+        let before = hooks.count(event);
+        let dispatch = hooks.begin(event, None);
+        let fuel = kage_plugin::hooks::Fuel::budget();
+        let mut ran = Vec::new();
+        let outcome = dispatch.run(&payload_text, None, 1, fuel, |entry, payload, fuel| {
+            ran.push(entry.id.clone());
+            let package = hook_layers
+                .iter()
+                .find(|(layer, _)| *layer == entry.provenance.layer)
+                .map(|(_, package)| package)
+                .ok_or_else(|| {
+                    kage_plugin::hooks::Fault::Raised("no package for this layer".to_owned())
+                })?;
+            package.call_hook(
+                &entry.handler,
+                dispatch.mode(),
+                payload,
+                fuel.deadline,
+                &cancel,
+            )
+        });
+        let mut row = stav_fire_row(&fire, &dispatch, &ran, before, hooks.count(event), &outcome);
+        row["session"] = serde_json::json!(session);
+        row["client"] = serde_json::json!(client);
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 /// Start the dispatcher, install the packages and offer the entry

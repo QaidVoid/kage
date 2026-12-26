@@ -4922,6 +4922,36 @@
       "target": "E11-S16-T02"
     },
     {
+      "test": "coalesce::tests::a_batch_spanning_deltas_drains_one_payload",
+      "disposition": "internal",
+      "reason": "Pure delta-coalescing rule with no plugin-visible surface; the parity delta case exercises it through the harness.",
+      "target": "E11-S11-T02"
+    },
+    {
+      "test": "coalesce::tests::totals_survive_sequential_drains",
+      "disposition": "internal",
+      "reason": "Pure delta-coalescing rule with no plugin-visible surface; sequential drains keep batch totals.",
+      "target": "E11-S11-T02"
+    },
+    {
+      "test": "coalesce::tests::deltas_coalesce_in_isolation_per_id",
+      "disposition": "internal",
+      "reason": "Pure delta-coalescing rule with no plugin-visible surface; message ids never share a batch.",
+      "target": "E11-S11-T02"
+    },
+    {
+      "test": "coalesce::tests::queued_repeats_keep_the_newest_payload_per_key",
+      "disposition": "internal",
+      "reason": "Pure queued-notify rule with no plugin-visible surface; the parity queue cases exercise it through the harness.",
+      "target": "E11-S11-T02"
+    },
+    {
+      "test": "coalesce::tests::the_queued_rule_matches_the_runtime_pending_map",
+      "disposition": "internal",
+      "reason": "Pins the pure queued-notify rule to the runtime pending map's insert semantics.",
+      "target": "E11-S11-T02"
+    },
+    {
       "test": "commands::tests::args_schema_surfaces_via_getter",
       "disposition": "paired",
       "target": "E11-S13-T01"

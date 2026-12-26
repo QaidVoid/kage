@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kage_core::SessionId;
 use kage_core::keymap::{Lookup, Mapping, Mode, Rhs, display_keys, parse_keys};
 use kage_core::options::{OptionSource, OptionValue};
 use kage_core::sync::lock;
-use kage_plugin::{HostLog, LogLevel, PluginRuntime, SharedHostLog};
+use kage_plugin::{DiscoveryEntries, HostLog, Invocation, LogLevel, PluginRuntime, SharedHostLog};
 use serde::{Deserialize, Serialize};
 
 use crate::clock;
@@ -128,6 +129,10 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
     } else {
         case.args.clone()
     };
+    let queue_gate = !case.queued.is_empty();
+    if queue_gate {
+        hold_queue_gate(case_name, &runtime)?;
+    }
     let output = command
         .invoke(&input, &session_context())
         .map_err(|e| format!("case {case_name}: lua command invoke: {e}"))?;
@@ -171,6 +176,12 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
     let mut fires = Vec::new();
     if !case.hook_fires.is_empty() {
         fires = run_hook_fires(case, &runtime, &recording)?;
+    }
+    if !case.message_deltas.is_empty() {
+        fires.extend(run_message_deltas(case, &runtime, &recording)?);
+    }
+    if !case.queued.is_empty() {
+        fires.extend(run_queued(case, &runtime, &recording)?);
     }
     // Freeze the recording after the events feed so warnings the hooks
     // raise during it land in the frozen logs.
@@ -507,39 +518,48 @@ fn run_hook_fires(
         let before = runtime.handler_count(&fire.event);
         let slice = notified(recording);
         let mut row = serde_json::json!({ "event": fire.event, "before": before });
-        match (kind, fire.payload.clone()) {
-            ("transform", payload) => {
-                let final_payload = runtime
-                    .dispatch_transform(&fire.event, payload.clone())
-                    .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
-                row["payload"] = final_payload;
-            }
-            ("predicate", payload) => {
-                let stopped = runtime
-                    .dispatch_predicate(&fire.event, &payload)
-                    .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
-                row["stopped"] = serde_json::Value::Bool(stopped);
-            }
-            ("veto", serde_json::Value::String(target)) => {
-                let decision = runtime
-                    .dispatch_session_op(&fire.event, &target)
-                    .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
-                row["op"] = serde_json::json!(match decision {
-                    kage_plugin::events::SessionOpDecision::Proceed => "proceed",
-                    kage_plugin::events::SessionOpDecision::Cancel { .. } => "cancel",
-                    kage_plugin::events::SessionOpDecision::Patch(_) => "patch",
-                });
-                if let kage_plugin::events::SessionOpDecision::Cancel { reason } = &decision {
-                    row["reason"] = serde_json::json!(reason);
+        if fire.event == "resources_discover" {
+            let entries = runtime
+                .discover_resources()
+                .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+            let mut payload = fire.payload.clone();
+            merge_discovery(&mut payload, &entries);
+            row["payload"] = payload;
+        } else {
+            match (kind, fire.payload.clone()) {
+                ("transform", payload) => {
+                    let final_payload = runtime
+                        .dispatch_transform(&fire.event, payload.clone())
+                        .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+                    row["payload"] = final_payload;
                 }
-                if let kage_plugin::events::SessionOpDecision::Patch(next) = &decision {
-                    row["target"] = serde_json::json!(next);
+                ("predicate", payload) => {
+                    let stopped = runtime
+                        .dispatch_predicate(&fire.event, &payload)
+                        .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+                    row["stopped"] = serde_json::Value::Bool(stopped);
                 }
-            }
-            (_, payload) => {
-                runtime
-                    .dispatch_event(&fire.event, &payload)
-                    .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+                ("veto", serde_json::Value::String(target)) => {
+                    let decision = runtime
+                        .dispatch_session_op(&fire.event, &target)
+                        .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+                    row["op"] = serde_json::json!(match decision {
+                        kage_plugin::events::SessionOpDecision::Proceed => "proceed",
+                        kage_plugin::events::SessionOpDecision::Cancel { .. } => "cancel",
+                        kage_plugin::events::SessionOpDecision::Patch(_) => "patch",
+                    });
+                    if let kage_plugin::events::SessionOpDecision::Cancel { reason } = &decision {
+                        row["reason"] = serde_json::json!(reason);
+                    }
+                    if let kage_plugin::events::SessionOpDecision::Patch(next) = &decision {
+                        row["target"] = serde_json::json!(next);
+                    }
+                }
+                (_, payload) => {
+                    runtime
+                        .dispatch_event(&fire.event, &payload)
+                        .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+                }
             }
         }
         row["notifies"] = serde_json::json!(
@@ -549,4 +569,159 @@ fn run_hook_fires(
         rows.push(row);
     }
     Ok(rows)
+}
+
+/// Append the discovered directories onto the manifest payload base:
+/// the payload carries the host's own directories first, and the
+/// discovery result follows in handler order.
+fn merge_discovery(payload: &mut serde_json::Value, entries: &DiscoveryEntries) {
+    let object = payload
+        .as_object_mut()
+        .expect("a resources_discover payload is an object");
+    for (key, dirs) in [
+        ("skills", &entries.skills),
+        ("templates", &entries.templates),
+        ("themes", &entries.themes),
+    ] {
+        let list = object
+            .entry(key.to_owned())
+            .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+        let array = list
+            .as_array_mut()
+            .expect("a resource directory list is an array");
+        for dir in dirs {
+            array.push(serde_json::json!(dir.display().to_string()));
+        }
+    }
+}
+
+/// Push every delta batch of `case` through the runtime dispatch one
+/// delta at a time, one row per batch: the coalescing happens on the
+/// typed legs, so this leg records the exact deltas each batch
+/// carried and what the handler saw for it.
+fn run_message_deltas(
+    case: &Case,
+    runtime: &PluginRuntime,
+    recording: &Recording,
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    let notified =
+        |recording: &Recording| recording.0.lock().expect("lua recording").notifies.len();
+    let mut rows = Vec::new();
+    for batch_row in &case.message_deltas {
+        for batch in &batch_row.batches {
+            let before = runtime.handler_count("message_update");
+            let slice = notified(recording);
+            let mut row = serde_json::json!({
+                "event": "message_update",
+                "id": batch_row.id,
+                "before": before,
+            });
+            for delta in batch {
+                runtime
+                    .dispatch_event(
+                        "message_update",
+                        &serde_json::json!({ "id": batch_row.id, "delta": delta }),
+                    )
+                    .map_err(|e| format!("case {case_name}: delta {}: {e}", batch_row.id))?;
+            }
+            row["delta"] = serde_json::json!(batch.join(""));
+            row["notifies"] = serde_json::json!(
+                recording.0.lock().expect("lua recording").notifies[slice..].to_vec()
+            );
+            row["remaining"] = serde_json::json!(runtime.handler_count("message_update"));
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+/// Hold the Lua owner thread while the queued notifications are
+/// queueing: the fixture defers a spinner that turns while the
+/// `mouse` option is false, and the owner thread runs its job queue
+/// in submission order, so every queued repeat replaces its payload
+/// before any dispatch job runs.
+fn hold_queue_gate(case_name: &str, runtime: &PluginRuntime) -> Result<(), String> {
+    lock(&runtime.options())
+        .set("mouse", OptionValue::Bool(false), OptionSource::Toml)
+        .map_err(|e| format!("case {case_name}: queue gate: {e}"))
+        .map(|_| ())
+}
+
+/// Release the queue gate: restore the `mouse` option, which ends the
+/// fixture's spinner and lets the queued dispatch jobs run.
+fn release_queue_gate(case_name: &str, runtime: &PluginRuntime) -> Result<(), String> {
+    lock(&runtime.options())
+        .set("mouse", OptionValue::Bool(true), OptionSource::Toml)
+        .map_err(|e| format!("case {case_name}: queue gate: {e}"))
+        .map(|_| ())
+}
+
+/// Queue every notification of `case` under its invocation: a repeat
+/// of one key replaces the queued payload, so the owner thread runs
+/// one dispatch per distinct key with the newest payload. One pump
+/// drains the queue in submission order, which is the order the keys
+/// were first queued; the row records what the handler saw.
+fn run_queued(
+    case: &Case,
+    runtime: &PluginRuntime,
+    recording: &Recording,
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    let notified =
+        |recording: &Recording| recording.0.lock().expect("lua recording").notifies.len();
+    // Wait for the fixture's spinner to hold the owner thread, so
+    // every queued notification piles up behind it and the repeats
+    // coalesce instead of dispatching one by one.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let held = recording
+            .0
+            .lock()
+            .expect("lua recording")
+            .logs
+            .iter()
+            .any(|(_, message)| message.contains("parity gate held"));
+        if held {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("case {case_name}: the queue gate never held"));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut sessions: BTreeMap<String, SessionId> = BTreeMap::new();
+    let slice = notified(recording);
+    for entry in &case.queued {
+        let session = if entry.session.is_empty() {
+            None
+        } else {
+            Some(*sessions.entry(entry.session.clone()).or_default())
+        };
+        let invocation = Invocation {
+            session,
+            client: entry.client,
+        };
+        invocation
+            .scope(|| runtime.notify_event(&entry.event, &entry.payload))
+            .map_err(|e| format!("case {case_name}: queue {}: {e}", entry.event))?;
+    }
+    release_queue_gate(case_name, runtime)?;
+    runtime
+        .eval("return 1")
+        .map_err(|e| format!("case {case_name}: queue pump: {e}"))?;
+    let delivered: Vec<String> =
+        recording.0.lock().expect("lua recording").notifies[slice..].to_vec();
+    let event = case
+        .queued
+        .first()
+        .map(|entry| entry.event.as_str())
+        .unwrap_or_default();
+    Ok(vec![serde_json::json!({
+        "event": event,
+        "before": runtime.handler_count(event),
+        "remaining": runtime.handler_count(event),
+        "queued": case.queued.len(),
+        "delivered": delivered,
+    })])
 }

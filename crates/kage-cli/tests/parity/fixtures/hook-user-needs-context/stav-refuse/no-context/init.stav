@@ -1,0 +1,2 @@
+import "./modules/handlers.stav" as handlers
+hook user_seen { run = handlers.user_seen }

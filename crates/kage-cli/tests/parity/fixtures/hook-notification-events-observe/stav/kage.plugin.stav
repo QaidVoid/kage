@@ -1,0 +1,9 @@
+descriptor_version = 1
+api = 1
+capabilities = [hook_events, context]
+hooks = {
+  tupd = { event = "tool_update" },
+  think = { event = "thinking_level_select" },
+  perm = { event = "permission_mode_select" },
+  opt = { event = "option_set" },
+}

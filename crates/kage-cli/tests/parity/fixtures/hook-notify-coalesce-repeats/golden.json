@@ -1,0 +1,64 @@
+{
+  "case": "hook-notify-coalesce-repeats",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [
+      "!echo three exit 2"
+    ],
+    "logs": [
+      [
+        "Info",
+        "parity gate held"
+      ]
+    ],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "turn_end",
+        "before": 1,
+        "remaining": 1,
+        "queued": 3,
+        "delivered": [
+          "!echo three exit 2"
+        ]
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "turn_end",
+        "mode": "observe",
+        "ran": [
+          "hook-queue.tail"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"cmd\":\"!echo three\",\"exit_code\":2}",
+        "notes": [
+          {
+            "owner": "hook-queue",
+            "text": "{\"cmd\":\"!echo three\",\"exit_code\":2}"
+          }
+        ],
+        "changes": [],
+        "failures": [],
+        "session": "s1",
+        "client": 1
+      }
+    ]
+  }
+}

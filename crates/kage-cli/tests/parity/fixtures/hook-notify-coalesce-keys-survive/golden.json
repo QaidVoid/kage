@@ -1,0 +1,130 @@
+{
+  "case": "hook-notify-coalesce-keys-survive",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [
+      "!echo a2 exit 9",
+      "!echo b exit 3",
+      "!echo c exit 4",
+      "!echo d2 exit 6"
+    ],
+    "logs": [
+      [
+        "Info",
+        "parity gate held"
+      ]
+    ],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "turn_end",
+        "before": 1,
+        "remaining": 1,
+        "queued": 6,
+        "delivered": [
+          "!echo a2 exit 9",
+          "!echo b exit 3",
+          "!echo c exit 4",
+          "!echo d2 exit 6"
+        ]
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "turn_end",
+        "mode": "observe",
+        "ran": [
+          "hook-queue2.tail"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"cmd\":\"!echo a2\",\"exit_code\":9}",
+        "notes": [
+          {
+            "owner": "hook-queue2",
+            "text": "{\"cmd\":\"!echo a2\",\"exit_code\":9}"
+          }
+        ],
+        "changes": [],
+        "failures": [],
+        "session": "s1",
+        "client": 1
+      },
+      {
+        "event": "turn_end",
+        "mode": "observe",
+        "ran": [
+          "hook-queue2.tail"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"cmd\":\"!echo b\",\"exit_code\":3}",
+        "notes": [
+          {
+            "owner": "hook-queue2",
+            "text": "{\"cmd\":\"!echo b\",\"exit_code\":3}"
+          }
+        ],
+        "changes": [],
+        "failures": [],
+        "session": "s1",
+        "client": 2
+      },
+      {
+        "event": "turn_end",
+        "mode": "observe",
+        "ran": [
+          "hook-queue2.tail"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"cmd\":\"!echo c\",\"exit_code\":4}",
+        "notes": [
+          {
+            "owner": "hook-queue2",
+            "text": "{\"cmd\":\"!echo c\",\"exit_code\":4}"
+          }
+        ],
+        "changes": [],
+        "failures": [],
+        "session": "s2",
+        "client": 1
+      },
+      {
+        "event": "turn_end",
+        "mode": "observe",
+        "ran": [
+          "hook-queue2.tail"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"cmd\":\"!echo d2\",\"exit_code\":6}",
+        "notes": [
+          {
+            "owner": "hook-queue2",
+            "text": "{\"cmd\":\"!echo d2\",\"exit_code\":6}"
+          }
+        ],
+        "changes": [],
+        "failures": [],
+        "session": "s2",
+        "client": 2
+      }
+    ]
+  }
+}

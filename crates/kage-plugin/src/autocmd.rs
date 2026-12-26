@@ -23,7 +23,7 @@
 //! with a match key filter on it: the tool name for `tool_call` and
 //! `tool_result`, the new value for `model_select` and
 //! `thinking_level_select`, the option name for `option_set`, the theme
-//! name for `color_scheme`, and the exec pattern for `user`. A pattern
+//! name for `color_scheme`, and the `match` field for `user`. A pattern
 //! is an exact string or a list of them, and `*` matches everything.
 //! Events without a match key accept only `*`. A `once` autocmd is
 //! removed before its callback runs.
@@ -49,7 +49,9 @@ const CALLBACKS_KEY: &str = "kage._autocmds";
 /// Deepest allowed nesting of `autocmd_exec` calls.
 const MAX_EXEC_DEPTH: usize = 16;
 
-/// Payload field each event matches patterns against.
+/// Payload field each event matches patterns against. `user` carries
+/// no payload on its `autocmd_exec` path, which passes the pattern
+/// itself as the match; a host dispatch supplies it in `match`.
 const MATCH_FIELDS: &[(&str, &str)] = &[
     ("tool_call", "name"),
     ("tool_result", "name"),
@@ -57,6 +59,7 @@ const MATCH_FIELDS: &[(&str, &str)] = &[
     ("thinking_level_select", "next"),
     ("option_set", "name"),
     ("color_scheme", "name"),
+    ("user", "match"),
 ];
 
 /// The payload field `event` matches patterns against, when it has one.

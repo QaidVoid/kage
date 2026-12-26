@@ -123,11 +123,54 @@ pub struct Case {
     /// Stav mid package models.
     #[serde(default)]
     pub lua_reload_mid: bool,
+    /// Message delta batches both legs deliver after the hook fires,
+    /// in order. The Lua leg pushes every delta through the runtime
+    /// dispatch one at a time; the Stav leg folds each batch with the
+    /// coalescer and dispatches the folded payload once per batch.
+    #[serde(default)]
+    pub message_deltas: Vec<MessageDeltas>,
+    /// Queued notifications both legs deliver after the delta
+    /// batches. The Lua leg queues each payload under its invocation
+    /// and lets the owner thread coalesce repeats; the Stav leg
+    /// coalesces by the same key rule and dispatches one payload per
+    /// surviving key.
+    #[serde(default)]
+    pub queued: Vec<QueuedNotify>,
     /// Name of the Lua plugin whose deferred and timer callbacks the
     /// Lua leg settles before the captures: the leg pumps the owner
     /// thread until that plugin's `done` flag clears.
     #[serde(default)]
     pub settle_plugin: String,
+}
+
+/// One message's delta batches: the id the deltas belong to and the
+/// ordered batches the legs deliver.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MessageDeltas {
+    /// The message id the deltas belong to.
+    pub id: String,
+    /// Ordered batches of deltas. Each batch delivers as one
+    /// coalesced payload; the deltas inside it are delivered one at a
+    /// time on the Lua leg.
+    pub batches: Vec<Vec<String>>,
+}
+
+/// One queued notification: the event, its payload, and the
+/// invocation that queues it. Repeats of one key coalesce into the
+/// newest payload.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct QueuedNotify {
+    /// The event the runtime queues.
+    pub event: String,
+    /// The payload the queued dispatch delivers.
+    pub payload: serde_json::Value,
+    /// The session the invocation names. Empty queues an invocation
+    /// with no session.
+    #[serde(default)]
+    pub session: String,
+    /// The client the invocation names.
+    #[serde(default)]
+    pub client: Option<u64>,
 }
 
 /// One hook point both legs dispatch.

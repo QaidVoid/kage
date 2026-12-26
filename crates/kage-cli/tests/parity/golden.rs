@@ -8,9 +8,15 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use kage_plugin::coalesce::coalesce_by_key;
+
 use crate::lua_leg::LuaOutcome;
 use crate::manifest::{self, Case};
 use crate::stav_leg::StavOutcome;
+
+/// The key one queued notification coalesces by: the event, the
+/// session and the invoking client.
+type QueuedKey = (String, String, Option<u64>);
 
 /// One frozen golden file.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -363,6 +369,9 @@ pub fn relation_check(case: &Case, golden: &Golden) -> Vec<String> {
         "hook-attributes-its-fault" => hook_attributes_its_fault(case, golden),
         "hook-per-dispatch-count" => hook_per_dispatch_count(golden),
         "hook-reload-sweeps" => hook_reload_sweeps(golden),
+        "hook-delta-coalesce" => hook_delta_coalesce(case, golden),
+        "hook-notify-coalesce" => hook_notify_coalesce(case, golden),
+        "hook-resources-declared" => hook_resources_declared(case, golden),
         other => vec![format!(
             "case {}: the manifest names the unknown relation {other}",
             case.name
@@ -2164,6 +2173,445 @@ fn hook_reload_sweeps(golden: &Golden) -> Vec<String> {
         out.push(format!(
             "case {case_name}: the sweep left one subscription: stav before \
              {stav_before:?}, lua remaining {lua_remaining:?}"
+        ));
+    }
+    out
+}
+
+/// The JSON a frozen fire row carries as its payload string.
+#[must_use]
+fn parsed_payload(row: &serde_json::Value) -> Option<serde_json::Value> {
+    let text = row.get("payload").and_then(serde_json::Value::as_str)?;
+    serde_json::from_str(text).ok()
+}
+
+/// The delta batches coalesce: the `message_start` fire pairs, each
+/// leg froze one row per batch, the Stav leg ran fewer dispatches
+/// than the deltas it folded, and the coalesced texts equal the Lua
+/// deltas' concatenation per message id.
+#[must_use]
+fn hook_delta_coalesce(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.lua.fires.is_empty() || golden.stav.fires.is_empty() {
+        return vec![format!("case {case_name}: a leg froze no fires")];
+    }
+    let lua_deltas = &golden.lua.fires[1..];
+    let stav_deltas = &golden.stav.fires[1..];
+    out.extend(paired_fire_counts(
+        case_name,
+        0,
+        &golden.lua.fires[0],
+        &golden.stav.fires[0],
+    ));
+    let expected_batches: usize = case
+        .message_deltas
+        .iter()
+        .map(|row| row.batches.len())
+        .sum();
+    if lua_deltas.len() != expected_batches || stav_deltas.len() != expected_batches {
+        out.push(format!(
+            "case {case_name}: the legs froze {} lua and {} stav batch rows \
+             for {} manifest batches",
+            lua_deltas.len(),
+            stav_deltas.len(),
+            expected_batches
+        ));
+        return out;
+    }
+    for batch_row in &case.message_deltas {
+        out.extend(batch_rows_match(
+            case_name,
+            batch_row,
+            lua_deltas,
+            stav_deltas,
+        ));
+    }
+    out
+}
+
+/// The frozen batch rows of one message id against the manifest
+/// batches: per batch one row on each leg, the coalesced texts equal
+/// the Lua deltas' concatenation, and the Stav leg ran fewer
+/// dispatches than the deltas it folded.
+fn batch_rows_match(
+    case_name: &str,
+    batch_row: &crate::manifest::MessageDeltas,
+    lua_deltas: &[serde_json::Value],
+    stav_deltas: &[serde_json::Value],
+) -> Vec<String> {
+    fn id_of(row: &serde_json::Value) -> Option<&str> {
+        row.get("id").and_then(serde_json::Value::as_str)
+    }
+    let mut out = Vec::new();
+    let id = batch_row.id.as_str();
+    let total: usize = batch_row.batches.iter().map(Vec::len).sum();
+    if total < 2 {
+        out.push(format!(
+            "case {case_name}: id {id} carries {total} deltas, not a batch \
+             worth coalescing"
+        ));
+        return out;
+    }
+    let lua_rows: Vec<&serde_json::Value> = lua_deltas
+        .iter()
+        .filter(|row| id_of(row) == Some(id))
+        .collect();
+    let stav_rows: Vec<&serde_json::Value> = stav_deltas
+        .iter()
+        .filter(|row| id_of(row) == Some(id))
+        .collect();
+    if lua_rows.len() != batch_row.batches.len() || stav_rows.len() != batch_row.batches.len() {
+        out.push(format!(
+            "case {case_name}: id {id} froze {} lua and {} stav batch rows for \
+             {} batches",
+            lua_rows.len(),
+            stav_rows.len(),
+            batch_row.batches.len()
+        ));
+        return out;
+    }
+    let mut stav_text = String::new();
+    let mut stav_total = 0_usize;
+    for (position, row) in stav_rows.iter().enumerate() {
+        let saw = lua_rows[position]
+            .get("notifies")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len)
+            .unwrap_or_default();
+        if saw != batch_row.batches[position].len() {
+            out.push(format!(
+                "case {case_name}: lua batch {position} of id {id} fired {saw} \
+                 dispatches for {} deltas",
+                batch_row.batches[position].len()
+            ));
+        }
+        let Some(payload) = parsed_payload(row) else {
+            out.push(format!(
+                "case {case_name}: batch {position} of id {id} froze no \
+                 coalesced payload"
+            ));
+            continue;
+        };
+        if payload.get("id").and_then(serde_json::Value::as_str) != Some(id) {
+            out.push(format!(
+                "case {case_name}: batch {position} of id {id} coalesced for \
+                 another id"
+            ));
+        }
+        if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) {
+            stav_text.push_str(text);
+        }
+        let deltas = payload
+            .get("deltas")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|deltas| usize::try_from(deltas).ok())
+            .unwrap_or_default();
+        stav_total += deltas;
+    }
+    let mut lua_text = String::new();
+    for row in &lua_rows {
+        if let Some(delta) = row.get("delta").and_then(serde_json::Value::as_str) {
+            lua_text.push_str(delta);
+        }
+    }
+    if stav_text != lua_text {
+        out.push(format!(
+            "case {case_name}: id {id} coalesced to {stav_text:?} against the \
+             lua deltas {lua_text:?}"
+        ));
+    }
+    if stav_total != total {
+        out.push(format!(
+            "case {case_name}: id {id} coalesced {stav_total} deltas against \
+             the manifest's {total}"
+        ));
+    }
+    if stav_rows.len() >= total {
+        out.push(format!(
+            "case {case_name}: id {id} ran one dispatch per delta, not per \
+             batch: {} batches for {total} deltas",
+            stav_rows.len()
+        ));
+    }
+    out
+}
+
+/// The queued repeats coalesce into the newest payload per key: the
+/// Stav leg dispatches once per surviving key in first-appearance
+/// order, the Lua handler saw exactly the surviving payloads, and a
+/// key with repeats never delivered its stale payload.
+#[must_use]
+fn hook_notify_coalesce(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    let entries: Vec<(QueuedKey, serde_json::Value)> = case
+        .queued
+        .iter()
+        .map(|entry| {
+            (
+                (entry.event.clone(), entry.session.clone(), entry.client),
+                entry.payload.clone(),
+            )
+        })
+        .collect();
+    let survivors = coalesce_by_key(&entries);
+    if survivors.len() < entries.len() && golden.stav.fires.len() >= entries.len() {
+        out.push(format!(
+            "case {case_name}: repeats queued for {} payloads but the stav leg \
+             ran {} dispatches",
+            entries.len(),
+            golden.stav.fires.len()
+        ));
+    }
+    if golden.stav.fires.len() != survivors.len() {
+        out.push(format!(
+            "case {case_name}: the stav leg froze {} dispatches for {} \
+             surviving keys",
+            golden.stav.fires.len(),
+            survivors.len()
+        ));
+        return out;
+    }
+    if golden.lua.fires.len() != 1 {
+        out.push(format!(
+            "case {case_name}: the lua leg froze {} queued rows",
+            golden.lua.fires.len()
+        ));
+        return out;
+    }
+    let queued = golden.lua.fires[0]
+        .get("queued")
+        .and_then(serde_json::Value::as_u64);
+    if queued != Some(entries.len() as u64) {
+        out.push(format!(
+            "case {case_name}: the lua leg queued {queued:?} payloads for {} entries",
+            entries.len()
+        ));
+    }
+    let delivered: Vec<&serde_json::Value> = golden.lua.fires[0]
+        .get("delivered")
+        .and_then(serde_json::Value::as_array)
+        .map(|values| values.iter().collect())
+        .unwrap_or_default();
+    if delivered.len() != survivors.len() {
+        out.push(format!(
+            "case {case_name}: the lua handler saw {} payloads for {} \
+             surviving keys",
+            delivered.len(),
+            survivors.len()
+        ));
+        return out;
+    }
+    for (index, (key, payload)) in survivors.iter().enumerate() {
+        out.extend(survivor_row_mismatches(
+            case_name,
+            index,
+            key,
+            payload,
+            &golden.stav.fires[index],
+            delivered[index],
+        ));
+    }
+    out
+}
+
+/// One surviving key's frozen stav row against the key, the newest
+/// payload and the Lua delivery text.
+fn survivor_row_mismatches(
+    case_name: &str,
+    index: usize,
+    (event, session, client): &QueuedKey,
+    payload: &serde_json::Value,
+    stav: &serde_json::Value,
+    delivered: &serde_json::Value,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if stav.get("event").and_then(serde_json::Value::as_str) != Some(event.as_str()) {
+        out.push(format!(
+            "case {case_name}: survivor {index} dispatched {:?}, not {event}",
+            stav.get("event")
+        ));
+    }
+    if stav.get("session").and_then(serde_json::Value::as_str) != Some(session.as_str()) {
+        out.push(format!(
+            "case {case_name}: survivor {index} named session {:?}, not \
+             {session}",
+            stav.get("session")
+        ));
+    }
+    if stav.get("client") != Some(&serde_json::json!(client)) {
+        out.push(format!(
+            "case {case_name}: survivor {index} named client {:?}, not \
+             {client:?}",
+            stav.get("client")
+        ));
+    }
+    match parsed_payload(stav) {
+        Some(value) if value == *payload => {}
+        Some(value) => out.push(format!(
+            "case {case_name}: survivor {index} delivered {value} against \
+             the newest payload {payload}"
+        )),
+        None => out.push(format!(
+            "case {case_name}: survivor {index} froze no payload JSON"
+        )),
+    }
+    let Some(text) = delivered.as_str() else {
+        out.push(format!(
+            "case {case_name}: survivor {index} froze a non-text delivery"
+        ));
+        return out;
+    };
+    if text != queue_probe(payload) {
+        out.push(format!(
+            "case {case_name}: survivor {index} delivered {text:?} against \
+             the probe {:?}",
+            queue_probe(payload)
+        ));
+    }
+    out
+}
+
+/// The queue probe the fixture handler notifies for one delivered
+/// payload: the command and its exit code in a fixed order.
+#[must_use]
+fn queue_probe(payload: &serde_json::Value) -> String {
+    let command = payload.get("cmd").and_then(serde_json::Value::as_str);
+    let exit = payload.get("exit_code").and_then(serde_json::Value::as_i64);
+    match (command, exit) {
+        (Some(command), Some(exit)) => format!("{command} exit {exit}"),
+        _ => String::new(),
+    }
+}
+
+/// The declared resource directories chain onto the discovery point:
+/// every subscribing handler contributed, the final directory lists
+/// carry the manifest base first and the declared paths after, the
+/// changes chain byte counts through the contributing packages, and
+/// the declaration without the context grant refused.
+#[must_use]
+fn hook_resources_declared(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.lua.fires.len() != 1 || golden.stav.fires.len() != 1 {
+        return vec![format!(
+            "case {case_name}: the resources case pairs one fire"
+        )];
+    }
+    let lua = &golden.lua.fires[0];
+    let stav = &golden.stav.fires[0];
+    let contributors = fire_names(stav, "ran");
+    let before = lua.get("before").and_then(serde_json::Value::as_u64);
+    if contributors.is_empty() || Some(contributors.len() as u64) != before {
+        out.push(format!(
+            "case {case_name}: {} contributing packages against {} lua \
+             subscribers",
+            contributors.len(),
+            before.unwrap_or_default()
+        ));
+    }
+    let Some(stav_payload) = parsed_payload(stav) else {
+        out.push(format!(
+            "case {case_name}: the stav fire froze no payload JSON"
+        ));
+        return out;
+    };
+    let fire = case.hook_fires.first().map_or_else(
+        || serde_json::Value::Object(serde_json::Map::new()),
+        |fire| fire.payload.clone(),
+    );
+    let mut grew = false;
+    for key in ["skills", "templates", "themes"] {
+        out.extend(directory_list_matches(
+            case_name,
+            key,
+            &fire,
+            lua,
+            &stav_payload,
+            &mut grew,
+        ));
+    }
+    if !grew {
+        out.push(format!(
+            "case {case_name}: no directory list grew past the manifest base"
+        ));
+    }
+    let payload_text = stav
+        .get("payload")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let initial = match &fire {
+        serde_json::Value::String(text) => text.len() as u64,
+        other => serde_json::to_string(other).map_or(0, |text| text.len() as u64),
+    };
+    out.extend(paired_changes(case_name, 0, stav, payload_text, initial));
+    if !case.refusals.is_empty() {
+        if golden.stav.refusals.len() != case.refusals.len() {
+            out.push(format!(
+                "case {case_name}: froze {} refusal codes for {} variants: {:?}",
+                golden.stav.refusals.len(),
+                case.refusals.len(),
+                golden.stav.refusals
+            ));
+        }
+        if !golden
+            .stav
+            .refusals
+            .iter()
+            .any(|code| code == "declaration-resources-capability")
+        {
+            out.push(format!(
+                "case {case_name}: the missing-context declaration was not \
+                 refused: {:?}",
+                golden.stav.refusals
+            ));
+        }
+    }
+    out
+}
+
+/// One directory class of the resources fire against the manifest
+/// base: both legs start at the base in order, and the legs agree on
+/// the full list. Sets `grew` when the class gained declared paths.
+fn directory_list_matches(
+    case_name: &str,
+    key: &str,
+    fire: &serde_json::Value,
+    lua: &serde_json::Value,
+    stav_payload: &serde_json::Value,
+    grew: &mut bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let base = fire
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let lua_list = lua
+        .get("payload")
+        .and_then(|payload| payload.get(key))
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let stav_list = stav_payload
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for (leg, list) in [("lua", &lua_list), ("stav", &stav_list)] {
+        if base.len() > list.len() || list[..base.len()] != base[..] {
+            out.push(format!(
+                "case {case_name}: the {leg} {key} list does not start at \
+                 the manifest base: {list:?}"
+            ));
+        }
+        *grew |= list.len() > base.len();
+    }
+    if lua_list != stav_list {
+        out.push(format!(
+            "case {case_name}: the {key} lists disagree: lua {lua_list:?}, \
+             stav {stav_list:?}"
         ));
     }
     out

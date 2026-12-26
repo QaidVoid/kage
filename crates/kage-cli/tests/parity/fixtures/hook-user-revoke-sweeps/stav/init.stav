@@ -1,0 +1,2 @@
+import "./modules/handlers.stav" as handlers
+hook revoked_user { run = handlers.revoked_user }

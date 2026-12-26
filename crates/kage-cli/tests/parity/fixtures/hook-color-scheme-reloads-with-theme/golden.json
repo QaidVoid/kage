@@ -1,0 +1,107 @@
+{
+  "case": "hook-color-scheme-reloads-with-theme",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [
+      "alpha",
+      "beta",
+      "alpha"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "color_scheme",
+        "before": 2,
+        "notifies": [
+          "alpha",
+          "beta"
+        ],
+        "remaining": 2
+      },
+      {
+        "event": "color_scheme",
+        "before": 1,
+        "notifies": [
+          "alpha"
+        ],
+        "remaining": 1
+      },
+      {
+        "event": "color_scheme",
+        "before": 1,
+        "notifies": [],
+        "remaining": 1
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "color_scheme",
+        "mode": "observe",
+        "ran": [
+          "hook-theme.alpha",
+          "hook-theme.beta"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{\"name\":\"sunset\"}",
+        "notes": [
+          {
+            "owner": "hook-theme",
+            "text": "alpha"
+          },
+          {
+            "owner": "hook-theme",
+            "text": "beta"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "color_scheme",
+        "mode": "observe",
+        "ran": [
+          "hook-theme.alpha"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"name\":\"sunset\"}",
+        "notes": [
+          {
+            "owner": "hook-theme",
+            "text": "alpha"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "color_scheme",
+        "mode": "observe",
+        "ran": [],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"name\":\"dawn\"}",
+        "notes": [],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

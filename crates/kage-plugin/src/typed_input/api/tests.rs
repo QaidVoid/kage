@@ -332,16 +332,17 @@ tags = ["review"]
 
     #[test]
     fn descriptor_decode_limit_charges_every_manifest_field() {
-        // Both documents cost 202 units with this name and no version
-        // payload: 184 plus the bookkeeping of the hook map fields.
+        // Both documents cost 212 units with this name and no version
+        // payload: 184, the bookkeeping of the hook map fields, and
+        // the bookkeeping of the optional resources field.
         for (size, field, accepted) in [
-            (822, "", true),
-            (823, "", false),
-            (822, "deps = {}\n", true),
-            (819, "stav = \"0.6\"\n", true),
-            (820, "stav = \"0.6\"\n", false),
-            (819, "stav = (\"0.6\")\n", true),
-            (820, "stav = (\"0.6\")\n", false),
+            (812, "", true),
+            (813, "", false),
+            (812, "deps = {}\n", true),
+            (809, "stav = \"0.6\"\n", true),
+            (810, "stav = \"0.6\"\n", false),
+            (809, "stav = (\"0.6\")\n", true),
+            (810, "stav = (\"0.6\")\n", false),
         ] {
             let version = format!("0.1.0+{}", "v".repeat(size - 6));
             let mut files = example(false);

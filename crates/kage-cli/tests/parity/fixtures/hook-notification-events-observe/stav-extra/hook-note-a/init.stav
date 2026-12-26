@@ -1,0 +1,5 @@
+import "./modules/handlers.stav" as handlers
+hook bas { run = handlers.tap }
+hook mstart { run = handlers.tap }
+hook mend { run = handlers.tap }
+hook aresp { run = handlers.tap }

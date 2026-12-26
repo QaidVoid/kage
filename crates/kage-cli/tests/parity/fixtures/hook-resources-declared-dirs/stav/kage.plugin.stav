@@ -1,0 +1,7 @@
+descriptor_version = 1
+api = 1
+capabilities = [hook_events, context]
+resources = {
+  skills = ["more-skills"],
+  templates = ["extra-templates"],
+}

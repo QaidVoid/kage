@@ -1219,6 +1219,317 @@
           "tightens": "main.1"
         }
       ]
+    },
+    {
+      "name": "hook-notification-events-observe",
+      "expectation": "paired",
+      "owner": "hook-note",
+      "lua_fixture": "main.lua",
+      "lua_command": "note_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "extras": ["hook-note-a"],
+      "hook_fires": [
+        {
+          "event": "before_agent_start",
+          "payload": {
+            "system_prompt": "You are parity.",
+            "first_user_message": "hello"
+          }
+        },
+        {
+          "event": "message_start",
+          "payload": { "id": "m1" }
+        },
+        {
+          "event": "message_end",
+          "payload": {
+            "id": "m1",
+            "usage": { "input": 12, "output": 5, "cache_read": 0, "cache_write": 3 }
+          }
+        },
+        {
+          "event": "after_provider_response",
+          "payload": {
+            "id": "m1",
+            "usage": { "input": 12, "output": 5, "cache_read": 0, "cache_write": 3 }
+          }
+        },
+        {
+          "event": "tool_update",
+          "payload": {
+            "id": "t1",
+            "content": "half",
+            "structured": { "pct": 50 }
+          }
+        },
+        {
+          "event": "thinking_level_select",
+          "payload": { "prev": "default", "next": "high", "source": "settings" }
+        },
+        {
+          "event": "permission_mode_select",
+          "payload": { "prev": "default", "next": "allow", "source": "settings" }
+        },
+        {
+          "event": "option_set",
+          "payload": { "name": "tabstop", "old": 4, "new": 2, "source": "lua" }
+        }
+      ]
+    },
+    {
+      "name": "hook-delta-coalesce-batches",
+      "expectation": "paired",
+      "owner": "hook-delta",
+      "lua_fixture": "main.lua",
+      "lua_command": "delta_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-delta-coalesce",
+      "hook_fires": [
+        {
+          "event": "message_start",
+          "payload": { "id": "m1" }
+        }
+      ],
+      "message_deltas": [
+        {
+          "id": "m1",
+          "batches": [["he", "llo ", "wo"], ["rld"]]
+        }
+      ]
+    },
+    {
+      "name": "hook-notify-coalesce-repeats",
+      "expectation": "paired",
+      "owner": "hook-queue",
+      "lua_fixture": "main.lua",
+      "lua_command": "queue_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-notify-coalesce",
+      "queued": [
+        {
+          "event": "turn_end",
+          "payload": { "cmd": "!echo one", "exit_code": 0 },
+          "session": "s1",
+          "client": 1
+        },
+        {
+          "event": "turn_end",
+          "payload": { "cmd": "!echo two", "exit_code": 1 },
+          "session": "s1",
+          "client": 1
+        },
+        {
+          "event": "turn_end",
+          "payload": { "cmd": "!echo three", "exit_code": 2 },
+          "session": "s1",
+          "client": 1
+        }
+      ]
+    },
+    {
+      "name": "hook-notify-coalesce-keys-survive",
+      "expectation": "paired",
+      "owner": "hook-queue2",
+      "lua_fixture": "main.lua",
+      "lua_command": "queue_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-notify-coalesce",
+      "queued": [
+        {
+          "event": "turn_end",
+          "payload": { "cmd": "!echo a1", "exit_code": 0 },
+          "session": "s1",
+          "client": 1
+        },
+        {
+          "event": "turn_end",
+          "payload": { "cmd": "!echo a2", "exit_code": 9 },
+          "session": "s1",
+          "client": 1
+        },
+        {
+          "event": "turn_end",
+          "payload": { "cmd": "!echo b", "exit_code": 3 },
+          "session": "s1",
+          "client": 2
+        },
+        {
+          "event": "turn_end",
+          "payload": { "cmd": "!echo c", "exit_code": 4 },
+          "session": "s2",
+          "client": 1
+        },
+        {
+          "event": "turn_end",
+          "payload": { "cmd": "!echo d1", "exit_code": 5 },
+          "session": "s2",
+          "client": 2
+        },
+        {
+          "event": "turn_end",
+          "payload": { "cmd": "!echo d2", "exit_code": 6 },
+          "session": "s2",
+          "client": 2
+        }
+      ]
+    },
+    {
+      "name": "hook-user-pattern-delivers",
+      "expectation": "paired",
+      "owner": "hook-user",
+      "lua_fixture": "main.lua",
+      "lua_command": "user_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "extras": ["hook-user-first"],
+      "hook_fires": [
+        {
+          "event": "user",
+          "payload": { "match": "greeting", "word": "hello" }
+        },
+        {
+          "event": "user",
+          "payload": { "match": "farewell", "word": "bye" }
+        }
+      ]
+    },
+    {
+      "name": "hook-user-needs-context",
+      "expectation": "paired",
+      "owner": "user-gate",
+      "lua_fixture": "main.lua",
+      "lua_command": "user_gate_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-context-gate",
+      "refusals": ["no-context"],
+      "hook_fires": [
+        {
+          "event": "user",
+          "payload": { "match": "greeting", "word": "hello" }
+        }
+      ]
+    },
+    {
+      "name": "hook-user-revoke-sweeps",
+      "expectation": "paired",
+      "owner": "hook-revoke",
+      "lua_fixture": "main.lua",
+      "lua_command": "revoke_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "mid_stav": "hook-revoke",
+      "lua_reload_mid": true,
+      "hook_fires": [
+        {
+          "event": "user",
+          "payload": { "match": "greeting", "word": "hello" }
+        },
+        {
+          "event": "user",
+          "payload": { "match": "greeting", "word": "hello" }
+        }
+      ]
+    },
+    {
+      "name": "hook-resources-declared-dirs",
+      "expectation": "paired",
+      "owner": "res-declared",
+      "lua_fixture": "main.lua",
+      "lua_command": "resources_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-resources-declared",
+      "extras": ["res-extra"],
+      "refusals": ["no-context"],
+      "hook_fires": [
+        {
+          "event": "resources_discover",
+          "payload": {
+            "skills": ["base-skills"],
+            "templates": ["base-templates"],
+            "themes": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "hook-color-scheme-reloads-with-theme",
+      "expectation": "paired",
+      "owner": "hook-theme",
+      "lua_fixture": "main.lua",
+      "lua_command": "theme_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "mid_stav": "hook-theme",
+      "lua_reload_mid": true,
+      "hook_fires": [
+        {
+          "event": "color_scheme",
+          "payload": { "name": "sunset" }
+        },
+        {
+          "event": "color_scheme",
+          "payload": { "name": "sunset" }
+        },
+        {
+          "event": "color_scheme",
+          "payload": { "name": "dawn" }
+        }
+      ]
     }
   ]
 }

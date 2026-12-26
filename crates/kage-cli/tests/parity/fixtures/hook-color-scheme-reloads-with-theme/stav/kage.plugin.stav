@@ -1,0 +1,7 @@
+descriptor_version = 1
+api = 1
+capabilities = [hook_events]
+hooks = {
+  alpha = { event = "color_scheme", pattern = "sunset" },
+  beta = { event = "color_scheme", pattern = "sunset" },
+}

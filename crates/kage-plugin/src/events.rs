@@ -54,8 +54,9 @@
 //!   against the option name.
 //! * `color_scheme` - the theme's base groups changed, on a theme
 //!   switch and once after every load. Matched against the theme name.
-//! * `user` - fired only by `kage.api.autocmd_exec("user", { pattern,
-//!   data })`, matched against `pattern`.
+//! * `user` - fired by `kage.api.autocmd_exec("user", { pattern,
+//!   data })`, matched against the pattern, or by a host dispatch,
+//!   matched against the payload's `match` field.
 //!
 //! Session-op pre-hooks fire before the host runs a session action and
 //! let a plugin veto or patch the target:

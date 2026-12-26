@@ -1,0 +1,85 @@
+{
+  "case": "hook-user-pattern-delivers",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "exec_seen": [
+        "greeting/hello",
+        "exec/greeting"
+      ]
+    },
+    "notifies": [
+      "first",
+      "greet",
+      "first",
+      "greet"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "user",
+        "before": 2,
+        "notifies": [
+          "first",
+          "greet"
+        ],
+        "remaining": 2
+      },
+      {
+        "event": "user",
+        "before": 2,
+        "notifies": [],
+        "remaining": 2
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "user",
+        "mode": "observe",
+        "ran": [
+          "hook-user-first.first",
+          "hook-user.greet"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{\"match\":\"greeting\",\"word\":\"hello\"}",
+        "notes": [
+          {
+            "owner": "hook-user-first",
+            "text": "{\"match\":\"greeting\",\"word\":\"hello\"}"
+          },
+          {
+            "owner": "hook-user",
+            "text": "{\"match\":\"greeting\",\"word\":\"hello\"}"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "user",
+        "mode": "observe",
+        "ran": [],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{\"match\":\"farewell\",\"word\":\"bye\"}",
+        "notes": [],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

@@ -69,6 +69,14 @@ struct HookMeta {
 struct HookGroupMeta {
     clear: Bool = true
 }
+# Declared resource directories per class. Declaring one rides the
+# `resources_discover` point, whose result can shadow the host's own
+# directories, so a declaration also needs the `context` capability.
+struct ResourceDirs {
+    skills: List<Str> = []
+    templates: List<Str> = []
+    themes: List<Str> = []
+}
 struct Root {
     descriptor_version: Int
     api: Int
@@ -84,6 +92,7 @@ struct Root {
     observers: Map<Str, ObserverMeta> = {}
     hooks: Map<Str, HookMeta> = {}
     hook_groups: Map<Str, HookGroupMeta> = {}
+    resources: Option<ResourceDirs>
 }
 "#;
 

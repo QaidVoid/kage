@@ -1,0 +1,2 @@
+import "./modules/handlers.stav" as handlers
+transform chain { run = handlers.chain }

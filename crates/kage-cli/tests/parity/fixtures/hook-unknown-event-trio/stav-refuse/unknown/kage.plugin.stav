@@ -1,0 +1,6 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert, hook_events]
+hooks = {
+  typo = { event = "agent_ennd" },
+}

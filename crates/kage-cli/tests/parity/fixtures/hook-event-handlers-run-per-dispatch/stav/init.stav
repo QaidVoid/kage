@@ -1,0 +1,2 @@
+import "./modules/handlers.stav" as handlers
+hook env_watch { run = handlers.env_watch }

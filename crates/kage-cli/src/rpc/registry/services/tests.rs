@@ -200,6 +200,8 @@ fn handler_identity_expires_with_its_registration_or_attachment() {
         commands: [("append".into(), "private.handler".into())].into(),
         on_finish: None,
         declarations: PackageDeclarations::default(),
+        hook_handlers: std::collections::BTreeMap::new(),
+        hooks: kage_plugin::hooks::HookDeclarations::default(),
     };
     let original = registration(1);
     let mut peer = Peer::new(current());

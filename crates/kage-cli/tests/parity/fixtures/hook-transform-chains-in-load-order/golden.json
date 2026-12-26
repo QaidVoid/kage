@@ -1,0 +1,68 @@
+{
+  "case": "hook-transform-chains-in-load-order",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [
+      "grow",
+      "chain"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "before_provider_request",
+        "before": 2,
+        "payload": "req+a+b",
+        "notifies": [
+          "grow",
+          "chain"
+        ],
+        "remaining": 2
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "before_provider_request",
+        "mode": "transform",
+        "ran": [
+          "hook-grow.grow",
+          "hook-chain.chain"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "req+a+b",
+        "notes": [],
+        "changes": [
+          {
+            "owner": "hook-grow",
+            "handler": "hook-grow.grow",
+            "before_bytes": 3,
+            "after_bytes": 5
+          },
+          {
+            "owner": "hook-chain",
+            "handler": "hook-chain.chain",
+            "before_bytes": 5,
+            "after_bytes": 7
+          }
+        ],
+        "failures": []
+      }
+    ]
+  }
+}

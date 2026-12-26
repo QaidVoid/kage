@@ -1,0 +1,1 @@
+fn grow(text: Str) -> Str = "#{text}+a"

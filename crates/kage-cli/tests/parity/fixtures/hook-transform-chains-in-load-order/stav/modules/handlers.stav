@@ -1,0 +1,1 @@
+fn chain(text: Str) -> Str = "#{text}+b"

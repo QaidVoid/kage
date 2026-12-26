@@ -1,0 +1,11 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert, hook_events]
+commands = {
+  "trim_audit" = {
+    description = "case entry"
+  }
+}
+hooks = {
+  "hook-trim.a2" = { remove = true },
+}

@@ -24,7 +24,12 @@ const EXTENSION_API: i64 = 1;
 
 fn signature(kind: Capability) -> Signature {
     let parameter = match kind {
-        Capability::DraftInsert | Capability::ObserveKeys => Param::of::<String>(),
+        // Context is consent for context-bearing hook points and never
+        // resolves a handler address of its own.
+        Capability::DraftInsert
+        | Capability::ObserveKeys
+        | Capability::HookEvents
+        | Capability::Context => Param::of::<String>(),
         Capability::SessionStatus => Param::of::<i64>(),
     };
     Signature::new().param(parameter)
@@ -106,6 +111,15 @@ pub struct Registration {
     /// with handler addresses already checked. The host validates them
     /// once more against the merged registry when it applies the layer.
     pub declarations: crate::registry::PackageDeclarations,
+    /// Checked hook handler addresses by mode and local name, read
+    /// from the entry's block declarations. Identifies where a joined
+    /// hook handler runs, without granting access.
+    pub hook_handlers: BTreeMap<crate::hooks::HookMode, BTreeMap<String, String>>,
+    /// Hook declarations joined from the descriptor and the entry,
+    /// with handler addresses already checked. The host validates them
+    /// once more against the merged hook registry when it applies the
+    /// layer.
+    pub hooks: crate::hooks::HookDeclarations,
 }
 
 /// Validate every document from the same captured bytes. Native command
@@ -172,9 +186,19 @@ fn prepare(
             owner: consent.owner.to_owned(),
             ..crate::registry::PackageDeclarations::default()
         },
+        hook_handlers: BTreeMap::new(),
+        hooks: crate::hooks::HookDeclarations {
+            owner: consent.owner.to_owned(),
+            groups: Vec::new(),
+            hooks: Vec::new(),
+        },
     };
     registration.handlers(&value, &program, reserved)?;
     registration.join_declarations(&descriptor_value)?;
+    registration
+        .hooks
+        .check()
+        .map_err(|_| invalid("declaration-hook"))?;
     // The check runs against the built-in layer alone: the actions and
     // the embedded default keys. Other packages and the host's live
     // built-in commands do not exist yet, so a removal or a command
@@ -267,6 +291,8 @@ fn requests(descriptor: &Value) -> Result<BTreeSet<Capability>, InputError> {
             "draft_insert" => Capability::DraftInsert,
             "session_status" => Capability::SessionStatus,
             "observe_keys" => Capability::ObserveKeys,
+            "hook_events" => Capability::HookEvents,
+            "context" => Capability::Context,
             _ => return Err(invalid("extension-capability")),
         };
         if !capabilities.insert(capability) {
@@ -296,13 +322,17 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
             Item::Stmt(Stmt::Block(block))
                 if matches!(
                     block.kind().map(stav::SyntaxToken::text),
-                    Some("command" | "observer")
+                    Some("command" | "observer" | "hook" | "transform" | "guard")
                 ) && matches!(block.label(), Some(Key::Name(_))) =>
             {
-                let capability = if block.kind().is_some_and(|name| name.text() == "observer") {
-                    Capability::ObserveKeys
-                } else {
-                    Capability::DraftInsert
+                let capability = match block
+                    .kind()
+                    .map(stav::SyntaxToken::text)
+                    .unwrap_or_default()
+                {
+                    "observer" => Capability::ObserveKeys,
+                    "hook" | "transform" | "guard" => Capability::HookEvents,
+                    _ => Capability::DraftInsert,
                 };
                 let mut fields = block.body().ok_or_else(invalid)?.statements();
                 let Some(Stmt::Attr(attr)) = fields.next() else {
@@ -491,7 +521,10 @@ fn check_handler_domains(
             return Err(invalid("handler-signature"));
         };
         let expected = match capability {
-            Capability::DraftInsert | Capability::ObserveKeys => "Str",
+            Capability::DraftInsert
+            | Capability::ObserveKeys
+            | Capability::HookEvents
+            | Capability::Context => "Str",
             Capability::SessionStatus => "Int",
         };
         if !full_domain(checked, ty, expected) {
@@ -580,6 +613,32 @@ impl Registration {
                     });
             }
         }
+        for (mode, key) in [
+            (crate::hooks::HookMode::Observe, "hooks"),
+            (crate::hooks::HookMode::Transform, "transforms"),
+            (crate::hooks::HookMode::Guard, "guards"),
+        ] {
+            let Some(Value::Map(entries)) = value.get(key) else {
+                continue;
+            };
+            let mut checked = Vec::new();
+            for (name, hook) in entries {
+                if checked
+                    .iter()
+                    .any(|(seen, _): &(String, String)| seen == name)
+                {
+                    return Err(invalid("duplicate-hook"));
+                }
+                let address = self.handler(program, hook.get("run"), Capability::HookEvents)?;
+                checked.push((name.clone(), address));
+            }
+            let addresses = self.hook_handlers.entry(mode).or_default();
+            for (name, address) in checked {
+                if addresses.insert(name.clone(), address).is_some() {
+                    return Err(invalid("duplicate-hook"));
+                }
+            }
+        }
         if let Some(event) = value.get("on_finish")
             && !matches!(event, Value::None)
         {
@@ -593,6 +652,47 @@ impl Registration {
     /// checked command, an observer needs its entry handler unless it
     /// removes one, and a binding carries exactly one rhs.
     fn join_declarations(&mut self, descriptor: &Value) -> Result<(), InputError> {
+        self.join_commands(descriptor)?;
+        if let Some(Value::List(bindings)) = descriptor.get("keybindings") {
+            for binding in bindings {
+                self.declarations.bindings.push(binding_decl(binding)?);
+            }
+        }
+        if let Some(Value::Map(observers)) = descriptor.get("observers") {
+            for (name, meta) in observers {
+                let removal = matches!(meta.get("remove"), Some(Value::Bool(true)));
+                if removal {
+                    self.declarations
+                        .observers
+                        .push(crate::registry::ObserverDecl {
+                            name: name.clone(),
+                            handler: None,
+                            condition: facts(meta.get("when"))
+                                .ok_or_else(|| invalid("declaration-fact"))?,
+                            remove: true,
+                        });
+                    continue;
+                }
+                let Some(decl) = self
+                    .declarations
+                    .observers
+                    .iter_mut()
+                    .find(|decl| decl.name == *name)
+                else {
+                    return Err(invalid("declaration-observer"));
+                };
+                decl.condition =
+                    facts(meta.get("when")).ok_or_else(|| invalid("declaration-fact"))?;
+            }
+        }
+        self.join_hooks(descriptor)?;
+        Ok(())
+    }
+
+    /// Join the descriptor's command metadata with the checked command
+    /// addresses: every descriptor command must name a checked one and
+    /// every checked command must be described.
+    fn join_commands(&mut self, descriptor: &Value) -> Result<(), InputError> {
         let mut meta = BTreeMap::new();
         if let Some(Value::Map(commands)) = descriptor.get("commands") {
             for (name, command) in commands {
@@ -627,36 +727,69 @@ impl Registration {
                     availability,
                 });
         }
-        if let Some(Value::List(bindings)) = descriptor.get("keybindings") {
-            for binding in bindings {
-                self.declarations.bindings.push(binding_decl(binding)?);
+        Ok(())
+    }
+
+    /// Join the descriptor's hook groups and hooks with the checked
+    /// block addresses: a hook needs its event's mode address, a
+    /// removal names the qualified id to drop.
+    fn join_hooks(&mut self, descriptor: &Value) -> Result<(), InputError> {
+        if let Some(Value::Map(groups)) = descriptor.get("hook_groups") {
+            for (name, meta) in groups {
+                self.hooks.groups.push(crate::hooks::HookGroupDecl {
+                    name: name.clone(),
+                    clear: !matches!(meta.get("clear"), Some(Value::Bool(false))),
+                });
             }
         }
-        if let Some(Value::Map(observers)) = descriptor.get("observers") {
-            for (name, meta) in observers {
-                let removal = matches!(meta.get("remove"), Some(Value::Bool(true)));
-                if removal {
-                    self.declarations
-                        .observers
-                        .push(crate::registry::ObserverDecl {
-                            name: name.clone(),
-                            handler: None,
-                            condition: facts(meta.get("when"))
-                                .ok_or_else(|| invalid("declaration-fact"))?,
-                            remove: true,
-                        });
+        if let Some(Value::Map(hooks)) = descriptor.get("hooks") {
+            for (name, meta) in hooks {
+                if matches!(meta.get("remove"), Some(Value::Bool(true))) {
+                    self.hooks
+                        .hooks
+                        .push(crate::hooks::HookDecl::removal(name.clone()));
                     continue;
                 }
-                let Some(decl) = self
-                    .declarations
-                    .observers
-                    .iter_mut()
-                    .find(|decl| decl.name == *name)
-                else {
-                    return Err(invalid("declaration-observer"));
+                let Some(event) = text(meta.get("event")) else {
+                    return Err(invalid("declaration-hook"));
                 };
-                decl.condition =
-                    facts(meta.get("when")).ok_or_else(|| invalid("declaration-fact"))?;
+                let Some(mode) = crate::hooks::point_mode(event) else {
+                    return Err(invalid("declaration-hook"));
+                };
+                if matches!(
+                    crate::events::required_capability(event),
+                    Some(crate::capabilities::Capability::Context)
+                ) && !self.capabilities.contains(&Capability::Context)
+                {
+                    let mut failure = invalid("declaration-hook-capability");
+                    failure.hint = Some(
+                        "the event carries conversation text, so declare the context \
+                         capability too",
+                    );
+                    return Err(failure);
+                }
+                let Some(run) = self
+                    .hook_handlers
+                    .get(&mode)
+                    .and_then(|addresses| addresses.get(name))
+                else {
+                    return Err(invalid("declaration-hook"));
+                };
+                let Value::Int(priority) = meta.get("priority").unwrap_or(&Value::Int(0)) else {
+                    return Err(invalid("declaration-hook"));
+                };
+                let pattern = text(meta.get("pattern")).unwrap_or("*");
+                let group = text(meta.get("group")).unwrap_or_default();
+                self.hooks.hooks.push(crate::hooks::HookDecl {
+                    name: name.clone(),
+                    event: event.to_owned(),
+                    handler: Some(run.clone()),
+                    group: group.to_owned(),
+                    pattern: pattern.to_owned(),
+                    once: matches!(meta.get("once"), Some(Value::Bool(true))),
+                    priority: *priority,
+                    remove: false,
+                });
             }
         }
         Ok(())

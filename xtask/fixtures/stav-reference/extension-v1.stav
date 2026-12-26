@@ -12,15 +12,32 @@ type CommandEffect = insert(text: Str)
 type StatusEffect = badge(text: Str)
 ## A key observer may consume the key it saw.
 type KeyEffect = consume
+## Observe handlers return notes the host may log, never data changes.
+type ObserveEffect = note(text: Str)
+## A guard denies a host action or tightens its target. Returning
+## none allows the point.
+type GuardEffect = deny(reason: Str) | tighten(target: Str)
 struct Command {
     run: FnName<Fn(Str) -> List<CommandEffect>>
 }
 struct Observer {
     run: FnName<Fn(Str) -> List<KeyEffect>>
 }
+struct Hook {
+    run: FnName<Fn(Str) -> List<ObserveEffect>>
+}
+struct Transform {
+    run: FnName<Fn(Str) -> Str>
+}
+struct Guard {
+    run: FnName<Fn(Str) -> Option<GuardEffect>>
+}
 struct Root {
     commands: Map<Str, Command> = {} block command
     observers: Map<Str, Observer> = {} block observer
+    hooks: Map<Str, Hook> = {} block hook
+    transforms: Map<Str, Transform> = {} block transform
+    guards: Map<Str, Guard> = {} block guard
     on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
 }
 # Kage extension/v1

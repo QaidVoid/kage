@@ -5422,6 +5422,210 @@
       "target": "E11-S15-T13"
     },
     {
+      "test": "hooks::tests::a_cleared_group_drops_every_handler_in_it",
+      "disposition": "internal",
+      "reason": "A cleared group drops every handler in it, across owners.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_group_declared_again_replaces_its_handlers_by_default",
+      "disposition": "internal",
+      "reason": "A re-declared group clears its handlers by default.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_group_declared_with_clear_false_keeps_its_handlers",
+      "disposition": "internal",
+      "reason": "A group declared with clear = false keeps its handlers.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_guard_deny_stops_the_point_and_a_fault_denies_fail_closed",
+      "disposition": "internal",
+      "reason": "A guard deny ends the point and a fault denies fail-closed.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_guard_out_of_fuel_or_over_deadline_denies",
+      "disposition": "internal",
+      "reason": "Out-of-fuel or over-deadline guard points deny fail-closed.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_guard_that_tightens_reports_its_target",
+      "disposition": "internal",
+      "reason": "A tighten verdict reports its target through the guard outcome.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_handler_may_only_join_a_group_its_layer_declares",
+      "disposition": "internal",
+      "reason": "A handler joins a group its layer declares or one with live entries; no cross-package claims.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_later_layer_replaces_the_same_handler_id_silently",
+      "disposition": "internal",
+      "reason": "A later layer replaces the same handler id, mirroring the command registry.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_once_handler_is_removed_before_its_first_call",
+      "disposition": "internal",
+      "reason": "A once handler is removed before its first call runs.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_pattern_narrows_a_dispatch_to_the_matching_handlers",
+      "disposition": "internal",
+      "reason": "A declared pattern narrows a dispatch to the handlers whose pattern matches.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_reload_drops_the_earlier_handlers_the_layer_omits",
+      "disposition": "internal",
+      "reason": "A reload sweeps the package's own earlier handlers that the layer omits.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_removal_drops_one_handler_and_a_missing_removal_is_refused",
+      "disposition": "internal",
+      "reason": "Qualified-id removal drops one handler; removing an absent id is refused.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_removal_during_a_dispatch_waits_for_the_next_one",
+      "disposition": "internal",
+      "reason": "A removal during a dispatch waits for the next dispatch to take effect.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_removal_may_follow_an_addition_in_one_layer",
+      "disposition": "internal",
+      "reason": "A removal may follow the same layer's addition of the same id.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::a_transform_fault_leaves_the_previous_payload_in_place",
+      "disposition": "internal",
+      "reason": "A transform fault leaves the previous payload in place.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::an_elect_winner_stops_the_asking_and_a_fault_counts_as_empty",
+      "disposition": "internal",
+      "reason": "An elect winner stops the asking; a fault counts as an empty answer.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::an_observe_fault_is_logged_and_the_rest_still_run",
+      "disposition": "internal",
+      "reason": "One observe fault is logged and the remaining handlers still run.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::an_unchanged_turn_produces_no_indicator",
+      "disposition": "internal",
+      "reason": "An unchanged turn produces no indicator.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::elect_asks_latest_first_and_the_first_nonempty_result_wins",
+      "disposition": "internal",
+      "reason": "Elect asks in reverse load order and the first nonempty result wins.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::empty_guard_verdicts_allow_the_point",
+      "disposition": "internal",
+      "reason": "Empty guard verdict lists allow the point.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::every_catalog_kind_maps_to_its_d16_mode",
+      "disposition": "internal",
+      "reason": "Catalog-to-mode mapping table: internal machinery with no Lua-visible surface.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::fuel_stops_a_dispatch_after_its_call_budget",
+      "disposition": "internal",
+      "reason": "Fuel stops a dispatch after its call budget and records the fault.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::merge_records_provenance_and_load_order",
+      "disposition": "internal",
+      "reason": "Layer provenance and monotonic load order drive dispatch order.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::observe_runs_in_priority_then_load_order_and_collects_notes",
+      "disposition": "internal",
+      "reason": "Observe run order is priority descending then load order; notes collect in run order.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::one_layer_cannot_claim_an_id_or_a_group_twice",
+      "disposition": "internal",
+      "reason": "Duplicate handler ids or group claims inside one layer are refused at merge.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::patterns_follow_the_autocmd_match_fields",
+      "disposition": "internal",
+      "reason": "Pattern semantics mirror the autocmd match fields; internal to the host matching.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::the_check_refuses_unknown_events_bad_patterns_and_missing_handlers",
+      "disposition": "internal",
+      "reason": "Declaration check refuses unknown points, bad patterns and missing handlers before any merge.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::the_fixture_elect_point_is_elect_and_no_catalog_point_is",
+      "disposition": "internal",
+      "reason": "Elect stays machinery-only; no catalog point elects and no package can declare the fixture point.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::the_fixture_point_dispatches_as_elect_through_the_registry",
+      "disposition": "internal",
+      "reason": "The fixture elect point dispatches through the registry for tests alone.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::the_indicator_names_every_package_once_with_per_change_details",
+      "disposition": "internal",
+      "reason": "The request-change indicator names every contributing package once with per-change details.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::the_user_event_accepts_exact_patterns_and_matches_its_exec_pattern",
+      "disposition": "internal",
+      "reason": "The user event takes exact patterns and a dispatch matches only its exec pattern.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::transform_chains_payloads_and_records_who_changed_what",
+      "disposition": "internal",
+      "reason": "Transform handlers chain the payload and record per-change provenance.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::two_distinct_groups_check_and_merge_in_one_layer",
+      "disposition": "internal",
+      "reason": "Two distinct group names in one layer check and merge without a false duplicate.",
+      "target": "E11-S11-T01"
+    },
+    {
+      "test": "hooks::tests::two_removals_of_one_handler_in_one_layer_are_refused",
+      "disposition": "internal",
+      "reason": "Removing one handler twice in one layer is refused.",
+      "target": "E11-S11-T01"
+    },
+    {
       "test": "host::tests::a_panicking_job_does_not_kill_the_thread",
       "disposition": "internal",
       "reason": "Owner thread pool recovery; the package-visible part, a logged handler error, is asserted by the dispatch and event entries."
@@ -5720,6 +5924,12 @@
       "test": "lifecycle::tests::take_compact_request_clears_the_slot",
       "disposition": "paired",
       "target": "E11-S15-T05"
+    },
+    {
+      "test": "loader::tests::a_failed_reload_leaves_the_hook_registry_untouched",
+      "disposition": "internal",
+      "reason": "Reload atomicity of the dormant hook registry: no package can observe a failed reload while no live client reads it.",
+      "target": "E11-S11-T01"
     },
     {
       "test": "loader::tests::a_failed_reload_leaves_the_registry_untouched",
@@ -6277,6 +6487,12 @@
       "test": "registry::tests::two_removals_of_one_observer_in_one_layer_are_refused",
       "disposition": "internal",
       "reason": "Registry check mechanic for repeated observer removals; the check error fires before any merge and no package can observe it while dormant.",
+      "target": "E11-S13-T01"
+    },
+    {
+      "test": "registry::tests::values_on_a_non_choice_argument_are_refused",
+      "disposition": "internal",
+      "reason": "Registry check mechanic over argument schemas; packages cannot declare commands until the dormant registry cuts over.",
       "target": "E11-S13-T01"
     },
     {
@@ -7363,12 +7579,6 @@
       "test": "valid_group_cannot_relax_other_rejections",
       "disposition": "internal",
       "reason": "Host project grouping policy with no plugin-visible surface and no matrix row."
-    },
-    {
-      "test": "registry::tests::values_on_a_non_choice_argument_are_refused",
-      "disposition": "internal",
-      "reason": "Registry check mechanic over argument schemas; packages cannot declare commands until the dormant registry cuts over.",
-      "target": "E11-S13-T01"
     },
     {
       "test": "watchdog::tests::aborts_runaway_bridged_coroutine",

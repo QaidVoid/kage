@@ -158,6 +158,9 @@ pub struct PluginRuntime {
     /// packages, joined into the loader snapshot so a failed reload
     /// leaves it untouched.
     registry: SharedRegistry,
+    /// The dormant hook registry of the loaded Stav packages, joined
+    /// into the loader snapshot like the command and key registry.
+    hooks: crate::hooks::SharedHookRegistry,
     /// Autocmd metadata, read without a round trip to the owner thread.
     autocmds: SharedAutocmds,
     /// Option store, highlight table and the theme resolver.

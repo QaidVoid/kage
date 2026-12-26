@@ -10,7 +10,9 @@ use super::{InputError, Role, settings};
 
 pub(super) const DESCRIPTOR: &str = r#"# The package name and version belong to stav.pkg.stav.
 ## Capabilities are requests, never grants.
-type Capability = draft_insert | session_status | observe_keys
+## A hook on a point whose payload carries conversation text must
+## also request `context`.
+type Capability = draft_insert | session_status | observe_keys | hook_events | context
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.
@@ -49,6 +51,24 @@ struct ObserverMeta {
     when: List<Str> = []
     remove: Bool = false
 }
+# One hook point subscription. The event names a host hook point; the
+# pattern matches the event's match value, where * matches everything;
+# the priority orders the handlers of one point, a larger priority
+# first. A once handler is removed before its first call. A remove
+# names the qualified handler id to drop and carries no event here.
+struct HookMeta {
+    event: Str = ""
+    priority: Int = 0
+    pattern: Str = "*"
+    once: Bool = false
+    group: Str = ""
+    remove: Bool = false
+}
+# One named hook group. A group declared again clears its handlers by
+# default; clear = false keeps them.
+struct HookGroupMeta {
+    clear: Bool = true
+}
 struct Root {
     descriptor_version: Int
     api: Int
@@ -62,6 +82,8 @@ struct Root {
     commands: Map<Str, CommandMeta> = {}
     keybindings: List<KeyBinding> = []
     observers: Map<Str, ObserverMeta> = {}
+    hooks: Map<Str, HookMeta> = {}
+    hook_groups: Map<Str, HookGroupMeta> = {}
 }
 "#;
 
@@ -74,15 +96,32 @@ type CommandEffect = insert(text: Str)
 type StatusEffect = badge(text: Str)
 ## A key observer may consume the key it saw.
 type KeyEffect = consume
+## Observe handlers return notes the host may log, never data changes.
+type ObserveEffect = note(text: Str)
+## A guard denies a host action or tightens its target. Returning
+## none allows the point.
+type GuardEffect = deny(reason: Str) | tighten(target: Str)
 struct Command {
     run: FnName<Fn(Str) -> List<CommandEffect>>
 }
 struct Observer {
     run: FnName<Fn(Str) -> List<KeyEffect>>
 }
+struct Hook {
+    run: FnName<Fn(Str) -> List<ObserveEffect>>
+}
+struct Transform {
+    run: FnName<Fn(Str) -> Str>
+}
+struct Guard {
+    run: FnName<Fn(Str) -> Option<GuardEffect>>
+}
 struct Root {
     commands: Map<Str, Command> = {} block command
     observers: Map<Str, Observer> = {} block observer
+    hooks: Map<Str, Hook> = {} block hook
+    transforms: Map<Str, Transform> = {} block transform
+    guards: Map<Str, Guard> = {} block guard
     on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
 }
 ";
@@ -252,6 +291,12 @@ pub enum Capability {
     SessionStatus,
     /// A declared key observer may see keys and consume them.
     ObserveKeys,
+    /// Declared hook handlers may be asked at the host hook points.
+    HookEvents,
+    /// Consent for the hook points whose payloads carry conversation
+    /// text. Declared alongside `hook_events`; a hook on such a point
+    /// is refused without it.
+    Context,
 }
 
 /// Checked package metadata only. This is not an approval, a package

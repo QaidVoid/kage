@@ -173,6 +173,11 @@ pub fn lua_failures(case_name: &str, live: &LuaOutcome, frozen: &LuaOutcome) -> 
             "case {case_name}: lua hook verdicts drifted from the golden"
         ));
     }
+    if live.fires != frozen.fires {
+        out.push(format!(
+            "case {case_name}: lua hook fires drifted from the golden"
+        ));
+    }
     out
 }
 
@@ -221,6 +226,11 @@ pub fn stav_failures(case_name: &str, live: &StavOutcome, frozen: &StavOutcome) 
     if !frozen.bindings.is_empty() && live.bindings != frozen.bindings {
         out.push(format!(
             "case {case_name}: stav binding view drifted from the golden"
+        ));
+    }
+    if !frozen.fires.is_empty() && live.fires != frozen.fires {
+        out.push(format!(
+            "case {case_name}: stav hook fires drifted from the golden"
         ));
     }
     out
@@ -339,6 +349,20 @@ pub fn relation_check(case: &Case, golden: &Golden) -> Vec<String> {
         "replace-refused-in-layer" => replace_refused_in_layer(case, golden),
         "the-action-surface-is-pinned" => the_action_surface_is_pinned(golden),
         "the-default-layers-match" => the_default_layers_match(golden),
+        "hook-dispatch-counts-match" => hook_dispatch_counts_match(golden),
+        "hook-priority-promotes" => hook_priority_promotes(golden),
+        "hook-load-order-user-layer" => hook_load_order_user_layer(golden),
+        "hook-transform-chains-in-load-order" => hook_transform_chains_in_load_order(case, golden),
+        "hook-guard-matrix" => hook_guard_matrix(case, golden),
+        "hook-granted-runs" => hook_granted_runs(golden),
+        "hook-context-gate" => hook_context_gate(golden),
+        "hook-check-refuses" => hook_check_refuses(case, golden),
+        "hook-no-handler-installed" => hook_no_handler_installed(golden),
+        "hook-removal-refuses-nothing" => hook_removal_refuses_nothing(case, golden),
+        "hook-plain-data" => hook_plain_data(case, golden),
+        "hook-attributes-its-fault" => hook_attributes_its_fault(case, golden),
+        "hook-per-dispatch-count" => hook_per_dispatch_count(golden),
+        "hook-reload-sweeps" => hook_reload_sweeps(golden),
         other => vec![format!(
             "case {}: the manifest names the unknown relation {other}",
             case.name
@@ -1182,4 +1206,1043 @@ fn row_shape(row: &serde_json::Value) -> Option<(String, String, serde_json::Val
     let lhs = row.get("lhs").and_then(serde_json::Value::as_str)?;
     let rhs = row.get("rhs")?.clone();
     Some((mode.to_owned(), lhs.to_owned(), rhs))
+}
+
+/// The local handler name of one frozen Stav hook id: the part after
+/// the owner dot.
+#[must_use]
+fn hook_local(id: &str) -> &str {
+    id.rsplit('.').next().unwrap_or(id)
+}
+
+/// The strings of one frozen fire row field.
+#[must_use]
+fn fire_names(row: &serde_json::Value, key: &str) -> Vec<String> {
+    row.get(key)
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The frozen fire row of one leg at `index`.
+#[must_use]
+fn fire_row(rows: &[serde_json::Value], index: usize) -> Option<&serde_json::Value> {
+    rows.get(index)
+}
+
+/// The notified Lua names and asked Stav ids of one paired fire, with
+/// the subscriber counts around it.
+#[must_use]
+fn paired_fire_counts(
+    case_name: &str,
+    index: usize,
+    lua: &serde_json::Value,
+    stav: &serde_json::Value,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let lua_names = fire_names(lua, "notifies");
+    let stav_ran = fire_names(stav, "ran");
+    if lua_names.len() != stav_ran.len() {
+        out.push(format!(
+            "case {case_name}: fire {index} ran different handler counts: \
+             lua {} {:?}, stav {} {:?}",
+            lua_names.len(),
+            lua_names,
+            stav_ran.len(),
+            stav_ran
+        ));
+        return out;
+    }
+    for (position, name) in lua_names.iter().enumerate() {
+        if hook_local(&stav_ran[position]) != name {
+            out.push(format!(
+                "case {case_name}: fire {index} position {position} disagrees: \
+                 lua {name}, stav {}",
+                stav_ran[position]
+            ));
+        }
+    }
+    let lua_before = lua.get("before").and_then(serde_json::Value::as_u64);
+    let stav_before = stav.get("before").and_then(serde_json::Value::as_u64);
+    if lua_before != stav_before {
+        out.push(format!(
+            "case {case_name}: fire {index} before-count disagrees: \
+             lua {lua_before:?}, stav {stav_before:?}"
+        ));
+    }
+    let lua_remaining = lua.get("remaining").and_then(serde_json::Value::as_u64);
+    let stav_remaining = stav.get("remaining").and_then(serde_json::Value::as_u64);
+    if lua_remaining != stav_remaining {
+        out.push(format!(
+            "case {case_name}: fire {index} remaining-count disagrees: \
+             lua {lua_remaining:?}, stav {stav_remaining:?}"
+        ));
+    }
+    out
+}
+
+/// Compare the paired hook fires: per fire, the notified Lua handlers
+/// and the asked Stav handlers agree in count and order (a Stav id
+/// suffix-matches its Lua name), and the subscriber counts around the
+/// fire agree.
+#[must_use]
+fn hook_dispatch_counts_match(golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.lua.fires.is_empty() || golden.stav.fires.is_empty() {
+        return vec![format!(
+            "case {case_name}: the case names hook fires but a leg froze none"
+        )];
+    }
+    if golden.lua.fires.len() != golden.stav.fires.len() {
+        out.push(format!(
+            "case {case_name}: the legs froze different fire counts: lua {}, stav {}",
+            golden.lua.fires.len(),
+            golden.stav.fires.len()
+        ));
+        return out;
+    }
+    for index in 0..golden.lua.fires.len() {
+        let Some(lua) = fire_row(&golden.lua.fires, index) else {
+            continue;
+        };
+        let Some(stav) = fire_row(&golden.stav.fires, index) else {
+            continue;
+        };
+        out.extend(paired_fire_counts(case_name, index, lua, stav));
+    }
+    out
+}
+
+/// A later-declared handler raised to a higher priority is asked
+/// first on the Stav side, while the Lua surface keeps its creation
+/// order: the approved difference the pair documents.
+#[must_use]
+fn hook_priority_promotes(golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.lua.fires.len() != 2 || golden.stav.fires.len() != 2 {
+        return vec![format!(
+            "case {case_name}: the priority pair needs two fires on both legs"
+        )];
+    }
+    let lua_first = fire_names(&golden.lua.fires[0], "notifies");
+    let lua_second = fire_names(&golden.lua.fires[1], "notifies");
+    let stav_first = fire_names(&golden.stav.fires[0], "ran");
+    let stav_second = fire_names(&golden.stav.fires[1], "ran");
+    if lua_first.len() != 2 || stav_first.len() != 2 {
+        out.push(format!(
+            "case {case_name}: fire 0 asked two handlers: lua {lua_first:?}, stav {stav_first:?}"
+        ));
+        return out;
+    }
+    for (position, name) in lua_first.iter().enumerate() {
+        if hook_local(&stav_first[position]) != name {
+            out.push(format!(
+                "case {case_name}: the first fire ran the layers in a different \
+                 order: lua {lua_first:?}, stav {stav_first:?}"
+            ));
+        }
+    }
+    if lua_second != lua_first {
+        out.push(format!(
+            "case {case_name}: the lua creation order changed across fires: \
+             {lua_first:?} then {lua_second:?}"
+        ));
+    }
+    if stav_second == stav_first {
+        out.push(format!(
+            "case {case_name}: the stav order did not change across fires: {stav_second:?}"
+        ));
+    }
+    let Some(promoted) = stav_second.first() else {
+        return out;
+    };
+    if hook_local(promoted) != lua_first[1] {
+        out.push(format!(
+            "case {case_name}: the promoted handler is not the later one: \
+             {promoted} against lua {lua_first:?}"
+        ));
+    }
+    out
+}
+
+/// The plugin layers of both surfaces agree in order and the extra
+/// Lua user layer follows them: the Stav harness wires no user hook
+/// layer, so its third handler is a documented difference.
+#[must_use]
+fn hook_load_order_user_layer(golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.lua.fires.len() != 1 || golden.stav.fires.len() != 1 {
+        return vec![format!(
+            "case {case_name}: the load-order case pairs one fire"
+        )];
+    }
+    let lua_names = fire_names(&golden.lua.fires[0], "notifies");
+    let stav_ran = fire_names(&golden.stav.fires[0], "ran");
+    if stav_ran.len() != 2 || lua_names.len() < 3 {
+        out.push(format!(
+            "case {case_name}: the layered fire asked the two plugin layers and \
+             the user layer: lua {lua_names:?}, stav {stav_ran:?}"
+        ));
+        return out;
+    }
+    // The harness loads the fixture directory and the plugin directory
+    // as two passes, and each pass re-runs the trusted user init, so
+    // the Lua user handler registers twice: the order claim is that
+    // the fixture handler precedes the plugin handler, which precedes
+    // the user handler's final registration. The Stav registry holds
+    // the two package layers once, in load order.
+    for (position, name) in stav_ran.iter().enumerate() {
+        if hook_local(name) != ["a", "b"][position] {
+            out.push(format!(
+                "case {case_name}: the plugin layers ran in load order: \
+                 {stav_ran:?}"
+            ));
+        }
+    }
+    let user_last = lua_names.last().map(String::as_str);
+    if user_last != Some("c") {
+        out.push(format!(
+            "case {case_name}: the user layer answered last: {lua_names:?}"
+        ));
+    }
+    let plugin_order = lua_names
+        .iter()
+        .position(|name| name == "a")
+        .zip(lua_names.iter().position(|name| name == "b"));
+    match plugin_order {
+        Some((a, b)) if a < b && b < lua_names.len() - 1 => {}
+        _ => out.push(format!(
+            "case {case_name}: the fixture and plugin layers ran before the \
+             user layer: {lua_names:?}"
+        )),
+    }
+    out
+}
+
+/// The per-fire comparison of the transform chain: the asked handlers
+/// agree in order and the final payloads agree.
+#[must_use]
+fn paired_transform_fire(
+    case_name: &str,
+    index: usize,
+    lua: &serde_json::Value,
+    stav: &serde_json::Value,
+    initial: u64,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let lua_names = fire_names(lua, "notifies");
+    let stav_ran = fire_names(stav, "ran");
+    if lua_names.len() != stav_ran.len() {
+        out.push(format!(
+            "case {case_name}: fire {index} asked different handler counts: \
+             lua {lua_names:?}, stav {stav_ran:?}"
+        ));
+        return out;
+    }
+    for (position, name) in lua_names.iter().enumerate() {
+        if hook_local(&stav_ran[position]) != name {
+            out.push(format!(
+                "case {case_name}: fire {index} position {position} disagrees: \
+                 lua {name}, stav {}",
+                stav_ran[position]
+            ));
+        }
+    }
+    let lua_payload = lua
+        .get("payload")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let stav_payload = stav
+        .get("payload")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if lua_payload != stav_payload {
+        out.push(format!(
+            "case {case_name}: fire {index} chained to a different payload: \
+             lua {lua_payload:?}, stav {stav_payload:?}"
+        ));
+    }
+    out.extend(paired_changes(
+        case_name,
+        index,
+        stav,
+        stav_payload,
+        initial,
+    ));
+    out
+}
+
+/// The change rows of one transform fire: they chain byte counts from
+/// the manifest payload through every handler to the final payload.
+#[must_use]
+fn paired_changes(
+    case_name: &str,
+    index: usize,
+    stav: &serde_json::Value,
+    payload: &str,
+    initial: u64,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let changes: Vec<(u64, u64)> = stav
+        .get("changes")
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .map(|change| {
+                    (
+                        change
+                            .get("before_bytes")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default(),
+                        change
+                            .get("after_bytes")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if changes.is_empty() {
+        out.push(format!(
+            "case {case_name}: fire {index} froze no transform changes"
+        ));
+        return out;
+    }
+    if changes[0].0 != initial {
+        out.push(format!(
+            "case {case_name}: fire {index} first change starts at {} not the \
+             manifest payload of {initial}",
+            changes[0].0
+        ));
+    }
+    for pair in changes.windows(2) {
+        if pair[0].1 != pair[1].0 {
+            out.push(format!(
+                "case {case_name}: fire {index} changes are not chained: {} ends \
+                 where {} does not start",
+                pair[0].1, pair[1].0
+            ));
+        }
+    }
+    let final_bytes = changes
+        .last()
+        .map(|change| usize::try_from(change.1).unwrap_or(0))
+        .unwrap_or_default();
+    if final_bytes != payload.len() {
+        out.push(format!(
+            "case {case_name}: fire {index} last change does not end at the final \
+             payload: {final_bytes} against {payload:?}"
+        ));
+    }
+    out
+}
+
+/// Transform handlers chain in load order: the asked handlers agree,
+/// the final payloads agree, and the Stav changes chain byte counts
+/// from the manifest payload through every handler.
+#[must_use]
+fn hook_transform_chains_in_load_order(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.lua.fires.len() != golden.stav.fires.len() || golden.lua.fires.is_empty() {
+        return vec![format!(
+            "case {case_name}: the legs froze different fire counts for the \
+             transform chain"
+        )];
+    }
+    for index in 0..golden.lua.fires.len() {
+        let Some(lua) = fire_row(&golden.lua.fires, index) else {
+            continue;
+        };
+        let Some(stav) = fire_row(&golden.stav.fires, index) else {
+            continue;
+        };
+        let initial = match &case.hook_fires[index].payload {
+            serde_json::Value::String(text) => text.len() as u64,
+            other => serde_json::to_string(other).map_or(0, |text| text.len() as u64),
+        };
+        out.extend(paired_transform_fire(case_name, index, lua, stav, initial));
+    }
+    out
+}
+/// The denied shape of one guard fire: the verdict carries the named
+/// reason and the failure row that produced it.
+#[must_use]
+fn guarded_fire_deny(
+    case_name: &str,
+    index: usize,
+    stav: &serde_json::Value,
+    denies: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(verdict) = stav.get("verdict") else {
+        return vec![format!(
+            "case {case_name}: fire {index} froze no verdict for the expected \
+             deny of {denies}"
+        )];
+    };
+    let reason = verdict
+        .get("verdict")
+        .and_then(|verdict| verdict.get("deny"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if reason != denies {
+        out.push(format!(
+            "case {case_name}: fire {index} denied with {reason:?}, not {denies:?}"
+        ));
+    }
+    let failures = stav
+        .get("failures")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let fault_row = |fault: &str| {
+        failures
+            .iter()
+            .any(|failure| failure.get("fault").and_then(serde_json::Value::as_str) == Some(fault))
+    };
+    if denies == "handler fault" && failures.is_empty() {
+        out.push(format!(
+            "case {case_name}: fire {index} denied for a fault but froze no \
+             failure row"
+        ));
+    }
+    if denies == "fuel" && !fault_row("fuel") {
+        out.push(format!(
+            "case {case_name}: fire {index} denied for fuel without a fuel \
+             failure row"
+        ));
+    }
+    if denies == "timeout" && !fault_row("timeout") {
+        out.push(format!(
+            "case {case_name}: fire {index} denied for a timeout without a \
+             timeout failure row"
+        ));
+    }
+    out
+}
+
+/// The stopping shape of one guard fire: the first verdict stops the
+/// point at one handler on both surfaces, through the guard deny or
+/// the veto cancel.
+#[must_use]
+fn guarded_fire_stop(
+    case_name: &str,
+    index: usize,
+    lua: &serde_json::Value,
+    stav: &serde_json::Value,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let ran = fire_names(stav, "ran");
+    let reason = stav
+        .get("verdict")
+        .and_then(|verdict| verdict.get("verdict"))
+        .and_then(|verdict| verdict.get("deny"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if ran.len() != 1 || reason.is_empty() {
+        out.push(format!(
+            "case {case_name}: fire {index} did not stop at the first verdict: \
+             ran {ran:?}, verdict {:?}",
+            stav.get("verdict")
+        ));
+    }
+    let lua_names = fire_names(lua, "notifies");
+    let lua_stopped = lua.get("stopped").and_then(serde_json::Value::as_bool);
+    let lua_cancelled = lua.get("op").and_then(serde_json::Value::as_str) == Some("cancel");
+    if lua_names.len() != 1 || !(lua_stopped == Some(true) || lua_cancelled) {
+        out.push(format!(
+            "case {case_name}: fire {index} lua side did not stop at one \
+             handler: ran {lua_names:?}, stopped {lua_stopped:?}"
+        ));
+    }
+    out
+}
+
+/// The tightening shape of one guard fire: the verdict and the veto
+/// patch carry the same target, named deny on the Stav surface and
+/// patch on the Lua surface.
+#[must_use]
+fn guarded_fire_tighten(
+    case_name: &str,
+    index: usize,
+    lua: &serde_json::Value,
+    stav: &serde_json::Value,
+    tightens: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let target = stav
+        .get("verdict")
+        .and_then(|verdict| verdict.get("verdict"))
+        .and_then(|verdict| verdict.get("tighten"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if target != tightens {
+        out.push(format!(
+            "case {case_name}: fire {index} tightened to {target:?}, not \
+             {tightens:?}"
+        ));
+    }
+    let lua_target = lua
+        .get("target")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let lua_op = lua.get("op").and_then(serde_json::Value::as_str);
+    if lua_op != Some("patch") || lua_target != tightens {
+        out.push(format!(
+            "case {case_name}: fire {index} lua side did not patch the same \
+             target: op {lua_op:?}, target {lua_target:?}"
+        ));
+    }
+    out
+}
+
+/// The guard matrix: each manifest fire names its expected shape and
+/// the frozen rows must carry it, with the Lua comparison the shape
+/// allows. A fire that names no shape fails the manifest, so no fire
+/// skips the matrix silently.
+#[must_use]
+fn hook_guard_matrix(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.lua.fires.len() != case.hook_fires.len()
+        || golden.stav.fires.len() != case.hook_fires.len()
+    {
+        return vec![format!(
+            "case {case_name}: the legs froze a different fire count than the \
+             manifest names"
+        )];
+    }
+    for (index, fire) in case.hook_fires.iter().enumerate() {
+        if fire.denies.is_empty() && !fire.stops && fire.tightens.is_empty() {
+            out.push(format!(
+                "case {case_name}: fire {index} names no expected guard shape"
+            ));
+            continue;
+        }
+        let Some(lua) = fire_row(&golden.lua.fires, index) else {
+            continue;
+        };
+        let Some(stav) = fire_row(&golden.stav.fires, index) else {
+            continue;
+        };
+        if !fire.denies.is_empty() {
+            out.extend(guarded_fire_deny(case_name, index, stav, &fire.denies));
+        } else if fire.stops {
+            out.extend(guarded_fire_stop(case_name, index, lua, stav));
+        } else {
+            out.extend(guarded_fire_tighten(
+                case_name,
+                index,
+                lua,
+                stav,
+                &fire.tightens,
+            ));
+        }
+    }
+    out
+}
+/// Untrusted registrations without the context capability are refused
+/// on the Stav surface, the Lua surface warns and refuses, and the
+/// trusted registration both surfaces keep runs on the fire.
+#[must_use]
+fn hook_context_gate(golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if !golden
+        .stav
+        .refusals
+        .iter()
+        .any(|code| code == "declaration-hook-capability")
+    {
+        out.push(format!(
+            "case {case_name}: the missing-context package was not refused: \
+             {:?}",
+            golden.stav.refusals
+        ));
+    }
+    if golden
+        .stav
+        .refusals
+        .iter()
+        .any(|code| code.is_empty() || code == "merged")
+    {
+        out.push(format!(
+            "case {case_name}: a gate refusal merged: {:?}",
+            golden.stav.refusals
+        ));
+    }
+    let warned = golden
+        .lua
+        .logs
+        .iter()
+        .filter(|(_, message)| message.contains("context"))
+        .count();
+    if warned == 0 {
+        out.push(format!(
+            "case {case_name}: the lua leg logged no context warning"
+        ));
+    }
+    if golden.lua.fires.len() != 1 || golden.stav.fires.len() != 1 {
+        out.push(format!(
+            "case {case_name}: the gate case pairs one granted fire"
+        ));
+        return out;
+    }
+    let lua_names = fire_names(&golden.lua.fires[0], "notifies");
+    let stav_ran = fire_names(&golden.stav.fires[0], "ran");
+    if lua_names.len() != 1 || stav_ran.len() != 1 {
+        out.push(format!(
+            "case {case_name}: the granted fire ran one handler on both legs: \
+             lua {lua_names:?}, stav {stav_ran:?}"
+        ));
+    }
+    out
+}
+
+/// Every declared refusal refused, and the accepted declarations both
+/// surfaces keep run on the fire.
+#[must_use]
+fn hook_check_refuses(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.stav.refusals.len() != case.refusals.len() {
+        out.push(format!(
+            "case {case_name}: froze {} refusal codes for {} variants: {:?}",
+            golden.stav.refusals.len(),
+            case.refusals.len(),
+            golden.stav.refusals
+        ));
+    }
+    for code in &golden.stav.refusals {
+        if code.is_empty() || code == "merged" {
+            out.push(format!(
+                "case {case_name}: a bad-declaration variant merged: {code:?}"
+            ));
+        }
+    }
+    let Some(lua) = fire_row(&golden.lua.fires, 0) else {
+        out.push(format!("case {case_name}: the lua leg froze no fire"));
+        return out;
+    };
+    let Some(stav) = fire_row(&golden.stav.fires, 0) else {
+        out.push(format!("case {case_name}: the stav leg froze no fire"));
+        return out;
+    };
+    let lua_names = fire_names(lua, "notifies");
+    let stav_ran = fire_names(stav, "ran");
+    if lua_names.len() != stav_ran.len() || lua_names.is_empty() {
+        out.push(format!(
+            "case {case_name}: the accepted declarations ran on both legs: \
+             lua {lua_names:?}, stav {stav_ran:?}"
+        ));
+    }
+    for (position, name) in lua_names.iter().enumerate() {
+        if hook_local(&stav_ran[position]) != name {
+            out.push(format!(
+                "case {case_name}: the accepted fire position {position} \
+                 disagrees: lua {name}, stav {}",
+                stav_ran[position]
+            ));
+        }
+    }
+    out
+}
+
+/// The unknown-event trio: both surfaces install nothing, the Lua
+/// helper warns exactly once and its create call raises, and the
+/// declaring refusal names the declaration-hook code.
+#[must_use]
+fn hook_no_handler_installed(golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if !golden
+        .stav
+        .refusals
+        .iter()
+        .any(|code| code == "declaration-hook")
+    {
+        out.push(format!(
+            "case {case_name}: the unknown-event package was not refused: {:?}",
+            golden.stav.refusals
+        ));
+    }
+    let warnings = golden
+        .lua
+        .logs
+        .iter()
+        .filter(|(_, message)| message.contains("unknown"))
+        .count();
+    if warnings != 1 {
+        out.push(format!(
+            "case {case_name}: the unknown event warned {warnings} times, not once"
+        ));
+    }
+    if golden
+        .lua
+        .structured
+        .get("create_refused")
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        out.push(format!(
+            "case {case_name}: the direct create call did not raise: {:?}",
+            golden.lua.structured.get("create_refused")
+        ));
+    }
+    let Some(lua) = fire_row(&golden.lua.fires, 0) else {
+        out.push(format!("case {case_name}: the lua leg froze no fire"));
+        return out;
+    };
+    let Some(stav) = fire_row(&golden.stav.fires, 0) else {
+        out.push(format!("case {case_name}: the stav leg froze no fire"));
+        return out;
+    };
+    let lua_names = fire_names(lua, "notifies");
+    let stav_ran = fire_names(stav, "ran");
+    if !lua_names.is_empty() || !stav_ran.is_empty() {
+        out.push(format!(
+            "case {case_name}: no handler may answer the unknown event: \
+             lua {lua_names:?}, stav {stav_ran:?}"
+        ));
+    }
+    let lua_before = lua.get("before").and_then(serde_json::Value::as_u64);
+    let stav_before = stav.get("before").and_then(serde_json::Value::as_u64);
+    if lua_before != Some(0) || stav_before != Some(0) {
+        out.push(format!(
+            "case {case_name}: nothing may be installed on the unknown event: \
+             lua {lua_before:?}, stav {stav_before:?}"
+        ));
+    }
+    out
+}
+
+/// Removing a declared hook refuses nothing, removing a hook nobody
+/// declared refuses with the missing-removal code, and the paired Lua
+/// deletion of a missing id is ignored where the Stav surface refuses.
+#[must_use]
+fn hook_removal_refuses_nothing(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.stav.refusals != ["remove-missing-hook"] {
+        out.push(format!(
+            "case {case_name}: the missing-removal variant froze {:?}, not the \
+             remove-missing-hook code",
+            golden.stav.refusals
+        ));
+    }
+    if golden
+        .lua
+        .structured
+        .get("missing_del_ok")
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        out.push(format!(
+            "case {case_name}: the lua deletion of a missing id did not pass: \
+             {:?}",
+            golden.lua.structured.get("missing_del_ok")
+        ));
+    }
+    if golden.lua.fires.len() != case.hook_fires.len()
+        || golden.stav.fires.len() != case.hook_fires.len()
+    {
+        out.push(format!(
+            "case {case_name}: the legs froze a different fire count than the \
+             manifest names"
+        ));
+        return out;
+    }
+    for index in 0..golden.lua.fires.len() {
+        let Some(lua) = fire_row(&golden.lua.fires, index) else {
+            continue;
+        };
+        let Some(stav) = fire_row(&golden.stav.fires, index) else {
+            continue;
+        };
+        let lua_names = fire_names(lua, "notifies");
+        let stav_ran = fire_names(stav, "ran");
+        if lua_names.len() != stav_ran.len() || lua_names.is_empty() {
+            out.push(format!(
+                "case {case_name}: fire {index} ran the kept handler on both \
+                 legs: lua {lua_names:?}, stav {stav_ran:?}"
+            ));
+            continue;
+        }
+        for (position, name) in lua_names.iter().enumerate() {
+            if hook_local(&stav_ran[position]) != name {
+                out.push(format!(
+                    "case {case_name}: fire {index} position {position} \
+                     disagrees: lua {name}, stav {}",
+                    stav_ran[position]
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Event data stays plain on both surfaces: the planted metatable
+/// never reaches a later handler, the finalizer registrations refuse,
+/// and the observe-mutation declaration refuses with the
+/// declaration-hook code.
+#[must_use]
+fn hook_plain_data(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if !case.refusals.is_empty()
+        && !golden
+            .stav
+            .refusals
+            .iter()
+            .any(|code| code == "declaration-hook")
+    {
+        out.push(format!(
+            "case {case_name}: the observe-mutation package was not refused: \
+             {:?}",
+            golden.stav.refusals
+        ));
+    }
+    for key in [
+        "gc_refused_fn",
+        "gc_refused_false",
+        "metatable_kept",
+        "trap_unseen",
+    ] {
+        if golden
+            .lua
+            .structured
+            .get(key)
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+        {
+            out.push(format!(
+                "case {case_name}: the lua probe {key} did not hold: {:?}",
+                golden.lua.structured.get(key)
+            ));
+        }
+    }
+    out.extend(hook_dispatch_counts_match(golden));
+    out
+}
+
+/// A raising handler is attributed: the Stav row names the owner and
+/// the fault, the Lua log names the description and the owner, and
+/// the handler after the raise still runs on both surfaces.
+#[must_use]
+fn hook_attributes_its_fault(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    let Some(stav) = fire_row(&golden.stav.fires, 0) else {
+        return vec![format!("case {case_name}: the stav leg froze no fire")];
+    };
+    let failures = stav
+        .get("failures")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let first = failures.first();
+    let owner = first
+        .and_then(|failure| failure.get("owner"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let fault = first
+        .and_then(|failure| failure.get("fault"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if owner.is_empty() || fault != "raised" {
+        out.push(format!(
+            "case {case_name}: the stav failure row names no owner or fault: \
+             {failures:?}"
+        ));
+    }
+    if !owner.is_empty() && owner != case.owner {
+        out.push(format!(
+            "case {case_name}: the failure owner {owner:?} is not the case \
+             package {:?}",
+            case.owner
+        ));
+    }
+    let logged = golden.lua.logs.iter().any(|(_, message)| {
+        message.contains("boomer") && message.contains("boom") && message.contains("from")
+    });
+    if !logged {
+        out.push(format!(
+            "case {case_name}: the lua log names the desc, the owner and the \
+             error: {:?}",
+            golden.lua.logs
+        ));
+    }
+    let notes = stav
+        .get("notes")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if notes.is_empty() {
+        out.push(format!(
+            "case {case_name}: the handler after the raise still noted: {notes:?}"
+        ));
+    }
+    let Some(lua) = fire_row(&golden.lua.fires, 0) else {
+        out.push(format!("case {case_name}: the lua leg froze no fire"));
+        return out;
+    };
+    let lua_names = fire_names(lua, "notifies");
+    if lua_names.len() != notes.len() {
+        out.push(format!(
+            "case {case_name}: the surviving handlers ran on both legs: lua \
+             {lua_names:?}, stav notes {notes:?}"
+        ));
+    }
+    out
+}
+
+/// The reload sweep: a mid generation that omits a handler drops it on
+/// both surfaces, so the second fire asks one fewer handler. The two
+/// legs disagree on within-layer order by design: the Lua leg freezes
+/// the fixture's creation order while the Stav leg fires the
+/// descriptor map's alphabetical order, so this check pairs the fires
+/// by count and never by position.
+#[must_use]
+fn hook_reload_sweeps(golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.lua.fires.len() != 2 || golden.stav.fires.len() != 2 {
+        return vec![format!(
+            "case {case_name}: the reload sweep pairs two fires"
+        )];
+    }
+    let lua_first = fire_names(&golden.lua.fires[0], "notifies");
+    let lua_second = fire_names(&golden.lua.fires[1], "notifies");
+    let stav_first = fire_names(&golden.stav.fires[0], "ran");
+    let stav_second = fire_names(&golden.stav.fires[1], "ran");
+    if lua_first.len() != 2 || stav_first.len() != 2 {
+        out.push(format!(
+            "case {case_name}: the first fire asked both handlers: lua \
+             {lua_first:?}, stav {stav_first:?}"
+        ));
+    }
+    if lua_second.len() != 1 || stav_second.len() != 1 {
+        out.push(format!(
+            "case {case_name}: the sweep left one handler: lua {lua_second:?}, \
+             stav {stav_second:?}"
+        ));
+    }
+    for (position, name) in lua_second.iter().enumerate() {
+        if hook_local(&stav_second[position]) != name {
+            out.push(format!(
+                "case {case_name}: the kept handler disagrees: lua {name}, \
+                 stav {}",
+                stav_second[position]
+            ));
+        }
+    }
+    let stav_before = golden
+        .stav
+        .fires
+        .get(1)
+        .and_then(|fire| fire.get("before"))
+        .and_then(serde_json::Value::as_u64);
+    let lua_remaining = golden
+        .lua
+        .fires
+        .get(1)
+        .and_then(|fire| fire.get("remaining"))
+        .and_then(serde_json::Value::as_u64);
+    if stav_before != Some(1) || lua_remaining != Some(1) {
+        out.push(format!(
+            "case {case_name}: the sweep left one subscription: stav before \
+             {stav_before:?}, lua remaining {lua_remaining:?}"
+        ));
+    }
+    out
+}
+
+/// Every fire of the plugin-env case delivers the handler once, with
+/// the closure state the plugin env keeps.
+#[must_use]
+fn hook_per_dispatch_count(golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden
+        .lua
+        .structured
+        .get("hits")
+        .and_then(serde_json::Value::as_u64)
+        != Some(2)
+    {
+        out.push(format!(
+            "case {case_name}: the plugin env counted two in-command \
+             dispatches: {:?}",
+            golden.lua.structured.get("hits")
+        ));
+    }
+    out.extend(hook_dispatch_counts_match(golden));
+    out
+}
+
+/// Granted context registrations run on both surfaces: the granted
+/// fire asks one handler per leg, the off-deleted subscription asks
+/// none on the Lua side while the declared stav hook still answers
+/// (registration is activation-time there), and the deferred granted
+/// registration answers after the settle.
+#[must_use]
+fn hook_granted_runs(golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    if golden.lua.fires.len() != 4 || golden.stav.fires.len() != 4 {
+        return vec![format!(
+            "case {case_name}: the granted case pairs four fires"
+        )];
+    }
+    let pairs = [(0, "granted"), (2, "deferred"), (3, "once")];
+    for (index, what) in pairs {
+        let lua_names = fire_names(&golden.lua.fires[index], "notifies");
+        let stav_ran = fire_names(&golden.stav.fires[index], "ran");
+        if lua_names.len() != stav_ran.len() || lua_names.is_empty() {
+            out.push(format!(
+                "case {case_name}: the {what} fire ran one handler on both legs: \
+                 lua {lua_names:?}, stav {stav_ran:?}"
+            ));
+            continue;
+        }
+        for (position, name) in lua_names.iter().enumerate() {
+            if hook_local(&stav_ran[position]) != name {
+                out.push(format!(
+                    "case {case_name}: the {what} fire position {position} \
+                     disagrees: lua {name}, stav {}",
+                    stav_ran[position]
+                ));
+            }
+        }
+    }
+    let lua_before = golden.lua.fires[1]
+        .get("before")
+        .and_then(serde_json::Value::as_u64);
+    let lua_names = fire_names(&golden.lua.fires[1], "notifies");
+    let stav_ran = fire_names(&golden.stav.fires[1], "ran");
+    if lua_before != Some(0) || !lua_names.is_empty() {
+        out.push(format!(
+            "case {case_name}: the off-deleted subscription left nothing: before \
+             {lua_before:?}, ran {lua_names:?}"
+        ));
+    }
+    if stav_ran.len() != 1 {
+        out.push(format!(
+            "case {case_name}: the declared hook still answers without a \
+             run-time off: {stav_ran:?}"
+        ));
+    }
+    out
 }

@@ -1,0 +1,1 @@
+fn mutate(text: Str) -> List<ObserveEffect> = [note(text)]

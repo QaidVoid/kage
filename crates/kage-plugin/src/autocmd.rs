@@ -59,6 +59,19 @@ const MATCH_FIELDS: &[(&str, &str)] = &[
     ("color_scheme", "name"),
 ];
 
+/// The payload field `event` matches patterns against, when it has one.
+pub(crate) fn match_field(event: &str) -> Option<&'static str> {
+    let (_, field) = MATCH_FIELDS.iter().find(|(name, _)| *name == event)?;
+    Some(field)
+}
+
+/// The value a payload for `event` matches patterns against.
+pub(crate) fn match_value<'a>(event: &str, payload: &'a serde_json::Value) -> Option<&'a str> {
+    payload
+        .get(match_field(event)?)
+        .and_then(serde_json::Value::as_str)
+}
+
 /// Autocmd metadata shared between the owner thread and the host.
 pub(crate) type SharedAutocmds = Arc<Mutex<Autocmds>>;
 
@@ -239,14 +252,15 @@ fn is_known(event: &str) -> bool {
     KNOWN_EVENTS.iter().any(|(name, _, _)| *name == event)
 }
 
-fn has_match_key(event: &str) -> bool {
-    event == "user" || MATCH_FIELDS.iter().any(|(name, _)| *name == event)
+/// Whether an exact pattern over `event` has a value to match: a
+/// match field, or the `user` event's exec pattern.
+pub(crate) fn has_match_key(event: &str) -> bool {
+    event == "user" || match_field(event).is_some()
 }
 
 /// The value a host payload for `event` matches patterns against.
 pub(crate) fn match_key<'a>(event: &str, payload: &'a serde_json::Value) -> Option<&'a str> {
-    let (_, field) = MATCH_FIELDS.iter().find(|(name, _)| *name == event)?;
-    payload.get(field)?.as_str()
+    match_value(event, payload)
 }
 
 /// Number of autocmds subscribed to `event` on this Lua state.

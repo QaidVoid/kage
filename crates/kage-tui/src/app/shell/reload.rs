@@ -220,6 +220,8 @@ fn capability_byte(capability: Capability) -> u8 {
         Capability::DraftInsert => b'd',
         Capability::SessionStatus => b's',
         Capability::ObserveKeys => b'o',
+        Capability::HookEvents => b'h',
+        Capability::Context => b'c',
     }
 }
 

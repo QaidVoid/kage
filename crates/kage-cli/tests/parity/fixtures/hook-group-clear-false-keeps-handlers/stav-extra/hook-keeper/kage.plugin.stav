@@ -1,0 +1,7 @@
+descriptor_version = 1
+api = 1
+capabilities = [hook_events]
+hook_groups = { mine = { clear = false } }
+hooks = {
+  keeper_a = { event = "turn_start", group = "mine" },
+}

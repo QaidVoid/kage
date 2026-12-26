@@ -3,6 +3,7 @@
 //! isolated in-process state paths, invoked at its entry command, and
 //! held against the surfaces the manifest asks the leg to capture.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -53,6 +54,10 @@ pub struct LuaOutcome {
     /// events or asks for the hook capture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<serde_json::Value>,
+    /// Observed outcome of every hook fire, when the case names hook
+    /// fires.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fires: Vec<serde_json::Value>,
 }
 
 /// What the recording sink collected.
@@ -126,6 +131,7 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
     let output = command
         .invoke(&input, &session_context())
         .map_err(|e| format!("case {case_name}: lua command invoke: {e}"))?;
+    settle_plugin(case, &runtime)?;
     let mut structured = output.structured.clone().unwrap_or(serde_json::Value::Null);
     if case.capture.iter().any(|token| token == "actions") {
         // The read-only surface lives on the shared `kage` table; a
@@ -162,6 +168,10 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
             "remaining": runtime.registered_terminal_hooks().len(),
         }));
     }
+    let mut fires = Vec::new();
+    if !case.hook_fires.is_empty() {
+        fires = run_hook_fires(case, &runtime, &recording)?;
+    }
     // Freeze the recording after the events feed so warnings the hooks
     // raise during it land in the frozen logs.
     let inner = Clone::clone(&*recording.0.lock().expect("lua recording"));
@@ -184,6 +194,7 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
         commands,
         keymap,
         hooks,
+        fires,
     })
 }
 
@@ -313,12 +324,15 @@ fn mapping_shape(mode: Mode, lhs: &str, mapping: &Mapping) -> serde_json::Value 
 }
 
 /// What the Lua handler behind `id` returns when the bridge runs it,
-/// or null when the call fails or the handler is stale.
+/// or null when the call fails or the handler is stale. The handler
+/// runs under the plugin that registered it, the same servicing path
+/// the host uses for a key mapping.
 fn lua_handler_return(runtime: &PluginRuntime, id: u64) -> serde_json::Value {
     let Ok(handler) = runtime.keymap_handler(id) else {
         return serde_json::Value::Null;
     };
-    match runtime.bridge_call(&handler, &[]) {
+    let owner = runtime.keymap_owner(id).ok().flatten();
+    match runtime.bridge_call_for(owner.as_deref(), &handler, &[]) {
         Ok(kage_plugin::BridgeStep::Done(value)) => value,
         _ => serde_json::Value::Null,
     }
@@ -367,6 +381,14 @@ fn build_runtime(
         let config: kage_core::config::KeybindingsConfig = serde_json::from_str(&text)
             .map_err(|e| format!("case {case_name}: keybindings.json: {e}"))?;
         builder = builder.keybindings(config);
+    }
+    let capabilities = manifest::capabilities_path(case);
+    if capabilities.is_file() {
+        let text = fs::read_to_string(&capabilities)
+            .map_err(|e| format!("case {case_name}: capabilities.json: {e}"))?;
+        let grants: BTreeMap<String, Vec<String>> = serde_json::from_str(&text)
+            .map_err(|e| format!("case {case_name}: capabilities.json: {e}"))?;
+        builder = builder.capabilities(grants);
     }
     builder
         .build()
@@ -420,4 +442,111 @@ fn feed_events(case: &Case, runtime: &PluginRuntime) -> Vec<serde_json::Value> {
         }));
     }
     rows
+}
+
+/// Give the deferred and timer callbacks of `case` their job: every
+/// runtime call is one owner-thread job, and the owner thread runs the
+/// due callbacks after it. Polls the fixture's `done` flag until it
+/// clears or the wait times out.
+fn settle_plugin(case: &Case, runtime: &PluginRuntime) -> Result<(), String> {
+    if case.settle_plugin.is_empty() {
+        return Ok(());
+    }
+    let done = "return done == true";
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        let settled = runtime
+            .eval_plugin(&case.settle_plugin, done)
+            .map_err(|e| format!("case {}: settle: {e}", case.name))?
+            .as_boolean()
+            .unwrap_or(false);
+        if settled {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        runtime
+            .eval("return 1")
+            .map_err(|e| format!("case {}: settle pump: {e}", case.name))?;
+    }
+    Err(format!(
+        "case {}: the fixture flag done never cleared",
+        case.name
+    ))
+}
+
+/// The hook-point dispatch kind of `event`, from the shared catalog.
+#[must_use]
+fn event_kind(event: &str) -> Option<&'static str> {
+    kage_plugin::events::KNOWN_EVENTS
+        .iter()
+        .find(|(name, _, _)| *name == event)
+        .map(|(_, kind, _)| *kind)
+}
+
+/// Dispatch every hook fire of `case` through the runtime dispatch
+/// that matches the point's mode, and record what ran: the notified
+/// handler names in run order, the subscriber counts around the fire,
+/// and the mode's outcome.
+fn run_hook_fires(
+    case: &Case,
+    runtime: &PluginRuntime,
+    recording: &Recording,
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    let notified =
+        |recording: &Recording| recording.0.lock().expect("lua recording").notifies.len();
+    let mut rows = Vec::new();
+    for (index, fire) in case.hook_fires.iter().enumerate() {
+        let kind = event_kind(&fire.event)
+            .ok_or_else(|| format!("case {case_name}: fire on unknown event {}", fire.event))?;
+        if case.lua_reload_mid && index == 1 {
+            runtime
+                .reload_dir(&lua_fixture_dir(case))
+                .map_err(|e| format!("case {case_name}: mid fixture reload: {e}"))?;
+        }
+        let before = runtime.handler_count(&fire.event);
+        let slice = notified(recording);
+        let mut row = serde_json::json!({ "event": fire.event, "before": before });
+        match (kind, fire.payload.clone()) {
+            ("transform", payload) => {
+                let final_payload = runtime
+                    .dispatch_transform(&fire.event, payload.clone())
+                    .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+                row["payload"] = final_payload;
+            }
+            ("predicate", payload) => {
+                let stopped = runtime
+                    .dispatch_predicate(&fire.event, &payload)
+                    .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+                row["stopped"] = serde_json::Value::Bool(stopped);
+            }
+            ("veto", serde_json::Value::String(target)) => {
+                let decision = runtime
+                    .dispatch_session_op(&fire.event, &target)
+                    .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+                row["op"] = serde_json::json!(match decision {
+                    kage_plugin::events::SessionOpDecision::Proceed => "proceed",
+                    kage_plugin::events::SessionOpDecision::Cancel { .. } => "cancel",
+                    kage_plugin::events::SessionOpDecision::Patch(_) => "patch",
+                });
+                if let kage_plugin::events::SessionOpDecision::Cancel { reason } = &decision {
+                    row["reason"] = serde_json::json!(reason);
+                }
+                if let kage_plugin::events::SessionOpDecision::Patch(next) = &decision {
+                    row["target"] = serde_json::json!(next);
+                }
+            }
+            (_, payload) => {
+                runtime
+                    .dispatch_event(&fire.event, &payload)
+                    .map_err(|e| format!("case {case_name}: fire {}: {e}", fire.event))?;
+            }
+        }
+        row["notifies"] = serde_json::json!(
+            recording.0.lock().expect("lua recording").notifies[slice..].to_vec()
+        );
+        row["remaining"] = serde_json::json!(runtime.handler_count(&fire.event));
+        rows.push(row);
+    }
+    Ok(rows)
 }

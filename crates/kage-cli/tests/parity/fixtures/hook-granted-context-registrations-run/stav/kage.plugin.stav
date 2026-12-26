@@ -1,0 +1,9 @@
+descriptor_version = 1
+api = 1
+capabilities = [hook_events, context]
+hooks = {
+  tool_watch = { event = "tool_call" },
+  req_watch = { event = "before_provider_request" },
+  defer_saw = { event = "transform_context" },
+  once_saw = { event = "turn_end", once = true },
+}

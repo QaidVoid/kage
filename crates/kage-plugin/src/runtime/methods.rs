@@ -675,6 +675,31 @@ impl PluginRuntime {
         registry.merge_package(declarations, layer, crate::registry::DEFAULT_LEADER)
     }
 
+    /// Snapshot the dormant hook registry: every handler the host has
+    /// merged so far, with its point, mode, priority, provenance and
+    /// load order. No live client reads it; the host serves it only
+    /// through rehearsal entry points.
+    #[must_use]
+    pub fn registered_hooks(&self) -> crate::hooks::HookRegistry {
+        lock(&self.hooks).clone()
+    }
+
+    /// Merge one checked package's hook declarations into the hook
+    /// registry as layer `layer`. The merge is all or nothing: a
+    /// failed check leaves the registry untouched, and a failed reload
+    /// rolls it back with everything else.
+    ///
+    /// # Errors
+    ///
+    /// Returns the hook check error, naming the failing declaration.
+    pub fn merge_hook_layer(
+        &self,
+        declarations: &crate::hooks::HookDeclarations,
+        layer: u64,
+    ) -> Result<(), crate::hooks::HookCheckError> {
+        lock(&self.hooks).merge_layer(declarations, layer)
+    }
+
     /// Cloneable handle to the queue of plugin-supplied messages.
     /// Hosts that want to sample the queue without consuming it (for
     /// diagnostics) hold onto this; production drain goes through
@@ -1032,6 +1057,7 @@ impl PluginRuntime {
             autocomplete: Arc::clone(&self.autocomplete),
             terminal_hooks: Arc::clone(&self.terminal_hooks),
             registry: Arc::clone(&self.registry),
+            hooks: Arc::clone(&self.hooks),
             acp_agents: Arc::clone(&self.acp_agents),
             acp_owners: Arc::clone(&self.acp_owners),
             mcp_servers: Arc::clone(&self.mcp_servers),

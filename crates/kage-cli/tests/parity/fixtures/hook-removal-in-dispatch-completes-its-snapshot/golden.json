@@ -1,0 +1,104 @@
+{
+  "case": "hook-removal-in-dispatch-completes-its-snapshot",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [
+      "a1",
+      "a3",
+      "a2",
+      "a1",
+      "a3"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "agent_end",
+        "before": 3,
+        "notifies": [
+          "a1",
+          "a3",
+          "a2"
+        ],
+        "remaining": 3
+      },
+      {
+        "event": "agent_end",
+        "before": 2,
+        "notifies": [
+          "a1",
+          "a3"
+        ],
+        "remaining": 2
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "agent_end",
+        "mode": "observe",
+        "ran": [
+          "hook-duo.a1",
+          "hook-duo.a3",
+          "hook-trim.a2"
+        ],
+        "before": 3,
+        "remaining": 3,
+        "payload": "{}",
+        "notes": [
+          {
+            "owner": "hook-duo",
+            "text": "one"
+          },
+          {
+            "owner": "hook-duo",
+            "text": "three"
+          },
+          {
+            "owner": "hook-trim",
+            "text": "two"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "agent_end",
+        "mode": "observe",
+        "ran": [
+          "hook-duo.a1",
+          "hook-duo.a3"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{}",
+        "notes": [
+          {
+            "owner": "hook-duo",
+            "text": "one"
+          },
+          {
+            "owner": "hook-duo",
+            "text": "three"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

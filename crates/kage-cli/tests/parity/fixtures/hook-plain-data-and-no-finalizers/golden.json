@@ -1,0 +1,88 @@
+{
+  "case": "hook-plain-data-and-no-finalizers",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "command_trap_reads": true,
+      "gc_refused_fn": true,
+      "gc_refused_false": true,
+      "trap_unseen": true,
+      "metatable_kept": true
+    },
+    "notifies": [
+      "planter",
+      "probe"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "agent_start",
+        "before": 2,
+        "notifies": [
+          "planter",
+          "probe"
+        ],
+        "remaining": 2
+      },
+      {
+        "event": "transform_context",
+        "before": 0,
+        "payload": {},
+        "notifies": [],
+        "remaining": 0
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "refusals": [
+      "declaration-hook"
+    ],
+    "fires": [
+      {
+        "event": "agent_start",
+        "mode": "observe",
+        "ran": [
+          "hook-plain.planter",
+          "hook-plain.probe"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{}",
+        "notes": [
+          {
+            "owner": "hook-plain",
+            "text": "{}"
+          },
+          {
+            "owner": "hook-plain",
+            "text": "{}"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "transform_context",
+        "mode": "transform",
+        "ran": [],
+        "before": 0,
+        "remaining": 0,
+        "payload": "{}",
+        "notes": [],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

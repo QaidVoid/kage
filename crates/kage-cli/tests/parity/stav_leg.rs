@@ -59,25 +59,22 @@ pub struct StavOutcome {
     /// The keymap view rows of the registry, when captured.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<serde_json::Value>,
+    /// The merged hook registry's outcome of every hook fire, when the
+    /// case names hook fires.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fires: Vec<serde_json::Value>,
 }
 
-/// Run the Stav leg of `case`: materialize, inspect, prepare, merge,
-/// resolve, deliver and observe.
-///
-/// # Errors
-///
-/// Returns a case-named error for any materialization, check, dispatch
-/// or delivery failure the case did not ask to observe.
-pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
+/// The load order: the extra packages first, then the case package,
+/// then the reload generation when the case names one. A reload
+/// overwrites the case package's materialized files in place, so the
+/// owner sees exactly the generation the merge sees.
+#[allow(clippy::type_complexity)]
+fn materialize_load_order(
+    case: &Case,
+    base: &std::path::Path,
+) -> Result<Vec<(String, PathBuf)>, String> {
     let case_name = case.name.as_str();
-    let dir = tempfile::tempdir().map_err(|e| format!("case {case_name}: tempdir: {e}"))?;
-    let base = dir.path();
-    let mut refusals = Vec::new();
-
-    // The load order: the extra packages first, then the case package,
-    // then the reload generation when the case names one. A reload
-    // overwrites the case package's materialized files in place, so the
-    // owner sees exactly the generation the merge sees.
     let mut load_order: Vec<(String, PathBuf)> = Vec::new();
     for extra in &case.extras {
         let root = base.join(extra);
@@ -96,6 +93,22 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
             .ok_or_else(|| format!("case {case_name}: no package slot for the reload"))?;
         load_order[position] = (case.owner.clone(), root);
     }
+    Ok(load_order)
+}
+
+/// Run the Stav leg of `case`: materialize, inspect, prepare, merge,
+/// resolve, deliver and observe.
+///
+/// # Errors
+///
+/// Returns a case-named error for any materialization, check, dispatch
+/// or delivery failure the case did not ask to observe.
+pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
+    let case_name = case.name.as_str();
+    let dir = tempfile::tempdir().map_err(|e| format!("case {case_name}: tempdir: {e}"))?;
+    let base = dir.path();
+    let mut refusals = Vec::new();
+    let load_order = materialize_load_order(case, base)?;
 
     // Every refused variant must fail: against the descriptor check or
     // against a pristine host registry.
@@ -110,11 +123,14 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
     // Prepare the load order twice: once owned for the dispatcher, once
     // shared for the observer runtime, exactly as the engine keeps both
     // sides of one generation, and merge the declarations in load
-    // order after the built-in layer.
+    // order after the built-in layer. The hook declarations merge into
+    // their own registry, one layer per package in the same order.
     let mut registry =
         host_registry(&[]).map_err(|e| format!("case {case_name}: host registry: {e}"))?;
+    let mut hooks = kage_plugin::hooks::HookRegistry::default();
     let mut layer = 0_u64;
     let mut declarations = Vec::new();
+    let mut hook_layers: Vec<(u64, Arc<Prepared>)> = Vec::new();
     for (owner, root) in &load_order {
         let prepared = prepare_package(case, root, owner)?;
         registry
@@ -124,16 +140,17 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
                 DEFAULT_LEADER,
             )
             .map_err(|e| format!("case {case_name}: package {owner}: {e}"))?;
+        hooks
+            .merge_layer(&prepared.registration().hooks, layer + 1)
+            .map_err(|e| format!("case {case_name}: package {owner}: hook merge: {e}"))?;
         layer += 1;
         declarations.push(prepared.registration().declarations.clone());
+        hook_layers.push((layer, Arc::new(prepared)));
     }
+    let packages: Vec<Arc<Prepared>> = hook_layers.iter().map(|(_, p)| Arc::clone(p)).collect();
     let install_list = load_order
         .iter()
         .map(|(owner, root)| prepare_package(case, root, owner))
-        .collect::<Result<Vec<_>, _>>()?;
-    let packages = load_order
-        .iter()
-        .map(|(owner, root)| prepare_package(case, root, owner).map(Arc::new))
         .collect::<Result<Vec<_>, _>>()?;
 
     // The removal case merges the main declarations a second time; the
@@ -182,6 +199,11 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
         }
     }
 
+    let mut fires = Vec::new();
+    if !case.hook_fires.is_empty() {
+        fires = run_hook_fires(case, &mut hooks, &mut hook_layers)?;
+    }
+
     Ok(StavOutcome {
         proposals: proposals.iter().map(|p| p.text.clone()).collect(),
         routes: capture_routes(case, &registry)?,
@@ -191,7 +213,179 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
         view: capture_view(case, &registry),
         actions: capture_actions(case, &registry),
         bindings: capture_bindings(case, &registry),
+        fires,
     })
+}
+
+/// Merge the mid package after the first hook fire, then dispatch
+/// every hook fire of `case` through the merged hook registry: the
+/// snapshot of handlers the point's mode orders, each called through
+/// the declaring package's checked program, under the default fuel or
+/// the fire's own budget.
+/// Merge the mid package between the first fire and the rest, so the
+/// first dispatch completes over the load-order snapshot and the
+/// later dispatches see the merged generation.
+fn merge_mid_package(
+    case: &Case,
+    hooks: &mut kage_plugin::hooks::HookRegistry,
+    hook_layers: &mut Vec<(u64, Arc<Prepared>)>,
+) -> Result<(), String> {
+    let case_name = case.name.as_str();
+    let root = manifest::mid_dir(case).join(&case.mid_stav);
+    let prepared = prepare_package(case, &root, &case.mid_stav)?;
+    let next_layer = hook_layers.last().map_or(1, |(layer, _)| layer + 1);
+    hooks
+        .merge_layer(&prepared.registration().hooks, next_layer)
+        .map_err(|e| format!("case {case_name}: mid package {}: {e}", case.mid_stav))?;
+    hook_layers.push((next_layer, Arc::new(prepared)));
+    Ok(())
+}
+
+/// The frozen row of one stav fire: the asked handlers, the counts
+/// around the dispatch and the outcome's notes, changes, failures and
+/// verdict.
+#[allow(clippy::too_many_lines)]
+fn stav_fire_row(
+    fire: &crate::manifest::HookFire,
+    dispatch: &kage_plugin::hooks::HookDispatch,
+    ran: &[String],
+    before: usize,
+    remaining: usize,
+    outcome: &kage_plugin::hooks::Outcome,
+) -> serde_json::Value {
+    let mut row = serde_json::json!({
+        "event": fire.event,
+        "mode": dispatch.mode().as_str(),
+        "ran": ran,
+        "before": before,
+        "remaining": remaining,
+        "payload": outcome.payload,
+        "notes": outcome
+            .notes
+            .iter()
+            .map(|note| serde_json::json!({ "owner": note.owner, "text": note.text }))
+            .collect::<Vec<_>>(),
+        "changes": outcome
+            .changes
+            .iter()
+            .map(|change| {
+                serde_json::json!({
+                    "owner": change.owner,
+                    "handler": change.handler,
+                    "before_bytes": change.before_bytes,
+                    "after_bytes": change.after_bytes,
+                })
+            })
+            .collect::<Vec<_>>(),
+        "failures": outcome
+            .failures
+            .iter()
+            .map(|failure| {
+                serde_json::json!({
+                    "owner": failure.owner,
+                    "handler": failure.handler,
+                    "fault": failure.fault.as_str(),
+                    "reason": match &failure.fault {
+                        kage_plugin::hooks::Fault::Raised(reason) => reason.clone(),
+                        _ => String::new(),
+                    },
+                })
+            })
+            .collect::<Vec<_>>(),
+    });
+    if let Some(verdict) = &outcome.verdict {
+        row["verdict"] = serde_json::json!({
+            "owner": verdict.owner,
+            "verdict": match &verdict.verdict {
+                kage_plugin::hooks::GuardVerdict::Deny { reason } => {
+                    serde_json::json!({ "deny": reason })
+                }
+                kage_plugin::hooks::GuardVerdict::Tighten { target } => {
+                    serde_json::json!({ "tighten": target })
+                }
+            },
+        });
+    }
+    row
+}
+
+fn run_hook_fires(
+    case: &Case,
+    hooks: &mut kage_plugin::hooks::HookRegistry,
+    hook_layers: &mut Vec<(u64, Arc<Prepared>)>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    let mid_pending = !case.mid_stav.is_empty();
+    if mid_pending && case.hook_fires.len() < 2 {
+        return Err(format!(
+            "case {case_name}: a mid package needs two hook fires"
+        ));
+    }
+    if case.mid_stav.is_empty() && case.lua_reload_mid {
+        return Err(format!(
+            "case {case_name}: lua_reload_mid without a mid package"
+        ));
+    }
+    let cancel = CancelToken::new();
+    let mut rows = Vec::new();
+    for (index, fire) in case.hook_fires.iter().enumerate() {
+        if mid_pending && index == 1 {
+            merge_mid_package(case, hooks, hook_layers)?;
+        }
+        let payload_text = match &fire.payload {
+            serde_json::Value::String(text) => text.clone(),
+            other => serde_json::to_string(other)
+                .map_err(|e| format!("case {case_name}: fire payload: {e}"))?,
+        };
+        let match_value = kage_plugin::hooks::match_value(&fire.event, &fire.payload);
+        let before = hooks.count(&fire.event);
+        let dispatch = hooks.begin(&fire.event, match_value);
+        let fuel = hook_fuel(fire);
+        let mut ran = Vec::new();
+        let outcome = dispatch.run(&payload_text, None, 1, fuel, |entry, payload, fuel| {
+            ran.push(entry.id.clone());
+            let package = hook_layers
+                .iter()
+                .find(|(layer, _)| *layer == entry.provenance.layer)
+                .map(|(_, package)| package)
+                .ok_or_else(|| {
+                    kage_plugin::hooks::Fault::Raised("no package for this layer".to_owned())
+                })?;
+            package.call_hook(
+                &entry.handler,
+                dispatch.mode(),
+                payload,
+                fuel.deadline,
+                &cancel,
+            )
+        });
+        rows.push(stav_fire_row(
+            fire,
+            &dispatch,
+            &ran,
+            before,
+            hooks.count(&fire.event),
+            &outcome,
+        ));
+    }
+    Ok(rows)
+}
+
+/// The fuel one fire spends: the default budget, a spent deadline for a
+/// late fire, or a fire-named call budget.
+fn hook_fuel(fire: &crate::manifest::HookFire) -> kage_plugin::hooks::Fuel {
+    let budget = kage_plugin::hooks::Fuel::budget();
+    match (fire.calls, fire.late) {
+        (calls, _) if calls > 0 => kage_plugin::hooks::Fuel {
+            deadline: budget.deadline,
+            calls,
+        },
+        (_, true) => kage_plugin::hooks::Fuel {
+            deadline: Instant::now(),
+            calls: budget.calls,
+        },
+        _ => budget,
+    }
 }
 
 /// Start the dispatcher, install the packages and offer the entry
@@ -409,10 +603,36 @@ fn refused_code(case: &Case, root: &Path, variant: &str) -> Result<String, Strin
             let mut registry = host_registry(&[])
                 .map_err(|e| format!("case {}: refusal {variant}: registry: {e}", case.name))?;
             match registry.merge_package(&prepared.registration().declarations, 1, DEFAULT_LEADER) {
-                Ok(()) => Ok("merged".to_owned()),
+                Ok(()) => Ok(hook_refusal_code(&prepared)),
                 Err(error) => Ok(check_code(&error).to_owned()),
             }
         }
+    }
+}
+
+/// The refusal code one variant's hook declarations must produce: the
+/// layered hook check against an empty registry, or `merged` when the
+/// declarations carry no hooks.
+fn hook_refusal_code(prepared: &Prepared) -> String {
+    let mut hooks = kage_plugin::hooks::HookRegistry::default();
+    match hooks.merge_layer(&prepared.registration().hooks, 1) {
+        Ok(()) => "merged".to_owned(),
+        Err(error) => hook_check_code(&error).to_owned(),
+    }
+}
+
+/// The refusal code of one hook registry check failure.
+#[must_use]
+fn hook_check_code(error: &kage_plugin::hooks::HookCheckError) -> &'static str {
+    match error {
+        kage_plugin::hooks::HookCheckError::UnknownEvent { .. }
+        | kage_plugin::hooks::HookCheckError::BadPattern { .. }
+        | kage_plugin::hooks::HookCheckError::HandlerMissing { .. }
+        | kage_plugin::hooks::HookCheckError::DuplicateName { .. }
+        | kage_plugin::hooks::HookCheckError::DuplicateGroup { .. } => "declaration-hook",
+        kage_plugin::hooks::HookCheckError::UnknownGroup { .. } => "unknown-hook-group",
+        kage_plugin::hooks::HookCheckError::RemoveMissing { .. } => "remove-missing-hook",
+        kage_plugin::hooks::HookCheckError::DuplicateRemoval { .. } => "duplicate-hook-removal",
     }
 }
 

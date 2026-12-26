@@ -202,6 +202,7 @@ impl PluginRuntimeBuilder {
         let autocomplete_registry = registered_autocomplete_providers();
         let terminal_hook_registry = registered_terminal_hooks();
         let registry_slot = shared_registry();
+        let hook_slot = crate::hooks::shared_hook_registry();
         let plugin_envs: Arc<Mutex<HashMap<String, RegistryKey>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let current_plugin: CurrentPlugin = Arc::new(Mutex::new(None));
@@ -422,6 +423,7 @@ impl PluginRuntimeBuilder {
             autocomplete: autocomplete_registry,
             terminal_hooks: terminal_hook_registry,
             registry: registry_slot,
+            hooks: hook_slot,
             autocmds,
             options,
             session_entries,

@@ -59,6 +59,7 @@ pub(crate) mod exec;
 pub mod fs;
 pub(crate) mod guard;
 pub mod highlight;
+pub mod hooks;
 pub(crate) mod host;
 pub mod http;
 pub mod invocation;

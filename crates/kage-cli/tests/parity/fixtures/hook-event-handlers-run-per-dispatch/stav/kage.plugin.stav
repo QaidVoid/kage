@@ -1,0 +1,6 @@
+descriptor_version = 1
+api = 1
+capabilities = [hook_events]
+hooks = {
+  env_watch = { event = "agent_start" },
+}

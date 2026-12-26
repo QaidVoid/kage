@@ -1,0 +1,90 @@
+{
+  "case": "hook-reload-clears-registrations",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [
+      "kept",
+      "dropped",
+      "kept"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "turn_end",
+        "before": 2,
+        "notifies": [
+          "kept",
+          "dropped"
+        ],
+        "remaining": 2
+      },
+      {
+        "event": "turn_end",
+        "before": 1,
+        "notifies": [
+          "kept"
+        ],
+        "remaining": 1
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "turn_end",
+        "mode": "observe",
+        "ran": [
+          "hook-reload.dropped",
+          "hook-reload.kept"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{}",
+        "notes": [
+          {
+            "owner": "hook-reload",
+            "text": "dropped"
+          },
+          {
+            "owner": "hook-reload",
+            "text": "kept"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "turn_end",
+        "mode": "observe",
+        "ran": [
+          "hook-reload.kept"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{}",
+        "notes": [
+          {
+            "owner": "hook-reload",
+            "text": "kept"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

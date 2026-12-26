@@ -126,6 +126,8 @@ pub(crate) struct Registrations {
     pub(crate) slots: Slots,
     /// The dormant command and key registry, joined into the snapshot.
     pub(crate) registry: SharedRegistry,
+    /// The dormant hook registry, joined into the snapshot.
+    pub(crate) hooks: crate::hooks::SharedHookRegistry,
 }
 
 struct Snapshot {
@@ -151,6 +153,7 @@ struct Snapshot {
     slots: slots::Snapshot,
     schedule: schedule::Snapshot,
     registry: Registry,
+    hooks: crate::hooks::HookRegistry,
 }
 
 impl Registrations {
@@ -177,6 +180,7 @@ impl Registrations {
             slots: self.slots.snapshot(lua),
             schedule: schedule::snapshot(lua)?,
             registry: lock(&self.registry).clone(),
+            hooks: lock(&self.hooks).clone(),
         })
     }
 
@@ -202,6 +206,7 @@ impl Registrations {
         self.slots.restore(lua, snapshot.slots);
         schedule::restore(lua, snapshot.schedule)?;
         *lock(&self.registry) = snapshot.registry;
+        *lock(&self.hooks) = snapshot.hooks;
         Ok(())
     }
 }
@@ -849,6 +854,47 @@ mod tests {
         assert!(rt.merge_registry_layer(&bad, 2).is_err());
         assert!(
             rt.registered_registry().command("beta.summarize").is_none(),
+            "a refused layer must not land"
+        );
+    }
+
+    #[test]
+    fn a_failed_reload_leaves_the_hook_registry_untouched() {
+        use crate::hooks::{HookDecl, HookDeclarations};
+
+        let declared = |owner: &str, name: &str, event: &str| HookDeclarations {
+            owner: owner.to_owned(),
+            groups: Vec::new(),
+            hooks: vec![HookDecl {
+                name: name.to_owned(),
+                event: event.to_owned(),
+                handler: Some(format!("handlers.{name}")),
+                group: String::new(),
+                pattern: String::new(),
+                once: false,
+                priority: 0,
+                remove: false,
+            }],
+        };
+
+        let rt = PluginRuntime::new().unwrap();
+        let declarations = declared("acme", "watch", "turn_end");
+        rt.merge_hook_layer(&declarations, 1).unwrap();
+        assert!(rt.registered_hooks().entry("acme.watch").is_some());
+
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("broken.lua"), "this is not lua = =").unwrap();
+        let report = rt.reload_dir(dir.path()).unwrap();
+        assert_eq!(report.failed.len(), 1);
+        assert!(
+            rt.registered_hooks().entry("acme.watch").is_some(),
+            "the failed reload rolled the hook registry back to the merged layer"
+        );
+
+        let bad = declared("beta", "ghost", "no_such_point");
+        assert!(rt.merge_hook_layer(&bad, 2).is_err());
+        assert!(
+            rt.registered_hooks().entry("beta.ghost").is_none(),
             "a refused layer must not land"
         );
     }

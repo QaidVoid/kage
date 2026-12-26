@@ -1,0 +1,55 @@
+{
+  "case": "hook-unknown-event-trio",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "off2_fn": true,
+      "create_refused": true,
+      "off1_fn": true
+    },
+    "notifies": [],
+    "logs": [
+      [
+        "Warn",
+        "kage.on: unknown event 'agent_ennd' ignored"
+      ]
+    ],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "agent_end",
+        "before": 0,
+        "notifies": [],
+        "remaining": 0
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "refusals": [
+      "declaration-hook"
+    ],
+    "fires": [
+      {
+        "event": "agent_end",
+        "mode": "observe",
+        "ran": [],
+        "before": 0,
+        "remaining": 0,
+        "payload": "{}",
+        "notes": [],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

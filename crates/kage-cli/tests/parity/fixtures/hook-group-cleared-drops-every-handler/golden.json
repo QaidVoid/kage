@@ -1,0 +1,63 @@
+{
+  "case": "hook-group-cleared-drops-every-handler",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "del_unknown_ok": true
+    },
+    "notifies": [
+      "drop_x",
+      "drop_y"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "turn_start",
+        "before": 2,
+        "notifies": [
+          "drop_x",
+          "drop_y"
+        ],
+        "remaining": 2
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "turn_start",
+        "mode": "observe",
+        "ran": [
+          "hook-drop2.drop_x",
+          "hook-drop2.drop_y"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{}",
+        "notes": [
+          {
+            "owner": "hook-drop2",
+            "text": "x"
+          },
+          {
+            "owner": "hook-drop2",
+            "text": "y"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

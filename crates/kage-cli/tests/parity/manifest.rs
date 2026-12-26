@@ -106,6 +106,55 @@ pub struct Case {
     /// entry command, before the captures run.
     #[serde(default)]
     pub lua_reload: bool,
+    /// Hook points both legs dispatch after the entry command, in
+    /// order. The Lua leg fires each payload through the runtime
+    /// dispatch that matches the point's mode; the Stav leg runs the
+    /// merged hook registry over the same payload.
+    #[serde(default)]
+    pub hook_fires: Vec<HookFire>,
+    /// A Stav package under `stav-mid/` merged after the first hook
+    /// fire, before the rest. A package named like the case owner
+    /// rides the same-owner sweep, so its declarations are that
+    /// package's next generation.
+    #[serde(default)]
+    pub mid_stav: String,
+    /// Whether the Lua leg reloads its fixture directory between the
+    /// first hook fire and the rest, the same-owner redeclaration the
+    /// Stav mid package models.
+    #[serde(default)]
+    pub lua_reload_mid: bool,
+    /// Name of the Lua plugin whose deferred and timer callbacks the
+    /// Lua leg settles before the captures: the leg pumps the owner
+    /// thread until that plugin's `done` flag clears.
+    #[serde(default)]
+    pub settle_plugin: String,
+}
+
+/// One hook point both legs dispatch.
+#[derive(Clone, Debug, Deserialize)]
+pub struct HookFire {
+    /// The hook point the legs dispatch.
+    pub event: String,
+    /// The payload both legs deliver: a JSON string payload is the
+    /// text both handlers read, any other value is serialized.
+    pub payload: serde_json::Value,
+    /// How many handler calls the dispatch may make. Zero means the
+    /// default budget.
+    #[serde(default)]
+    pub calls: usize,
+    /// Whether the dispatch starts with a spent deadline.
+    #[serde(default)]
+    pub late: bool,
+    /// For guard fires: the deny reason the Stav verdict must carry.
+    /// Empty means no denial is expected.
+    #[serde(default)]
+    pub denies: String,
+    /// For guard fires: the first verdict stops the point.
+    #[serde(default)]
+    pub stops: bool,
+    /// For guard fires: the tightened target the verdict must carry.
+    #[serde(default)]
+    pub tightens: String,
 }
 
 /// What the case expects of one probed key on both legs.
@@ -206,6 +255,19 @@ pub fn extra_root(case: &Case) -> PathBuf {
 #[must_use]
 pub fn reload_dir(case: &Case) -> PathBuf {
     fixture_dir(case).join("stav-reload")
+}
+
+/// Absolute path of the mid-load package of `case`.
+#[must_use]
+pub fn mid_dir(case: &Case) -> PathBuf {
+    fixture_dir(case).join("stav-mid")
+}
+
+/// Absolute path of the capability grants of `case`, mapping plugin
+/// names to the capabilities the runtime grants them.
+#[must_use]
+pub fn capabilities_path(case: &Case) -> PathBuf {
+    fixture_dir(case).join("capabilities.json")
 }
 
 /// Absolute path of the manifest fixture.

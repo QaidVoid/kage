@@ -1,0 +1,5 @@
+import "./modules/handlers.stav" as handlers
+hook tool_watch { run = handlers.tool_watch }
+transform req_watch { run = handlers.req_watch }
+transform defer_saw { run = handlers.defer_saw }
+hook once_saw { run = handlers.once_saw }

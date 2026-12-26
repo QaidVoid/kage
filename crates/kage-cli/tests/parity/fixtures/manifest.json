@@ -644,6 +644,581 @@
       "given": [
         ["direction", "east"]
       ]
+    },
+    {
+      "name": "hook-one-shot-fires-once-and-leaves-nothing",
+      "expectation": "paired",
+      "owner": "hook-once",
+      "lua_fixture": "once_probe.lua",
+      "lua_command": "once_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "hook_fires": [
+        {
+          "event": "turn_end",
+          "payload": {}
+        },
+        {
+          "event": "turn_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-pattern-narrows-dispatch",
+      "expectation": "paired",
+      "owner": "hook-pattern",
+      "lua_fixture": "main.lua",
+      "lua_command": "pattern_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "hook_fires": [
+        {
+          "event": "tool_call",
+          "payload": {
+            "name": "shell",
+            "args": {}
+          }
+        },
+        {
+          "event": "tool_call",
+          "payload": {
+            "name": "read",
+            "args": {}
+          }
+        },
+        {
+          "event": "tool_result",
+          "payload": {
+            "name": "read"
+          }
+        },
+        {
+          "event": "tool_result",
+          "payload": {
+            "name": "shell"
+          }
+        },
+        {
+          "event": "tool_result",
+          "payload": {
+            "name": "edit"
+          }
+        },
+        {
+          "event": "model_select",
+          "payload": {
+            "prev": "haiku",
+            "next": "opus"
+          }
+        },
+        {
+          "event": "model_select",
+          "payload": {
+            "prev": "opus",
+            "next": "haiku"
+          }
+        }
+      ]
+    },
+    {
+      "name": "hook-group-declared-again-replaces-handlers",
+      "expectation": "paired",
+      "owner": "hook-group",
+      "lua_fixture": "main.lua",
+      "lua_command": "group_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "mid_stav": "hook-group",
+      "lua_reload_mid": true,
+      "hook_fires": [
+        {
+          "event": "turn_start",
+          "payload": {}
+        },
+        {
+          "event": "turn_start",
+          "payload": {}
+        },
+        {
+          "event": "turn_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-group-clear-false-keeps-handlers",
+      "expectation": "paired",
+      "owner": "hook-keep",
+      "lua_fixture": "main.lua",
+      "lua_command": "keep_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "extras": [
+        "hook-keeper"
+      ],
+      "hook_fires": [
+        {
+          "event": "turn_start",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-group-cleared-drops-every-handler",
+      "expectation": "paired",
+      "owner": "hook-drop2",
+      "lua_fixture": "main.lua",
+      "lua_command": "drop_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "extras": [
+        "hook-keeper2"
+      ],
+      "hook_fires": [
+        {
+          "event": "turn_start",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-removal-drops-one-refuses-nothing",
+      "expectation": "paired",
+      "owner": "hook-unsub",
+      "lua_fixture": "main.lua",
+      "lua_command": "unsub_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-removal-refuses-nothing",
+      "extras": [
+        "hook-peer"
+      ],
+      "refusals": [
+        "nothing"
+      ],
+      "hook_fires": [
+        {
+          "event": "turn_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-removal-in-dispatch-completes-its-snapshot",
+      "expectation": "paired",
+      "owner": "hook-trim",
+      "lua_fixture": "main.lua",
+      "lua_command": "trim_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "extras": [
+        "hook-duo"
+      ],
+      "mid_stav": "hook-trim",
+      "lua_reload_mid": true,
+      "hook_fires": [
+        {
+          "event": "agent_end",
+          "payload": {}
+        },
+        {
+          "event": "agent_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-context-gate-gates-untrusted-registrations",
+      "expectation": "paired",
+      "owner": "hook-gate",
+      "lua_fixture": "main.lua",
+      "lua_command": "gate_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "keys": [
+        {
+          "mode": "n",
+          "lhs": "<C-g>",
+          "expect": "lua-only"
+        }
+      ],
+      "relation": "hook-context-gate",
+      "refusals": [
+        "no-context",
+        "no-hook-events"
+      ],
+      "settle_plugin": "main",
+      "hook_fires": [
+        {
+          "event": "transform_context",
+          "payload": {
+            "n": 7
+          }
+        }
+      ]
+    },
+    {
+      "name": "hook-granted-context-registrations-run",
+      "expectation": "paired",
+      "owner": "hook-grant",
+      "lua_fixture": "main.lua",
+      "lua_command": "grant_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-granted-runs",
+      "settle_plugin": "main",
+      "hook_fires": [
+        {
+          "event": "tool_call",
+          "payload": {
+            "name": "shell",
+            "args": {}
+          }
+        },
+        {
+          "event": "before_provider_request",
+          "payload": "req"
+        },
+        {
+          "event": "transform_context",
+          "payload": {
+            "n": 7
+          }
+        },
+        {
+          "event": "turn_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-plain-data-and-no-finalizers",
+      "expectation": "paired",
+      "owner": "hook-plain",
+      "lua_fixture": "main.lua",
+      "lua_command": "plain_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-plain-data",
+      "refusals": [
+        "observe-mutation"
+      ],
+      "hook_fires": [
+        {
+          "event": "agent_start",
+          "payload": {}
+        },
+        {
+          "event": "transform_context",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-bad-input-refused-both-sides",
+      "expectation": "paired",
+      "owner": "hook-bad",
+      "lua_fixture": "main.lua",
+      "lua_command": "bad_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-check-refuses",
+      "refusals": [
+        "unknown-event",
+        "bad-pattern",
+        "unknown-group",
+        "elect-point"
+      ],
+      "hook_fires": [
+        {
+          "event": "agent_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-raising-handler-is-attributed",
+      "expectation": "paired",
+      "owner": "hook-boom",
+      "lua_fixture": "main.lua",
+      "lua_command": "boom_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-attributes-its-fault",
+      "hook_fires": [
+        {
+          "event": "agent_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-reload-clears-registrations",
+      "expectation": "paired",
+      "owner": "hook-reload",
+      "lua_fixture": "main.lua",
+      "lua_command": "reload_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-reload-sweeps",
+      "mid_stav": "hook-reload",
+      "lua_reload_mid": true,
+      "hook_fires": [
+        {
+          "event": "turn_end",
+          "payload": {}
+        },
+        {
+          "event": "turn_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-event-handlers-run-per-dispatch",
+      "expectation": "paired",
+      "owner": "hook-env",
+      "lua_fixture": "main.lua",
+      "lua_command": "env_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-per-dispatch-count",
+      "hook_fires": [
+        {
+          "event": "agent_start",
+          "payload": {}
+        },
+        {
+          "event": "agent_start",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-unknown-event-trio",
+      "expectation": "paired",
+      "owner": "hook-typo",
+      "lua_fixture": "main.lua",
+      "lua_command": "typo_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-no-handler-installed",
+      "refusals": [
+        "unknown"
+      ],
+      "hook_fires": [
+        {
+          "event": "agent_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-observe-priority-promotes-later-handler",
+      "expectation": "paired",
+      "owner": "hook-prio",
+      "lua_fixture": "main.lua",
+      "lua_command": "prio_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-priority-promotes",
+      "extras": [
+        "hook-early"
+      ],
+      "mid_stav": "hook-prio",
+      "hook_fires": [
+        {
+          "event": "turn_end",
+          "payload": {}
+        },
+        {
+          "event": "turn_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-observe-load-order-plugins-before-user",
+      "expectation": "paired",
+      "owner": "hook-order",
+      "lua_fixture": "main.lua",
+      "lua_command": "order_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-load-order-user-layer",
+      "extras": [
+        "hook-alpha"
+      ],
+      "hook_fires": [
+        {
+          "event": "turn_end",
+          "payload": {}
+        }
+      ]
+    },
+    {
+      "name": "hook-transform-chains-in-load-order",
+      "expectation": "paired",
+      "owner": "hook-chain",
+      "lua_fixture": "main.lua",
+      "lua_command": "chain_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-transform-chains-in-load-order",
+      "extras": [
+        "hook-grow"
+      ],
+      "hook_fires": [
+        {
+          "event": "before_provider_request",
+          "payload": "req"
+        }
+      ]
+    },
+    {
+      "name": "hook-guard-deny-tie-and-fail-closed",
+      "expectation": "paired",
+      "owner": "hook-guard",
+      "lua_fixture": "main.lua",
+      "lua_command": "guard_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-guard-matrix",
+      "extras": [
+        "hook-gate2"
+      ],
+      "hook_fires": [
+        {
+          "event": "should_stop_after_turn",
+          "payload": {},
+          "calls": 1,
+          "denies": "fuel"
+        },
+        {
+          "event": "should_stop_after_turn",
+          "payload": {},
+          "calls": 2,
+          "denies": "handler fault"
+        },
+        {
+          "event": "should_stop_after_turn",
+          "payload": {},
+          "late": true,
+          "denies": "timeout"
+        },
+        {
+          "event": "session_before_switch",
+          "payload": "main",
+          "stops": true
+        },
+        {
+          "event": "session_before_fork",
+          "payload": "main.1",
+          "tightens": "main.1"
+        }
+      ]
     }
   ]
 }

@@ -1,0 +1,1 @@
+fn wildcard(text: Str) -> List<ObserveEffect> = [note(text)]

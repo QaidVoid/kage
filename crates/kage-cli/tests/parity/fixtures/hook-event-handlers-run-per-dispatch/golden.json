@@ -1,0 +1,85 @@
+{
+  "case": "hook-event-handlers-run-per-dispatch",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "hits": 2
+    },
+    "notifies": [
+      "env_watch",
+      "env_watch",
+      "env_watch",
+      "env_watch"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "agent_start",
+        "before": 1,
+        "notifies": [
+          "env_watch"
+        ],
+        "remaining": 1
+      },
+      {
+        "event": "agent_start",
+        "before": 1,
+        "notifies": [
+          "env_watch"
+        ],
+        "remaining": 1
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "agent_start",
+        "mode": "observe",
+        "ran": [
+          "hook-env.env_watch"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{}",
+        "notes": [
+          {
+            "owner": "hook-env",
+            "text": "{}"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "agent_start",
+        "mode": "observe",
+        "ran": [
+          "hook-env.env_watch"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{}",
+        "notes": [
+          {
+            "owner": "hook-env",
+            "text": "{}"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

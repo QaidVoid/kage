@@ -1,0 +1,9 @@
+descriptor_version = 1
+api = 1
+capabilities = [hook_events, context]
+hooks = {
+  call_shell = { event = "tool_call", pattern = "shell" },
+  listed_read = { event = "tool_result", pattern = "read" },
+  listed_shell = { event = "tool_result", pattern = "shell" },
+  model_opus = { event = "model_select", pattern = "opus" },
+}

@@ -1,0 +1,4 @@
+fn soft(text: Str) -> Option<GuardEffect> = none
+fn stopper(text: Str) -> Option<GuardEffect> = deny("busy")
+fn veto(text: Str) -> Option<GuardEffect> = deny("busy")
+fn patcher(text: Str) -> Option<GuardEffect> = tighten("main.1")

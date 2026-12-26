@@ -1,0 +1,8 @@
+descriptor_version = 1
+api = 1
+capabilities = [hook_events]
+hook_groups = { mine = { clear = true } }
+hooks = {
+  open = { event = "turn_start", group = "mine" },
+  close = { event = "turn_end", group = "mine" },
+}

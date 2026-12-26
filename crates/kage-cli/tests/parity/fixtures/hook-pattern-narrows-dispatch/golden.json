@@ -1,0 +1,190 @@
+{
+  "case": "hook-pattern-narrows-dispatch",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "match": "opus",
+      "event": "model_select"
+    },
+    "notifies": [
+      "model_opus",
+      "call_shell",
+      "listed_read",
+      "listed_shell",
+      "model_opus"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "tool_call",
+        "before": 1,
+        "notifies": [
+          "call_shell"
+        ],
+        "remaining": 1
+      },
+      {
+        "event": "tool_call",
+        "before": 1,
+        "notifies": [],
+        "remaining": 1
+      },
+      {
+        "event": "tool_result",
+        "before": 2,
+        "notifies": [
+          "listed_read"
+        ],
+        "remaining": 2
+      },
+      {
+        "event": "tool_result",
+        "before": 2,
+        "notifies": [
+          "listed_shell"
+        ],
+        "remaining": 2
+      },
+      {
+        "event": "tool_result",
+        "before": 2,
+        "notifies": [],
+        "remaining": 2
+      },
+      {
+        "event": "model_select",
+        "before": 1,
+        "notifies": [
+          "model_opus"
+        ],
+        "remaining": 1
+      },
+      {
+        "event": "model_select",
+        "before": 1,
+        "notifies": [],
+        "remaining": 1
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "tool_call",
+        "mode": "observe",
+        "ran": [
+          "hook-pattern.call_shell"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"name\":\"shell\",\"args\":{}}",
+        "notes": [
+          {
+            "owner": "hook-pattern",
+            "text": "call shell"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "tool_call",
+        "mode": "observe",
+        "ran": [],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"name\":\"read\",\"args\":{}}",
+        "notes": [],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "tool_result",
+        "mode": "observe",
+        "ran": [
+          "hook-pattern.listed_read"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{\"name\":\"read\"}",
+        "notes": [
+          {
+            "owner": "hook-pattern",
+            "text": "read"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "tool_result",
+        "mode": "observe",
+        "ran": [
+          "hook-pattern.listed_shell"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{\"name\":\"shell\"}",
+        "notes": [
+          {
+            "owner": "hook-pattern",
+            "text": "shell"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "tool_result",
+        "mode": "observe",
+        "ran": [],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{\"name\":\"edit\"}",
+        "notes": [],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "model_select",
+        "mode": "observe",
+        "ran": [
+          "hook-pattern.model_opus"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"prev\":\"haiku\",\"next\":\"opus\"}",
+        "notes": [
+          {
+            "owner": "hook-pattern",
+            "text": "opus"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "model_select",
+        "mode": "observe",
+        "ran": [],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"prev\":\"opus\",\"next\":\"haiku\"}",
+        "notes": [],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

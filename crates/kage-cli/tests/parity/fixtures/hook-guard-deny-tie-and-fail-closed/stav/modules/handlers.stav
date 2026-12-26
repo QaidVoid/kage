@@ -1,0 +1,3 @@
+fn allow(text: Str) -> Option<GuardEffect> = none
+fn boom(text: Str) -> Option<GuardEffect> = fail("boom")
+fn pass(text: Str) -> Option<GuardEffect> = none

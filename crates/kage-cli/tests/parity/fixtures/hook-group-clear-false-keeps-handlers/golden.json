@@ -1,0 +1,63 @@
+{
+  "case": "hook-group-clear-false-keeps-handlers",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [
+      "keeper_a",
+      "keep_b"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "turn_start",
+        "before": 2,
+        "notifies": [
+          "keeper_a",
+          "keep_b"
+        ],
+        "remaining": 2
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "turn_start",
+        "mode": "observe",
+        "ran": [
+          "hook-keeper.keeper_a",
+          "hook-keep.keep_b"
+        ],
+        "before": 2,
+        "remaining": 2,
+        "payload": "{}",
+        "notes": [
+          {
+            "owner": "hook-keeper",
+            "text": "a"
+          },
+          {
+            "owner": "hook-keep",
+            "text": "b"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      }
+    ]
+  }
+}

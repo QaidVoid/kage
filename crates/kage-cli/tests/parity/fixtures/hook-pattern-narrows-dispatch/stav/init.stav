@@ -1,0 +1,5 @@
+import "./modules/handlers.stav" as handlers
+hook call_shell { run = handlers.call_shell }
+hook listed_read { run = handlers.listed_read }
+hook listed_shell { run = handlers.listed_shell }
+hook model_opus { run = handlers.model_opus }

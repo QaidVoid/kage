@@ -1,0 +1,6 @@
+descriptor_version = 1
+api = 1
+capabilities = [hook_events]
+hooks = {
+  a = { event = "turn_end" },
+}

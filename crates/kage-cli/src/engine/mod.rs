@@ -22,6 +22,8 @@ mod bus;
 pub(crate) mod component_catalog;
 mod cost;
 mod edit_image_tool;
+#[cfg(test)]
+mod hook_rehearsal;
 mod image_tool;
 pub(crate) mod images;
 mod mailbox_tool;

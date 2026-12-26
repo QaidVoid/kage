@@ -21,6 +21,12 @@ const PER_LANE: usize = 4;
 const SLOTS: usize = LANES * PER_LANE;
 const BUDGET: Duration = Duration::from_millis(100);
 
+/// The budget one dispatch batch shares, exposed so the hook catalog
+/// builds its deadlines from the same number.
+pub(crate) fn worker_budget() -> Duration {
+    BUDGET
+}
+
 type Generation = [Prepared];
 
 /// Unique attachment to one immutable set of checked grants. Capture this

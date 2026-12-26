@@ -48,6 +48,46 @@ impl Prepared {
         &self.registration
     }
 
+    /// Call one checked hook handler with the serialized payload and
+    /// decode the mode's typed output. The absolute deadline and token
+    /// apply between evaluation steps and are checked again before
+    /// returning, as in every preview call. An expired call is a
+    /// timeout, a stopped call is a raised fault, and an output outside
+    /// the mode's effect shape is a raised fault the host refuses:
+    /// nothing a handler returns can register or remove a handler.
+    ///
+    /// # Errors
+    ///
+    /// Returns the fault the call produced, never a partial result.
+    pub fn call_hook(
+        &self,
+        address: &str,
+        mode: crate::hooks::HookMode,
+        payload: &str,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<crate::hooks::CallOutput, crate::hooks::Fault> {
+        let raised = |message: &'static str| crate::hooks::Fault::Raised(message.to_owned());
+        hook_active(deadline, cancel)?;
+        if payload.len() > crate::hooks::PAYLOAD_BYTES {
+            return Err(raised("hook payload limit"));
+        }
+        let handler = self
+            .program
+            .function_dyn(address, &signature(Capability::HookEvents))
+            .map_err(|_| raised("hook handler signature"))?;
+        let mut options = CallOptions::default();
+        options.limits = limits();
+        options.deadline = Some(deadline);
+        options.cancel = Some(cancel);
+        let result = handler.call(&options, vec![Arg::Value(Value::Str(payload.to_owned()))]);
+        hook_active(deadline, cancel)?;
+        let value = result.map_err(|_| raised("hook call failed"))?;
+        let output = decode_hook(&value, mode).ok_or_else(|| raised("hook output"))?;
+        hook_active(deadline, cancel)?;
+        Ok(output)
+    }
+
     /// Check the package exactly as `check` does and retain the
     /// associated program for offline previews without rereading sources.
     ///
@@ -245,6 +285,110 @@ fn active(deadline: Instant, cancel: &CancelToken) -> Result<(), InputError> {
     }
 }
 
+/// The same checks as [`active`], named as the hook fault they become.
+fn hook_active(deadline: Instant, cancel: &CancelToken) -> Result<(), crate::hooks::Fault> {
+    if cancel.is_cancelled() {
+        Err(crate::hooks::Fault::Raised("cancelled".to_owned()))
+    } else if Instant::now() >= deadline {
+        Err(crate::hooks::Fault::TimedOut)
+    } else {
+        Ok(())
+    }
+}
+
+/// Decode one hook handler output into the mode's typed effect shape.
+/// `None` is a shape the host refuses, whatever the handler meant.
+fn decode_hook(value: &Value, mode: crate::hooks::HookMode) -> Option<crate::hooks::CallOutput> {
+    let text = |field: &Value| -> Option<String> {
+        let Value::Str(text) = field else {
+            return None;
+        };
+        if text.len() > crate::hooks::EFFECT_BYTES
+            || text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return None;
+        }
+        Some(text.clone())
+    };
+    match mode {
+        crate::hooks::HookMode::Observe => {
+            let Value::List(values) = value else {
+                return None;
+            };
+            let mut notes = Vec::new();
+            for value in values {
+                let Value::Variant {
+                    ty,
+                    name,
+                    fields: Some(fields),
+                } = value
+                else {
+                    return None;
+                };
+                if ty.as_str() != "ObserveEffect" || name.as_str() != "note" {
+                    return None;
+                }
+                let [(key, field)] = fields.as_slice() else {
+                    return None;
+                };
+                if key != "text" {
+                    return None;
+                }
+                notes.push(text(field)?);
+            }
+            Some(crate::hooks::CallOutput::Notes(notes))
+        }
+        crate::hooks::HookMode::Transform => {
+            let Value::Str(next) = value else {
+                return None;
+            };
+            if next.len() > crate::hooks::PAYLOAD_BYTES {
+                return None;
+            }
+            Some(crate::hooks::CallOutput::Replaced(next.clone()))
+        }
+        crate::hooks::HookMode::Guard => {
+            // The schema narrows a guard handler to one optional
+            // effect: `none` allows the point, one verdict decides.
+            if matches!(value, Value::None) {
+                return Some(crate::hooks::CallOutput::Verdict(None));
+            }
+            let Value::Variant {
+                ty,
+                name,
+                fields: Some(fields),
+            } = value
+            else {
+                return None;
+            };
+            if ty.as_str() != "GuardEffect" {
+                return None;
+            }
+            let [(key, field)] = fields.as_slice() else {
+                return None;
+            };
+            let key = key.as_str();
+            match (name.as_str(), key) {
+                ("deny", "reason") => Some(crate::hooks::CallOutput::Verdict(Some(
+                    crate::hooks::GuardVerdict::Deny {
+                        reason: text(field)?,
+                    },
+                ))),
+                ("tighten", "target") => Some(crate::hooks::CallOutput::Verdict(Some(
+                    crate::hooks::GuardVerdict::Tighten {
+                        target: text(field)?,
+                    },
+                ))),
+                _ => None,
+            }
+        }
+        // No catalog point elects, so no checked address exists to
+        // call; the machinery serves elect through the fixture point
+        // in tests alone.
+        crate::hooks::HookMode::Elect => None,
+    }
+}
+
 fn decode(value: &Value, kind: Capability) -> Result<Option<&str>, InputError> {
     let malformed = || invalid("preview-output");
     let Value::List(values) = value else {
@@ -272,6 +416,10 @@ fn decode(value: &Value, kind: Capability) -> Result<Option<&str>, InputError> {
         // An observer verdict never reaches this decode; the
         // consume list is read in `observe_key` directly.
         Capability::ObserveKeys => ("KeyEffect", "consume"),
+        // Hook handlers never reach this decode; the hook outputs
+        // decode in `decode_hook` by mode. Context is consent for
+        // context-bearing hook points and names no handler at all.
+        Capability::HookEvents | Capability::Context => ("ObserveEffect", "note"),
     };
     if (ty.as_str(), name.as_str()) != expected || key != "text" {
         return Err(malformed());

@@ -14,6 +14,12 @@ const ALL: &[Capability] = &[
     Capability::SessionStatus,
     Capability::ObserveKeys,
 ];
+const HOOKS: &[Capability] = &[
+    Capability::DraftInsert,
+    Capability::SessionStatus,
+    Capability::HookEvents,
+    Capability::Context,
+];
 
 /// The example descriptor extended with registry declarations and the
 /// `observe_keys` request, plus the matching entry observer and handler.
@@ -276,6 +282,9 @@ fn compiler_acceptance_never_supplies_owner_consent_or_reusable_grants() {
                 Capability::SessionStatus => !line.starts_with("command"),
                 Capability::DraftInsert => !line.starts_with("on_finish"),
                 Capability::ObserveKeys => !line.starts_with("observer"),
+                Capability::HookEvents => !line.starts_with("hook"),
+                // Context is consent only and names no entry block.
+                Capability::Context => true,
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -842,4 +851,221 @@ fn malformed_binding_fields_carry_their_own_codes() {
         let error = verify(&files, BOTH).err().unwrap();
         assert_eq!(error.code, code, "{item}");
     }
+}
+
+/// The example descriptor extended with the `hook_events` capability,
+/// one group and three declared hooks over the three catalog modes,
+/// plus the entry blocks and the module handlers they join with.
+fn hooked_example() -> Files {
+    let mut files = example(false);
+    files[0].1 = files[0].1.replace(
+        "capabilities = [draft_insert, session_status]",
+        "capabilities = [draft_insert, session_status, hook_events, context]",
+    );
+    files[0].1 = files[0].1.replace(
+        "api = 1",
+        r#"api = 1
+hook_groups = { polish = { clear = false } }
+hooks = {
+  grow = { event = "before_provider_request", priority = 3, group = "polish" },
+  spy = { event = "tool_call", pattern = "grep", once = true },
+  gate = { event = "session_before_switch" },
+}
+"#,
+    );
+    files[1].1.push_str(
+        "transform grow { run = review.grow }\n\
+         hook spy { run = review.spy }\n\
+         guard gate { run = review.gate }\n",
+    );
+    files[2].1.push_str(
+        "fn grow(text: Str) -> Str = \"#{text}!\"\n\
+         fn spy(text: Str) -> List<ObserveEffect> = [note(text)]\n\
+         fn gate(text: Str) -> Option<GuardEffect> = deny(\"no\")\n",
+    );
+    files
+}
+
+#[test]
+fn descriptor_hook_declarations_join_entry_handlers_into_a_checked_package() {
+    let plan = verify(&hooked_example(), HOOKS).unwrap();
+    assert_eq!(
+        plan.capabilities,
+        HOOKS.iter().copied().collect::<BTreeSet<_>>()
+    );
+    let hooks = &plan.hooks.hooks;
+    assert_eq!(hooks.len(), 3);
+    let by_name = |name: &str| hooks.iter().find(|decl| decl.name == name).unwrap();
+    let grow = by_name("grow");
+    assert_eq!(grow.event, "before_provider_request");
+    assert_eq!(grow.handler.as_deref(), Some("review.grow"));
+    assert_eq!(grow.priority, 3);
+    assert_eq!(grow.pattern, "*");
+    assert_eq!(grow.group, "polish");
+    assert!(!grow.once);
+    assert!(!grow.remove);
+    let spy = by_name("spy");
+    assert_eq!(spy.event, "tool_call");
+    assert_eq!(spy.handler.as_deref(), Some("review.spy"));
+    assert_eq!(spy.priority, 0);
+    assert_eq!(spy.pattern, "grep");
+    assert!(spy.once);
+    assert!(spy.group.is_empty());
+    let gate = by_name("gate");
+    assert_eq!(gate.event, "session_before_switch");
+    assert_eq!(gate.handler.as_deref(), Some("review.gate"));
+    assert_eq!(gate.pattern, "*");
+    assert_eq!(
+        plan.hooks.groups,
+        [crate::hooks::HookGroupDecl {
+            name: "polish".into(),
+            clear: false,
+        }]
+    );
+    let addresses = &plan.hook_handlers;
+    assert_eq!(
+        addresses[&crate::hooks::HookMode::Transform]["grow"],
+        "review.grow"
+    );
+    assert_eq!(
+        addresses[&crate::hooks::HookMode::Observe]["spy"],
+        "review.spy"
+    );
+    assert_eq!(
+        addresses[&crate::hooks::HookMode::Guard]["gate"],
+        "review.gate"
+    );
+}
+
+#[test]
+fn a_resources_discover_hook_transforms_through_its_block_map() {
+    let mut files = hooked_example();
+    files[0].1 = files[0].1.replace(
+        "spy = { event = \"tool_call\", pattern = \"grep\", once = true },",
+        "spy = { event = \"resources_discover\" },",
+    );
+    files[1].1 = files[1].1.replace("hook spy", "transform spy");
+    files[2].1 = files[2].1.replace(
+        "fn spy(text: Str) -> List<ObserveEffect> = [note(text)]",
+        "fn spy(text: Str) -> Str = text",
+    );
+    let plan = verify(&files, HOOKS).unwrap();
+    let spy = plan
+        .hooks
+        .hooks
+        .iter()
+        .find(|decl| decl.name == "spy")
+        .unwrap();
+    assert_eq!(spy.event, "resources_discover");
+    assert_eq!(spy.handler.as_deref(), Some("review.spy"));
+    assert_eq!(
+        plan.hook_handlers[&crate::hooks::HookMode::Transform]["spy"],
+        "review.spy"
+    );
+}
+
+#[test]
+fn a_hook_address_outside_its_events_mode_is_refused() {
+    let mut files = hooked_example();
+    files[1].1 = files[1].1.replace("transform grow", "hook grow");
+    files[2].1 = files[2].1.replace(
+        "fn grow(text: Str) -> Str = \"#{text}!\"",
+        "fn grow(text: Str) -> List<ObserveEffect> = [note(text)]",
+    );
+    assert_eq!(
+        verify(&files, HOOKS).err().unwrap().code,
+        "declaration-hook"
+    );
+}
+
+#[test]
+fn an_unknown_hook_event_is_refused() {
+    let mut files = hooked_example();
+    files[0].1 = files[0].1.replace(
+        "event = \"session_before_switch\"",
+        "event = \"turn_begun\"",
+    );
+    assert_eq!(
+        verify(&files, HOOKS).err().unwrap().code,
+        "declaration-hook"
+    );
+}
+
+#[test]
+fn a_hook_handler_requires_the_hook_events_capability() {
+    let mut files = hooked_example();
+    files[0].1 = files[0].1.replace(
+        "capabilities = [draft_insert, session_status, hook_events, context]",
+        "capabilities = [draft_insert, session_status]",
+    );
+    assert_eq!(
+        verify(&files, BOTH).err().unwrap().code,
+        "undeclared-handler"
+    );
+}
+
+#[test]
+fn a_context_bearing_hook_requires_the_context_capability() {
+    const WITHOUT_CONTEXT: &[Capability] = &[
+        Capability::DraftInsert,
+        Capability::SessionStatus,
+        Capability::HookEvents,
+    ];
+    let mut files = hooked_example();
+    files[0].1 = files[0].1.replace(
+        "capabilities = [draft_insert, session_status, hook_events, context]",
+        "capabilities = [draft_insert, session_status, hook_events]",
+    );
+    let error = verify(&files, WITHOUT_CONTEXT).err().unwrap();
+    assert_eq!(error.code(), "declaration-hook-capability");
+    assert!(error.to_string().contains("context"), "{error}");
+    verify(&hooked_example(), HOOKS).unwrap();
+}
+
+#[test]
+fn a_hook_removal_declaration_passes_the_prepare_check() {
+    let mut files = hooked_example();
+    files[0].1 = files[0].1.replace(
+        "  gate = { event = \"session_before_switch\" },",
+        "  gate = { remove = true },\n  \"other.watch\" = { remove = true },",
+    );
+    let plan = verify(&files, HOOKS).unwrap();
+    let removals: Vec<_> = plan
+        .hooks
+        .hooks
+        .iter()
+        .filter(|decl| decl.remove)
+        .map(|decl| decl.name.as_str())
+        .collect();
+    assert_eq!(removals, ["gate", "other.watch"]);
+    assert_eq!(
+        plan.hook_handlers[&crate::hooks::HookMode::Guard]["gate"],
+        "review.gate"
+    );
+}
+
+#[test]
+fn a_declared_transform_hook_runs_on_the_prepared_program() {
+    let files = hooked_example();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("local-review");
+    write(&root, &files);
+    let (registration, program) = prepare(&facts(&root, HOOKS).unwrap(), &[]).unwrap();
+    let address = registration
+        .hooks
+        .hooks
+        .iter()
+        .find(|decl| decl.name == "grow")
+        .unwrap()
+        .handler
+        .clone()
+        .unwrap();
+    let mut options = CallOptions::default();
+    options.limits = limits();
+    let signature = Signature::new().param(Param::of::<String>());
+    let run = program.function_dyn(&address, &signature).unwrap();
+    let result = run
+        .call(&options, vec![Arg::Value(Value::Str("base".into()))])
+        .unwrap();
+    assert_eq!(result.to_canonical_json().unwrap(), "\"base!\"");
 }

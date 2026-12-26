@@ -8,6 +8,80 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 
+/// The example package extended with the `hook_events` capability, three
+/// declared hooks over the catalog modes and the matching entry blocks.
+fn hook_files() -> [(&'static str, String); 4] {
+    let mut files = example(false);
+    files[0].1 = files[0].1.replace(
+        "capabilities = [draft_insert, session_status]",
+        "capabilities = [draft_insert, session_status, hook_events, context]",
+    );
+    files[0].1 = files[0].1.replace(
+        "api = 1",
+        r#"api = 1
+hooks = {
+  grow = { event = "before_provider_request" },
+  spy = { event = "tool_call" },
+  gate = { event = "session_before_switch" },
+  allow = { event = "session_before_fork" },
+  tighten = { event = "should_stop_after_turn" },
+}
+"#,
+    );
+    files[1].1.push_str(
+        "transform grow { run = review.grow }\n\
+         hook spy { run = review.spy }\n\
+         guard gate { run = review.gate }\n\
+         guard allow { run = review.allow }\n\
+         guard tighten { run = review.narrow }\n",
+    );
+    files[2].1.push_str(
+        "fn grow(text: Str) -> Str = \"#{text}!\"\n\
+         fn spy(text: Str) -> List<ObserveEffect> = [note(\"saw #{text}\")]\n\
+         fn gate(text: Str) -> Option<GuardEffect> = deny(\"no\")\n\
+         fn allow(text: Str) -> Option<GuardEffect> = none\n\
+         fn narrow(text: Str) -> Option<GuardEffect> = tighten(\"main\")\n",
+    );
+    files
+}
+
+fn hook_package(owner: &str) -> Prepared {
+    let mut files = hook_files();
+    files[3].1 = files[3].1.replace("local-review", owner);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join(owner);
+    fs::create_dir_all(root.join("modules")).unwrap();
+    for (name, body) in &files {
+        fs::write(root.join(name), body).unwrap();
+    }
+    let (_, revision) = inspect(&root, owner).unwrap();
+    let consent = ConsentV1 {
+        owner,
+        root: &root,
+        revision,
+        grants: &[
+            Capability::SessionStatus,
+            Capability::DraftInsert,
+            Capability::HookEvents,
+            Capability::Context,
+        ],
+    };
+    Prepared::new(&consent, &[]).unwrap()
+}
+
+fn hook_address(package: &Prepared, name: &str) -> String {
+    package
+        .registration()
+        .hooks
+        .hooks
+        .iter()
+        .find(|decl| decl.name == name)
+        .unwrap()
+        .handler
+        .clone()
+        .unwrap()
+}
+
 pub(super) fn package(owner: &str, files: [(&str, String); 4]) -> Prepared {
     checked_package(owner, files, &[]).unwrap()
 }
@@ -241,5 +315,129 @@ fn the_output_decoder_rejects_unexpected_kinds_and_fields() {
         "StatusEffect",
         "badge",
         vec![("text".into(), Value::Int(1))],
+    );
+}
+
+#[test]
+fn call_hook_decodes_each_modes_typed_output() {
+    let package = hook_package("hooked");
+    let token = CancelToken::new();
+    let call = |name: &str, mode, payload: &str| {
+        package
+            .call_hook(
+                &hook_address(&package, name),
+                mode,
+                payload,
+                deadline(),
+                &token,
+            )
+            .unwrap()
+    };
+    let notes = call("spy", crate::hooks::HookMode::Observe, "grep");
+    assert_eq!(
+        notes,
+        crate::hooks::CallOutput::Notes(vec!["saw grep".into()])
+    );
+    let next = call("grow", crate::hooks::HookMode::Transform, "base");
+    assert_eq!(next, crate::hooks::CallOutput::Replaced("base!".into()));
+    let denied = call("gate", crate::hooks::HookMode::Guard, "");
+    assert_eq!(
+        denied,
+        crate::hooks::CallOutput::Verdict(Some(crate::hooks::GuardVerdict::Deny {
+            reason: "no".into(),
+        }))
+    );
+    let tightened = call("tighten", crate::hooks::HookMode::Guard, "");
+    assert_eq!(
+        tightened,
+        crate::hooks::CallOutput::Verdict(Some(crate::hooks::GuardVerdict::Tighten {
+            target: "main".into(),
+        }))
+    );
+    let allowed = call("allow", crate::hooks::HookMode::Guard, "");
+    assert_eq!(allowed, crate::hooks::CallOutput::Verdict(None));
+}
+
+#[test]
+fn a_hook_call_outside_its_bounds_is_a_raised_fault() {
+    let package = hook_package("hooked");
+    let token = CancelToken::new();
+    let fault = |name: &str, mode, payload: &str| {
+        package
+            .call_hook(
+                &hook_address(&package, name),
+                mode,
+                payload,
+                deadline(),
+                &token,
+            )
+            .unwrap_err()
+    };
+    let raised = |text: &str| crate::hooks::Fault::Raised(text.to_owned());
+    assert_eq!(
+        fault("grow", crate::hooks::HookMode::Observe, "base"),
+        raised("hook output"),
+        "a transform result is not a note list"
+    );
+    assert_eq!(
+        fault("spy", crate::hooks::HookMode::Transform, "base"),
+        raised("hook output"),
+        "a note list is not a replacement payload"
+    );
+    assert_eq!(
+        package
+            .call_hook(
+                "review.missing",
+                crate::hooks::HookMode::Transform,
+                "base",
+                deadline(),
+                &token
+            )
+            .unwrap_err(),
+        raised("hook handler signature")
+    );
+    let oversized = "a".repeat(crate::hooks::PAYLOAD_BYTES + 1);
+    assert_eq!(
+        fault("grow", crate::hooks::HookMode::Transform, &oversized),
+        raised("hook payload limit")
+    );
+}
+
+#[test]
+fn an_expired_deadline_times_out_and_a_stopped_token_raises() {
+    let package = hook_package("hooked");
+    let address = hook_address(&package, "grow");
+    let fault = package
+        .call_hook(
+            &address,
+            crate::hooks::HookMode::Transform,
+            "base",
+            Instant::now(),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+    assert_eq!(fault, crate::hooks::Fault::TimedOut);
+    let stopped = CancelToken::new();
+    stopped.cancel();
+    let fault = package
+        .call_hook(
+            &address,
+            crate::hooks::HookMode::Transform,
+            "base",
+            deadline(),
+            &stopped,
+        )
+        .unwrap_err();
+    assert_eq!(fault, crate::hooks::Fault::Raised("cancelled".to_owned()));
+    assert!(
+        package
+            .call_hook(
+                &address,
+                crate::hooks::HookMode::Transform,
+                "base",
+                deadline(),
+                &CancelToken::new()
+            )
+            .is_ok()
     );
 }

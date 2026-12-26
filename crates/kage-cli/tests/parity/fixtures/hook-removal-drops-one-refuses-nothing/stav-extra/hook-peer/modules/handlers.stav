@@ -1,0 +1,1 @@
+fn gone_peer(text: Str) -> List<ObserveEffect> = [note("peer")]

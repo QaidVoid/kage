@@ -1,0 +1,2 @@
+fn stays(text: Str) -> List<ObserveEffect> = [note("stays")]
+fn gone(text: Str) -> List<ObserveEffect> = [note("gone")]

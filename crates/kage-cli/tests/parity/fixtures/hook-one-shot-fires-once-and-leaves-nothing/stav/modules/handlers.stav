@@ -1,0 +1,1 @@
+fn once(text: Str) -> List<ObserveEffect> = [note("once ran")]

@@ -94,6 +94,12 @@ caches. Reads leave invalid data in place. A successful refresh can
 replace a corrupt cache under its sibling lock. Preserved documents
 require valid existing data before replacement.
 
+Composition also records where each effective value came from: the file
+and line, the environment variable, or the default, together with the
+chain of layers it displaced. The hidden `kage config explain` command
+reads that record for diagnostics; it is absent from help and the man
+page until the cutover.
+
 ## the engine
 
 Every frontend drives the same engine. `kage rpc` for editors and

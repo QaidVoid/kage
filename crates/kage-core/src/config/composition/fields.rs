@@ -2,7 +2,7 @@
 //! particular, a misspelled deny rule must never become an empty allow rule.
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::{Error, Fields, Origin};
 use crate::config::{PermissionsConfig, ShellConfig, TrustConfig};
@@ -62,6 +62,107 @@ pub(super) fn check(source: Origin, fields: &Fields) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// A copy of `fields` with every key the whitelist refuses removed,
+/// recursively, so a reader of real files composes the rest instead of
+/// failing, together with the dotted paths of everything dropped (names
+/// only, no values). The keys the typed extraction drops carry no
+/// effective value, so their provenance is moot; a table that survives
+/// the whitelist but fails a policy validation still fails the resolve.
+pub(super) fn admitted(fields: &Fields) -> (Fields, Vec<String>) {
+    let mut dropped = Vec::new();
+    let mut out = Map::new();
+    for (key, value) in fields {
+        if section(key)
+            && let Some(table) = value.as_object()
+        {
+            let mut prefix = vec![key.clone()];
+            let filtered = filter_table(key, table, &mut prefix, &mut dropped);
+            if !filtered.is_empty() {
+                out.insert(key.clone(), Value::Object(filtered));
+            }
+        } else {
+            dropped.push(key.clone());
+        }
+    }
+    dropped.sort();
+    (out, dropped)
+}
+
+/// The value kept under `key` in a table of `kind`, when the check
+/// admits it. Nested tables lose their refused entries entry by entry
+/// first, so one bad server does not drop the others.
+fn keep(
+    kind: &str,
+    key: &str,
+    value: &Value,
+    prefix: &mut Vec<String>,
+    dropped: &mut Vec<String>,
+) -> Option<Value> {
+    let kept = match (child_kind(kind, key), value.as_object()) {
+        (Some(nested), Some(table)) => {
+            let filtered = filter_table(nested, table, prefix, dropped);
+            if filtered.is_empty() {
+                return None;
+            }
+            Value::Object(filtered)
+        }
+        _ => value.clone(),
+    };
+    if allowed(kind, key, &kept) {
+        Some(kept)
+    } else {
+        dropped.push(join_dotted(prefix));
+        None
+    }
+}
+
+fn filter_table(
+    kind: &str,
+    table: &Fields,
+    prefix: &mut Vec<String>,
+    dropped: &mut Vec<String>,
+) -> Fields {
+    table
+        .iter()
+        .filter_map(|(key, value)| {
+            prefix.push(key.clone());
+            let kept = keep(kind, key, value, prefix, dropped);
+            prefix.pop();
+            kept.map(|kept| (key.clone(), kept))
+        })
+        .collect()
+}
+
+/// The dotted form of a key path, as [`super::toml_lines`] spells it.
+fn join_dotted(prefix: &[String]) -> String {
+    prefix.join(".")
+}
+
+/// The kind the check applies to the entries of `key` in a table of
+/// `kind`, mirroring the nesting in [`allowed`].
+fn child_kind(kind: &str, key: &str) -> Option<&'static str> {
+    match (kind, key) {
+        ("permissions", "tools") => Some("rules"),
+        ("permissions", "mcp")
+        | ("tools", "rename")
+        | ("agent" | "server", "env")
+        | ("server" | "builtin" | "custom" | "media" | "speech", "headers") => Some("strings"),
+        ("rules", _) => Some("rule"),
+        ("mcp", "servers") => Some("servers"),
+        ("servers", _) => Some("server"),
+        ("server", "oauth") => Some("oauth"),
+        ("acp", "agents") => Some("agents_map"),
+        ("agents_map", _) => Some("agent"),
+        ("providers", "custom") => Some("custom_map"),
+        ("custom_map", _) => Some("custom"),
+        ("providers", _) => Some("builtin"),
+        ("plugins", "config") => Some("settings"),
+        ("trust", "parts") => Some("parts"),
+        ("model", "cost") => Some("cost"),
+        _ => None,
+    }
 }
 
 fn table(kind: &str, value: &Value) -> bool {
@@ -136,6 +237,8 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("agent" | "server", "args")
         | ("server", "disabled_tools")
         | ("model", "efforts" | "input" | "produces") => strings(value),
+        ("plugins", "config") => table("settings", value),
+        ("settings", _) => true,
         ("permissions", "tools") => table("rules", value),
         ("rules", _) => table("rule", value),
         ("permissions", "mcp")

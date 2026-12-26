@@ -1,0 +1,3 @@
+ui.mouse = true
+  origin: environment (KAGE_UI__MOUSE)
+  shadowed: user (<tmp>/config/kage/config.toml:2)

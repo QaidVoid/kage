@@ -1,0 +1,3 @@
+ui.theme = "dusk"
+  origin: project (<tmp>/project/.kage/config.toml:2)
+  shadowed: user (<tmp>/config/kage/config.toml:2)

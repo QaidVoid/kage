@@ -294,7 +294,7 @@ fn installed_plugins(dir: &Path, plugins: &PluginsConfig) -> Vec<InstalledPlugin
 /// the process: provider and MCP header values, MCP environment values
 /// and plugin settings. The names stay, so a client can still say what
 /// is configured.
-fn redact_secrets(config: &mut Config) {
+pub(crate) fn redact_secrets(config: &mut Config) {
     let blank = |map: &mut BTreeMap<String, String>| {
         for value in map.values_mut() {
             REDACTED.clone_into(value);

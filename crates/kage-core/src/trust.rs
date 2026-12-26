@@ -342,14 +342,12 @@ pub fn revoke_project(workdir: &Path) -> Result<bool> {
     Ok(removed)
 }
 
-/// The project TOML an untrusted project may set: the tables it may
-/// never set removed by [`project_table`], and, while untrusted,
-/// everything outside [`UNTRUSTED_SAFE_KEYS`] except the tables whose
-/// part the user config's `[trust]` covers. The file is read once and
-/// the returned text is always the snapshot to merge, so a project
-/// edited after this read cannot slip unfiltered bytes into the
-/// config. `None` only when the file cannot be read.
-pub(crate) fn filtered_project(workdir: &Path) -> Option<String> {
+/// The project TOML text a load applies in `workdir`: the file with the
+/// never-safe tables and every part the trust decision withholds
+/// removed, the same bytes a load would merge. `None` only when the
+/// file cannot be read.
+#[must_use]
+pub fn filtered_project(workdir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(Config::project_path(workdir)).ok()?;
     after_project_read();
     let Some((mut table, mut changed)) = project_table_from(&text) else {

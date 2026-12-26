@@ -5,6 +5,7 @@
 //! meaning in these records. Checking a file is not a trust decision.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use figment::Figment;
 use figment::providers::{Env, Serialized};
@@ -36,6 +37,108 @@ pub struct Layers {
     /// Only the project's safe data. No approvals are inferred here. Do not
     /// pass raw project settings or a trust flag in place of a filtered input.
     pub filtered_project: Fields,
+    /// The file the user layer was read from, when it was read from a file.
+    pub user_file: Option<LayerFile>,
+    /// The file the managed layer was read from, when it was read from a file.
+    pub managed_file: Option<LayerFile>,
+    /// The file the filtered project layer was read from, when it came
+    /// from a file.
+    pub project_file: Option<LayerFile>,
+}
+
+/// The file a layer was read from and the position of every key in it.
+/// The provenance sites of the layer's values are stamped from this.
+#[derive(Clone, Debug, Default)]
+pub struct LayerFile {
+    /// The file the layer was read from.
+    pub path: PathBuf,
+    /// The 1-based line of every dotted key path, table headers
+    /// included, as [`toml_lines`] collects them from the same file.
+    pub lines: BTreeMap<String, u32>,
+}
+
+/// Where a recorded value physically came from.
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Site {
+    /// Nothing wrote the value: it is the built-in default.
+    #[default]
+    Default,
+    /// A file-backed layer declares the value.
+    File {
+        /// The file that declares it.
+        path: String,
+        /// The 1-based line of the key, when the document parse
+        /// recorded one.
+        line: Option<u32>,
+    },
+    /// A process environment variable supplies the value.
+    Variable {
+        /// The variable name, as [`env_variable_name`] derives it.
+        name: String,
+    },
+}
+
+/// The environment variable a field path is captured from: `KAGE_` and
+/// the upper-cased path with `__` separators, the inverse of the split
+/// the `KAGE_` capture applies.
+#[must_use]
+pub fn env_variable_name(path: &[&str]) -> String {
+    format!("KAGE_{}", path.join("__").to_ascii_uppercase())
+}
+
+/// The 1-based line of every dotted key path in a TOML document, table
+/// headers and array-of-tables headers included, so a checked value can
+/// be traced to the position that declares it. `None` when the text is
+/// not valid TOML. Elements of plain arrays have no key of their own;
+/// [`file_site`] traces them to the line of the nearest declared
+/// ancestor.
+#[must_use]
+pub fn toml_lines(text: &str) -> Option<BTreeMap<String, u32>> {
+    let document = toml_edit::Document::<String>::parse(text.to_owned()).ok()?;
+    let mut lines = BTreeMap::new();
+    collect_lines(document.as_table(), text, &mut Vec::new(), &mut lines);
+    Some(lines)
+}
+
+fn collect_lines(
+    table: &dyn toml_edit::TableLike,
+    text: &str,
+    prefix: &mut Vec<String>,
+    lines: &mut BTreeMap<String, u32>,
+) {
+    for (name, item) in table.iter() {
+        if let Some(span) = table.key(name).and_then(toml_edit::Key::span) {
+            lines.insert(join_path(prefix, name), line_of(text, span.start));
+        }
+        if let Some(nested) = item.as_table_like() {
+            prefix.push(name.to_owned());
+            collect_lines(nested, text, prefix, lines);
+            prefix.pop();
+        } else if let Some(items) = item.as_array_of_tables() {
+            prefix.push(name.to_owned());
+            for (index, entry) in items.iter().enumerate() {
+                prefix.push(index.to_string());
+                collect_lines(entry, text, prefix, lines);
+                prefix.pop();
+            }
+            prefix.pop();
+        }
+    }
+}
+
+fn join_path(prefix: &[String], name: &str) -> String {
+    let mut dotted = prefix.join(".");
+    if !dotted.is_empty() {
+        dotted.push('.');
+    }
+    dotted.push_str(name);
+    dotted
+}
+
+fn line_of(text: &str, offset: usize) -> u32 {
+    1 + text.as_bytes()[..offset]
+        .iter()
+        .fold(0u32, |lines, byte| lines + u32::from(*byte == b'\n'))
 }
 
 /// The source of a setting, even when it explicitly selects the default.
@@ -137,6 +240,25 @@ impl Resolved {
             .map_or(Origin::Default, |node| node.source)
     }
 
+    /// The provenance chain of the value at `path`: the layer and
+    /// physical site that supplied it first, then the writes it
+    /// displaced, oldest first, and the built-in default when no layer
+    /// wrote it. Use literal path segments, including dotted map keys
+    /// and decimal list indices.
+    #[must_use]
+    pub fn chain(&self, path: &[&str]) -> Vec<(Origin, Site)> {
+        path.iter()
+            .try_fold(&self.origins, |node, key| node.children.get(*key))
+            .map_or_else(
+                || vec![(Origin::Default, Site::Default)],
+                |node| {
+                    let mut chain = vec![(node.source, node.site.clone())];
+                    chain.extend(node.shadowed.iter().cloned());
+                    chain
+                },
+            )
+    }
+
     /// The session's explicit choice wins without modifying persisted intent.
     /// This is a candidate ID, not a provider or credential availability check.
     #[must_use]
@@ -155,16 +277,21 @@ pub fn env_overrides_active(result: &Result<Resolved, Error>) -> bool {
 #[derive(Default)]
 struct Origins {
     source: Origin,
+    site: Site,
+    /// The writes this node's current value displaced, oldest first.
+    shadowed: Vec<(Origin, Site)>,
     children: BTreeMap<String, Self>,
 }
 
 impl Origins {
-    fn record(&mut self, source: Origin, fields: &Fields) {
+    fn record(&mut self, source: Origin, fields: &Fields, sites: &dyn Fn(&[String]) -> Site) {
         for (name, value) in fields {
-            self.children
-                .entry(name.clone())
-                .or_default()
-                .update(source, value);
+            self.children.entry(name.clone()).or_default().update(
+                source,
+                value,
+                &mut vec![name.clone()],
+                sites,
+            );
         }
     }
 
@@ -209,21 +336,50 @@ impl Origins {
         }
     }
 
-    fn update(&mut self, source: Origin, value: &Value) {
-        self.source = source;
+    fn update(
+        &mut self,
+        source: Origin,
+        value: &Value,
+        path: &mut Vec<String>,
+        sites: &dyn Fn(&[String]) -> Site,
+    ) {
+        self.displace(source, sites(path));
         if let Value::Object(fields) = value {
-            self.record(source, fields);
+            for (name, field) in fields {
+                path.push(name.clone());
+                self.children
+                    .entry(name.clone())
+                    .or_default()
+                    .update(source, field, path, sites);
+                path.pop();
+            }
         } else {
             self.children.clear();
             if let Value::Array(items) = value {
                 for (index, item) in items.iter().enumerate() {
+                    path.push(index.to_string());
                     self.children
                         .entry(index.to_string())
                         .or_default()
-                        .update(source, item);
+                        .update(source, item, path, sites);
+                    path.pop();
                 }
             }
         }
+    }
+
+    /// Make `source` the current writer of this node, keeping the write
+    /// it displaced. A further write appends to the chain whatever
+    /// layer it comes from, so a future layer beyond the live four
+    /// rides the same record.
+    fn displace(&mut self, source: Origin, site: Site) {
+        if self.source != Origin::Default {
+            let previous = self.source;
+            let site = std::mem::take(&mut self.site);
+            self.shadowed.push((previous, site));
+        }
+        self.source = source;
+        self.site = site;
     }
 }
 
@@ -270,7 +426,35 @@ pub fn check_managed_shape(fields: &Fields) -> Result<(), Error> {
         .try_for_each(|(key, value)| fields::check_shape(Origin::Managed, key, value))
 }
 
+/// A copy of `fields` with the keys the section and shape whitelist
+/// refuses removed, so a reader of real files composes the rest instead
+/// of failing, together with the dotted paths of everything dropped
+/// (names only, no values), sorted. The keys the typed extraction drops
+/// carry no effective value, so their provenance is moot. A table that
+/// passes the whitelist but fails a policy validation still fails the
+/// resolve; this filter does not pre-decide policy.
+#[must_use]
+pub fn admitted_fields(fields: &Fields) -> (Fields, Vec<String>) {
+    fields::admitted(fields)
+}
+
 impl Layers {
+    /// The physical site of the layer `source`'s value at `path`: the
+    /// file and line for a file-backed layer, the derived variable name
+    /// for the environment, and nothing for a default. A layer read
+    /// without its file records a bare [`Site::Default`].
+    fn site(&self, source: Origin, path: &[String]) -> Site {
+        match source {
+            Origin::Default => Site::Default,
+            Origin::Environment => Site::Variable {
+                name: env_variable_name(&path.iter().map(String::as_str).collect::<Vec<_>>()),
+            },
+            Origin::User => file_site(self.user_file.as_ref(), path),
+            Origin::Managed => file_site(self.managed_file.as_ref(), path),
+            Origin::Project => file_site(self.project_file.as_ref(), path),
+        }
+    }
+
     /// Resolve in native precedence order with one snapshot of process
     /// overrides. The host supplies its registered and overridable provider
     /// IDs for the same cross-reference checks used at startup.
@@ -293,7 +477,28 @@ impl Layers {
         {
             return Err(Error::Project);
         }
-        self.compose(&self.filtered_project, environment, builtin, overridable)
+        self.resolve_project(&self.filtered_project, environment, builtin, overridable)
+    }
+
+    /// Resolve with the project layer passed in, already trust-filtered
+    /// and key-checked: the admitted projection a review composes.
+    /// [`Self::resolve`] keeps the safe-only default and refuses project
+    /// data beyond its closed list; this entry point is for callers that
+    /// run the trust decision themselves.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unsupported fields, policy violations, wider allowlists,
+    /// malformed inputs and invalid effective settings, exactly like
+    /// [`Self::resolve`].
+    pub fn resolve_project(
+        &self,
+        project: &Fields,
+        environment: &Environment,
+        builtin: &[&str],
+        overridable: &[&str],
+    ) -> Result<Resolved, Error> {
+        self.compose(project, environment, builtin, overridable)
             .map(|(resolved, _)| resolved)
     }
 
@@ -371,7 +576,8 @@ impl Layers {
             if source != Origin::Environment {
                 config = config.merge(Serialized::defaults(fields));
             }
-            origins.record(source, fields);
+            let sites = |path: &[String]| self.site(source, path);
+            origins.record(source, fields, &sites);
         }
 
         let extract = |figment: &Figment| -> Result<Config, Error> {
@@ -402,13 +608,13 @@ impl Layers {
                     retain_disabled(base, name);
                 }
                 if let Some(index) = retain_disabled(&mut effective, name) {
-                    let plugins = origins.children.entry("plugins".into()).or_default();
-                    let disabled = plugins.children.entry("disabled".into()).or_default();
-                    disabled
-                        .children
-                        .entry(index.to_string())
-                        .or_default()
-                        .source = source;
+                    let path = [
+                        "plugins".to_owned(),
+                        "disabled".to_owned(),
+                        index.to_string(),
+                    ];
+                    let site = self.site(source, &path);
+                    disabled_index(&mut origins, index).displace(source, site);
                 }
             }
         }
@@ -422,6 +628,32 @@ impl Layers {
             },
             without,
         ))
+    }
+}
+
+/// The provenance node of one `plugins.disabled` list entry, so a
+/// unioned entry carries the layer that disabled it.
+fn disabled_index(origins: &mut Origins, index: usize) -> &mut Origins {
+    let plugins = origins.children.entry("plugins".into()).or_default();
+    let disabled = plugins.children.entry("disabled".into()).or_default();
+    disabled.children.entry(index.to_string()).or_default()
+}
+
+/// The site of a file-backed layer's value: the file's path and, when
+/// the layer's line map names the path, its 1-based line. A value
+/// inside a plain array has no key of its own, so the nearest declared
+/// ancestor names its line.
+fn file_site(file: Option<&LayerFile>, path: &[String]) -> Site {
+    let Some(file) = file else {
+        return Site::Default;
+    };
+    let line = (0..=path.len())
+        .rev()
+        .find_map(|end| file.lines.get(&path[..end].join(".")))
+        .copied();
+    Site::File {
+        path: file.path.to_string_lossy().into_owned(),
+        line,
     }
 }
 

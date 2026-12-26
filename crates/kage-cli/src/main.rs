@@ -37,6 +37,7 @@ mod acp_glue;
 mod agents;
 mod auth;
 mod chatgpt;
+mod config_cmd;
 mod config_watch;
 mod custom_models;
 mod doctor;
@@ -365,6 +366,16 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: ModelsAction,
     },
+    /// Inspect the composed configuration: the effective settings and
+    /// the layer, file line or environment variable each value came
+    /// from. Hidden while this diagnostic is not yet documented for
+    /// regular use.
+    #[command(hide = true)]
+    Config {
+        /// Config sub-action.
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
     /// Manage plugins: list them, install and update packages from the
     /// plugin registry (kura unless `[plugins] registry` names
     /// another), grant capabilities, and turn plugins on or off.
@@ -505,6 +516,20 @@ pub(crate) enum ModelsAction {
         /// its list in the cache, so `--save` writes that instead.
         #[arg(long)]
         save: bool,
+    },
+}
+
+/// Sub-actions of `kage config`.
+#[derive(Subcommand, Debug)]
+pub(crate) enum ConfigAction {
+    /// Print the effective settings with their provenance: the layer,
+    /// and within it the file and line or the environment variable,
+    /// each value came from, plus the values it displaced. Secrets are
+    /// redacted. With a dotted path, only that subtree.
+    Explain {
+        /// Explain only the value at this dotted path, such as
+        /// `ui.mouse` or `providers.custom.local`.
+        path: Option<String>,
     },
 }
 
@@ -736,6 +761,7 @@ pub(crate) fn run_subcommand(command: Command, standalone: bool, flags: SessionF
             ),
         },
         Command::Plugin { action } => plugin_cmd::run(action),
+        Command::Config { action } => config_cmd::run(action),
         Command::Host { action } => {
             if matches!(action, HostAction::Run { .. }) {
                 config_error().unwrap_or_else(|| run_host(&action))

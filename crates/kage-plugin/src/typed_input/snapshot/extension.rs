@@ -124,6 +124,65 @@ pub struct Registration {
     /// descriptor. The host chains them onto the `resources_discover`
     /// result in load order.
     pub resources: crate::events::DiscoveryEntries,
+    /// Declared settings fields by name, joined from the descriptor.
+    /// The host validates values against these shapes before it hands
+    /// them to the package.
+    pub settings: BTreeMap<String, SettingField>,
+}
+
+/// The value kinds one declared settings field accepts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingKind {
+    /// A boolean.
+    Bool,
+    /// A signed integer.
+    Int,
+    /// A finite number.
+    Float,
+    /// A string.
+    Str,
+    /// One of the declared strings.
+    Choice,
+}
+
+/// One declared settings field of a package, read from the descriptor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettingField {
+    /// The kind of value the field accepts.
+    pub kind: SettingKind,
+    /// Accepted strings for [`SettingKind::Choice`], empty otherwise.
+    pub values: Vec<String>,
+}
+
+impl SettingField {
+    /// Whether `value` fits the declared kind.
+    #[must_use]
+    pub fn accepts(&self, value: &stav::Value) -> bool {
+        match self.kind {
+            SettingKind::Bool => matches!(value, stav::Value::Bool(_)),
+            SettingKind::Int => matches!(value, stav::Value::Int(_)),
+            SettingKind::Float => matches!(value, stav::Value::Float(_) | stav::Value::Int(_)),
+            SettingKind::Str => matches!(value, stav::Value::Str(_)),
+            SettingKind::Choice => {
+                matches!(value, stav::Value::Str(s) if self.values.contains(s))
+            }
+        }
+    }
+
+    /// What the field accepts, as used in error messages.
+    #[must_use]
+    pub fn expected(&self) -> String {
+        match self.kind {
+            SettingKind::Bool => "a boolean".to_owned(),
+            SettingKind::Int => "an integer".to_owned(),
+            SettingKind::Float => "a number".to_owned(),
+            SettingKind::Str => "a string".to_owned(),
+            SettingKind::Choice => {
+                let quoted: Vec<String> = self.values.iter().map(|v| format!("\"{v}\"")).collect();
+                format!("one of {}", quoted.join(", "))
+            }
+        }
+    }
 }
 
 /// Validate every document from the same captured bytes. Native command
@@ -197,9 +256,11 @@ fn prepare(
             hooks: Vec::new(),
         },
         resources: crate::events::DiscoveryEntries::default(),
+        settings: BTreeMap::new(),
     };
     registration.handlers(&value, &program, reserved)?;
     registration.join_declarations(&descriptor_value)?;
+    registration.settings = settings_shape(&descriptor_value)?;
     registration
         .hooks
         .check()
@@ -305,6 +366,55 @@ fn requests(descriptor: &Value) -> Result<BTreeSet<Capability>, InputError> {
         }
     }
     Ok(capabilities)
+}
+
+/// Read the declared settings fields from the descriptor. The field
+/// names and their kinds stay literal, so the host can validate values
+/// before it hands them to the package.
+fn settings_shape(descriptor: &Value) -> Result<BTreeMap<String, SettingField>, InputError> {
+    let Some(Value::Map(entries)) = descriptor.get("settings") else {
+        return Ok(BTreeMap::new());
+    };
+    let mut settings = BTreeMap::new();
+    for (name, value) in entries {
+        let Value::Struct { fields, .. } = value else {
+            return Err(invalid("descriptor-settings"));
+        };
+        let kind = match fields.iter().find(|(key, _)| key == "kind") {
+            Some((_, Value::Str(kind))) => kind.clone(),
+            _ => return Err(invalid("descriptor-setting-kind")),
+        };
+        let mut values = Vec::new();
+        for (key, value) in fields {
+            if key != "values" {
+                continue;
+            }
+            let Value::List(list) = value else {
+                return Err(invalid("descriptor-setting-choice"));
+            };
+            for item in list {
+                match item {
+                    Value::Str(text) => values.push(text.clone()),
+                    _ => return Err(invalid("descriptor-setting-choice")),
+                }
+            }
+        }
+        let kind = match kind.as_str() {
+            "bool" => SettingKind::Bool,
+            "int" => SettingKind::Int,
+            "float" => SettingKind::Float,
+            "string" => SettingKind::Str,
+            "choice" => {
+                if values.is_empty() {
+                    return Err(invalid("descriptor-setting-choice"));
+                }
+                SettingKind::Choice
+            }
+            _ => return Err(invalid("descriptor-setting-kind")),
+        };
+        settings.insert(name.clone(), SettingField { kind, values });
+    }
+    Ok(settings)
 }
 
 /// Keep registrations literal. Computed maps, loops and merge strengths

@@ -5,7 +5,7 @@ use kage_core::options::{OptionSource, OptionStore, OptionValue};
 use kage_core::sync::lock;
 
 use crate::highlight::FakeThemes;
-use crate::{PluginRuntime, SharedOptions};
+use crate::{PluginRuntime, SharedOptions, TypedOptions};
 
 fn runtime(store: &SharedOptions) -> PluginRuntime {
     PluginRuntime::builder()
@@ -156,4 +156,59 @@ fn an_option_set_handler_that_loops_is_capped() {
     .unwrap();
     let sets = lock(&store).take_changes().len();
     assert!((2..=17).contains(&sets), "{sets} sets");
+}
+
+fn typed(store: &SharedOptions) -> TypedOptions {
+    TypedOptions::new(Arc::clone(store), Some(Arc::new(FakeThemes)))
+}
+
+#[test]
+fn a_typed_set_validates_and_records_the_typed_source() {
+    let store = SharedOptions::default();
+    let typed = typed(&store);
+    let change = typed.set("input_max_lines", OptionValue::Int(12)).unwrap();
+    assert_eq!(change.new, OptionValue::Int(12));
+    assert_eq!(change.source, OptionSource::Typed);
+    let (value, source) = typed.get("input_max_lines").unwrap();
+    assert_eq!(value, OptionValue::Int(12));
+    assert_eq!(source, OptionSource::Typed);
+    assert_eq!(lock(&store).take_changes().len(), 1);
+}
+
+#[test]
+fn typed_refusals_name_what_is_valid() {
+    let store = SharedOptions::default();
+    let typed = typed(&store);
+    let error = typed.get("nope").unwrap_err().to_string();
+    assert!(
+        error.contains("theme, theme_dark, theme_light, mouse"),
+        "{error}"
+    );
+    let error = typed
+        .set("editor", OptionValue::Str("emacs".into()))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("\"vim\", \"modeless\""), "{error}");
+    let error = typed
+        .set("theme", OptionValue::Str("nope".into()))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("\"default\", \"tokyo-night\""), "{error}");
+    assert!(lock(&store).take_changes().is_empty());
+}
+
+#[test]
+fn a_typed_read_sees_the_host_resolution() {
+    let mut cfg = Config::default();
+    cfg.ui.editor = EditorMode::Vim;
+    let (store, errors) = OptionStore::from_config(&cfg);
+    assert!(errors.is_empty());
+    let store = Arc::new(Mutex::new(store));
+    let typed = typed(&store);
+    let (value, source) = typed.get("editor").unwrap();
+    assert_eq!(value, OptionValue::Str("vim".into()));
+    assert_eq!(source, OptionSource::Toml);
+    let (value, source) = typed.get("mouse").unwrap();
+    assert_eq!(value, OptionValue::Bool(true));
+    assert_eq!(source, OptionSource::Default);
 }

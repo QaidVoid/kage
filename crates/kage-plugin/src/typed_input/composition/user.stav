@@ -1,0 +1,6 @@
+struct Root {
+    components: Map<Str, ComponentRule> = {} block component
+    presets: Map<Str, Preset> = {} block preset
+    modes: Map<Str, ModeBinding> = {} block mode
+    packages: Map<Str, Map<Str, Data>> = {}
+}

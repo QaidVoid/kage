@@ -1069,3 +1069,61 @@ fn a_declared_transform_hook_runs_on_the_prepared_program() {
         .unwrap();
     assert_eq!(result.to_canonical_json().unwrap(), "\"base!\"");
 }
+
+#[test]
+fn declared_settings_join_into_the_registration_with_their_kinds() {
+    let mut files = example(false);
+    files[0].1 = files[0].1.replace(
+        "api = 1",
+        r#"api = 1
+settings = {
+  verbose = { kind = "bool" }
+  depth = { kind = "int" }
+  weight = { kind = "float" }
+  label = { kind = "string" }
+  flavor = { kind = "choice", values = ["mint", "plain"] }
+}
+"#,
+    );
+    let registration = verify(&files, BOTH).unwrap();
+    let verbose = registration.settings.get("verbose").unwrap();
+    assert_eq!(verbose.kind, SettingKind::Bool);
+    assert!(verbose.accepts(&Value::Bool(true)));
+    assert!(!verbose.accepts(&Value::Int(1)));
+    assert_eq!(verbose.expected(), "a boolean");
+    let depth = registration.settings.get("depth").unwrap();
+    assert!(depth.accepts(&Value::Int(3)));
+    assert!(!depth.accepts(&Value::Float(3.0)));
+    assert_eq!(depth.expected(), "an integer");
+    let weight = registration.settings.get("weight").unwrap();
+    assert!(weight.accepts(&Value::Float(0.5)));
+    assert!(weight.accepts(&Value::Int(1)));
+    assert_eq!(weight.expected(), "a number");
+    let label = registration.settings.get("label").unwrap();
+    assert!(label.accepts(&Value::Str("ok".into())));
+    assert!(!label.accepts(&Value::Bool(false)));
+    let flavor = registration.settings.get("flavor").unwrap();
+    assert!(flavor.accepts(&Value::Str("mint".into())));
+    assert!(!flavor.accepts(&Value::Str("vanilla".into())));
+    assert_eq!(flavor.expected(), "one of \"mint\", \"plain\"");
+}
+
+#[test]
+fn unknown_setting_kinds_and_empty_choices_are_refused() {
+    for (_old, new, code) in [
+        (
+            "settings = { depth = { kind = \"int\" } }",
+            "settings = { depth = { kind = \"numeric\" } }",
+            "descriptor-setting-kind",
+        ),
+        (
+            "settings = { flavor = { kind = \"choice\" } }",
+            "settings = { flavor = { kind = \"choice\", values = [] } }",
+            "descriptor-setting-choice",
+        ),
+    ] {
+        let mut files = example(false);
+        files[0].1 = files[0].1.replace("api = 1", &format!("api = 1\n{new}\n"));
+        assert_eq!(verify(&files, BOTH).err().unwrap().code, code, "{new}");
+    }
+}

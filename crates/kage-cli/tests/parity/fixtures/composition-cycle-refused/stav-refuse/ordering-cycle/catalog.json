@@ -1,0 +1,6 @@
+{
+  "components": [
+    { "id": "tool:one" },
+    { "id": "tool:two" }
+  ]
+}

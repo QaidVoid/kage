@@ -6,6 +6,7 @@
 //! use, and drives the rehearsal entry points for the keys, events and
 //! refusals the manifest asks about.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,11 +16,16 @@ use kage_core::SessionId;
 use kage_core::keymap::{Mode, parse_keys};
 use kage_plugin::coalesce::{DeltaCoalescer, coalesce_by_key};
 use kage_plugin::registry::{ArgsError, CheckError, Client, DEFAULT_LEADER, KeySource, Registry};
+use kage_plugin::typed_input::composition::{self as plugin_composition, Roots};
 use kage_plugin::typed_input::extension::dispatch::{Dispatcher, Request};
 use kage_plugin::typed_input::extension::{ConsentV1, Prepared, Proposal, inspect};
 use serde::{Deserialize, Serialize};
 use stav::CancelToken;
 
+use crate::composition::{
+    CatalogFacts, ComponentFacts, CompositionGenerations, Layer, Origin, PackageShapes, Rule,
+    SettingKind, SettingShape, SwitchRefusal,
+};
 use crate::manifest::{self, Case};
 use crate::rehearsal::{self, KeyRoute, host_registry};
 
@@ -68,6 +74,13 @@ pub struct StavOutcome {
     /// case names hook fires.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fires: Vec<serde_json::Value>,
+    /// Typed option audit rows, when the case names option steps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<serde_json::Value>,
+    /// The composition generations the leg served, one per stage, when
+    /// the case carries a composition document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generations: Vec<serde_json::Value>,
 }
 
 /// The load order: the extra packages first, then the case package,
@@ -108,6 +121,7 @@ fn materialize_load_order(
 ///
 /// Returns a case-named error for any materialization, check, dispatch
 /// or delivery failure the case did not ask to observe.
+#[allow(clippy::too_many_lines)]
 pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
     let case_name = case.name.as_str();
     let dir = tempfile::tempdir().map_err(|e| format!("case {case_name}: tempdir: {e}"))?;
@@ -122,7 +136,14 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
             tempfile::tempdir().map_err(|e| format!("case {case_name}: tempdir: {e}"))?;
         let refuse_root = refuse_dir.path().join(&case.owner);
         copy_tree(&manifest::refuse_root(case).join(variant), &refuse_root)?;
-        refusals.push(refused_code(case, &refuse_root, variant)?);
+        let source = manifest::refuse_root(case).join(variant);
+        let composition = source.join("kage.composition.stav").is_file()
+            || source.join(".kage/kage.composition.stav").is_file();
+        refusals.push(if composition {
+            composition_refused_code(case, variant, &refuse_root)?
+        } else {
+            refused_code(case, &refuse_root, variant)?
+        });
     }
 
     // Prepare the load order twice: once owned for the dispatcher, once
@@ -215,6 +236,19 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
         fires.extend(run_queued(case, &mut hooks, &hook_layers)?);
     }
 
+    // The typed option audit runs its own store: the case relation
+    // holds the frozen rows of both legs against each other.
+    let options = if case.options.is_empty() {
+        Vec::new()
+    } else {
+        crate::options::audit(case)?
+    };
+
+    // The composition stages are recorded separately from the fires:
+    // the stages describe the plan the case served, and the engine
+    // unit test pins the in-flight retirement across the switch.
+    let generations = run_composition(case)?;
+
     Ok(StavOutcome {
         proposals: proposals.iter().map(|p| p.text.clone()).collect(),
         routes: capture_routes(case, &registry)?,
@@ -225,6 +259,8 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
         actions: capture_actions(case, &registry),
         bindings: capture_bindings(case, &registry),
         fires,
+        options,
+        generations,
     })
 }
 
@@ -966,4 +1002,278 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
 #[must_use]
 fn package_fixture_dir(case: &Case) -> PathBuf {
     manifest::fixture_dir(case).join("stav")
+}
+
+/// The composition roots of one directory: both layers read the same
+/// root, and a missing document simply contributes nothing.
+fn composition_roots(dir: &Path) -> Roots<'_> {
+    Roots {
+        user: Some(dir),
+        project: Some(dir),
+    }
+}
+
+/// One component entry of the frozen catalog facts file.
+#[derive(Deserialize)]
+struct FactsEntry {
+    id: String,
+    #[serde(default)]
+    requires: Vec<String>,
+    #[serde(default)]
+    owns: Vec<String>,
+    #[serde(default)]
+    protected: bool,
+}
+
+/// The frozen catalog facts file the composition check reads.
+#[derive(Deserialize)]
+struct FactsFile {
+    components: Vec<FactsEntry>,
+}
+
+/// One declared settings shape of the package shapes file.
+#[derive(Deserialize)]
+struct ShapeEntry {
+    kind: String,
+    #[serde(default)]
+    values: Vec<String>,
+}
+
+/// The vendored kind one shape kind name carries.
+fn shape_kind(name: &str) -> Result<SettingKind, String> {
+    match name {
+        "bool" => Ok(SettingKind::Bool),
+        "int" => Ok(SettingKind::Int),
+        "float" => Ok(SettingKind::Float),
+        "string" => Ok(SettingKind::Str),
+        "choice" => Ok(SettingKind::Choice),
+        other => Err(format!("unknown setting kind {other}")),
+    }
+}
+
+/// The catalog facts of `case`: its own snapshot when the composition
+/// directory carries one, else the frozen global snapshot.
+fn catalog_facts(case: &Case, dir: &Path) -> Result<CatalogFacts, String> {
+    let local = dir.join("catalog.json");
+    let path = if local.is_file() {
+        local
+    } else {
+        manifest::fixtures_root()
+            .join("composition")
+            .join("catalog.json")
+    };
+    let text = fs::read_to_string(&path)
+        .map_err(|e| format!("case {}: {}: {e}", case.name, path.display()))?;
+    let file: FactsFile = serde_json::from_str(&text)
+        .map_err(|e| format!("case {}: {}: {e}", case.name, path.display()))?;
+    Ok(CatalogFacts {
+        components: file
+            .components
+            .into_iter()
+            .map(|entry| ComponentFacts {
+                id: entry.id,
+                requires: entry.requires,
+                owns: entry.owns,
+                protected: entry.protected,
+            })
+            .collect(),
+    })
+}
+
+/// The declared package settings shapes of the composition directory,
+/// empty when it declares none.
+fn package_shapes(case: &Case, dir: &Path) -> Result<PackageShapes, String> {
+    let path = dir.join("packages.json");
+    if !path.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|e| format!("case {}: {}: {e}", case.name, path.display()))?;
+    let file: BTreeMap<String, BTreeMap<String, ShapeEntry>> = serde_json::from_str(&text)
+        .map_err(|e| format!("case {}: {}: {e}", case.name, path.display()))?;
+    let mut shapes = BTreeMap::new();
+    for (name, fields) in file {
+        let mut declared = BTreeMap::new();
+        for (field, entry) in fields {
+            declared.insert(
+                field,
+                SettingShape {
+                    kind: shape_kind(&entry.kind)?,
+                    values: entry.values,
+                },
+            );
+        }
+        shapes.insert(name, declared);
+    }
+    Ok(shapes)
+}
+
+/// The settings map one decoded JSON object carries.
+fn settings_map(value: &serde_json::Value) -> BTreeMap<String, serde_json::Value> {
+    value
+        .as_object()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The vendored rule of one decoded component instruction.
+fn rule_of(rule: &plugin_composition::ComponentRule) -> Rule {
+    Rule {
+        enable: rule.enable,
+        after: rule.after.clone(),
+        settings: settings_map(&rule.settings),
+    }
+}
+
+/// The vendored layer of one decoded composition document.
+fn layer_of(origin: Origin, doc: &plugin_composition::Doc) -> Layer {
+    let decoded = &doc.composition;
+    Layer {
+        origin,
+        revision: doc.revision,
+        locations: doc.locations.clone(),
+        components: decoded
+            .components
+            .iter()
+            .map(|(id, rule)| (id.clone(), rule_of(rule)))
+            .collect(),
+        presets: decoded
+            .presets
+            .iter()
+            .map(|(name, preset)| {
+                (
+                    name.clone(),
+                    crate::composition::Preset {
+                        base: preset.base.clone(),
+                        components: preset
+                            .components
+                            .iter()
+                            .map(|(id, rule)| (id.clone(), rule_of(rule)))
+                            .collect(),
+                    },
+                )
+            })
+            .collect(),
+        modes: decoded
+            .modes
+            .iter()
+            .map(|(name, binding)| (name.clone(), binding.preset.clone()))
+            .collect(),
+        packages: decoded
+            .packages
+            .iter()
+            .map(|(name, value)| (name.clone(), settings_map(value)))
+            .collect(),
+    }
+}
+
+/// The vendored layers of the decoded documents, user layer first.
+fn layers_of(documents: &plugin_composition::Documents) -> Vec<Layer> {
+    let mut out = Vec::new();
+    if let Some(doc) = &documents.user {
+        out.push(layer_of(Origin::User, doc));
+    }
+    if let Some(doc) = &documents.project {
+        out.push(layer_of(Origin::Project, doc));
+    }
+    out
+}
+
+/// The composition stage rows of `case`: the initial generation, then
+/// the switched generation when the case names a mode.
+fn run_composition(case: &Case) -> Result<Vec<serde_json::Value>, String> {
+    let dir = manifest::fixture_dir(case).join("composition");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let catalog = catalog_facts(case, &dir)?;
+    let shapes = package_shapes(case, &dir)?;
+    let documents = plugin_composition::resolve(&composition_roots(&dir))
+        .map_err(|e| format!("case {}: composition resolve: {e}", case.name))?;
+    let layers = layers_of(&documents);
+    let generations = CompositionGenerations::default();
+    let mut rows = vec![stage_row(
+        &generations,
+        &catalog,
+        &shapes,
+        &layers,
+        "",
+        "initial",
+    )];
+    if !case.switch_mode.is_empty() {
+        let layers = if case.composition_reload {
+            let reload = manifest::fixture_dir(case).join("composition-reload");
+            let documents = plugin_composition::resolve(&composition_roots(&reload))
+                .map_err(|e| format!("case {}: composition reload resolve: {e}", case.name))?;
+            layers_of(&documents)
+        } else {
+            layers
+        };
+        rows.push(stage_row(
+            &generations,
+            &catalog,
+            &shapes,
+            &layers,
+            &case.switch_mode,
+            "switched",
+        ));
+    }
+    Ok(rows)
+}
+
+/// One generation stage row: the stage, the mode, the generation id
+/// and its plan, or the sorted failure codes when the swap refused.
+#[allow(clippy::too_many_lines)]
+fn stage_row(
+    generations: &CompositionGenerations,
+    catalog: &CatalogFacts,
+    shapes: &PackageShapes,
+    layers: &[Layer],
+    mode: &str,
+    stage: &str,
+) -> serde_json::Value {
+    match generations.switch(catalog, shapes, layers, mode) {
+        Ok(generation) => serde_json::json!({
+            "stage": stage,
+            "mode": mode,
+            "generation": generation.id,
+            "order": generation.plan.order,
+            "component_settings": generation.plan.component_settings,
+            "packages": generation.plan.packages,
+        }),
+        Err(SwitchRefusal::Failed(failures)) => serde_json::json!({
+            "stage": stage,
+            "mode": mode,
+            "refused": failures.iter().map(|f| f.code).collect::<Vec<_>>(),
+        }),
+        Err(SwitchRefusal::Unchanged) => serde_json::json!({
+            "stage": stage,
+            "mode": mode,
+            "refused": ["composition-unchanged"],
+        }),
+    }
+}
+
+/// The refusal code one composition variant must produce: the first
+/// sorted code of the decode-and-check pipeline over the variant's
+/// composition documents, or `merged` when nothing refuses it.
+fn composition_refused_code(case: &Case, variant: &str, dir: &Path) -> Result<String, String> {
+    let catalog = catalog_facts(case, dir)?;
+    let shapes = package_shapes(case, dir)?;
+    let documents = plugin_composition::resolve(&composition_roots(dir)).map_err(|e| {
+        format!(
+            "case {}: refusal {variant}: composition resolve: {e}",
+            case.name
+        )
+    })?;
+    let layers = layers_of(&documents);
+    let failures = crate::composition::check(&catalog, &shapes, &layers, "");
+    Ok(failures
+        .first()
+        .map_or_else(|| "merged".to_owned(), |failure| failure.code.to_owned()))
 }

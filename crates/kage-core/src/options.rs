@@ -499,6 +499,9 @@ pub enum OptionSource {
     Lua,
     /// The TUI: a command or the settings dialog.
     Runtime,
+    /// The typed settings surface: a checked composition, package
+    /// settings or the typed write the host exposes to them.
+    Typed,
 }
 
 impl OptionSource {
@@ -510,6 +513,7 @@ impl OptionSource {
             Self::Toml => "toml",
             Self::Lua => "lua",
             Self::Runtime => "runtime",
+            Self::Typed => "typed",
         }
     }
 }

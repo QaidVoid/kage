@@ -1,0 +1,1 @@
+component "tool:find" { enable = true }

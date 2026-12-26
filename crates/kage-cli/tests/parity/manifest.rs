@@ -4,7 +4,7 @@
 //! case is marked skipped, and when a fixture directory carries no
 //! manifest row.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -141,6 +141,51 @@ pub struct Case {
     /// thread until that plugin's `done` flag clears.
     #[serde(default)]
     pub settle_plugin: String,
+    /// Typed option steps both legs audit, in order. The Stav leg runs
+    /// them through the typed options facade; the Lua leg runs the
+    /// same steps through `kage.api.option_get` and
+    /// `kage.api.option_set`.
+    #[serde(default)]
+    pub options: Vec<OptionStep>,
+    /// Option values both legs preload from the configuration origin
+    /// before the audit steps run.
+    #[serde(default)]
+    pub options_seed: Vec<SeedValue>,
+    /// Plugin configuration slices the Lua leg seeds, keyed by plugin
+    /// name. Each plugin's `kage.plugin_config()` returns only its own
+    /// slice.
+    #[serde(default)]
+    pub plugin_config: BTreeMap<String, serde_json::Value>,
+    /// The mode the Stav leg switches the composition to between the
+    /// first hook fire and the rest. Empty runs no switch.
+    #[serde(default)]
+    pub switch_mode: String,
+    /// Whether the Stav leg reloads the composition documents from
+    /// `composition-reload/` before the switch.
+    #[serde(default)]
+    pub composition_reload: bool,
+}
+
+/// One typed option audit step.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct OptionStep {
+    /// `get`, `set` or `refused`: the audit reads, writes, or expects
+    /// the write to be refused naming what is valid.
+    pub op: String,
+    /// The option name the step addresses.
+    pub name: String,
+    /// The value `set` and `refused` write. `get` carries none.
+    #[serde(default)]
+    pub value: Option<serde_json::Value>,
+}
+
+/// One option value preloaded from the configuration origin.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SeedValue {
+    /// The option name to preload.
+    pub name: String,
+    /// The value to preload.
+    pub value: serde_json::Value,
 }
 
 /// One message's delta batches: the id the deltas belong to and the
@@ -252,6 +297,10 @@ pub struct Manifest {
     /// One row per case.
     pub cases: Vec<Case>,
 }
+
+/// The fixture subdirectory that carries the frozen composition
+/// snapshot the check reads, not a case directory.
+pub const COMPOSITION_SNAPSHOT: &str = "composition";
 
 /// Absolute path of the fixture root.
 #[must_use]
@@ -412,6 +461,9 @@ pub fn enumeration_failures(manifest: &Manifest, goldens: bool) -> Vec<String> {
         }
     }
     for dir in fixture_dirs() {
+        if dir == COMPOSITION_SNAPSHOT {
+            continue;
+        }
         if !rows.contains(&dir) {
             out.push(format!("fixture directory {dir} has no manifest row"));
         }

@@ -20,6 +20,26 @@ mod bus;
     )
 )]
 pub(crate) mod component_catalog;
+/// The pure composition layer check. Nothing at startup reads it, so
+/// only tests reach it until a later task cuts over.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "only tests reach the composition check until cutover"
+    )
+)]
+pub(crate) mod composition;
+/// The plain-data catalog view the composition check reads, with the
+/// frozen snapshot the harness compares with.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "only the composition check tests read the catalog facts until cutover"
+    )
+)]
+pub(crate) mod composition_catalog;
 mod cost;
 mod edit_image_tool;
 #[cfg(test)]

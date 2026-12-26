@@ -3,6 +3,7 @@
 //! Lua oracle; the comparison logic only ever reads frozen expectations
 //! and live outcomes, never a fixture source.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -239,6 +240,16 @@ pub fn stav_failures(case_name: &str, live: &StavOutcome, frozen: &StavOutcome) 
             "case {case_name}: stav hook fires drifted from the golden"
         ));
     }
+    if !frozen.options.is_empty() && live.options != frozen.options {
+        out.push(format!(
+            "case {case_name}: stav option audits drifted from the golden"
+        ));
+    }
+    if !frozen.generations.is_empty() && live.generations != frozen.generations {
+        out.push(format!(
+            "case {case_name}: stav composition generations drifted from the golden"
+        ));
+    }
     out
 }
 
@@ -372,6 +383,12 @@ pub fn relation_check(case: &Case, golden: &Golden) -> Vec<String> {
         "hook-delta-coalesce" => hook_delta_coalesce(case, golden),
         "hook-notify-coalesce" => hook_notify_coalesce(case, golden),
         "hook-resources-declared" => hook_resources_declared(case, golden),
+        "the-option-audits-agree" => the_option_audits_agree(case, golden),
+        "the-package-settings-are-isolated" => the_package_settings_are_isolated(case, golden),
+        "a-mode-switch-serves-its-own-generation" => {
+            a_mode_switch_serves_its_own_generation(case, golden)
+        }
+        "the-composition-refusals-match" => the_composition_refusals_match(case, golden),
         other => vec![format!(
             "case {}: the manifest names the unknown relation {other}",
             case.name
@@ -1222,6 +1239,241 @@ fn row_shape(row: &serde_json::Value) -> Option<(String, String, serde_json::Val
 #[must_use]
 fn hook_local(id: &str) -> &str {
     id.rsplit('.').next().unwrap_or(id)
+}
+
+/// Pair the typed option audit of the stav leg with the lua audit of
+/// the same steps, comparing every row except the source label.
+#[must_use]
+fn the_option_audits_agree(_case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    let lua_rows = golden
+        .lua
+        .structured
+        .get("rows")
+        .and_then(serde_json::Value::as_array);
+    let Some(lua_rows) = lua_rows else {
+        out.push(format!(
+            "case {case_name}: the lua side kept no option rows"
+        ));
+        return out;
+    };
+    if lua_rows.len() != golden.stav.options.len() {
+        out.push(format!(
+            "case {case_name}: {} lua rows against {} stav rows",
+            lua_rows.len(),
+            golden.stav.options.len()
+        ));
+        return out;
+    }
+    for (index, (lua_row, stav_row)) in lua_rows.iter().zip(golden.stav.options.iter()).enumerate()
+    {
+        if string_of(lua_row, "step").as_deref() != string_of(stav_row, "step").as_deref() {
+            out.push(format!(
+                "case {case_name}: row {index} disagrees on the step"
+            ));
+            continue;
+        }
+        if string_of(lua_row, "name").as_deref() != string_of(stav_row, "name").as_deref() {
+            out.push(format!(
+                "case {case_name}: row {index} disagrees on the option"
+            ));
+            continue;
+        }
+        if string_of(stav_row, "step").as_deref() == Some("refused") {
+            let (Some(lua_refusal), Some(stav_refusal)) = (
+                string_of(lua_row, "refusal"),
+                string_of(stav_row, "refusal"),
+            ) else {
+                out.push(format!(
+                    "case {case_name}: row {index} keeps no refusal text"
+                ));
+                continue;
+            };
+            if !lua_refusal.contains(stav_refusal.as_str()) {
+                out.push(format!(
+                    "case {case_name}: row {index} does not name {stav_refusal}"
+                ));
+            }
+            continue;
+        }
+        if lua_row.get("value") != stav_row.get("value") {
+            out.push(format!(
+                "case {case_name}: row {index} stores a different value"
+            ));
+        }
+    }
+    out
+}
+
+/// Pair the planned package settings of the stav leg with the lua
+/// notices the same settings produced, and require no field to leak
+/// between packages.
+#[must_use]
+fn the_package_settings_are_isolated(_case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    let Some(row) = golden.stav.generations.first() else {
+        out.push(format!(
+            "case {case_name}: the stav side planned no generation"
+        ));
+        return out;
+    };
+    let Some(planned) = row.get("packages").and_then(serde_json::Value::as_object) else {
+        out.push(format!("case {case_name}: the stav plan names no packages"));
+        return out;
+    };
+    if golden.lua.fires.len() != 1 || golden.stav.fires.len() != 1 {
+        out.push(format!(
+            "case {case_name}: the isolation case pairs one fire"
+        ));
+        return out;
+    }
+    let notices = fire_names(&golden.lua.fires[0], "notifies");
+    if notices.len() != planned.len() {
+        out.push(format!(
+            "case {case_name}: {} lua notices against {} planned packages",
+            notices.len(),
+            planned.len()
+        ));
+        return out;
+    }
+    let mut owners = BTreeMap::new();
+    for notice in &notices {
+        let Some((name, fields)) = notice.split_once(' ') else {
+            out.push(format!(
+                "case {case_name}: the notice {notice:?} names no fields"
+            ));
+            continue;
+        };
+        let fields: Vec<&str> = fields.split(", ").collect();
+        let Some(shape) = planned.get(name).and_then(serde_json::Value::as_object) else {
+            out.push(format!(
+                "case {case_name}: the lua side named the unknown package {name}"
+            ));
+            continue;
+        };
+        let planned_fields: Vec<&str> = shape.keys().map(String::as_str).collect();
+        if fields != planned_fields {
+            out.push(format!(
+                "case {case_name}: package {name} saw {fields:?} against {planned_fields:?}"
+            ));
+        }
+        for field in fields {
+            if owners.insert(field, name).is_some() {
+                out.push(format!(
+                    "case {case_name}: the field {field} leaked between packages"
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Require the switched stage to serve its own generation while the
+/// fired hooks stay pinned to the generation that answered them.
+#[must_use]
+fn a_mode_switch_serves_its_own_generation(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    let stage = |name: &str| {
+        golden
+            .stav
+            .generations
+            .iter()
+            .find(|row| string_of(row, "stage").as_deref() == Some(name))
+    };
+    let (Some(initial), Some(switched)) = (stage("initial"), stage("switched")) else {
+        out.push(format!(
+            "case {case_name}: the switch case freezes both stages"
+        ));
+        return out;
+    };
+    let generation_of =
+        |row: &serde_json::Value| row.get("generation").and_then(serde_json::Value::as_u64);
+    let (Some(first), Some(second)) = (generation_of(initial), generation_of(switched)) else {
+        out.push(format!(
+            "case {case_name}: the stages carry no generation ids"
+        ));
+        return out;
+    };
+    if first == second {
+        out.push(format!(
+            "case {case_name}: the switch reused generation {first}"
+        ));
+    }
+    if string_of(switched, "mode").is_none_or(|mode| mode.is_empty()) {
+        out.push(format!("case {case_name}: the switch activated no mode"));
+    }
+    let initial_order = fire_names(initial, "order");
+    let switched_order = fire_names(switched, "order");
+    if initial_order.is_empty() || initial_order == switched_order {
+        out.push(format!("case {case_name}: the switch changed no order"));
+    }
+    if golden.stav.fires.len() != case.hook_fires.len() {
+        out.push(format!(
+            "case {case_name}: {} fires against {} planned fires",
+            golden.stav.fires.len(),
+            case.hook_fires.len()
+        ));
+    }
+    out
+}
+
+/// Hold the refusal codes the stav leg observed against the pieces the
+/// lua fixture froze: same count, same order, every piece a
+/// composition refusal code.
+#[must_use]
+fn the_composition_refusals_match(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = case.name.as_str();
+    let mut out = Vec::new();
+    let pieces: Option<Vec<String>> = golden
+        .lua
+        .structured
+        .get("pieces")
+        .and_then(serde_json::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    let Some(pieces) = pieces else {
+        out.push(format!(
+            "case {case_name}: the lua side froze no refusal pieces"
+        ));
+        return out;
+    };
+    if pieces.len() != golden.stav.refusals.len() {
+        out.push(format!(
+            "case {case_name}: {} frozen pieces against {} observed refusals",
+            pieces.len(),
+            golden.stav.refusals.len()
+        ));
+        return out;
+    }
+    for (index, (piece, code)) in pieces.iter().zip(&golden.stav.refusals).enumerate() {
+        if piece != code {
+            out.push(format!(
+                "case {case_name}: refusal {index} froze {piece} against {code}"
+            ));
+        }
+        if !piece.starts_with("composition-") {
+            out.push(format!(
+                "case {case_name}: refusal {index} {piece} is not a composition refusal"
+            ));
+        }
+    }
+    out
+}
+
+/// The string of one frozen row field.
+#[must_use]
+fn string_of(row: &serde_json::Value, key: &str) -> Option<String> {
+    row.get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
 }
 
 /// The strings of one frozen fire row field.

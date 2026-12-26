@@ -115,7 +115,7 @@ pub use keymap::SharedKeymap;
 pub use lifecycle::{SharedCompactRequest, SharedUsage};
 pub use loader::{LoadReport, load_all, load_dir};
 pub use messages::{PendingMessage, PendingRole, SharedPendingMessages};
-pub use options::SharedOptions;
+pub use options::{SharedOptions, TypedOptions};
 pub use providers::LuaProvider;
 pub use runtime::{PluginRuntime, PluginRuntimeBuilder, SANDBOX_REMOVALS};
 pub use session_write::{SharedSessionEntries, SharedSwitchRequest, SwitchTarget};

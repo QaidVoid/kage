@@ -1,0 +1,117 @@
+{
+  "case": "composition-mode-switch-generations",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "value": "ok"
+    },
+    "notifies": [
+      "alpha",
+      "alpha"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "fires": [
+      {
+        "event": "color_scheme",
+        "before": 1,
+        "notifies": [
+          "alpha"
+        ],
+        "remaining": 1
+      },
+      {
+        "event": "color_scheme",
+        "before": 1,
+        "notifies": [
+          "alpha"
+        ],
+        "remaining": 1
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "fires": [
+      {
+        "event": "color_scheme",
+        "mode": "observe",
+        "ran": [
+          "comp-mode.alpha"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"name\":\"sunset\"}",
+        "notes": [
+          {
+            "owner": "comp-mode",
+            "text": "alpha"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      },
+      {
+        "event": "color_scheme",
+        "mode": "observe",
+        "ran": [
+          "comp-mode.alpha"
+        ],
+        "before": 1,
+        "remaining": 1,
+        "payload": "{\"name\":\"sunset\"}",
+        "notes": [
+          {
+            "owner": "comp-mode",
+            "text": "alpha"
+          }
+        ],
+        "changes": [],
+        "failures": []
+      }
+    ],
+    "generations": [
+      {
+        "stage": "initial",
+        "mode": "",
+        "generation": 1,
+        "order": [
+          "tool:read",
+          "tool:grep"
+        ],
+        "component_settings": {
+          "tool:grep": {},
+          "tool:read": {}
+        },
+        "packages": {}
+      },
+      {
+        "stage": "switched",
+        "mode": "plan",
+        "generation": 2,
+        "order": [
+          "tool:find",
+          "tool:read",
+          "tool:grep"
+        ],
+        "component_settings": {
+          "tool:find": {},
+          "tool:grep": {
+            "lines": 3
+          },
+          "tool:read": {}
+        },
+        "packages": {}
+      }
+    ]
+  }
+}

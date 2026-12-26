@@ -1,0 +1,5 @@
+struct Root {
+    components: Map<Str, ComponentRule> = {} block component
+    presets: Map<Str, Preset> = {} block preset
+    packages: Map<Str, Map<Str, Data>> = {}
+}

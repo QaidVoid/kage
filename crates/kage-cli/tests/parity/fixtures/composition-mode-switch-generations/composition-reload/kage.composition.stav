@@ -1,0 +1,6 @@
+component "tool:read" { enable = true }
+component "tool:grep" { after = "tool:read", settings = { lines = 3 } }
+mode "plan" { preset = "reader" }
+preset "reader" {
+  component "tool:find" { enable = true }
+}

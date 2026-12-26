@@ -1,0 +1,63 @@
+{
+  "case": "option-refusals-name-valid",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "25dd379265159620304cbc4c44681ad367ec0e6a",
+  "lua": {
+    "text": "ok",
+    "structured": {
+      "rows": [
+        {
+          "name": "nosuchopt",
+          "value": true,
+          "step": "refused",
+          "refusal": "unknown option `nosuchopt` (valid: theme, theme_dark, theme_light, mouse, editor, input_min_lines, input_max_lines, transcript_on_exit, toast_position, thinking_level, compaction_threshold, compaction_reserve_tokens, max_provider_retries, leader, timeoutlen, agent_max_depth, agent_max_running, swarm_max_items, swarm_timeout_ms, agent_model, agent_thinking, agent_max_turns, agent_timeout, agent_budget)\nstack traceback:\n\t[C]: in ?\n\t[C]: in function 'pcall'\n\t[string \"main\"]:10: in local 'refuse'\n\t[string \"main\"]:14: in function <[string \"main\"]:7>\n"
+        },
+        {
+          "name": "mouse",
+          "value": "yes",
+          "step": "refused",
+          "refusal": "option `mouse` expects a boolean\nstack traceback:\n\t[C]: in ?\n\t[C]: in function 'pcall'\n\t[string \"main\"]:10: in local 'refuse'\n\t[string \"main\"]:15: in function <[string \"main\"]:7>\n"
+        },
+        {
+          "name": "timeoutlen",
+          "value": 999999,
+          "step": "refused",
+          "refusal": "option `timeoutlen` expects an integer from 0 to 5000\nstack traceback:\n\t[C]: in ?\n\t[C]: in function 'pcall'\n\t[string \"main\"]:10: in local 'refuse'\n\t[string \"main\"]:16: in function <[string \"main\"]:7>\n"
+        }
+      ]
+    },
+    "notifies": [],
+    "logs": [],
+    "messages": [],
+    "session_ops": []
+  },
+  "stav": {
+    "proposals": [],
+    "options": [
+      {
+        "step": "refused",
+        "name": "nosuchopt",
+        "value": true,
+        "refusal": "unknown option `nosuchopt` (valid: theme, theme_dark, theme_light, mouse, editor, input_min_lines, input_max_lines, transcript_on_exit, toast_position, thinking_level, compaction_threshold, compaction_reserve_tokens, max_provider_retries, leader, timeoutlen, agent_max_depth, agent_max_running, swarm_max_items, swarm_timeout_ms, agent_model, agent_thinking, agent_max_turns, agent_timeout, agent_budget)"
+      },
+      {
+        "step": "refused",
+        "name": "mouse",
+        "value": "yes",
+        "refusal": "option `mouse` expects a boolean"
+      },
+      {
+        "step": "refused",
+        "name": "timeoutlen",
+        "value": 999999,
+        "refusal": "option `timeoutlen` expects an integer from 0 to 5000"
+      }
+    ]
+  }
+}

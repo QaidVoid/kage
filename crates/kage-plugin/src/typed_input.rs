@@ -10,6 +10,9 @@ pub const THEME_SCHEMA: &str = include_str!("typed_input/theme.stav");
 pub mod inventory;
 pub mod settings;
 
+/// Composition documents: the layered, data-only component selection.
+pub mod composition;
+
 #[cfg(target_os = "linux")]
 pub use snapshot::extension;
 
@@ -38,6 +41,12 @@ pub enum Role<'a> {
     Managed,
     /// Data-only settings under the selected project root.
     Project,
+    /// A data-only composition document: the authored user layer, or
+    /// the restricted project layer.
+    Composition {
+        /// Whether the document is the project layer.
+        project: bool,
+    },
     /// A single data-only theme name, without a path or the `.theme.stav` suffix.
     Theme(&'a str),
     /// The data-only package metadata under the selected package root. Both the
@@ -62,6 +71,15 @@ impl Role<'_> {
 
     fn package(self) -> bool {
         matches!(self, Self::Descriptor | Self::Extension { .. })
+    }
+}
+
+impl Role<'_> {
+    /// The role a composition document takes. Its schema differs by
+    /// layer, so callers name the layer they select.
+    #[must_use]
+    pub fn composition(project: bool) -> Self {
+        Self::Composition { project }
     }
 }
 

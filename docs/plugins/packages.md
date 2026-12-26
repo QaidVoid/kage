@@ -74,6 +74,31 @@ The manifest is checked on every load, not just read.
   capability is ignored with a warning. Granting more in config does
   not widen the ceiling.
 
+## declared settings
+
+A Stav package declares the settings it accepts in its descriptor,
+`kage.plugin.stav`:
+
+```
+settings = {
+  remote = { kind = "string" },
+  depth = { kind = "int" },
+  style = { kind = "choice", values = ["mint", "plain"] },
+}
+```
+
+A kind is `bool`, `int`, `float`, `string` or `choice`, and a
+`choice` lists the values it takes. In the composition layer, a value
+that does not fit its field's declared kind is refused, naming the
+field and what the field accepts.
+
+Settings are per package. `kage.plugin_config()` hands a package only
+its own slice, so one package's field can never read another
+package's value. A composition document (see
+[the architecture reference](/reference/architecture#host-written-stav-documents))
+supplies typed values per package once that layer is active; until
+then the slice comes from `[plugins.config.<name>]` in `config.toml`.
+
 ## require
 
 A package gets a `require` confined to its own `lua/` directory.

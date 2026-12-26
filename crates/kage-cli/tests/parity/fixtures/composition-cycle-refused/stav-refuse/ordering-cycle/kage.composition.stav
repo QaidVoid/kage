@@ -1,0 +1,2 @@
+component "tool:one" { after = "tool:two" }
+component "tool:two" { after = "tool:one" }

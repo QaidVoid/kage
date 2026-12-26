@@ -401,6 +401,15 @@ fn build_runtime(
             .map_err(|e| format!("case {case_name}: capabilities.json: {e}"))?;
         builder = builder.capabilities(grants);
     }
+    if !case.plugin_config.is_empty() {
+        builder = builder.plugin_config(case.plugin_config.clone());
+    }
+    if !case.options.is_empty() {
+        builder = builder.themes(crate::options::themes());
+    }
+    if !case.options_seed.is_empty() {
+        builder = builder.options(crate::options::seeded_store(case));
+    }
     builder
         .build()
         .map_err(|e| format!("case {case_name}: plugin runtime: {e}"))

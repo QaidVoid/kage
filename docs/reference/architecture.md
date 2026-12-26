@@ -65,6 +65,20 @@ role has one fixed name, and no other name is tried:
 | `.kage/kage.config.stav`   | Project settings                                     |
 | `kage.managed.stav`        | Managed settings, locked by `kage.managed.stav.lock` |
 | `themes/<name>.theme.stav` | One theme. The name can contain dots                 |
+| `kage.composition.stav`         | User composition: components, presets, modes, package settings |
+| `.kage/kage.composition.stav`   | Project composition. It may not bind modes                     |
+
+The composition documents are dormant too. `kage.composition.stav`
+names components, presets, modes and package settings; the project
+file may name everything but a mode, because switching the active
+mode stays with the host. The check refuses an unknown component id,
+two enabled components that own one service, an enabled component
+whose requirement no declaration enables, an ordering or preset
+cycle, and a name that points at a component, preset or package
+field no layer declares. Every refusal names the file and the entry
+it came from. An accepted switch serves one generation while its
+in-flight work finishes on it, and the next generation serves
+everything after.
 
 A package holds three required files. `stav.pkg.stav` is the Stav
 manifest with the package `name` and `version`. The name must match

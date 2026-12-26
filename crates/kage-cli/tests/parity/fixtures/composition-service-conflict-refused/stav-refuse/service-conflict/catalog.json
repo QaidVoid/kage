@@ -1,0 +1,6 @@
+{
+  "components": [
+    { "id": "tool:one", "owns": ["approval"] },
+    { "id": "tool:two", "owns": ["approval"] }
+  ]
+}

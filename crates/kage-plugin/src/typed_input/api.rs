@@ -77,6 +77,13 @@ struct ResourceDirs {
     templates: List<Str> = []
     themes: List<Str> = []
 }
+# One declared settings field of the package. The kind names the value
+# kinds the field accepts: bool, int, float, string and choice. A
+# choice declares its accepted values.
+struct SettingField {
+    kind: Str
+    values: List<Str> = []
+}
 struct Root {
     descriptor_version: Int
     api: Int
@@ -93,6 +100,7 @@ struct Root {
     hooks: Map<Str, HookMeta> = {}
     hook_groups: Map<Str, HookGroupMeta> = {}
     resources: Option<ResourceDirs>
+    settings: Map<Str, SettingField> = {}
 }
 "#;
 
@@ -251,7 +259,7 @@ pub(super) fn host(
         });
     }
     let mut spec = RootSpec::new("Root", vec![root.join(entry)], vec![ImportRoot::new(root)]);
-    if role == Role::Managed {
+    if matches!(role, Role::Managed | Role::Composition { .. }) {
         spec.editions = stav::Edition::FIRST..=stav::Edition::FIRST;
     }
     spec.unique_attributes = true;

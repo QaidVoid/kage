@@ -5,6 +5,10 @@
 //! before any Lua runs, so `init.lua`, which loads last, wins over TOML
 //! and environment values.
 //!
+//! The typed successor [`TypedOptions`] validates and records without a
+//! Lua machine; firing `option_set` stays with the surface that owns
+//! the handlers.
+//!
 //! * `kage.opt.<name>` reads the current value. Assigning to it sets
 //!   the option. Unknown names and invalid values raise with what is
 //!   valid.
@@ -272,6 +276,78 @@ fn to_json(value: &OptionValue) -> serde_json::Value {
         OptionValue::Int(n) => serde_json::json!(n),
         OptionValue::Float(x) => serde_json::json!(x),
         OptionValue::Str(s) => serde_json::json!(s),
+    }
+}
+
+/// Typed option access for the checked host surfaces: the same
+/// validation, sources and refusal texts as `kage.opt`, without a Lua
+/// machine. A set validates the value, records its source and returns
+/// the change for the host to fire `option_set` with; firing stays the
+/// caller's job, because handlers belong to the surface that carries
+/// them. This is reachable from the typed check pipeline, the
+/// rehearsal entry points and the parity harness only.
+#[derive(Clone)]
+pub struct TypedOptions {
+    store: SharedOptions,
+    themes: Option<SharedThemeResolver>,
+}
+
+impl TypedOptions {
+    /// Read and write `store`, checking theme picks against `themes`.
+    #[must_use]
+    pub fn new(store: SharedOptions, themes: Option<SharedThemeResolver>) -> Self {
+        Self { store, themes }
+    }
+
+    /// The current value of option `name` and the source it came
+    /// from, or the refusal naming what is valid.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unknown option name like `kage.opt` does.
+    pub fn get(&self, name: &str) -> Result<(OptionValue, OptionSource), OptionError> {
+        let def = options::lookup(name)?;
+        let store = lock(&self.store);
+        let value = store
+            .get(def.name)
+            .cloned()
+            .unwrap_or_else(|| def.default_value());
+        let source = store.source(def.name).unwrap_or(OptionSource::Default);
+        Ok((value, source))
+    }
+
+    /// Validate `value` for option `name` without setting it.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unknown name, a value of the wrong kind and a theme
+    /// pick outside the resolver's names, naming what is valid.
+    fn check(&self, name: &str, value: OptionValue) -> Result<OptionValue, OptionError> {
+        let def = options::lookup(name)?;
+        let value = def.validate(value)?;
+        if let (Some(themes), OptionValue::Str(theme)) = (&self.themes, &value)
+            && (def.name == "theme" || DEFAULT_PICKS.contains(&def.name))
+        {
+            let names = themes.names();
+            if !names.contains(theme) {
+                let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+                return Err(OptionError::Invalid {
+                    name: def.name,
+                    expected: format!("one of {}", quoted.join(", ")),
+                });
+            }
+        }
+        Ok(value)
+    }
+
+    /// Validate and set option `name`, recording the typed source.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same refusals as `check`.
+    pub fn set(&self, name: &str, value: OptionValue) -> Result<OptionChange, OptionError> {
+        let value = self.check(name, value)?;
+        lock(&self.store).set(name, value, OptionSource::Typed)
     }
 }
 

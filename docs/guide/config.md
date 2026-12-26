@@ -369,6 +369,14 @@ servers in line (see [MCP](/guide/mcp)). Other settings apply where
 kage reads them next: skills and session settings when a session opens,
 the TUI's own settings when it starts.
 
+kage will also read one more layer here:
+`~/.config/kage/kage.composition.stav` and the project's
+`.kage/kage.composition.stav`. They name the components, presets,
+modes and package settings a session composes from, and a project
+file may not bind modes. Nothing reads them today; the files are
+checked when a composition switch arrives, and a switch that fails a
+check keeps the current composition.
+
 ## project config and trust
 
 A cloned repository should not gain power just because you opened it,

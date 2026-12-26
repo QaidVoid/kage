@@ -9,16 +9,55 @@
 
 #[path = "clock.rs"]
 mod clock;
+#[path = "composition/mod.rs"]
+#[allow(dead_code)]
+mod composition;
 #[path = "golden.rs"]
 mod golden;
 #[path = "lua_leg.rs"]
 mod lua_leg;
 #[path = "manifest.rs"]
 mod manifest;
+#[path = "options.rs"]
+mod options;
 #[path = "runner.rs"]
 mod runner;
 #[path = "stav_leg.rs"]
 mod stav_leg;
+
+// The engine's composition check, compiled into the harness so the
+// Stav leg drives the same `check`, `resolve` and generation swap the
+// host reaches the composition through. The copy under `composition/`
+// carries the engine source minus its unit-test declaration; the
+// drift check below holds it against the engine file. The
+// `dead_code` allowance covers the engine's test-only helpers that
+// nothing here calls.
+
+/// The copy of the engine's composition check tracks the engine file:
+/// the engine source minus its unit-test declaration equals the copy,
+/// so the harness never drives a stale check.
+#[test]
+fn the_composition_copy_tracks_the_engine_source() {
+    let engine = std::fs::read_to_string(format!(
+        "{}/src/engine/composition.rs",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("the engine composition source reads");
+    let copy = std::fs::read_to_string(format!(
+        "{}/tests/parity/composition/mod.rs",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("the harness composition copy reads");
+    let stripped = engine
+        .replace("#[cfg(test)]\nmod tests;\n", "")
+        .trim_end()
+        .to_owned();
+    assert_eq!(
+        stripped,
+        copy.trim_end(),
+        "the harness composition copy drifted from the engine source"
+    );
+}
 
 /// The engine's rehearsal serving, compiled into the harness so the
 /// Stav leg drives the same `host_registry`, `resolve_invocation`,

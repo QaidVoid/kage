@@ -1,0 +1,24 @@
+## One component instruction, keyed by its category-qualified id such
+## as `tool:grep`. A component the document does not name keeps the
+## host's own state.
+struct ComponentRule {
+    ## Whether the component is enabled. `false` disables it.
+    enable: Bool = true
+    ## The id of the component this one must follow in registration
+    ## order. Empty orders nothing.
+    after: Str = ""
+    ## Settings values for the component, keyed by its settings field.
+    settings: Map<Str, Data> = {}
+}
+## A named sub-composition. `base` names the preset this one builds
+## on; its components join this preset's own.
+struct Preset {
+    ## The preset this one builds on. Empty builds on nothing.
+    base: Str = ""
+    components: Map<Str, ComponentRule> = {} block component
+}
+## A session mode bound to a preset.
+struct ModeBinding {
+    ## The preset the mode activates.
+    preset: Str
+}

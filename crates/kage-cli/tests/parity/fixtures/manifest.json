@@ -1530,6 +1530,219 @@
           "payload": { "name": "dawn" }
         }
       ]
+    },
+    {
+      "name": "option-store-shared-value",
+      "expectation": "paired",
+      "owner": "opt-shared",
+      "lua_fixture": "main.lua",
+      "lua_command": "opt_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-option-audits-agree",
+      "options": [
+        { "op": "set", "name": "mouse", "value": false },
+        { "op": "get", "name": "mouse" },
+        { "op": "get", "name": "timeoutlen" }
+      ]
+    },
+    {
+      "name": "option-origins-carry-sources",
+      "expectation": "paired",
+      "owner": "opt-origins",
+      "lua_fixture": "main.lua",
+      "lua_command": "opt_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-option-audits-agree",
+      "options_seed": [{ "name": "leader", "value": "," }],
+      "options": [
+        { "op": "get", "name": "leader" },
+        { "op": "set", "name": "timeoutlen", "value": 500 },
+        { "op": "get", "name": "timeoutlen" }
+      ]
+    },
+    {
+      "name": "option-refusals-name-valid",
+      "expectation": "paired",
+      "owner": "opt-refusals",
+      "lua_fixture": "main.lua",
+      "lua_command": "opt_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-option-audits-agree",
+      "options": [
+        { "op": "refused", "name": "nosuchopt", "value": true },
+        { "op": "refused", "name": "mouse", "value": "yes" },
+        { "op": "refused", "name": "timeoutlen", "value": 999999 }
+      ]
+    },
+    {
+      "name": "option-theme-refusal-names-themes",
+      "expectation": "paired",
+      "owner": "opt-theme",
+      "lua_fixture": "main.lua",
+      "lua_command": "opt_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-option-audits-agree",
+      "options": [
+        { "op": "refused", "name": "theme", "value": "solarized" },
+        { "op": "set", "name": "theme", "value": "tokyo-night" },
+        { "op": "get", "name": "theme" }
+      ]
+    },
+    {
+      "name": "package-settings-are-isolated",
+      "expectation": "paired",
+      "owner": "pkg-isolated",
+      "lua_fixture": "main.lua",
+      "lua_command": "iso_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-package-settings-are-isolated",
+      "plugin_config": {
+        "web": { "level": 3, "flavor": "mint" },
+        "news": { "digest": true }
+      },
+      "hook_fires": [
+        {
+          "event": "color_scheme",
+          "payload": { "name": "sunset" }
+        }
+      ]
+    },
+    {
+      "name": "composition-mode-switch-generations",
+      "expectation": "paired",
+      "owner": "comp-mode",
+      "lua_fixture": "main.lua",
+      "lua_command": "gen_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "a-mode-switch-serves-its-own-generation",
+      "hook_fires": [
+        {
+          "event": "color_scheme",
+          "payload": { "name": "sunset" }
+        },
+        {
+          "event": "color_scheme",
+          "payload": { "name": "sunset" }
+        }
+      ],
+      "switch_mode": "plan",
+      "composition_reload": true
+    },
+    {
+      "name": "composition-unknown-component-refused",
+      "expectation": "paired",
+      "owner": "comp-unknown",
+      "lua_fixture": "main.lua",
+      "lua_command": "refusal_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-composition-refusals-match",
+      "refusals": ["unknown-component"]
+    },
+    {
+      "name": "composition-service-conflict-refused",
+      "expectation": "paired",
+      "owner": "comp-conflict",
+      "lua_fixture": "main.lua",
+      "lua_command": "refusal_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-composition-refusals-match",
+      "refusals": ["service-conflict"]
+    },
+    {
+      "name": "composition-missing-dependency-refused",
+      "expectation": "paired",
+      "owner": "comp-missing",
+      "lua_fixture": "main.lua",
+      "lua_command": "refusal_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-composition-refusals-match",
+      "refusals": ["missing-dependency"]
+    },
+    {
+      "name": "composition-cycle-refused",
+      "expectation": "paired",
+      "owner": "comp-cycle",
+      "lua_fixture": "main.lua",
+      "lua_command": "refusal_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-composition-refusals-match",
+      "refusals": ["ordering-cycle", "preset-cycle"]
+    },
+    {
+      "name": "composition-name-collision-refused",
+      "expectation": "paired",
+      "owner": "comp-name",
+      "lua_fixture": "main.lua",
+      "lua_command": "refusal_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "the-composition-refusals-match",
+      "refusals": ["undeclared-reference"]
     }
   ]
 }

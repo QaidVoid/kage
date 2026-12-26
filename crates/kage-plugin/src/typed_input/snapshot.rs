@@ -97,6 +97,13 @@ impl<'a> Snapshot<'a> {
                 .unwrap_or(Path::new("kage.managed.stav"))
                 .to_owned(),
             Role::Project => PathBuf::from(".kage/kage.config.stav"),
+            Role::Composition { project } => {
+                if project {
+                    PathBuf::from(".kage/kage.composition.stav")
+                } else {
+                    PathBuf::from("kage.composition.stav")
+                }
+            }
             Role::Theme(name) => {
                 if !syntax::name_component(name) {
                     return Err(error("invalid-theme"));
@@ -375,7 +382,11 @@ impl<'a> Snapshot<'a> {
         };
         let checked = stav::check(&host, &spec).map_err(|e| diagnose("check", &e))?;
         let limits = match input.role {
-            Role::User | Role::Managed | Role::Project | Role::Theme(_) => data_limits(),
+            Role::User
+            | Role::Managed
+            | Role::Project
+            | Role::Theme(_)
+            | Role::Composition { .. } => data_limits(),
             Role::Descriptor | Role::Extension { .. } => limits(),
         };
         let eval = if spec.opaque.is_empty() {

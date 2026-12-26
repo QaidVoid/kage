@@ -7659,6 +7659,21 @@
       "test": "widgets::tests::widget_render_returns_lua_string",
       "disposition": "paired",
       "target": "E11-S12-T07"
+    },
+    {
+      "test": "options::tests::a_typed_set_validates_and_records_the_typed_source",
+      "disposition": "internal",
+      "reason": "typed options facade validation and source recording load no Lua and exercise no plugin surface"
+    },
+    {
+      "test": "options::tests::typed_refusals_name_what_is_valid",
+      "disposition": "internal",
+      "reason": "typed options refusal wording tests load no Lua"
+    },
+    {
+      "test": "options::tests::a_typed_read_sees_the_host_resolution",
+      "disposition": "internal",
+      "reason": "typed options read path over a seeded store loads no Lua"
     }
   ],
   "excluded_files": [

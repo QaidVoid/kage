@@ -1,0 +1,6 @@
+{
+  "components": [
+    { "id": "tool:find", "requires": ["tool:grep"] },
+    { "id": "tool:grep" }
+  ]
+}

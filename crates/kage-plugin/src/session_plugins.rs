@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use crate::api::{LogLevel, SharedHostLog};
 use crate::error::PluginError;
+use crate::events::SessionOpDecision;
 use crate::messages::PendingMessage;
 use crate::runtime::PluginRuntime;
 use crate::sessions::PendingSessionOp;
@@ -62,6 +63,15 @@ pub trait SessionPlugins: Send + Sync {
     /// Run `event`'s predicate handler, if any, and return what it
     /// decided.
     fn dispatch_predicate(&self, event: &str, payload: &Value) -> Result<bool, PluginError>;
+
+    /// Consult `event`'s session-op handlers (`session_before_switch`,
+    /// `session_before_fork`) over `target` and return what they
+    /// decided: the first cancel or patch in registration order wins.
+    fn dispatch_session_op(
+        &self,
+        event: &str,
+        target: &str,
+    ) -> Result<SessionOpDecision, PluginError>;
 
     /// Drain the MCP restarts plugins asked for in this invocation.
     fn take_mcp_restarts(&self) -> Vec<String>;
@@ -127,6 +137,14 @@ impl SessionPlugins for PluginRuntime {
 
     fn dispatch_predicate(&self, event: &str, payload: &Value) -> Result<bool, PluginError> {
         PluginRuntime::dispatch_predicate(self, event, payload)
+    }
+
+    fn dispatch_session_op(
+        &self,
+        event: &str,
+        target: &str,
+    ) -> Result<SessionOpDecision, PluginError> {
+        PluginRuntime::dispatch_session_op(self, event, target)
     }
 
     fn take_mcp_restarts(&self) -> Vec<String> {

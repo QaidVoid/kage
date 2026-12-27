@@ -1162,7 +1162,9 @@ impl Dispatcher {
             }
             CommandKind::Shell { command } => self.shell(id, command),
             CommandKind::NewSession => self.new_session(id),
-            CommandKind::LoadSession { path } => self.load_session(id, &path),
+            CommandKind::LoadSession { path } => {
+                self.load_session(id, &path);
+            }
             CommandKind::Fork { at, switch } => self.fork(id, at.as_deref(), switch),
             CommandKind::Undo => self.undo(id),
             CommandKind::ListPrompts => self.list_prompts(id),

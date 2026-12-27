@@ -5157,6 +5157,11 @@
       "target": "E11-S11-T04"
     },
     {
+      "test": "events::tests::dispatch_session_op_raising_handler_proceeds",
+      "disposition": "successor",
+      "target": "E11-S11-T04"
+    },
+    {
       "test": "events::tests::dispatch_transform_chains_handler_returns",
       "disposition": "paired",
       "target": "E11-S11-T03"
@@ -6764,6 +6769,11 @@
       "test": "runtime::tests::sandbox_strips_dangerous_globals",
       "disposition": "internal",
       "reason": "Lua sandbox removal of load entry points; the sandbox surface has no matrix row and the typed host never exposes globals."
+    },
+    {
+      "test": "runtime::tests::session_op_decisions_carry_the_deciding_package",
+      "disposition": "successor",
+      "target": "E11-S11-T04"
     },
     {
       "test": "runtime::tests::shared_tables_reject_new_keys_and_mt_swaps",

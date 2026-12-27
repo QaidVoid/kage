@@ -388,7 +388,8 @@ fn dispatch_session_op_picks_up_cancel() {
     assert_eq!(
         d,
         SessionOpDecision::Cancel {
-            reason: "busy".into()
+            reason: "busy".into(),
+            owner: Some(crate::capabilities::HOST_OWNER.into()),
         }
     );
     let d =
@@ -409,7 +410,13 @@ fn dispatch_session_op_picks_up_patch() {
     .exec()
     .unwrap();
     let d = dispatch_session_op(&lua, "session_before_fork", "abc", &default_host_log()).unwrap();
-    assert_eq!(d, SessionOpDecision::Patch("abc-renamed".into()));
+    assert_eq!(
+        d,
+        SessionOpDecision::Patch {
+            target: "abc-renamed".into(),
+            owner: Some(crate::capabilities::HOST_OWNER.into()),
+        }
+    );
 }
 
 #[test]
@@ -428,7 +435,29 @@ fn dispatch_session_op_first_decision_wins() {
     assert_eq!(
         d,
         SessionOpDecision::Cancel {
-            reason: "first".into()
+            reason: "first".into(),
+            owner: Some(crate::capabilities::HOST_OWNER.into()),
+        }
+    );
+}
+
+#[test]
+fn dispatch_session_op_raising_handler_proceeds() {
+    let lua = fresh_lua_with_kage();
+    lua.load(
+        r"
+            kage.on('session_before_switch', function(_) error('boom') end)
+            kage.on('session_before_switch', function(_) return { cancel = 'second' } end)
+            ",
+    )
+    .exec()
+    .unwrap();
+    let d = dispatch_session_op(&lua, "session_before_switch", "any", &default_host_log()).unwrap();
+    assert_eq!(
+        d,
+        SessionOpDecision::Cancel {
+            reason: "second".into(),
+            owner: Some(crate::capabilities::HOST_OWNER.into()),
         }
     );
 }

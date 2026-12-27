@@ -215,6 +215,12 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    /// The plugin that registered this autocmd, when the host can name
+    /// it.
+    pub(crate) fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
     /// Call the callback with `ev = { id, event, match, group, data }`,
     /// under the registering plugin's owner.
     pub(crate) fn call<R: FromLuaMulti>(

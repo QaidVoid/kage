@@ -1743,6 +1743,41 @@
       "golden": "golden.json",
       "relation": "the-composition-refusals-match",
       "refusals": ["undeclared-reference"]
+    },
+    {
+      "name": "hook-stop-predicate-votes",
+      "expectation": "paired",
+      "owner": "hook-stop",
+      "lua_fixture": "main.lua",
+      "lua_command": "stop_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "hook-dispatch-counts-match",
+      "mid_stav": "hook-stop",
+      "lua_reload_mid": true,
+      "hook_fires": [
+        {
+          "event": "should_stop_after_turn",
+          "payload": {
+            "had_tool_calls": true,
+            "index": 1,
+            "usage": { "input": 10, "output": 2 }
+          }
+        },
+        {
+          "event": "should_stop_after_turn",
+          "payload": {
+            "had_tool_calls": true,
+            "index": 1,
+            "usage": { "input": 10, "output": 2 }
+          }
+        }
+      ]
     }
   ]
 }

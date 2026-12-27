@@ -8,8 +8,25 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use kage_core::protocol::{HostEvent, NoticeLevel, PastPrompt};
+use kage_core::sync::lock;
 use kage_core::{Content, Message, Role, SessionId};
+use kage_plugin::LogLevel;
+use kage_plugin::events::SessionOpDecision;
 use kage_session::{BranchEntry, EntryId, SessionEntry, SessionTree, SessionWriter};
+
+/// How many veto passes one switch or fork may run before the engine
+/// refuses: one over the original target, and a bounded number of
+/// fresh passes over patched targets.
+const VETO_PASSES: usize = 4;
+
+/// The notice a veto refusal carries: the action, the deciding
+/// package when one is known, and the reason it gave.
+fn refusal(what: &str, reason: &str, owner: Option<&str>) -> String {
+    match owner {
+        Some(owner) => format!("{what} refused by {owner}: {reason}"),
+        None => format!("{what} refused: {reason}"),
+    }
+}
 
 /// Read the JSONL session at `path` and return the id of its active
 /// head, the entry a fork with no cut point copies through, or `None`
@@ -443,15 +460,43 @@ impl super::Dispatcher {
         );
     }
 
-    pub(super) fn load_session(&mut self, id: SessionId, path: &Path) {
+    /// Returns whether the active session changed, so a fork with
+    /// `switch: true` can acknowledge the written fork when the reseat
+    /// is refused.
+    pub(super) fn load_session(&mut self, id: SessionId, path: &Path) -> bool {
         if self.refuse_for_agent(id, "resume") || !self.ensure_tree_idle(id, "resume") {
-            return;
+            return false;
         }
         if self.sessions[&id].path.as_deref() == Some(path) {
             self.info(id, "that session is already open".to_owned());
-            return;
+            return false;
         }
-        let (writer, replay) = match SessionWriter::open_native_replay(path) {
+        // Only an explicit switch reaches here: the startup open and a
+        // client's first load open the session through the spec launch,
+        // never through this command, so a plugin cannot veto the open
+        // a session starts with. The already-open no-op above stays
+        // ahead of the veto: there is nothing to guard.
+        let text = path.to_string_lossy();
+        let path = match self.vetted_target(
+            id,
+            "session switch",
+            "session_before_switch",
+            text.clone().into_owned(),
+            |target| Ok(target.to_owned()),
+        ) {
+            Ok(target) if target == text => path.to_path_buf(),
+            Ok(target) => PathBuf::from(target),
+            Err(text) => {
+                self.error(id, text);
+                return false;
+            }
+        };
+        // A patch may have landed on the session that is already open.
+        if self.sessions[&id].path.as_deref() == Some(path.as_path()) {
+            self.info(id, "that session is already open".to_owned());
+            return false;
+        }
+        let (writer, replay) = match SessionWriter::open_native_replay(&path) {
             Ok(Some(opened)) => opened,
             Ok(None) => {
                 self.error(
@@ -459,7 +504,7 @@ impl super::Dispatcher {
                     "resume: external agent sessions cannot be loaded by the native engine"
                         .to_owned(),
                 );
-                return;
+                return false;
             }
             Err(kage_session::SessionError::Locked { .. }) => {
                 self.error(
@@ -471,17 +516,17 @@ impl super::Dispatcher {
                         path.display()
                     ),
                 );
-                return;
+                return false;
             }
             Err(err) => {
                 self.error(id, format!("resume {}: {err}", path.display()));
-                return;
+                return false;
             }
         };
         let initial_usage = super::usage_from_replay(&replay, &self.registry);
         let session = self.sessions.get_mut(&id).expect("session checked");
         let Some(idle) = session.idle.as_ref() else {
-            return;
+            return false;
         };
         let mut cx = super::clone_shallow(&idle.cx);
         let mut fallback = None;
@@ -517,6 +562,7 @@ impl super::Dispatcher {
         if let Some(note) = fallback {
             self.info(new_id, note);
         }
+        true
     }
 
     pub(super) fn clone_session(&mut self, id: SessionId) {
@@ -579,11 +625,118 @@ impl super::Dispatcher {
             self.error(id, "fork: the session is not recorded".to_owned());
             return;
         };
-        match fork_session(&src, at) {
-            Ok((dst, _)) if switch => self.load_session(id, &dst),
+        let at = match self.vetted_fork_point(id, &src, at) {
+            Ok(point) => point,
+            Err(text) => {
+                self.error(id, text);
+                return;
+            }
+        };
+        match fork_session(&src, at.as_deref()) {
+            Ok((dst, new_id)) if switch => {
+                if !self.load_session(id, &dst) {
+                    self.info(id, format!("forked session: {}", short_id(new_id)));
+                }
+            }
             Ok((_, new_id)) => self.info(id, format!("forked session: {}", short_id(new_id))),
             Err(err) => self.error(id, format!("fork: {err}")),
         }
+    }
+
+    /// Consult the fork veto over the fork point and return the entry
+    /// id to fork at, or `None` to fork at the head as before. The
+    /// first pass sees the point `at` names, resolved so a handler
+    /// reads a concrete entry id; a patch is resolved the same way and
+    /// the veto runs again on it as a fresh pass. A point that does not
+    /// resolve, or a veto bound that keeps patching, refuses with the
+    /// deciding package named. A file whose initial point does not
+    /// resolve skips the veto, so the unchanged fork error surfaces.
+    fn vetted_fork_point(
+        &self,
+        id: SessionId,
+        src: &Path,
+        at: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let initial = match at {
+            Some(prefix) => kage_session::resolve_entry_prefix(src, prefix).ok(),
+            None => find_last_entry(src).ok().flatten(),
+        };
+        let Some(initial) = initial else {
+            return Ok(at.map(str::to_owned));
+        };
+        self.vetted_target(
+            id,
+            "fork",
+            "session_before_fork",
+            initial.to_string(),
+            |target| {
+                kage_session::resolve_entry_prefix(src, target)
+                    .map(|entry| entry.to_string())
+                    .map_err(|_| format!("no entry matches `{target}`"))
+            },
+        )
+        .map(Some)
+    }
+
+    /// Consult the `session_before_switch` or `session_before_fork`
+    /// veto over `target` until a pass proceeds, cancels or exhausts
+    /// the pass bound. A patched target is resolved through `resolve`
+    /// and the veto runs again on it as a fresh pass, at most
+    /// [`VETO_PASSES`] passes. `Ok(target)` proceeds with the final
+    /// target; `Err(text)` refuses with it, naming the package that
+    /// decided. With no plugin host the target passes through. A
+    /// dispatch that fails is logged and read as a pass through, like
+    /// a handler that raises.
+    fn vetted_target(
+        &self,
+        id: SessionId,
+        what: &str,
+        event: &str,
+        target: String,
+        resolve: impl Fn(&str) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let Some(rt) = self
+            .sessions
+            .get(&id)
+            .and_then(|session| session.plugins.clone())
+        else {
+            return Ok(target);
+        };
+        let mut current = target;
+        let mut last_patcher = None;
+        for _ in 0..VETO_PASSES {
+            let decision = match rt.dispatch_session_op(event, &current) {
+                Ok(decision) => decision,
+                Err(err) => {
+                    lock(&rt.sink()).log(LogLevel::Error, &format!("{event} dispatch: {err}"));
+                    return Ok(current);
+                }
+            };
+            match decision {
+                SessionOpDecision::Proceed => return Ok(current),
+                SessionOpDecision::Cancel { reason, owner } => {
+                    return Err(refusal(what, &reason, owner.as_deref()));
+                }
+                SessionOpDecision::Patch {
+                    target: next,
+                    owner,
+                } => {
+                    current = resolve(&next).map_err(|cause| {
+                        refusal(
+                            what,
+                            &format!("the patched target `{next}` does not resolve: {cause}"),
+                            owner.as_deref(),
+                        )
+                    })?;
+                    last_patcher = owner;
+                }
+            }
+        }
+        Err(refusal(
+            what,
+            &format!("the veto kept patching across {VETO_PASSES} passes"),
+            last_patcher.as_deref(),
+        ))
     }
 
     /// Drop the last user prompt and everything after it, the

@@ -331,6 +331,26 @@ impl SessionPlugins for ClientPlugins {
         }
     }
 
+    fn dispatch_session_op(
+        &self,
+        event: &str,
+        _target: &str,
+    ) -> Result<kage_plugin::events::SessionOpDecision, PluginError> {
+        if self.handler_count(event) == 0 {
+            return Ok(kage_plugin::events::SessionOpDecision::Proceed);
+        }
+        // The wire carries transform and predicate hooks only, so a
+        // client-hosted handler cannot veto an engine switch or fork
+        // yet. Say so instead of silently dropping the veto.
+        lock(&self.sink).log(
+            LogLevel::Warn,
+            &format!(
+                "{event}: client-hosted handlers cannot veto engine session operations; proceeding"
+            ),
+        );
+        Ok(kage_plugin::events::SessionOpDecision::Proceed)
+    }
+
     fn take_mcp_restarts(&self) -> Vec<String> {
         self.drain(PluginDrainQueue::McpRestarts, Some(self.session_id.clone()))
             .restarts

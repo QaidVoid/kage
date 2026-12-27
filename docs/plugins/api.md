@@ -780,9 +780,20 @@ change".
 ### cancellable session-op hooks
 
 `session_before_switch` and `session_before_fork` fire before the
-host runs the action. The argument is the target string (a session id
-or an entry id). Return `nil` to proceed, `{ cancel = "reason" }` to
-veto, or `{ patch = "new-target" }` to redirect.
+engine switches the active session and before it forks a session.
+The argument is the target string: the session file for a switch, the
+fork point entry id for a fork. Return `nil` to proceed,
+`{ cancel = "reason" }` to veto, or `{ patch = "new-target" }` to
+redirect. The first cancel or patch in registration order wins. A
+cancel refuses the action and the user sees the reason with the
+package that refused it. A patch is resolved and the hooks run again
+on the patched target as a fresh pass, up to four passes, so a patch
+that lands on a denied target is refused too. A fork patch must
+resolve to an entry and refuses when it does not; a switch patch is a
+literal file path, and a file that cannot open fails as an ordinary
+resume error. The engine's startup open and a client's first load are
+not vetoable: the veto consults explicit switches only, and switching
+to the session that is already open stays a no-op with no hook fire.
 
 ### `resources_discover`
 

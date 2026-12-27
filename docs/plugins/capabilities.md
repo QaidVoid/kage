@@ -63,8 +63,9 @@ message text) because it is a navigation index, not a transcript
 reader. No client populates it yet, so a plugin sees an empty list
 until a session file reaches the client that runs the plugin.
 `switch` and `fork_to` only *request* a reseat. The host
-applies it between turns, after consulting the `session_before_switch`
-veto, so a plugin can confirm or block its own reseat.
+applies it between turns without consulting the
+`session_before_switch` veto, which guards explicit switch
+commands only.
 
 ### `exec`
 
@@ -250,7 +251,8 @@ would.
 - `net` requests are SSRF-checked and size-capped.
 - Conversation text (message stream, history transforms, the system
   prompt) needs `context`; session reseats are host-applied between
-  turns and pass through the `session_before_switch` veto.
+  turns, and the `session_before_switch` veto guards explicit switch
+  commands only.
 
 ## see it in use
 

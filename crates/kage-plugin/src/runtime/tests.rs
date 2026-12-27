@@ -666,3 +666,37 @@ fn on_with_context_grant_off_still_deletes() {
     rt.eval_plugin("u", "off()").unwrap();
     assert_eq!(rt.handler_count("transform_context"), 0);
 }
+
+#[test]
+fn session_op_decisions_carry_the_deciding_package() {
+    let rt = PluginRuntime::new().unwrap();
+    rt.eval_plugin(
+        "vetoer",
+        "kage.on('session_before_switch', function(target) \
+             if target == 'locked' then return { cancel = 'busy' } end \
+             if target == 'old' then return { patch = 'new' } end \
+         end)",
+    )
+    .unwrap();
+    assert_eq!(
+        rt.dispatch_session_op("session_before_switch", "locked")
+            .unwrap(),
+        crate::events::SessionOpDecision::Cancel {
+            reason: "busy".into(),
+            owner: Some("vetoer".into()),
+        }
+    );
+    assert_eq!(
+        rt.dispatch_session_op("session_before_switch", "old")
+            .unwrap(),
+        crate::events::SessionOpDecision::Patch {
+            target: "new".into(),
+            owner: Some("vetoer".into()),
+        }
+    );
+    assert_eq!(
+        rt.dispatch_session_op("session_before_switch", "open")
+            .unwrap(),
+        crate::events::SessionOpDecision::Proceed
+    );
+}

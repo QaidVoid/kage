@@ -555,12 +555,15 @@ fn run_hook_fires(
                     row["op"] = serde_json::json!(match decision {
                         kage_plugin::events::SessionOpDecision::Proceed => "proceed",
                         kage_plugin::events::SessionOpDecision::Cancel { .. } => "cancel",
-                        kage_plugin::events::SessionOpDecision::Patch(_) => "patch",
+                        kage_plugin::events::SessionOpDecision::Patch { .. } => "patch",
                     });
-                    if let kage_plugin::events::SessionOpDecision::Cancel { reason } = &decision {
+                    if let kage_plugin::events::SessionOpDecision::Cancel { reason, .. } = &decision
+                    {
                         row["reason"] = serde_json::json!(reason);
                     }
-                    if let kage_plugin::events::SessionOpDecision::Patch(next) = &decision {
+                    if let kage_plugin::events::SessionOpDecision::Patch { target: next, .. } =
+                        &decision
+                    {
                         row["target"] = serde_json::json!(next);
                     }
                 }

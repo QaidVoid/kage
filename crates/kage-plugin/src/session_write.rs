@@ -16,8 +16,9 @@
 //! point, then `fork_to`s it. The plugin layer does not own the
 //! session file, so
 //! these only *request*: the host drains the queued intent between
-//! turns, consulting the `session_before_switch` veto, and performs
-//! the reseat. `fork_to` records the rewind point only; the host
+//! turns and performs the reseat as a fresh first load, without the
+//! `session_before_switch` veto, which guards explicit switch
+//! commands only. `fork_to` records the rewind point only; the host
 //! forks (its one fork code path) and reseats onto the new branch as
 //! a single atomic step, so there is no cross-request ordering to get
 //! wrong.

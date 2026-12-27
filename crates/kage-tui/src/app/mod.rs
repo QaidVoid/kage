@@ -319,9 +319,9 @@ pub enum RunRequest {
     /// Plugin-initiated reseat from the `session_write` capability.
     /// `Session` resumes an existing session; `PendingFork` forks the
     /// live session at the carried entry then lands on the new branch
-    /// (the rewind move). The worker consults the
-    /// `session_before_switch` veto, then reseats the runtime onto the
-    /// target so subsequent turns continue there.
+    /// (the rewind move). The worker applies the reseat as a fresh
+    /// first load, without consulting the `session_before_switch`
+    /// veto, which guards explicit switch commands only.
     SwitchSession(kage_plugin::SwitchTarget),
     /// Answer a permission request the engine raised.
     ResolvePermission {

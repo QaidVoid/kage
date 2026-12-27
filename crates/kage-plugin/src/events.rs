@@ -369,9 +369,18 @@ pub enum SessionOpDecision {
     Cancel {
         /// Reason text the host can show in a toast or error block.
         reason: String,
+        /// The package whose handler cancelled, when the host can name
+        /// it.
+        owner: Option<String>,
     },
     /// Run the action against the patched target instead.
-    Patch(String),
+    Patch {
+        /// The patched target the host should act on instead.
+        target: String,
+        /// The package whose handler patched, when the host can name
+        /// it.
+        owner: Option<String>,
+    },
 }
 
 /// Fire each handler registered for a session-op event in registration
@@ -396,10 +405,16 @@ pub fn dispatch_session_op(
         match target.call::<Value>(lua, event_name, None, data.clone()) {
             Ok(Value::Table(t)) => {
                 if let Ok(reason) = t.get::<String>("cancel") {
-                    return Ok(SessionOpDecision::Cancel { reason });
+                    return Ok(SessionOpDecision::Cancel {
+                        reason,
+                        owner: target.owner().map(str::to_owned),
+                    });
                 }
                 if let Ok(patch) = t.get::<String>("patch") {
-                    return Ok(SessionOpDecision::Patch(patch));
+                    return Ok(SessionOpDecision::Patch {
+                        target: patch,
+                        owner: target.owner().map(str::to_owned),
+                    });
                 }
             }
             Ok(_) => {}

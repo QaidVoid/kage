@@ -1552,6 +1552,404 @@ fn clone_and_resume_keep_the_title() {
     assert_eq!(title.as_deref(), Some("hello"));
 }
 
+/// A recorded session whose plugins are `runtime`, so the engine's
+/// switch and fork guards consult it, with `count` recorded exchanges.
+fn recorded_with_plugins(
+    h: &Harness,
+    dir: &std::path::Path,
+    runtime: &std::sync::Arc<PluginRuntime>,
+    count: usize,
+) -> (SessionId, std::path::PathBuf) {
+    let id = SessionId::new();
+    let (recorder, path) = recorder_in(dir, id);
+    h.engine.open(SessionSpec {
+        recorder: Some(recorder),
+        plugins: Some(Arc::clone(runtime) as Arc<dyn SessionPlugins>),
+        ..h.spec(id)
+    });
+    for i in 0..count {
+        prompt(&h.engine, id, &format!("round {i}"), Delivery::Steer);
+        until_runs_end(&h.events, 1);
+    }
+    (id, path)
+}
+
+/// The entry id of the first typed prompt of the recorded session at
+/// `path`.
+fn first_prompt_entry(path: &std::path::Path) -> EntryId {
+    let tree = kage_session::SessionTree::read(path).unwrap();
+    tree.ancestry(tree.head())
+        .iter()
+        .find_map(|entry| match entry {
+            kage_session::SessionEntry::Message(m) if m.message.role == kage_core::Role::User => {
+                Some(entry.id())
+            }
+            _ => None,
+        })
+        .expect("a recorded session carries a user prompt")
+}
+
+fn refused(envelope: &Envelope) -> bool {
+    matches!(
+        &envelope.event,
+        Event::Host(HostEvent::Notice { text, level, .. })
+            if *level == NoticeLevel::Error && text.contains("refused")
+    )
+}
+
+#[test]
+fn a_switch_veto_refuses_and_names_the_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = harness(MockProvider::replaying(text_turn("hello")));
+    let (_, other) = recorded_session(&first, dir.path());
+    first.engine.shutdown();
+
+    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    runtime
+        .eval_plugin(
+            "gatekeeper",
+            "kage.on('session_before_switch', function(_) return { cancel = 'busy' } end)",
+        )
+        .unwrap();
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let (id, _) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+
+    h.engine.send(Command::to(
+        id,
+        CommandKind::LoadSession {
+            path: other.clone(),
+        },
+    ));
+    let seen = wait_for(&h.events, refused);
+    assert!(
+        notices(&seen)
+            .iter()
+            .any(|text| text == "session switch refused by gatekeeper: busy"),
+        "{:?}",
+        notices(&seen)
+    );
+    assert!(!seen.iter().any(is_session_changed));
+    prompt(&h.engine, id, "still here", Delivery::Steer);
+    let ended = until_runs_end(&h.events, 1);
+    assert!(ended.iter().all(|e| e.session == id));
+}
+
+#[test]
+fn a_switch_patch_lands_on_the_patched_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = harness(MockProvider::replaying(text_turn("hello")));
+    let (_, requested) = recorded_session(&first, dir.path());
+    let (_, patched) = recorded_session(&first, dir.path());
+    first.engine.shutdown();
+
+    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    let requested = requested.to_string_lossy().into_owned();
+    let patched = patched.to_string_lossy().into_owned();
+    runtime
+        .eval_plugin(
+            "redirector",
+            &format!(
+                "kage.on('session_before_switch', function(target) \
+                 if target == '{requested}' then return {{ patch = '{patched}' }} end end)",
+            ),
+        )
+        .unwrap();
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let (id, _) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+
+    h.engine.send(Command::to(
+        id,
+        CommandKind::LoadSession {
+            path: PathBuf::from(&requested),
+        },
+    ));
+    let seen = wait_for(&h.events, is_session_changed);
+    let Event::Host(HostEvent::SessionChanged { path, .. }) = &seen.last().unwrap().event else {
+        unreachable!()
+    };
+    assert_eq!(path.to_string_lossy(), patched);
+}
+
+#[test]
+fn a_switch_redirect_to_a_denied_session_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = harness(MockProvider::replaying(text_turn("hello")));
+    let (_, first_file) = recorded_session(&first, dir.path());
+    let (_, denied) = recorded_session(&first, dir.path());
+    first.engine.shutdown();
+
+    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    let requested = first_file.to_string_lossy().into_owned();
+    let denied = denied.to_string_lossy().into_owned();
+    runtime
+        .eval_plugin(
+            "gatekeeper",
+            &format!(
+                "kage.on('session_before_switch', function(target) \
+                 if target == '{requested}' then return {{ patch = '{denied}' }} end \
+                 if target == '{denied}' then return {{ cancel = 'denied' }} end end)",
+            ),
+        )
+        .unwrap();
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let (id, _) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+
+    h.engine.send(Command::to(
+        id,
+        CommandKind::LoadSession {
+            path: PathBuf::from(&requested),
+        },
+    ));
+    let seen = wait_for(&h.events, refused);
+    assert!(
+        notices(&seen)
+            .iter()
+            .any(|text| text == "session switch refused by gatekeeper: denied"),
+        "{:?}",
+        notices(&seen)
+    );
+    assert!(!seen.iter().any(is_session_changed));
+    prompt(&h.engine, id, "still here", Delivery::Steer);
+    let ended = until_runs_end(&h.events, 1);
+    assert!(ended.iter().all(|e| e.session == id));
+}
+
+#[test]
+fn a_fork_veto_refuses_and_names_the_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    runtime
+        .eval_plugin(
+            "gatekeeper",
+            "kage.on('session_before_fork', function(_) return { cancel = 'no forks' } end)",
+        )
+        .unwrap();
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+
+    h.engine.send(Command::to(
+        id,
+        CommandKind::Fork {
+            at: None,
+            switch: false,
+        },
+    ));
+    let seen = wait_for(&h.events, refused);
+    assert!(
+        notices(&seen)
+            .iter()
+            .any(|text| text == "fork refused by gatekeeper: no forks"),
+        "{:?}",
+        notices(&seen)
+    );
+    assert!(!seen.iter().any(is_session_changed));
+    assert_eq!(jsonl_files(dir.path()), 1, "no fork file was written");
+    assert!(path.exists());
+}
+
+#[test]
+fn a_fork_patch_lands_at_the_patched_earlier_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 2);
+    let earlier = first_prompt_entry(&path).to_string();
+    runtime
+        .eval_plugin(
+            "rewinder",
+            &format!(
+                "kage.on('session_before_fork', function(target) \
+                 if target ~= '{earlier}' then return {{ patch = '{earlier}' }} end end)",
+            ),
+        )
+        .unwrap();
+
+    h.engine.send(Command::to(
+        id,
+        CommandKind::Fork {
+            at: None,
+            switch: true,
+        },
+    ));
+    let seen = wait_for(&h.events, is_session_changed);
+    let Event::Host(HostEvent::SessionChanged { path: forked, .. }) = &seen.last().unwrap().event
+    else {
+        unreachable!()
+    };
+    assert_ne!(forked, &path);
+    let replay = kage_session::replay(forked).unwrap();
+    assert_eq!(
+        replay.history.len(),
+        1,
+        "the fork copied through the patched earlier entry only"
+    );
+    assert_eq!(jsonl_files(dir.path()), 2);
+}
+
+#[test]
+fn a_fork_redirect_to_a_denied_entry_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 2);
+    let tree = kage_session::SessionTree::read(&path).unwrap();
+    let head = tree.head().to_string();
+    let earlier = first_prompt_entry(&path).to_string();
+    runtime
+        .eval_plugin(
+            "gatekeeper",
+            &format!(
+                "kage.on('session_before_fork', function(target) \
+                 if target == '{head}' then return {{ patch = '{earlier}' }} end \
+                 if target == '{earlier}' then return {{ cancel = 'denied' }} end end)",
+            ),
+        )
+        .unwrap();
+
+    h.engine.send(Command::to(
+        id,
+        CommandKind::Fork {
+            at: None,
+            switch: false,
+        },
+    ));
+    let seen = wait_for(&h.events, refused);
+    assert!(
+        notices(&seen)
+            .iter()
+            .any(|text| text == "fork refused by gatekeeper: denied"),
+        "{:?}",
+        notices(&seen)
+    );
+    assert!(!seen.iter().any(is_session_changed));
+    assert_eq!(jsonl_files(dir.path()), 1);
+}
+
+#[test]
+fn a_fork_patch_loop_refuses_at_the_pass_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 2);
+    let tree = kage_session::SessionTree::read(&path).unwrap();
+    let head = tree.head().to_string();
+    let earlier = first_prompt_entry(&path).to_string();
+    runtime
+        .eval_plugin(
+            "looper",
+            &format!(
+                "kage.on('session_before_fork', function(target) \
+                 if target == '{earlier}' then return {{ patch = '{head}' }} end \
+                 return {{ patch = '{earlier}' }} end)",
+            ),
+        )
+        .unwrap();
+
+    h.engine.send(Command::to(
+        id,
+        CommandKind::Fork {
+            at: None,
+            switch: false,
+        },
+    ));
+    let seen = wait_for(&h.events, refused);
+    assert!(
+        notices(&seen)
+            .iter()
+            .any(|text| text == "fork refused by looper: the veto kept patching across 4 passes"),
+        "{:?}",
+        notices(&seen)
+    );
+    assert_eq!(jsonl_files(dir.path()), 1);
+}
+
+#[test]
+fn an_already_open_switch_does_not_consult_the_veto() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    runtime
+        .eval_plugin(
+            "gatekeeper",
+            "kage.on('session_before_switch', function(_) return { cancel = 'busy' } end)",
+        )
+        .unwrap();
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+
+    h.engine.send(Command::to(
+        id,
+        CommandKind::LoadSession { path: path.clone() },
+    ));
+    let seen = wait_for(&h.events, |envelope| {
+        matches!(
+            &envelope.event,
+            Event::Host(HostEvent::Notice { text, level, .. })
+                if *level == NoticeLevel::Info && text.contains("already open")
+        )
+    });
+    assert!(!seen.iter().any(refused), "{:?}", notices(&seen));
+    assert!(!seen.iter().any(is_session_changed));
+    prompt(&h.engine, id, "still here", Delivery::Steer);
+    let ended = until_runs_end(&h.events, 1);
+    assert!(ended.iter().all(|e| e.session == id));
+}
+
+#[test]
+fn a_refused_reseat_after_fork_still_acknowledges_the_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    runtime
+        .eval_plugin(
+            "gatekeeper",
+            "kage.on('session_before_switch', function(_) return { cancel = 'stay' } end)",
+        )
+        .unwrap();
+    let h = harness(MockProvider::replaying(text_turn("hello")));
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+
+    h.engine.send(Command::to(
+        id,
+        CommandKind::Fork {
+            at: None,
+            switch: true,
+        },
+    ));
+    let seen = wait_for(&h.events, refused);
+    assert!(
+        notices(&seen)
+            .iter()
+            .any(|text| text == "session switch refused by gatekeeper: stay"),
+        "{:?}",
+        notices(&seen)
+    );
+    let acked = wait_for(&h.events, |envelope| {
+        matches!(
+            &envelope.event,
+            Event::Host(HostEvent::Notice { text, .. })
+                if text.starts_with("forked session: ")
+        )
+    });
+    assert!(
+        notices(&acked)
+            .iter()
+            .any(|text| text.starts_with("forked session: ")),
+        "{:?}",
+        notices(&acked)
+    );
+    assert_eq!(jsonl_files(dir.path()), 2, "the fork file was written");
+    assert!(!seen.iter().any(is_session_changed));
+    assert!(path.exists());
+}
+
+/// The `.jsonl` session files `dir` holds.
+fn jsonl_files(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .count()
+}
+
 /// Where the agent `id` of a session recorded under `root` was written,
 /// wherever the layout nested it.
 fn agent_file(root: &std::path::Path, id: impl std::fmt::Display) -> std::path::PathBuf {

@@ -594,8 +594,8 @@ impl PluginRuntime {
 
     /// Drain the pending `session_write` reseat request. The host
     /// applies it between turns - resuming the named session, or
-    /// landing on the fork a `fork_to` just queued - after consulting
-    /// the `session_before_switch` veto.
+    /// landing on the fork a `fork_to` just queued - as a fresh first
+    /// load, without consulting the `session_before_switch` veto.
     #[must_use]
     pub fn take_switch_request(&self) -> Option<SwitchTarget> {
         lock(&self.switch_request).take()

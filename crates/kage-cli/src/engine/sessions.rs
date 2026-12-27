@@ -379,7 +379,7 @@ impl super::Dispatcher {
 
     /// `true` when `id` is an agent session, which cannot be replaced or
     /// copied; tells the user.
-    fn refuse_for_agent(&self, id: SessionId, what: &str) -> bool {
+    pub(super) fn refuse_for_agent(&self, id: SessionId, what: &str) -> bool {
         if self.sessions.get(&id).is_none_or(|s| s.link.is_none()) {
             return false;
         }
@@ -460,16 +460,36 @@ impl super::Dispatcher {
         );
     }
 
-    /// Returns whether the active session changed, so a fork with
-    /// `switch: true` can acknowledge the written fork when the reseat
-    /// is refused.
-    pub(super) fn load_session(&mut self, id: SessionId, path: &Path) -> bool {
-        if self.refuse_for_agent(id, "resume") || !self.ensure_tree_idle(id, "resume") {
-            return false;
+    /// The session to open is the one already open: say so and refuse.
+    fn already_open(&mut self, id: SessionId) -> String {
+        self.info(id, "that session is already open".to_owned());
+        "that session is already open".to_owned()
+    }
+
+    /// Open the recorded session `path` in place of session `id`,
+    /// through the `session_before_switch` veto. Publishes its own
+    /// notice for refusals up to the open attempt and returns the
+    /// reason, so a caller without a session of its own (a plugin's
+    /// switch) can repeat it; the late idle re-check at the replay
+    /// boundary returns without a notice. `Ok(())` means the session
+    /// moved.
+    pub(super) fn load_session(&mut self, id: SessionId, path: &Path) -> Result<(), String> {
+        if self.refuse_for_agent(id, "resume") {
+            return Err("resume: not available in an agent session".to_owned());
+        }
+        if !self.ensure_tree_idle(id, "resume") {
+            let idle = self
+                .sessions
+                .get(&id)
+                .is_some_and(|s| s.idle.is_some() && s.shells.is_empty());
+            return Err(if idle {
+                "resume: stop or wait for the agents first".to_owned()
+            } else {
+                "resume: wait for the current run to finish or cancel it".to_owned()
+            });
         }
         if self.sessions[&id].path.as_deref() == Some(path) {
-            self.info(id, "that session is already open".to_owned());
-            return false;
+            return Err(self.already_open(id));
         }
         // Only an explicit switch reaches here: the startup open and a
         // client's first load open the session through the spec launch,
@@ -487,46 +507,43 @@ impl super::Dispatcher {
             Ok(target) if target == text => path.to_path_buf(),
             Ok(target) => PathBuf::from(target),
             Err(text) => {
-                self.error(id, text);
-                return false;
+                self.error(id, text.clone());
+                return Err(text);
             }
         };
         // A patch may have landed on the session that is already open.
         if self.sessions[&id].path.as_deref() == Some(path.as_path()) {
-            self.info(id, "that session is already open".to_owned());
-            return false;
+            return Err(self.already_open(id));
         }
         let (writer, replay) = match SessionWriter::open_native_replay(&path) {
             Ok(Some(opened)) => opened,
             Ok(None) => {
-                self.error(
-                    id,
+                let reason =
                     "resume: external agent sessions cannot be loaded by the native engine"
-                        .to_owned(),
-                );
-                return false;
+                        .to_owned();
+                self.error(id, reason.clone());
+                return Err(reason);
             }
             Err(kage_session::SessionError::Locked { .. }) => {
-                self.error(
-                    id,
-                    format!(
-                        "resume: session {} is open in another kage process. Quit kage \
-                         there and resume it again. When a `kage serve` hosts it, \
-                         `kage resume` can attach to it.",
-                        path.display()
-                    ),
+                let reason = format!(
+                    "resume: session {} is open in another kage process. Quit kage \
+                     there and resume it again. When a `kage serve` hosts it, \
+                     `kage resume` can attach to it.",
+                    path.display()
                 );
-                return false;
+                self.error(id, reason.clone());
+                return Err(reason);
             }
             Err(err) => {
-                self.error(id, format!("resume {}: {err}", path.display()));
-                return false;
+                let reason = format!("resume {}: {err}", path.display());
+                self.error(id, reason.clone());
+                return Err(reason);
             }
         };
         let initial_usage = super::usage_from_replay(&replay, &self.registry);
         let session = self.sessions.get_mut(&id).expect("session checked");
         let Some(idle) = session.idle.as_ref() else {
-            return false;
+            return Err("resume: the session is not idle".to_owned());
         };
         let mut cx = super::clone_shallow(&idle.cx);
         let mut fallback = None;
@@ -562,7 +579,7 @@ impl super::Dispatcher {
         if let Some(note) = fallback {
             self.info(new_id, note);
         }
-        true
+        Ok(())
     }
 
     pub(super) fn clone_session(&mut self, id: SessionId) {
@@ -634,7 +651,7 @@ impl super::Dispatcher {
         };
         match fork_session(&src, at.as_deref()) {
             Ok((dst, new_id)) if switch => {
-                if !self.load_session(id, &dst) {
+                if self.load_session(id, &dst).is_err() {
                     self.info(id, format!("forked session: {}", short_id(new_id)));
                 }
             }
@@ -651,7 +668,7 @@ impl super::Dispatcher {
     /// resolve, or a veto bound that keeps patching, refuses with the
     /// deciding package named. A file whose initial point does not
     /// resolve skips the veto, so the unchanged fork error surfaces.
-    fn vetted_fork_point(
+    pub(super) fn vetted_fork_point(
         &self,
         id: SessionId,
         src: &Path,

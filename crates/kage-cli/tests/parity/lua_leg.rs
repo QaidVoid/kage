@@ -46,6 +46,11 @@ pub struct LuaOutcome {
     pub messages: Vec<String>,
     /// Session operations the fixture queued, as host payloads.
     pub session_ops: Vec<serde_json::Value>,
+    /// The session effects the choreography performed through the
+    /// harness's host model, one row per effect, in order. The rows
+    /// mirror the Stav leg's recorded session host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session: Vec<serde_json::Value>,
     /// Captured command registrations, when the case asks for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<serde_json::Value>,
@@ -149,9 +154,14 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
         .invoke(&input, &session_context())
         .map_err(|e| format!("case {case_name}: lua command invoke: {e}"))?;
     let mut traces = Vec::new();
-    if !case.timer.is_empty() {
+    if !case.timer.is_empty() && !case.timer.starts_with("session-") {
         traces = run_timer_case(case, &runtime, &recording)?;
     }
+    let session = if case.timer.starts_with("session-") {
+        run_session_case(case, &runtime, &recording)?
+    } else {
+        Vec::new()
+    };
     settle_plugin(case, &runtime)?;
     let mut structured = output.structured.clone().unwrap_or(serde_json::Value::Null);
     if case.capture.iter().any(|token| token == "actions") {
@@ -190,6 +200,7 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
             .into_iter()
             .map(session_op_payload)
             .collect(),
+        session,
         commands: feeds.commands,
         keymap: feeds.keymap,
         hooks: feeds.hooks,
@@ -319,6 +330,262 @@ fn run_timer_case(
         }
     }
     Ok(recording.0.lock().expect("lua recording").notifies.clone())
+}
+
+/// The session-effect choreographies. The fixture schedules one
+/// callback per session request and notifies when it lands; the
+/// harness waits each notification out, drains the single-slot
+/// request the callback queued, consults the same guards the engine's
+/// switch and fork paths consult, and freezes one row per effect. The
+/// rows mirror the Stav leg's recorded session host.
+fn run_session_case(
+    case: &Case,
+    runtime: &PluginRuntime,
+    recording: &Recording,
+) -> Result<Vec<serde_json::Value>, String> {
+    match case.timer.as_str() {
+        "session-fork-vs-fork-to" => session_fork_vs_fork_to_rows(case, runtime, recording),
+        "session-automatic-writes" => session_automatic_write_rows(case, runtime, recording),
+        "session-guard-redirect" => session_guard_redirect_rows(case, runtime, recording),
+        other => Err(format!("case {}: unknown session case {other}", case.name)),
+    }
+}
+
+/// The fork-versus-fork_to choreography: one callback forks and one
+/// queues a `PendingFork`, the frozen rows confirm the fork and the
+/// queued `fork_to` request.
+fn session_fork_vs_fork_to_rows(
+    case: &Case,
+    runtime: &PluginRuntime,
+    recording: &Recording,
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    pump_runtime(case_name, runtime)?;
+    wait_notify(case_name, recording, 1)?;
+    let at = runtime
+        .take_fork_request()
+        .ok_or_else(|| format!("case {case_name}: the fixture queued no fork"))?;
+    let mut rows = vec![serde_json::json!({ "action": "fork", "at": at, "outcome": "ok" })];
+    wait_notify(case_name, recording, 2)?;
+    match runtime.take_switch_request() {
+        Some(kage_plugin::SwitchTarget::PendingFork(at)) => rows.push(serde_json::json!({
+            "action": "fork_to",
+            "at": at,
+            "outcome": "ok",
+            "note": "reseat",
+        })),
+        // The ungranted package has no `fork_to` at all: its call
+        // raised and queued nothing, which is the frozen refusal.
+        None => rows.push(serde_json::json!({
+            "action": "fork_to",
+            "outcome": "refused",
+            "note": "needs the session_write capability",
+        })),
+        other => {
+            return Err(format!(
+                "case {case_name}: the fixture queued {other:?} where fork_to should be",
+            ));
+        }
+    }
+    Ok(rows)
+}
+
+/// Keep the owner loop schedulable while the leg drains it.
+fn pump_runtime(case_name: &str, runtime: &PluginRuntime) -> Result<(), String> {
+    runtime
+        .eval("return 1")
+        .map(|_| ())
+        .map_err(|e| format!("case {case_name}: pump: {e}"))
+}
+
+/// The engine's veto pass bound: one pass over the original target
+/// plus fresh passes over patched targets.
+const VETO_PASSES: usize = 4;
+
+/// What one guard consult ended with, run the way the engine's veto
+/// pass loop runs it: a cancel wins at once, a patch re-consults the
+/// fresh target as a fresh pass, and a veto that keeps patching past
+/// [`VETO_PASSES`] refuses with the engine's wording.
+struct GuardVerdict {
+    /// The target the guards settled on.
+    target: String,
+    /// The first patch the loop saw, for the row note.
+    patch: Option<String>,
+    /// The refusal note when the consult refused.
+    refused: Option<String>,
+}
+
+impl GuardVerdict {
+    /// Whether the consult ended in a proceed.
+    fn proceeded(&self) -> bool {
+        self.refused.is_none()
+    }
+}
+
+/// Consult `event`'s guards over `target` through `runtime`.
+fn vetted_guard(
+    case_name: &str,
+    runtime: &PluginRuntime,
+    event: &str,
+    target: &str,
+) -> Result<GuardVerdict, String> {
+    use kage_plugin::events::SessionOpDecision as Decision;
+
+    let mut current = target.to_owned();
+    let mut patch = None;
+    let mut last_patcher = None;
+    for _ in 0..VETO_PASSES {
+        match runtime.dispatch_session_op(event, &current) {
+            Ok(Decision::Proceed) => {
+                return Ok(GuardVerdict {
+                    target: current,
+                    patch,
+                    refused: None,
+                });
+            }
+            Ok(Decision::Cancel { reason, owner }) => {
+                let note = match owner {
+                    Some(owner) => format!("refused by {owner}: {reason}"),
+                    None => format!("refused: {reason}"),
+                };
+                return Ok(GuardVerdict {
+                    target: current,
+                    patch,
+                    refused: Some(note),
+                });
+            }
+            Ok(Decision::Patch {
+                target: next,
+                owner,
+            }) => {
+                if patch.is_none() {
+                    patch = Some(next.clone());
+                }
+                current = next;
+                last_patcher = owner;
+            }
+            Err(err) => return Err(format!("case {case_name}: guard dispatch: {err}")),
+        }
+    }
+    Ok(GuardVerdict {
+        target: current,
+        patch,
+        refused: Some(match last_patcher {
+            Some(owner) => {
+                format!("refused by {owner}: the veto kept patching across {VETO_PASSES} passes")
+            }
+            None => format!("refused: the veto kept patching across {VETO_PASSES} passes"),
+        }),
+    })
+}
+
+/// The automatic-writes drain: the arm armed one deferred callback
+/// and the callback, invoked with no command, queued everything, so
+/// after the pump and its notification the rows are the drained ops
+/// and messages in order.
+fn session_automatic_write_rows(
+    case: &Case,
+    runtime: &PluginRuntime,
+    recording: &Recording,
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    pump_runtime(case_name, runtime)?;
+    wait_notify(case_name, recording, 1)?;
+    let mut rows = Vec::new();
+    for op in runtime.take_pending_session_ops() {
+        match op {
+            kage_plugin::PendingSessionOp::AppendCustom { kind, data } => {
+                rows.push(serde_json::json!({
+                    "action": "append",
+                    "kind": kind,
+                    "data": data,
+                    "outcome": "ok",
+                }));
+            }
+            kage_plugin::PendingSessionOp::SetLabel { anchor, text } => {
+                rows.push(serde_json::json!({
+                    "action": "label",
+                    "at": anchor,
+                    "text": text,
+                    "outcome": "ok",
+                }));
+            }
+        }
+    }
+    for message in runtime.take_pending_messages() {
+        rows.push(serde_json::json!({
+            "action": "send",
+            "text": message.text,
+            "outcome": "ok",
+        }));
+    }
+    Ok(rows)
+}
+
+/// The guard-and-redirect choreography: each callback queues one
+/// switch or `fork_to` request, the leg consults the same guard point
+/// the engine consults, looping patches the way the engine's veto
+/// pass loop does and running a `fork_to` reseat through the switch
+/// guards like the engine's reseat, and the frozen row carries the
+/// decision.
+fn session_guard_redirect_rows(
+    case: &Case,
+    runtime: &PluginRuntime,
+    recording: &Recording,
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    pump_runtime(case_name, runtime)?;
+    let mut rows = Vec::new();
+    for step in 1..=3usize {
+        wait_notify(case_name, recording, step)?;
+        let request = runtime
+            .take_switch_request()
+            .ok_or_else(|| format!("case {case_name}: step {step} queued no session request"))?;
+        let (action, event, target, reseat) = match request {
+            kage_plugin::SwitchTarget::Session(target) => {
+                ("switch", "session_before_switch", target, false)
+            }
+            kage_plugin::SwitchTarget::PendingFork(at) => {
+                ("fork_to", "session_before_fork", at, true)
+            }
+        };
+        let verdict = vetted_guard(case_name, runtime, event, &target)?;
+        if let Some(note) = &verdict.refused {
+            rows.push(serde_json::json!({
+                "action": action,
+                "at": target,
+                "outcome": "refused",
+                "note": note,
+            }));
+            continue;
+        }
+        // A `fork_to`'s reseat is a second consult through the switch
+        // guards, the way the engine's reseat runs. The model consults
+        // the fork point the fork landed at, where the live engine
+        // consults the child record's path. A refused reseat still
+        // leaves the fork performed, so the row only loses the reseat
+        // note.
+        let reseat = reseat
+            && vetted_guard(case_name, runtime, "session_before_switch", &verdict.target)?
+                .proceeded();
+        let mut parts = Vec::new();
+        if let Some(to) = &verdict.patch {
+            parts.push(format!("patched to {to}"));
+        }
+        if reseat {
+            parts.push("reseat".to_owned());
+        }
+        let mut row = serde_json::json!({
+            "action": action,
+            "at": target,
+            "outcome": "ok",
+        });
+        if !parts.is_empty() {
+            row["note"] = parts.join(" ").into();
+        }
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 /// Block until the recording holds `count` notifications: the timer

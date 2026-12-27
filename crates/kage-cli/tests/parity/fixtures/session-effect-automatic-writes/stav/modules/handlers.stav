@@ -1,0 +1,2 @@
+fn put(payload: Str) -> List<TimerEffect> = [append("probe:tps", "{\"v\":1}"), label("e1", "keep"), send("steer now")]
+fn hold(input: Str) -> List<CommandEffect> = []

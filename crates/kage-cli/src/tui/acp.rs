@@ -9531,6 +9531,12 @@ kage.register_tool({
         return 'queued'
     end,
 })
+kage.register_tool({
+    name = 'plugin_fork_to',
+    description = 'asks for a fork at an entry',
+    schema = { type = 'object' },
+    execute = function(input) kage.session.fork_to('e1') return 'queued' end,
+})
 kage.register_command({
     name = 'hello',
     description = 'greets',
@@ -9969,6 +9975,57 @@ kage.on('resources_discover', function() return { skills = { '/fixture/skills' }
         let ops = drain(&mut pump, 45, "session_ops_for", Some(&session));
         assert_eq!(ops["ops"].as_array().map(Vec::len), Some(1), "{ops}");
         assert_eq!(ops["ops"][0]["kind"], "plugin:note", "{ops}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fork_to_over_the_acp_link_refuses_and_keeps_the_session() {
+        let (mut pump, app, dir) = hosted_pump();
+        let reply = plugin_reply(
+            &mut pump,
+            46,
+            "_kage/plugin/call",
+            serde_json::json!({"sessionId": fixture_session(), "tool": "plugin_fork_to", "input": {}}),
+        );
+        assert!(matches!(reply, Frame::Success { .. }), "{reply:?}");
+        let switch = {
+            let surface = pump.plugins.as_ref().unwrap();
+            let switch = surface.runtime.take_switch_request();
+            assert_eq!(surface.runtime.take_fork_request(), None);
+            switch
+        };
+        assert_eq!(switch, Some(SwitchTarget::PendingFork("e1".to_owned())));
+        pump.handle(RunRequest::SwitchSession(SwitchTarget::PendingFork(
+            "e1".to_owned(),
+        )));
+        let envelopes: Vec<Envelope> = app.try_iter().collect();
+        assert!(
+            envelopes.iter().all(|envelope| !matches!(
+                &envelope.event,
+                kage_core::protocol::Event::Host(HostEvent::SessionChanged { .. })
+            )),
+            "the fork must not land over the link: {envelopes:?}"
+        );
+        let delivered: Vec<_> = envelopes
+            .iter()
+            .filter_map(|envelope| match &envelope.event {
+                kage_core::protocol::Event::Host(HostEvent::Notice { level, text, .. }) => {
+                    Some((*level, text.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            delivered,
+            [(
+                NoticeLevel::Error,
+                "that switch is not available over the ACP link yet".to_owned()
+            )]
+        );
+        assert!(
+            pump.store.take_outgoing().is_empty(),
+            "no session/load or fork may reach the wire"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

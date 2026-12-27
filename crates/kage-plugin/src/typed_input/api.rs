@@ -12,7 +12,9 @@ pub(super) const DESCRIPTOR: &str = r#"# The package name and version belong to 
 ## Capabilities are requests, never grants.
 ## A hook on a point whose payload carries conversation text must
 ## also request `context`.
-type Capability = draft_insert | session_status | observe_keys | hook_events | context
+## `session_write` covers the session writes and `read_entries`: it
+## does not widen any hook point.
+type Capability = draft_insert | session_status | observe_keys | hook_events | context | session_write
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.
@@ -114,11 +116,11 @@ struct Root {
 }
 "#;
 
-pub(super) const EXTENSION: &str = r"# Handler addresses name module functions directly.
+pub(super) const EXTENSION: &str = r#"# Handler addresses name module functions directly.
 # Their input is unrefined Str or Int, possibly through a plain type alias.
 # Kage must check these address and domain rules separately before use.
 ## Explicit commands may propose a draft insertion.
-type CommandEffect = insert(text: Str)
+type CommandEffect = insert(text: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
 ## Automatic handlers may propose quiet status only.
 type StatusEffect = badge(text: Str)
 ## A key observer may consume the key it saw.
@@ -128,7 +130,7 @@ type KeyEffect = consume
 ## delay of zero is a no-op in every handler kind. A negative delay,
 ## a delay above the cap, and a positive delay from a handler kind
 ## that does not run in steps on a worker are refused by the host.
-type ObserveEffect = note(text: Str) | delay(ms: Int)
+type ObserveEffect = note(text: Str) | delay(ms: Int) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
 ## A timer entry handler receives the scheduled event's payload JSON.
 ## Every request names the timers entry key it belongs to, which
 ## doubles as its handle, because handlers return pure data. `schedule`
@@ -141,12 +143,46 @@ type ObserveEffect = note(text: Str) | delay(ms: Int)
 ## timers, and is a no-op on stale keys. Two pending requests with
 ## the same key follow one rule whatever their kinds: the later
 ## request replaces the earlier pending one.
-type TimerEffect = note(text: Str) | schedule(key: Str, payload: Str) | defer(key: Str, payload: Str, delay_ms: Int) | repeat(key: Str, payload: Str, every_ms: Int) | cancel(key: Str)
+type TimerEffect = note(text: Str) | schedule(key: Str, payload: Str) | defer(key: Str, payload: Str, delay_ms: Int) | repeat(key: Str, payload: Str, every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+## The ten session effects, shared verbatim by the command, hook and
+## timer unions above. The host performs each decoded effect after
+## the handler returns, against the live session.
+## `fork(at)` forks the session at the entry whose id `at` prefixes,
+## or at the latest entry when `at` is empty. `fork_to(at)` also
+## reseats onto the forked child through the switch guards, as one
+## effect. `switch(target)` moves the session onto an existing
+## record; `target` is that record's path, and resolving a
+## session-id prefix is the client's job. fork and fork_to and switch
+## pass the same `session_before_fork`
+## and `session_before_switch` guards an explicit command passes.
+## `label(anchor, text)` labels the entry `anchor` names; an empty
+## `text` clears the label. `append(kind, data)` appends a custom
+## entry whose `data` is the JSON text of its payload. `send(text,
+## trigger_turn)` queues a user steering message the next loop pass
+## consumes; `trigger_turn` never wakes an idle host. `compact(prompt)`
+## asks for a compaction; the prompt is advisory. A read names the
+## timers entry `key` of the same package that receives the result
+## JSON on a later zero-delay delivery, exactly like a scheduled
+## payload: `read_sessions` the `{id,value}` list, `read_entries` the
+## `{id,kind,role?,ts}` list, `read_usage` the usage object. A read
+## result over the 4096-byte payload cap faults the delivery naming
+## the cap. `read_entries` delivers `[]` when the session has no
+## record; a record that cannot be read faults the read.
+## `read_sessions` and `read_usage` answer the live state and fault
+## naming the rule when the host has no live session.
+## `switch`, `fork_to`, `append`, `send` and `read_entries` require
+## the `session_write` capability at delivery; the delivery of an
+## ungranted package refuses with the grant named. The other five
+## effects are grant-free. Every text field stays control-free and
+## under the effect text window, `data` and `send.text` under the
+## payload window.
 struct Timer {
     run: FnName<Fn(Str) -> List<TimerEffect>>
 }
 ## A guard denies a host action or tightens its target. Returning
-## none allows the point.
+## none allows the point. The session guards are veto points whose
+## decision is cancel or patch: `tighten` is the veto's patch half,
+## the same decision as the Lua `{patch = "..."}` answer.
 type GuardEffect = deny(reason: Str) | tighten(target: Str)
 ## A projection turns one block's payload JSON into a JSON wrapper of
 ## width-keyed display-body variants the host paints. Returning
@@ -179,7 +215,7 @@ struct Root {
     timers: Map<Str, Timer> = {} block timer
     on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
 }
-";
+"#;
 
 /// Host-selected schema identity, independent of the Stav interface format.
 /// Settings cannot choose their own role. The descriptor names the API for
@@ -352,6 +388,9 @@ pub enum Capability {
     /// text. Declared alongside `hook_events`; a hook on such a point
     /// is refused without it.
     Context,
+    /// The session writes and `kage.session.entries` on the Lua
+    /// surface: `switch`, `fork_to`, `append`, `send` and `read_entries`.
+    SessionWrite,
 }
 
 /// Checked package metadata only. This is not an approval, a package

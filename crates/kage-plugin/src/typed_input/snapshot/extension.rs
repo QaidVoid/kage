@@ -26,12 +26,13 @@ const EXTENSION_API: i64 = 1;
 
 fn signature(kind: Capability) -> Signature {
     let parameter = match kind {
-        // Context is consent for context-bearing hook points and never
-        // resolves a handler address of its own.
+        // Context and session_write are consent and never resolve a
+        // handler address of their own.
         Capability::DraftInsert
         | Capability::ObserveKeys
         | Capability::HookEvents
-        | Capability::Context => Param::of::<String>(),
+        | Capability::Context
+        | Capability::SessionWrite => Param::of::<String>(),
         Capability::SessionStatus => Param::of::<i64>(),
     };
     Signature::new().param(parameter)
@@ -383,6 +384,7 @@ fn requests(descriptor: &Value) -> Result<BTreeSet<Capability>, InputError> {
             "observe_keys" => Capability::ObserveKeys,
             "hook_events" => Capability::HookEvents,
             "context" => Capability::Context,
+            "session_write" => Capability::SessionWrite,
             _ => return Err(invalid("extension-capability")),
         };
         if !capabilities.insert(capability) {
@@ -684,7 +686,8 @@ fn check_handler_domains(
             Capability::DraftInsert
             | Capability::ObserveKeys
             | Capability::HookEvents
-            | Capability::Context => "Str",
+            | Capability::Context
+            | Capability::SessionWrite => "Str",
             Capability::SessionStatus => "Int",
         };
         if !full_domain(checked, ty, expected) {

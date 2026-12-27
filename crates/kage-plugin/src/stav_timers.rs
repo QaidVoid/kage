@@ -46,7 +46,9 @@ use stav::{CancelToken, Value};
 
 use crate::api::{LogLevel, SharedHostLog};
 use crate::hooks::{CallOutput, EFFECT_BYTES, Fault, HookMode, PAYLOAD_BYTES};
+use crate::stav_sessions::{self, SessionAction, SessionOutcome, SessionPerformer};
 use crate::typed_input::InputError;
+use crate::typed_input::api::Capability;
 use crate::typed_input::extension::Prepared;
 use crate::typed_input::extension::dispatch::{Binding, Dispatcher, worker_budget};
 
@@ -103,6 +105,10 @@ pub enum TimerAction {
         /// The timers entry the request cancels.
         key: String,
     },
+    /// One session effect the host performs after grant and host
+    /// checks: a write goes to the session host, a read schedules its
+    /// result JSON under the action's key at delay zero.
+    Session(crate::stav_sessions::SessionAction),
 }
 
 /// Decode one timer handler output. A malformed answer is a fault the
@@ -144,7 +150,17 @@ pub(crate) fn decode_timer_output(value: &Value) -> Result<Vec<TimerAction>, Fau
             "cancel" => TimerAction::Cancel {
                 key: text_field(fields, "key", EFFECT_BYTES)?,
             },
-            _ => return Err(malformed()),
+            _ => {
+                let Some(action) = crate::stav_sessions::decode_session_variant(
+                    ty.as_str(),
+                    name.as_str(),
+                    fields,
+                )?
+                else {
+                    return Err(malformed());
+                };
+                TimerAction::Session(action)
+            }
         };
         out.push(action);
     }
@@ -403,6 +419,7 @@ pub struct Scheduler {
     sink: SharedHostLog,
     trace: SharedTrace,
     evaluations: Arc<AtomicU64>,
+    performer: Option<Box<dyn SessionPerformer + Send>>,
 }
 
 impl Scheduler {
@@ -434,7 +451,15 @@ impl Scheduler {
             sink,
             trace: Arc::new(Mutex::new(Vec::new())),
             evaluations: Arc::new(AtomicU64::new(0)),
+            performer: None,
         })
+    }
+
+    /// Attach the session host the scheduler performs session effects
+    /// through. Without one, a session effect faults naming the
+    /// missing host, after the grant check.
+    pub fn attach_session_host(&mut self, performer: Box<dyn SessionPerformer + Send>) {
+        self.performer = Some(performer);
     }
 
     /// Install a new package generation. Every pending timer of the
@@ -625,11 +650,20 @@ impl Scheduler {
             };
             let mut retry = false;
             let mut stuck = false;
+            let mut session_batch: Vec<crate::stav_sessions::OwnedSessionAction> = Vec::new();
             loop {
                 let delivery = self.host.deliver(&request, |_session, proposals| {
                     for proposal in proposals {
-                        record(&trace, proposal.text.clone());
-                        lock(&sink).notify(&proposal.text);
+                        if !proposal.text.is_empty() {
+                            record(&trace, proposal.text.clone());
+                            lock(&sink).notify(&proposal.text);
+                        }
+                        session_batch.extend(proposal.session.iter().map(|action| {
+                            crate::stav_sessions::OwnedSessionAction {
+                                owner: proposal.owner.clone(),
+                                action: action.clone(),
+                            }
+                        }));
                     }
                 });
                 match delivery {
@@ -679,10 +713,104 @@ impl Scheduler {
                 );
                 return;
             }
+            if !session_batch.is_empty() {
+                self.perform_job_sessions(session_batch);
+            }
             if !job.label.is_empty() {
                 record(&self.trace, job.label);
             }
             return;
+        }
+    }
+
+    /// Perform the session effects one delivered command proposed,
+    /// each under its proposing package's grants. A refusal or fault
+    /// is logged once and the remaining effects still run, the way a
+    /// Lua session write that raises leaves the later ones queued.
+    fn perform_job_sessions(&mut self, batch: Vec<crate::stav_sessions::OwnedSessionAction>) {
+        for owned in batch {
+            let crate::stav_sessions::OwnedSessionAction { owner, action } = owned;
+            let Some(package) = self
+                .packages
+                .iter()
+                .position(|package| package.registration().owner == owner)
+            else {
+                continue;
+            };
+            let kind = action.kind();
+            let outcome = self
+                .run_session_action(&owner, package, &action)
+                .and_then(|scheduled| {
+                    scheduled.map_or(Ok(()), |(key, json)| {
+                        self.heap.arm_at(
+                            EntryKind::Schedule,
+                            key,
+                            json,
+                            Instant::now(),
+                            None,
+                            package,
+                        );
+                        Ok(())
+                    })
+                });
+            if let Err(reason) = outcome {
+                lock(&self.sink).log(
+                    LogLevel::Error,
+                    &format!("{kind} command from '{owner}': {reason}"),
+                );
+            }
+        }
+    }
+
+    /// Grant-check one session effect for `package`, then perform it
+    /// through the attached session host or, for a read, produce the
+    /// result JSON with the timers key it schedules under. Every
+    /// refusal names its rule, in the Lua wording where one exists.
+    fn run_session_action(
+        &mut self,
+        owner: &str,
+        package: usize,
+        action: &SessionAction,
+    ) -> Result<Option<(String, String)>, String> {
+        let granted = self.packages[package]
+            .registration()
+            .capabilities
+            .contains(&Capability::SessionWrite);
+        if stav_sessions::requires_session_write(action) && !granted {
+            return Err(stav_sessions::session_write_refusal(action));
+        }
+        if let Some(key) = read_key(action)
+            && !self.packages[package]
+                .registration()
+                .timers
+                .contains_key(key)
+        {
+            return Err(format!("{}: no timer named '{key}'", action.kind()));
+        }
+        let Some(performer) = self.performer.as_mut() else {
+            return Err("no session host is attached".to_owned());
+        };
+        let session = self.binding.session();
+        match action {
+            action @ (SessionAction::ReadSessions { .. }
+            | SessionAction::ReadEntries { .. }
+            | SessionAction::ReadUsage { .. }) => {
+                let json = performer.read(Some(session), owner, action)?;
+                if json.len() > PAYLOAD_BYTES {
+                    return Err(format!(
+                        "{}: the result is over the {PAYLOAD_BYTES}-byte payload cap",
+                        action.kind()
+                    ));
+                }
+                Ok(Some((
+                    read_key(action).expect("checked above").to_owned(),
+                    json,
+                )))
+            }
+            _ => match performer.perform(Some(session), owner, action) {
+                SessionOutcome::Ok => Ok(None),
+                SessionOutcome::Refused(reason) | SessionOutcome::Fault(reason) => Err(reason),
+            },
         }
     }
 
@@ -810,6 +938,28 @@ impl Scheduler {
                 let every = checked_interval(every_ms);
                 self.arm_for(entry, EntryKind::Repeat, &key, &payload, every, Some(every))
             }
+            TimerAction::Session(action) => self.perform_session(&action, entry),
+        }
+    }
+
+    /// Perform one session effect proposed by the callback of `entry`:
+    /// grant check, then host, then, for a read, the zero-delay
+    /// schedule of the result JSON under the action's own key. A
+    /// refusal faults the entry, like a raise inside the callback
+    /// body.
+    fn perform_session(&mut self, action: &SessionAction, entry: &TimerEntry) -> Result<(), Fault> {
+        let owner = self.packages[entry.package].registration().owner.clone();
+        match self.run_session_action(&owner, entry.package, action) {
+            Ok(None) => Ok(()),
+            Ok(Some((key, json))) => self.arm_for(
+                entry,
+                EntryKind::Schedule,
+                &key,
+                &json,
+                Duration::ZERO,
+                None,
+            ),
+            Err(reason) => Err(Fault::Raised(reason)),
         }
     }
 
@@ -930,7 +1080,15 @@ impl Scheduler {
                     notes.extend(step_notes);
                     wait_delay(duration, cancel)?;
                 }
-                Ok(CallOutput::Notes(step_notes)) => {
+                Ok(CallOutput::Observe {
+                    notes: step_notes,
+                    session,
+                }) => {
+                    if !session.is_empty() {
+                        return Err(Fault::Raised(
+                            "delay: a delay step carries notes only".to_owned(),
+                        ));
+                    }
                     self.emit_notes(&step_notes);
                     notes.extend(step_notes);
                     return Ok(notes);
@@ -948,6 +1106,16 @@ impl Scheduler {
             record(&self.trace, note.clone());
             lock(&self.sink).notify(note);
         }
+    }
+}
+
+/// The timers key one read action delivers to, or `None` for a write.
+fn read_key(action: &SessionAction) -> Option<&str> {
+    match action {
+        SessionAction::ReadSessions { key }
+        | SessionAction::ReadEntries { key }
+        | SessionAction::ReadUsage { key } => Some(key),
+        _ => None,
     }
 }
 

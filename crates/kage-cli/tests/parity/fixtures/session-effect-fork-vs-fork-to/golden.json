@@ -1,0 +1,52 @@
+{
+  "case": "session-effect-fork-vs-fork-to",
+  "expectation": "paired",
+  "inputs": {
+    "epoch_secs": 1767281400,
+    "offset_secs": 32400,
+    "seed": 20260101
+  },
+  "deltas": [],
+  "commit": "4d645abc088468e29666c48b4f4da2128b1d2fdf",
+  "lua": {
+    "text": "ok",
+    "structured": null,
+    "notifies": [
+      "forked",
+      "refused"
+    ],
+    "logs": [],
+    "messages": [],
+    "session_ops": [],
+    "session": [
+      {
+        "action": "fork",
+        "at": "e2",
+        "outcome": "ok"
+      },
+      {
+        "action": "fork_to",
+        "outcome": "refused",
+        "note": "needs the session_write capability"
+      }
+    ]
+  },
+  "stav": {
+    "proposals": [],
+    "timer_errors": [
+      "schedule callback from 'sesfork' raised: session effect 'fork_to' needs the session_write capability"
+    ],
+    "session": [
+      {
+        "action": "fork",
+        "at": "e2",
+        "outcome": "ok"
+      },
+      {
+        "action": "fork_to",
+        "outcome": "refused",
+        "note": "needs the session_write capability"
+      }
+    ]
+  }
+}

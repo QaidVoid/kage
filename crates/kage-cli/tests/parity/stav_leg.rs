@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 use kage_core::SessionId;
 use kage_core::keymap::{Mode, parse_keys};
 use kage_plugin::coalesce::{DeltaCoalescer, coalesce_by_key};
+use kage_plugin::events::SessionOpDecision;
 use kage_plugin::registry::{ArgsError, CheckError, Client, DEFAULT_LEADER, KeySource, Registry};
+use kage_plugin::session_plugins::SessionPlugins;
+use kage_plugin::stav_sessions::{SessionAction, SessionOutcome};
 use kage_plugin::typed_input::composition::{self as plugin_composition, Roots};
 use kage_plugin::typed_input::extension::dispatch::{Dispatcher, Request};
 use kage_plugin::typed_input::extension::{ConsentV1, Prepared, Proposal, inspect};
@@ -96,6 +99,11 @@ pub struct StavOutcome {
     /// freezes the exact lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timer_errors: Vec<String>,
+    /// The session effects the timer schedule performed through the
+    /// leg's session host, one row per effect, in the order the
+    /// schedule delivered them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session: Vec<serde_json::Value>,
 }
 
 /// The load order: the extra packages first, then the case package,
@@ -252,10 +260,12 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
     }
     let mut traces = Vec::new();
     let mut timer_errors = Vec::new();
+    let mut session = Vec::new();
     if !case.timer.is_empty() {
-        let (case_traces, case_errors) = run_timer_case(case, &load_order)?;
+        let (case_traces, case_errors, case_session) = run_timer_case(case, &load_order)?;
         traces = case_traces;
         timer_errors = case_errors;
+        session = case_session;
     }
 
     // The typed option audit runs its own store: the case relation
@@ -287,6 +297,7 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
         renderings,
         traces,
         timer_errors,
+        session,
     })
 }
 
@@ -326,6 +337,10 @@ fn wait_due(
     }
 }
 
+/// What one timer choreography turn froze: the owner-loop traces, the
+/// fault log lines, and the session-effect rows it recorded.
+type TimerTurn = (Vec<String>, Vec<String>, Vec<serde_json::Value>);
+
 /// Run the timer choreography of `case` through the dormant scheduler
 /// over the case package. The leg arms the fixture's timer, queues the
 /// host jobs the manifest's shape pins and drives the owner loop turn
@@ -334,10 +349,7 @@ fn wait_due(
 /// step sleeps on a fixed margin except a turn waiting its own timer
 /// out.
 #[allow(clippy::too_many_lines)]
-fn run_timer_case(
-    case: &Case,
-    load_order: &[(String, PathBuf)],
-) -> Result<(Vec<String>, Vec<String>), String> {
+fn run_timer_case(case: &Case, load_order: &[(String, PathBuf)]) -> Result<TimerTurn, String> {
     let case_name = case.name.as_str();
     let packages = load_order
         .iter()
@@ -390,6 +402,16 @@ fn run_timer_case(
             turn(case_name, scheduler, "the fourth job turn")?;
             scheduler.cancel("tick");
         }
+        // The session-effect choreography: one timer callback whose
+        // effect list the leg's session host performs and records.
+        "session-fork-vs-fork-to" | "session-automatic-writes" | "session-guard-redirect" => {
+            let rows = run_session_effect_case(case, scheduler, load_order, &errors)?;
+            return Ok((
+                Vec::new(),
+                errors.0.lock().expect("timer error log").clone(),
+                rows,
+            ));
+        }
         other => {
             return Err(format!("case {case_name}: unknown timer case {other}"));
         }
@@ -397,7 +419,345 @@ fn run_timer_case(
     Ok((
         scheduler.traces(),
         errors.0.lock().expect("timer error log").clone(),
+        Vec::new(),
     ))
+}
+
+/// The session-effect choreographies: the schedule arms one timer
+/// whose callback emits the case's session effects, and the leg's
+/// session host records one row per effect. The same frozen rows come
+/// out of the Lua leg, whose harness drains the queued session
+/// requests and consults the same guards.
+fn run_session_effect_case(
+    case: &Case,
+    scheduler: &mut kage_plugin::stav_timers::Scheduler,
+    load_order: &[(String, PathBuf)],
+    errors: &TimerLog,
+) -> Result<Vec<serde_json::Value>, String> {
+    let case_name = case.name.as_str();
+    let adapter_packages = load_order
+        .iter()
+        .map(|(owner, root)| prepare_package(case, root, owner))
+        .collect::<Result<Vec<_>, _>>()?;
+    let adapter = Arc::new(kage_plugin::stav_sessions::StavSessionPlugins::new(
+        adapter_packages.into_iter().map(Arc::new).collect(),
+        kage_plugin::stav_sessions::shared_stav_messages(),
+        Arc::new(Mutex::new(
+            Box::new(errors.clone()) as Box<dyn kage_plugin::api::HostLog + Send>
+        )),
+    ));
+    let rows = Arc::new(Mutex::new(Vec::new()));
+    scheduler.attach_session_host(Box::new(LegSessionHost {
+        rows: Arc::clone(&rows),
+        plugins: Arc::clone(&adapter),
+    }));
+    let key = match case.timer.as_str() {
+        // The guard case splits its effects across three timers: the
+        // schedule performs a callback's effect list inline, so one
+        // refusal would cancel the effects after it. Each timer arms
+        // in declaration order, so the rows keep the frozen order.
+        "session-guard-redirect" => {
+            for key in ["deny_switch", "patch_switch", "patch_fork"] {
+                scheduler
+                    .schedule(key, "{}")
+                    .map_err(|e| format!("case {case_name}: arm {key}: {e}"))?;
+            }
+            scheduler.run_until(Duration::from_secs(2));
+            let rows = rows.lock().expect("session trace").clone();
+            if rows.is_empty() {
+                return Err(format!(
+                    "case {case_name}: the session effects never landed"
+                ));
+            }
+            return Ok(rows);
+        }
+        "session-automatic-writes" => "put",
+        _ => "probe",
+    };
+    scheduler
+        .schedule(key, "{}")
+        .map_err(|e| format!("case {case_name}: arm {key}: {e}"))?;
+    scheduler.run_until(Duration::from_secs(2));
+    let mut rows = rows.lock().expect("session trace").clone();
+    let logged = errors.0.lock().expect("timer error log").clone();
+    rows.extend(grant_refusal_rows(&logged));
+    if rows.is_empty() {
+        return Err(format!(
+            "case {case_name}: the session effects never landed"
+        ));
+    }
+    Ok(rows)
+}
+
+/// One row per gated effect the scheduler's delivery refused: the
+/// callback fault names the effect and the grant, and the frozen row
+/// carries both without the log's prefix.
+fn grant_refusal_rows(errors: &[String]) -> Vec<serde_json::Value> {
+    const NEEDLE: &str = "session effect '";
+    const SUFFIX: &str = "' needs the session_write capability";
+    errors
+        .iter()
+        .filter_map(|line| {
+            let start = line.find(NEEDLE)? + NEEDLE.len();
+            let rest = &line[start..];
+            let end = rest.find(SUFFIX)?;
+            let kind = &rest[..end];
+            if kind.contains('\'') || kind.is_empty() {
+                return None;
+            }
+            Some(serde_json::json!({
+                "action": kind,
+                "outcome": "refused",
+                "note": "needs the session_write capability",
+            }))
+        })
+        .collect()
+}
+
+/// How a guard consult over one target ended.
+#[derive(PartialEq, Eq)]
+enum Verdict {
+    /// No handler objected, whatever patches it took to get there.
+    Proceed,
+    /// A handler refused with its reason.
+    Refused(String),
+}
+
+/// The engine's veto pass bound: one pass over the original target
+/// plus fresh passes over patched targets.
+const VETO_PASSES: usize = 4;
+
+/// The leg's session host: a recording performer that consults the
+/// package guards the way the engine's switch and fork paths do,
+/// applies the miniature host model (a fork lands a child, a `fork_to`
+/// also reseats onto it), and freezes one row per effect.
+struct LegSessionHost {
+    rows: Arc<Mutex<Vec<serde_json::Value>>>,
+    plugins: Arc<kage_plugin::stav_sessions::StavSessionPlugins>,
+}
+
+/// What one guard consult settled on: the target the guards accepted,
+/// the first patch for the row note, and the verdict.
+struct Consult {
+    target: String,
+    patch: Option<String>,
+    verdict: Verdict,
+}
+
+impl LegSessionHost {
+    fn record(&self, row: serde_json::Value) {
+        self.rows.lock().expect("session trace").push(row);
+    }
+
+    /// Consult `event`'s guards over `target` the way the engine's
+    /// veto pass loop does: a `cancel` wins at once, a patch
+    /// re-consults the fresh target as a fresh pass, and a veto that
+    /// keeps patching past [`VETO_PASSES`] refuses with the engine's
+    /// wording.
+    fn vetted(&self, event: &str, target: &str) -> Consult {
+        let mut current = target.to_owned();
+        let mut patch = None;
+        let mut last_patcher = None;
+        for _ in 0..VETO_PASSES {
+            match self.plugins.dispatch_session_op(event, &current) {
+                Ok(SessionOpDecision::Proceed) => {
+                    return Consult {
+                        target: current,
+                        patch,
+                        verdict: Verdict::Proceed,
+                    };
+                }
+                Ok(SessionOpDecision::Patch {
+                    target: next,
+                    owner,
+                }) => {
+                    if patch.is_none() {
+                        patch = Some(next.clone());
+                    }
+                    current = next;
+                    last_patcher = owner;
+                }
+                Ok(SessionOpDecision::Cancel { reason, owner }) => {
+                    let note = match owner {
+                        Some(owner) => format!("refused by {owner}: {reason}"),
+                        None => format!("refused: {reason}"),
+                    };
+                    return Consult {
+                        target: current,
+                        patch,
+                        verdict: Verdict::Refused(note),
+                    };
+                }
+                Err(err) => {
+                    // The engine logs a guard fault and reads it as a
+                    // pass; no fixture triggers this today.
+                    return Consult {
+                        target: current,
+                        patch,
+                        verdict: Verdict::Refused(format!("guard fault: {err}")),
+                    };
+                }
+            }
+        }
+        let note = match last_patcher {
+            Some(owner) => {
+                format!("refused by {owner}: the veto kept patching across {VETO_PASSES} passes")
+            }
+            None => format!("refused: the veto kept patching across {VETO_PASSES} passes"),
+        };
+        Consult {
+            target: current,
+            patch,
+            verdict: Verdict::Refused(note),
+        }
+    }
+
+    /// Record and answer one guarded move: switch, fork or `fork_to`.
+    /// A `fork_to`'s reseat is a second consult through the switch
+    /// guards over the landed child, the way the engine's reseat
+    /// runs; a refused reseat still reports Ok, the row only loses
+    /// the reseat note.
+    fn perform_move(
+        &self,
+        action: &'static str,
+        event: &'static str,
+        target: &str,
+        reseat: bool,
+    ) -> SessionOutcome {
+        let consult = self.vetted(event, target);
+        match consult.verdict {
+            Verdict::Refused(reason) => {
+                self.record(serde_json::json!({
+                    "action": action,
+                    "at": target,
+                    "outcome": "refused",
+                    "note": reason,
+                }));
+                SessionOutcome::Refused(format!("{action} {reason}"))
+            }
+            Verdict::Proceed => {
+                let reseat = reseat
+                    && self
+                        .vetted("session_before_switch", &consult.target)
+                        .verdict
+                        == Verdict::Proceed;
+                let mut row = serde_json::json!({
+                    "action": action,
+                    "at": target,
+                    "outcome": "ok",
+                });
+                if let Some(note) = nonempty_note(consult.patch.as_deref(), reseat) {
+                    row["note"] = note.into();
+                }
+                self.record(row);
+                SessionOutcome::Ok
+            }
+        }
+    }
+}
+
+/// The row note for a guarded move: the patched target and, for a
+/// `fork_to`, the reseat. Empty collapses to no note at all.
+fn nonempty_note(patched: Option<&str>, reseat: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(to) = patched {
+        parts.push(format!("patched to {to}"));
+    }
+    if reseat {
+        parts.push("reseat".to_owned());
+    }
+    let note = parts.join(" ");
+    (!note.is_empty()).then_some(note)
+}
+
+impl kage_plugin::stav_sessions::SessionPerformer for LegSessionHost {
+    fn perform(
+        &mut self,
+        _session: Option<SessionId>,
+        _package: &str,
+        action: &SessionAction,
+    ) -> SessionOutcome {
+        use kage_plugin::stav_sessions::{to_message, validate};
+
+        if let Err(text) = validate(action) {
+            self.record(serde_json::json!({
+                "action": action.kind(),
+                "outcome": "refused",
+                "note": text,
+            }));
+            return SessionOutcome::Refused(text);
+        }
+        match action {
+            SessionAction::Fork { at } => {
+                self.perform_move("fork", "session_before_fork", at, false)
+            }
+            SessionAction::ForkTo { at } => {
+                self.perform_move("fork_to", "session_before_fork", at, true)
+            }
+            SessionAction::Switch { target } => {
+                self.perform_move("switch", "session_before_switch", target, false)
+            }
+            SessionAction::Label { anchor, text } => {
+                self.record(serde_json::json!({
+                    "action": "label",
+                    "at": anchor,
+                    "text": text,
+                    "outcome": "ok",
+                }));
+                SessionOutcome::Ok
+            }
+            SessionAction::Append { kind, data } => {
+                self.record(serde_json::json!({
+                    "action": "append",
+                    "kind": kind,
+                    "data": serde_json::from_str::<serde_json::Value>(data)
+                        .unwrap_or(serde_json::Value::Null),
+                    "outcome": "ok",
+                }));
+                SessionOutcome::Ok
+            }
+            SessionAction::Send { text, .. } => {
+                let Some(message) = to_message(action) else {
+                    return SessionOutcome::Ok;
+                };
+                self.plugins.queue_message(message);
+                self.record(serde_json::json!({
+                    "action": "send",
+                    "text": text,
+                    "outcome": "ok",
+                }));
+                SessionOutcome::Ok
+            }
+            SessionAction::Compact { .. } => {
+                self.record(serde_json::json!({ "action": "compact", "outcome": "ok" }));
+                SessionOutcome::Ok
+            }
+            SessionAction::ReadSessions { .. }
+            | SessionAction::ReadEntries { .. }
+            | SessionAction::ReadUsage { .. } => {
+                let fault = "read effects deliver through the timers schedule, not the write path";
+                self.record(serde_json::json!({
+                    "action": action.kind(),
+                    "outcome": "fault",
+                    "note": fault,
+                }));
+                SessionOutcome::Fault(fault.to_owned())
+            }
+        }
+    }
+
+    fn read(
+        &mut self,
+        _session: Option<SessionId>,
+        _package: &str,
+        action: &SessionAction,
+    ) -> Result<String, String> {
+        self.record(serde_json::json!({
+            "action": action.kind(),
+            "outcome": "ok",
+        }));
+        Ok("[]".to_owned())
+    }
 }
 
 /// Drive one owner-loop turn or name the step that stalled.

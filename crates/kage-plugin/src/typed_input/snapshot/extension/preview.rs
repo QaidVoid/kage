@@ -48,6 +48,9 @@ pub struct Proposal {
     pub kind: Capability,
     /// A proposed insertion or quiet badge, at most 640 UTF-8 bytes.
     pub text: String,
+    /// Session effects the command proposed; the host performs them
+    /// after delivery, under the package's grants.
+    pub session: Vec<crate::stav_sessions::SessionAction>,
 }
 
 impl Prepared {
@@ -361,11 +364,12 @@ impl Prepared {
         let result = handler.call(&options, vec![Arg::Value(input)]);
         active(deadline, cancel)?;
         let value = result.map_err(|_| invalid("preview-call"))?;
-        let proposal = decode(&value, kind)?.map(|text| Proposal {
+        let proposal = decode(&value, kind)?.map(|(text, session)| Proposal {
             owner: self.registration.owner.clone(),
             revision: self.registration.revision,
             kind,
             text: text.to_owned(),
+            session,
         });
         active(deadline, cancel)?;
         Ok(proposal)
@@ -459,7 +463,8 @@ fn decode_hook(
 
 /// The observe and delay shape: a list of `ObserveEffect` variants,
 /// at most one `delay` among them. The notes a call made before its
-/// delay ride along on the delay request.
+/// delay ride along on the delay request; a delay carries no session
+/// effects, and the combination faults naming the rule.
 fn decode_observe(
     value: &Value,
     mode: crate::hooks::HookMode,
@@ -469,6 +474,7 @@ fn decode_observe(
         return Err(output());
     };
     let mut notes = Vec::new();
+    let mut session = Vec::new();
     let mut requested = None;
     for value in values {
         let Value::Variant {
@@ -482,26 +488,50 @@ fn decode_observe(
         if ty.as_str() != "ObserveEffect" {
             return Err(output());
         }
-        let [(key, field)] = fields.as_slice() else {
-            return Err(output());
-        };
-        match (name.as_str(), key.as_str()) {
-            ("note", "text") => notes.push(hook_text(field).ok_or_else(output)?),
-            ("delay", "ms") => {
+        match name.as_str() {
+            "note" => {
+                let [(key, field)] = fields.as_slice() else {
+                    return Err(output());
+                };
+                if key != "text" {
+                    return Err(output());
+                }
+                notes.push(hook_text(field).ok_or_else(output)?);
+            }
+            "delay" => {
+                let [(key, field)] = fields.as_slice() else {
+                    return Err(output());
+                };
+                if key != "ms" {
+                    return Err(output());
+                }
                 if requested.replace(check_delay(field, mode)?).is_some() {
                     return Err(crate::hooks::Fault::Raised(
                         "delay: at most one delay per call".to_owned(),
                     ));
                 }
             }
-            _ => return Err(output()),
+            _ => match crate::stav_sessions::decode_session_variant(
+                ty.as_str(),
+                name.as_str(),
+                fields,
+            ) {
+                Ok(Some(action)) => session.push(action),
+                _ => return Err(output()),
+            },
         }
+    }
+    if requested.is_some() && !session.is_empty() {
+        return Err(crate::hooks::Fault::Raised(
+            "delay: a delay carries notes only".to_owned(),
+        ));
     }
     Ok(match requested {
         Some(Some(duration)) => Some(crate::hooks::CallOutput::Delay(duration, notes)),
         // No delay, or only a zero delay, which is a no-op in every
-        // handler kind: the notes are the whole output.
-        _ => Some(crate::hooks::CallOutput::Notes(notes)),
+        // handler kind: the notes and session effects are the whole
+        // output.
+        _ => Some(crate::hooks::CallOutput::Observe { notes, session }),
     })
 }
 
@@ -558,7 +588,10 @@ fn check_delay(
     }
 }
 
-fn decode(value: &Value, kind: Capability) -> Result<Option<&str>, InputError> {
+fn decode(
+    value: &Value,
+    kind: Capability,
+) -> Result<Option<(&str, Vec<crate::stav_sessions::SessionAction>)>, InputError> {
     let malformed = || invalid("preview-output");
     let Value::List(values) = value else {
         return Err(malformed());
@@ -566,42 +599,86 @@ fn decode(value: &Value, kind: Capability) -> Result<Option<&str>, InputError> {
     if values.is_empty() {
         return Ok(None);
     }
-    let [
-        Value::Variant {
+    if kind != Capability::DraftInsert {
+        // Status and key observers decode exactly one single-field
+        // variant, and no session effect reaches them.
+        let [
+            Value::Variant {
+                ty,
+                name,
+                fields: Some(fields),
+            },
+        ] = values.as_slice()
+        else {
+            return Err(malformed());
+        };
+        let [(key, Value::Str(text))] = fields.as_slice() else {
+            return Err(malformed());
+        };
+        let expected = match kind {
+            Capability::SessionStatus => ("StatusEffect", "badge"),
+            // An observer verdict never reaches this decode; the
+            // consume list is read in `observe_key` directly.
+            Capability::ObserveKeys => ("KeyEffect", "consume"),
+            // Hook handlers never reach this decode; the hook outputs
+            // decode in `decode_hook` by mode. Context and session_write
+            // are consent and name no handler at all.
+            Capability::HookEvents | Capability::Context | Capability::SessionWrite => {
+                ("ObserveEffect", "note")
+            }
+            Capability::DraftInsert => unreachable!("handled above"),
+        };
+        if (ty.as_str(), name.as_str()) != expected || key != "text" {
+            return Err(malformed());
+        }
+        if text.len() > OUTPUT_BYTES {
+            return Err(invalid("preview-output-limit"));
+        }
+        if kind == Capability::SessionStatus
+            && text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(malformed());
+        }
+        return Ok(Some((text, Vec::new())));
+    }
+    // A command proposes at most one draft insertion plus any session
+    // effects, in one list.
+    let mut text: Option<&str> = None;
+    let mut session = Vec::new();
+    for value in values {
+        let Value::Variant {
             ty,
             name,
             fields: Some(fields),
-        },
-    ] = values.as_slice()
-    else {
-        return Err(malformed());
-    };
-    let [(key, Value::Str(text))] = fields.as_slice() else {
-        return Err(malformed());
-    };
-    let expected = match kind {
-        Capability::DraftInsert => ("CommandEffect", "insert"),
-        Capability::SessionStatus => ("StatusEffect", "badge"),
-        // An observer verdict never reaches this decode; the
-        // consume list is read in `observe_key` directly.
-        Capability::ObserveKeys => ("KeyEffect", "consume"),
-        // Hook handlers never reach this decode; the hook outputs
-        // decode in `decode_hook` by mode. Context is consent for
-        // context-bearing hook points and names no handler at all.
-        Capability::HookEvents | Capability::Context => ("ObserveEffect", "note"),
-    };
-    if (ty.as_str(), name.as_str()) != expected || key != "text" {
-        return Err(malformed());
+        } = value
+        else {
+            return Err(malformed());
+        };
+        if ty.as_str() != "CommandEffect" {
+            return Err(malformed());
+        }
+        if name.as_str() == "insert" {
+            if text.is_some() {
+                return Err(malformed());
+            }
+            let [(key, Value::Str(insert))] = fields.as_slice() else {
+                return Err(malformed());
+            };
+            if key != "text" {
+                return Err(malformed());
+            }
+            if insert.len() > OUTPUT_BYTES {
+                return Err(invalid("preview-output-limit"));
+            }
+            text = Some(insert);
+            continue;
+        }
+        match crate::stav_sessions::decode_session_variant(ty.as_str(), name.as_str(), fields) {
+            Ok(Some(action)) => session.push(action),
+            _ => return Err(malformed()),
+        }
     }
-    if text.len() > OUTPUT_BYTES {
-        return Err(invalid("preview-output-limit"));
-    }
-    if kind == Capability::SessionStatus
-        && text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-    {
-        return Err(malformed());
-    }
-    Ok(Some(text))
+    Ok(Some((text.unwrap_or(""), session)))
 }
 
 #[cfg(test)]

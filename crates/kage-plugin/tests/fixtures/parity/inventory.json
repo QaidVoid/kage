@@ -7931,6 +7931,276 @@
       "disposition": "paired",
       "target": "E11-S15-T04",
       "reason": "A missed repeat deadline reanchors instead of bursting, mirroring the Lua next-deadline computation."
+    },
+    {
+      "test": "stav_sessions::tests::a_bare_fork_decodes_to_an_empty_cut_point",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_fork_with_an_entry_id_carries_the_prefix",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_fork_with_a_non_string_field_is_a_fault",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_bare_fork_to_decodes_to_an_empty_cut_point",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_fork_to_with_an_entry_id_carries_the_prefix",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_switch_carries_its_target",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_label_with_text_converts_to_the_label_op",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_label_without_text_clears",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::an_empty_anchor_refuses_in_the_lua_wording",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::an_append_with_data_converts_to_the_custom_op",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::an_append_defaults_data_to_an_empty_object",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::an_empty_kind_refuses_in_the_lua_wording",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::an_append_with_a_non_string_kind_is_a_fault",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::performing_fork_twice_performs_twice",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_list_of_session_actions_decodes_in_order",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_granted_package_performs_while_an_ungranted_one_refuses",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_send_defaults_trigger_turn_to_true",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_send_with_trigger_turn_false_carries_it",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_send_with_a_non_bool_trigger_turn_is_a_fault",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_send_with_a_non_string_text_is_a_fault",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::the_stav_message_queue_drains_in_order",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_send_with_deliver_as_assistant_is_refused_at_compile_time",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_send_with_deliver_as_system_is_refused_at_compile_time",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_send_with_an_unknown_deliver_as_is_refused_at_compile_time",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::an_ungranted_send_is_refused_at_delivery",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::an_ungranted_append_is_refused_at_delivery",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::an_ungranted_switch_is_refused_at_delivery",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::ungranted_reads_except_entries_still_deliver",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_bare_compact_decodes_to_an_empty_prompt",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_compact_with_a_prompt_carries_it",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_compact_with_a_non_string_prompt_is_a_fault",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::performing_compact_twice_performs_twice",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_sessions::tests::a_command_proposes_insert_plus_session_effects",
+      "disposition": "internal",
+      "reason": "the command surface's session proposals are stav-only; the Lua command surface has no session effect"
+    },
+    {
+      "test": "stav_sessions::tests::a_delay_with_session_effects_faults",
+      "disposition": "internal",
+      "reason": "the delay-with-effects rule is a stav decode rule; Lua delays carry notes only by construction"
+    },
+    {
+      "test": "stav_sessions::tests::a_delivered_command_performs_its_session_effects",
+      "disposition": "internal",
+      "reason": "command-proposed session effects are stav-only; the Lua command surface queues no session effects"
+    },
+    {
+      "test": "stav_sessions::tests::a_delivered_command_performs_through_an_attached_host",
+      "disposition": "internal",
+      "reason": "command-proposed session effects are stav-only; the host hand-off has no Lua counterpart"
+    },
+    {
+      "test": "stav_sessions::tests::a_gated_timer_effect_performs_with_the_grant",
+      "disposition": "internal",
+      "reason": "the performer refusal path is stav-only; Lua performs gated writes inline"
+    },
+    {
+      "test": "stav_sessions::tests::a_gated_timer_effect_refuses_without_the_grant",
+      "disposition": "internal",
+      "reason": "the timer-path grant refusal wording is stav-only; Lua gates the API itself"
+    },
+    {
+      "test": "stav_sessions::tests::a_granted_command_delivers_its_session_effects",
+      "disposition": "internal",
+      "reason": "command-proposed session effects are stav-only; the delivery grant check has no Lua counterpart"
+    },
+    {
+      "test": "stav_sessions::tests::a_guard_handler_denies_the_session_op",
+      "disposition": "internal",
+      "reason": "the stav guard adapter mirrors the Lua veto chain covered by earlier events rows; the adapter itself is new surface"
+    },
+    {
+      "test": "stav_sessions::tests::a_guard_handler_tightens_the_session_op_target",
+      "disposition": "internal",
+      "reason": "the stav guard adapter mirrors the Lua veto chain covered by earlier events rows; the adapter itself is new surface"
+    },
+    {
+      "test": "stav_sessions::tests::a_raising_guard_handler_proceeds_and_logs",
+      "disposition": "internal",
+      "reason": "the stav guard adapter mirrors the Lua veto chain covered by earlier events rows; the adapter itself is new surface"
+    },
+    {
+      "test": "stav_sessions::tests::a_read_for_an_undeclared_key_faults",
+      "disposition": "internal",
+      "reason": "the undeclared read key fault is stav-only; Lua reads return values instead of scheduling deliveries"
+    },
+    {
+      "test": "stav_sessions::tests::a_read_result_over_the_payload_cap_faults_the_delivery",
+      "disposition": "internal",
+      "reason": "the read result cap is stav-only; Lua reads return values instead of scheduling deliveries"
+    },
+    {
+      "test": "stav_sessions::tests::an_append_with_invalid_json_data_is_an_error",
+      "disposition": "internal",
+      "reason": "the invalid JSON data fault is stav-only; Lua passes tables directly"
+    },
+    {
+      "test": "stav_sessions::tests::an_empty_switch_target_refuses_in_the_lua_wording",
+      "disposition": "internal",
+      "reason": "the empty target wording is shared with the Lua switch refusal, which no inventory row pins on its own"
+    },
+    {
+      "test": "stav_sessions::tests::an_observe_hook_can_propose_session_effects",
+      "disposition": "internal",
+      "reason": "hook-proposed session effects are stav-only; Lua hooks queue session writes through slots already covered"
+    },
+    {
+      "test": "stav_sessions::tests::effect_text_windows_hold_the_field_caps",
+      "disposition": "internal",
+      "reason": "the field cap split over the shared windows is stav decode mechanics with no Lua counterpart"
+    },
+    {
+      "test": "stav_sessions::tests::only_the_gated_effects_need_the_session_write_grant",
+      "disposition": "internal",
+      "reason": "the grant class matrix over the effect union is stav-only; Lua refuses whole APIs instead"
+    },
+    {
+      "test": "stav_sessions::tests::the_adapter_counts_only_declared_handlers",
+      "disposition": "internal",
+      "reason": "handler counting over checked declarations is stav adapter mechanics with no Lua counterpart"
+    },
+    {
+      "test": "stav_sessions::tests::the_adapter_serves_no_other_surface",
+      "disposition": "internal",
+      "reason": "the inert adapter surfaces are stav adapter mechanics with no Lua counterpart"
+    },
+    {
+      "test": "stav_sessions::tests::unknown_effect_names_and_foreign_tys_fall_through",
+      "disposition": "internal",
+      "reason": "the decode fallthrough is stav decode mechanics; Lua has no typed union to fall through"
+    },
+    {
+      "test": "stav_sessions::tests::a_read_delivers_its_result_on_a_zero_delay_schedule",
+      "disposition": "paired",
+      "target": "E11-S15-T05"
+    },
+    {
+      "test": "stav_timers::tests::a_session_effect_names_the_grant_before_the_missing_host",
+      "disposition": "internal",
+      "reason": "the grant check precedes the host check on the scheduler's session path; the Lua timers loop has no session host to attach"
     }
   ],
   "excluded_files": [

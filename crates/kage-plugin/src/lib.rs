@@ -85,6 +85,7 @@ pub mod sessions;
 pub mod slots;
 pub mod spec;
 pub mod status;
+pub mod stav_sessions;
 pub mod stav_timers;
 pub(crate) mod stdlib;
 pub(crate) mod store;

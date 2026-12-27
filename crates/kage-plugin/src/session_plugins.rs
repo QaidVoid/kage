@@ -86,6 +86,11 @@ pub trait SessionPlugins: Send + Sync {
     /// this invocation.
     fn take_pending_messages(&self) -> Vec<PendingMessage>;
 
+    /// Queue one steering message the host delivers on the next loop
+    /// pass, the way a plugin's `send_message` does. The host's own
+    /// session effects reach the same queue through this.
+    fn queue_message(&self, message: PendingMessage);
+
     /// Drain every queued session operation, whatever session it
     /// names, and the owner-less ones. The engine only calls this when
     /// no session is in scope. An implementation bound to one session
@@ -153,6 +158,10 @@ impl SessionPlugins for PluginRuntime {
 
     fn take_pending_messages(&self) -> Vec<PendingMessage> {
         PluginRuntime::take_pending_messages(self)
+    }
+
+    fn queue_message(&self, message: PendingMessage) {
+        lock(&self.shared_pending_messages()).push((None, message));
     }
 
     fn skill_dirs(&self) -> Vec<std::path::PathBuf> {

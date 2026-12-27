@@ -7,7 +7,9 @@
 ## Capabilities are requests, never grants.
 ## A hook on a point whose payload carries conversation text must
 ## also request `context`.
-type Capability = draft_insert | session_status | observe_keys | hook_events | context
+## `session_write` covers the session writes and `read_entries`: it
+## does not widen any hook point.
+type Capability = draft_insert | session_status | observe_keys | hook_events | context | session_write
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.

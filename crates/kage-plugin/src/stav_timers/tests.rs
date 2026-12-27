@@ -449,13 +449,19 @@ fn a_zero_delay_is_a_noop_in_every_handler_kind() {
     let observe = package.call_hook("review.zero", HookMode::Observe, "{}", future(), &token);
     assert_eq!(
         observe.unwrap(),
-        CallOutput::Notes(vec!["zero".to_owned()]),
+        CallOutput::Observe {
+            notes: vec!["zero".to_owned()],
+            session: Vec::new()
+        },
         "the zero delay was skipped and the notes are the output"
     );
     let delay = package.call_hook("review.zero", HookMode::Delay, "{}", future(), &token);
     assert_eq!(
         delay.unwrap(),
-        CallOutput::Notes(vec!["zero".to_owned()]),
+        CallOutput::Observe {
+            notes: vec!["zero".to_owned()],
+            session: Vec::new()
+        },
         "the delay kind skips a zero delay too"
     );
 }
@@ -910,4 +916,60 @@ fn a_missed_deadline_reanchors_instead_of_bursting() {
         heap.pop_due(now + Duration::from_millis(50)).is_none(),
         "no burst of catch-up runs"
     );
+}
+
+/// The grant check precedes the host check: a session effect from an
+/// ungranted package faults naming the grant even though no session
+/// host is attached, and the same effect from a granted package
+/// reaches the host check and faults naming the missing host.
+#[test]
+fn a_session_effect_names_the_grant_before_the_missing_host() {
+    let module = "\
+fn move_over(payload: Str) -> List<TimerEffect> = [switch(\"\")]
+";
+    let entry = "\
+import \"./modules/review.stav\" as review
+timer move { run = review.move_over }
+";
+    let package = |owner: &str, capabilities: &str| {
+        let descriptor =
+            format!("descriptor_version = 1\napi = 1\ncapabilities = [{capabilities}]\n");
+        let manifest = format!("name = \"{owner}\"\nversion = \"0.1.0\"\n");
+        package_files(
+            owner,
+            &[
+                ("kage.plugin.stav", descriptor),
+                ("init.stav", entry.to_owned()),
+                ("modules/review.stav", module.to_owned()),
+                (stav::manifest::FILE_NAME, manifest),
+            ],
+        )
+    };
+    let (shared, ungranted_seen) = sink();
+    let mut nock = Scheduler::start(vec![package("nock", "")], shared).unwrap();
+    let (shared, granted_seen) = sink();
+    let mut gock = Scheduler::start(vec![package("gock", "session_write")], shared).unwrap();
+    nock.schedule("move", "{}").unwrap();
+    gock.schedule("move", "{}").unwrap();
+    let pass = Duration::from_millis(200);
+    nock.run_until(pass);
+    gock.run_until(pass);
+    let ungranted = seen(&ungranted_seen);
+    assert_eq!(ungranted.errors.len(), 1, "{:?}", ungranted.errors);
+    assert!(
+        ungranted.errors[0]
+            .contains("schedule callback from 'nock' raised: session effect 'switch' needs the session_write capability"),
+        "the grant refusal comes first: {}",
+        ungranted.errors[0]
+    );
+    let granted = seen(&granted_seen);
+    assert_eq!(granted.errors.len(), 1, "{:?}", granted.errors);
+    assert!(
+        granted.errors[0]
+            .contains("schedule callback from 'gock' raised: no session host is attached"),
+        "the host refusal follows the grant check: {}",
+        granted.errors[0]
+    );
+    assert!(ungranted.notes.is_empty() && granted.notes.is_empty());
+    assert!(nock.quiescent() && gock.quiescent());
 }

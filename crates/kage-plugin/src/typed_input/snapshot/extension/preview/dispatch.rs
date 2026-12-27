@@ -425,6 +425,21 @@ impl Dispatcher {
         active(call.deadline, &call.cancel)?;
         let generation = &owner.generation;
         for proposal in batch {
+            // A gated session effect needs the session_write grant on
+            // the proposing package, whatever else it holds.
+            if proposal
+                .session
+                .iter()
+                .any(crate::stav_sessions::requires_session_write)
+                && !generation.iter().any(|package| {
+                    let reg = &package.registration;
+                    reg.owner == proposal.owner
+                        && reg.revision == proposal.revision
+                        && reg.capabilities.contains(&Capability::SessionWrite)
+                })
+            {
+                return Err(invalid("session-write-required"));
+            }
             let valid = generation.iter().enumerate().any(|(index, package)| {
                 let reg = &package.registration;
                 reg.owner == proposal.owner

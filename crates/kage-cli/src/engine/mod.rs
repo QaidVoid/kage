@@ -62,6 +62,8 @@ mod runner;
 mod sessions;
 mod shell;
 mod speech_tool;
+#[cfg(test)]
+mod stav_sessions;
 mod swarm_tool;
 mod worktree;
 
@@ -410,7 +412,30 @@ enum Input {
     /// Test-only: report the batch id of the cached fork snapshot.
     #[cfg(test)]
     ForkSnapshot(crossbeam_channel::Sender<Option<ToolCallId>>),
+    /// Test-only: perform one batch of Stav session write effects on a
+    /// live session and reply with one outcome per action, in order.
+    #[cfg(test)]
+    PerformSessionEffects {
+        session: Option<SessionId>,
+        package: String,
+        actions: Vec<kage_plugin::stav_sessions::SessionAction>,
+        reply: crossbeam_channel::Sender<Vec<kage_plugin::stav_sessions::SessionOutcome>>,
+    },
+    /// Test-only: perform one batch of Stav session read effects on a
+    /// live session and reply with the JSON per action, in order.
+    #[cfg(test)]
+    ReadSessionEffects {
+        session: Option<SessionId>,
+        package: String,
+        actions: Vec<kage_plugin::stav_sessions::SessionAction>,
+        reply: crossbeam_channel::Sender<Vec<Result<String, String>>>,
+    },
 }
+
+/// Test-only: how long a caller waits for the engine to answer one
+/// Stav session effect batch before declaring the round trip stalled.
+#[cfg(test)]
+const STAV_EFFECT_REPLY_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// One verified resume target, from its session marker.
 pub(super) struct ResumeChild {
@@ -596,6 +621,46 @@ impl Engine {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let _ = self.commander.0.send(Input::HostedSessions(tx));
         rx
+    }
+
+    /// Test-only: perform a batch of Stav session write effects on a
+    /// live session, one outcome per action, in order.
+    #[cfg(test)]
+    pub(crate) fn perform_session_effects(
+        &self,
+        session: Option<SessionId>,
+        package: &str,
+        actions: &[kage_plugin::stav_sessions::SessionAction],
+    ) -> Vec<kage_plugin::stav_sessions::SessionOutcome> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let _ = self.commander.0.send(Input::PerformSessionEffects {
+            session,
+            package: package.to_owned(),
+            actions: actions.to_vec(),
+            reply: tx,
+        });
+        rx.recv_timeout(STAV_EFFECT_REPLY_BUDGET)
+            .expect("engine stalled on a session effect batch")
+    }
+
+    /// Test-only: perform a batch of Stav session read effects on a
+    /// live session, one JSON document per action, in order.
+    #[cfg(test)]
+    pub(crate) fn read_session_effects(
+        &self,
+        session: Option<SessionId>,
+        package: &str,
+        actions: &[kage_plugin::stav_sessions::SessionAction],
+    ) -> Vec<Result<String, String>> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let _ = self.commander.0.send(Input::ReadSessionEffects {
+            session,
+            package: package.to_owned(),
+            actions: actions.to_vec(),
+            reply: tx,
+        });
+        rx.recv_timeout(STAV_EFFECT_REPLY_BUDGET)
+            .expect("engine stalled on a session read batch")
     }
 
     /// Cancel every run and wait for the engine to stop.
@@ -854,6 +919,11 @@ impl Dispatcher {
                 #[cfg(test)]
                 Input::ForkSnapshot(reply) => {
                     let _ = reply.send(self.fork_snapshot.as_ref().map(|(batch, _)| batch.clone()));
+                }
+                #[cfg(test)]
+                input
+                @ (Input::PerformSessionEffects { .. } | Input::ReadSessionEffects { .. }) => {
+                    self.answer_session_effects(&input);
                 }
                 Input::McpDone(done) => self.mcp_done(*done),
                 Input::SyncMcp { id, servers } => self.sync_mcp(id, servers),
@@ -1163,7 +1233,7 @@ impl Dispatcher {
             CommandKind::Shell { command } => self.shell(id, command),
             CommandKind::NewSession => self.new_session(id),
             CommandKind::LoadSession { path } => {
-                self.load_session(id, &path);
+                let _ = self.load_session(id, &path);
             }
             CommandKind::Fork { at, switch } => self.fork(id, at.as_deref(), switch),
             CommandKind::Undo => self.undo(id),

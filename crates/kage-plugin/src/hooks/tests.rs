@@ -471,7 +471,10 @@ fn observe_runs_in_priority_then_load_order_and_collects_notes() {
     let mut ran = Vec::new();
     let outcome = dispatch.run("payload", None, 1, fuel(8), |entry, _, _| {
         ran.push(entry.id.clone());
-        Ok(CallOutput::Notes(vec![format!("note from {}", entry.id)]))
+        Ok(CallOutput::Observe {
+            notes: vec![format!("note from {}", entry.id)],
+            session: Vec::new(),
+        })
     });
     assert_eq!(
         ran,
@@ -499,7 +502,10 @@ fn an_observe_fault_is_logged_and_the_rest_still_run() {
         if entry.id == "alpha.one" {
             return Err(Fault::Raised("boom".to_owned()));
         }
-        Ok(CallOutput::Notes(vec!["ok".to_owned()]))
+        Ok(CallOutput::Observe {
+            notes: vec!["ok".to_owned()],
+            session: Vec::new(),
+        })
     });
     assert_eq!(outcome.notes.len(), 1);
     assert_eq!(outcome.failures.len(), 1);
@@ -773,7 +779,10 @@ fn fuel_stops_a_dispatch_after_its_call_budget() {
     let mut ran = Vec::new();
     let outcome = dispatch.run("payload", None, 1, fuel(2), |entry, _, _| {
         ran.push(entry.id.clone());
-        Ok(CallOutput::Notes(vec!["ok".to_owned()]))
+        Ok(CallOutput::Observe {
+            notes: vec!["ok".to_owned()],
+            session: Vec::new(),
+        })
     });
     assert_eq!(ran.len(), 2);
     assert_eq!(outcome.failures.len(), 1);
@@ -794,7 +803,10 @@ fn a_once_handler_is_removed_before_its_first_call() {
         "removed before the call"
     );
     let outcome = dispatch.run("payload", None, 1, fuel(8), |_, _, _| {
-        Ok(CallOutput::Notes(vec!["fired".to_owned()]))
+        Ok(CallOutput::Observe {
+            notes: vec!["fired".to_owned()],
+            session: Vec::new(),
+        })
     });
     assert_eq!(outcome.notes.len(), 1);
     let again = registry.begin("turn_end", None);
@@ -817,14 +829,20 @@ fn a_removal_during_a_dispatch_waits_for_the_next_one() {
         &layer("beta", vec![HookDecl::removal("alpha.one")]),
     );
     let outcome = dispatch.run("payload", None, 1, fuel(8), |entry, _, _| {
-        Ok(CallOutput::Notes(vec![entry.id.clone()]))
+        Ok(CallOutput::Observe {
+            notes: vec![entry.id.clone()],
+            session: Vec::new(),
+        })
     });
     assert_eq!(outcome.notes.len(), 2, "the snapshot completes");
     let next = registry.begin("turn_end", None);
     let mut ran = Vec::new();
     let outcome = next.run("payload", None, 1, fuel(8), |entry, _, _| {
         ran.push(entry.id.clone());
-        Ok(CallOutput::Notes(Vec::new()))
+        Ok(CallOutput::Observe {
+            notes: Vec::new(),
+            session: Vec::new(),
+        })
     });
     assert!(outcome.failures.is_empty());
     assert_eq!(

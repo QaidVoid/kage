@@ -1,0 +1,2 @@
+fn probe(payload: Str) -> List<TimerEffect> = [fork("e2"), fork_to("e3")]
+fn hold(input: Str) -> List<CommandEffect> = []

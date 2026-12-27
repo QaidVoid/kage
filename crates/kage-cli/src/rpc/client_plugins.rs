@@ -364,6 +364,15 @@ impl SessionPlugins for ClientPlugins {
             .collect()
     }
 
+    fn queue_message(&self, _message: PendingMessage) {
+        // Client-hosted plugins are dormant for session effects; say so
+        // instead of silently dropping the message.
+        lock(&self.sink).log(
+            LogLevel::Warn,
+            "session effects cannot queue client-hosted messages; dropping",
+        );
+    }
+
     fn take_pending_session_ops(&self) -> Vec<PendingSessionOp> {
         // A proxy serves one session, so "everything" is that session's
         // ops plus the owner-less ones. Draining across the connection

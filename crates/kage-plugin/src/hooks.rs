@@ -828,8 +828,14 @@ impl Fuel {
 /// and applies these; no other shape crosses the boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallOutput {
-    /// Observe notes the host may log.
-    Notes(Vec<String>),
+    /// Observe effects the host applies: notes it may log, session
+    /// effects it performs after the dispatch ends.
+    Observe {
+        /// Notes the host may log.
+        notes: Vec<String>,
+        /// Session effects the host performs after the call.
+        session: Vec<crate::stav_sessions::SessionAction>,
+    },
     /// The replacement payload of a transform handler, unchanged when
     /// it equals its input.
     Replaced(String),
@@ -956,6 +962,9 @@ pub struct Outcome {
     pub payload: String,
     /// Observe notes, in run order.
     pub notes: Vec<Note>,
+    /// Session effects, in run order, each with its proposing
+    /// package.
+    pub session: Vec<crate::stav_sessions::OwnedSessionAction>,
     /// The guard decision, when one handler denied or tightened or a
     /// fault denied.
     pub verdict: Option<GuardOutcome>,
@@ -975,10 +984,16 @@ impl Outcome {
     /// here: a guard decision ends it, everything else continues.
     fn absorb(&mut self, entry: &HookEntry, output: CallOutput, turn: u64, mode: HookMode) -> bool {
         match (mode, output) {
-            (HookMode::Observe, CallOutput::Notes(notes)) => {
+            (HookMode::Observe, CallOutput::Observe { notes, session }) => {
                 self.notes.extend(notes.into_iter().map(|text| Note {
                     owner: entry.provenance.owner.clone(),
                     text,
+                }));
+                self.session.extend(session.into_iter().map(|action| {
+                    crate::stav_sessions::OwnedSessionAction {
+                        owner: entry.provenance.owner.clone(),
+                        action,
+                    }
                 }));
             }
             (HookMode::Transform, CallOutput::Replaced(next)) => {

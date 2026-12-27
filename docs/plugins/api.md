@@ -422,6 +422,75 @@ timer entry of the package declares, or a `defer` value too large for
 the host's clock, faults the raising callback like any other error in
 its body.
 
+### Stav session effects
+
+A Stav handler proposes session effects instead of calling session
+functions: command, hook and timer handlers return lists whose
+elements may name any of the ten session effects, and the host
+performs each after the handler returns. The ten mirror the Lua
+`kage.session.*` calls, `kage.context_usage`, `kage.compact` and
+`kage.send_message` one to one:
+
+- `fork(at)` forks the session at the entry whose id `at` prefixes,
+  or at the latest entry when `at` is empty. The session stays on
+  the parent record.
+- `fork_to(at)` also reseats onto the forked child, as one effect.
+- `switch(target)` moves the session onto an existing record: the
+  target is that record's path, and resolving a session-id prefix is
+  the client's job, as the TUI does today.
+- `label(anchor, text)` labels the entry `anchor` names; an empty
+  `text` clears the label.
+- `append(kind, data)` appends a custom entry whose `data` is the
+  JSON text of its payload.
+- `send(text, trigger_turn)` queues a user steering message the
+  next loop pass consumes; `trigger_turn` never wakes an idle host.
+- `compact(prompt)` asks for a compaction; the prompt is advisory.
+- `read_sessions(key)`, `read_entries(key)` and `read_usage(key)`
+  deliver data to a later handler invocation of the same package.
+
+Grant classes follow the Lua surface: `fork`, `label`, `compact`,
+`read_sessions` and `read_usage` need no capability, while
+`switch`, `fork_to`, `append`, `send` and `read_entries` are
+refused at delivery, naming the `session_write` capability, when
+the proposing package does not hold it. The decode keeps the
+variants either way, so an ungranted package still type-checks and
+only its delivery refuses.
+
+`switch`, `fork_to` and the fork inside `fork_to` pass through the
+same `session_before_switch` and `session_before_fork` guards an
+explicit command passes: the first decision wins, a patched target
+re-resolves against the guards again, and a refusal names the
+deciding package. The two session events are typed as veto points
+whose decision is cancel or patch: a Stav guard expresses the patch
+half as its `tighten` verdict, so a redirect is a guard tighten on
+both runtimes (the Lua veto's `{patch = ...}` and the Stav
+`tighten` are the same decision). A `fork_to` whose reseat is
+refused still leaves the forked child written. `fork_to` is the one difference from the
+Lua surface: Lua queues the fork request and the ACP link refuses
+the reseat, while a Stav `fork_to` forks and reseats on every
+client, a shared host included.
+
+A read names the `timers` entry `key` of its own package that
+receives the result JSON on a later zero-delay delivery, exactly
+like a scheduled payload: `read_sessions` the `{id,value}` list,
+`read_entries` the `{id,kind,role?,ts}` list over the session's
+ancestry, `read_usage` the usage object. A result over the
+4096-byte payload cap faults the delivery naming the cap.
+`read_entries` delivers `[]` when the session has no record; a
+record that cannot be read faults the read. `read_sessions` and
+`read_usage` answer the live state and fault naming the rule when
+the host has no live session.
+
+Every text field stays control-free and inside the effect text
+window, `data` and `send.text` inside the payload window; `append`
+with `data` that is not valid JSON faults naming the effect. While a
+session has a run in progress a `label` faults (`the session is
+busy; a label needs an idle recorder`), where Lua queues the op for
+the turn end. The session surface
+stays dormant like the timers: no shipped host path performs Stav
+session effects yet, and its drivers are the tests and the parity
+Stav leg.
+
 ## tools
 
 ### `kage.register_tool(spec)`

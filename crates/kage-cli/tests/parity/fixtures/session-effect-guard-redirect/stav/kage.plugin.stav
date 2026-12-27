@@ -1,0 +1,8 @@
+descriptor_version = 1
+api = 1
+capabilities = [session_write, hook_events, draft_insert]
+hooks = {
+  lock = { event = "session_before_switch" },
+  steer = { event = "session_before_switch" },
+  cut = { event = "session_before_fork" },
+}

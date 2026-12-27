@@ -336,7 +336,10 @@ fn call_hook_decodes_each_modes_typed_output() {
     let notes = call("spy", crate::hooks::HookMode::Observe, "grep");
     assert_eq!(
         notes,
-        crate::hooks::CallOutput::Notes(vec!["saw grep".into()])
+        crate::hooks::CallOutput::Observe {
+            notes: vec!["saw grep".into()],
+            session: Vec::new()
+        }
     );
     let next = call("grow", crate::hooks::HookMode::Transform, "base");
     assert_eq!(next, crate::hooks::CallOutput::Replaced("base!".into()));

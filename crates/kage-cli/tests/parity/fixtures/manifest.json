@@ -2127,6 +2127,54 @@
       "owner": "timer-loop",
       "timer_case": "self-reschedule",
       "relation": "timer-self-reschedule-jobs-run"
+    },
+    {
+      "name": "session-effect-fork-vs-fork-to",
+      "expectation": "paired",
+      "owner": "sesfork",
+      "lua_fixture": "main.lua",
+      "lua_command": "arm",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "timer_case": "session-fork-vs-fork-to",
+      "relation": "session-fork-vs-fork-to"
+    },
+    {
+      "name": "session-effect-automatic-writes",
+      "expectation": "paired",
+      "owner": "sesauto",
+      "lua_fixture": "main.lua",
+      "lua_command": "arm",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "timer_case": "session-automatic-writes",
+      "relation": "session-automatic-writes"
+    },
+    {
+      "name": "session-effect-guard-redirect",
+      "expectation": "paired",
+      "owner": "sesfx",
+      "lua_fixture": "sesfx.lua",
+      "lua_command": "arm",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "timer_case": "session-guard-redirect",
+      "relation": "session-guard-redirect"
     }
   ]
 }

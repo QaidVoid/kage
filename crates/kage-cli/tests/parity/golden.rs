@@ -424,6 +424,29 @@ pub fn relation_check(case: &Case, golden: &Golden) -> Vec<String> {
         "projection-renderers" => projection_renderers_match(case, golden),
         "timer-nested-schedule-order" => timer_nested_schedule_order(golden),
         "timer-self-reschedule-jobs-run" => timer_self_reschedule_jobs_run(golden),
+        "session-fork-vs-fork-to" => session_effect_traces(
+            golden,
+            &[
+                "fork e2 ok",
+                "fork_to refused needs the session_write capability",
+            ],
+        ),
+        "session-automatic-writes" => session_effect_traces(
+            golden,
+            &[
+                "append probe:tps ok {\"v\":1}",
+                "label e1 ok",
+                "send steer now ok",
+            ],
+        ),
+        "session-guard-redirect" => session_effect_traces(
+            golden,
+            &[
+                "switch locked refused refused by sesfx: locked by probe",
+                "switch from ok patched to to",
+                "fork_to e1 ok patched to e2 reseat",
+            ],
+        ),
         other => vec![format!(
             "case {}: the manifest names the unknown relation {other}",
             case.name
@@ -446,6 +469,56 @@ fn timer_nested_schedule_order(golden: &Golden) -> Vec<String> {
         if labels != expected {
             out.push(format!(
                 "case {case}: the {leg} trace is {labels:?}, not {expected:?}"
+            ));
+        }
+    }
+    out
+}
+
+/// The session-effect relations: both legs froze the same row per
+/// performed effect, `<action> <target> <outcome> <note...>` in the
+/// order the schedule or choreography delivered them. An append row
+/// also carries its payload, normalized so the two legs' encodings
+/// compare equal and only payload drift fails.
+fn session_effect_traces(golden: &Golden, expected: &[&str]) -> Vec<String> {
+    let case = golden.case.as_str();
+    let mut out = Vec::new();
+    for (leg, rows) in [("lua", &golden.lua.session), ("stav", &golden.stav.session)] {
+        let got: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                let mut parts = vec![
+                    row["action"].as_str().unwrap_or_default().to_owned(),
+                    row["at"]
+                        .as_str()
+                        .or(row["kind"].as_str())
+                        .or(row["text"].as_str())
+                        .unwrap_or_default()
+                        .to_owned(),
+                    row["outcome"].as_str().unwrap_or_default().to_owned(),
+                ];
+                if let Some(note) = row["note"].as_str().filter(|note| !note.is_empty()) {
+                    parts.push(note.to_owned());
+                }
+                if row["action"].as_str() == Some("append")
+                    && let Some(data) = row.get("data")
+                {
+                    let normalized = match data {
+                        serde_json::Value::String(text) => {
+                            serde_json::from_str::<serde_json::Value>(text)
+                                .unwrap_or(serde_json::Value::Null)
+                        }
+                        other => other.clone(),
+                    };
+                    parts.push(normalized.to_string());
+                }
+                parts.retain(|part| !part.is_empty());
+                parts.join(" ")
+            })
+            .collect();
+        if got != expected {
+            out.push(format!(
+                "case {case}: the {leg} session trace is {got:?}, not {expected:?}"
             ));
         }
     }

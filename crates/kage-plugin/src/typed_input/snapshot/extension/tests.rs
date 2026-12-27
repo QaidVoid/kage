@@ -283,8 +283,9 @@ fn compiler_acceptance_never_supplies_owner_consent_or_reusable_grants() {
                 Capability::DraftInsert => !line.starts_with("on_finish"),
                 Capability::ObserveKeys => !line.starts_with("observer"),
                 Capability::HookEvents => !line.starts_with("hook"),
-                // Context is consent only and names no entry block.
-                Capability::Context => true,
+                // Context and session_write are consent only and name
+                // no entry block.
+                Capability::Context | Capability::SessionWrite => true,
             })
             .collect::<Vec<_>>()
             .join("\n");

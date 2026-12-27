@@ -6936,6 +6936,81 @@
       "target": "E11-S15-T04"
     },
     {
+      "test": "stav_timers::tests::a_callback_scheduled_from_a_timer_waits_for_the_next_queued_job",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_cancelled_delay_ends_at_once_and_the_worker_stays_free",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_defer_fires_once_near_its_deadline_and_cancel_stops_it",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_delay_above_the_cap_faults_the_call",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_delay_carries_the_notes_of_its_call",
+      "disposition": "internal",
+      "reason": "Step-note delivery before the host waits; the observable (notes on the sink and trace ahead of cancellation) has no Lua-side paired case."
+    },
+    {
+      "test": "stav_timers::tests::a_due_pass_waits_for_the_running_job_to_settle",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_generation_install_cancels_every_pending_timer",
+      "disposition": "internal",
+      "reason": "Generation install bookkeeping; a fresh scheduler generation drops every pending entry wholesale, which no matrix row or per-capability paired case carries."
+    },
+    {
+      "test": "stav_timers::tests::a_negative_deferral_runs_at_once_and_overflow_is_refused",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_negative_delay_faults_the_call",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_positive_delay_outside_a_tool_or_provider_handler_faults_the_call",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_raising_timer_stops_and_logs_once",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_timer_repeats_at_the_floor_interval_until_cancelled",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::a_zero_delay_is_a_noop_in_every_handler_kind",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
+      "test": "stav_timers::tests::requests_replace_earlier_pending_ones_under_the_same_key",
+      "disposition": "internal",
+      "reason": "Stav design choice over the Lua origin: a later request under a key replaces the earlier pending one, so no Lua-side paired case exists."
+    },
+    {
+      "test": "stav_timers::tests::schedule_runs_after_the_job_and_before_the_next_queued_job",
+      "disposition": "paired",
+      "target": "E11-S15-T04"
+    },
+    {
       "test": "select_demo_cancel_path_returns_cancelled",
       "disposition": "successor",
       "target": "E11-S16-T02"
@@ -7779,6 +7854,83 @@
       "test": "options::tests::a_typed_read_sees_the_host_resolution",
       "disposition": "internal",
       "reason": "typed options read path over a seeded store loads no Lua"
+    },
+    {
+      "test": "stav_timers::tests::a_repeating_handler_cancelling_itself_stops_after_one_delivery",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "A repeating handler cancelling its own key stops after the delivery in flight, mirroring kage.timer self-cancellation on the Lua side."
+    },
+    {
+      "test": "stav_timers::tests::a_repeating_handler_rearming_itself_never_doubles_entries",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "A handler rearming its own key keeps one live entry per key, mirroring the Lua reschedule-in-callback shape."
+    },
+    {
+      "test": "stav_timers::tests::a_raising_one_shot_logs_once_without_the_stopped_suffix",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "A raising one-shot logs the failure shape once with the plain reason, mirroring the Lua timer error line."
+    },
+    {
+      "test": "stav_timers::tests::an_unknown_key_is_refused_by_name",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "Timer requests under an unknown key refuse by name, mirroring the Lua cancel/timer error for a missing id."
+    },
+    {
+      "test": "stav_timers::tests::interval_requests_clamp_and_overflow_refuses",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "Negative intervals clamp to the floor and an unrepresentable deadline refuses with the timer wording, mirroring kage.timer clamping."
+    },
+    {
+      "test": "stav_timers::tests::a_delay_at_the_cap_is_accepted",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "A delay exactly at the cap is a request the host performs, mirroring the Lua cap boundary."
+    },
+    {
+      "test": "stav_timers::tests::a_cancelled_delay_keeps_the_notes_it_already_carried",
+      "disposition": "internal",
+      "reason": "Notes a delay step carried reach the sink and trace before the host waits, so a cancellation cannot drop them. Host delay-step bookkeeping; no matrix row or per-capability paired case carries it."
+    },
+    {
+      "test": "stav_timers::tests::a_handler_cancel_stops_another_entry_of_its_package",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "A handler cancel stops another pending entry of its own package, mirroring the Lua cancel by id."
+    },
+    {
+      "test": "stav_timers::tests::cross_package_keys_do_not_interfere",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "Timer keys and cancels resolve within their own package, mirroring the Lua per-plugin timer table."
+    },
+    {
+      "test": "stav_timers::tests::a_missing_handler_is_logged_once_through_the_failure_shape",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "A missing timer handler logs the failure shape once and stops the entry, mirroring the Lua missing-callback error."
+    },
+    {
+      "test": "stav_timers::tests::a_malformed_timer_output_is_refused_whole",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "A timer callback returning a malformed effect list is refused whole, mirroring the Lua result validation."
+    },
+    {
+      "test": "stav_timers::tests::effect_text_and_payload_caps_are_distinct",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "Effect text and request payloads carry distinct caps, mirroring the Lua length checks."
+    },
+    {
+      "test": "stav_timers::tests::a_missed_deadline_reanchors_instead_of_bursting",
+      "disposition": "paired",
+      "target": "E11-S15-T04",
+      "reason": "A missed repeat deadline reanchors instead of bursting, mirroring the Lua next-deadline computation."
     }
   ],
   "excluded_files": [

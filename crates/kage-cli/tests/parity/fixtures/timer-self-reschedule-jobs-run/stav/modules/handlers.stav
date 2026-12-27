@@ -1,0 +1,2 @@
+fn tick(payload: Str) -> List<TimerEffect> = [note("tick"), repeat("tick", payload, 50)]
+fn hold(input: Str) -> List<CommandEffect> = []

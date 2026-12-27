@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kage_core::SessionId;
@@ -85,6 +85,17 @@ pub struct StavOutcome {
     /// probe, when the case names projection probes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renderings: Vec<serde_json::Value>,
+    /// The host-visible order the timer choreography produced: one
+    /// entry per queued job label and per timer callback note, in the
+    /// order the scheduler performed them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traces: Vec<String>,
+    /// The error lines the timer scheduler logged during the timer
+    /// choreography. Compared against the golden even when empty, so
+    /// the healthy cases pin "no errors" and a failure expectation
+    /// freezes the exact lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timer_errors: Vec<String>,
 }
 
 /// The load order: the extra packages first, then the case package,
@@ -239,6 +250,13 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
     if !case.queued.is_empty() {
         fires.extend(run_queued(case, &mut hooks, &hook_layers)?);
     }
+    let mut traces = Vec::new();
+    let mut timer_errors = Vec::new();
+    if !case.timer.is_empty() {
+        let (case_traces, case_errors) = run_timer_case(case, &load_order)?;
+        traces = case_traces;
+        timer_errors = case_errors;
+    }
 
     // The typed option audit runs its own store: the case relation
     // holds the frozen rows of both legs against each other.
@@ -267,7 +285,132 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
         options,
         generations,
         renderings,
+        traces,
+        timer_errors,
     })
+}
+
+/// A host log that keeps only the error lines the timer scheduler
+/// emits, so the frozen outcome pins the fault contract.
+#[derive(Clone, Default)]
+struct TimerLog(Arc<Mutex<Vec<String>>>);
+
+impl kage_plugin::api::HostLog for TimerLog {
+    fn notify(&mut self, _message: &str) {}
+
+    fn log(&mut self, level: kage_plugin::api::LogLevel, message: &str) {
+        if level == kage_plugin::api::LogLevel::Error {
+            self.0
+                .lock()
+                .expect("timer error log")
+                .push(message.to_owned());
+        }
+    }
+}
+
+/// Poll until the scheduler's earliest timer deadline is due, without
+/// sleeping through fixed margins.
+fn wait_due(
+    case_name: &str,
+    scheduler: &kage_plugin::stav_timers::Scheduler,
+) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        if matches!(scheduler.next_wait(), Some(wait) if wait.is_zero()) {
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err(format!("case {case_name}: the timer never came due"));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Run the timer choreography of `case` through the dormant scheduler
+/// over the case package. The leg arms the fixture's timer, queues the
+/// host jobs the manifest's shape pins and drives the owner loop turn
+/// by turn; each turn runs at most one queued job and then the timer
+/// pass, so the interleaving is pinned by the turn order alone and no
+/// step sleeps on a fixed margin except a turn waiting its own timer
+/// out.
+#[allow(clippy::too_many_lines)]
+fn run_timer_case(
+    case: &Case,
+    load_order: &[(String, PathBuf)],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let case_name = case.name.as_str();
+    let packages = load_order
+        .iter()
+        .map(|(owner, root)| prepare_package(case, root, owner))
+        .collect::<Result<Vec<_>, _>>()?;
+    let errors = TimerLog::default();
+    let scheduler = &mut kage_plugin::stav_timers::Scheduler::start(
+        packages,
+        Arc::new(Mutex::new(
+            Box::new(errors.clone()) as Box<dyn kage_plugin::api::HostLog + Send>
+        )),
+    )
+    .map_err(|e| format!("case {case_name}: timer scheduler: {e}"))?;
+    let id = format!("{}.hold", case.owner);
+    match case.timer.as_str() {
+        // The tick defers, the tick handler schedules the nested
+        // callback, and the nested callback lands between two queued
+        // jobs: one turn runs the holder job and the due tick, the
+        // next runs the first queued job and the due nested pass, the
+        // last runs the second queued job.
+        "nested-schedule" => {
+            scheduler
+                .defer("tick", "{}", 50)
+                .map_err(|e| format!("case {case_name}: arm tick: {e}"))?;
+            scheduler.queue_job(&id, "{}", "");
+            scheduler.queue_job(&id, "{}", "job1");
+            scheduler.queue_job(&id, "{}", "job2");
+            wait_due(case_name, scheduler)?;
+            turn(case_name, scheduler, "the holder turn")?;
+            turn(case_name, scheduler, "the first job turn")?;
+            turn(case_name, scheduler, "the second job turn")?;
+        }
+        // The tick repeats by rescheduling itself from its own
+        // callback: each queued job gets its own turn, and a turn with
+        // no queued job sleeps until the repeat comes due, so the
+        // ticks land strictly between the job turns.
+        "self-reschedule" => {
+            scheduler
+                .repeat("tick", "{}", 50)
+                .map_err(|e| format!("case {case_name}: arm tick: {e}"))?;
+            scheduler.queue_job(&id, "{}", "job1");
+            turn(case_name, scheduler, "the first job turn")?;
+            turn(case_name, scheduler, "the first tick turn")?;
+            scheduler.queue_job(&id, "{}", "job2");
+            turn(case_name, scheduler, "the second job turn")?;
+            scheduler.queue_job(&id, "{}", "job3");
+            turn(case_name, scheduler, "the third job turn")?;
+            turn(case_name, scheduler, "the second tick turn")?;
+            scheduler.queue_job(&id, "{}", "job4");
+            turn(case_name, scheduler, "the fourth job turn")?;
+            scheduler.cancel("tick");
+        }
+        other => {
+            return Err(format!("case {case_name}: unknown timer case {other}"));
+        }
+    }
+    Ok((
+        scheduler.traces(),
+        errors.0.lock().expect("timer error log").clone(),
+    ))
+}
+
+/// Drive one owner-loop turn or name the step that stalled.
+fn turn(
+    case_name: &str,
+    scheduler: &mut kage_plugin::stav_timers::Scheduler,
+    step: &str,
+) -> Result<(), String> {
+    if scheduler.run_turn() {
+        Ok(())
+    } else {
+        Err(format!("case {case_name}: the turn loop stopped at {step}"))
+    }
 }
 
 /// Merge the mid package after the first hook fire, then dispatch

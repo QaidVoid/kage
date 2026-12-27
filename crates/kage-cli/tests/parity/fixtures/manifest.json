@@ -27,7 +27,11 @@
         "offset_secs": 32400,
         "seed": 20260101
       },
-      "deltas": [0, 1, 2],
+      "deltas": [
+        0,
+        1,
+        2
+      ],
       "golden": "golden.json"
     },
     {
@@ -416,11 +420,17 @@
       "events": [
         {
           "key": "x",
-          "descriptor": { "code": "char", "char": "x" }
+          "descriptor": {
+            "code": "char",
+            "char": "x"
+          }
         },
         {
           "key": "y",
-          "descriptor": { "code": "char", "char": "y" }
+          "descriptor": {
+            "code": "char",
+            "char": "y"
+          }
         }
       ]
     },
@@ -445,7 +455,10 @@
       "events": [
         {
           "key": "x",
-          "descriptor": { "code": "char", "char": "x" }
+          "descriptor": {
+            "code": "char",
+            "char": "x"
+          }
         }
       ]
     },
@@ -466,18 +479,24 @@
       "events": [
         {
           "key": "enter",
-          "descriptor": { "code": "enter" },
+          "descriptor": {
+            "code": "enter"
+          },
           "deadline_ms": 5000
         },
         {
           "key": "s",
-          "descriptor": { "code": "slow" },
+          "descriptor": {
+            "code": "slow"
+          },
           "deadline_ms": 20,
           "late": true
         },
         {
           "key": "s",
-          "descriptor": { "code": "slow" },
+          "descriptor": {
+            "code": "slow"
+          },
           "deadline_ms": 20,
           "late": true
         }
@@ -503,7 +522,10 @@
       "events": [
         {
           "key": "x",
-          "descriptor": { "code": "char", "char": "x" }
+          "descriptor": {
+            "code": "char",
+            "char": "x"
+          }
         }
       ]
     },
@@ -527,7 +549,10 @@
       "events": [
         {
           "key": "x",
-          "descriptor": { "code": "char", "char": "x" }
+          "descriptor": {
+            "code": "char",
+            "char": "x"
+          }
         }
       ]
     },
@@ -560,23 +585,35 @@
       "events": [
         {
           "key": "x",
-          "descriptor": { "code": "char", "char": "x" }
+          "descriptor": {
+            "code": "char",
+            "char": "x"
+          }
         },
         {
           "key": "y",
-          "descriptor": { "code": "char", "char": "y" },
+          "descriptor": {
+            "code": "char",
+            "char": "y"
+          },
           "source": "approval",
           "stav_only": true
         },
         {
           "key": "y",
-          "descriptor": { "code": "char", "char": "y" },
+          "descriptor": {
+            "code": "char",
+            "char": "y"
+          },
           "source": "recovery",
           "stav_only": true
         },
         {
           "key": "y",
-          "descriptor": { "code": "char", "char": "y" },
+          "descriptor": {
+            "code": "char",
+            "char": "y"
+          },
           "source": "confidential",
           "stav_only": true
         }
@@ -622,7 +659,10 @@
       "stav_command": "hi",
       "args": "name=sam",
       "given": [
-        ["name", "sam"]
+        [
+          "name",
+          "sam"
+        ]
       ]
     },
     {
@@ -642,7 +682,10 @@
       "stav_command": "cmd-choice.go",
       "args": "east",
       "given": [
-        ["direction", "east"]
+        [
+          "direction",
+          "east"
+        ]
       ]
     },
     {
@@ -1234,7 +1277,9 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "hook-dispatch-counts-match",
-      "extras": ["hook-note-a"],
+      "extras": [
+        "hook-note-a"
+      ],
       "hook_fires": [
         {
           "event": "before_agent_start",
@@ -1245,20 +1290,32 @@
         },
         {
           "event": "message_start",
-          "payload": { "id": "m1" }
+          "payload": {
+            "id": "m1"
+          }
         },
         {
           "event": "message_end",
           "payload": {
             "id": "m1",
-            "usage": { "input": 12, "output": 5, "cache_read": 0, "cache_write": 3 }
+            "usage": {
+              "input": 12,
+              "output": 5,
+              "cache_read": 0,
+              "cache_write": 3
+            }
           }
         },
         {
           "event": "after_provider_response",
           "payload": {
             "id": "m1",
-            "usage": { "input": 12, "output": 5, "cache_read": 0, "cache_write": 3 }
+            "usage": {
+              "input": 12,
+              "output": 5,
+              "cache_read": 0,
+              "cache_write": 3
+            }
           }
         },
         {
@@ -1266,20 +1323,35 @@
           "payload": {
             "id": "t1",
             "content": "half",
-            "structured": { "pct": 50 }
+            "structured": {
+              "pct": 50
+            }
           }
         },
         {
           "event": "thinking_level_select",
-          "payload": { "prev": "default", "next": "high", "source": "settings" }
+          "payload": {
+            "prev": "default",
+            "next": "high",
+            "source": "settings"
+          }
         },
         {
           "event": "permission_mode_select",
-          "payload": { "prev": "default", "next": "allow", "source": "settings" }
+          "payload": {
+            "prev": "default",
+            "next": "allow",
+            "source": "settings"
+          }
         },
         {
           "event": "option_set",
-          "payload": { "name": "tabstop", "old": 4, "new": 2, "source": "lua" }
+          "payload": {
+            "name": "tabstop",
+            "old": 4,
+            "new": 2,
+            "source": "lua"
+          }
         }
       ]
     },
@@ -1300,13 +1372,24 @@
       "hook_fires": [
         {
           "event": "message_start",
-          "payload": { "id": "m1" }
+          "payload": {
+            "id": "m1"
+          }
         }
       ],
       "message_deltas": [
         {
           "id": "m1",
-          "batches": [["he", "llo ", "wo"], ["rld"]]
+          "batches": [
+            [
+              "he",
+              "llo ",
+              "wo"
+            ],
+            [
+              "rld"
+            ]
+          ]
         }
       ]
     },
@@ -1327,19 +1410,28 @@
       "queued": [
         {
           "event": "turn_end",
-          "payload": { "cmd": "!echo one", "exit_code": 0 },
+          "payload": {
+            "cmd": "!echo one",
+            "exit_code": 0
+          },
           "session": "s1",
           "client": 1
         },
         {
           "event": "turn_end",
-          "payload": { "cmd": "!echo two", "exit_code": 1 },
+          "payload": {
+            "cmd": "!echo two",
+            "exit_code": 1
+          },
           "session": "s1",
           "client": 1
         },
         {
           "event": "turn_end",
-          "payload": { "cmd": "!echo three", "exit_code": 2 },
+          "payload": {
+            "cmd": "!echo three",
+            "exit_code": 2
+          },
           "session": "s1",
           "client": 1
         }
@@ -1362,37 +1454,55 @@
       "queued": [
         {
           "event": "turn_end",
-          "payload": { "cmd": "!echo a1", "exit_code": 0 },
+          "payload": {
+            "cmd": "!echo a1",
+            "exit_code": 0
+          },
           "session": "s1",
           "client": 1
         },
         {
           "event": "turn_end",
-          "payload": { "cmd": "!echo a2", "exit_code": 9 },
+          "payload": {
+            "cmd": "!echo a2",
+            "exit_code": 9
+          },
           "session": "s1",
           "client": 1
         },
         {
           "event": "turn_end",
-          "payload": { "cmd": "!echo b", "exit_code": 3 },
+          "payload": {
+            "cmd": "!echo b",
+            "exit_code": 3
+          },
           "session": "s1",
           "client": 2
         },
         {
           "event": "turn_end",
-          "payload": { "cmd": "!echo c", "exit_code": 4 },
+          "payload": {
+            "cmd": "!echo c",
+            "exit_code": 4
+          },
           "session": "s2",
           "client": 1
         },
         {
           "event": "turn_end",
-          "payload": { "cmd": "!echo d1", "exit_code": 5 },
+          "payload": {
+            "cmd": "!echo d1",
+            "exit_code": 5
+          },
           "session": "s2",
           "client": 2
         },
         {
           "event": "turn_end",
-          "payload": { "cmd": "!echo d2", "exit_code": 6 },
+          "payload": {
+            "cmd": "!echo d2",
+            "exit_code": 6
+          },
           "session": "s2",
           "client": 2
         }
@@ -1412,15 +1522,23 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "hook-dispatch-counts-match",
-      "extras": ["hook-user-first"],
+      "extras": [
+        "hook-user-first"
+      ],
       "hook_fires": [
         {
           "event": "user",
-          "payload": { "match": "greeting", "word": "hello" }
+          "payload": {
+            "match": "greeting",
+            "word": "hello"
+          }
         },
         {
           "event": "user",
-          "payload": { "match": "farewell", "word": "bye" }
+          "payload": {
+            "match": "farewell",
+            "word": "bye"
+          }
         }
       ]
     },
@@ -1438,11 +1556,16 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "hook-context-gate",
-      "refusals": ["no-context"],
+      "refusals": [
+        "no-context"
+      ],
       "hook_fires": [
         {
           "event": "user",
-          "payload": { "match": "greeting", "word": "hello" }
+          "payload": {
+            "match": "greeting",
+            "word": "hello"
+          }
         }
       ]
     },
@@ -1465,11 +1588,17 @@
       "hook_fires": [
         {
           "event": "user",
-          "payload": { "match": "greeting", "word": "hello" }
+          "payload": {
+            "match": "greeting",
+            "word": "hello"
+          }
         },
         {
           "event": "user",
-          "payload": { "match": "greeting", "word": "hello" }
+          "payload": {
+            "match": "greeting",
+            "word": "hello"
+          }
         }
       ]
     },
@@ -1487,14 +1616,22 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "hook-resources-declared",
-      "extras": ["res-extra"],
-      "refusals": ["no-context"],
+      "extras": [
+        "res-extra"
+      ],
+      "refusals": [
+        "no-context"
+      ],
       "hook_fires": [
         {
           "event": "resources_discover",
           "payload": {
-            "skills": ["base-skills"],
-            "templates": ["base-templates"],
+            "skills": [
+              "base-skills"
+            ],
+            "templates": [
+              "base-templates"
+            ],
             "themes": []
           }
         }
@@ -1519,15 +1656,21 @@
       "hook_fires": [
         {
           "event": "color_scheme",
-          "payload": { "name": "sunset" }
+          "payload": {
+            "name": "sunset"
+          }
         },
         {
           "event": "color_scheme",
-          "payload": { "name": "sunset" }
+          "payload": {
+            "name": "sunset"
+          }
         },
         {
           "event": "color_scheme",
-          "payload": { "name": "dawn" }
+          "payload": {
+            "name": "dawn"
+          }
         }
       ]
     },
@@ -1546,9 +1689,19 @@
       "golden": "golden.json",
       "relation": "the-option-audits-agree",
       "options": [
-        { "op": "set", "name": "mouse", "value": false },
-        { "op": "get", "name": "mouse" },
-        { "op": "get", "name": "timeoutlen" }
+        {
+          "op": "set",
+          "name": "mouse",
+          "value": false
+        },
+        {
+          "op": "get",
+          "name": "mouse"
+        },
+        {
+          "op": "get",
+          "name": "timeoutlen"
+        }
       ]
     },
     {
@@ -1565,11 +1718,26 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "the-option-audits-agree",
-      "options_seed": [{ "name": "leader", "value": "," }],
+      "options_seed": [
+        {
+          "name": "leader",
+          "value": ","
+        }
+      ],
       "options": [
-        { "op": "get", "name": "leader" },
-        { "op": "set", "name": "timeoutlen", "value": 500 },
-        { "op": "get", "name": "timeoutlen" }
+        {
+          "op": "get",
+          "name": "leader"
+        },
+        {
+          "op": "set",
+          "name": "timeoutlen",
+          "value": 500
+        },
+        {
+          "op": "get",
+          "name": "timeoutlen"
+        }
       ]
     },
     {
@@ -1587,9 +1755,21 @@
       "golden": "golden.json",
       "relation": "the-option-audits-agree",
       "options": [
-        { "op": "refused", "name": "nosuchopt", "value": true },
-        { "op": "refused", "name": "mouse", "value": "yes" },
-        { "op": "refused", "name": "timeoutlen", "value": 999999 }
+        {
+          "op": "refused",
+          "name": "nosuchopt",
+          "value": true
+        },
+        {
+          "op": "refused",
+          "name": "mouse",
+          "value": "yes"
+        },
+        {
+          "op": "refused",
+          "name": "timeoutlen",
+          "value": 999999
+        }
       ]
     },
     {
@@ -1607,9 +1787,20 @@
       "golden": "golden.json",
       "relation": "the-option-audits-agree",
       "options": [
-        { "op": "refused", "name": "theme", "value": "solarized" },
-        { "op": "set", "name": "theme", "value": "tokyo-night" },
-        { "op": "get", "name": "theme" }
+        {
+          "op": "refused",
+          "name": "theme",
+          "value": "solarized"
+        },
+        {
+          "op": "set",
+          "name": "theme",
+          "value": "tokyo-night"
+        },
+        {
+          "op": "get",
+          "name": "theme"
+        }
       ]
     },
     {
@@ -1627,13 +1818,20 @@
       "golden": "golden.json",
       "relation": "the-package-settings-are-isolated",
       "plugin_config": {
-        "web": { "level": 3, "flavor": "mint" },
-        "news": { "digest": true }
+        "web": {
+          "level": 3,
+          "flavor": "mint"
+        },
+        "news": {
+          "digest": true
+        }
       },
       "hook_fires": [
         {
           "event": "color_scheme",
-          "payload": { "name": "sunset" }
+          "payload": {
+            "name": "sunset"
+          }
         }
       ]
     },
@@ -1654,11 +1852,15 @@
       "hook_fires": [
         {
           "event": "color_scheme",
-          "payload": { "name": "sunset" }
+          "payload": {
+            "name": "sunset"
+          }
         },
         {
           "event": "color_scheme",
-          "payload": { "name": "sunset" }
+          "payload": {
+            "name": "sunset"
+          }
         }
       ],
       "switch_mode": "plan",
@@ -1678,7 +1880,9 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "the-composition-refusals-match",
-      "refusals": ["unknown-component"]
+      "refusals": [
+        "unknown-component"
+      ]
     },
     {
       "name": "composition-service-conflict-refused",
@@ -1694,7 +1898,9 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "the-composition-refusals-match",
-      "refusals": ["service-conflict"]
+      "refusals": [
+        "service-conflict"
+      ]
     },
     {
       "name": "composition-missing-dependency-refused",
@@ -1710,7 +1916,9 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "the-composition-refusals-match",
-      "refusals": ["missing-dependency"]
+      "refusals": [
+        "missing-dependency"
+      ]
     },
     {
       "name": "composition-cycle-refused",
@@ -1726,7 +1934,10 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "the-composition-refusals-match",
-      "refusals": ["ordering-cycle", "preset-cycle"]
+      "refusals": [
+        "ordering-cycle",
+        "preset-cycle"
+      ]
     },
     {
       "name": "composition-name-collision-refused",
@@ -1742,7 +1953,9 @@
       "deltas": [],
       "golden": "golden.json",
       "relation": "the-composition-refusals-match",
-      "refusals": ["undeclared-reference"]
+      "refusals": [
+        "undeclared-reference"
+      ]
     },
     {
       "name": "hook-stop-predicate-votes",
@@ -1766,7 +1979,10 @@
           "payload": {
             "had_tool_calls": true,
             "index": 1,
-            "usage": { "input": 10, "output": 2 }
+            "usage": {
+              "input": 10,
+              "output": 2
+            }
           }
         },
         {
@@ -1774,7 +1990,10 @@
           "payload": {
             "had_tool_calls": true,
             "index": 1,
-            "usage": { "input": 10, "output": 2 }
+            "usage": {
+              "input": 10,
+              "output": 2
+            }
           }
         }
       ]
@@ -1803,45 +2022,111 @@
       "projections": [
         {
           "kind": "card",
-          "payload": { "kind": "card", "text": "wide text", "folded": false },
+          "payload": {
+            "kind": "card",
+            "text": "wide text",
+            "folded": false
+          },
           "width": 80
         },
         {
           "kind": "card",
-          "payload": { "kind": "card", "text": "narrow text", "folded": false },
+          "payload": {
+            "kind": "card",
+            "text": "narrow text",
+            "folded": false
+          },
           "width": 79
         },
         {
           "kind": "card",
-          "payload": { "kind": "card", "text": "over text", "folded": false },
+          "payload": {
+            "kind": "card",
+            "text": "over text",
+            "folded": false
+          },
           "width": 81
         },
         {
           "kind": "usage",
-          "payload": { "kind": "usage", "text": "panel", "folded": false }
+          "payload": {
+            "kind": "usage",
+            "text": "panel",
+            "folded": false
+          }
         },
         {
           "kind": "declined",
-          "payload": { "kind": "declined", "text": "gone", "folded": false },
+          "payload": {
+            "kind": "declined",
+            "text": "gone",
+            "folded": false
+          },
           "unregister": true
         },
         {
           "kind": "broken",
-          "payload": { "kind": "broken", "text": "boom", "folded": false },
+          "payload": {
+            "kind": "broken",
+            "text": "boom",
+            "folded": false
+          },
           "fails": true
         },
         {
           "kind": "card",
-          "payload": { "kind": "card", "text": "held", "folded": false },
+          "payload": {
+            "kind": "card",
+            "text": "held",
+            "folded": false
+          },
           "width": 80,
           "revoke": true
         },
         {
           "kind": "runtime",
-          "payload": { "kind": "runtime", "text": "late", "folded": false },
+          "payload": {
+            "kind": "runtime",
+            "text": "late",
+            "folded": false
+          },
           "lua_only": true
         }
       ]
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "main.lua",
+      "lua_command": "arm",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "settle_plugin": "main",
+      "name": "timer-nested-schedule-order",
+      "owner": "timer-nested",
+      "timer_case": "nested-schedule",
+      "relation": "timer-nested-schedule-order"
+    },
+    {
+      "expectation": "paired",
+      "lua_fixture": "main.lua",
+      "lua_command": "arm",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "settle_plugin": "main",
+      "name": "timer-self-reschedule-jobs-run",
+      "owner": "timer-loop",
+      "timer_case": "self-reschedule",
+      "relation": "timer-self-reschedule-jobs-run"
     }
   ]
 }

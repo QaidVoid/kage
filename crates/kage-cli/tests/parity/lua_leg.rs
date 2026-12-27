@@ -66,6 +66,11 @@ pub struct LuaOutcome {
     /// cannot revoke a grant in place.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renderings: Vec<serde_json::Value>,
+    /// The host-visible order the timer choreography produced: one
+    /// entry per queued job label and per timer callback note, in the
+    /// order the owner loop performed them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub traces: Vec<String>,
 }
 
 /// What the recording sink collected.
@@ -143,6 +148,10 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
     let output = command
         .invoke(&input, &session_context())
         .map_err(|e| format!("case {case_name}: lua command invoke: {e}"))?;
+    let mut traces = Vec::new();
+    if !case.timer.is_empty() {
+        traces = run_timer_case(case, &runtime, &recording)?;
+    }
     settle_plugin(case, &runtime)?;
     let mut structured = output.structured.clone().unwrap_or(serde_json::Value::Null);
     if case.capture.iter().any(|token| token == "actions") {
@@ -161,36 +170,7 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
             .reload_dir(&lua_fixture_dir(case))
             .map_err(|e| format!("case {case_name}: lua fixture reload: {e}"))?;
     }
-    let mut commands = Vec::new();
-    if case.capture.iter().any(|token| token == "commands") {
-        commands = capture_commands(&runtime);
-    }
-    let mut keymap = Vec::new();
-    if case.capture.iter().any(|token| token == "keymap-all") {
-        keymap = capture_keymap_all(&runtime);
-    } else if !case.keys.is_empty() {
-        keymap = capture_probes(case, &runtime);
-    }
-    let mut hooks = Vec::new();
-    if !case.events.is_empty() {
-        hooks = feed_events(case, &runtime);
-    }
-    if case.capture.iter().any(|token| token == "hooks") {
-        hooks.push(serde_json::json!({
-            "remaining": runtime.registered_terminal_hooks().len(),
-        }));
-    }
-    let mut fires = Vec::new();
-    if !case.hook_fires.is_empty() {
-        fires = run_hook_fires(case, &runtime, &recording)?;
-    }
-    if !case.message_deltas.is_empty() {
-        fires.extend(run_message_deltas(case, &runtime, &recording)?);
-    }
-    if !case.queued.is_empty() {
-        fires.extend(run_queued(case, &runtime, &recording)?);
-    }
-    let renderings = run_projection_probes(case, &runtime)?;
+    let feeds = capture_feeds(case, &runtime, &recording)?;
     // Freeze the recording after the events feed so warnings the hooks
     // raise during it land in the frozen logs.
     let inner = Clone::clone(&*recording.0.lock().expect("lua recording"));
@@ -210,12 +190,154 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
             .into_iter()
             .map(session_op_payload)
             .collect(),
+        commands: feeds.commands,
+        keymap: feeds.keymap,
+        hooks: feeds.hooks,
+        fires: feeds.fires,
+        renderings: feeds.renderings,
+        traces,
+    })
+}
+
+/// The captured feeds of `case`, each populated when the case asks
+/// for it.
+struct Feeds {
+    commands: Vec<serde_json::Value>,
+    keymap: Vec<serde_json::Value>,
+    hooks: Vec<serde_json::Value>,
+    fires: Vec<serde_json::Value>,
+    renderings: Vec<serde_json::Value>,
+}
+
+/// Collect the feeds of `case` after the entry work: the registered
+/// commands, the keymap rows, the terminal-hook verdicts, the hook
+/// fires (hooks, message deltas, queued notifications) and the
+/// projection renderings.
+fn capture_feeds(
+    case: &Case,
+    runtime: &PluginRuntime,
+    recording: &Recording,
+) -> Result<Feeds, String> {
+    let mut commands = Vec::new();
+    if case.capture.iter().any(|token| token == "commands") {
+        commands = capture_commands(runtime);
+    }
+    let mut keymap = Vec::new();
+    if case.capture.iter().any(|token| token == "keymap-all") {
+        keymap = capture_keymap_all(runtime);
+    } else if !case.keys.is_empty() {
+        keymap = capture_probes(case, runtime);
+    }
+    let mut hooks = Vec::new();
+    if !case.events.is_empty() {
+        hooks = feed_events(case, runtime);
+    }
+    if case.capture.iter().any(|token| token == "hooks") {
+        hooks.push(serde_json::json!({
+            "remaining": runtime.registered_terminal_hooks().len(),
+        }));
+    }
+    let mut fires = Vec::new();
+    if !case.hook_fires.is_empty() {
+        fires = run_hook_fires(case, runtime, recording)?;
+    }
+    if !case.message_deltas.is_empty() {
+        fires.extend(run_message_deltas(case, runtime, recording)?);
+    }
+    if !case.queued.is_empty() {
+        fires.extend(run_queued(case, runtime, recording)?);
+    }
+    let renderings = run_projection_probes(case, runtime)?;
+    Ok(Feeds {
         commands,
         keymap,
         hooks,
         fires,
         renderings,
     })
+}
+
+/// Run the timer choreography of `case` through the runtime: the
+/// fixture arms its timer at the entry command, the leg queues the
+/// host jobs the manifest's shape pins, and the pumps plus the
+/// notification waits below track the owner loop as it interleaves
+/// the queued jobs with the timer passes.
+fn run_timer_case(
+    case: &Case,
+    runtime: &PluginRuntime,
+    recording: &Recording,
+) -> Result<Vec<String>, String> {
+    let case_name = case.name.as_str();
+    let queue = |label: &str| -> Result<(), String> {
+        let payload = serde_json::json!({ "label": label });
+        Invocation::default()
+            .scope(|| runtime.notify_event("turn_end", &payload))
+            .map_err(|e| format!("case {case_name}: queue {label}: {e}"))
+    };
+    let pump = || -> Result<(), String> {
+        runtime
+            .eval("return 1")
+            .map(|_| ())
+            .map_err(|e| format!("case {case_name}: pump: {e}"))
+    };
+    match case.timer.as_str() {
+        "nested-schedule" => {
+            // The tick is a one-shot 50 ms out. The first job is
+            // pumped through long before it, the leg waits for the
+            // nested one-shot the tick schedules, and only then
+            // queues the job that runs last.
+            queue("job1")?;
+            pump()?;
+            wait_notify(case_name, recording, 2)?;
+            queue("job2")?;
+            pump()?;
+        }
+        "self-reschedule" => {
+            // Each job is pumped through its own turn relative to the
+            // ticks: the leg queues job1, waits for the first tick,
+            // then queues job2 and job3 with no tick between them,
+            // waits out the second tick and only then queues job4, so
+            // the frozen trace pins each tick landing strictly between
+            // queued jobs. `stop` cancels the timer before a third
+            // tick can fire.
+            queue("job1")?;
+            pump()?;
+            wait_notify(case_name, recording, 2)?;
+            queue("job2")?;
+            pump()?;
+            queue("job3")?;
+            pump()?;
+            wait_notify(case_name, recording, 5)?;
+            queue("job4")?;
+            pump()?;
+            runtime
+                .eval_plugin("main", "return stop()")
+                .map_err(|e| format!("case {case_name}: stop: {e}"))?;
+        }
+        other => {
+            return Err(format!("case {case_name}: unknown timer case {other}"));
+        }
+    }
+    Ok(recording.0.lock().expect("lua recording").notifies.clone())
+}
+
+/// Block until the recording holds `count` notifications: the timer
+/// passes the leg waits for are visible as notifications, so the
+/// choreography tracks the owner loop instead of guessing deadlines.
+fn wait_notify(case_name: &str, recording: &Recording, count: usize) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let landed = recording.0.lock().expect("lua recording").notifies.len();
+        if landed >= count {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "case {case_name}: only {landed} of {count} notifications landed"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// The rendering of every block probe of `case`: the retained lines of

@@ -93,9 +93,54 @@ impl Prepared {
         let result = handler.call(&options, vec![Arg::Value(Value::Str(payload.to_owned()))]);
         hook_active(deadline, cancel)?;
         let value = result.map_err(|_| raised("hook call failed"))?;
-        let output = decode_hook(&value, mode).ok_or_else(|| raised("hook output"))?;
+        // An empty elect decode counts as an empty result that asks
+        // the next handler; no other mode decodes to none.
+        let output = match decode_hook(&value, mode)? {
+            Some(output) => output,
+            None => crate::hooks::CallOutput::Result(None),
+        };
         hook_active(deadline, cancel)?;
         Ok(output)
+    }
+
+    /// Call one declared timer handler with the scheduled event's
+    /// payload and decode the `TimerEffect` list the host performs.
+    /// The deadline, token and caps work as in every preview call; a
+    /// malformed answer is a raised fault the scheduler refuses, so no
+    /// handler return can register or remove a handler.
+    ///
+    /// # Errors
+    ///
+    /// Returns the fault the call produced, never a partial result.
+    pub fn call_timers(
+        &self,
+        address: &str,
+        payload: &str,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<Vec<crate::stav_timers::TimerAction>, crate::hooks::Fault> {
+        let raised = |message: &'static str| crate::hooks::Fault::Raised(message.to_owned());
+        hook_active(deadline, cancel)?;
+        if payload.len() > crate::hooks::PAYLOAD_BYTES {
+            return Err(raised("timer payload limit"));
+        }
+        let handler = self
+            .program
+            .function_dyn(address, &signature(Capability::HookEvents))
+            .map_err(|_| raised("timer handler signature"))?;
+        let mut options = CallOptions::default();
+        options.limits = limits();
+        options.deadline = Some(deadline);
+        options.cancel = Some(cancel);
+        let result = handler.call(&options, vec![Arg::Value(Value::Str(payload.to_owned()))]);
+        hook_active(deadline, cancel)?;
+        // A raise names itself in the fault, so the scheduler log line
+        // carries the callback's own message like the Lua host's does.
+        let value = result
+            .map_err(|error| crate::hooks::Fault::Raised(format!("timer call failed: {error}")))?;
+        let actions = crate::stav_timers::decode_timer_output(&value)?;
+        hook_active(deadline, cancel)?;
+        Ok(actions)
     }
 
     /// Evaluate one declared projection: the payload is the block JSON
@@ -349,61 +394,32 @@ fn hook_active(deadline: Instant, cancel: &CancelToken) -> Result<(), crate::hoo
 }
 
 /// Decode one hook handler output into the mode's typed effect shape.
-/// `None` is a shape the host refuses, whatever the handler meant.
-fn decode_hook(value: &Value, mode: crate::hooks::HookMode) -> Option<crate::hooks::CallOutput> {
-    let text = |field: &Value| -> Option<String> {
-        let Value::Str(text) = field else {
-            return None;
-        };
-        if text.len() > crate::hooks::EFFECT_BYTES
-            || text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-        {
-            return None;
-        }
-        Some(text.clone())
-    };
+/// A shape the host refuses, a negative delay, a delay above the cap,
+/// or a positive delay from a handler kind that does not run in steps
+/// is a fault naming the rule.
+fn decode_hook(
+    value: &Value,
+    mode: crate::hooks::HookMode,
+) -> Result<Option<crate::hooks::CallOutput>, crate::hooks::Fault> {
+    let output = || crate::hooks::Fault::Raised("hook output".to_owned());
     match mode {
-        crate::hooks::HookMode::Observe => {
-            let Value::List(values) = value else {
-                return None;
-            };
-            let mut notes = Vec::new();
-            for value in values {
-                let Value::Variant {
-                    ty,
-                    name,
-                    fields: Some(fields),
-                } = value
-                else {
-                    return None;
-                };
-                if ty.as_str() != "ObserveEffect" || name.as_str() != "note" {
-                    return None;
-                }
-                let [(key, field)] = fields.as_slice() else {
-                    return None;
-                };
-                if key != "text" {
-                    return None;
-                }
-                notes.push(text(field)?);
-            }
-            Some(crate::hooks::CallOutput::Notes(notes))
+        crate::hooks::HookMode::Observe | crate::hooks::HookMode::Delay => {
+            decode_observe(value, mode)
         }
         crate::hooks::HookMode::Transform => {
             let Value::Str(next) = value else {
-                return None;
+                return Err(output());
             };
             if next.len() > crate::hooks::PAYLOAD_BYTES {
-                return None;
+                return Err(output());
             }
-            Some(crate::hooks::CallOutput::Replaced(next.clone()))
+            Ok(Some(crate::hooks::CallOutput::Replaced(next.clone())))
         }
         crate::hooks::HookMode::Guard => {
             // The schema narrows a guard handler to one optional
             // effect: `none` allows the point, one verdict decides.
             if matches!(value, Value::None) {
-                return Some(crate::hooks::CallOutput::Verdict(None));
+                return Ok(Some(crate::hooks::CallOutput::Verdict(None)));
             }
             let Value::Variant {
                 ty,
@@ -411,33 +427,134 @@ fn decode_hook(value: &Value, mode: crate::hooks::HookMode) -> Option<crate::hoo
                 fields: Some(fields),
             } = value
             else {
-                return None;
+                return Err(output());
             };
             if ty.as_str() != "GuardEffect" {
-                return None;
+                return Err(output());
             }
             let [(key, field)] = fields.as_slice() else {
-                return None;
+                return Err(output());
             };
             let key = key.as_str();
             match (name.as_str(), key) {
-                ("deny", "reason") => Some(crate::hooks::CallOutput::Verdict(Some(
+                ("deny", "reason") => Ok(Some(crate::hooks::CallOutput::Verdict(Some(
                     crate::hooks::GuardVerdict::Deny {
-                        reason: text(field)?,
+                        reason: hook_text(field).ok_or_else(output)?,
                     },
-                ))),
-                ("tighten", "target") => Some(crate::hooks::CallOutput::Verdict(Some(
+                )))),
+                ("tighten", "target") => Ok(Some(crate::hooks::CallOutput::Verdict(Some(
                     crate::hooks::GuardVerdict::Tighten {
-                        target: text(field)?,
+                        target: hook_text(field).ok_or_else(output)?,
                     },
-                ))),
-                _ => None,
+                )))),
+                _ => Err(output()),
             }
         }
         // No catalog point elects, so no checked address exists to
         // call; the machinery serves elect through the fixture point
         // in tests alone.
-        crate::hooks::HookMode::Elect => None,
+        crate::hooks::HookMode::Elect => Ok(None),
+    }
+}
+
+/// The observe and delay shape: a list of `ObserveEffect` variants,
+/// at most one `delay` among them. The notes a call made before its
+/// delay ride along on the delay request.
+fn decode_observe(
+    value: &Value,
+    mode: crate::hooks::HookMode,
+) -> Result<Option<crate::hooks::CallOutput>, crate::hooks::Fault> {
+    let output = || crate::hooks::Fault::Raised("hook output".to_owned());
+    let Value::List(values) = value else {
+        return Err(output());
+    };
+    let mut notes = Vec::new();
+    let mut requested = None;
+    for value in values {
+        let Value::Variant {
+            ty,
+            name,
+            fields: Some(fields),
+        } = value
+        else {
+            return Err(output());
+        };
+        if ty.as_str() != "ObserveEffect" {
+            return Err(output());
+        }
+        let [(key, field)] = fields.as_slice() else {
+            return Err(output());
+        };
+        match (name.as_str(), key.as_str()) {
+            ("note", "text") => notes.push(hook_text(field).ok_or_else(output)?),
+            ("delay", "ms") => {
+                if requested.replace(check_delay(field, mode)?).is_some() {
+                    return Err(crate::hooks::Fault::Raised(
+                        "delay: at most one delay per call".to_owned(),
+                    ));
+                }
+            }
+            _ => return Err(output()),
+        }
+    }
+    Ok(match requested {
+        Some(Some(duration)) => Some(crate::hooks::CallOutput::Delay(duration, notes)),
+        // No delay, or only a zero delay, which is a no-op in every
+        // handler kind: the notes are the whole output.
+        _ => Some(crate::hooks::CallOutput::Notes(notes)),
+    })
+}
+
+/// The bounded, control-free text one observe note or guard reason
+/// carries.
+fn hook_text(field: &Value) -> Option<String> {
+    let Value::Str(text) = field else {
+        return None;
+    };
+    if text.len() > crate::hooks::EFFECT_BYTES
+        || text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return None;
+    }
+    Some(text.clone())
+}
+
+/// One `delay(ms)` effect per call. Zero is a no-op in every handler
+/// kind. The delay kind alone may ask for a positive delay; every
+/// other kind faults, because a blocking wait would hold its worker.
+fn check_delay(
+    field: &Value,
+    mode: crate::hooks::HookMode,
+) -> Result<Option<std::time::Duration>, crate::hooks::Fault> {
+    let Value::Int(ms) = field else {
+        return Err(crate::hooks::Fault::Raised(
+            "hook output: delay takes an integer".to_owned(),
+        ));
+    };
+    if *ms < 0 {
+        return Err(crate::hooks::Fault::Raised(
+            "delay: duration must be non-negative".to_owned(),
+        ));
+    }
+    if *ms > crate::hooks::DELAY_MS_MAX {
+        return Err(crate::hooks::Fault::Raised(format!(
+            "delay: duration {ms} exceeds cap of {} ms; \
+             loop the sleep instead so cancellation stays responsive",
+            crate::hooks::DELAY_MS_MAX
+        )));
+    }
+    if *ms == 0 {
+        return Ok(None);
+    }
+    match mode {
+        crate::hooks::HookMode::Delay => Ok(Some(std::time::Duration::from_millis(
+            u64::try_from(*ms).unwrap_or(0),
+        ))),
+        _ => Err(crate::hooks::Fault::Raised(
+            "delay: only a tool or provider handler can delay \
+             without blocking its worker"
+                .to_owned(),
+        )),
     }
 }
 

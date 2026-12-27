@@ -192,6 +192,12 @@ pub fn lua_failures(case_name: &str, live: &LuaOutcome, frozen: &LuaOutcome) -> 
             "case {case_name}: lua hook fires drifted from the golden"
         ));
     }
+    if !frozen.traces.is_empty() && live.traces != frozen.traces {
+        out.push(format!(
+            "case {case_name}: lua traces are {:?} but the golden froze {:?}",
+            live.traces, frozen.traces
+        ));
+    }
     out
 }
 
@@ -262,6 +268,18 @@ pub fn stav_failures(case_name: &str, live: &StavOutcome, frozen: &StavOutcome) 
             "case {case_name}: the stav leg holds {} rendering rows but the golden froze {}",
             live.renderings.len(),
             frozen.renderings.len()
+        ));
+    }
+    if !frozen.traces.is_empty() && live.traces != frozen.traces {
+        out.push(format!(
+            "case {case_name}: stav traces are {:?} but the golden froze {:?}",
+            live.traces, frozen.traces
+        ));
+    }
+    if live.timer_errors != frozen.timer_errors {
+        out.push(format!(
+            "case {case_name}: stav timer errors are {:?} but the golden froze {:?}",
+            live.timer_errors, frozen.timer_errors
         ));
     }
     out
@@ -404,11 +422,56 @@ pub fn relation_check(case: &Case, golden: &Golden) -> Vec<String> {
         }
         "the-composition-refusals-match" => the_composition_refusals_match(case, golden),
         "projection-renderers" => projection_renderers_match(case, golden),
+        "timer-nested-schedule-order" => timer_nested_schedule_order(golden),
+        "timer-self-reschedule-jobs-run" => timer_self_reschedule_jobs_run(golden),
         other => vec![format!(
             "case {}: the manifest names the unknown relation {other}",
             case.name
         )],
     }
+}
+
+/// The labels the self-reschedule choreography queues, in order.
+const TIMER_JOB_LABELS: [&str; 4] = ["job1", "job2", "job3", "job4"];
+
+/// The nested-schedule relation: both legs froze exactly the
+/// acceptance trace, where the callback a timer scheduled ran after
+/// the next queued host job and before the one after it.
+fn timer_nested_schedule_order(golden: &Golden) -> Vec<String> {
+    let case = golden.case.as_str();
+    let expected = ["job1", "nested", "job2"];
+    let mut out = Vec::new();
+    for (leg, trace) in [("lua", &golden.lua.traces), ("stav", &golden.stav.traces)] {
+        let labels: Vec<&str> = trace.iter().map(String::as_str).collect();
+        if labels != expected {
+            out.push(format!(
+                "case {case}: the {leg} trace is {labels:?}, not {expected:?}"
+            ));
+        }
+    }
+    out
+}
+
+/// The self-reschedule relation: every queued host job ran, in order,
+/// on both legs while the callback kept rescheduling itself.
+fn timer_self_reschedule_jobs_run(golden: &Golden) -> Vec<String> {
+    let case = golden.case.as_str();
+    let mut out = Vec::new();
+    for (leg, trace) in [("lua", &golden.lua.traces), ("stav", &golden.stav.traces)] {
+        let mut queued = trace
+            .iter()
+            .filter(|entry| TIMER_JOB_LABELS.contains(&entry.as_str()));
+        for expected in TIMER_JOB_LABELS {
+            match queued.next() {
+                Some(got) if got == expected => {}
+                other => out.push(format!(
+                    "case {case}: the {leg} trace runs {:?} where {expected} should run",
+                    other.map(String::as_str)
+                )),
+            }
+        }
+    }
+    out
 }
 
 /// One probe's extracted golden rows: the stav frame and evaluation

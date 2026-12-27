@@ -141,6 +141,19 @@ pub struct Case {
     /// thread until that plugin's `done` flag clears.
     #[serde(default)]
     pub settle_plugin: String,
+    /// Which timer choreography both legs run before the captures:
+    /// `nested-schedule` queues host jobs around a timer that
+    /// schedules a one-shot callback, and `self-reschedule` queues
+    /// four jobs around a timer that keeps firing. Empty runs no
+    /// choreography. The frozen trace is the agreed observable: on the
+    /// Lua owner loop a timer pass can only run while no host job is
+    /// queued (the event receive wins over the timer deadline), so the
+    /// Lua leg realizes some interleavings by waiting before it queues
+    /// the next job, while the Stav scheduler runs one queued job and
+    /// then the due timer pass within a single turn and realizes the
+    /// same trace from the stricter premise.
+    #[serde(default, rename = "timer_case")]
+    pub timer: String,
     /// Typed option steps both legs audit, in order. The Stav leg runs
     /// them through the typed options facade; the Lua leg runs the
     /// same steps through `kage.api.option_get` and

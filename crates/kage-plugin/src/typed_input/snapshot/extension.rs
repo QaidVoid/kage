@@ -138,6 +138,10 @@ pub struct Registration {
     /// validates them once more against the merged registry when it
     /// applies the layer.
     pub projections: crate::projections::ProjectionDeclarations,
+    /// Checked timer handler addresses by entry key, read from the
+    /// entry's block declarations. Timers are entry-only: the key is
+    /// the whole declaration and doubles as the request handle.
+    pub timers: BTreeMap<String, String>,
 }
 
 /// The value kinds one declared settings field accepts.
@@ -272,6 +276,7 @@ fn prepare(
             owner: consent.owner.to_owned(),
             kinds: Vec::new(),
         },
+        timers: BTreeMap::new(),
     };
     registration.handlers(&value, &program, reserved)?;
     registration.join_declarations(&descriptor_value)?;
@@ -456,7 +461,15 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
             Item::Stmt(Stmt::Block(block))
                 if matches!(
                     block.kind().map(stav::SyntaxToken::text),
-                    Some("command" | "observer" | "hook" | "transform" | "guard" | "projection",)
+                    Some(
+                        "command"
+                            | "observer"
+                            | "hook"
+                            | "transform"
+                            | "guard"
+                            | "projection"
+                            | "timer",
+                    )
                 ) && match block.label() {
                     Some(Key::Name(_)) => true,
                     // A projection targets a block kind, which a host
@@ -467,13 +480,17 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
                     _ => false,
                 } =>
             {
+                // The capability here only names the handler's input
+                // domain for the signature check, never a grant: timer
+                // and projection handlers pass address and signature
+                // checks alone, like every other grant-free surface.
                 let capability = match block
                     .kind()
                     .map(stav::SyntaxToken::text)
                     .unwrap_or_default()
                 {
                     "observer" => Capability::ObserveKeys,
-                    "hook" | "transform" | "guard" => Capability::HookEvents,
+                    "hook" | "transform" | "guard" | "timer" => Capability::HookEvents,
                     "projection" => Capability::Context,
                     _ => Capability::DraftInsert,
                 };
@@ -794,6 +811,17 @@ impl Registration {
                     .is_some()
                 {
                     return Err(invalid("duplicate-projection"));
+                }
+            }
+        }
+        if let Some(Value::Map(entries)) = value.get("timers") {
+            for (key, timer) in entries {
+                if check_name(key).is_err() {
+                    return Err(invalid("reserved-timer"));
+                }
+                let address = Self::plain_handler(program, timer.get("run"))?;
+                if self.timers.insert(key.clone(), address).is_some() {
+                    return Err(invalid("duplicate-timer"));
                 }
             }
         }

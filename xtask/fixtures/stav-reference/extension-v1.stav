@@ -13,7 +13,27 @@ type StatusEffect = badge(text: Str)
 ## A key observer may consume the key it saw.
 type KeyEffect = consume
 ## Observe handlers return notes the host may log, never data changes.
-type ObserveEffect = note(text: Str)
+## A handler may ask for one `delay` of at most 500 ms per call. A
+## delay of zero is a no-op in every handler kind. A negative delay,
+## a delay above the cap, and a positive delay from a handler kind
+## that does not run in steps on a worker are refused by the host.
+type ObserveEffect = note(text: Str) | delay(ms: Int)
+## A timer entry handler receives the scheduled event's payload JSON.
+## Every request names the timers entry key it belongs to, which
+## doubles as its handle, because handlers return pure data. `schedule`
+## fires once at delay zero with no handle. `defer` fires once after
+## `delay_ms`; a negative delay runs at once and a delay beyond the
+## representable maximum is refused. `repeat` fires every `every_ms`,
+## and an interval below the 50 ms floor is raised to the floor.
+## `cancel` cancels a pending delivery or stops the repeating timer
+## registered under that key within the declaring package's own
+## timers, and is a no-op on stale keys. Two pending requests with
+## the same key follow one rule whatever their kinds: the later
+## request replaces the earlier pending one.
+type TimerEffect = note(text: Str) | schedule(key: Str, payload: Str) | defer(key: Str, payload: Str, delay_ms: Int) | repeat(key: Str, payload: Str, every_ms: Int) | cancel(key: Str)
+struct Timer {
+    run: FnName<Fn(Str) -> List<TimerEffect>>
+}
 ## A guard denies a host action or tightens its target. Returning
 ## none allows the point.
 type GuardEffect = deny(reason: Str) | tighten(target: Str)
@@ -45,6 +65,7 @@ struct Root {
     transforms: Map<Str, Transform> = {} block transform
     guards: Map<Str, Guard> = {} block guard
     projections: Map<Str, Projection> = {} block projection
+    timers: Map<Str, Timer> = {} block timer
     on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
 }
 # Kage extension/v1

@@ -377,6 +377,51 @@ A declared kind without the `context` capability, a declaration with
 no entry binding, an entry binding with no declaration, or an empty
 or reserved kind name is refused at load.
 
+### Stav timers
+
+A Stav package declares timers as `timer` entries in `init.stav`, and
+the entry name doubles as the handle for the effects below. Timer
+entries need no capability: like projections, a timer handler passes
+the address and signature checks alone, and the timer surface is
+dormant until a host path that runs it ships (positive delays belong
+to the step-running handler kinds arriving in later tasks):
+
+```stav
+# init.stav
+import "./modules/review.stav" as review
+timer tick { run = review.tick }
+```
+
+The handler is `fn(payload: Str) -> List<TimerEffect>`. It returns
+requests the host performs after the handler returns, instead of
+performing work itself: `note(text)` notifies, `schedule(key, payload)`
+fires once right after the current job and before the next queued one,
+`defer(key, payload, delay_ms)` fires once `delay_ms` from the request
+(a negative delay runs at once), `repeat(key, payload, every_ms)` fires
+every `every_ms` until cancelled (an interval below the 50 ms floor is
+raised to the floor), and `cancel(key)` cancels the pending delivery or
+stops the repeating timer under that key. Two pending requests with
+the same key follow one rule whatever their kinds: the later request
+replaces the earlier pending one.
+
+Callbacks run on the host scheduler between queued host jobs. A due
+callback never preempts a queued job, a callback a timer schedules
+waits for the next queued host job and runs before the one after it,
+and one pass never runs a callback that the same pass scheduled. The
+delay counts from the request, not from the pass that ran the handler.
+A callback that raises is logged once, naming the entry kind and the
+package that declared it; a raising repeating timer is stopped so it
+logs once. Keys are scoped to the package that declared them: a
+cancel, and the key an effect names, resolve among the declaring
+package's own timer entries. An install or reload cancels every
+pending timer.
+
+A reserved or duplicate timer name, or a handler whose parameter is
+refined beyond `Str`, is refused at load. An effect that names a key no
+timer entry of the package declares, or a `defer` value too large for
+the host's clock, faults the raising callback like any other error in
+its body.
+
 ## tools
 
 ### `kage.register_tool(spec)`

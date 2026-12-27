@@ -34,7 +34,8 @@ word. See [lua config](/guide/lua-config).
   `set_footer`)
 - read and set options (`kage.opt`) and restyle highlight groups
   (`kage.api.hl_set`)
-- run callbacks later or on an interval (`kage.defer`, `kage.timer`)
+- run callbacks later or on an interval (`kage.defer`, `kage.timer`;
+  a Stav package declares `timer` entries instead)
 - add prompt-input autocomplete providers
   (`kage.add_autocomplete_provider`)
 - intercept raw key events before the dispatcher

@@ -39,6 +39,18 @@ use crate::registry::Provenance;
 /// the package checker refuses it, because it is not a catalog point.
 pub const FIXTURE_ELECT_POINT: &str = "elect_fixture";
 
+/// The delay handler kind the delay tests drive, standing in for the
+/// tool and provider handler kinds a later task declares. No package
+/// can declare it, no host path fires it, and the package checker
+/// refuses it, because no catalog point or entry block selects it; the
+/// delay engine alone calls it.
+pub const FIXTURE_DELAY_KIND: &str = "delay_fixture";
+
+/// Cap on the delay one handler call may request, mirroring the Lua
+/// `kage.sleep_ms` cap. Handlers that need to wait longer loop the
+/// request so cancellation stays responsive.
+pub const DELAY_MS_MAX: i64 = 500;
+
 /// The payload window of one hook call, in UTF-8 bytes. The request
 /// path of a later task serializes the point's payload into this
 /// window; the rehearsal fixtures stay far below it.
@@ -72,6 +84,10 @@ pub enum HookMode {
     /// Handlers are asked in reverse load order and the first nonempty
     /// result wins.
     Elect,
+    /// The fixture delay kind the delay engine drives in steps: the
+    /// decode admits one positive delay per call and the host performs
+    /// it off the worker. No registry point maps here.
+    Delay,
 }
 
 impl HookMode {
@@ -83,6 +99,7 @@ impl HookMode {
             Self::Transform => "transform",
             Self::Guard => "guard",
             Self::Elect => "elect",
+            Self::Delay => "delay",
         }
     }
 }
@@ -821,6 +838,11 @@ pub enum CallOutput {
     /// The elect result; none counts as empty and asks the next
     /// handler.
     Result(Option<String>),
+    /// One delay request the host performs off the worker before it
+    /// asks the handler again; the notes decoded alongside it are
+    /// logged before the wait starts. Only the fixture delay kind
+    /// decodes to this.
+    Delay(Duration, Vec<String>),
 }
 
 /// How one handler call failed.

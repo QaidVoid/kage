@@ -1,0 +1,3 @@
+descriptor_version = 1
+api = 1
+capabilities = [draft_insert]

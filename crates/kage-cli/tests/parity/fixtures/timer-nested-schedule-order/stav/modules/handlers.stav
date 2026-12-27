@@ -1,0 +1,3 @@
+fn tick(payload: Str) -> List<TimerEffect> = [schedule("nested", payload)]
+fn nested(payload: Str) -> List<TimerEffect> = [note("nested")]
+fn hold(input: Str) -> List<CommandEffect> = []

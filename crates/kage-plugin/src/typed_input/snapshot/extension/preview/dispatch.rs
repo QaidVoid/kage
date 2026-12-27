@@ -199,6 +199,23 @@ impl Dispatcher {
         Ok(())
     }
 
+    /// Install a package list the caller already shares, so a caller
+    /// that keeps its own reference (the dormant timer scheduler) does
+    /// not need a clone. Same checks and refusals as [`Self::install`].
+    ///
+    /// # Errors
+    ///
+    /// Same refusals as [`Self::install`].
+    pub fn install_shared(&mut self, packages: Arc<[Prepared]>) -> Result<(), InputError> {
+        if self.retired.as_ref().and_then(Weak::upgrade).is_some() {
+            return Err(invalid("dispatch-retiring"));
+        }
+        Prepared::check_packages(&packages.iter().take(EXTENSIONS + 1).collect::<Vec<_>>())?;
+        self.retired = (!self.current.is_empty()).then(|| Arc::downgrade(&self.current));
+        self.current = packages;
+        Ok(())
+    }
+
     /// Attach a session to the current approved generation. Rebinding the
     /// same session revokes the previous attachment, even on the same program.
     ///

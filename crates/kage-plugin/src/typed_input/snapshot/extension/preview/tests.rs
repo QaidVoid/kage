@@ -441,3 +441,39 @@ fn an_expired_deadline_times_out_and_a_stopped_token_raises() {
             .is_ok()
     );
 }
+
+/// A timer entry block prepares with no grants at all: like
+/// projections, timers are grant-free and only the handler signature
+/// (one `Str` input, `List<TimerEffect>` output) is checked.
+#[test]
+fn a_timer_prepares_without_any_capability() {
+    let owner = "timer-sample";
+    let mut files = example(false);
+    files[0].1 = files[0].1.replace(
+        "capabilities = [draft_insert, session_status]",
+        "capabilities = []",
+    );
+    files[1].1 =
+        "import \"./modules/review.stav\" as review\ntimer tick { run = review.tick }\n".to_owned();
+    files[2].1 =
+        "fn tick(payload: Str) -> List<TimerEffect> = [note(\"tick #{payload}\")]\n".to_owned();
+    files[3].1 = files[3].1.replace("local-review", owner);
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join(owner);
+    fs::create_dir_all(root.join("modules")).unwrap();
+    for (name, body) in &files {
+        fs::write(root.join(name), body).unwrap();
+    }
+    let (_, revision) = inspect(&root, owner).unwrap();
+    let consent = ConsentV1 {
+        owner,
+        root: &root,
+        revision,
+        grants: &[],
+    };
+    let package = Prepared::new(&consent, &[]).unwrap();
+    assert!(
+        package.registration().timers.contains_key("tick"),
+        "the timer entry is registered grant-free"
+    );
+}

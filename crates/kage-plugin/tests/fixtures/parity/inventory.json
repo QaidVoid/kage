@@ -4797,6 +4797,101 @@
       "target": "E11-S12-T05"
     },
     {
+      "test": "projections::tests::a_busy_worker_answers_nothing_and_repays_the_miss",
+      "disposition": "successor",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::a_descriptor_projection_without_an_entry_handler_is_refused",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::a_missing_width_still_renders_and_never_panics",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::a_payload_projects_into_variants_the_client_picks_from",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::a_projection_payload_over_the_call_limit_fails_visibly",
+      "disposition": "successor",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::a_projection_without_the_context_grant_is_refused_at_declaration",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::a_removing_projection_declines_and_the_decline_is_retained",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::a_revoked_projection_reaches_neither_package_nor_cache",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::a_second_declaration_of_one_kind_refuses_and_a_bad_kind_name_refuses",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::a_wrong_version_or_undecodable_output_fails_not_blanks",
+      "disposition": "successor",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::an_empty_kind_is_rejected",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::an_entry_projection_without_a_descriptor_declaration_is_refused",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::an_exact_width_resize_recomputes_once",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::decode_reads_only_version_one_wrappers",
+      "disposition": "internal",
+      "reason": "Engine-only decode and variant-pick helpers with no Lua twin."
+    },
+    {
+      "test": "projections::tests::distinct_payloads_render_distinct_frames_and_a_repeat_skips_the_rerun",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::pick_prefers_the_largest_fitting_variant_of_the_fold_state",
+      "disposition": "internal",
+      "reason": "Engine-only decode and variant-pick helpers with no Lua twin."
+    },
+    {
+      "test": "projections::tests::replace_removal_and_sweep_swap_the_declared_projection",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::the_cache_keeps_two_generations_and_then_drops_the_oldest",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
+      "test": "projections::tests::the_generation_bound_matches_the_lua_renderer_cache",
+      "disposition": "paired",
+      "target": "E11-S12-T05"
+    },
+    {
       "test": "bridge::tests::abort_while_suspended_drops_the_coroutine",
       "disposition": "paired",
       "target": "E11-S12-T08"

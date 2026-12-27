@@ -16,7 +16,9 @@ use crate::package::check_name;
 
 mod preview;
 
-pub use preview::{Prepared, Proposal, dispatch, state};
+pub use preview::{
+    PROJECTION_FRAME_BYTES, PROJECTION_PAYLOAD_BYTES, Prepared, Proposal, dispatch, state,
+};
 pub use stav::CancelToken;
 
 const DESCRIPTOR_VERSION: i64 = 1;
@@ -128,6 +130,14 @@ pub struct Registration {
     /// The host validates values against these shapes before it hands
     /// them to the package.
     pub settings: BTreeMap<String, SettingField>,
+    /// Checked projection handler addresses by local kind name, read
+    /// from the entry's block declarations.
+    pub projection_handlers: BTreeMap<String, String>,
+    /// Projection declarations joined from the descriptor and the
+    /// entry, with handler addresses already checked. The host
+    /// validates them once more against the merged registry when it
+    /// applies the layer.
+    pub projections: crate::projections::ProjectionDeclarations,
 }
 
 /// The value kinds one declared settings field accepts.
@@ -257,10 +267,19 @@ fn prepare(
         },
         resources: crate::events::DiscoveryEntries::default(),
         settings: BTreeMap::new(),
+        projection_handlers: BTreeMap::new(),
+        projections: crate::projections::ProjectionDeclarations {
+            owner: consent.owner.to_owned(),
+            kinds: Vec::new(),
+        },
     };
     registration.handlers(&value, &program, reserved)?;
     registration.join_declarations(&descriptor_value)?;
     registration.settings = settings_shape(&descriptor_value)?;
+    registration
+        .projections
+        .check()
+        .map_err(|_| invalid("declaration-projection"))?;
     registration
         .hooks
         .check()
@@ -437,8 +456,16 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
             Item::Stmt(Stmt::Block(block))
                 if matches!(
                     block.kind().map(stav::SyntaxToken::text),
-                    Some("command" | "observer" | "hook" | "transform" | "guard")
-                ) && matches!(block.label(), Some(Key::Name(_))) =>
+                    Some("command" | "observer" | "hook" | "transform" | "guard" | "projection",)
+                ) && match block.label() {
+                    Some(Key::Name(_)) => true,
+                    // A projection targets a block kind, which a host
+                    // may name beyond identifier characters.
+                    Some(Key::Str(_)) => {
+                        block.kind().map(stav::SyntaxToken::text) == Some("projection")
+                    }
+                    _ => false,
+                } =>
             {
                 let capability = match block
                     .kind()
@@ -447,6 +474,7 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
                 {
                     "observer" => Capability::ObserveKeys,
                     "hook" | "transform" | "guard" => Capability::HookEvents,
+                    "projection" => Capability::Context,
                     _ => Capability::DraftInsert,
                 };
                 let mut fields = block.body().ok_or_else(invalid)?.statements();
@@ -754,6 +782,21 @@ impl Registration {
                 }
             }
         }
+        if let Some(Value::Map(entries)) = value.get("projections") {
+            for (name, projection) in entries {
+                if check_name(name).is_err() {
+                    return Err(invalid("reserved-projection"));
+                }
+                let address = Self::plain_handler(program, projection.get("run"))?;
+                if self
+                    .projection_handlers
+                    .insert(name.clone(), address)
+                    .is_some()
+                {
+                    return Err(invalid("duplicate-projection"));
+                }
+            }
+        }
         if let Some(event) = value.get("on_finish")
             && !matches!(event, Value::None)
         {
@@ -802,6 +845,7 @@ impl Registration {
         }
         self.join_hooks(descriptor)?;
         self.join_resources(descriptor)?;
+        self.join_projections(descriptor)?;
         Ok(())
     }
 
@@ -946,6 +990,78 @@ impl Registration {
             }
         }
         Ok(())
+    }
+
+    /// Join the descriptor's declared projections with the checked
+    /// block addresses: each key names a block kind the projection
+    /// paints, and a projection reads block text, so it needs the
+    /// context grant. One projection per kind per package: a later
+    /// declaration replaces it, a removal drops it, and a removed or
+    /// swept declaration restores the built-in body.
+    fn join_projections(&mut self, descriptor: &Value) -> Result<(), InputError> {
+        let Some(Value::Map(entries)) = descriptor.get("projections") else {
+            return self.refuse_unjoined_projections();
+        };
+        for (kind, meta) in entries {
+            if kind.is_empty() {
+                let mut failure = invalid("declaration-projection");
+                failure.hint = Some("the empty kind does not name a block kind");
+                return Err(failure);
+            }
+            if matches!(meta.get("remove"), Some(Value::Bool(true))) {
+                self.projections
+                    .kinds
+                    .push(crate::projections::ProjectionDecl::removal(kind.clone()));
+                continue;
+            }
+            if !self.capabilities.contains(&Capability::Context) {
+                let mut failure = invalid("declaration-projection-capability");
+                failure.hint =
+                    Some("a projection reads block text, so declare the context capability too");
+                return Err(failure);
+            }
+            let Some(run) = self.projection_handlers.get(kind) else {
+                return Err(invalid("declaration-projection"));
+            };
+            self.projections
+                .kinds
+                .push(crate::projections::ProjectionDecl {
+                    kind: kind.clone(),
+                    handler: Some(run.clone()),
+                    exact_width: matches!(meta.get("exact_width"), Some(Value::Bool(true))),
+                    remove: false,
+                });
+        }
+        self.refuse_unjoined_projections()
+    }
+
+    /// Refuse an entry projection block whose kind the descriptor does
+    /// not declare: the descriptor is the whole projection surface, so
+    /// an entry-only declaration is the one a package cannot register.
+    fn refuse_unjoined_projections(&self) -> Result<(), InputError> {
+        if self
+            .projection_handlers
+            .keys()
+            .any(|kind| !self.projections.kinds.iter().any(|decl| &decl.kind == kind))
+        {
+            let mut failure = invalid("declaration-projection");
+            failure.hint = Some("the entry declares a projection the descriptor does not");
+            return Err(failure);
+        }
+        Ok(())
+    }
+
+    /// Resolve an entry block address without a capability gate. The
+    /// projection grant is checked when the descriptor joins it.
+    fn plain_handler(program: &Program, address: Option<&Value>) -> Result<String, InputError> {
+        let Some(Value::Str(address)) = address else {
+            return Err(invalid("handler-address"));
+        };
+        let signature = Signature::new().param(Param::of::<String>());
+        program
+            .function_dyn(address, &signature)
+            .map_err(|_| invalid("handler-signature"))?;
+        Ok(address.clone())
     }
 
     /// The prelude's nominal `FnName` checks the exact return type. Stav

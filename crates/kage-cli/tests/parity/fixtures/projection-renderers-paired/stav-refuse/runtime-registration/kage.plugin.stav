@@ -1,0 +1,4 @@
+descriptor_version = 1
+api = 1
+capabilities = [context]
+projections = {}

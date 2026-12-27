@@ -130,12 +130,15 @@ from, feed the prompt, and read the system prompt.
 | `user` | receive custom `user` events |
 | `resources_discover` | contribute skill, template and theme directories that feed the prompt |
 | `kage.register_block_renderer` | draw a block of the conversation yourself, including the built-in kinds |
+| `projections` (descriptor) | bind a Stav projection handler to a block kind; the handler reads the same block text |
 | `kage.config().system_prompt` | the full system prompt; without the grant the key is absent |
 
 A `kage.on` (or `kage.api.autocmd_create`) registration for one of
 these events from an ungranted plugin is dropped with a warning naming
 the capability to grant. A block renderer registration raises instead,
-and a renderer whose grant is revoked stops drawing. The rest of the
+and so does a `projections` declaration in the descriptor without the
+grant, while a renderer or projection whose grant is revoked stops
+drawing. The rest of the
 event table (`agent_start`, `turn_start`, option and theme changes, ...)
 stays open to every plugin, because those payloads carry no
 conversation text.

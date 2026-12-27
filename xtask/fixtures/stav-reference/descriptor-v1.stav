@@ -79,6 +79,15 @@ struct SettingField {
     kind: Str
     values: List<Str> = []
 }
+# One declared projection. The key names the block kind the projection
+# paints. A projection reads block text, so declaring one needs the
+# `context` capability. `exact_width` keys every evaluation to the
+# exact terminal width instead of the widest fitting variant. `remove`
+# drops the package's own projection of this kind.
+struct ProjectionMeta {
+    exact_width: Bool = false
+    remove: Bool = false
+}
 struct Root {
     descriptor_version: Int
     api: Int
@@ -96,5 +105,6 @@ struct Root {
     hook_groups: Map<Str, HookGroupMeta> = {}
     resources: Option<ResourceDirs>
     settings: Map<Str, SettingField> = {}
+    projections: Map<Str, ProjectionMeta> = {}
 }
 # Kage descriptor/v1

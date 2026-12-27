@@ -164,6 +164,48 @@ pub struct Case {
     /// `composition-reload/` before the switch.
     #[serde(default)]
     pub composition_reload: bool,
+    /// Block payloads both legs render through their registered block
+    /// renderers, in order. The Lua leg calls the registered Lua
+    /// renderer; the Stav leg renders the merged projection snapshot.
+    #[serde(default)]
+    pub projections: Vec<ProjectionProbe>,
+}
+
+/// One block payload both legs render through their block renderers.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ProjectionProbe {
+    /// The block kind the probe renders.
+    pub kind: String,
+    /// The block payload both legs render (a custom block's shape,
+    /// without the width).
+    pub payload: serde_json::Value,
+    /// The width the leg injects when the projection declares
+    /// `exact_width`. Defaults to 80, the width the TUI frame uses.
+    #[serde(default = "default_probe_width")]
+    pub width: u16,
+    /// Whether the leg unregisters the Lua renderer between the two
+    /// renders, the `nil` unregister the decline pairs with.
+    #[serde(default)]
+    pub unregister: bool,
+    /// Whether the leg revokes the owner's `context` grant before the
+    /// probe, so the stav leg must answer nothing. The Lua leg cannot
+    /// revoke a grant in place, so it skips these probes.
+    #[serde(default)]
+    pub revoke: bool,
+    /// Whether the probe renders on the Lua leg only: the stav side
+    /// refuses the registration at check time instead.
+    #[serde(default)]
+    pub lua_only: bool,
+    /// Whether the probe's handler faults: the stav frame fails and
+    /// the Lua leg carries the visible failure marker.
+    #[serde(default)]
+    pub fails: bool,
+}
+
+/// The frame width the legs render probes at when the row names none.
+fn default_probe_width() -> u16 {
+    80
 }
 
 /// One typed option audit step.
@@ -425,6 +467,14 @@ pub fn enumeration_failures(manifest: &Manifest, goldens: bool) -> Vec<String> {
         }
         if case.skipped {
             out.push(format!("case {} is marked skipped", case.name));
+        }
+        for probe in &case.projections {
+            if probe.revoke && probe.lua_only {
+                out.push(format!(
+                    "case {} probe {} is both revoke and lua_only, which no leg can answer",
+                    case.name, probe.kind
+                ));
+            }
         }
         let dir = fixture_dir(case);
         if !dir.is_dir() {

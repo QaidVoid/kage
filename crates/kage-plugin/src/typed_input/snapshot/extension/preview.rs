@@ -14,6 +14,16 @@ use super::{
 const INPUT_BYTES: usize = 512;
 const OUTPUT_BYTES: usize = 640;
 
+/// The payload bytes one projection call may read. Chosen bound, not
+/// measured need: a block payload carries the full tool output, so it
+/// exceeds the hook payload cap by a wide margin.
+pub const PROJECTION_PAYLOAD_BYTES: usize = 64 * 1024;
+
+/// The wrapper bytes one projection call may return. Chosen bound, not
+/// measured need: the frame stays far below the display contract's
+/// wire budget.
+pub const PROJECTION_FRAME_BYTES: usize = 256 * 1024;
+
 /// An offline package with the exact handlers checked against its captured
 /// program. It owns no live session and cannot apply its results.
 ///
@@ -86,6 +96,48 @@ impl Prepared {
         let output = decode_hook(&value, mode).ok_or_else(|| raised("hook output"))?;
         hook_active(deadline, cancel)?;
         Ok(output)
+    }
+
+    /// Evaluate one declared projection: the payload is the block JSON
+    /// and the answer is the raw frame wrapper the projection module
+    /// decodes. The limits are the projection's own, wider than the
+    /// hook payload cap because a block payload carries full tool
+    /// output; both are chosen bounds, not measured needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the fault the call produced, never a partial result.
+    pub fn call_projection(
+        &self,
+        address: &str,
+        payload: &str,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<String, crate::hooks::Fault> {
+        let raised = |message: &'static str| crate::hooks::Fault::Raised(message.to_owned());
+        hook_active(deadline, cancel)?;
+        if payload.len() > PROJECTION_PAYLOAD_BYTES {
+            return Err(raised("projection payload limit"));
+        }
+        let handler = self
+            .program
+            .function_dyn(address, &signature(Capability::HookEvents))
+            .map_err(|_| raised("projection handler signature"))?;
+        let mut options = CallOptions::default();
+        options.limits = limits();
+        options.deadline = Some(deadline);
+        options.cancel = Some(cancel);
+        let result = handler.call(&options, vec![Arg::Value(Value::Str(payload.to_owned()))]);
+        hook_active(deadline, cancel)?;
+        let value = result.map_err(|_| raised("projection call failed"))?;
+        let Value::Str(text) = value else {
+            return Err(raised("projection output"));
+        };
+        if text.len() > PROJECTION_FRAME_BYTES {
+            return Err(raised("projection frame limit"));
+        }
+        hook_active(deadline, cancel)?;
+        Ok(text)
     }
 
     /// Check the package exactly as `check` does and retain the

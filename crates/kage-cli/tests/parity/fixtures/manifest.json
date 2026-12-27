@@ -1778,6 +1778,70 @@
           }
         }
       ]
+    },
+    {
+      "name": "projection-renderers-paired",
+      "expectation": "paired",
+      "owner": "projection",
+      "lua_fixture": "main.lua",
+      "lua_command": "renderer_audit",
+      "inputs": {
+        "epoch_secs": 1767281400,
+        "offset_secs": 32400,
+        "seed": 20260101
+      },
+      "deltas": [],
+      "golden": "golden.json",
+      "relation": "projection-renderers",
+      "refusals": [
+        "no-context",
+        "no-handler",
+        "empty-kind",
+        "bad-kind",
+        "runtime-registration"
+      ],
+      "projections": [
+        {
+          "kind": "card",
+          "payload": { "kind": "card", "text": "wide text", "folded": false },
+          "width": 80
+        },
+        {
+          "kind": "card",
+          "payload": { "kind": "card", "text": "narrow text", "folded": false },
+          "width": 79
+        },
+        {
+          "kind": "card",
+          "payload": { "kind": "card", "text": "over text", "folded": false },
+          "width": 81
+        },
+        {
+          "kind": "usage",
+          "payload": { "kind": "usage", "text": "panel", "folded": false }
+        },
+        {
+          "kind": "declined",
+          "payload": { "kind": "declined", "text": "gone", "folded": false },
+          "unregister": true
+        },
+        {
+          "kind": "broken",
+          "payload": { "kind": "broken", "text": "boom", "folded": false },
+          "fails": true
+        },
+        {
+          "kind": "card",
+          "payload": { "kind": "card", "text": "held", "folded": false },
+          "width": 80,
+          "revoke": true
+        },
+        {
+          "kind": "runtime",
+          "payload": { "kind": "runtime", "text": "late", "folded": false },
+          "lua_only": true
+        }
+      ]
     }
   ]
 }

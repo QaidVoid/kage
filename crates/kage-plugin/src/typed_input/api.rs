@@ -84,6 +84,15 @@ struct SettingField {
     kind: Str
     values: List<Str> = []
 }
+# One declared projection. The key names the block kind the projection
+# paints. A projection reads block text, so declaring one needs the
+# `context` capability. `exact_width` keys every evaluation to the
+# exact terminal width instead of the widest fitting variant. `remove`
+# drops the package's own projection of this kind.
+struct ProjectionMeta {
+    exact_width: Bool = false
+    remove: Bool = false
+}
 struct Root {
     descriptor_version: Int
     api: Int
@@ -101,6 +110,7 @@ struct Root {
     hook_groups: Map<Str, HookGroupMeta> = {}
     resources: Option<ResourceDirs>
     settings: Map<Str, SettingField> = {}
+    projections: Map<Str, ProjectionMeta> = {}
 }
 "#;
 
@@ -118,6 +128,12 @@ type ObserveEffect = note(text: Str)
 ## A guard denies a host action or tightens its target. Returning
 ## none allows the point.
 type GuardEffect = deny(reason: Str) | tighten(target: Str)
+## A projection turns one block's payload JSON into a JSON wrapper of
+## width-keyed display-body variants the host paints. Returning
+## `remove = true` declines it the way an unregistered renderer does.
+struct Projection {
+    run: FnName<Fn(Str) -> Str>
+}
 struct Command {
     run: FnName<Fn(Str) -> List<CommandEffect>>
 }
@@ -139,6 +155,7 @@ struct Root {
     hooks: Map<Str, Hook> = {} block hook
     transforms: Map<Str, Transform> = {} block transform
     guards: Map<Str, Guard> = {} block guard
+    projections: Map<Str, Projection> = {} block projection
     on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
 }
 ";

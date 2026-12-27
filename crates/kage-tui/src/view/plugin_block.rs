@@ -56,8 +56,9 @@ impl BlockFactory for PluginBlockFactory {
 /// Serialize a block into the JSON payload its Lua renderer sees.
 /// Always carries `kind`; per-variant fields let a builtin override
 /// (e.g. `assistant`) read the same data the built-in widget would.
-/// `width` is injected per-frame by the widget, not here.
-fn block_payload(block: &Block) -> serde_json::Value {
+/// `width` is injected per-frame by the widget, not here. The Stav
+/// projection bridge builds the same payload.
+pub(crate) fn block_payload(block: &Block) -> serde_json::Value {
     match block {
         Block::User { text } => serde_json::json!({ "kind": "user", "text": text }),
         Block::Assistant { text, live } => {

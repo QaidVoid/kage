@@ -486,6 +486,28 @@ pub(crate) fn register_block_renderers(rt: &PluginRuntime) {
     }
 }
 
+/// Point the TUI's block registry at the Stav projections one snapshot
+/// computed, replacing any earlier registrations. Stav packages drive
+/// rehearsal only until the live host wires a projection snapshot, so
+/// nothing calls this yet.
+#[allow(dead_code)]
+pub(crate) fn register_block_projections(
+    projections: &[Arc<kage_plugin::projections::StavProjection>],
+) {
+    use kage_tui::view::registry;
+    registry::reset_to_builtins();
+    for projection in projections {
+        let kind = projection.kind().to_owned();
+        let factory = Arc::new(
+            kage_tui::view::projection_block::ProjectionBlockFactory::new(Arc::clone(projection)),
+        );
+        match registry::builtin_kind_from_name(&kind) {
+            Some(builtin) => registry::register_builtin(builtin, factory),
+            None => registry::register_custom(kind, factory),
+        }
+    }
+}
+
 /// How far ahead an expiring OAuth credential is reported at startup.
 const OAUTH_EXPIRY_WARNING: Duration = Duration::days(3);
 

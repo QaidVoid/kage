@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use kage_plugin::coalesce::coalesce_by_key;
 
 use crate::lua_leg::LuaOutcome;
-use crate::manifest::{self, Case};
+use crate::manifest::{self, Case, ProjectionProbe};
 use crate::stav_leg::StavOutcome;
 
 /// The key one queued notification coalesces by: the event, the
@@ -180,6 +180,13 @@ pub fn lua_failures(case_name: &str, live: &LuaOutcome, frozen: &LuaOutcome) -> 
             "case {case_name}: lua hook verdicts drifted from the golden"
         ));
     }
+    if !frozen.renderings.is_empty() && live.renderings != frozen.renderings {
+        out.push(format!(
+            "case {case_name}: the lua leg holds {} rendering rows but the golden froze {}",
+            live.renderings.len(),
+            frozen.renderings.len()
+        ));
+    }
     if live.fires != frozen.fires {
         out.push(format!(
             "case {case_name}: lua hook fires drifted from the golden"
@@ -248,6 +255,13 @@ pub fn stav_failures(case_name: &str, live: &StavOutcome, frozen: &StavOutcome) 
     if !frozen.generations.is_empty() && live.generations != frozen.generations {
         out.push(format!(
             "case {case_name}: stav composition generations drifted from the golden"
+        ));
+    }
+    if !frozen.renderings.is_empty() && live.renderings != frozen.renderings {
+        out.push(format!(
+            "case {case_name}: the stav leg holds {} rendering rows but the golden froze {}",
+            live.renderings.len(),
+            frozen.renderings.len()
         ));
     }
     out
@@ -389,6 +403,7 @@ pub fn relation_check(case: &Case, golden: &Golden) -> Vec<String> {
             a_mode_switch_serves_its_own_generation(case, golden)
         }
         "the-composition-refusals-match" => the_composition_refusals_match(case, golden),
+        "projection-renderers" => projection_renderers_match(case, golden),
         other => vec![format!(
             "case {}: the manifest names the unknown relation {other}",
             case.name
@@ -396,9 +411,247 @@ pub fn relation_check(case: &Case, golden: &Golden) -> Vec<String> {
     }
 }
 
-/// Pair the frozen Lua keymap answer of every probed key with the
-/// frozen registry route of the same key, under the expectation the
-/// manifest states for the probe.
+/// One probe's extracted golden rows: the stav frame and evaluation
+/// counts, and the Lua lines, repaint, marker and unregister state.
+struct ProbeRows {
+    frame: serde_json::Value,
+    evals: Vec<serde_json::Value>,
+    lines: Vec<serde_json::Value>,
+    again: Vec<serde_json::Value>,
+    marker: bool,
+    stopped: bool,
+}
+
+/// Extract one probe's rows, pairing the legs by position: the stav
+/// leg skips lua-only probes and the Lua leg skips revoked probes.
+fn probe_rows(stav_row: &serde_json::Value, lua_row: Option<&serde_json::Value>) -> ProbeRows {
+    let array = |name: &str| {
+        lua_row
+            .and_then(|row| row.get(name))
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    ProbeRows {
+        frame: stav_row
+            .get("frame")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+        evals: stav_row
+            .get("evals")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        lines: array("lines"),
+        again: array("again"),
+        marker: lua_row
+            .and_then(|row| row.get("marker"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        stopped: lua_row
+            .and_then(|row| row.get("stopped"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+/// The failures one revoked probe must show: the stav leg holds the
+/// pending placeholder while the grant is withdrawn.
+fn revoked_probe_failures(
+    case_name: &str,
+    probe: &ProjectionProbe,
+    rows: &ProbeRows,
+) -> Vec<String> {
+    if rows.frame == serde_json::json!("pending") {
+        return Vec::new();
+    }
+    vec![format!(
+        "case {case_name}: probe {} revoked grant held {}",
+        probe.kind, rows.frame
+    )]
+}
+
+/// The failures one unregistered probe must show: the stav frame is
+/// the removal and the Lua repaint is empty.
+fn unregistered_probe_failures(
+    case_name: &str,
+    probe: &ProjectionProbe,
+    rows: &ProbeRows,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if rows.frame != serde_json::json!("removed") {
+        out.push(format!(
+            "case {case_name}: probe {} unregistered held {}",
+            probe.kind, rows.frame
+        ));
+    }
+    if !rows.stopped || !rows.again.is_empty() {
+        out.push(format!(
+            "case {case_name}: probe {} unregistered still renders {} lua lines",
+            probe.kind,
+            rows.again.len()
+        ));
+    }
+    out
+}
+
+/// The failures one faulting probe must show: the stav frame failed
+/// and the Lua leg carries the failure marker.
+fn failing_probe_failures(
+    case_name: &str,
+    probe: &ProjectionProbe,
+    rows: &ProbeRows,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if rows.frame != serde_json::json!("failed") {
+        out.push(format!(
+            "case {case_name}: probe {} faulted but held {}",
+            probe.kind, rows.frame
+        ));
+    }
+    if !rows.marker {
+        out.push(format!(
+            "case {case_name}: probe {} faulted without the lua marker",
+            probe.kind
+        ));
+    }
+    out
+}
+
+/// The failures one body probe must show: the stav frame carries
+/// variants, the Lua leg renders the same lines on both paints, and
+/// the repaint evaluation count is flat.
+fn body_probe_failures(case_name: &str, probe: &ProjectionProbe, rows: &ProbeRows) -> Vec<String> {
+    let mut out = Vec::new();
+    if rows.frame.get("variants").is_none() {
+        out.push(format!(
+            "case {case_name}: probe {} held {} instead of body variants",
+            probe.kind, rows.frame
+        ));
+    }
+    if rows.lines.is_empty() {
+        out.push(format!(
+            "case {case_name}: probe {} rendered no lua lines",
+            probe.kind
+        ));
+    }
+    if rows.lines != rows.again {
+        out.push(format!(
+            "case {case_name}: probe {} repainted different lua lines",
+            probe.kind
+        ));
+    }
+    if rows.evals.len() == 2 && rows.evals[0] != rows.evals[1] {
+        out.push(format!(
+            "case {case_name}: probe {} repainted with different evaluation counts {:?}",
+            probe.kind, rows.evals
+        ));
+    }
+    out
+}
+
+/// The failures one lua-only probe must show: the runtime registration
+/// renders on the Lua leg while the stav side refuses it at check
+/// time.
+fn lua_only_probe_failures(
+    case_name: &str,
+    probe: &ProjectionProbe,
+    rows: &ProbeRows,
+    golden: &Golden,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if rows.lines.is_empty() {
+        out.push(format!(
+            "case {case_name}: probe {} rendered no lua lines",
+            probe.kind
+        ));
+    }
+    if !golden
+        .stav
+        .refusals
+        .iter()
+        .any(|code| code == "declaration-projection")
+    {
+        out.push(format!(
+            "case {case_name}: probe {} rendered on lua but the stav side \
+             did not refuse the registration",
+            probe.kind
+        ));
+    }
+    out
+}
+
+/// Pair every block probe's frozen stav frame with the frozen Lua
+/// rendering of the same payload. A body probe renders variants on
+/// both legs, the declined probe unregisters to nothing, the revoked
+/// probe holds a placeholder on the stav leg, the broken probe fails
+/// visibly on both, and the runtime-registered kind renders on the Lua
+/// leg only because the stav side refuses it at check time. Rows pair
+/// by position: the stav leg skips lua-only probes and the Lua leg
+/// skips revoked probes, so each leg advances its own index.
+#[must_use]
+fn projection_renderers_match(case: &Case, golden: &Golden) -> Vec<String> {
+    let case_name = golden.case.as_str();
+    let mut out = Vec::new();
+    let none = serde_json::Value::Null;
+    let mut lua_index = 0;
+    let mut stav_index = 0;
+    for probe in &case.projections {
+        let stav_row = if probe.lua_only {
+            &none
+        } else {
+            match golden.stav.renderings.get(stav_index) {
+                Some(row) => {
+                    stav_index += 1;
+                    row
+                }
+                None => &none,
+            }
+        };
+        let lua_row = if probe.revoke {
+            None
+        } else {
+            match golden.lua.renderings.get(lua_index) {
+                Some(row) => {
+                    lua_index += 1;
+                    Some(row)
+                }
+                None => None,
+            }
+        };
+        let rows = probe_rows(stav_row, lua_row);
+        if probe.revoke {
+            out.extend(revoked_probe_failures(case_name, probe, &rows));
+        } else if probe.unregister {
+            out.extend(unregistered_probe_failures(case_name, probe, &rows));
+        } else if probe.fails {
+            out.extend(failing_probe_failures(case_name, probe, &rows));
+        } else if probe.lua_only {
+            out.extend(lua_only_probe_failures(case_name, probe, &rows, golden));
+        } else {
+            out.extend(body_probe_failures(case_name, probe, &rows));
+        }
+    }
+    let stav_kinds = golden.stav.renderings.len();
+    let expected_stav = case.projections.iter().filter(|p| !p.lua_only).count();
+    if stav_kinds != expected_stav {
+        out.push(format!(
+            "case {case_name}: the stav leg holds {stav_kinds} rendering rows, \
+             the manifest probes {expected_stav}"
+        ));
+    }
+    let lua_kinds = golden.lua.renderings.len();
+    let expected_lua = case.projections.iter().filter(|p| !p.revoke).count();
+    if lua_kinds != expected_lua {
+        out.push(format!(
+            "case {case_name}: the lua leg holds {lua_kinds} rendering rows, \
+             the manifest probes {expected_lua}"
+        ));
+    }
+    out
+}
+
+/// Pair every block probe's frozen stav frame with the frozen Lua
 #[must_use]
 fn key_link_failures(case: &Case, golden: &Golden) -> Vec<String> {
     let case_name = case.name.as_str();

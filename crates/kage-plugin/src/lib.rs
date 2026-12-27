@@ -72,6 +72,7 @@ pub mod mcp;
 pub mod messages;
 pub(crate) mod options;
 pub mod package;
+pub mod projections;
 pub mod providers;
 pub mod registry;
 pub(crate) mod require;

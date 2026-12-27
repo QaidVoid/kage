@@ -81,6 +81,10 @@ pub struct StavOutcome {
     /// the case carries a composition document.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generations: Vec<serde_json::Value>,
+    /// The merged projection snapshot's rendering of every block
+    /// probe, when the case names projection probes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renderings: Vec<serde_json::Value>,
 }
 
 /// The load order: the extra packages first, then the case package,
@@ -248,6 +252,7 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
     // the stages describe the plan the case served, and the engine
     // unit test pins the in-flight retirement across the switch.
     let generations = run_composition(case)?;
+    let renderings = run_projection_probes(case, &packages, &load_order)?;
 
     Ok(StavOutcome {
         proposals: proposals.iter().map(|p| p.text.clone()).collect(),
@@ -261,6 +266,7 @@ pub fn run_case(case: &Case) -> Result<StavOutcome, String> {
         fires,
         options,
         generations,
+        renderings,
     })
 }
 
@@ -874,7 +880,13 @@ fn refused_code(case: &Case, root: &Path, variant: &str) -> Result<String, Strin
             let mut registry = host_registry(&[])
                 .map_err(|e| format!("case {}: refusal {variant}: registry: {e}", case.name))?;
             match registry.merge_package(&prepared.registration().declarations, 1, DEFAULT_LEADER) {
-                Ok(()) => Ok(hook_refusal_code(&prepared)),
+                Ok(()) => {
+                    let hooks = hook_refusal_code(&prepared);
+                    if hooks != "merged" {
+                        return Ok(hooks);
+                    }
+                    Ok(projection_refusal_code(&prepared))
+                }
                 Err(error) => Ok(check_code(&error).to_owned()),
             }
         }
@@ -1276,4 +1288,117 @@ fn composition_refused_code(case: &Case, variant: &str, dir: &Path) -> Result<St
     Ok(failures
         .first()
         .map_or_else(|| "merged".to_owned(), |failure| failure.code.to_owned()))
+}
+
+/// The refusal code for the projections stage: the projection merge of
+/// the package's declarations, or `merged` when nothing refuses them.
+fn projection_refusal_code(prepared: &Prepared) -> String {
+    let mut projections = kage_plugin::projections::ProjectionRegistry::default();
+    match projections.merge_layer(&prepared.registration().projections, 1) {
+        Ok(()) => "merged".to_owned(),
+        Err(_) => "declaration-projection".to_owned(),
+    }
+}
+
+/// The merged projection snapshot's rendering of every block probe of
+/// `case`: the retained frame and the evaluation counts of the first
+/// render and its immediate repaint. The leg double-renders every
+/// probe to pin the cache, and the revoked probe paints the held
+/// placeholder while its grant is withdrawn.
+fn run_projection_probes(
+    case: &Case,
+    packages: &[Arc<Prepared>],
+    load_order: &[(String, PathBuf)],
+) -> Result<Vec<serde_json::Value>, String> {
+    if case.projections.is_empty() {
+        return Ok(Vec::new());
+    }
+    let case_name = case.name.as_str();
+    let mut registry = kage_plugin::projections::ProjectionRegistry::default();
+    for (index, (owner, root)) in load_order.iter().enumerate() {
+        let prepared = prepare_package(case, root, owner)?;
+        let layer = u64::try_from(index + 1).unwrap_or(u64::MAX);
+        registry
+            .merge_layer(&prepared.registration().projections, layer)
+            .map_err(|e| format!("case {case_name}: package {owner}: projection merge: {e}"))?;
+    }
+    let owners: Vec<&str> = load_order.iter().map(|(owner, _)| owner.as_str()).collect();
+    let grants = kage_plugin::projections::ProjectionGrants::all(&owners);
+    let projections = kage_plugin::projections::snapshot_renderers(&registry, packages, &grants)
+        .map_err(|e| format!("case {case_name}: projection snapshot: {e}"))?;
+    let mut rows = Vec::new();
+    for probe in case.projections.iter().filter(|p| !p.lua_only) {
+        let Some(projection) = projections.iter().find(|p| p.kind() == probe.kind) else {
+            return Err(format!(
+                "case {case_name}: probe {}: no projection registered",
+                probe.kind
+            ));
+        };
+        if probe.revoke {
+            grants.set_granted(projection.owner(), false);
+        }
+        let mut payload = probe.payload.clone();
+        if projection.exact_width()
+            && let Some(object) = payload.as_object_mut()
+        {
+            object.insert("width".into(), serde_json::json!(probe.width));
+        }
+        let frame = projection.render(&payload);
+        let first = projection.evaluation_count();
+        let again = projection.render(&payload);
+        let repaint = projection.evaluation_count();
+        if probe.revoke {
+            grants.set_granted(projection.owner(), true);
+        }
+        if !projection_frames_agree(frame.as_ref(), again) {
+            return Err(format!(
+                "case {case_name}: probe {}: repaint changed the frame",
+                probe.kind
+            ));
+        }
+        rows.push(serde_json::json!({
+            "kind": probe.kind,
+            "frame": projection_frame_value(frame),
+            "evals": [first, repaint],
+        }));
+    }
+    Ok(rows)
+}
+
+/// Whether the repaint of one probe retained the frame: pending stays
+/// pending and a settled frame repeats.
+fn projection_frames_agree(
+    first: Option<&kage_plugin::projections::ProjectionFrame>,
+    again: Option<kage_plugin::projections::ProjectionFrame>,
+) -> bool {
+    use kage_plugin::projections::ProjectionFrame;
+    match (first, again) {
+        (None, None)
+        | (Some(ProjectionFrame::Removed), Some(ProjectionFrame::Removed))
+        | (Some(ProjectionFrame::Failed), Some(ProjectionFrame::Failed)) => true,
+        (Some(ProjectionFrame::Body(left)), Some(ProjectionFrame::Body(right))) => left == &right,
+        _ => false,
+    }
+}
+
+/// The JSON row of one rendered frame: the body variants or the
+/// retained placeholder state.
+fn projection_frame_value(
+    frame: Option<kage_plugin::projections::ProjectionFrame>,
+) -> serde_json::Value {
+    match frame {
+        None => serde_json::json!("pending"),
+        Some(kage_plugin::projections::ProjectionFrame::Removed) => serde_json::json!("removed"),
+        Some(kage_plugin::projections::ProjectionFrame::Failed) => serde_json::json!("failed"),
+        Some(kage_plugin::projections::ProjectionFrame::Body(variants)) => {
+            serde_json::json!({
+                "variants": variants.iter().map(|v| serde_json::json!({
+                    "min_width": v.min_width,
+                    "folded": v.folded,
+                    "body": serde_json::to_value(&v.body)
+                        .unwrap_or(serde_json::Value::Null),
+                })).collect::<Vec<_>>(),
+            })
+        }
+    }
 }

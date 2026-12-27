@@ -13,7 +13,9 @@ use kage_core::SessionId;
 use kage_core::keymap::{Lookup, Mapping, Mode, Rhs, display_keys, parse_keys};
 use kage_core::options::{OptionSource, OptionValue};
 use kage_core::sync::lock;
-use kage_plugin::{DiscoveryEntries, HostLog, Invocation, LogLevel, PluginRuntime, SharedHostLog};
+use kage_plugin::{
+    ChromeLine, DiscoveryEntries, HostLog, Invocation, LogLevel, PluginRuntime, SharedHostLog,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::clock;
@@ -59,6 +61,11 @@ pub struct LuaOutcome {
     /// fires.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fires: Vec<serde_json::Value>,
+    /// The rendering of every block probe, when the case names
+    /// projection probes. Skips the revoked probe: the Lua renderer
+    /// cannot revoke a grant in place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renderings: Vec<serde_json::Value>,
 }
 
 /// What the recording sink collected.
@@ -183,6 +190,7 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
     if !case.queued.is_empty() {
         fires.extend(run_queued(case, &runtime, &recording)?);
     }
+    let renderings = run_projection_probes(case, &runtime)?;
     // Freeze the recording after the events feed so warnings the hooks
     // raise during it land in the frozen logs.
     let inner = Clone::clone(&*recording.0.lock().expect("lua recording"));
@@ -206,7 +214,85 @@ pub fn run_case(case: &Case) -> Result<LuaOutcome, String> {
         keymap,
         hooks,
         fires,
+        renderings,
     })
+}
+
+/// The rendering of every block probe of `case`: the retained lines of
+/// the first render and the immediate repaint, whether the host
+/// failure marker is due (a settled render with no lines), and whether
+/// the renderer was unregistered between the renders. The Lua renderer
+/// cannot revoke a grant in place, so the revoked probe is stav-only
+/// evidence.
+fn run_projection_probes(
+    case: &Case,
+    runtime: &PluginRuntime,
+) -> Result<Vec<serde_json::Value>, String> {
+    let mut rows = Vec::new();
+    for probe in case.projections.iter().filter(|p| !p.revoke) {
+        let find = |runtime: &PluginRuntime| {
+            runtime
+                .registered_block_renderers()
+                .into_iter()
+                .find(|renderer| renderer.kind() == probe.kind)
+        };
+        let Some(renderer) = find(runtime) else {
+            return Err(format!(
+                "case {}: probe {}: no lua renderer registered",
+                case.name, probe.kind
+            ));
+        };
+        let mut payload = probe.payload.clone();
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("width".into(), serde_json::json!(probe.width));
+        }
+        let lines = renderer.render(&payload).unwrap_or_default();
+        let marker = lines.is_empty();
+        if probe.unregister {
+            runtime
+                .eval(&format!(
+                    "kage.register_block_renderer({}, nil)",
+                    lua_str(&probe.kind)
+                ))
+                .map_err(|e| {
+                    format!(
+                        "case {}: probe {}: unregister eval: {e}",
+                        case.name, probe.kind
+                    )
+                })?;
+        }
+        let next = find(runtime);
+        let stopped = next.is_none();
+        let again = next
+            .map(|renderer| renderer.render(&payload).unwrap_or_default())
+            .unwrap_or_default();
+        rows.push(serde_json::json!({
+            "kind": probe.kind,
+            "lines": chrome_texts(&lines),
+            "again": chrome_texts(&again),
+            "marker": marker,
+            "stopped": stopped,
+        }));
+    }
+    Ok(rows)
+}
+
+/// The plain text of every rendered line: the spans joined in order.
+fn chrome_texts(lines: &[ChromeLine]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+/// A Lua string literal.
+fn lua_str(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// The shape of every registered command, in registration order.

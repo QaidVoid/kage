@@ -15,6 +15,7 @@ pub mod custom;
 pub mod display;
 pub(crate) mod mark;
 pub mod plugin_block;
+pub mod projection_block;
 pub mod registry;
 pub mod thinking;
 pub mod toast;

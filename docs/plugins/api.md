@@ -342,6 +342,41 @@ Same retained-output and cost rule as `set_header`. For an
 interactive picker, use [`kage.ui.select`](#blocking-dialogs). See
 `plugins/examples/block_renderer_demo.lua`.
 
+### Stav projections
+
+A Stav package takes over a block kind the same way, declared instead
+of registered. `kage.plugin.stav` lists a `projections` map of block
+kinds, and `init.stav` binds each declared kind to a handler:
+
+```stav
+# kage.plugin.stav
+projections = { card = { exact_width = true } }
+
+# init.stav
+import "./modules/review.stav" as review
+projection card { run = review.project }
+```
+
+The handler is `fn(payload: Str) -> Str` over the same payload a Lua
+renderer reads, and returns `toJson` of one wrapper:
+`{ version = 1, variants = [...], remove = false }`. Each variant
+names `min_width`, `folded` and a `body` record (the same display
+bodies a tool result takes, such as `{ kind = "key_value", entries = ... }`),
+and the client paints the widest variant that fits; a terminal narrower
+than every variant paints the narrowest one.
+`exact_width = true` re-evaluates per terminal width instead.
+`remove = true` declines the payload so the client paints the built-in
+body. A faulting or wrong-versioned answer, an empty `variants` list,
+or an answer over the call limits paints the built-in body plus a
+visible `[projection `package` failed]` marker; a payload above 64 KiB
+or a wrapper above 256 KiB fails to the marker instead of rendering. A retained answer is served on
+repaint without running the handler again, and a revoked `context`
+grant holds the built-in body until the grant returns.
+
+A declared kind without the `context` capability, a declaration with
+no entry binding, an entry binding with no declaration, or an empty
+or reserved kind name is refused at load.
+
 ## tools
 
 ### `kage.register_tool(spec)`

@@ -204,6 +204,8 @@ fn handler_identity_expires_with_its_registration_or_attachment() {
         hooks: kage_plugin::hooks::HookDeclarations::default(),
         resources: kage_plugin::events::DiscoveryEntries::default(),
         settings: std::collections::BTreeMap::new(),
+        projection_handlers: std::collections::BTreeMap::new(),
+        projections: kage_plugin::projections::ProjectionDeclarations::default(),
     };
     let original = registration(1);
     let mut peer = Peer::new(current());

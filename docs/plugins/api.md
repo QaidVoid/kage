@@ -488,8 +488,87 @@ session has a run in progress a `label` faults (`the session is
 busy; a label needs an idle recorder`), where Lua queues the op for
 the turn end. The session surface
 stays dormant like the timers: no shipped host path performs Stav
-session effects yet, and its drivers are the tests and the parity
-Stav leg.
+session effects yet, and only the tests drive it.
+
+### Stav emit
+
+A Stav handler proposes event emissions instead of firing them
+itself: command, hook and timer handlers return lists whose elements
+may name the emit effect, and the host delivers each after the
+handler returns. The effect mirrors the Lua
+`kage.api.autocmd_exec(event, opts)` one to one, `opts.pattern` as
+`pattern` and the JSON text of `opts.data` as `payload`:
+
+```
+emit(event: Str, pattern: Str = "", payload: Str = "{}")
+```
+
+The delivery dispatches through the composition's hook registry: the
+event's handlers run in the same order a host fire would run them,
+each receiving `pattern` as its match and `payload` unchanged as
+plain data, and an empty `pattern` reaches only the patternless
+registrations, exactly like the Lua `opts.pattern`.
+
+An `emit` in a handler body is checked when the package loads, so a
+typo cannot ship: `event` must be a string literal that names a
+known host event, or a custom event the package declares. Anything
+else is refused with the `declaration-emit` code, naming the rule.
+
+A package declares its own events in the descriptor, `kage.plugin.stav`,
+with `owner:local` keys under this package's owner:
+
+```
+# kage.plugin.stav
+events = {
+  "my-pkg:deploy-done" = { summary = "A deploy finished" },
+}
+```
+
+Emits and subscriptions always use the full key, such as
+`emit("my-pkg:deploy-done")` or `event = "my-pkg:deploy-done"`, so
+events of two packages never mix. A package can only emit its own
+events, and any package can subscribe to them. A subscription to a
+custom event needs the `context` capability, because the payload the
+emitter chose is arbitrary data.
+
+Handlers that want to tell a delivery made by the host from one an
+emit made by a package take the tagged input instead of the plain
+payload text: the entry block says `run_event = review.handler` and
+the handler is `fn(input: HookInput) -> List<ObserveEffect>`. The
+`HookInput` union is
+
+```
+type HookInput = host(event: Str, matched: Str, payload: Str)
+               | turn_end(index: Int, had_tool_calls: Bool)
+               | agent_end(ok: Bool)
+               | emitted(origin: Str, emitter: Str, event: Str, matched: Str, data: Str)
+```
+
+The branches are compiler-checked: a `match` over `HookInput` must
+cover every variant, and a binder names a field of its own variant,
+so a handler that reads the host's `index` inside the `emitted`
+branch fails the check instead of seeing a default at run time. A
+host delivery of `turn_end` spells the `turn_end` variant from the
+payload's fields, falling back to the `host` tag when the payload
+does not carry them; an emitted delivery always takes the `emitted`
+variant, whatever event name it carries, so a package cannot
+fabricate a host lifecycle fire. `origin` is always `"emitted"` and
+`emitter` names the package that proposed the emit.
+
+Deliveries nest like the Lua `autocmd_exec`: an emit a delivered
+handler proposes is delivered under the same rules before the outer
+outcome returns, up to 16 levels deep. A 17th level is refused with
+`emit: nested deeper than 16` and the depth recovers, so a raising
+handler cannot exhaust the budget permanently.
+
+An emit whose event carries conversation text (`user`, the tool
+events, the lifecycle events and the rest of the `context` list)
+needs the proposing package to hold the `context` capability. An
+ungranted emitter is warned about once per package and event and
+delivers nothing; a granted one delivers.
+
+The emit surface stays dormant like the session surface: no shipped
+host path drives it yet, and only the tests do.
 
 ## tools
 

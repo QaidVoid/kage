@@ -53,6 +53,7 @@ pub mod chrome;
 pub mod coalesce;
 pub mod commands;
 pub(crate) mod crypto;
+pub mod emit;
 pub(crate) mod env;
 pub mod error;
 pub mod events;

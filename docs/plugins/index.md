@@ -36,9 +36,9 @@ word. See [lua config](/guide/lua-config).
   (`kage.api.hl_set`)
 - run callbacks later or on an interval (`kage.defer`, `kage.timer`;
   a Stav package declares `timer` entries whose handlers return typed
-  effects, and the same handlers may also propose session effects;
-  the Stav timer and session surfaces stay dormant until a host path
-  runs them)
+  effects, and the same handlers may also propose session effects or
+  event emissions; the Stav timer, session and emit surfaces stay
+  dormant until a host path runs them)
 - add prompt-input autocomplete providers
   (`kage.add_autocomplete_provider`)
 - intercept raw key events before the dispatcher

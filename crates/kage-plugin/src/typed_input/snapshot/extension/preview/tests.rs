@@ -338,7 +338,8 @@ fn call_hook_decodes_each_modes_typed_output() {
         notes,
         crate::hooks::CallOutput::Observe {
             notes: vec!["saw grep".into()],
-            session: Vec::new()
+            session: Vec::new(),
+            emits: Vec::new()
         }
     );
     let next = call("grow", crate::hooks::HookMode::Transform, "base");

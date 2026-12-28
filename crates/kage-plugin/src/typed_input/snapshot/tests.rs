@@ -595,14 +595,14 @@ fn descriptor_and_mixed_batches_keep_the_original_decode_budget() {
     let root = dir.path();
     write(root, "stav.pkg.stav", PACKAGE);
     let descriptor = || input(root, Role::Descriptor);
-    for size in [970, 971, 972] {
+    for size in [1098, 1099, 1100] {
         write(
             root,
             "kage.plugin.stav",
             format!("name = {:?}", "d".repeat(size)),
         );
         let result = check_inputs(&[descriptor()], &[]);
-        if size <= 971 {
+        if size <= 1099 {
             assert_eq!(
                 result.unwrap()[0].value.get("name"),
                 Some(&Value::Str("d".repeat(size)))
@@ -617,8 +617,8 @@ fn descriptor_and_mixed_batches_keep_the_original_decode_budget() {
         role: Role::User,
         schema: DATA,
     };
-    // The manifest charges 43 and the "fallback" descriptor 18, leaving 963.
-    for size in [952, 953, 954] {
+    // The manifest charges 43 and the "fallback" descriptor 18, leaving 1091.
+    for size in [1080, 1081, 1082] {
         write(
             root,
             "kage.config.stav",
@@ -627,7 +627,7 @@ fn descriptor_and_mixed_batches_keep_the_original_decode_budget() {
         assert!(check_inputs(&[user()], &[]).is_ok());
         for inputs in [[user(), descriptor()], [descriptor(), user()]] {
             let result = check_inputs(&inputs, &[]);
-            if size <= 953 {
+            if size <= 1081 {
                 assert_eq!(result.unwrap().len(), 2);
             } else {
                 let error = result.err().unwrap();

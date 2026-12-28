@@ -1,9 +1,7 @@
 //! Engine pins for the dormant Stav session effects: the decode of the
 //! ten effect variants, the grant classes, the Lua-worded refusals,
 //! the conversions into the engine queues, the guard adapter, and the
-//! scheduler's read delivery. The Lua session surface
-//! ([`crate::sessions`], [`crate::session_write`], [`crate::messages`],
-//! [`crate::lifecycle`]) is the oracle.
+//! scheduler's read delivery.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,9 +11,9 @@ use std::time::Duration;
 use stav::Value;
 
 use super::{
-    SessionAction, SessionOutcome, SessionPerformer, StavSessionPlugins, decode_session_variant,
-    requires_session_write, session_write_refusal, shared_stav_messages, to_message, to_pending_op,
-    validate,
+    EffectAction, SessionAction, SessionOutcome, SessionPerformer, StavSessionPlugins,
+    decode_effect_variant, requires_session_write, session_write_refusal, shared_stav_messages,
+    to_message, to_pending_op, validate,
 };
 use crate::api::{HostLog, LogLevel, SharedHostLog};
 use crate::hooks::{CallOutput, Fault};
@@ -38,8 +36,12 @@ fn variant(ty: &str, name: &str, fields: &[(&str, Value)]) -> Result<SessionActi
         .iter()
         .map(|(key, value)| ((*key).to_owned(), value.clone()))
         .collect();
-    decode_session_variant(ty, name, &fields)
-        .and_then(|action| action.ok_or_else(|| Fault::Raised("not a session variant".to_owned())))
+    decode_effect_variant(ty, name, &fields).and_then(|action| match action {
+        Some(EffectAction::Session(action)) => Ok(action),
+        Some(EffectAction::Emit(_)) | None => {
+            Err(Fault::Raised("not a session variant".to_owned()))
+        }
+    })
 }
 
 #[test]
@@ -333,13 +335,13 @@ fn unknown_effect_names_and_foreign_tys_fall_through() {
     // A union the session effects never appear in falls through even
     // for a session-shaped name, so the guard decode stays untouched.
     assert_eq!(
-        decode_session_variant("GuardEffect", "switch", &[("target".to_owned(), s("x"))]).unwrap(),
+        decode_effect_variant("GuardEffect", "switch", &[("target".to_owned(), s("x"))]).unwrap(),
         None
     );
     // A known union with an unknown variant falls through to the
     // caller's own malformed rule.
     assert_eq!(
-        decode_session_variant("CommandEffect", "reap", &[]).unwrap(),
+        decode_effect_variant("CommandEffect", "reap", &[]).unwrap(),
         None
     );
 }
@@ -380,7 +382,8 @@ fn a_list_of_session_actions_decodes_in_order() {
         let Value::Variant { ty, name, fields } = value else {
             panic!("variant");
         };
-        let Some(action) = decode_session_variant(ty, name, fields.as_ref().unwrap()).unwrap()
+        let Some(EffectAction::Session(action)) =
+            decode_effect_variant(ty, name, fields.as_ref().unwrap()).unwrap()
         else {
             panic!("session action");
         };
@@ -961,6 +964,7 @@ fn an_observe_hook_can_propose_session_effects() {
                 text: "hooked".to_owned(),
                 trigger_turn: true,
             }],
+            emits: Vec::new(),
         }
     );
 }

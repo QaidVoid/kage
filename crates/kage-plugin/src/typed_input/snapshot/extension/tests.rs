@@ -1128,3 +1128,125 @@ fn unknown_setting_kinds_and_empty_choices_are_refused() {
         assert_eq!(verify(&files, BOTH).err().unwrap().code, code, "{new}");
     }
 }
+
+/// The example descriptor extended with one own custom event, a hook
+/// subscription to it and the entry block and handlers they join
+/// with. The emit bodies of the handlers drive the emit checks.
+fn custom_event_example() -> Files {
+    let mut files = example(false);
+    files[0].1 = files[0].1.replace(
+        "capabilities = [draft_insert, session_status]",
+        "capabilities = [draft_insert, session_status, hook_events, context]",
+    );
+    files[0].1 = files[0].1.replace(
+        "api = 1",
+        r#"api = 1
+events = {
+  "local-review:deploy-done" = { summary = "A deploy finished" }
+}
+hooks = {
+  listen = { event = "local-review:deploy-done" },
+}
+"#,
+    );
+    files[1].1.push_str("hook listen { run = review.listen }\n");
+    files[2]
+        .1
+        .push_str("fn listen(text: Str) -> List<ObserveEffect> = [note(text)]\n");
+    files
+}
+
+#[test]
+fn an_emit_of_an_undeclared_custom_event_is_refused_at_check() {
+    let mut files = custom_event_example();
+    files[2].1 = files[2].1.replace(
+        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
+        "fn listen(text: Str) -> List<ObserveEffect> = [note(text), emit(\"local-review:deploy-done\")]",
+    );
+    files[0].1 = files[0].1.replace(
+        "events = {\n  \"local-review:deploy-done\" = { summary = \"A deploy finished\" }\n}\n",
+        "",
+    );
+    let error = verify(&files, HOOKS).err().unwrap();
+    assert_eq!(error.code, "declaration-emit");
+    assert!(
+        error
+            .to_string()
+            .contains("add it to the descriptor's events map"),
+        "the refusal names the rule: {error}"
+    );
+}
+
+#[test]
+fn an_emit_of_a_declared_custom_event_passes_and_registers_it() {
+    let mut files = custom_event_example();
+    files[2].1 = files[2].1.replace(
+        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
+        "fn listen(text: Str) -> List<ObserveEffect> = [note(text), emit(\"local-review:deploy-done\")]",
+    );
+    let registration = verify(&files, HOOKS).unwrap();
+    assert_eq!(
+        registration
+            .events
+            .get("local-review:deploy-done")
+            .map(String::as_str),
+        Some("A deploy finished")
+    );
+}
+
+#[test]
+fn an_emit_event_must_be_a_string_literal() {
+    let mut files = custom_event_example();
+    files[2].1 = files[2].1.replace(
+        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
+        "fn listen(text: Str) -> List<ObserveEffect> = [note(text), emit(text)]",
+    );
+    let error = verify(&files, HOOKS).err().unwrap();
+    assert_eq!(error.code, "declaration-emit");
+    assert!(
+        error.to_string().contains("literal"),
+        "the refusal names the rule: {error}"
+    );
+}
+
+#[test]
+fn a_run_event_handler_reading_a_host_field_in_the_emitted_branch_fails_the_check() {
+    let mut files = custom_event_example();
+    files[1].1 = files[1].1.replace(
+        "hook listen { run = review.listen }",
+        "hook listen { run_event = review.listen }",
+    );
+    files[2].1 = files[2].1.replace(
+        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
+        "fn listen(input: HookInput) -> List<ObserveEffect> =\n  match input {\n    emitted(origin, emitter, event, matched, data) => [note(\"#{index}\")],\n    turn_end(index, had_tool_calls) => [note(\"#{index}\")],\n    _ => [],\n  }",
+    );
+    let error = verify(&files, HOOKS).err().unwrap();
+    assert_eq!(error.code, "check", "{error}");
+    assert!(
+        error.locations.iter().any(|(code, _, _)| *code == "E0302"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_custom_event_subscription_needs_the_context_capability() {
+    const WITHOUT_CONTEXT: &[Capability] = &[
+        Capability::DraftInsert,
+        Capability::SessionStatus,
+        Capability::HookEvents,
+    ];
+    let mut files = custom_event_example();
+    files[2].1 = files[2].1.replace(
+        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
+        "fn listen(text: Str) -> List<ObserveEffect> = [note(text), emit(\"local-review:deploy-done\")]",
+    );
+    let mut stripped = files.clone();
+    stripped[0].1 = stripped[0].1.replace(
+        "capabilities = [draft_insert, session_status, hook_events, context]",
+        "capabilities = [draft_insert, session_status, hook_events]",
+    );
+    let error = verify(&stripped, WITHOUT_CONTEXT).err().unwrap();
+    assert_eq!(error.code(), "declaration-hook-capability");
+    assert!(error.to_string().contains("context"), "{error}");
+    verify(&files, HOOKS).unwrap();
+}

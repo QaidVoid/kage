@@ -1,6 +1,6 @@
 //! Engine pins for the dormant Stav timers: one fixture package of
 //! timer, hook and command handlers driven through the [`Scheduler`]
-//! and the delay engine, with the Lua owner loop as the oracle.
+//! and the delay engine.
 
 use std::fs;
 use std::sync::mpsc;
@@ -451,7 +451,8 @@ fn a_zero_delay_is_a_noop_in_every_handler_kind() {
         observe.unwrap(),
         CallOutput::Observe {
             notes: vec!["zero".to_owned()],
-            session: Vec::new()
+            session: Vec::new(),
+            emits: Vec::new()
         },
         "the zero delay was skipped and the notes are the output"
     );
@@ -460,7 +461,8 @@ fn a_zero_delay_is_a_noop_in_every_handler_kind() {
         delay.unwrap(),
         CallOutput::Observe {
             notes: vec!["zero".to_owned()],
-            session: Vec::new()
+            session: Vec::new(),
+            emits: Vec::new()
         },
         "the delay kind skips a zero delay too"
     );

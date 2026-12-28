@@ -290,6 +290,7 @@ mod tests {
                 kind: crate::typed_input::api::Capability::DraftInsert,
                 text: "inserted text".into(),
                 session: Vec::new(),
+                emits: Vec::new(),
             },
         );
         for (stored, entry) in &state.entries {
@@ -396,6 +397,7 @@ mod tests {
             kind: crate::typed_input::api::Capability::DraftInsert,
             text: "held".into(),
             session: Vec::new(),
+            emits: Vec::new(),
         };
         state.hold(raced.clone(), proposal);
         state.record(other.clone(), facts(1));

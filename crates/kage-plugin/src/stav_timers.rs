@@ -22,8 +22,7 @@
 //! the next queued host job starts, so a callback scheduled from a
 //! timer or deferred callback runs after the next queued host job and
 //! before the one after it, and a self-rescheduling callback cannot
-//! starve queued work. Drivers that need timers (parity fixtures,
-//! rehearsal tests) submit host jobs through the scheduler; drivers
+//! starve queued work. Drivers that need timers submit host jobs through the scheduler; drivers
 //! that do not keep calling the dispatcher directly, and nothing in
 //! the render or paint path runs a pass.
 //!
@@ -109,6 +108,9 @@ pub enum TimerAction {
     /// checks: a write goes to the session host, a read schedules its
     /// result JSON under the action's key at delay zero.
     Session(crate::stav_sessions::SessionAction),
+    /// One event the handler emitted; the host dispatches it after
+    /// the pass, through the emit delivery it holds.
+    Emit(crate::emit::EmitAction),
 }
 
 /// Decode one timer handler output. A malformed answer is a fault the
@@ -151,15 +153,19 @@ pub(crate) fn decode_timer_output(value: &Value) -> Result<Vec<TimerAction>, Fau
                 key: text_field(fields, "key", EFFECT_BYTES)?,
             },
             _ => {
-                let Some(action) = crate::stav_sessions::decode_session_variant(
+                match crate::stav_sessions::decode_effect_variant(
                     ty.as_str(),
                     name.as_str(),
                     fields,
-                )?
-                else {
-                    return Err(malformed());
-                };
-                TimerAction::Session(action)
+                )? {
+                    Some(crate::stav_sessions::EffectAction::Session(action)) => {
+                        TimerAction::Session(action)
+                    }
+                    Some(crate::stav_sessions::EffectAction::Emit(action)) => {
+                        TimerAction::Emit(action)
+                    }
+                    None => return Err(malformed()),
+                }
             }
         };
         out.push(action);
@@ -255,9 +261,7 @@ struct TimerEntry {
 /// The deadline heap behind one scheduler generation, mirroring
 /// [`crate::schedule::Scheduler`]: one heap, live entries keyed by id,
 /// a frozen-`now` pass and a generation swap that cancels everything
-/// pending. Same-key replacement is a Stav design choice, not Lua
-/// parity: on the Lua side every request arms a fresh id and only a
-/// repeating timer re-arms under its own id.
+/// pending. A later request under the same key replaces the earlier one.
 #[derive(Default)]
 struct Heap {
     next_id: u64,
@@ -268,8 +272,7 @@ struct Heap {
 
 impl Heap {
     /// Arm one request under `(package, key)`. The later request under
-    /// a key replaces the earlier pending one, whatever the kinds; this
-    /// same-key replacement is a Stav design choice, not Lua parity.
+    /// a key replaces the earlier pending one, whatever the kinds.
     fn arm_at(
         &mut self,
         kind: EntryKind,
@@ -420,6 +423,7 @@ pub struct Scheduler {
     trace: SharedTrace,
     evaluations: Arc<AtomicU64>,
     performer: Option<Box<dyn SessionPerformer + Send>>,
+    emit: Option<Box<dyn crate::emit::EmitPerformer + Send>>,
 }
 
 impl Scheduler {
@@ -452,6 +456,7 @@ impl Scheduler {
             trace: Arc::new(Mutex::new(Vec::new())),
             evaluations: Arc::new(AtomicU64::new(0)),
             performer: None,
+            emit: None,
         })
     }
 
@@ -460,6 +465,13 @@ impl Scheduler {
     /// missing host, after the grant check.
     pub fn attach_session_host(&mut self, performer: Box<dyn SessionPerformer + Send>) {
         self.performer = Some(performer);
+    }
+
+    /// Attach the emit delivery the scheduler performs emitted events
+    /// through. Without one, an emit effect faults naming the missing
+    /// delivery, so a handler cannot silently drop an emission.
+    pub fn attach_emit_performer(&mut self, performer: Box<dyn crate::emit::EmitPerformer + Send>) {
+        self.emit = Some(performer);
     }
 
     /// Install a new package generation. Every pending timer of the
@@ -474,6 +486,11 @@ impl Scheduler {
         self.packages = packages;
         self.heap.generation += 1;
         self.heap.retire_before(self.heap.generation);
+        // A retired generation cannot leak nesting depth into the new
+        // one: the delivery counter starts over.
+        if let Some(emit) = self.emit.as_mut() {
+            emit.reset();
+        }
         // Rebind so the retired generation drops instead of pinning the
         // heap's cancels at the next install.
         self.binding = self.host.bind(self.binding.session())?;
@@ -939,6 +956,25 @@ impl Scheduler {
                 self.arm_for(entry, EntryKind::Repeat, &key, &payload, every, Some(every))
             }
             TimerAction::Session(action) => self.perform_session(&action, entry),
+            TimerAction::Emit(action) => self.perform_emit(&action, entry),
+        }
+    }
+
+    /// Perform one emit proposed by the callback of `entry`. A
+    /// refusal faults the entry, like a raise inside the callback
+    /// body.
+    fn perform_emit(
+        &mut self,
+        action: &crate::emit::EmitAction,
+        entry: &TimerEntry,
+    ) -> Result<(), Fault> {
+        let Some(performer) = self.emit.as_mut() else {
+            return Err(Fault::Raised("no emit delivery is attached".to_owned()));
+        };
+        let owner = self.packages[entry.package].registration().owner.clone();
+        match performer.emit(&owner, action) {
+            Ok(()) => Ok(()),
+            Err(reason) => Err(Fault::Raised(reason)),
         }
     }
 
@@ -1083,8 +1119,9 @@ impl Scheduler {
                 Ok(CallOutput::Observe {
                     notes: step_notes,
                     session,
+                    emits,
                 }) => {
-                    if !session.is_empty() {
+                    if !session.is_empty() || !emits.is_empty() {
                         return Err(Fault::Raised(
                             "delay: a delay step carries notes only".to_owned(),
                         ));

@@ -18,7 +18,10 @@ const EXTENSIONS: usize = 4;
 // Full palettes can include terminal roles, GUI tokens, and styled groups.
 // Keep the larger logical allowance out of batches that capture packages.
 const DATA_DECODED_BYTES: usize = 8_192;
-const PACKAGE_DECODED_BYTES: usize = 1_024;
+// A package's decoded documents: the descriptor plus the evaluated
+// entry. Headroom covers the tagged hook's second field per hook
+// block and the descriptor's event map.
+const PACKAGE_DECODED_BYTES: usize = 1_152;
 
 /// Stav's own package manifest, the only source of a package name and version.
 const MANIFEST: &str = stav::manifest::FILE_NAME;

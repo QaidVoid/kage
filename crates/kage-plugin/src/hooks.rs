@@ -232,6 +232,25 @@ pub struct HookDeclarations {
     pub groups: Vec<HookGroupDecl>,
     /// Handler declarations, in declaration order.
     pub hooks: Vec<HookDecl>,
+    /// Custom events the package declares, `owner:local` to summary, so
+    /// later layers may subscribe to them.
+    pub events: std::collections::BTreeMap<String, String>,
+}
+
+/// Whether the event a declaration subscribes to is a known hook
+/// point, a custom event the composition declares, or nothing the
+/// host knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EventAdmission {
+    /// A built-in hook point with this mode.
+    Known(HookMode),
+    /// A custom event: declared by a package of the composition at
+    /// merge time, or a candidate the per-package check admits for
+    /// the merge to decide. The emitted payload carries the match
+    /// string, so any pattern is legal.
+    Custom,
+    /// Not a hook point and not declared.
+    Unknown,
 }
 
 /// Why a package failed to check against the hook catalog or registry.
@@ -348,26 +367,27 @@ impl fmt::Display for HookCheckError {
 impl std::error::Error for HookCheckError {}
 
 impl HookDeclarations {
-    /// Check every declaration structurally, against the catalog
-    /// points alone: every event is a point, every pattern is legal
-    /// for its point, every addition carries a handler, every group it
+    /// Check every declaration structurally: every addition carries a
+    /// handler, every pattern is legal for its point, every group it
     /// joins is declared in this layer, and no id or group is claimed
-    /// twice. The layered registry re-checks removals and groups
-    /// against the state it merges into.
+    /// twice. A name outside the catalog points is a custom-event
+    /// candidate the composition decides, so this per-package check
+    /// admits it and the layered merge refuses a name no package of
+    /// the composition declares.
     ///
     /// # Errors
     ///
     /// Returns the first failing declaration.
     pub fn check(&self) -> Result<(), HookCheckError> {
-        self.check_against(&|event| point_mode(event))
+        self.check_against(&|event| {
+            point_mode(event).map_or(EventAdmission::Custom, EventAdmission::Known)
+        })
     }
 
     /// The shared structural check with the event lookup supplied, so
-    /// the layered merge can admit the fixture elect point.
-    fn check_against(
-        &self,
-        point: &dyn Fn(&str) -> Option<HookMode>,
-    ) -> Result<(), HookCheckError> {
+    /// the layered merge can admit the fixture elect point and the
+    /// custom events the composition declares.
+    fn check_against(&self, point: &dyn Fn(&str) -> EventAdmission) -> Result<(), HookCheckError> {
         let mut names: Vec<&str> = Vec::new();
         let mut removed: Vec<&str> = Vec::new();
         for (index, group) in self.groups.iter().enumerate() {
@@ -405,13 +425,19 @@ impl HookDeclarations {
                     owner: self.owner.clone(),
                 });
             }
-            if point(&decl.event).is_none() {
+            let admission = point(&decl.event);
+            if admission == EventAdmission::Unknown {
                 return Err(HookCheckError::UnknownEvent {
                     event: decl.event.clone(),
                     owner: self.owner.clone(),
                 });
             }
-            if !pattern_is_legal(&decl.event, &decl.pattern) {
+            let pattern_legal = match admission {
+                EventAdmission::Known(_) => pattern_is_legal(&decl.event, &decl.pattern),
+                EventAdmission::Custom => true,
+                EventAdmission::Unknown => false,
+            };
+            if !pattern_legal {
                 return Err(HookCheckError::BadPattern {
                     event: decl.event.clone(),
                     pattern: decl.pattern.clone(),
@@ -485,6 +511,7 @@ impl HookEntry {
 #[derive(Clone, Debug, Default)]
 pub struct HookRegistry {
     hooks: std::collections::BTreeMap<String, HookEntry>,
+    events: std::collections::BTreeMap<String, String>,
     order: u64,
 }
 
@@ -507,6 +534,31 @@ impl HookRegistry {
     #[must_use]
     pub fn entry(&self, id: &str) -> Option<&HookEntry> {
         self.hooks.get(id)
+    }
+
+    /// The declared custom events, `owner:local` to summary.
+    #[must_use]
+    pub fn events(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.events
+    }
+
+    /// Whether `event` is a known hook point or a declared custom
+    /// event, so a subscription may name it.
+    #[must_use]
+    pub fn has_event(&self, event: &str) -> bool {
+        point_mode(event).is_some() || self.events.contains_key(event)
+    }
+
+    /// Declare the custom events the composition's descriptors list,
+    /// `owner:local` to summary, before any layer merges, so a layer may
+    /// subscribe to another package's event regardless of load order.
+    /// The first summary declared for a name stands.
+    pub fn declare_events(&mut self, events: &std::collections::BTreeMap<String, String>) {
+        for (name, summary) in events {
+            self.events
+                .entry(name.clone())
+                .or_insert_with(|| summary.clone());
+        }
     }
 
     /// Every entry, in load order.
@@ -540,9 +592,23 @@ impl HookRegistry {
         declarations: &HookDeclarations,
         layer: u64,
     ) -> Result<(), HookCheckError> {
-        declarations.check_against(&|event| point_mode_or_fixture(event))?;
+        let declared = &self.events;
+        declarations.check_against(&|event| {
+            if let Some(mode) = point_mode_or_fixture(event) {
+                return EventAdmission::Known(mode);
+            }
+            if declared.contains_key(event) {
+                return EventAdmission::Custom;
+            }
+            EventAdmission::Unknown
+        })?;
         Self::check_removals_exist(declarations, &self.hooks)?;
         Self::check_groups_joinable(declarations, &self.hooks, layer)?;
+        for (name, summary) in &declarations.events {
+            self.events
+                .entry(name.clone())
+                .or_insert_with(|| summary.clone());
+        }
         let provenance = Provenance {
             layer,
             owner: declarations.owner.clone(),
@@ -598,8 +664,9 @@ impl HookRegistry {
                 HookEntry {
                     id,
                     event: decl.event.clone(),
-                    mode: point_mode_or_fixture(&decl.event)
-                        .expect("the check admitted this event"),
+                    // A custom event dispatches as observe: handlers
+                    // see the plain emitted payload.
+                    mode: point_mode_or_fixture(&decl.event).unwrap_or(HookMode::Observe),
                     handler: decl.handler.clone().unwrap_or_default(),
                     group: (!decl.group.is_empty()).then(|| decl.group.clone()),
                     pattern: decl.pattern.clone(),
@@ -829,12 +896,15 @@ impl Fuel {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallOutput {
     /// Observe effects the host applies: notes it may log, session
-    /// effects it performs after the dispatch ends.
+    /// effects it performs after the dispatch ends, and events the
+    /// handlers emitted.
     Observe {
         /// Notes the host may log.
         notes: Vec<String>,
         /// Session effects the host performs after the call.
         session: Vec<crate::stav_sessions::SessionAction>,
+        /// Events the handler emitted.
+        emits: Vec<crate::emit::EmitAction>,
     },
     /// The replacement payload of a transform handler, unchanged when
     /// it equals its input.
@@ -965,6 +1035,8 @@ pub struct Outcome {
     /// Session effects, in run order, each with its proposing
     /// package.
     pub session: Vec<crate::stav_sessions::OwnedSessionAction>,
+    /// Emits, in run order, each with its proposing package.
+    pub emits: Vec<crate::emit::OwnedEmitAction>,
     /// The guard decision, when one handler denied or tightened or a
     /// fault denied.
     pub verdict: Option<GuardOutcome>,
@@ -984,7 +1056,14 @@ impl Outcome {
     /// here: a guard decision ends it, everything else continues.
     fn absorb(&mut self, entry: &HookEntry, output: CallOutput, turn: u64, mode: HookMode) -> bool {
         match (mode, output) {
-            (HookMode::Observe, CallOutput::Observe { notes, session }) => {
+            (
+                HookMode::Observe,
+                CallOutput::Observe {
+                    notes,
+                    session,
+                    emits,
+                },
+            ) => {
                 self.notes.extend(notes.into_iter().map(|text| Note {
                     owner: entry.provenance.owner.clone(),
                     text,
@@ -995,6 +1074,14 @@ impl Outcome {
                         action,
                     }
                 }));
+                self.emits.extend(
+                    emits
+                        .into_iter()
+                        .map(|action| crate::emit::OwnedEmitAction {
+                            owner: entry.provenance.owner.clone(),
+                            action,
+                        }),
+                );
             }
             (HookMode::Transform, CallOutput::Replaced(next)) => {
                 if next != self.payload {

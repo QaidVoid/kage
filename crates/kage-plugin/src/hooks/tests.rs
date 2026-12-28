@@ -3,6 +3,7 @@
 //! so no package program runs here; the Stav-level join and the
 //! adapter have their own proofs beside the typed input.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use super::{
@@ -33,6 +34,7 @@ fn layer(owner: &str, hooks: Vec<HookDecl>) -> HookDeclarations {
         owner: owner.to_owned(),
         groups: Vec::new(),
         hooks,
+        events: BTreeMap::default(),
     }
 }
 
@@ -118,10 +120,15 @@ fn patterns_follow_the_autocmd_match_fields() {
 }
 
 #[test]
-fn the_check_refuses_unknown_events_bad_patterns_and_missing_handlers() {
-    let unknown = layer("acme", vec![observe("late", "no_such_event")]);
+fn the_check_refuses_bad_patterns_and_missing_handlers() {
+    // A name outside the catalog points is a custom-event candidate:
+    // the per-package check admits it and the layered merge refuses a
+    // name no package declares.
+    let candidate = layer("acme", vec![observe("late", "no_such_event")]);
+    assert_eq!(candidate.check(), Ok(()));
+    let mut registry = HookRegistry::default();
     assert_eq!(
-        unknown.check(),
+        registry.merge_layer(&candidate, 1),
         Err(HookCheckError::UnknownEvent {
             event: "no_such_event".to_owned(),
             owner: "acme".to_owned(),
@@ -176,6 +183,7 @@ fn one_layer_cannot_claim_an_id_or_a_group_twice() {
             },
         ],
         hooks: Vec::new(),
+        events: BTreeMap::default(),
     };
     assert_eq!(
         groups.check(),
@@ -474,6 +482,7 @@ fn observe_runs_in_priority_then_load_order_and_collects_notes() {
         Ok(CallOutput::Observe {
             notes: vec![format!("note from {}", entry.id)],
             session: Vec::new(),
+            emits: Vec::new(),
         })
     });
     assert_eq!(
@@ -505,6 +514,7 @@ fn an_observe_fault_is_logged_and_the_rest_still_run() {
         Ok(CallOutput::Observe {
             notes: vec!["ok".to_owned()],
             session: Vec::new(),
+            emits: Vec::new(),
         })
     });
     assert_eq!(outcome.notes.len(), 1);
@@ -782,6 +792,7 @@ fn fuel_stops_a_dispatch_after_its_call_budget() {
         Ok(CallOutput::Observe {
             notes: vec!["ok".to_owned()],
             session: Vec::new(),
+            emits: Vec::new(),
         })
     });
     assert_eq!(ran.len(), 2);
@@ -806,6 +817,7 @@ fn a_once_handler_is_removed_before_its_first_call() {
         Ok(CallOutput::Observe {
             notes: vec!["fired".to_owned()],
             session: Vec::new(),
+            emits: Vec::new(),
         })
     });
     assert_eq!(outcome.notes.len(), 1);
@@ -832,6 +844,7 @@ fn a_removal_during_a_dispatch_waits_for_the_next_one() {
         Ok(CallOutput::Observe {
             notes: vec![entry.id.clone()],
             session: Vec::new(),
+            emits: Vec::new(),
         })
     });
     assert_eq!(outcome.notes.len(), 2, "the snapshot completes");
@@ -842,6 +855,7 @@ fn a_removal_during_a_dispatch_waits_for_the_next_one() {
         Ok(CallOutput::Observe {
             notes: Vec::new(),
             session: Vec::new(),
+            emits: Vec::new(),
         })
     });
     assert!(outcome.failures.is_empty());

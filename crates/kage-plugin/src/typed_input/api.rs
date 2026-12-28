@@ -53,11 +53,14 @@ struct ObserverMeta {
     when: List<Str> = []
     remove: Bool = false
 }
-# One hook point subscription. The event names a host hook point; the
-# pattern matches the event's match value, where * matches everything;
-# the priority orders the handlers of one point, a larger priority
-# first. A once handler is removed before its first call. A remove
-# names the qualified handler id to drop and carries no event here.
+# One hook point subscription. The event names a host hook point or a
+# custom event declared in this map or by another package of the
+# composition; the pattern matches the event's match value, where *
+# matches everything; the priority orders the handlers of one point,
+# a larger priority first. A once handler is removed before its first
+# call. A remove names the qualified handler id to drop and carries
+# no event here. Subscribing to a custom event needs the `context`
+# capability.
 struct HookMeta {
     event: Str = ""
     priority: Int = 0
@@ -65,6 +68,16 @@ struct HookMeta {
     once: Bool = false
     group: Str = ""
     remove: Bool = false
+}
+# One declared custom event of the package. The key is the
+# package-scoped name: this package's manifest name, a colon and the
+# event's local name, for example `probe:deploy-done`, so two
+# packages of one composition cannot claim one name. An emit effect
+# of this package dispatches it, and the delivery carries the
+# emitter's payload as plain data to the handlers of every package
+# that subscribes to it.
+struct EventMeta {
+    summary: Str
 }
 # One named hook group. A group declared again clears its handlers by
 # default; clear = false keeps them.
@@ -110,6 +123,7 @@ struct Root {
     observers: Map<Str, ObserverMeta> = {}
     hooks: Map<Str, HookMeta> = {}
     hook_groups: Map<Str, HookGroupMeta> = {}
+    events: Map<Str, EventMeta> = {}
     resources: Option<ResourceDirs>
     settings: Map<Str, SettingField> = {}
     projections: Map<Str, ProjectionMeta> = {}
@@ -117,20 +131,27 @@ struct Root {
 "#;
 
 pub(super) const EXTENSION: &str = r#"# Handler addresses name module functions directly.
-# Their input is unrefined Str or Int, possibly through a plain type alias.
-# Kage must check these address and domain rules separately before use.
-## Explicit commands may propose a draft insertion.
-type CommandEffect = insert(text: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+# Their input is unrefined Str or Int, possibly through a plain alias;
+# a hook handler may instead take the tagged `HookInput`.
+## Explicit commands may propose a draft insertion. `emit(event,
+## pattern, payload)` dispatches a named event: a known host event or
+## a custom event this package declares, filtered by `pattern`, the
+## JSON text of `payload` delivered unchanged to every matching
+## handler. `event` must be a literal string the activation check
+## can validate.
+type CommandEffect = insert(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
 ## Automatic handlers may propose quiet status only.
 type StatusEffect = badge(text: Str)
 ## A key observer may consume the key it saw.
 type KeyEffect = consume
 ## Observe handlers return notes the host may log, never data changes.
-## A handler may ask for one `delay` of at most 500 ms per call. A
-## delay of zero is a no-op in every handler kind. A negative delay,
-## a delay above the cap, and a positive delay from a handler kind
-## that does not run in steps on a worker are refused by the host.
-type ObserveEffect = note(text: Str) | delay(ms: Int) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+## `emit` dispatches a named event, with the same rules as in the
+## command union above. A handler may ask for one `delay` of at most
+## 500 ms per call. A delay of zero is a no-op in every handler kind.
+## A negative delay, a delay above the cap, and a positive delay from
+## a handler kind that does not run in steps on a worker are refused
+## by the host.
+type ObserveEffect = note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | delay(ms: Int) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
 ## A timer entry handler receives the scheduled event's payload JSON.
 ## Every request names the timers entry key it belongs to, which
 ## doubles as its handle, because handlers return pure data. `schedule`
@@ -143,7 +164,14 @@ type ObserveEffect = note(text: Str) | delay(ms: Int) | fork(at: Str = "") | for
 ## timers, and is a no-op on stale keys. Two pending requests with
 ## the same key follow one rule whatever their kinds: the later
 ## request replaces the earlier pending one.
-type TimerEffect = note(text: Str) | schedule(key: Str, payload: Str) | defer(key: Str, payload: Str, delay_ms: Int) | repeat(key: Str, payload: Str, every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+type TimerEffect = note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str) | defer(key: Str, payload: Str, delay_ms: Int) | repeat(key: Str, payload: Str, every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+## An emit dispatches through the same handler registry a host
+## dispatch uses: emissions nest at most 16 deep, a faulting handler
+## is logged and skipped while the chain continues, and an event
+## whose payload carries conversation text needs the emitter to hold
+## `context`, warned once per package and event. Every `emit` text
+## stays control-free, `event` and `pattern` under the effect text
+## window and `payload` under the payload window.
 ## The ten session effects, shared verbatim by the command, hook and
 ## timer unions above. The host performs each decoded effect after
 ## the handler returns, against the live session.
@@ -176,6 +204,21 @@ type TimerEffect = note(text: Str) | schedule(key: Str, payload: Str) | defer(ke
 ## effects are grant-free. Every text field stays control-free and
 ## under the effect text window, `data` and `send.text` under the
 ## payload window.
+## A hook handler takes the event's plain payload text in `run`, or
+## its tagged input in `run_event`; exactly one of the two is set.
+## A real host dispatch carries the event's own payload under the
+## `host` tag, or the spelled fields of `turn_end` and `agent_end`
+## when the payload has them; an emit's delivery carries the
+## emitter's payload under the `emitted` tag, so a handler never
+## reads a host field an emission did not supply. `matched` is the
+## match value and `payload` the whole payload JSON; an emitted
+## delivery names the emitter and carries the payload text in `data`.
+## A custom event delivers the plain payload text, like `run`.
+type HookInput = host(event: Str, matched: Str, payload: Str) | turn_end(index: Int, had_tool_calls: Bool) | agent_end(ok: Bool) | emitted(origin: Str, emitter: Str, event: Str, matched: Str, data: Str)
+struct Hook {
+    run: Option<FnName<Fn(Str) -> List<ObserveEffect>>>
+    run_event: Option<FnName<Fn(HookInput) -> List<ObserveEffect>>>
+}
 struct Timer {
     run: FnName<Fn(Str) -> List<TimerEffect>>
 }
@@ -195,9 +238,6 @@ struct Command {
 }
 struct Observer {
     run: FnName<Fn(Str) -> List<KeyEffect>>
-}
-struct Hook {
-    run: FnName<Fn(Str) -> List<ObserveEffect>>
 }
 struct Transform {
     run: FnName<Fn(Str) -> Str>

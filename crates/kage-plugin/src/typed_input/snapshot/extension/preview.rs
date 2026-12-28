@@ -51,6 +51,9 @@ pub struct Proposal {
     /// Session effects the command proposed; the host performs them
     /// after delivery, under the package's grants.
     pub session: Vec<crate::stav_sessions::SessionAction>,
+    /// Events the command emitted; the host dispatches them after
+    /// delivery, under the package's grants.
+    pub emits: Vec<crate::emit::EmitAction>,
 }
 
 impl Prepared {
@@ -80,11 +83,52 @@ impl Prepared {
         deadline: Instant,
         cancel: &CancelToken,
     ) -> Result<crate::hooks::CallOutput, crate::hooks::Fault> {
-        let raised = |message: &'static str| crate::hooks::Fault::Raised(message.to_owned());
         hook_active(deadline, cancel)?;
         if payload.len() > crate::hooks::PAYLOAD_BYTES {
-            return Err(raised("hook payload limit"));
+            return Err(crate::hooks::Fault::Raised("hook payload limit".to_owned()));
         }
+        self.call_hook_value(
+            address,
+            mode,
+            Value::Str(payload.to_owned()),
+            deadline,
+            cancel,
+        )
+    }
+
+    /// Call one checked hook handler with a tagged input value, the
+    /// shape `run_event` handlers take. The host built the value, so
+    /// the payload window it names was checked before the call. The
+    /// deadline, token, decode and refusal rules are [`Prepared::call_hook`]'s.
+    ///
+    /// # Errors
+    ///
+    /// Returns the fault the call produced, never a partial result.
+    pub fn call_hook_tagged(
+        &self,
+        address: &str,
+        mode: crate::hooks::HookMode,
+        value: Value,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<crate::hooks::CallOutput, crate::hooks::Fault> {
+        self.call_hook_value(address, mode, value, deadline, cancel)
+    }
+
+    /// The shared hook call: lookup, bounded evaluation, decode. The
+    /// lookup accepts a handler of either hook domain because the
+    /// check pinned each address's domain, and the caller passes the
+    /// input shape that domain takes.
+    fn call_hook_value(
+        &self,
+        address: &str,
+        mode: crate::hooks::HookMode,
+        value: Value,
+        deadline: Instant,
+        cancel: &CancelToken,
+    ) -> Result<crate::hooks::CallOutput, crate::hooks::Fault> {
+        let raised = |message: &'static str| crate::hooks::Fault::Raised(message.to_owned());
+        hook_active(deadline, cancel)?;
         let handler = self
             .program
             .function_dyn(address, &signature(Capability::HookEvents))
@@ -93,7 +137,7 @@ impl Prepared {
         options.limits = limits();
         options.deadline = Some(deadline);
         options.cancel = Some(cancel);
-        let result = handler.call(&options, vec![Arg::Value(Value::Str(payload.to_owned()))]);
+        let result = handler.call(&options, vec![Arg::Value(value)]);
         hook_active(deadline, cancel)?;
         let value = result.map_err(|_| raised("hook call failed"))?;
         // An empty elect decode counts as an empty result that asks
@@ -364,12 +408,13 @@ impl Prepared {
         let result = handler.call(&options, vec![Arg::Value(input)]);
         active(deadline, cancel)?;
         let value = result.map_err(|_| invalid("preview-call"))?;
-        let proposal = decode(&value, kind)?.map(|(text, session)| Proposal {
+        let proposal = decode(&value, kind)?.map(|(text, session, emits)| Proposal {
             owner: self.registration.owner.clone(),
             revision: self.registration.revision,
             kind,
             text: text.to_owned(),
             session,
+            emits,
         });
         active(deadline, cancel)?;
         Ok(proposal)
@@ -475,6 +520,7 @@ fn decode_observe(
     };
     let mut notes = Vec::new();
     let mut session = Vec::new();
+    let mut emits = Vec::new();
     let mut requested = None;
     for value in values {
         let Value::Variant {
@@ -511,17 +557,22 @@ fn decode_observe(
                     ));
                 }
             }
-            _ => match crate::stav_sessions::decode_session_variant(
+            _ => match crate::stav_sessions::decode_effect_variant(
                 ty.as_str(),
                 name.as_str(),
                 fields,
             ) {
-                Ok(Some(action)) => session.push(action),
+                Ok(Some(crate::stav_sessions::EffectAction::Session(action))) => {
+                    session.push(action);
+                }
+                Ok(Some(crate::stav_sessions::EffectAction::Emit(action))) => {
+                    emits.push(action);
+                }
                 _ => return Err(output()),
             },
         }
     }
-    if requested.is_some() && !session.is_empty() {
+    if requested.is_some() && (!session.is_empty() || !emits.is_empty()) {
         return Err(crate::hooks::Fault::Raised(
             "delay: a delay carries notes only".to_owned(),
         ));
@@ -529,9 +580,13 @@ fn decode_observe(
     Ok(match requested {
         Some(Some(duration)) => Some(crate::hooks::CallOutput::Delay(duration, notes)),
         // No delay, or only a zero delay, which is a no-op in every
-        // handler kind: the notes and session effects are the whole
-        // output.
-        _ => Some(crate::hooks::CallOutput::Observe { notes, session }),
+        // handler kind: the notes, session effects and emits are the
+        // whole output.
+        _ => Some(crate::hooks::CallOutput::Observe {
+            notes,
+            session,
+            emits,
+        }),
     })
 }
 
@@ -588,10 +643,15 @@ fn check_delay(
     }
 }
 
-fn decode(
-    value: &Value,
-    kind: Capability,
-) -> Result<Option<(&str, Vec<crate::stav_sessions::SessionAction>)>, InputError> {
+/// One command handler's decoded answer: the draft text, the session
+/// effects and the emits, in one list.
+type CommandAnswer<'a> = (
+    &'a str,
+    Vec<crate::stav_sessions::SessionAction>,
+    Vec<crate::emit::EmitAction>,
+);
+
+fn decode(value: &Value, kind: Capability) -> Result<Option<CommandAnswer<'_>>, InputError> {
     let malformed = || invalid("preview-output");
     let Value::List(values) = value else {
         return Err(malformed());
@@ -639,12 +699,13 @@ fn decode(
         {
             return Err(malformed());
         }
-        return Ok(Some((text, Vec::new())));
+        return Ok(Some((text, Vec::new(), Vec::new())));
     }
     // A command proposes at most one draft insertion plus any session
-    // effects, in one list.
+    // effects and emits, in one list.
     let mut text: Option<&str> = None;
     let mut session = Vec::new();
+    let mut emits = Vec::new();
     for value in values {
         let Value::Variant {
             ty,
@@ -673,12 +734,13 @@ fn decode(
             text = Some(insert);
             continue;
         }
-        match crate::stav_sessions::decode_session_variant(ty.as_str(), name.as_str(), fields) {
-            Ok(Some(action)) => session.push(action),
+        match crate::stav_sessions::decode_effect_variant(ty.as_str(), name.as_str(), fields) {
+            Ok(Some(crate::stav_sessions::EffectAction::Session(action))) => session.push(action),
+            Ok(Some(crate::stav_sessions::EffectAction::Emit(action))) => emits.push(action),
             _ => return Err(malformed()),
         }
     }
-    Ok(Some((text.unwrap_or(""), session)))
+    Ok(Some((text.unwrap_or(""), session, emits)))
 }
 
 #[cfg(test)]

@@ -875,6 +875,7 @@ mod tests {
                 priority: 0,
                 remove: false,
             }],
+            events: BTreeMap::default(),
         };
 
         let rt = PluginRuntime::new().unwrap();

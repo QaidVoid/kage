@@ -4,8 +4,8 @@
 //! [`crate::messages`]).
 //!
 //! A handler proposes one of the ten session effects of the command,
-//! hook and timer effect unions through its return. The host decodes them
-//! ([`decode_session_variant`]), checks the [`Capability::SessionWrite`]
+//! hook and timer effect unions through its return. The host decodes
+//! them ([`decode_effect_variant`]), checks the [`Capability::SessionWrite`]
 //! grant the gated ones need, and performs them against the live session
 //! through a [`SessionPerformer`]. Grant-free effects (fork, label,
 //! compact, the two cheap reads) need no grant. `switch`, `fork_to`,
@@ -154,19 +154,32 @@ pub struct OwnedSessionAction {
     pub action: SessionAction,
 }
 
+/// One non-note effect a handler returned: a session action or an
+/// emitted event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EffectAction {
+    /// A session effect.
+    Session(SessionAction),
+    /// An emitted event.
+    Emit(crate::emit::EmitAction),
+}
+
 /// Decode one variant of the interface's effect unions into a session
-/// action. The unions the ten effects appear in are accepted by `ty`;
-/// a session effect outside them, or a non-session variant, is
+/// action or an emit. The unions the effects appear in are accepted by
+/// `ty`; an effect outside them, or an unknown variant, is
 /// [`Ok(None)`] so the caller's own decode falls through. A known
-/// session effect with a field outside its shape, over its cap or
-/// carrying a control character is the generic session fault.
-pub(crate) fn decode_session_variant(
+/// effect with a field outside its shape, over its cap or carrying a
+/// control character is the generic fault of its effect kind.
+pub(crate) fn decode_effect_variant(
     ty: &str,
     name: &str,
     fields: &[(String, Value)],
-) -> Result<Option<SessionAction>, Fault> {
+) -> Result<Option<EffectAction>, Fault> {
     if !matches!(ty, "CommandEffect" | "ObserveEffect" | "TimerEffect") {
         return Ok(None);
+    }
+    if let Some(action) = crate::emit::decode_emit_variant(ty, name, fields)? {
+        return Ok(Some(EffectAction::Emit(action)));
     }
     let action = match name {
         "fork" => SessionAction::Fork {
@@ -204,7 +217,7 @@ pub(crate) fn decode_session_variant(
         },
         _ => return Ok(None),
     };
-    Ok(Some(action))
+    Ok(Some(EffectAction::Session(action)))
 }
 
 /// Whether delivering `action` needs the `session_write` capability.

@@ -30,10 +30,14 @@ fn signature(kind: Capability) -> Signature {
         // handler address of their own.
         Capability::DraftInsert
         | Capability::ObserveKeys
-        | Capability::HookEvents
         | Capability::Context
         | Capability::SessionWrite => Param::of::<String>(),
         Capability::SessionStatus => Param::of::<i64>(),
+        // Hook handlers come in both domains: `run` takes the plain
+        // payload text, `run_event` takes the tagged input variant.
+        // The check pins each address's domain, so the lookup stays
+        // dynamic and the host passes the shape the domain takes.
+        Capability::HookEvents => Param::Dynamic,
     };
     Signature::new().param(parameter)
 }
@@ -143,6 +147,14 @@ pub struct Registration {
     /// entry's block declarations. Timers are entry-only: the key is
     /// the whole declaration and doubles as the request handle.
     pub timers: BTreeMap<String, String>,
+    /// Custom events the descriptor declares, `owner:local` to summary.
+    /// The host merges them into the composition's event set, which
+    /// makes the names other packages may subscribe to.
+    pub events: BTreeMap<String, String>,
+    /// Local hook handler names whose block takes the tagged input
+    /// domain: a `run_event` block. The delivery engine reads this to
+    /// pass the tagged variant instead of the plain payload text.
+    pub tagged_hooks: BTreeSet<String>,
 }
 
 /// The value kinds one declared settings field accepts.
@@ -250,9 +262,6 @@ fn prepare(
         None,
     )?;
     check_handler_domains(&checked, entry.file, &handlers)?;
-    let program = checked
-        .prepare(&limits())
-        .map_err(|_| invalid("extension-prepare"))?;
     let mut registration = Registration {
         owner: consent.owner.to_owned(),
         version: descriptor.version,
@@ -269,6 +278,7 @@ fn prepare(
             owner: consent.owner.to_owned(),
             groups: Vec::new(),
             hooks: Vec::new(),
+            events: BTreeMap::new(),
         },
         resources: crate::events::DiscoveryEntries::default(),
         settings: BTreeMap::new(),
@@ -278,7 +288,14 @@ fn prepare(
             kinds: Vec::new(),
         },
         timers: BTreeMap::new(),
+        events: BTreeMap::new(),
+        tagged_hooks: BTreeSet::new(),
     };
+    registration.join_events(&descriptor_value)?;
+    check_emit_literals(&checked, &registration.events)?;
+    let program = checked
+        .prepare(&limits())
+        .map_err(|_| invalid("extension-prepare"))?;
     registration.handlers(&value, &program, reserved)?;
     registration.join_declarations(&descriptor_value)?;
     registration.settings = settings_shape(&descriptor_value)?;
@@ -443,9 +460,45 @@ fn settings_shape(descriptor: &Value) -> Result<BTreeMap<String, SettingField>, 
     Ok(settings)
 }
 
+/// The input domain one entry block's handler takes, read from the
+/// block kind and its `run` attribute. The capability the signature
+/// lookup uses never grants anything: timer and projection handlers
+/// pass address and signature checks alone, like every other
+/// grant-free surface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HandlerDomain {
+    /// A command handler: an unrefined Str input.
+    Command,
+    /// An observer handler: an unrefined Str input.
+    Observer,
+    /// A hook handler: `run` takes the plain payload text, `run_event`
+    /// takes the tagged input variant.
+    Hook {
+        /// Whether the block's attribute is `run_event`.
+        tagged: bool,
+    },
+    /// A transform or guard handler: an unrefined Str input.
+    HookText,
+    /// A projection handler: an unrefined Str input.
+    Projection,
+    /// The finish handler: an Int input.
+    Finish,
+}
+
+impl HandlerDomain {
+    /// The input type the compiler-resolved function must take.
+    fn input(self) -> &'static str {
+        match self {
+            Self::Finish => "Int",
+            Self::Hook { tagged: true } => "HookInput",
+            _ => "Str",
+        }
+    }
+}
+
 /// Keep registrations literal. Computed maps, loops and merge strengths
 /// could otherwise hide duplicate names before the host sees the result.
-fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, InputError> {
+fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, HandlerDomain)>, InputError> {
     fn direct(attr: Attr<'_>, key: &str) -> Option<Span> {
         let Expr::Field(field) = attr.value()? else {
             return None;
@@ -459,7 +512,7 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
         let invalid = || InputError::new("extension-entry", 0, file, item.syntax().span().start);
         let handler = match item {
             Item::Import(_) => continue,
-            Item::Stmt(Stmt::Attr(attr)) => (direct(attr, "on_finish"), Capability::SessionStatus),
+            Item::Stmt(Stmt::Attr(attr)) => (direct(attr, "on_finish"), HandlerDomain::Finish),
             Item::Stmt(Stmt::Block(block))
                 if matches!(
                     block.kind().map(stav::SyntaxToken::text),
@@ -482,20 +535,10 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
                     _ => false,
                 } =>
             {
-                // The capability here only names the handler's input
-                // domain for the signature check, never a grant: timer
-                // and projection handlers pass address and signature
-                // checks alone, like every other grant-free surface.
-                let capability = match block
+                let kind = block
                     .kind()
                     .map(stav::SyntaxToken::text)
-                    .unwrap_or_default()
-                {
-                    "observer" => Capability::ObserveKeys,
-                    "hook" | "transform" | "guard" | "timer" => Capability::HookEvents,
-                    "projection" => Capability::Context,
-                    _ => Capability::DraftInsert,
-                };
+                    .unwrap_or_default();
                 let mut fields = block.body().ok_or_else(invalid)?.statements();
                 let Some(Stmt::Attr(attr)) = fields.next() else {
                     return Err(invalid());
@@ -503,13 +546,48 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, Capability)>, In
                 if fields.next().is_some() {
                     return Err(invalid());
                 }
-                (direct(attr, "run"), capability)
+                let domain = match kind {
+                    "observer" => direct(attr, "run").map(|span| (span, HandlerDomain::Observer)),
+                    "hook" => {
+                        if let Some(span) = direct(attr, "run") {
+                            Some((span, HandlerDomain::Hook { tagged: false }))
+                        } else {
+                            direct(attr, "run_event")
+                                .map(|span| (span, HandlerDomain::Hook { tagged: true }))
+                        }
+                    }
+                    "transform" | "guard" | "timer" => {
+                        direct(attr, "run").map(|span| (span, HandlerDomain::HookText))
+                    }
+                    "projection" => {
+                        direct(attr, "run").map(|span| (span, HandlerDomain::Projection))
+                    }
+                    _ => direct(attr, "run").map(|span| (span, HandlerDomain::Command)),
+                };
+                let (span, domain) = domain.ok_or_else(invalid)?;
+                (Some(span), domain)
             }
             _ => return Err(invalid()),
         };
         handlers.push((handler.0.ok_or_else(invalid)?, handler.1));
     }
     Ok(handlers)
+}
+
+/// The handler value of one entry hook block and whether its
+/// attribute takes the tagged input domain. An absent block
+/// attribute evaluates to `none`, so exactly one of `run` and
+/// `run_event` must be a value.
+fn hook_entry_domain(hook: &Value) -> Result<(&Value, bool), InputError> {
+    let set = |key: &str| match hook.get(key) {
+        Some(Value::None) | None => None,
+        Some(value) => Some(value),
+    };
+    match (set("run"), set("run_event")) {
+        (Some(run), None) => Ok((run, false)),
+        (None, Some(run)) => Ok((run, true)),
+        _ => Err(invalid("declaration-hook")),
+    }
 }
 
 fn definition(checked: &Checked, node: SyntaxNode<'_>) -> Option<SourceSpan> {
@@ -649,7 +727,7 @@ fn binding_decl(value: &Value) -> Result<crate::registry::BindingDecl, InputErro
 fn check_handler_domains(
     checked: &Checked,
     file: usize,
-    handlers: &[(Span, Capability)],
+    handlers: &[(Span, HandlerDomain)],
 ) -> Result<(), InputError> {
     if handlers.is_empty() {
         return Ok(());
@@ -659,7 +737,7 @@ fn check_handler_domains(
         .find(|(_, name)| *name == "input/init.stav")
         .and_then(|(id, _)| checked.syntax(id))
         .ok_or_else(|| invalid("extension-entry"))?;
-    for &(span, capability) in handlers {
+    for &(span, domain) in handlers {
         let decl = root.cover(span.start).and_then(|node| {
             let field = node
                 .ancestors()
@@ -682,24 +760,85 @@ fn check_handler_domains(
         else {
             return Err(invalid("handler-signature"));
         };
-        let expected = match capability {
-            Capability::DraftInsert
-            | Capability::ObserveKeys
-            | Capability::HookEvents
-            | Capability::Context
-            | Capability::SessionWrite => "Str",
-            Capability::SessionStatus => "Int",
-        };
+        let expected = domain.input();
         if !full_domain(checked, ty, expected) {
             let mut error = InputError::new("handler-input-domain", 0, file, span.start);
             error.hint = Some(
                 "Use an unrefined Str command or observer input, an Int finish input, \
-                 directly or through a plain type alias.",
+                 the tagged HookInput of a run_event hook, directly or through a \
+                 plain type alias.",
             );
             return Err(error);
         }
     }
     Ok(())
+}
+
+/// Walk every checked file for `emit` calls and refuse the ones the
+/// host cannot deliver. The event name must be a plain string
+/// literal, and it must be a known hook point or an event the
+/// package's own descriptor declares, so a typo or an undeclared name
+/// fails at check time instead of failing a delivery later.
+fn check_emit_literals(
+    checked: &Checked,
+    declared: &BTreeMap<String, String>,
+) -> Result<(), InputError> {
+    let declared: BTreeSet<String> = declared.keys().cloned().collect();
+    let files: Vec<_> = checked.files().map(|(id, _)| id).collect();
+    for id in files {
+        let Some(root) = checked.syntax(id) else {
+            continue;
+        };
+        for node in descendants(root) {
+            if node.kind() != NodeKind::Call {
+                continue;
+            }
+            let Some(call) = stav::ast::Call::cast(node) else {
+                continue;
+            };
+            let Some(callee) = call.callee() else {
+                continue;
+            };
+            if callee.syntax().text() != "emit" {
+                continue;
+            }
+            let event = call
+                .args()
+                .and_then(|args| args.args().next())
+                .and_then(stav::ast::Arg::value);
+            let event = match event {
+                Some(Expr::Str(string)) => string.value(),
+                _ => None,
+            };
+            let Some(event) = event else {
+                let mut failure = invalid("declaration-emit");
+                failure.hint = Some(
+                    "the event name must be a plain string literal, not an interpolated \
+                     or computed value",
+                );
+                return Err(failure);
+            };
+            if !crate::emit::emit_accepts(&event, &declared) {
+                let mut failure = invalid("declaration-emit");
+                failure.hint = Some(
+                    "the event is not a known hook point and this package declares no \
+                     such event; add it to the descriptor's events map first",
+                );
+                return Err(failure);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every node in `root`, depth first.
+fn descendants(node: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
+    let mut stack = vec![node];
+    std::iter::from_fn(move || {
+        let next = stack.pop()?;
+        stack.extend(next.children());
+        Some(next)
+    })
 }
 
 /// Resolve only the simple aliases allowed at this boundary. Nominal
@@ -792,7 +931,11 @@ impl Registration {
                 {
                     return Err(invalid("duplicate-hook"));
                 }
-                let address = self.handler(program, hook.get("run"), Capability::HookEvents)?;
+                let (run, tagged) = hook_entry_domain(hook)?;
+                let address = self.handler(program, Some(run), Capability::HookEvents)?;
+                if tagged {
+                    self.tagged_hooks.insert(name.clone());
+                }
                 checked.push((name.clone(), address));
             }
             let addresses = self.hook_handlers.entry(mode).or_default();
@@ -921,9 +1064,44 @@ impl Registration {
         Ok(())
     }
 
+    /// Join the descriptor's declared events. A key is this package's
+    /// owner, a colon and the local event name. Emits and subscriptions
+    /// use the whole key, and owner names are unique per composition,
+    /// so events of two packages never mix.
+    fn join_events(&mut self, descriptor: &Value) -> Result<(), InputError> {
+        if let Some(Value::Map(events)) = descriptor.get("events") {
+            for (key, meta) in events {
+                let Some((owner, local)) = key.split_once(':') else {
+                    let mut failure = invalid("declaration-event");
+                    failure.hint = Some("Name the event `owner:local` under this package's owner.");
+                    return Err(failure);
+                };
+                if owner != self.owner {
+                    let mut failure = invalid("declaration-event");
+                    failure.hint = Some("Name the event under this package's own owner.");
+                    return Err(failure);
+                }
+                if check_name(local).is_err() {
+                    return Err(invalid("declaration-event"));
+                }
+                let Some(summary) = text(meta.get("summary")) else {
+                    let mut failure = invalid("declaration-event");
+                    failure.hint = Some("Give the event a string summary.");
+                    return Err(failure);
+                };
+                self.events.insert(key.clone(), summary.to_owned());
+            }
+        }
+        Ok(())
+    }
+
     /// Join the descriptor's hook groups and hooks with the checked
     /// block addresses: a hook needs its event's mode address, a
-    /// removal names the qualified id to drop.
+    /// removal names the qualified id to drop. An event the catalog
+    /// does not know is a custom event: any name is subscribable, the
+    /// dispatch is observe, and because a custom payload is plain
+    /// data the carrier cannot vouch for, subscribing needs the
+    /// context grant.
     fn join_hooks(&mut self, descriptor: &Value) -> Result<(), InputError> {
         if let Some(Value::Map(groups)) = descriptor.get("hook_groups") {
             for (name, meta) in groups {
@@ -944,21 +1122,13 @@ impl Registration {
                 let Some(event) = text(meta.get("event")) else {
                     return Err(invalid("declaration-hook"));
                 };
-                let Some(mode) = crate::hooks::point_mode(event) else {
-                    return Err(invalid("declaration-hook"));
-                };
-                if matches!(
+                let mode = crate::hooks::point_mode(event);
+                let context_gated = matches!(
                     crate::events::required_capability(event),
                     Some(crate::capabilities::Capability::Context)
-                ) && !self.capabilities.contains(&Capability::Context)
-                {
-                    let mut failure = invalid("declaration-hook-capability");
-                    failure.hint = Some(
-                        "the event carries conversation text, so declare the context \
-                         capability too",
-                    );
-                    return Err(failure);
-                }
+                );
+                let custom = mode.is_none();
+                let mode = mode.unwrap_or(crate::hooks::HookMode::Observe);
                 let Some(run) = self
                     .hook_handlers
                     .get(&mode)
@@ -966,6 +1136,17 @@ impl Registration {
                 else {
                     return Err(invalid("declaration-hook"));
                 };
+                if (context_gated || custom) && !self.capabilities.contains(&Capability::Context) {
+                    let mut failure = invalid("declaration-hook-capability");
+                    failure.hint = Some(if context_gated {
+                        "the event carries conversation text, so declare the context \
+                         capability too"
+                    } else {
+                        "the event is a custom event, so declare the context capability \
+                         too"
+                    });
+                    return Err(failure);
+                }
                 let Value::Int(priority) = meta.get("priority").unwrap_or(&Value::Int(0)) else {
                     return Err(invalid("declaration-hook"));
                 };
@@ -983,6 +1164,10 @@ impl Registration {
                 });
             }
         }
+        // The layer carries the events the package itself declares, so
+        // a merge registers them even when its driver skips the
+        // registry-level declaration.
+        self.hooks.events = self.events.clone();
         Ok(())
     }
 

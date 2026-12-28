@@ -48,11 +48,14 @@ struct ObserverMeta {
     when: List<Str> = []
     remove: Bool = false
 }
-# One hook point subscription. The event names a host hook point; the
-# pattern matches the event's match value, where * matches everything;
-# the priority orders the handlers of one point, a larger priority
-# first. A once handler is removed before its first call. A remove
-# names the qualified handler id to drop and carries no event here.
+# One hook point subscription. The event names a host hook point or a
+# custom event declared in this map or by another package of the
+# composition; the pattern matches the event's match value, where *
+# matches everything; the priority orders the handlers of one point,
+# a larger priority first. A once handler is removed before its first
+# call. A remove names the qualified handler id to drop and carries
+# no event here. Subscribing to a custom event needs the `context`
+# capability.
 struct HookMeta {
     event: Str = ""
     priority: Int = 0
@@ -60,6 +63,16 @@ struct HookMeta {
     once: Bool = false
     group: Str = ""
     remove: Bool = false
+}
+# One declared custom event of the package. The key is the
+# package-scoped name: this package's manifest name, a colon and the
+# event's local name, for example `probe:deploy-done`, so two
+# packages of one composition cannot claim one name. An emit effect
+# of this package dispatches it, and the delivery carries the
+# emitter's payload as plain data to the handlers of every package
+# that subscribes to it.
+struct EventMeta {
+    summary: Str
 }
 # One named hook group. A group declared again clears its handlers by
 # default; clear = false keeps them.
@@ -105,6 +118,7 @@ struct Root {
     observers: Map<Str, ObserverMeta> = {}
     hooks: Map<Str, HookMeta> = {}
     hook_groups: Map<Str, HookGroupMeta> = {}
+    events: Map<Str, EventMeta> = {}
     resources: Option<ResourceDirs>
     settings: Map<Str, SettingField> = {}
     projections: Map<Str, ProjectionMeta> = {}

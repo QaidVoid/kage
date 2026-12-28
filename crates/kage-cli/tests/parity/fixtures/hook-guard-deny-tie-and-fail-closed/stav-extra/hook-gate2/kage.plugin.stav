@@ -1,9 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [hook_events]
-hooks = {
-  soft = { event = "should_stop_after_turn", priority = 5 },
-  stopper = { event = "should_stop_after_turn" },
-  veto = { event = "session_before_switch" },
-  patcher = { event = "session_before_fork", priority = 5 },
-}

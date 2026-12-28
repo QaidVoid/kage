@@ -1,8 +1,0 @@
-import "./modules/handlers.stav" as handlers
-guard lock { run = handlers.lock }
-guard steer { run = handlers.steer }
-guard cut { run = handlers.cut }
-timer deny_switch { run = handlers.deny_switch }
-timer patch_switch { run = handlers.patch_switch }
-timer patch_fork { run = handlers.patch_fork }
-command hold { run = handlers.hold }

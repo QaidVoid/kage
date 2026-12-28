@@ -1,1 +1,0 @@
-fn user_seen(text: Str) -> List<ObserveEffect> = [note("user_seen")]

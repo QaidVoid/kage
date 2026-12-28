@@ -1,2 +1,0 @@
-fn drop_x(text: Str) -> List<ObserveEffect> = [note("x")]
-fn drop_y(text: Str) -> List<ObserveEffect> = [note("y")]

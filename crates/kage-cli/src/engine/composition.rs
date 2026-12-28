@@ -38,8 +38,7 @@ impl Origin {
 }
 
 /// The value kinds one declared package setting accepts. The check
-/// itself reads only the integer and choice shapes; the rest keep the
-/// parity mirror honest.
+/// itself reads only the integer and choice shapes.
 #[cfg_attr(not(test), expect(dead_code))]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum SettingKind {

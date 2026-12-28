@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook planter { run = handlers.planter }
-hook probe { run = handlers.probe }

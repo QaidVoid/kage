@@ -1,2 +1,0 @@
-fn run(input: Str) -> List<CommandEffect> = [insert("ok")]
-fn watch(key: Str) -> List<KeyEffect> = if key == "s" { [consume] } else { [] }

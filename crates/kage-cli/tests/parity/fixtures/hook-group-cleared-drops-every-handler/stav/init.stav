@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook drop_x { run = handlers.drop_x }
-hook drop_y { run = handlers.drop_y }

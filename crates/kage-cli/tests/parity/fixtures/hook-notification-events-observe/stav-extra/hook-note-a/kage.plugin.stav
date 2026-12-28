@@ -1,9 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [hook_events, context]
-hooks = {
-  bas = { event = "before_agent_start" },
-  mstart = { event = "message_start" },
-  mend = { event = "message_end" },
-  aresp = { event = "after_provider_response" },
-}

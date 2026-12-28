@@ -1,2 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook gone_peer { run = handlers.gone_peer }

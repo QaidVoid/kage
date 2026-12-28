@@ -1,7 +1,0 @@
-fn lock(input: Str) -> Option<GuardEffect> = if input == "locked" { deny("locked by probe") } else { none }
-fn steer(input: Str) -> Option<GuardEffect> = if input == "from" { tighten("to") } else { none }
-fn cut(input: Str) -> Option<GuardEffect> = if input == "e1" { tighten("e2") } else { none }
-fn deny_switch(input: Str) -> List<TimerEffect> = [switch("locked")]
-fn patch_switch(input: Str) -> List<TimerEffect> = [switch("from")]
-fn patch_fork(input: Str) -> List<TimerEffect> = [fork_to("e1")]
-fn hold(input: Str) -> List<CommandEffect> = []

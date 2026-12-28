@@ -1,2 +1,0 @@
-fn mstart(text: Str) -> List<ObserveEffect> = [note("mstart")]
-fn delta(text: Str) -> List<ObserveEffect> = [note(text)]

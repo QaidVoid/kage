@@ -1,2 +1,0 @@
-fn planter(text: Str) -> List<ObserveEffect> = [note(text)]
-fn probe(text: Str) -> List<ObserveEffect> = [note(text)]

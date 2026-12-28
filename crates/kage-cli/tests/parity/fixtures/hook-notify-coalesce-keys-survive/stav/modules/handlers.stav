@@ -1,1 +1,0 @@
-fn tail(text: Str) -> List<ObserveEffect> = [note(text)]

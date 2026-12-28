@@ -1,7 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [hook_events]
-hooks = {
-  raise = { event = "agent_end" },
-  survive = { event = "agent_end" },
-}

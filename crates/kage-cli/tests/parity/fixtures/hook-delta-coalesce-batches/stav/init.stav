@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook mstart { run = handlers.mstart }
-hook delta { run = handlers.delta }

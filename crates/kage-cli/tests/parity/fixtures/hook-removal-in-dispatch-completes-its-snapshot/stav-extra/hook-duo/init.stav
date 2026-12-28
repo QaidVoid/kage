@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook a1 { run = handlers.a1 }
-hook a3 { run = handlers.a3 }

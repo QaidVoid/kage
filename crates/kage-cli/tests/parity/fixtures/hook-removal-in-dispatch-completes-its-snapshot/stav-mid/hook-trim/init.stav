@@ -1,2 +1,0 @@
-import "./modules/handlers.stav" as handlers
-command trim_audit { run = handlers.run }

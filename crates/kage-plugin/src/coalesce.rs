@@ -3,8 +3,7 @@
 //! payload. The runtime applies the queued rule while the owner thread
 //! lags (`PendingNotifies`); the delta rule is the typed mapping for
 //! the streaming path, which folds batches instead of firing once per
-//! token. This module holds both rules in a pure form the parity
-//! harness can drive on both legs.
+//! token. This module holds both rules in a pure form.
 
 use serde_json::json;
 

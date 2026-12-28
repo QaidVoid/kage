@@ -1,8 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [hook_events]
-hook_groups = { mine = { clear = true } }
-hooks = {
-  drop_x = { event = "turn_start", group = "mine" },
-  drop_y = { event = "turn_start", group = "mine" },
-}

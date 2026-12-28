@@ -1,9 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [hook_events]
-hooks = {
-  stays = { event = "turn_end" },
-  gone = { event = "turn_end" },
-  "hook-unsub.gone" = { remove = true },
-  "hook-peer.gone_peer" = { remove = true },
-}

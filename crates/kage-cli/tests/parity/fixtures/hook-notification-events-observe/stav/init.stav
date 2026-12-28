@@ -1,5 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook tupd { run = handlers.tap }
-hook think { run = handlers.tap }
-hook perm { run = handlers.tap }
-hook opt { run = handlers.tap }

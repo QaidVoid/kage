@@ -1,4 +1,0 @@
-fn call_shell(text: Str) -> List<ObserveEffect> = [note("call shell")]
-fn listed_read(text: Str) -> List<ObserveEffect> = [note("read")]
-fn listed_shell(text: Str) -> List<ObserveEffect> = [note("shell")]
-fn model_opus(text: Str) -> List<ObserveEffect> = [note("opus")]

@@ -1,5 +1,0 @@
-import "./modules/review.stav" as review
-projection card { run = review.project }
-projection usage { run = review.usage }
-projection declined { run = review.declined }
-projection broken { run = review.broken }

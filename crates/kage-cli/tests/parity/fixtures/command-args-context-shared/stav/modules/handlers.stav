@@ -1,1 +1,0 @@
-fn run(input: Str) -> List<CommandEffect> = let a = replace(input, "cwd=", ""), text = replace(a, " rest=", " :: ") in [insert("#{text}")]

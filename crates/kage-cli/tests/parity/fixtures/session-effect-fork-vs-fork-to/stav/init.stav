@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-timer probe { run = handlers.probe }
-command hold { run = handlers.hold }

@@ -1,2 +1,0 @@
-import "./modules/coalesce.stav" as co
-command coalesce { run = co.coalesce }

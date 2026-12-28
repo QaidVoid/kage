@@ -1,2 +1,0 @@
-fn run(input: Str) -> List<CommandEffect> = [insert("ok")]
-fn a_pass(key: Str) -> List<KeyEffect> = []

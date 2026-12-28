@@ -1,6 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [hook_events]
-hooks = {
-  stop = { event = "should_stop_after_turn" },
-}

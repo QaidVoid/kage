@@ -1,2 +1,0 @@
-fn a1(text: Str) -> List<ObserveEffect> = [note("one")]
-fn a3(text: Str) -> List<ObserveEffect> = [note("three")]

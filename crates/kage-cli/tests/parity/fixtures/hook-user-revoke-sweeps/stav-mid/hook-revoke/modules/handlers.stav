@@ -1,1 +1,0 @@
-fn quiet(text: Str) -> List<ObserveEffect> = [note("quiet")]

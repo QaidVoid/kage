@@ -1,2 +1,0 @@
-component "tool:one" { enable = true }
-component "tool:two" { enable = true }

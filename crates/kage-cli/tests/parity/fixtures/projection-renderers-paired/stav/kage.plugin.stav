@@ -1,9 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [context]
-projections = {
-  card = { exact_width = true },
-  usage = {},
-  declined = {},
-  broken = {},
-}

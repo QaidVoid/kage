@@ -1,2 +1,0 @@
-fn open(text: Str) -> List<ObserveEffect> = [note("open")]
-fn close(text: Str) -> List<ObserveEffect> = [note("close")]

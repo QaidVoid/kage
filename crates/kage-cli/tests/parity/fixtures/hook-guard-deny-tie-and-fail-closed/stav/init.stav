@@ -1,4 +1,0 @@
-import "./modules/handlers.stav" as handlers
-guard allow { run = handlers.allow }
-guard boom { run = handlers.boom }
-guard pass { run = handlers.pass }

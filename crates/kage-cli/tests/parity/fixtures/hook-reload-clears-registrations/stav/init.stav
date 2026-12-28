@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook kept { run = handlers.kept }
-hook dropped { run = handlers.dropped }

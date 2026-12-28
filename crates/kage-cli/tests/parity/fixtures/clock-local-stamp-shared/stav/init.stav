@@ -1,2 +1,0 @@
-import "./modules/clock.stav" as clock
-command stamp { run = clock.stamp }

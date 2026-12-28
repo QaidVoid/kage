@@ -1,1 +1,0 @@
-fn run(input: Str) -> List<CommandEffect> = let a = replace(input, "mode=", ""), b = replace(a, "count=", ""), c = replace(b, "verbose=", ""), text = replace(c, " ", ":") in [insert("#{text}")]

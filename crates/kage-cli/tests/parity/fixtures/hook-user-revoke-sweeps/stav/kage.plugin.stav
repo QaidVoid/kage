@@ -1,6 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [hook_events, context]
-hooks = {
-  revoked_user = { event = "user" },
-}

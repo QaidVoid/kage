@@ -1,9 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [draft_insert, observe_keys]
-commands = {
-  "audit" = {
-    description = "case entry"
-  }
-}
-observers = { b_consume = { } }

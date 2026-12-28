@@ -1,8 +1,0 @@
-{
-  "components": [
-    { "id": "tool:read" },
-    { "id": "tool:grep" },
-    { "id": "tool:find" },
-    { "id": "mode:plan" }
-  ]
-}

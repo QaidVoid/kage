@@ -1,2 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook keeper_a { run = handlers.keeper_a }

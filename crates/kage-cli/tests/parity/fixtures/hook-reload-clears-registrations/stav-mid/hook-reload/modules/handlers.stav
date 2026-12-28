@@ -1,1 +1,0 @@
-fn kept(text: Str) -> List<ObserveEffect> = [note("kept")]

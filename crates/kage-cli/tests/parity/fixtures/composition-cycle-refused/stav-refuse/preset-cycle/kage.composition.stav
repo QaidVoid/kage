@@ -1,2 +1,0 @@
-preset "night" { base = "reader" }
-preset "reader" { base = "night" }

@@ -1,1 +1,0 @@
-fn greet(text: Str) -> List<ObserveEffect> = [note(text)]

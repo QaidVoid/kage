@@ -1,1 +1,0 @@
-fn before(input: Str) -> List<CommandEffect> = [insert("before #{len(input)}")]

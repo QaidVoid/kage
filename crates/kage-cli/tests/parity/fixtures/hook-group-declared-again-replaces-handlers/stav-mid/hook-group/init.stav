@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook open { run = handlers.open }
-hook close { run = handlers.close }

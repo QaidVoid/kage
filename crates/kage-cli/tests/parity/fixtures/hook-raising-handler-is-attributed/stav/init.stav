@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook raise { run = handlers.raise }
-hook survive { run = handlers.survive }

@@ -1,4 +1,0 @@
-fn tool_watch(text: Str) -> List<ObserveEffect> = [note("tool")]
-fn req_watch(text: Str) -> Str = text
-fn defer_saw(text: Str) -> Str = text
-fn once_saw(text: Str) -> List<ObserveEffect> = [note("once")]

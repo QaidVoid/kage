@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-command keep { run = handlers.keep }
-command drop { run = handlers.drop }

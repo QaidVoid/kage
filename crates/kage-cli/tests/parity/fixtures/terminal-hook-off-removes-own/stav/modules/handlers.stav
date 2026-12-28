@@ -1,3 +1,0 @@
-fn run(input: Str) -> List<CommandEffect> = [insert("ok")]
-fn a_pass(key: Str) -> List<KeyEffect> = []
-fn b_consume(key: Str) -> List<KeyEffect> = if key == "x" { [consume] } else { [] }

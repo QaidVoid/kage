@@ -1,2 +1,0 @@
-import "./modules/review.stav" as review
-projection "card sort" { run = review.project }

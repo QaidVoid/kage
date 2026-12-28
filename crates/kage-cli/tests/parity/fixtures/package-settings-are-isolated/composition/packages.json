@@ -1,9 +1,0 @@
-{
-  "web": {
-    "level": { "kind": "int" },
-    "flavor": { "kind": "choice", "values": ["mint", "plain"] }
-  },
-  "news": {
-    "digest": { "kind": "bool" }
-  }
-}

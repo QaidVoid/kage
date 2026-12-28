@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-command audit { run = handlers.run }
-observer b_watch { run = handlers.b_watch }

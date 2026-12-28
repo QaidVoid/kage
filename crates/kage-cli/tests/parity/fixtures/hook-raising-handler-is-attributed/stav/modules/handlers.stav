@@ -1,2 +1,0 @@
-fn raise(text: Str) -> List<ObserveEffect> = fail("boom")
-fn survive(text: Str) -> List<ObserveEffect> = [note("after")]

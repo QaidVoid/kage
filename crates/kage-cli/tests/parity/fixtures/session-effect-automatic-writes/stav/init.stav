@@ -1,3 +1,0 @@
-import "./modules/handlers.stav" as handlers
-timer put { run = handlers.put }
-command hold { run = handlers.hold }

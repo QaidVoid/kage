@@ -1,4 +1,0 @@
-import "./modules/handlers.stav" as handlers
-timer tick { run = handlers.tick }
-timer nested { run = handlers.nested }
-command hold { run = handlers.hold }

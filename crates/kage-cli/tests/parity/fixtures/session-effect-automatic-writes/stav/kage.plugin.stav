@@ -1,3 +1,0 @@
-descriptor_version = 1
-api = 1
-capabilities = [session_write, draft_insert]

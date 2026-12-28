@@ -1,1 +1,0 @@
-packages = { web = { level = 3, flavor = "mint" }, news = { digest = true } }

@@ -1,2 +1,0 @@
-import "./modules/handlers.stav" as handlers
-hook wildcard { run = handlers.wildcard }

@@ -284,8 +284,8 @@ fn to_json(value: &OptionValue) -> serde_json::Value {
 /// machine. A set validates the value, records its source and returns
 /// the change for the host to fire `option_set` with; firing stays the
 /// caller's job, because handlers belong to the surface that carries
-/// them. This is reachable from the typed check pipeline, the
-/// rehearsal entry points and the parity harness only.
+/// them. This is reachable from the typed check pipeline and the
+/// rehearsal entry points only.
 #[derive(Clone)]
 pub struct TypedOptions {
     store: SharedOptions,

@@ -1,1 +1,0 @@
-fn revoked_user(text: Str) -> List<ObserveEffect> = [note("revoked_user")]

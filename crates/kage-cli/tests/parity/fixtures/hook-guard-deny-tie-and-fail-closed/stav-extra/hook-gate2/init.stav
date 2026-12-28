@@ -1,5 +1,0 @@
-import "./modules/handlers.stav" as handlers
-guard soft { run = handlers.soft }
-guard stopper { run = handlers.stopper }
-guard veto { run = handlers.veto }
-guard patcher { run = handlers.patcher }

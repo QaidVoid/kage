@@ -1,1 +1,0 @@
-fn alpha(text: Str) -> List<ObserveEffect> = [note("alpha")]

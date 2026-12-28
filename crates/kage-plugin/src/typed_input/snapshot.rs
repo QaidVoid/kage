@@ -458,10 +458,10 @@ fn limits() -> stav::Limits {
 
 /// Evaluator limits for settings and themes, with 1 MiB of built values.
 ///
-/// Stav 0.6.0 charges bookkeeping for every field, including defaults. A
+/// Stav charges bookkeeping for every field, including defaults. A
 /// theme of 148 groups that each set one style uses 8,180 of the
-/// [`DATA_DECODED_BYTES`] units and is charged 969,786 bytes, up from 21,392
-/// in 0.5.0. Settings with 80 models are charged 268,478 bytes. This limit
+/// [`DATA_DECODED_BYTES`] units and is charged 969,786 bytes.
+/// Settings with 80 models are charged 268,478 bytes. This limit
 /// lets the decoded budget decide the size of such documents.
 fn data_limits() -> stav::Limits {
     let mut limits = limits();

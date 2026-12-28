@@ -5482,14 +5482,14 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stav"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa304cba9df7175b816f5e9487c46837991f51eb21759cfb488dd84a405b568f"
+checksum = "f567b73817d2e1055cb753bc62a276f8721f36a12f4cb15c6c877f0ed04c1b60"
 dependencies = [
  "blake3",
  "libc",
  "normpath",
- "regex",
+ "regex-automata",
  "regex-syntax",
  "rustix 1.1.6",
  "serde",

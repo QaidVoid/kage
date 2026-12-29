@@ -186,8 +186,9 @@ fn ignored_input_stays_in_the_byte_budget_and_snapshot_identity() {
         }
         .resolve_with_report(&Environment::default(), CommandIds::default(), &[], &[])
     };
-    let cwd = format!("{:8192}", r#"sessions.group = "cwd""#);
-    let repo = format!("{:8192}", r#"sessions.group = "repo""#);
+    let filled = |text: &str| text.to_owned() + &" ".repeat(64 * 1024 - text.len());
+    let cwd = filled(r#"sessions.group = "cwd""#);
+    let repo = filled(r#"sessions.group = "repo""#);
     let (first, _) = read(&cwd).unwrap();
     let (second, _) = read(&repo).unwrap();
     assert_eq!(first.resolved.config, second.resolved.config);

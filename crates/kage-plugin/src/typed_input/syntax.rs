@@ -8,13 +8,13 @@ use stav::{NodeKind as N, SyntaxElement, SyntaxNode, TokenKind as T};
 
 use super::Role;
 
-pub(super) const FILE_BYTES: usize = 8192;
-pub(super) const TOTAL_BYTES: usize = 32768;
-pub(super) const FILES: usize = 20;
-pub(super) const TOKENS: usize = 4096;
-pub(super) const CHAIN: usize = 4;
-const EDGES: usize = 8;
-pub(super) const DEPTH: usize = 24;
+pub(super) const FILE_BYTES: usize = 64 * 1024;
+pub(super) const TOTAL_BYTES: usize = 256 * 1024;
+pub(super) const FILES: usize = 64;
+pub(super) const TOKENS: usize = 65_536;
+pub(super) const CHAIN: usize = 16;
+pub(super) const EDGES: usize = 64;
+pub(super) const DEPTH: usize = 48;
 
 pub(super) type Problem = (&'static str, usize);
 

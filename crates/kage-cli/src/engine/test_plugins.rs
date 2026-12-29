@@ -128,8 +128,8 @@ impl SessionPlugins for TestPlugins {
         SessionPlugins::take_pending_messages(&self.runtime)
     }
 
-    fn queue_message(&self, message: PendingMessage) {
-        SessionPlugins::queue_message(&self.runtime, message);
+    fn queue_message(&self, session: SessionId, message: PendingMessage) {
+        SessionPlugins::queue_message(&self.runtime, session, message);
     }
 
     fn take_pending_session_ops(&self) -> Vec<PendingSessionOp> {

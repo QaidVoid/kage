@@ -507,7 +507,7 @@ fn a_command_and_a_mapping_answer_as_output() {
             output: kage_client::wire::UiOutput {
                 text: "dark, light".to_owned(),
                 is_error: true,
-                structured: None,
+                insert: String::new(),
             },
         }]
     );

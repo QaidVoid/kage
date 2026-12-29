@@ -2,24 +2,16 @@
 //!
 //! [`SessionPlugins`] is what the engine asks for: the tools a session
 //! registers, the events and hooks its turns fire, and the drains its
-//! queues serve. The real
-//! implementation is the in-process [`PluginRuntime`]; the trait is the
-//! seam that lets another implementation stand in for it, so a host
-//! whose plugins live in the client can serve the same surface over
-//! the wire.
+//! queues serve. [`PluginRuntime`] implements it over the packages of a
+//! project.
 //!
-//! The drains mirror the engine's discipline today:
-//! [`crate::Invocation::current`] names the session the run thread
-//! drives,
-//! `take_mcp_restarts` and `take_pending_messages` serve that session,
-//! `take_pending_session_ops_for` serves the session it names plus the
-//! owner-less ops, and `take_pending_session_ops` drains everything,
-//! which the engine only calls when no session is in scope. An
-//! implementation must keep that split, except that one serving a
-//! single session over a shared connection (the client-hosted proxy)
-//! drains that session's ops and the owner-less ones for it, so two
-//! sessions on one connection never take each other's ops.
+//! [`crate::Invocation::current`] names the session the calling thread
+//! drives. `take_mcp_restarts` and `take_pending_messages` serve that
+//! session, `take_pending_session_ops_for` the session it names plus the
+//! operations without one, and `take_pending_session_ops` everything,
+//! which the engine only calls when no session is in scope.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use kage_core::SessionId;
@@ -29,6 +21,8 @@ use serde_json::Value;
 use crate::api::SharedHostLog;
 use crate::error::PluginError;
 use crate::events::SessionOpDecision;
+use crate::host::PackageHost;
+use crate::invocation::Invocation;
 use crate::messages::PendingMessage;
 use crate::runtime::PluginRuntime;
 use crate::sessions::PendingSessionOp;
@@ -76,7 +70,7 @@ pub trait SessionPlugins: Send + Sync {
 
     /// Directories of skills the plugins' `resources_discover` handlers
     /// report, for the session's system prompt. None by default.
-    fn skill_dirs(&self) -> Vec<std::path::PathBuf> {
+    fn skill_dirs(&self) -> Vec<PathBuf> {
         Vec::new()
     }
 
@@ -84,10 +78,8 @@ pub trait SessionPlugins: Send + Sync {
     /// this invocation.
     fn take_pending_messages(&self) -> Vec<PendingMessage>;
 
-    /// Queue one steering message the host delivers on the next loop
-    /// pass, the way a plugin's `send_message` does. The host's own
-    /// session effects reach the same queue through this.
-    fn queue_message(&self, message: PendingMessage);
+    /// Queue a steering message for the next loop pass of `session`.
+    fn queue_message(&self, session: SessionId, message: PendingMessage);
 
     /// Drain every queued session operation, whatever session it
     /// names, and the owner-less ones. The engine only calls this when
@@ -117,31 +109,50 @@ impl SessionPlugins for PluginRuntime {
     }
 
     fn handler_count(&self, event: &str) -> usize {
-        PluginRuntime::handler_count(self, event)
+        self.packages()
+            .map_or(0, |packages| packages.handler_count(event))
     }
 
-    fn dispatch_event(&self, _event: &str, _payload: &Value) -> Result<(), PluginError> {
+    fn dispatch_event(&self, event: &str, payload: &Value) -> Result<(), PluginError> {
+        self.notify_event(event, payload)
+    }
+
+    fn notify_event(&self, event: &str, payload: &Value) -> Result<(), PluginError> {
+        if let Some(packages) = self.packages() {
+            packages.notify(event, payload, Invocation::current().session);
+        }
         Ok(())
     }
 
-    fn notify_event(&self, _event: &str, _payload: &Value) -> Result<(), PluginError> {
-        Ok(())
+    fn dispatch_transform(&self, event: &str, payload: Value) -> Result<Value, PluginError> {
+        Ok(match self.packages() {
+            Some(packages) => packages.transform(event, payload),
+            None => payload,
+        })
     }
 
-    fn dispatch_transform(&self, _event: &str, payload: Value) -> Result<Value, PluginError> {
-        Ok(payload)
-    }
-
-    fn dispatch_predicate(&self, _event: &str, _payload: &Value) -> Result<bool, PluginError> {
-        Ok(false)
+    fn dispatch_predicate(&self, event: &str, payload: &Value) -> Result<bool, PluginError> {
+        Ok(self.packages().is_some_and(|packages| {
+            let decision = packages.decide(event, &payload.to_string());
+            matches!(decision, SessionOpDecision::Cancel { .. })
+        }))
     }
 
     fn dispatch_session_op(
         &self,
-        _event: &str,
-        _target: &str,
+        event: &str,
+        target: &str,
     ) -> Result<SessionOpDecision, PluginError> {
-        Ok(SessionOpDecision::Proceed)
+        Ok(match self.packages() {
+            Some(packages) => packages.decide(event, target),
+            None => SessionOpDecision::Proceed,
+        })
+    }
+
+    fn skill_dirs(&self) -> Vec<PathBuf> {
+        self.packages()
+            .map(PackageHost::skill_dirs)
+            .unwrap_or_default()
     }
 
     fn take_mcp_restarts(&self) -> Vec<String> {
@@ -152,8 +163,8 @@ impl SessionPlugins for PluginRuntime {
         PluginRuntime::take_pending_messages(self)
     }
 
-    fn queue_message(&self, message: PendingMessage) {
-        lock(&self.shared_pending_messages()).push((None, message));
+    fn queue_message(&self, session: SessionId, message: PendingMessage) {
+        lock(&self.shared_pending_messages()).push((Some(session), message));
     }
 
     fn take_pending_session_ops(&self) -> Vec<PendingSessionOp> {

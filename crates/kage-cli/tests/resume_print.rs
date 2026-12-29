@@ -329,3 +329,40 @@ fn print_resume_without_session_leaves_the_recording_unchanged() {
         "the control run did not record the resumed turn"
     );
 }
+
+#[test]
+fn a_print_run_lets_packages_finish_before_it_exits() {
+    let env = Env::new(vec![text_turn("done"), text_turn("titled")]);
+    let config = env.dir.path().join("config/kage");
+    let mut text = std::fs::read_to_string(config.join("config.toml")).unwrap();
+    text.push_str("\n[plugins.capabilities]\nmark = [\"hook_events\", \"session_write\"]\n");
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    let dir = config.join("plugins/mark");
+    std::fs::create_dir_all(dir.join("modules")).unwrap();
+    for (file, source) in [
+        ("stav.pkg.stav", "name = \"mark\"\nversion = \"0.1.0\"\n"),
+        (
+            "kage.plugin.stav",
+            "descriptor_version = 1\napi = 1\ncapabilities = [hook_events, session_write]\n\
+             hooks = { done = { event = \"agent_end\" } }\n",
+        ),
+        (
+            "init.stav",
+            "import \"./modules/m.stav\" as m\nhook done { run = m.done }\n",
+        ),
+        (
+            "modules/m.stav",
+            "fn done(p: Str) -> List<ObserveEffect> = [append(\"marked\")]\n",
+        ),
+    ] {
+        std::fs::write(dir.join(file), source).unwrap();
+    }
+    let (session, path) = env.session(&[]);
+    let output = env.resume(&session, "hello", false);
+    assert!(
+        output.status.success(),
+        "resume failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(std::fs::read_to_string(path).unwrap().contains("marked"));
+}

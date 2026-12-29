@@ -30,11 +30,12 @@ pub fn capability_summary(name: &str) -> Option<&'static str> {
 
 pub mod chrome;
 pub mod coalesce;
-pub mod emit;
+pub mod effects;
 pub mod error;
 pub mod events;
 pub mod highlight;
 pub mod hooks;
+pub mod host;
 pub mod invocation;
 pub mod keymap;
 pub mod lifecycle;
@@ -45,13 +46,12 @@ pub mod package;
 pub mod projections;
 pub mod registry;
 pub mod runtime;
+pub mod session_effects;
 pub mod session_plugins;
 pub(crate) mod session_write;
 pub mod sessions;
 pub mod slots;
 pub mod status;
-pub mod stav_sessions;
-pub mod stav_timers;
 #[cfg(test)]
 mod testing;
 pub mod typed_input;
@@ -63,6 +63,7 @@ pub use chrome::{ChromeAttrs, ChromeLine, ChromeSpan};
 pub use error::PluginError;
 pub use events::{DiscoveryEntries, KNOWN_EVENTS, SessionOpDecision};
 pub use highlight::{SharedHighlights, SharedThemeResolver, ThemeBase, ThemeResolver};
+pub use host::{CommandReply, PackageHost, PackageSource};
 pub use invocation::Invocation;
 pub use keymap::SharedKeymap;
 pub use lifecycle::{SharedCompactRequest, SharedUsage};

@@ -15,11 +15,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use kage_acp::acp::{UiSnapshot, UiUpdate};
+use kage_acp::acp::{UiCommand, UiCommandArg, UiSnapshot, UiUpdate};
 use kage_acp::agent::AgentPeer;
 use kage_core::options::{OPTIONS, option_to_json};
 use kage_core::sync::lock;
 use kage_plugin::PluginRuntime;
+use kage_plugin::registry::{ArgKind, ArgSpec};
 
 use super::host::Host;
 
@@ -184,6 +185,54 @@ pub(super) fn snapshot(runtime: &PluginRuntime) -> UiSnapshot {
         options,
         option_sources,
         status: lock(&runtime.shared_status()).clone(),
+        commands: commands(runtime),
         ..UiSnapshot::default()
+    }
+}
+
+/// The commands the packages of `runtime` declare, under the shortest
+/// name that runs each.
+fn commands(runtime: &PluginRuntime) -> Vec<UiCommand> {
+    let registry = runtime.registered_registry();
+    let packaged = registry
+        .commands()
+        .filter(|command| command.provenance.layer > 0);
+    packaged
+        .map(|command| {
+            let mut names = command
+                .local_name()
+                .into_iter()
+                .chain([command.id.as_str()])
+                .chain(command.aliases.iter().map(String::as_str))
+                .filter(|name| registry.command(name).is_some_and(|c| c.id == command.id))
+                .map(str::to_owned);
+            UiCommand {
+                name: names.next().unwrap_or_default(),
+                aliases: names.collect(),
+                description: command.description.clone(),
+                args: command.args.iter().map(argument).collect(),
+                overrides: false,
+            }
+        })
+        .collect()
+}
+
+fn argument(spec: &ArgSpec) -> UiCommandArg {
+    let name = spec.name.clone();
+    let optional = spec.optional;
+    match spec.kind {
+        ArgKind::Text => UiCommandArg::Text {
+            name,
+            optional,
+            hint: String::new(),
+        },
+        ArgKind::Choice => UiCommandArg::Choice {
+            name,
+            values: spec.values.clone(),
+            optional,
+        },
+        ArgKind::Path => UiCommandArg::Path { name, optional },
+        ArgKind::Session => UiCommandArg::Session { name, optional },
+        ArgKind::Flag => UiCommandArg::Flag { name },
     }
 }

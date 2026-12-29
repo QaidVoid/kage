@@ -978,7 +978,9 @@ fn read_only_keymap_timeout_does_not_leave_a_pending_grammar_key() {
     );
 
     app.handle_key(key('g'));
-    app.expire_keymap(Instant::now() + Duration::from_secs(2));
+    app.apply_keeping_read_only_draft(|app| {
+        app.tick_keymap(Instant::now() + Duration::from_secs(2))
+    });
 
     assert!(
         !app.input().has_pending(),

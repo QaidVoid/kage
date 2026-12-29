@@ -1,4 +1,4 @@
-//! Versioned, offline Stav interfaces. All profiles use the Stav config
+//! Versioned Stav interfaces. All profiles use the Stav config
 //! language. A successful editor check is not an approval or a registration.
 
 use std::collections::BTreeSet;
@@ -14,7 +14,7 @@ pub(super) const DESCRIPTOR: &str = r#"# The package name and version belong to 
 ## also request `context`.
 ## `session_write` covers the session writes and `read_entries`: it
 ## does not widen any hook point.
-type Capability = draft_insert | session_status | observe_keys | hook_events | context | session_write
+type Capability = draft_insert | session_status | hook_events | context | session_write
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.
@@ -24,13 +24,10 @@ struct Arg {
     values: List<Str> = []
     optional: Bool = false
 }
-# Availability is data over the host fact set: run_idle, run_busy,
-# plan_mode and plan_off. Every listed fact must hold.
 struct CommandMeta {
     description: Str = ""
     aliases: List<Str> = []
     args: List<Arg> = []
-    when: List<Str> = []
 }
 # One key binding. Exactly one of command, action, nop and remove is
 # set. The notation is the host key notation, and <leader> expands at
@@ -39,18 +36,10 @@ struct KeyBinding {
     lhs: Str
     mode: Str = "global"
     client: Str = "both"
-    when: List<Str> = []
     command: Str = ""
     action: Str = ""
     count: Int = 0
     nop: Bool = false
-    remove: Bool = false
-}
-# One key observer. The name keys the handler the entry declares; a
-# remove names the qualified observer id to drop and carries no
-# handler here.
-struct ObserverMeta {
-    when: List<Str> = []
     remove: Bool = false
 }
 # One hook point subscription. The event names a host hook point or a
@@ -120,7 +109,6 @@ struct Root {
     tags: List<Str> = []
     commands: Map<Str, CommandMeta> = {}
     keybindings: List<KeyBinding> = []
-    observers: Map<Str, ObserverMeta> = {}
     hooks: Map<Str, HookMeta> = {}
     hook_groups: Map<Str, HookGroupMeta> = {}
     events: Map<Str, EventMeta> = {}
@@ -133,77 +121,41 @@ struct Root {
 pub(super) const EXTENSION: &str = r#"# Handler addresses name module functions directly.
 # Their input is unrefined Str or Int, possibly through a plain alias;
 # a hook handler may instead take the tagged `HookInput`.
-## Explicit commands may propose a draft insertion. `emit(event,
-## pattern, payload)` dispatches a named event: a known host event or
-## a custom event this package declares, filtered by `pattern`, the
-## JSON text of `payload` delivered unchanged to every matching
-## handler. `event` must be a literal string the activation check
-## can validate.
-type CommandEffect = insert(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
-## Automatic handlers may propose quiet status only.
+## A command may insert text into the prompt draft, show text to the
+## client that ran it, and use every effect below.
+type CommandEffect = insert(text: Str) | show(text: Str) | badge(text: Str) | note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+## `on_finish` receives how many runs ended so far.
 type StatusEffect = badge(text: Str)
-## A key observer may consume the key it saw.
-type KeyEffect = consume
-## Observe handlers return notes the host may log, never data changes.
-## `emit` dispatches a named event, with the same rules as in the
-## command union above. A handler may ask for one `delay` of at most
-## 500 ms per call. A delay of zero is a no-op in every handler kind.
-## A negative delay, a delay above the cap, and a positive delay from
-## a handler kind that does not run in steps on a worker are refused
-## by the host.
-type ObserveEffect = note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | delay(ms: Int) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
-## A timer entry handler receives the scheduled event's payload JSON.
-## Every request names the timers entry key it belongs to, which
-## doubles as its handle, because handlers return pure data. `schedule`
-## fires once at delay zero with no handle. `defer` fires once after
-## `delay_ms`; a negative delay runs at once and a delay beyond the
-## representable maximum is refused. `repeat` fires every `every_ms`,
-## and an interval below the 50 ms floor is raised to the floor.
-## `cancel` cancels a pending delivery or stops the repeating timer
-## registered under that key within the declaring package's own
-## timers, and is a no-op on stale keys. Two pending requests with
-## the same key follow one rule whatever their kinds: the later
-## request replaces the earlier pending one.
-type TimerEffect = note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str) | defer(key: Str, payload: Str, delay_ms: Int) | repeat(key: Str, payload: Str, every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact(prompt: Str = "") | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
-## An emit dispatches through the same handler registry a host
-## dispatch uses: emissions nest at most 16 deep, a faulting handler
-## is logged and skipped while the chain continues, and an event
-## whose payload carries conversation text needs the emitter to hold
-## `context`, warned once per package and event. Every `emit` text
-## stays control-free, `event` and `pattern` under the effect text
-## window and `payload` under the payload window.
-## The ten session effects, shared verbatim by the command, hook and
-## timer unions above. The host performs each decoded effect after
-## the handler returns, against the live session.
-## `fork(at)` forks the session at the entry whose id `at` prefixes,
-## or at the latest entry when `at` is empty. `fork_to(at)` also
-## reseats onto the forked child through the switch guards, as one
-## effect. `switch(target)` moves the session onto an existing
-## record; `target` is that record's path, and resolving a
-## session-id prefix is the client's job. fork and fork_to and switch
-## pass the same `session_before_fork`
-## and `session_before_switch` guards an explicit command passes.
-## `label(anchor, text)` labels the entry `anchor` names; an empty
-## `text` clears the label. `append(kind, data)` appends a custom
-## entry whose `data` is the JSON text of its payload. `send(text,
-## trigger_turn)` queues a user steering message the next loop pass
-## consumes; `trigger_turn` never wakes an idle host. `compact(prompt)`
-## asks for a compaction; the prompt is advisory. A read names the
-## timers entry `key` of the same package that receives the result
-## JSON on a later zero-delay delivery, exactly like a scheduled
-## payload: `read_sessions` the `{id,value}` list, `read_entries` the
-## `{id,kind,role?,ts}` list, `read_usage` the usage object. A read
-## result over the 4096-byte payload cap faults the delivery naming
-## the cap. `read_entries` delivers `[]` when the session has no
-## record; a record that cannot be read faults the read.
-## `read_sessions` and `read_usage` answer the live state and fault
-## naming the rule when the host has no live session.
-## `switch`, `fork_to`, `append`, `send` and `read_entries` require
-## the `session_write` capability at delivery; the delivery of an
-## ungranted package refuses with the grant named. The other five
-## effects are grant-free. Every text field stays control-free and
-## under the effect text window, `data` and `send.text` under the
-## payload window.
+## `note` notifies the user. `badge` shows text in the status bar, and
+## an empty text removes it. `insert` and `badge` need the capabilities
+## `draft_insert` and `session_status`.
+## `emit(event, pattern, payload)` fires a known notification or an
+## event a package declares. `payload` is JSON text. Events nest at
+## most 16 deep, and one whose payload carries conversation text needs
+## `context`.
+## `schedule`, `defer` and `repeat` run the package's own timer `key`
+## now, after `delay_ms`, or every `every_ms`, which is at least 50. A
+## pending run of the same timer is replaced, and `cancel` drops it. A
+## timer whose handler fails does not run again.
+type ObserveEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+## A timer handler receives the payload it was armed with.
+type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+## The session effects act on the session the handler was called for.
+## `fork(at)` forks it at the entry whose id starts with `at`, or at the
+## latest entry when `at` is empty. `fork_to(at)` also moves the session
+## onto the fork. `switch(target)` moves it onto the record at the path
+## `target`. All three pass the `session_before_fork` and
+## `session_before_switch` guards.
+## `label(anchor, text)` labels an entry, and an empty text clears the
+## label. `append(kind, data)` adds a custom entry with JSON text.
+## `send(text)` gives a running turn a user message. An idle session
+## starts a turn for it, unless `trigger_turn` is false. `compact` asks
+## for a compaction.
+## A read runs the timer `key` with its result as JSON text:
+## `read_sessions` the open sessions, `read_entries` the entries of the
+## session, `read_usage` its token usage.
+## `switch`, `fork_to`, `append`, `send` and `read_entries` need the
+## `session_write` capability.
 ## A hook handler takes the event's plain payload text in `run`, or
 ## its tagged input in `run_event`; exactly one of the two is set.
 ## A real host dispatch carries the event's own payload under the
@@ -235,9 +187,6 @@ struct Projection {
 struct Command {
     run: FnName<Fn(Str) -> List<CommandEffect>>
 }
-struct Observer {
-    run: FnName<Fn(Str) -> List<KeyEffect>>
-}
 struct Transform {
     run: FnName<Fn(Str) -> Str>
 }
@@ -246,7 +195,6 @@ struct Guard {
 }
 struct Root {
     commands: Map<Str, Command> = {} block command
-    observers: Map<Str, Observer> = {} block observer
     hooks: Map<Str, Hook> = {} block hook
     transforms: Map<Str, Transform> = {} block transform
     guards: Map<Str, Guard> = {} block guard
@@ -415,12 +363,10 @@ fn finished(count: Int) -> List<StatusEffect> = [badge("Finished #{count} runs")
 /// Requests supported by this API. Legacy package grants do not apply.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Capability {
-    /// An explicit command may propose a draft insertion.
+    /// Commands may insert text into the prompt draft.
     DraftInsert,
-    /// A finish event may propose a quiet session badge.
+    /// Handlers may show a badge in the status bar.
     SessionStatus,
-    /// A declared key observer may see keys and consume them.
-    ObserveKeys,
     /// Declared hook handlers may be asked at the host hook points.
     HookEvents,
     /// Consent for the hook points whose payloads carry conversation
@@ -434,10 +380,9 @@ pub enum Capability {
 
 impl Capability {
     /// Every capability, in declaration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::DraftInsert,
         Self::SessionStatus,
-        Self::ObserveKeys,
         Self::HookEvents,
         Self::Context,
         Self::SessionWrite,
@@ -449,7 +394,6 @@ impl Capability {
         match self {
             Self::DraftInsert => "draft_insert",
             Self::SessionStatus => "session_status",
-            Self::ObserveKeys => "observe_keys",
             Self::HookEvents => "hook_events",
             Self::Context => "context",
             Self::SessionWrite => "session_write",
@@ -467,8 +411,7 @@ impl Capability {
     pub fn summary(self) -> &'static str {
         match self {
             Self::DraftInsert => "insert text into the prompt draft",
-            Self::SessionStatus => "show a badge on a session",
-            Self::ObserveKeys => "see and consume keys it declares",
+            Self::SessionStatus => "show text in the status bar",
             Self::HookEvents => "run handlers when things happen in a session",
             Self::Context => "read and change conversation and prompt text",
             Self::SessionWrite => "read, switch, fork and write sessions",

@@ -24,7 +24,7 @@ pub(crate) fn models_cache_path() -> Result<PathBuf, String> {
     Ok(cache_root()?.join("models.json"))
 }
 
-/// The Stav catalog cache the dormant adapter writes:
+/// The Stav catalog cache that `kage models refresh --stav` writes:
 /// `$XDG_CACHE_HOME/kage/models.cache.stav`.
 pub(crate) fn stav_models_cache_path() -> Result<PathBuf, String> {
     Ok(cache_root()?.join("models.cache.stav"))

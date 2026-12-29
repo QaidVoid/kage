@@ -253,6 +253,7 @@ impl Host {
         };
         let host = Self::new_with_log(registry, default_model, sessions, spec, sink);
         *lock(&host.model_override) = model_override.map(str::to_owned);
+        projects.attach_engine(host.engine.commander());
         let _ = host.projects.set(projects);
         system_role.clone_into(&mut lock(&host.system_role));
         host.watch_config();
@@ -643,10 +644,18 @@ impl Host {
             .map(|plugins| plugins.registered_renames())
             .unwrap_or_default();
         self.store_aliases(spec.id, spec.tools.alias_map(), &renames);
+        let id = spec.id;
+        let errors = runtime
+            .as_deref()
+            .and_then(PluginRuntime::packages)
+            .map(|packages| packages.errors().to_vec());
         if let Some(runtime) = runtime {
-            lock(&self.runtimes).insert(spec.id, runtime);
+            lock(&self.runtimes).insert(id, runtime);
         }
         self.engine.open_with_instance(spec, instance);
+        for error in errors.into_iter().flatten() {
+            self.engine.warn(id, error);
+        }
     }
 
     /// Records the renamed tools of session `id`: the `config` renames

@@ -1,8 +1,7 @@
 //! The Stav catalog read path, measured as the shipped command: a full
 //! `kage models refresh --stav` against the frozen catalog baseline.
-//! The budgets below keep the dormant adapter from quietly growing the
-//! read path it rehearses: a change that exceeds them must re-measure
-//! and reset them deliberately.
+//! The budgets below keep the read path from quietly growing. A change
+//! that exceeds them must measure again and reset them deliberately.
 
 #![cfg(target_os = "linux")]
 

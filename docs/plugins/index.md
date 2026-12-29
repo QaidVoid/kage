@@ -1,30 +1,197 @@
 # plugins
 
-kage's plugins are moving to packages written in Stav, a typed
-language that kage checks before it runs. Lua plugins no longer load.
-That includes scripts in the plugins directory, packages with an
-`init.lua` entry, and your own `~/.config/kage/init.lua` and
-`~/.config/kage/lua/` modules.
+A plugin is a package written in [Stav](https://github.com/QaidVoid/stav),
+a typed language that kage checks before it runs. A package can add
+slash commands and key bindings, react to what happens in a session,
+change what goes to the model, and act on sessions.
 
-kage does not load Stav packages into a session yet, so installing one
-does not change how kage behaves. `config.toml` covers your own setup:
-options, [key bindings](/guide/keybindings#remapping-keys),
-[tools](/guide/config#built-in-tools), [MCP servers](/guide/mcp) and
-[ACP agents](/editors/acp-client). [Themes](/guide/themes),
-[agents](/guide/agents), and [skills and
-templates](/guide/config#skills-and-templates) are files of their own.
+Handlers never touch the system themselves. A handler takes text and
+returns a list of effects, such as `badge("done")`. kage performs each
+effect, and only when you granted the package the
+[capability](#capabilities) it needs.
 
-## what a package contains
+Lua plugins no longer load. That includes scripts in the plugins
+directory, packages with an `init.lua` entry, and your own
+`~/.config/kage/init.lua` and `~/.config/kage/lua/` modules.
+
+## a first package
 
 A package is a directory in the plugins directory, which is
 `~/.config/kage/plugins/` unless `[plugins] dir` names another. The
-directory has the same name as the package and holds three files:
+directory has the same name as the package:
+
+```sh
+mkdir -p ~/.config/kage/plugins/greeter/modules
+cd ~/.config/kage/plugins/greeter
+```
+
+`stav.pkg.stav` names it:
+
+```stav
+name = "greeter"
+version = "0.1.0"
+```
+
+`kage.plugin.stav` says what it asks for and what it declares:
+
+```stav
+descriptor_version = 1
+api = 1
+description = "Says hello and marks finished runs"
+capabilities = [draft_insert, session_status, hook_events]
+commands = {
+    hello = { description = "Say hello", aliases = ["hi"] }
+}
+keybindings = [{ lhs = "<F7>", command = "hello" }]
+hooks = {
+    done = { event = "agent_end" }
+}
+```
+
+`init.stav` connects each declaration to a function in a module:
+
+```stav
+import "./modules/main.stav" as main
+
+command hello { run = main.hello }
+hook done { run_event = main.done }
+timer calm { run = main.calm }
+```
+
+`modules/main.stav` holds the functions:
+
+```stav
+fn hello(input: Str) -> List<CommandEffect> = [
+    show("hello #{input}"),
+    insert("Say hello to #{input}"),
+]
+
+fn done(input: HookInput) -> List<ObserveEffect> = match input {
+    agent_end(ok) => [badge(if ok { "done" } else { "failed" }), defer("calm", "", 5000)],
+    _ => [],
+}
+
+fn calm(payload: Str) -> List<TimerEffect> = [badge("")]
+```
+
+Grant what it asks for and start a session:
+
+```sh
+kage plugin grant greeter
+kage
+```
+
+`/hello world` and `F7` run the command, and the status bar shows a
+badge for five seconds after each run.
+
+kage loads packages when a session opens. An edit reaches the next
+session you open, and open sessions keep the packages they started
+with. A package that does not load shows a warning in the session that
+says why, and `kage doctor` reports it too.
+
+## files
 
 | File | Contents |
 | --- | --- |
 | `stav.pkg.stav` | the package's `name` and `version` |
-| `kage.plugin.stav` | `descriptor_version`, `api`, the `capabilities` the package asks for, and what it declares, such as commands and hooks |
-| `init.stav` | the handlers behind those declarations |
+| `kage.plugin.stav` | `descriptor_version`, `api`, the `capabilities` the package asks for, and what it declares |
+| `init.stav` | which function handles each declaration |
+| `modules/*.stav` | the functions, imported by `init.stav` |
+
+`init.stav` has these blocks:
+
+| Block | Function | Runs |
+| --- | --- | --- |
+| `command` | `Str -> List<CommandEffect>` | when you run the slash command |
+| `hook` | `Str` or `HookInput -> List<ObserveEffect>` | after an [event](#events) |
+| `timer` | `Str -> List<TimerEffect>` | when an effect scheduled it |
+| `transform` | `Str -> Str` | to rewrite a payload, as JSON text |
+| `guard` | `Str -> Option<GuardEffect>` | before a session switches or forks |
+| `on_finish` | `Int -> List<StatusEffect>` | when a run ends, with the number of runs so far |
+
+When two packages bind the same key, the later one in name order wins.
+Your own `[keybindings]` win over the
+keys of every package.
+
+`/greeter.hello` always runs the command of this package. The short
+`/hello` works too, unless kage or a later package has a command with
+that name.
+
+A command with `args` in its declaration receives them as
+`name=value` pairs separated by spaces. Without `args` it receives what
+you typed.
+
+## effects
+
+| Effect | Does | Needs |
+| --- | --- | --- |
+| `show(text)` | shows text to the client that ran the command | |
+| `insert(text)` | inserts text into the prompt (commands only) | `draft_insert` |
+| `badge(text)` | sets the package's status bar text, or removes it when empty | `session_status` |
+| `note(text)` | sends a notification | |
+| `emit(event, pattern, payload)` | fires an event | `context` for events with conversation text |
+| `schedule(key, payload)` | runs a timer now | |
+| `defer(key, payload, delay_ms)` | runs a timer once, later | |
+| `repeat(key, payload, every_ms)` | runs a timer again and again, at most every 50 ms | |
+| `cancel(key)` | drops a pending timer | |
+| `fork(at)` | forks the session at an entry, or at the latest one | |
+| `fork_to(at)` | forks and moves onto the fork | `session_write` |
+| `switch(target)` | moves onto the session file at a path | `session_write` |
+| `label(anchor, text)` | labels an entry | |
+| `append(kind, data)` | records a custom entry with JSON data | `session_write` |
+| `send(text, trigger_turn)` | sends a user message, which starts a turn in an idle session | `session_write` |
+| `compact` | asks for a compaction | |
+| `read_sessions(key)` | runs a timer with the open sessions as JSON | |
+| `read_entries(key)` | runs a timer with the session's entries as JSON | `session_write` |
+| `read_usage(key)` | runs a timer with the token usage as JSON | |
+
+## events
+
+`/events` lists the events a hook can name, with their kind:
+
+- **notification** events report what happened, such as `agent_end`,
+  `tool_call` and `message_end`. A `hook` handles them, after the fact
+  and off the session's path, so a slow hook never delays a run.
+- **transform** events pass their payload through each package's
+  `transform`: `transform_context`, `before_provider_request` and
+  `compact_prepare`.
+- **predicate** `should_stop_after_turn` ends a run after a turn when a
+  handler answers with a `deny` guard effect.
+- **veto** events `session_before_switch` and `session_before_fork` go
+  to each `guard`, which can `deny(reason)` or point the action
+  elsewhere with `tighten(target)`.
+
+A hook's `pattern` narrows it, for example to one tool of `tool_call`.
+Handlers with a larger `priority` run first. A package can declare its
+own events under its name, such as `greeter:said`, and any package with
+the `context` capability can handle them.
+
+Each handler call has one second. All transforms and guards of one
+event share half a second. A handler that fails or runs over changes
+nothing: the payload stays as it was and the action goes ahead. The
+failure is logged to the notifications.
+
+## capabilities
+
+A package asks for capabilities in `kage.plugin.stav`, and loads once
+you granted them all:
+
+| Capability | Lets the package |
+| --- | --- |
+| `draft_insert` | insert text into the prompt |
+| `session_status` | show text in the status bar |
+| `hook_events` | handle events |
+| `context` | see and change conversation text |
+| `session_write` | read entries, move and fork the session, and send messages |
+
+```sh
+kage plugin grant greeter                 # everything it declares
+kage plugin revoke greeter session_write  # take one back
+```
+
+The grants live under `[plugins.capabilities]` in your config.
+
+## installing packages
 
 [kura](/plugins/kura) is the registry `kage plugin` installs packages
 from.

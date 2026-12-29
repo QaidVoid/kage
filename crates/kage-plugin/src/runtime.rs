@@ -1,11 +1,11 @@
-//! The host state behind kage's plugins.
+//! The host state behind the packages of a project.
 //!
 //! [`PluginRuntime`] holds what packages contribute and what the host
 //! shares with them: the command, key and hook registries, the keymap,
 //! the options and highlights, the slots, and the queues a session
-//! drains between turns. It runs no package code itself. Render and
-//! input paths read this state under short locks and never wait on a
-//! handler.
+//! drains between turns. Its [`PackageHost`] runs the package code.
+//! Render and input paths read this state under short locks and never
+//! wait on a handler.
 
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +17,7 @@ use kage_core::sync::lock;
 use crate::api::{SharedHostLog, default_host_log};
 use crate::error::PluginError;
 use crate::highlight::{SharedHighlights, SharedThemeResolver};
-use crate::hooks::{HookRegistry, SharedHookRegistry};
+use crate::host::{PackageHost, PackageSource};
 use crate::invocation::drain_for;
 use crate::keymap::{self, SharedKeymap};
 use crate::lifecycle::{SharedCompactRequest, SharedUsage};
@@ -38,7 +38,6 @@ pub struct PluginRuntime {
     keymap_errors: Vec<String>,
     slots: Slots,
     registry: SharedRegistry,
-    hooks: SharedHookRegistry,
     status: SharedStatus,
     mcp_restart: SharedMcpRestart,
     usage: SharedUsage,
@@ -49,6 +48,7 @@ pub struct PluginRuntime {
     switch_request: SharedSwitchRequest,
     session_ops: SharedSessionOps,
     pending_messages: SharedPendingMessages,
+    packages: Option<PackageHost>,
 }
 
 impl std::fmt::Debug for PluginRuntime {
@@ -65,6 +65,8 @@ pub struct PluginRuntimeBuilder {
     themes: Option<SharedThemeResolver>,
     keybindings: KeybindingsConfig,
     slots: Slots,
+    registry: Option<Registry>,
+    packages: Vec<PackageSource>,
 }
 
 impl std::fmt::Debug for PluginRuntimeBuilder {
@@ -112,6 +114,21 @@ impl PluginRuntimeBuilder {
         self
     }
 
+    /// Merge packages over `registry` instead of over the built-in
+    /// actions and keys alone.
+    #[must_use]
+    pub fn registry(mut self, registry: Registry) -> Self {
+        self.registry = Some(registry);
+        self
+    }
+
+    /// Load `packages`, in order.
+    #[must_use]
+    pub fn packages(mut self, packages: Vec<PackageSource>) -> Self {
+        self.packages = packages;
+        self
+    }
+
     /// Build the runtime. Binding entries that cannot be applied are
     /// logged and kept in [`PluginRuntime::keymap_errors`].
     #[must_use]
@@ -129,7 +146,31 @@ impl PluginRuntimeBuilder {
             .and_then(OptionValue::as_str)
             .unwrap_or("\\")
             .to_owned();
-        let (keymap, keymap_errors) = keymap::build(&self.keybindings, &leader);
+        let registry = crate::registry::shared_registry();
+        *lock(&registry) = self.registry.unwrap_or_else(Registry::builtin);
+        let hooks = crate::hooks::shared_hook_registry();
+        let status = crate::status::shared_status();
+        let packages = if self.packages.is_empty() {
+            None
+        } else {
+            PackageHost::load(
+                &self.packages,
+                Arc::clone(&registry),
+                hooks,
+                Arc::clone(&status),
+                Arc::clone(&sink),
+                &leader,
+            )
+            .inspect_err(|error| {
+                let error = format!("packages: {error}");
+                lock(&sink).log(crate::api::LogLevel::Error, &error);
+            })
+            .ok()
+        };
+        let (keymap, keymap_errors) = {
+            let registry = lock(&registry);
+            keymap::build(&self.keybindings, &leader, &registry)
+        };
         for error in &keymap_errors {
             lock(&sink).log(crate::api::LogLevel::Error, error);
         }
@@ -139,9 +180,9 @@ impl PluginRuntimeBuilder {
             keymap: Arc::new(Mutex::new(keymap)),
             keymap_errors,
             slots: self.slots,
-            registry: crate::registry::shared_registry(),
-            hooks: crate::hooks::shared_hook_registry(),
-            status: crate::status::shared_status(),
+            registry,
+            status,
+            packages,
             mcp_restart: crate::mcp::shared_mcp_restart(),
             usage: crate::lifecycle::shared_usage(),
             compact_request: crate::lifecycle::shared_compact_request(),
@@ -222,16 +263,10 @@ impl PluginRuntime {
         lock(&self.registry).clone()
     }
 
-    /// A copy of the hook registry.
+    /// The loaded packages, or `None` when the project has none.
     #[must_use]
-    pub fn registered_hooks(&self) -> HookRegistry {
-        lock(&self.hooks).clone()
-    }
-
-    /// How many handlers subscribe to `event`.
-    #[must_use]
-    pub fn handler_count(&self, event: &str) -> usize {
-        lock(&self.hooks).count(event)
+    pub fn packages(&self) -> Option<&PackageHost> {
+        self.packages.as_ref()
     }
 
     /// Take the MCP restarts the current invocation's session asked for.

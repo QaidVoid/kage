@@ -26,8 +26,11 @@ read.
   can open, steer or stop.
 - **Configured in one file.** `~/.config/kage/config.toml` sets the
   theme, key bindings, models, tools, agent limits and permissions, and
-  `/settings` edits the common options in place. Plugins are moving to
-  [Stav packages](docs/plugins/index.md), which kage does not load yet.
+  `/settings` edits the common options in place.
+- **Extended in a typed language.** [Plugins](docs/plugins/index.md) are
+  checked [Stav](https://github.com/QaidVoid/stav) packages that add
+  commands, keys and hooks. They return effects, and kage performs only
+  what you granted.
 - **Many providers, one model picker.** Anthropic, OpenAI, Gemini,
   DeepSeek, Z.ai, OpenRouter and other OpenAI-compatible APIs, plus
   your own endpoints in `config.toml`. A bundled model catalog knows

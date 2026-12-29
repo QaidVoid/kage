@@ -107,7 +107,7 @@ pub(crate) fn run_resume(
         Some(initial_usage),
         prompt.to_owned(),
         writer,
-        None,
+        crate::packages::print_runtime(&workdir),
         Some(mcp_manager),
         json,
         flags.yolo,

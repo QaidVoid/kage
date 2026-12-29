@@ -16,7 +16,7 @@
 //!   models.dev does not describe; this command only renders it. Run
 //!   by maintainers; `cargo build` itself is offline. `--check`
 //!   re-renders and diffs without writing (the CI drift gate).
-//! * `gen-stav-reference`: regenerate the dormant Stav compiler references.
+//! * `gen-stav-reference`: regenerate the Stav compiler references.
 //! * `gen-component-prelude`: regenerate the Stav prelude of the built-in
 //!   components, `xtask/fixtures/stav-reference/components.stav`.
 //! * `gen-component-docs`: regenerate their reference page,
@@ -61,12 +61,11 @@ enum Command {
         check: bool,
         /// Read the source as the published Stav artifact instead of
         /// the JSON bundle, through the catalog reader's Stav adapter.
-        /// Check only; the artifact path never writes. Hidden while
-        /// the Stav paths are dormant.
+        /// Check only; the artifact path never writes.
         #[arg(long, hide = true)]
         stav: bool,
     },
-    /// Regenerate the dormant Stav compiler references for developers.
+    /// Regenerate the Stav compiler references for developers.
     GenStavReference {
         /// Do not write; fail if a committed reference is missing or out of date.
         #[arg(long)]
@@ -164,7 +163,7 @@ const DOWNLOAD_LIMIT: usize = 32 * 1024 * 1024;
 
 fn refresh_models(source: Option<&str>, check: bool, stav: bool) -> Result<PathBuf, String> {
     if stav && !check {
-        return Err("--stav is a check-only rehearsal; pass --check".to_owned());
+        return Err("--stav only checks; pass --check".to_owned());
     }
     let url = source.map_or_else(source::catalog_url, str::to_owned);
     let raw = fetch(&url)?;

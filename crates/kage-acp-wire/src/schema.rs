@@ -796,7 +796,7 @@ pub struct UiCommandRequest {
     pub args: String,
 }
 
-/// What a plugin command or key mapping returned, for the client to show.
+/// What a plugin command produced, for the client that ran it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiOutput {
@@ -805,9 +805,9 @@ pub struct UiOutput {
     /// Whether the handler reported a failure.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
-    /// A structured payload the handler returned.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured: Option<serde_json::Value>,
+    /// Text to insert into the prompt draft.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub insert: String,
 }
 
 /// `_kage/ui/dialog` params: a request the agent makes of the client that

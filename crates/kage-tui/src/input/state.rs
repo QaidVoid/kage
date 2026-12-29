@@ -26,22 +26,6 @@ impl EditorSnapshot {
     pub(crate) fn into_content(self) -> Draft {
         self.content
     }
-
-    /// The cursor captured with the draft.
-    pub(crate) fn cursor(&self) -> usize {
-        self.content.cursor
-    }
-
-    /// Whether the draft text, cursor, selection anchor and attached
-    /// images are still exactly what this snapshot captured. A scoped
-    /// command applies its proposal only when the initiating selection
-    /// passes this check.
-    pub(crate) fn same_selection(&self, other: &EditorSnapshot) -> bool {
-        self.content.text == other.content.text
-            && self.content.cursor == other.content.cursor
-            && self.content.attached.len() == other.content.attached.len()
-            && self.visual_anchor == other.visual_anchor
-    }
 }
 
 impl InputState {
@@ -78,9 +62,6 @@ impl InputState {
     /// entering Normal. Live-applicable from the settings
     /// dialog.
     pub fn set_modeless(&mut self, on: bool) {
-        if self.modeless != on {
-            self.reset_draft_grammar();
-        }
         self.modeless = on;
         if on {
             self.mode = Mode::Insert;
@@ -98,19 +79,6 @@ impl InputState {
             || self.pending_op.is_some()
             || self.pending_replace.is_some()
             || self.pending_op_count.is_some()
-    }
-
-    /// Only gg in the input pane completes a grammar prefix. Route other
-    /// continuations as fresh keys, preserving operator and replacement state.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn discard_missed_prefix(&mut self, key: KeyEvent) {
-        if !(self.pending == Some('g')
-            && key.code == KeyCode::Char('g')
-            && key.modifiers.is_empty()
-            && self.focused_pane == Pane::Input)
-        {
-            self.pending = None;
-        }
     }
 
     /// Whether the editor is in non-modal mode.
@@ -146,7 +114,6 @@ impl InputState {
     /// (backspace / edit) removes the image, and the reconcile on
     /// submit drops any image whose chip is gone.
     pub fn attach_image(&mut self, image: crate::image::AttachedImage) {
-        self.reset_draft_grammar();
         let id = self.content.next_image_id;
         self.content.next_image_id = self.content.next_image_id.wrapping_add(1);
         let marker = format!("[{IMAGE_MARK_SENTINEL}image #{id} {}] ", image.summary());
@@ -214,29 +181,14 @@ impl InputState {
     /// history browsing start over. The whole per-view [`Draft`] swaps as one unit, so no
     /// field can be forgotten on a new addition.
     pub(crate) fn swap_draft(&mut self, draft: Draft) -> Draft {
-        self.reset_draft_grammar();
-        self.drop_input_visual();
-        self.reset_history_navigation();
-        std::mem::replace(&mut self.content, draft)
-    }
-
-    /// Invalidate draft-dependent motions and selections without losing
-    /// the unsent draft stashed by history navigation.
-    pub(super) fn reset_draft_grammar(&mut self) {
-        self.cancel_pending_command();
-        if self.visual_anchor.is_some() {
-            self.drop_input_visual();
-        }
-    }
-
-    /// Cancel all pending commands, including a numeric prefix that does
-    /// not itself suppress mapping lookup.
-    pub(crate) fn cancel_pending_command(&mut self) {
         self.pending = None;
         self.pending_op = None;
         self.pending_count = None;
         self.pending_op_count = None;
         self.pending_replace = None;
+        self.drop_input_visual();
+        self.reset_history_navigation();
+        std::mem::replace(&mut self.content, draft)
     }
 
     /// Byte offset of the cursor in the prompt text.
@@ -273,8 +225,9 @@ impl InputState {
         if self.focused_pane == pane {
             return false;
         }
-        self.reset_draft_grammar();
-        self.drop_input_visual();
+        if pane != Pane::Input {
+            self.drop_input_visual();
+        }
         self.focused_pane = pane;
         true
     }
@@ -284,7 +237,11 @@ impl InputState {
     /// changes state by definition; the bool stays for symmetry with
     /// the setter so callers can use them interchangeably).
     pub fn toggle_focused_pane(&mut self) -> bool {
-        self.set_focused_pane(self.focused_pane.opposite())
+        if self.focused_pane == Pane::Input {
+            self.drop_input_visual();
+        }
+        self.focused_pane = self.focused_pane.opposite();
+        true
     }
 
     /// Leave input-pane Visual when focus moves away from the input.
@@ -343,7 +300,6 @@ impl InputState {
             if snap == self.current_snapshot() {
                 continue;
             }
-            self.reset_draft_grammar();
             let current = self.take_snapshot();
             self.content.redo_stack.push(current);
             self.content.text = snap.text;
@@ -359,7 +315,6 @@ impl InputState {
     /// restore the popped state.
     pub fn redo(&mut self) {
         if let Some(snap) = self.content.redo_stack.pop() {
-            self.reset_draft_grammar();
             let current = self.take_snapshot();
             self.content.undo_stack.push(current);
             self.content.text = snap.text;
@@ -407,7 +362,6 @@ impl InputState {
             return false;
         }
         self.snapshot_for_undo();
-        self.reset_draft_grammar();
         self.content.text.replace_range(start..end, replacement);
         self.content.cursor = start + replacement.len();
         true

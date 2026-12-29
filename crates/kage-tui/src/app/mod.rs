@@ -57,25 +57,6 @@ pub(crate) enum CommandResult {
     ValidationError(String),
 }
 
-enum SlotSource {
-    Runtime(kage_plugin::Slots),
-    #[cfg(target_os = "linux")]
-    Retained {
-        specs: Box<kage_plugin::SlotSpecs>,
-        ui: kage_plugin::SharedUiState,
-    },
-}
-
-impl SlotSource {
-    fn ui_state(&self) -> kage_plugin::SharedUiState {
-        match self {
-            Self::Runtime(slots) => slots.ui_state(),
-            #[cfg(target_os = "linux")]
-            Self::Retained { ui, .. } => Arc::clone(ui),
-        }
-    }
-}
-
 /// What a key resolved to once the keymap and the editor grammar saw
 /// it, in the order to carry it out.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -84,8 +65,6 @@ pub(crate) enum Routed {
     Input(InputAction),
     /// A mapping's command line, run like the `:` cmdline.
     Command(String),
-    /// A checked extension shortcut that requires native invocation.
-    Extension { id: String, revision: [u8; 32] },
 }
 
 /// When `KAGE_DEBUG_KEYS` is set to a non-empty value, every press is
@@ -865,45 +844,10 @@ pub struct App {
     keymap: kage_plugin::SharedKeymap,
     /// Pending key sequence state over [`Self::keymap`].
     sequencer: Sequencer,
-    /// Unconsumed suffix of a native sequence, in dispatch order.
-    #[cfg(target_os = "linux")]
-    replay: std::collections::VecDeque<kage_core::keymap::Key>,
-    /// Last time the plugin text caches were refreshed. Drives the
-    /// coarse refresh cadence.
-    plugin_texts_refreshed_at: Option<Instant>,
-    /// Width the plugin text caches were last rendered at. A width
-    /// change forces an immediate refresh.
-    plugin_texts_width: u16,
-    /// Set when plugin text changed; the next frame refreshes
-    /// immediately instead of waiting for the tick.
-    plugin_texts_dirty: bool,
-    /// Transient status entries plugins set. The plugin-refresh tick snapshots the map
-    /// into [`Self::plugin_status_cache`].
-    plugin_status: Option<kage_plugin::SharedStatus>,
     /// Snapshot of [`Self::plugin_status`] at the last refresh tick.
     /// Owned so the view layer can borrow without holding the plugin
     /// status mutex.
     plugin_status_cache: Vec<(String, String)>,
-    /// JSON view of the live session usage plugins can read. Refreshed on the same coarse
-    /// tick as the plugin text caches, not per frame.
-    plugin_usage: Option<kage_plugin::SharedUsage>,
-    /// Pending compact request from a plugin.
-    /// Drained between event polls; a non-empty `Some` dispatches a
-    /// [`RunRequest::CompactNow`] to the worker.
-    plugin_compact_request: Option<kage_plugin::SharedCompactRequest>,
-    /// Snapshot of resumable sessions plugins can read.
-    /// Refreshed from [`Self::session_lister`] when
-    /// [`Self::plugin_sessions_stale`] says a session file changed.
-    plugin_session_list: Option<kage_plugin::SharedSessionList>,
-    /// Whether a session was written, switched or started since the
-    /// plugin session snapshot was taken.
-    plugin_sessions_stale: bool,
-    /// Pending fork request from a plugin.
-    /// Drained between event polls; the worker performs the fork.
-    plugin_fork_request: Option<kage_plugin::SharedForkRequest>,
-    /// Pending reseat request from a plugin. Drained between event polls
-    /// and relayed as [`RunRequest::SwitchSession`] to the worker.
-    plugin_switch_request: Option<kage_plugin::SharedSwitchRequest>,
     /// Highlight table owned by the plugin runtime. The palette is
     /// recompiled from it when its generation moves.
     highlights: Option<kage_plugin::SharedHighlights>,
@@ -934,7 +878,7 @@ pub struct App {
     /// Slot specs from the plugin runtime, snapshotted per frame. Each
     /// frame also reports the width and editor mode back. `None` paints
     /// the default chrome.
-    slots: Option<SlotSource>,
+    slots: Option<kage_plugin::Slots>,
     /// Pending request to toggle terminal mouse capture, applied by
     /// `run` between iterations. `None` means leave the capture state
     /// as-is. The indirection exists because `run_command` can't
@@ -991,10 +935,6 @@ pub struct App {
     /// Session-local notification history and transient acknowledgements,
     /// shared with runtime sinks and retained across conversation switches.
     toasts: Option<SharedToasts>,
-    /// Mounted scoped-command host of a native shell app: the dispatcher,
-    /// event state and binding behind extension shortcuts. `None` keeps
-    /// every extension shortcut refused.
-    extensions: Option<shell::Commands>,
     /// Corner used for transient notification cards.
     toast_position: crate::view::toast::ToastPosition,
     /// Last painted card geometry and stable acknowledgement identity.
@@ -1127,8 +1067,6 @@ mod keys;
 mod lifecycle;
 mod overlays;
 mod plugin_sync;
-#[cfg(target_os = "linux")]
-pub mod shell;
 mod wiring;
 
 pub use acp::{AcpFeed, AcpUpdate};

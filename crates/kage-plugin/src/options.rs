@@ -143,11 +143,9 @@ impl Options {
 }
 
 /// Typed option access for the checked host surfaces: the same
-/// validation, sources and refusal texts the host's own sets use. A set validates the value, records its source and returns
-/// the change for the host to fire `option_set` with; firing stays the
-/// caller's job, because handlers belong to the surface that carries
-/// them. This is reachable from the typed check pipeline and the
-/// rehearsal entry points only.
+/// validation, sources and refusal texts the host's own sets use. A set
+/// validates the value, records its source and returns the change for
+/// the caller to fire `option_set` with.
 #[derive(Clone)]
 pub struct TypedOptions {
     store: SharedOptions,

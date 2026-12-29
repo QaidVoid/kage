@@ -14,6 +14,9 @@ use crate::cli_printing::{print_envelope_json, print_event};
 use crate::engine::{Background, WithMediaTools as _};
 use kage_core::agent_report::{AgentReport, ReportState};
 
+/// How long a finished run waits for packages to handle its events.
+const PACKAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The layered config for `workdir`, refused when its permission rules
 /// or shell policy do not validate.
 fn checked_config(workdir: &std::path::Path) -> Result<kage_core::config::Config, String> {
@@ -98,6 +101,14 @@ pub(crate) fn execute_print_run(
         gate.set_mode(Some(kage_core::permissions::PermissionAction::Allow));
     }
     gate.set_plan(plan);
+    let packages = plugin_runtime.clone();
+    let packages = packages
+        .as_deref()
+        .and_then(kage_plugin::PluginRuntime::packages);
+    if let Some(packages) = packages {
+        let sessions = crate::engine::session_effects::EngineSessions(engine.commander());
+        packages.attach_sessions(Box::new(sessions));
+    }
     let plugin_runtime = plugin_runtime.map(|rt| rt as Arc<dyn SessionPlugins>);
     engine.open(crate::engine::SessionSpec {
         id: session,
@@ -128,17 +139,10 @@ pub(crate) fn execute_print_run(
         delivery: Delivery::Queue,
     }));
 
-    let outcome = loop {
-        match ended_rx.recv_timeout(std::time::Duration::from_millis(100)) {
-            Ok(outcome) => break Some(outcome),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if crate::sigint::requested() {
-                    engine.send(Command::active(CommandKind::Cancel));
-                }
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
-        }
-    };
+    let outcome = wait_for_end(&engine, &ended_rx);
+    if let Some(packages) = packages {
+        packages.settle(PACKAGE_WAIT);
+    }
     engine.shutdown();
     if !json_mode {
         println!();
@@ -149,6 +153,27 @@ pub(crate) fn execute_print_run(
     match outcome {
         Some(RunOutcome::Completed) => ExitCode::SUCCESS,
         _ => ExitCode::from(1),
+    }
+}
+
+/// Wait for the run to end, and cancel it on Ctrl-C.
+fn wait_for_end(
+    engine: &crate::engine::Engine,
+    ended: &std::sync::mpsc::Receiver<kage_core::protocol::RunOutcome>,
+) -> Option<kage_core::protocol::RunOutcome> {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    use kage_core::protocol::{Command, CommandKind};
+
+    loop {
+        match ended.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(outcome) => return Some(outcome),
+            Err(RecvTimeoutError::Timeout) if crate::sigint::requested() => {
+                engine.send(Command::active(CommandKind::Cancel));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
     }
 }
 

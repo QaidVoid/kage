@@ -54,10 +54,10 @@ overrides and masks. A save checks the existing file under the managed
 settings lock. A missing schema, invalid contents, or a newer schema or
 edition prevents replacement.
 
-`kage-plugin` also has checked readers for Stav settings, themes and
-packages. They are built for Linux only and are not active. kage starts
-from `config.toml` and does not read the files below. Each
-role has one fixed name, and no other name is tried:
+`kage-plugin` reads every Stav document through one checked reader.
+Themes and packages are live. kage still starts from `config.toml`, and
+does not read the settings and composition files below yet. Each role
+has one fixed name, and no other name is tried:
 
 | file                       | role                                                 |
 | -------------------------- | ---------------------------------------------------- |
@@ -68,8 +68,7 @@ role has one fixed name, and no other name is tried:
 | `kage.composition.stav`         | User composition: components, presets, modes, package settings |
 | `.kage/kage.composition.stav`   | Project composition. It may not bind modes                     |
 
-The composition documents are dormant too. `kage.composition.stav`
-names components, presets, modes and package settings; the project
+`kage.composition.stav` names components, presets, modes and package settings; the project
 file may name everything but a mode, because switching the active
 mode stays with the host. The check refuses an unknown component id,
 two enabled components that own one service, an enabled component
@@ -86,7 +85,7 @@ manifest with the package `name` and `version`. The name must match
 is an error. `kage.plugin.stav` holds `descriptor_version`, `api` and
 `capabilities`, with optional `description`, `authors`, `license`,
 `homepage`, `repository` and `tags`. Further optional fields declare the
-commands, key bindings, key observers, hooks, events, resource
+commands, key bindings, hooks, events, resource
 directories, settings and projections the package contributes. A
 settings field names its kind: `bool`, `int`, `float`, `string` or
 `choice`, and a `choice` lists the values it takes. `init.stav` is the

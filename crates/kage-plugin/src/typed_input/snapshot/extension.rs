@@ -1,11 +1,15 @@
-//! Check one inactive package. No registry or event source sees the
-//! result. Addresses are meaningful only in this exact revision.
+//! Checks a package and prepares it for calls. Handler addresses are
+//! meaningful only in the checked revision.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Instant;
 
 use stav::ast::{Attr, Expr, FnDecl, Item, Key, Stmt, Type, TypeDecl};
-use stav::{Checked, NodeKind, Param, Program, Signature, SourceSpan, Span, SyntaxNode, Value};
+use stav::{
+    Arg, CallOptions, Checked, NodeKind, Param, Program, Signature, SourceSpan, Span, SyntaxNode,
+    Value,
+};
 
 use super::api::{Capability, Descriptor};
 use super::{
@@ -14,23 +18,15 @@ use super::{
 };
 use crate::package::check_name;
 
-mod preview;
-
-pub use preview::{
-    PROJECTION_FRAME_BYTES, PROJECTION_PAYLOAD_BYTES, Prepared, Proposal, dispatch, state,
-};
-pub use stav::CancelToken;
-
 const DESCRIPTOR_VERSION: i64 = 1;
 
 fn signature(kind: Capability) -> Signature {
     let parameter = match kind {
         // Context and session_write are consent and never resolve a
         // handler address of their own.
-        Capability::DraftInsert
-        | Capability::ObserveKeys
-        | Capability::Context
-        | Capability::SessionWrite => Param::of::<String>(),
+        Capability::DraftInsert | Capability::Context | Capability::SessionWrite => {
+            Param::of::<String>()
+        }
         Capability::SessionStatus => Param::of::<i64>(),
         // Hook handlers come in both domains: `run` takes the plain
         // payload text, `run_event` takes the tagged input variant.
@@ -208,6 +204,53 @@ impl SettingField {
                 format!("one of {}", quoted.join(", "))
             }
         }
+    }
+}
+
+/// A checked package with the program its handlers run in.
+pub struct Prepared {
+    registration: Registration,
+    program: Program,
+}
+
+impl Prepared {
+    /// Check the package as [`check`] does and keep its program.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`check`].
+    pub fn new(consent: &ConsentV1<'_>, reserved: &[&str]) -> Result<Self, InputError> {
+        let (registration, program) = prepare(consent, reserved)?;
+        Ok(Self {
+            registration,
+            program,
+        })
+    }
+
+    /// What the package declares.
+    #[must_use]
+    pub fn registration(&self) -> &Registration {
+        &self.registration
+    }
+
+    /// Call the handler at `address`, one the registration names.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the call failed: an error the handler raised, a limit
+    /// it hit, or the passed `deadline`.
+    pub fn call(&self, address: &str, input: Value, deadline: Instant) -> Result<Value, String> {
+        let signature = Signature::new().param(Param::Dynamic);
+        let handler = self
+            .program
+            .function_dyn(address, &signature)
+            .map_err(|_| format!("no handler `{address}`"))?;
+        let mut options = CallOptions::default();
+        options.limits = limits();
+        options.deadline = Some(deadline);
+        handler
+            .call(&options, vec![Arg::Value(input)])
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -608,25 +651,6 @@ fn text_list(value: Option<&Value>) -> Option<Vec<String>> {
         .ok()
 }
 
-/// The availability condition of a List<Str> fact field. Every name
-/// must be in the host fact set.
-fn facts(value: Option<&Value>) -> Option<crate::registry::Availability> {
-    let Some(Value::List(items)) = value else {
-        return None;
-    };
-    let mut names = Vec::new();
-    for item in items {
-        match item {
-            Value::Str(name) => match crate::registry::Fact::parse(name) {
-                Some(fact) => names.push(fact),
-                None => return None,
-            },
-            _ => return None,
-        }
-    }
-    Some(crate::registry::Availability::new(names))
-}
-
 /// The typed arguments of a List<Arg> field. A choice argument carries
 /// its values here; the registry check refuses an empty list.
 fn args(value: Option<&Value>) -> Option<Vec<crate::registry::ArgSpec>> {
@@ -673,7 +697,6 @@ fn binding_decl(value: &Value) -> Result<crate::registry::BindingDecl, InputErro
     let client = text(value.get("client"))
         .and_then(crate::registry::ClientScope::parse)
         .ok_or_else(|| invalid("declaration-client"))?;
-    let availability = facts(value.get("when")).ok_or_else(|| invalid("declaration-fact"))?;
     let command = text(value.get("command")).unwrap_or_default();
     let action = text(value.get("action")).unwrap_or_default();
     let nop = matches!(value.get("nop"), Some(Value::Bool(true)));
@@ -708,7 +731,6 @@ fn binding_decl(value: &Value) -> Result<crate::registry::BindingDecl, InputErro
         mode,
         client,
         rhs,
-        availability,
     })
 }
 
@@ -774,7 +796,6 @@ fn check_emit_literals(
     checked: &Checked,
     declared: &BTreeMap<String, String>,
 ) -> Result<(), InputError> {
-    let declared: BTreeSet<String> = declared.keys().cloned().collect();
     let files: Vec<_> = checked.files().map(|(id, _)| id).collect();
     for id in files {
         let Some(root) = checked.syntax(id) else {
@@ -809,7 +830,8 @@ fn check_emit_literals(
                 );
                 return Err(failure);
             };
-            if !crate::emit::emit_accepts(&event, &declared) {
+            let known = crate::hooks::point_mode(&event) == Some(crate::hooks::HookMode::Observe);
+            if !known && !declared.contains_key(&event) {
                 let mut failure = invalid("declaration-emit");
                 failure.hint = Some(
                     "the event is not a known hook point and this package declares no \
@@ -884,26 +906,9 @@ impl Registration {
             {
                 return Err(invalid("reserved-command"));
             }
-            let address = self.handler(program, command.get("run"), Capability::DraftInsert)?;
+            let address = Self::plain_handler(program, command.get("run"))?;
             if self.commands.insert(name.clone(), address).is_some() {
                 return Err(invalid("duplicate-command"));
-            }
-        }
-        if let Some(Value::Map(observers)) = value.get("observers") {
-            for (name, observer) in observers {
-                if check_name(name).is_err() {
-                    return Err(invalid("reserved-observer"));
-                }
-                let address =
-                    self.handler(program, observer.get("run"), Capability::ObserveKeys)?;
-                self.declarations
-                    .observers
-                    .push(crate::registry::ObserverDecl {
-                        name: name.clone(),
-                        handler: Some(address),
-                        condition: crate::registry::Availability::always(),
-                        remove: false,
-                    });
             }
         }
         for (mode, key) in [
@@ -972,40 +977,12 @@ impl Registration {
 
     /// Join the descriptor's data-only declarations with the entry
     /// handlers `handlers` already checked: command metadata must name a
-    /// checked command, an observer needs its entry handler unless it
-    /// removes one, and a binding carries exactly one rhs.
+    /// checked command, and a binding carries exactly one rhs.
     fn join_declarations(&mut self, descriptor: &Value) -> Result<(), InputError> {
         self.join_commands(descriptor)?;
         if let Some(Value::List(bindings)) = descriptor.get("keybindings") {
             for binding in bindings {
                 self.declarations.bindings.push(binding_decl(binding)?);
-            }
-        }
-        if let Some(Value::Map(observers)) = descriptor.get("observers") {
-            for (name, meta) in observers {
-                let removal = matches!(meta.get("remove"), Some(Value::Bool(true)));
-                if removal {
-                    self.declarations
-                        .observers
-                        .push(crate::registry::ObserverDecl {
-                            name: name.clone(),
-                            handler: None,
-                            condition: facts(meta.get("when"))
-                                .ok_or_else(|| invalid("declaration-fact"))?,
-                            remove: true,
-                        });
-                    continue;
-                }
-                let Some(decl) = self
-                    .declarations
-                    .observers
-                    .iter_mut()
-                    .find(|decl| decl.name == *name)
-                else {
-                    return Err(invalid("declaration-observer"));
-                };
-                decl.condition =
-                    facts(meta.get("when")).ok_or_else(|| invalid("declaration-fact"))?;
             }
         }
         self.join_hooks(descriptor)?;
@@ -1033,10 +1010,6 @@ impl Registration {
                 None => Vec::new(),
                 Some(parsed) => parsed.ok_or_else(|| invalid("declaration-list"))?,
             };
-            let availability = match meta.map(|meta| facts(meta.get("when"))) {
-                None => crate::registry::Availability::always(),
-                Some(parsed) => parsed.ok_or_else(|| invalid("declaration-fact"))?,
-            };
             self.declarations
                 .commands
                 .push(crate::registry::CommandDecl {
@@ -1049,7 +1022,6 @@ impl Registration {
                         .and_then(|meta| text_list(meta.get("aliases")))
                         .unwrap_or_default(),
                     args,
-                    availability,
                 });
         }
         Ok(())
@@ -1184,7 +1156,11 @@ impl Registration {
                 return Err(invalid("declaration-resources"));
             };
             for path in paths {
-                if path.is_empty() {
+                let path = Path::new(&path);
+                let inside = path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)));
+                if path.as_os_str().is_empty() || !inside {
                     return Err(invalid("declaration-resources"));
                 }
                 let target = match key.as_str() {
@@ -1193,7 +1169,7 @@ impl Registration {
                     "themes" => &mut self.resources.themes,
                     _ => return Err(invalid("declaration-resources")),
                 };
-                target.push(std::path::PathBuf::from(path));
+                target.push(path.to_owned());
             }
         }
         Ok(())

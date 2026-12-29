@@ -3,6 +3,15 @@
 use super::*;
 
 impl InputState {
+    /// Insert `text` at the cursor in any mode, as one undo step.
+    pub fn insert_text(&mut self, text: &str) {
+        self.reset_history_navigation();
+        self.snapshot_for_undo();
+        self.content.text.insert_str(self.content.cursor, text);
+        self.content.cursor += text.len();
+        self.content.undo_dirty = false;
+    }
+
     /// Insert pasted text at the cursor when in [`Mode::Insert`]. No-op
     /// in other modes so a stray paste in normal mode does not mutate
     /// the prompt. Line breaks are kept, so a multi-line paste does not
@@ -22,10 +31,7 @@ impl InputState {
         } else if chars > PASTE_COLLAPSE_CHARS {
             format!("{chars} chars")
         } else {
-            self.snapshot_for_undo();
-            self.content.text.insert_str(self.content.cursor, &text);
-            self.content.cursor += text.len();
-            self.content.undo_dirty = false;
+            self.insert_text(&text);
             return;
         };
         self.snapshot_for_undo();

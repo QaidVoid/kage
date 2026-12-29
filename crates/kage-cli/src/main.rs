@@ -71,6 +71,7 @@ mod mcp;
 mod mcp_auth;
 mod model_refresh;
 mod opener;
+mod packages;
 mod paths;
 mod permissions;
 mod plugin_cmd;
@@ -87,8 +88,7 @@ mod serve;
 #[cfg(unix)]
 mod shared_host;
 mod state;
-// The Stav caches and the converters an explicit migration runs;
-// rehearsal only until then.
+// The Stav caches and the converters an explicit migration runs.
 #[allow(dead_code)]
 mod stav_cache;
 mod title;
@@ -474,7 +474,7 @@ pub(crate) enum ModelsAction {
         source: Option<String>,
         /// Read the source as the published Stav artifact and write the
         /// Stav catalog cache, `models.cache.stav`, instead of the JSON
-        /// one. Hidden while the Stav paths are dormant.
+        /// one. Hidden while the loader reads the JSON cache.
         #[arg(long, hide = true)]
         stav: bool,
     },
@@ -1517,7 +1517,13 @@ fn run_print_mode(cli: Cli) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let skills = load_skills(&workdir, None);
+    let plugin_runtime = packages::print_runtime(&workdir);
+    let skills = load_skills(
+        &workdir,
+        plugin_runtime
+            .as_deref()
+            .map(|runtime| runtime as &dyn kage_plugin::session_plugins::SessionPlugins),
+    );
     let system_prompt =
         runtime_env::build_system_prompt(&cli.system, &workdir, &model, &skills, shell.as_deref());
 
@@ -1547,7 +1553,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
         None,
         prompt,
         writer,
-        None,
+        plugin_runtime,
         Some(mcp_manager),
         cli.json,
         cli.yolo,

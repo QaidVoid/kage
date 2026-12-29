@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use kage_core::config::Config;
 use kage_mcp::server::{INITIALIZE_TIMEOUT, REQUEST_TIMEOUT};
-use kage_plugin::package;
+use kage_plugin::{default_host_log, package};
 
 use crate::auth::{self, AuthStore};
 
@@ -659,7 +659,7 @@ fn usable_provider_ids(registry: &kage_provider::ProviderRegistry) -> String {
     ids.join(", ")
 }
 
-/// Reads every package in the plugins directory without running it.
+/// Checks every package in the plugins directory without running it.
 fn check_plugins(workdir: &Path) -> Check {
     let check = |status, body, hint: Option<&str>| Check {
         name: "plugins",
@@ -690,17 +690,23 @@ fn check_plugins(workdir: &Path) -> Check {
         }
     };
     let (on, off): (Vec<_>, Vec<_>) = found.iter().partition(|p| plugins.loads(&p.name));
-    let failed: Vec<String> = on
+    let failed: Vec<String> = crate::packages::sources(&dir, &plugins, &default_host_log())
         .iter()
-        .filter_map(|p| Some(format!("{}: {}", p.name, package::describe(&p.dir).err()?)))
+        .filter_map(|p| {
+            Some(format!(
+                "{}: {}",
+                p.name,
+                kage_plugin::host::check(p).err()?
+            ))
+        })
         .collect();
     if let Some(first) = failed.first() {
         let body = format!(
-            "{} readable, {} broken (first: {first})",
+            "{} ready, {} not loaded (first: {first})",
             on.len() - failed.len(),
             failed.len()
         );
-        let hint = "fix or remove the broken package; it does not load";
+        let hint = "grant what a package needs with `kage plugin grant`, or fix or remove it";
         return check(Status::Warn, body, Some(hint));
     }
     let disabled = if off.is_empty() {

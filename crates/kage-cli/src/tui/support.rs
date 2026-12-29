@@ -236,9 +236,8 @@ pub(crate) fn external_agent_items(
 }
 
 /// Point the TUI's block registry at the Stav projections one snapshot
-/// computed, replacing any earlier registrations. Stav packages drive
-/// rehearsal only until the live host wires a projection snapshot, so
-/// nothing calls this yet.
+/// computed, replacing any earlier registrations. Nothing calls this until the
+/// host sends projections to its clients.
 #[allow(dead_code)]
 pub(crate) fn register_block_projections(
     projections: &[Arc<kage_plugin::projections::StavProjection>],

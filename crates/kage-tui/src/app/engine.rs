@@ -62,7 +62,7 @@ impl App {
         if let Event::Host(HostEvent::Undone { prompt }) = &envelope.event {
             let note = match prompt {
                 Some(prompt) => {
-                    self.restore_prompt_into_draft(self.focus, prompt.clone());
+                    self.restore_prompt_into_editor(prompt.clone());
                     "rewound: the prompt is back in the editor"
                 }
                 None => "rewound",
@@ -91,15 +91,6 @@ impl App {
             self.compacting = None;
             return;
         }
-        if let Event::Host(
-            HostEvent::SessionChanged { .. }
-            | HostEvent::TitleChanged { .. }
-            | HostEvent::RunEnded { .. }
-            | HostEvent::AgentSpawned { .. },
-        ) = &envelope.event
-        {
-            self.plugin_sessions_stale = true;
-        }
         if let Event::Host(HostEvent::SessionChanged { .. }) = &envelope.event
             && self.agents.get(envelope.session).is_none()
             && self.active_session != Some(envelope.session)
@@ -111,11 +102,7 @@ impl App {
         }
         let main = *self.active_session.get_or_insert(envelope.session);
         if envelope.session != main {
-            let read_only = self.focused_read_only();
             if self.agents.apply(&envelope) && self.agents.root_of(envelope.session) == main {
-                if read_only != self.focused_read_only() {
-                    self.discard_native_input();
-                }
                 self.apply_agent_envelope(envelope);
             }
             return;
@@ -215,21 +202,19 @@ impl App {
         content: Vec<Content>,
     ) {
         if session == self.focus {
-            self.invalidate_draft_bindings();
-            Self::restore_prompt_into_editor(&mut self.input, content);
+            self.restore_prompt_into_editor(content);
             return;
         }
         let target = self.drafts.remove(&session).unwrap_or_default();
-        let mut background = crate::input::InputState::new();
-        background.swap_draft(target);
-        Self::restore_prompt_into_editor(&mut background, content);
-        let restored = background.swap_draft(Draft::default());
+        let current = self.input.swap_draft(target);
+        self.restore_prompt_into_editor(content);
+        let restored = self.input.swap_draft(current);
         self.drafts.insert(session, restored);
     }
 
     /// Put a prompt's text and images back into the editor, above any
     /// draft: the recall and undo paths share this.
-    fn restore_prompt_into_editor(input: &mut crate::input::InputState, content: Vec<Content>) {
+    fn restore_prompt_into_editor(&mut self, content: Vec<Content>) {
         let mut text = String::new();
         for item in content {
             match item {
@@ -245,7 +230,7 @@ impl App {
                         MediaSource::Blob { size, .. } => usize::try_from(*size).unwrap_or(0),
                         MediaSource::Url { .. } => 0,
                     };
-                    input.attach_image(crate::image::AttachedImage {
+                    self.input.attach_image(crate::image::AttachedImage {
                         source,
                         mime,
                         label: "recall".to_owned(),
@@ -256,12 +241,12 @@ impl App {
             }
         }
         if !text.is_empty() {
-            let above = if input.text().is_empty() {
+            let above = if self.input.text().is_empty() {
                 text
             } else {
                 format!("{text}\n\n")
             };
-            input.splice(0, 0, &above);
+            self.input.splice(0, 0, &above);
         }
     }
 
@@ -741,7 +726,6 @@ impl App {
     /// carry over: the search, the mouse selection and drag anchor,
     /// the context menu and the completion popup.
     pub(crate) fn reset_session_ui(&mut self) {
-        self.discard_native_input();
         self.search_line = None;
         self.search_origin = None;
         self.search_pattern = None;
@@ -968,7 +952,6 @@ impl App {
         if let Some(notice) = panel.parse_notice() {
             self.toast(NoticeLevel::Warning, format!("{}: {notice}", approval.tool));
         }
-        self.invalidate_draft_bindings();
         self.approval_panel = Some(panel);
         self.pending_permission = Some(approval);
         true

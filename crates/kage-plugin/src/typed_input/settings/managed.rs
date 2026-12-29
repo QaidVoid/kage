@@ -146,7 +146,7 @@ impl Patch {
         if edits.len() > syntax::TOKENS {
             return Err(Error::Managed);
         }
-        let mut buffer = [0; syntax::FILE_BYTES];
+        let mut buffer = vec![0; syntax::FILE_BYTES];
         let mut remaining = &mut buffer[..];
         for edit in edits {
             for segment in edit.path {

@@ -13,21 +13,22 @@ use kage_core::config::KeybindingsConfig;
 use kage_core::{Content, LoopEvent, Message, ToolOutput, sync::lock};
 use kage_loop::{CompactionPrep, Hooks, StreamRequest, TurnSummary};
 use kage_plugin::{
-    LogLevel, PluginRuntime, SharedHostLog, SharedOptions, session_plugins::SessionPlugins,
-    slots::default_specs,
+    LogLevel, PackageSource, PluginRuntime, SharedHostLog, SharedOptions,
+    session_plugins::SessionPlugins, slots::default_specs,
 };
 use serde_json::json;
 
 /// Build a runtime over the `[keybindings]` table and `options`, the
-/// store seeded from the same config. `sink` receives plugin output and
-/// each keybinding that does not apply, so nothing is written to stderr
-/// while the TUI owns the screen. Themes resolve against the bundled set
+/// store seeded from the same config, and load `packages` into it.
+/// `sink` receives plugin output and each keybinding that does not
+/// apply, so nothing is written to stderr while the TUI owns the screen. Themes resolve against the bundled set
 /// and the user themes dir, which also provide the base highlight
 /// groups. `default` resolves through the `theme_dark` and `theme_light`
 /// options.
 pub(crate) fn setup_user_runtime(
     keybindings: KeybindingsConfig,
     options: SharedOptions,
+    packages: Vec<PackageSource>,
     sink: SharedHostLog,
 ) -> Arc<PluginRuntime> {
     let themes = kage_tui::theme::Themes::new(crate::themes_dir().ok());
@@ -36,7 +37,13 @@ pub(crate) fn setup_user_runtime(
         reason = "any bits of the hash pick a tip"
     )]
     let tip = RandomState::new().hash_one(()) as usize;
-    let runtime = PluginRuntime::builder()
+    let mut runtime = PluginRuntime::builder();
+    if !packages.is_empty() {
+        runtime = runtime
+            .registry(crate::packages::base_registry())
+            .packages(packages);
+    }
+    let runtime = runtime
         .sink(sink)
         .keybindings(keybindings)
         .options(Arc::clone(&options))
@@ -381,11 +388,12 @@ mod tests {
     use super::*;
 
     fn send(rt: &PluginRuntime, text: &str) {
-        rt.queue_message(PendingMessage {
+        let message = PendingMessage {
             text: text.to_owned(),
             trigger_turn: false,
             deliver_as: PendingRole::User,
-        });
+        };
+        lock(&rt.shared_pending_messages()).push((None, message));
     }
 
     fn text(text: &str) -> Vec<Content> {
@@ -427,6 +435,7 @@ mod tests {
         setup_user_runtime(
             keys,
             SharedOptions::default(),
+            Vec::new(),
             kage_tui::hostlog::notification_host_log(toasts.clone()),
         );
         assert!(!lock(&toasts).history.is_empty());

@@ -33,7 +33,6 @@ use std::time::{Duration, Instant};
 use kage_core::display::{Details, VERSION};
 use kage_core::sync::lock;
 use serde_json::Value;
-use stav::CancelToken;
 
 use crate::registry::Provenance;
 use crate::typed_input::extension::Prepared;
@@ -42,12 +41,15 @@ use crate::typed_input::extension::Prepared;
 /// without it.
 const COLD_WAIT: Duration = Duration::from_millis(50);
 
-/// Longest one projection evaluation may run, taken from the shared
-/// bounded worker budget.
-#[must_use]
-pub fn evaluation_budget() -> Duration {
-    crate::hooks::dispatch_budget()
-}
+/// Longest one projection may run.
+pub const EVALUATION_BUDGET: Duration = Duration::from_millis(250);
+
+/// The longest payload a projection receives. A block with more draws
+/// with its built-in body.
+pub const PAYLOAD_BYTES: usize = 1024 * 1024;
+
+/// The longest frame a projection returns.
+pub const FRAME_BYTES: usize = 1024 * 1024;
 
 /// One projection declaration of a package.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -717,7 +719,7 @@ impl StavProjection {
 
     /// How many package evaluations this snapshot has served. The
     /// paint path never raises it: paint reads retained output and
-    /// re-checks it, so a rehearsal or a test can pin the count while
+    /// re-checks it, so a test can pin the count while
     /// it paints.
     #[must_use]
     pub fn evaluation_count(&self) -> u64 {
@@ -738,11 +740,13 @@ impl StavProjection {
 /// handler under the shared evaluation budget, and the typed output is
 /// decoded once. Every fault is a retained failure, never a panic.
 fn evaluate(package: &Prepared, handler: &str, payload: &str) -> ProjectionFrame {
-    let deadline = Instant::now() + evaluation_budget();
-    let cancel = CancelToken::new();
-    match package.call_projection(handler, payload, deadline, &cancel) {
-        Ok(text) => decode_frame(&text),
-        Err(_) => ProjectionFrame::Failed,
+    if payload.len() > PAYLOAD_BYTES {
+        return ProjectionFrame::Failed;
+    }
+    let deadline = Instant::now() + EVALUATION_BUDGET;
+    match package.call(handler, stav::Value::Str(payload.to_owned()), deadline) {
+        Ok(stav::Value::Str(text)) if text.len() <= FRAME_BYTES => decode_frame(&text),
+        _ => ProjectionFrame::Failed,
     }
 }
 

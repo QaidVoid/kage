@@ -32,8 +32,6 @@ pub(crate) mod component_catalog;
 pub(crate) mod composition;
 mod cost;
 mod edit_image_tool;
-#[cfg(test)]
-mod hook_rehearsal;
 mod image_tool;
 pub(crate) mod images;
 mod mailbox_tool;
@@ -44,16 +42,11 @@ mod plan_tool;
 mod plugin_tools;
 mod question_tool;
 mod recorder;
-/// Rehearsal serving of the dormant registry. Nothing at startup reads
-/// it, so it compiles for tests only until a later task cuts over.
-#[cfg(test)]
-mod rehearsal;
 mod runner;
+pub(crate) mod session_effects;
 mod sessions;
 mod shell;
 mod speech_tool;
-#[cfg(test)]
-mod stav_sessions;
 mod swarm_tool;
 #[cfg(test)]
 pub(crate) mod test_plugins;
@@ -404,30 +397,13 @@ enum Input {
     /// Test-only: report the batch id of the cached fork snapshot.
     #[cfg(test)]
     ForkSnapshot(crossbeam_channel::Sender<Option<ToolCallId>>),
-    /// Test-only: perform one batch of Stav session write effects on a
-    /// live session and reply with one outcome per action, in order.
-    #[cfg(test)]
-    PerformSessionEffects {
-        session: Option<SessionId>,
-        package: String,
-        actions: Vec<kage_plugin::stav_sessions::SessionAction>,
-        reply: crossbeam_channel::Sender<Vec<kage_plugin::stav_sessions::SessionOutcome>>,
-    },
-    /// Test-only: perform one batch of Stav session read effects on a
-    /// live session and reply with the JSON per action, in order.
-    #[cfg(test)]
-    ReadSessionEffects {
-        session: Option<SessionId>,
-        package: String,
-        actions: Vec<kage_plugin::stav_sessions::SessionAction>,
-        reply: crossbeam_channel::Sender<Vec<Result<String, String>>>,
+    /// Perform one package effect on a session.
+    SessionEffect {
+        session: SessionId,
+        action: kage_plugin::session_effects::SessionAction,
+        reply: crossbeam_channel::Sender<Result<String, String>>,
     },
 }
-
-/// Test-only: how long a caller waits for the engine to answer one
-/// Stav session effect batch before declaring the round trip stalled.
-#[cfg(test)]
-const STAV_EFFECT_REPLY_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// One verified resume target, from its session marker.
 pub(super) struct ResumeChild {
@@ -553,6 +529,11 @@ impl Engine {
         self.commander.send(command);
     }
 
+    /// Show a warning in a session, on every client that has it open.
+    pub(crate) fn warn(&self, id: SessionId, text: String) {
+        notice(&self.bus, id, NoticeLevel::Warning, text);
+    }
+
     /// Enqueues steering only while this announced child lifetime is live.
     /// The caller must release the event bus before waiting for acceptance.
     pub(crate) fn steer_child(
@@ -613,46 +594,6 @@ impl Engine {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let _ = self.commander.0.send(Input::HostedSessions(tx));
         rx
-    }
-
-    /// Test-only: perform a batch of Stav session write effects on a
-    /// live session, one outcome per action, in order.
-    #[cfg(test)]
-    pub(crate) fn perform_session_effects(
-        &self,
-        session: Option<SessionId>,
-        package: &str,
-        actions: &[kage_plugin::stav_sessions::SessionAction],
-    ) -> Vec<kage_plugin::stav_sessions::SessionOutcome> {
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        let _ = self.commander.0.send(Input::PerformSessionEffects {
-            session,
-            package: package.to_owned(),
-            actions: actions.to_vec(),
-            reply: tx,
-        });
-        rx.recv_timeout(STAV_EFFECT_REPLY_BUDGET)
-            .expect("engine stalled on a session effect batch")
-    }
-
-    /// Test-only: perform a batch of Stav session read effects on a
-    /// live session, one JSON document per action, in order.
-    #[cfg(test)]
-    pub(crate) fn read_session_effects(
-        &self,
-        session: Option<SessionId>,
-        package: &str,
-        actions: &[kage_plugin::stav_sessions::SessionAction],
-    ) -> Vec<Result<String, String>> {
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        let _ = self.commander.0.send(Input::ReadSessionEffects {
-            session,
-            package: package.to_owned(),
-            actions: actions.to_vec(),
-            reply: tx,
-        });
-        rx.recv_timeout(STAV_EFFECT_REPLY_BUDGET)
-            .expect("engine stalled on a session read batch")
     }
 
     /// Cancel every run and wait for the engine to stop.
@@ -718,9 +659,9 @@ struct Session {
     /// Messages to add to history once the session is idle, such as
     /// shell output that arrived while a run was in flight.
     pending_history: Vec<Message>,
-    /// Custom entries to append once the recorder is back, so a swarm
-    /// mode toggle during a run is still persisted.
-    pending_entries: Vec<kage_session::Custom>,
+    /// Entries to append once the recorder is back, so a mode toggle or
+    /// a package's entry during a run is still persisted.
+    pending_entries: Vec<kage_session::SessionEntry>,
     /// The user shell commands still running, by command line.
     shells: Vec<String>,
     /// Program shell commands run with (`[shell] program`).
@@ -909,10 +850,12 @@ impl Dispatcher {
                 Input::ForkSnapshot(reply) => {
                     let _ = reply.send(self.fork_snapshot.as_ref().map(|(batch, _)| batch.clone()));
                 }
-                #[cfg(test)]
-                input
-                @ (Input::PerformSessionEffects { .. } | Input::ReadSessionEffects { .. }) => {
-                    self.answer_session_effects(&input);
+                Input::SessionEffect {
+                    session,
+                    action,
+                    reply,
+                } => {
+                    let _ = reply.send(self.session_effect(session, &action));
                 }
                 Input::McpDone(done) => self.mcp_done(*done),
                 Input::SyncMcp { id, servers } => self.sync_mcp(id, servers),
@@ -2726,20 +2669,18 @@ fn append_history(
     }
 }
 
-/// Append the swarm mode markers that queued while the session was
-/// busy. Callers hold the recorder.
+/// Append the entries that queued while the session was busy. Callers hold the recorder.
 fn flush_entries(
     bus: &Bus,
     id: SessionId,
     recorder: Option<&mut Recorder>,
-    entries: impl IntoIterator<Item = kage_session::Custom>,
+    entries: impl IntoIterator<Item = kage_session::SessionEntry>,
 ) {
     let Some(recorder) = recorder else {
         return;
     };
     for entry in entries {
-        let append = recorder.append(&kage_session::SessionEntry::Custom(entry));
-        if let Err(err) = append {
+        if let Err(err) = recorder.append(&entry) {
             notice(
                 bus,
                 id,
@@ -2750,25 +2691,22 @@ fn flush_entries(
     }
 }
 
-/// Move the messages that arrived while `session` was busy into its
-/// history, once it is idle.
 /// Persist a session mode toggle as a `kind` custom entry: now when
 /// the recorder is idle, else once the run hands it back.
 fn record_mode(bus: &Bus, id: SessionId, session: &mut Session, kind: &str, on: bool) {
-    let entry = kage_session::Custom {
+    let entry = kage_session::SessionEntry::Custom(kage_session::Custom {
         id: kage_session::EntryId::new(),
         ts: chrono::Utc::now(),
         kind: kind.to_owned(),
         data: serde_json::json!({ "on": on }),
-    };
+    });
     match session
         .idle
         .as_mut()
         .and_then(|idle| idle.recorder.as_mut())
     {
         Some(recorder) => {
-            let append = recorder.append(&kage_session::SessionEntry::Custom(entry));
-            if let Err(err) = append {
+            if let Err(err) = recorder.append(&entry) {
                 notice(
                     bus,
                     id,
@@ -2781,6 +2719,8 @@ fn record_mode(bus: &Bus, id: SessionId, session: &mut Session, kind: &str, on: 
     }
 }
 
+/// Move the messages that arrived while `session` was busy into its
+/// history, once it is idle.
 fn flush_pending(bus: &Bus, id: SessionId, session: &mut Session) {
     if let Some(Idle { cx, recorder }) = session.idle.as_mut() {
         append_history(

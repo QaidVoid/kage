@@ -12,9 +12,8 @@
 //! the JSON loaders use today, and carries its validator field (the
 //! `models_url` or nothing) inside the document instead of beside it.
 //!
-//! Every path here is dormant: the loaders and the refresh paths stay
-//! on the JSON caches, and the converted caches are written only by an
-//! explicit migration or a rehearsal run.
+//! The loaders and the refresh paths still read the JSON caches. Only an
+//! explicit migration writes the converted ones.
 //!
 //! The read is strict. Any decode failure fails the whole read with a
 //! located error; no model is ever skipped, and a field the schema

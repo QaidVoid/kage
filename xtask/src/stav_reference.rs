@@ -1,4 +1,4 @@
-//! Reproduce the dormant Stav compiler references without opening any package.
+//! Reproduce the Stav compiler references without opening any package.
 
 use std::fs;
 use std::io::{self, Read as _};

@@ -1,7 +1,3 @@
-//! Tests for the registry schema, the layering checks and the
-//! rehearsal lookups. Views and dispatch live with the rehearsal host
-//! in kage-cli; everything here is registry mechanics.
-
 use super::*;
 
 fn arg(name: &str, kind: ArgKind) -> ArgSpec {
@@ -19,7 +15,6 @@ fn command(name: &str, args: Vec<ArgSpec>) -> CommandDecl {
         description: format!("the {name} command"),
         aliases: Vec::new(),
         args,
-        availability: Availability::always(),
     }
 }
 
@@ -29,7 +24,6 @@ fn binding(lhs: &str, rhs: RhsDecl) -> BindingDecl {
         mode: Mode::Global,
         client: ClientScope::Both,
         rhs,
-        availability: Availability::always(),
     }
 }
 
@@ -38,7 +32,6 @@ fn package(owner: &str, bindings: Vec<BindingDecl>) -> PackageDeclarations {
         owner: owner.to_owned(),
         commands: Vec::new(),
         bindings,
-        observers: Vec::new(),
     }
 }
 
@@ -120,7 +113,6 @@ fn a_local_command_rhs_resolves_to_the_package() {
         owner: "acme".to_owned(),
         commands: vec![command("summarize", Vec::new())],
         bindings: vec![binding("<C-g>s", RhsDecl::Command("summarize".to_owned()))],
-        observers: Vec::new(),
     };
     assert!(
         Registry::builtin()
@@ -210,7 +202,6 @@ fn a_choice_argument_without_values_is_refused() {
             }],
         )],
         bindings: Vec::new(),
-        observers: Vec::new(),
     };
     assert_eq!(
         Registry::builtin().check_package(&declarations, DEFAULT_LEADER),
@@ -283,42 +274,6 @@ fn two_removals_of_one_key_in_one_layer_are_refused_with_provenance() {
     assert_eq!(owner, "acme");
     assert_eq!(earlier, "<C-g>x");
     assert!(error.to_string().contains("twice"));
-}
-
-#[test]
-fn two_removals_of_one_observer_in_one_layer_are_refused() {
-    let attach = PackageDeclarations {
-        owner: "acme".to_owned(),
-        commands: Vec::new(),
-        bindings: Vec::new(),
-        observers: vec![ObserverDecl {
-            name: "watch".to_owned(),
-            handler: Some("acme.watch".to_owned()),
-            condition: Availability::always(),
-            remove: false,
-        }],
-    };
-    let mut registry = Registry::builtin();
-    registry.merge_package(&attach, 1, DEFAULT_LEADER).unwrap();
-    let removal = |name: &str| ObserverDecl {
-        name: name.to_owned(),
-        handler: None,
-        condition: Availability::always(),
-        remove: true,
-    };
-    let declarations = PackageDeclarations {
-        owner: "beta".to_owned(),
-        commands: Vec::new(),
-        bindings: Vec::new(),
-        observers: vec![removal("acme.watch"), removal("acme.watch")],
-    };
-    assert_eq!(
-        registry.check_package(&declarations, DEFAULT_LEADER),
-        Err(CheckError::DuplicateObserverRemoval {
-            id: "acme.watch".to_owned(),
-            owner: "beta".to_owned(),
-        })
-    );
 }
 
 #[test]
@@ -439,74 +394,6 @@ fn a_later_layer_removes_an_earlier_layers_binding() {
 }
 
 #[test]
-fn an_observer_needs_a_handler_and_a_removal_needs_a_target() {
-    let missing = PackageDeclarations {
-        owner: "acme".to_owned(),
-        commands: Vec::new(),
-        bindings: Vec::new(),
-        observers: vec![ObserverDecl {
-            name: "watch".to_owned(),
-            handler: None,
-            condition: Availability::always(),
-            remove: false,
-        }],
-    };
-    assert_eq!(
-        Registry::builtin().check_package(&missing, DEFAULT_LEADER),
-        Err(CheckError::ObserverWithoutHandler {
-            name: "watch".to_owned(),
-            owner: "acme".to_owned(),
-        })
-    );
-    let removal = PackageDeclarations {
-        owner: "acme".to_owned(),
-        commands: Vec::new(),
-        bindings: Vec::new(),
-        observers: vec![ObserverDecl {
-            name: "watch".to_owned(),
-            handler: None,
-            condition: Availability::always(),
-            remove: true,
-        }],
-    };
-    assert_eq!(
-        Registry::builtin().check_package(&removal, DEFAULT_LEADER),
-        Err(CheckError::RemoveObserverMissing {
-            id: "watch".to_owned(),
-        })
-    );
-}
-
-#[test]
-fn a_later_layer_removes_an_earlier_layers_observer() {
-    let attach = |owner: &str| PackageDeclarations {
-        owner: owner.to_owned(),
-        commands: Vec::new(),
-        bindings: Vec::new(),
-        observers: vec![ObserverDecl {
-            name: "watch".to_owned(),
-            handler: Some(format!("{owner}.watch")),
-            condition: Availability::always(),
-            remove: false,
-        }],
-    };
-    let mut registry = merged(&attach("acme"));
-    let removal = PackageDeclarations {
-        owner: "beta".to_owned(),
-        commands: Vec::new(),
-        bindings: Vec::new(),
-        observers: vec![ObserverDecl {
-            name: "acme.watch".to_owned(),
-            handler: None,
-            condition: Availability::always(),
-            remove: true,
-        }],
-    };
-    registry.merge_package(&removal, 2, DEFAULT_LEADER).unwrap();
-    assert!(registry.observers().next().is_none());
-}
-
-#[test]
 fn a_reload_drops_the_earlier_entries_the_new_layer_omits() {
     let first = PackageDeclarations {
         owner: "acme".to_owned(),
@@ -518,14 +405,12 @@ fn a_reload_drops_the_earlier_entries_the_new_layer_omits() {
             binding("<C-g>s", RhsDecl::Command("summarize".to_owned())),
             binding("<C-g>t", RhsDecl::Command("status".to_owned())),
         ],
-        observers: Vec::new(),
     };
     let beta = package("beta", vec![binding("<C-g>b", RhsDecl::Nop)]);
     let reload = PackageDeclarations {
         owner: "acme".to_owned(),
         commands: vec![command("summarize", Vec::new())],
         bindings: vec![binding("<C-g>s", RhsDecl::Command("summarize".to_owned()))],
-        observers: Vec::new(),
     };
     let mut registry = Registry::builtin();
     registry.merge_package(&first, 1, DEFAULT_LEADER).unwrap();
@@ -567,10 +452,8 @@ fn resolve_command_finds_ids_and_aliases() {
             description: "summarize".to_owned(),
             aliases: vec!["sum".to_owned()],
             args: Vec::new(),
-            availability: Availability::always(),
         }],
         bindings: Vec::new(),
-        observers: Vec::new(),
     };
     registry
         .merge_package(&declarations, 1, DEFAULT_LEADER)
@@ -592,13 +475,11 @@ fn two_commands_sharing_an_alias_in_one_layer_are_refused_with_provenance() {
         description: format!("the {name} command"),
         aliases: vec![alias.to_owned()],
         args: Vec::new(),
-        availability: Availability::always(),
     };
     let declarations = PackageDeclarations {
         owner: "acme".to_owned(),
         commands: vec![named("summarize", "sum"), named("status", "sum")],
         bindings: Vec::new(),
-        observers: Vec::new(),
     };
     let error = Registry::builtin()
         .check_package(&declarations, DEFAULT_LEADER)
@@ -623,13 +504,11 @@ fn an_alias_from_a_later_layer_wins_over_an_earlier_one() {
         description: format!("the {name} command"),
         aliases: vec!["sum".to_owned()],
         args: Vec::new(),
-        availability: Availability::always(),
     };
     let layer = |owner: &str, name: &str| PackageDeclarations {
         owner: owner.to_owned(),
         commands: vec![named(name)],
         bindings: Vec::new(),
-        observers: Vec::new(),
     };
     let mut registry = Registry::builtin();
     registry
@@ -659,7 +538,6 @@ fn resolve_key_routes_to_command_action_and_nop() {
             ),
             binding("<C-g>n", RhsDecl::Nop),
         ],
-        observers: Vec::new(),
     };
     let registry = merged(&declarations);
     let route = |lhs: &str| -> Option<RhsTarget> {
@@ -719,7 +597,6 @@ fn an_exact_client_scope_wins_over_both() {
                 ..binding("<C-g>g", RhsDecl::Nop)
             },
         ],
-        observers: Vec::new(),
     };
     let registry = merged(&declarations);
     let keys = parse_keys("<C-g>g", DEFAULT_LEADER).unwrap();
@@ -731,18 +608,6 @@ fn an_exact_client_scope_wins_over_both() {
         .binding(Mode::Global, Client::Desktop, &keys)
         .unwrap();
     assert_eq!(desktop.key.client, ClientScope::Desktop);
-}
-
-#[test]
-fn availability_gates_on_the_fact_answers() {
-    let condition = Availability::new([Fact::RunIdle, Fact::PlanOff]);
-    assert!(condition.holds(|fact| fact != Fact::RunBusy));
-    assert!(!condition.holds(|fact| fact != Fact::PlanOff));
-    assert!(Availability::always().holds(|_| false));
-    assert_eq!(
-        Availability::new([Fact::RunIdle, Fact::RunIdle]).facts(),
-        &[Fact::RunIdle]
-    );
 }
 
 #[test]
@@ -871,10 +736,8 @@ fn values_on_a_non_choice_argument_are_refused() {
                 values: vec!["brief".to_owned()],
                 optional: true,
             }],
-            availability: Availability::always(),
         }],
         bindings: Vec::new(),
-        observers: Vec::new(),
     };
     let error = Registry::builtin()
         .check_package(&declarations, DEFAULT_LEADER)
@@ -883,16 +746,4 @@ fn values_on_a_non_choice_argument_are_refused() {
         panic!("expected a values-outside-choice error, got {error}");
     };
     assert_eq!(arg, "style");
-}
-
-#[test]
-fn only_user_keys_reach_observers() {
-    assert!(KeySource::User.delivers());
-    for source in [
-        KeySource::ApprovalPrompt,
-        KeySource::RecoveryShell,
-        KeySource::Confidential,
-    ] {
-        assert!(!source.delivers(), "{source:?}");
-    }
 }

@@ -8,8 +8,8 @@ The packages live in
 also where you add your own.
 
 The commands on this page manage the plugins directory and your config.
-kage does not load the installed packages into a session yet (see
-[plugins](/plugins/)).
+An installed package runs in the next session you open, once you granted
+the capabilities it asks for.
 
 ## finding a package
 

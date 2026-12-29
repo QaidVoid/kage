@@ -25,7 +25,7 @@ use serde_json::json;
 /// the observed worst batch because CI runners and allocators differ.
 const PAINT_BATCH_BUDGET: Duration = Duration::from_micros(600);
 
-/// Peak resident memory (`VmHWM`) ceiling for the whole rehearsal:
+/// Peak resident memory (`VmHWM`) ceiling for the whole test:
 /// package check, merge, snapshot and the batches. Release runs
 /// measured a flat 7,832 KiB peak for this process, dominated by the
 /// test harness itself; the budget sits at four times the observed

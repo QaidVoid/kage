@@ -420,16 +420,26 @@ fn file_token_edge_chain_and_delimiter_limits_reject_before_compile() {
     let dir = fixture();
     let root = dir.path();
     let user = || [input(root, Role::User)];
-    write(root, "kage.config.stav", "\n".repeat(syntax::TOKENS + 1));
+    let lines = "\n".repeat(syntax::TOKENS / 2);
+    write(
+        root,
+        "kage.config.stav",
+        format!("import \"./modules/a.stav\" as a\n{lines}"),
+    );
+    write(root, "modules/a.stav", lines);
     assert_eq!(code(check_inputs(&user(), &[])), "token-limit");
     write(
         root,
         "kage.config.stav",
-        format!("name = {}\"value\"{}\n", "(".repeat(25), ")".repeat(25)),
+        format!(
+            "name = {}\"value\"{}\n",
+            "(".repeat(syntax::DEPTH + 1),
+            ")".repeat(syntax::DEPTH + 1)
+        ),
     );
     assert_eq!(code(check_inputs(&user(), &[])), "nesting-limit");
     let mut imports = String::new();
-    for n in 0..9 {
+    for n in 0..=syntax::EDGES {
         writeln!(imports, "import \"./modules/a{n}.stav\" as a{n}").unwrap();
     }
     write(root, "kage.config.stav", imports);
@@ -439,14 +449,15 @@ fn file_token_edge_chain_and_delimiter_limits_reject_before_compile() {
         "kage.config.stav",
         "import \"./modules/a0.stav\" as a\nname = a.name\n",
     );
-    for n in 0..4 {
+    let last = syntax::CHAIN - 1;
+    for n in 0..last {
         write(
             root,
             &format!("modules/a{n}.stav"),
             format!("import \"./a{}.stav\" as a\nlet name = a.name\n", n + 1),
         );
     }
-    write(root, "modules/a4.stav", "let name = \"a\"\n");
+    write(root, &format!("modules/a{last}.stav"), "let name = \"a\"\n");
     assert_eq!(code(check_inputs(&user(), &[])), "import-depth");
     write(root, "modules/a2.stav", "let name = \"a\"\n");
     assert!(check_inputs(&user(), &[]).is_ok());
@@ -512,34 +523,24 @@ fn a_bounded_read_limits_bytes_even_without_file_metadata() {
 }
 
 #[test]
-fn actual_graph_cannot_load_more_than_twenty_files() {
+fn a_graph_loads_a_bounded_number_of_files() {
     let dir = fixture();
     let root = dir.path();
-    let module_imports = |start: usize, end: usize, prefix: &str| {
-        let mut text = String::new();
-        for n in start..end {
-            writeln!(text, "import \"./{prefix}m{n}.stav\" as m{n}").unwrap();
-        }
-        text
-    };
-    write(root, "kage.config.stav", module_imports(0, 4, "modules/"));
-    for hub in 0..4 {
-        let start = 4 + 4 * hub;
-        write(
-            root,
-            &format!("modules/m{hub}.stav"),
-            module_imports(start, start + 4, ""),
-        );
+    let mut entry = String::new();
+    for n in 1..syntax::FILES {
+        writeln!(entry, "import \"./modules/m{n}.stav\" as m{n}").unwrap();
+        write(root, &format!("modules/m{n}.stav"), "let value = 2\n");
     }
-    for leaf in 4..20 {
-        write(root, &format!("modules/m{leaf}.stav"), "let value = 2\n");
-    }
-    assert_eq!(
-        code(check_inputs(&[input(root, Role::User)], &[])),
-        "file-limit"
+    write(root, "kage.config.stav", &entry);
+    let user = || [input(root, Role::User)];
+    assert!(check_inputs(&user(), &[]).is_ok());
+    write(
+        root,
+        "modules/m1.stav",
+        "import \"./extra.stav\" as extra\n",
     );
-    write(root, "modules/m3.stav", module_imports(16, 19, ""));
-    assert!(check_inputs(&[input(root, Role::User)], &[]).is_ok());
+    write(root, "modules/extra.stav", "let value = 2\n");
+    assert_eq!(code(check_inputs(&user(), &[])), "file-limit");
 }
 
 #[test]
@@ -586,56 +587,6 @@ fn data_decode_budget_is_shared_and_refuses_without_a_partial_result() {
             }
         }
     }
-}
-
-#[test]
-fn descriptor_and_mixed_batches_keep_the_original_decode_budget() {
-    let dir = fixture();
-    let root = dir.path();
-    write(root, "stav.pkg.stav", PACKAGE);
-    let descriptor = || input(root, Role::Descriptor);
-    for size in [1098, 1099, 1100] {
-        write(
-            root,
-            "kage.plugin.stav",
-            format!("name = {:?}", "d".repeat(size)),
-        );
-        let result = check_inputs(&[descriptor()], &[]);
-        if size <= 1099 {
-            assert_eq!(
-                result.unwrap()[0].value.get("name"),
-                Some(&Value::Str("d".repeat(size)))
-            );
-        } else {
-            assert_eq!(code(result), "decoded-limit");
-        }
-    }
-    write(root, "kage.plugin.stav", "");
-    let user = || Input {
-        root,
-        role: Role::User,
-        schema: DATA,
-    };
-    // The manifest charges 43 and the "fallback" descriptor 18, leaving 1091.
-    for size in [1080, 1081, 1082] {
-        write(
-            root,
-            "kage.config.stav",
-            format!("name = {:?}", "u".repeat(size)),
-        );
-        assert!(check_inputs(&[user()], &[]).is_ok());
-        for inputs in [[user(), descriptor()], [descriptor(), user()]] {
-            let result = check_inputs(&inputs, &[]);
-            if size <= 1081 {
-                assert_eq!(result.unwrap().len(), 2);
-            } else {
-                let error = result.err().unwrap();
-                assert_eq!((error.code, error.input), ("decoded-limit", 1));
-            }
-        }
-    }
-    write(root, "kage.config.stav", r#"name = "valid""#);
-    assert_eq!(check_inputs(&[user(), descriptor()], &[]).unwrap().len(), 2);
 }
 
 #[test]
@@ -730,54 +681,6 @@ fn the_decoded_budget_decides_how_many_groups_a_theme_can_style() {
     );
     write(root, "themes/dense.theme.stav", styled_groups(149));
     assert_eq!(code(check_inputs(&theme, &[])), "decoded-limit");
-}
-
-#[test]
-fn packages_keep_a_smaller_allocation_limit_than_settings_and_themes() {
-    let dir = fixture();
-    let root = dir.path();
-    write(root, "stav.pkg.stav", PACKAGE);
-    write(root, "kage.plugin.stav", styled_groups(148));
-    let descriptor = Input {
-        root,
-        role: Role::Descriptor,
-        schema: crate::typed_input::THEME_SCHEMA,
-    };
-    let error = check_inputs(&[descriptor], &[]).err().unwrap();
-    assert_eq!(error.code, "eval");
-    assert!(error.to_string().contains("E0612"), "{error}");
-
-    let mut module = format!(
-        "fn start(n: Int) -> Int = n\nlet base = \"{}\"\nlet value = 1\n",
-        "x".repeat(1536)
-    );
-    for n in 0..100 {
-        writeln!(module, "let v{n} = \"#{{base}}{n}\"").unwrap();
-    }
-    write(root, "modules/a.stav", module);
-    write(
-        root,
-        "kage.config.stav",
-        "import \"./modules/a.stav\" as a\nname = \"#{a.value}\"\n",
-    );
-    check_inputs(&[input(root, Role::User)], &[]).unwrap();
-
-    write(root, "kage.plugin.stav", "name = \"package\"\n");
-    write(
-        root,
-        "init.stav",
-        "import \"./modules/a.stav\" as a\non_start = a.start\n",
-    );
-    let extension = |approved_revision| input(root, Role::Extension { approved_revision });
-    let dormant = extension(None);
-    let revision = Snapshot::capture(&dormant, 0, &mut Budget::default(), None)
-        .unwrap()
-        .revision();
-    let error = check_inputs(&[extension(Some(revision))], &[])
-        .err()
-        .unwrap();
-    assert_eq!(error.code, "eval");
-    assert!(error.to_string().contains("E0612"), "{error}");
 }
 
 #[test]

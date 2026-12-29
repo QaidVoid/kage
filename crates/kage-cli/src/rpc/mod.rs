@@ -55,7 +55,7 @@ mod options;
 mod plugin_files;
 mod plugin_registry;
 pub(crate) mod probe;
-mod projects;
+pub(crate) mod projects;
 mod registry;
 mod rewind;
 mod sessions;
@@ -90,7 +90,7 @@ use kage_acp::acp::{
     SetSessionConfigOptionResponse, ShellRequest, StopReason, Supported, SwarmResumeRequest,
     SwarmResumeResponse, ThemesRequest, ThemesResult, WithdrawRequest,
 };
-use kage_acp::acp::{UiAttachRequest, UiSnapshot};
+use kage_acp::acp::{UiAttachRequest, UiCommandRequest, UiOutput, UiSnapshot};
 use kage_acp::agent::{Agent, AgentPeer, OpenReceipt, OpenResult, PromptContext};
 use kage_core::config::{Config, McpServer as McpSpec, PluginsConfig};
 use kage_core::environment::Environment;
@@ -1630,6 +1630,34 @@ impl Agent for CliAcpAgent {
         ui_watch.stop.store(true, Ordering::SeqCst);
         ui_watch.stop = stop;
         Ok(snapshot)
+    }
+
+    /// Runs a package command for the client. A command that fails
+    /// answers with the error to show, not as a failed request.
+    fn ui_command(&self, req: UiCommandRequest) -> Result<UiOutput, RpcError> {
+        let (runtime, session) = match req.session_id.as_deref() {
+            Some(session) => {
+                let id = self.engine_id(session)?;
+                (self.host.session_runtime(id), Some(id))
+            }
+            None => (self.host.project(Path::new(&req.cwd)), None),
+        };
+        let packages = runtime.as_deref().and_then(|runtime| runtime.packages());
+        let Some(packages) = packages else {
+            return Err(RpcError::new(-32602, "no packages are loaded"));
+        };
+        Ok(match packages.command(&req.name, &req.args, session) {
+            Ok(reply) => UiOutput {
+                text: reply.shown,
+                insert: reply.inserted,
+                is_error: false,
+            },
+            Err(text) => UiOutput {
+                text,
+                is_error: true,
+                ..UiOutput::default()
+            },
+        })
     }
 
     fn mcp_restart(&self, req: McpRestartRequest) -> Result<serde_json::Value, RpcError> {

@@ -527,14 +527,6 @@ pub enum Rhs {
     },
     /// Run a command line through the command executor.
     Command(String),
-    /// Inert checked command identity. Never interpret this as a command
-    /// line. The host still needs a current owner, grant and user gesture.
-    Extension {
-        /// Fully qualified ID from the immutable registration.
-        id: String,
-        /// Exact package revision to recheck on invocation.
-        revision: [u8; 32],
-    },
     /// Swallow the key.
     Nop,
 }
@@ -692,8 +684,7 @@ impl Keymap {
     }
 
     /// The table as plain data, in [`Self::entries`] order, for a client
-    /// that keeps its own copy. The legacy projection cannot invoke checked
-    /// extensions. Reserve their keys as inert mappings until negotiation.
+    /// that keeps its own copy.
     #[must_use]
     pub fn to_data(&self) -> Vec<MappingData> {
         self.entries()
@@ -707,7 +698,7 @@ impl Keymap {
                         arg: *arg,
                     },
                     Rhs::Command(line) => RhsData::Command { line: line.clone() },
-                    Rhs::Nop | Rhs::Extension { .. } => RhsData::Nop,
+                    Rhs::Nop => RhsData::Nop,
                 },
                 desc: entry.mapping.desc.clone(),
                 group: entry.mapping.group.clone(),

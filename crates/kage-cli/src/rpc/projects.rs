@@ -12,13 +12,16 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use kage_core::config::{Config, KeybindingsConfig};
 use kage_core::options::OptionStore;
 use kage_core::sync::lock;
 use kage_plugin::{LogLevel, PluginRuntime, SharedHostLog, default_host_log};
+
+use crate::engine::Commander;
+use crate::engine::session_effects::EngineSessions;
 
 /// How long a runtime no session holds is kept.
 const GRACE: Duration = Duration::from_secs(60);
@@ -45,6 +48,8 @@ pub(super) struct Projects {
     /// once load its plugins once.
     loading: Mutex<()>,
     sink: SharedHostLog,
+    /// The engine whose sessions packages act on.
+    engine: OnceLock<Commander>,
     load: Loader,
     fingerprint: fn(&Path) -> u64,
     /// Whether the project at a workdir has anything to load.
@@ -62,6 +67,7 @@ impl Projects {
     pub(super) fn with_log(sink: SharedHostLog) -> Self {
         Self {
             sink,
+            engine: OnceLock::new(),
             entries: Mutex::default(),
             loading: Mutex::default(),
             load,
@@ -106,6 +112,9 @@ impl Projects {
             return None;
         }
         let runtime = (self.load)(&key, &self.sink);
+        if let (Some(packages), Some(engine)) = (runtime.packages(), self.engine.get()) {
+            packages.attach_sessions(Box::new(EngineSessions(engine.clone())));
+        }
         lock(&self.entries).insert(
             key,
             Entry {
@@ -116,6 +125,11 @@ impl Projects {
             },
         );
         Some(runtime)
+    }
+
+    /// Let packages act on the sessions of `engine`.
+    pub(super) fn attach_engine(&self, engine: Commander) {
+        let _ = self.engine.set(engine);
     }
 
     /// The sink used by project runtimes and session setup diagnostics.
@@ -151,7 +165,7 @@ impl Projects {
 }
 
 /// Builds the runtime of the project at `workdir` from its config.
-fn load(workdir: &Path, sink: &SharedHostLog) -> Arc<PluginRuntime> {
+pub(crate) fn load(workdir: &Path, sink: &SharedHostLog) -> Arc<PluginRuntime> {
     let config = Config::load_layered(workdir).unwrap_or_else(|e| {
         lock(sink).log(
             LogLevel::Warn,
@@ -163,9 +177,13 @@ fn load(workdir: &Path, sink: &SharedHostLog) -> Arc<PluginRuntime> {
     for err in errors {
         lock(sink).log(LogLevel::Warn, &format!("config: {err}"));
     }
+    let packages = crate::plugins_dir()
+        .map(|dir| crate::packages::sources(&dir, &config.plugins, sink))
+        .unwrap_or_default();
     crate::plugins::setup_user_runtime(
         config.keybindings,
         Arc::new(Mutex::new(store)),
+        packages,
         Arc::clone(sink),
     )
 }

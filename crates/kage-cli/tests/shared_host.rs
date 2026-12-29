@@ -1895,3 +1895,67 @@ fn terminal_media_saves_and_clone_adoption_match_on_shared_and_private_hosts() {
         }
     }
 }
+
+/// Write a package whose command answers with `text`.
+fn write_greeter(env: &Env, text: &str) {
+    let dir = env.dir.path().join("config/kage/plugins/greeter");
+    std::fs::create_dir_all(dir.join("modules")).unwrap();
+    for (file, source) in [
+        (
+            "stav.pkg.stav",
+            "name = \"greeter\"\nversion = \"0.1.0\"\n".to_owned(),
+        ),
+        (
+            "kage.plugin.stav",
+            "descriptor_version = 1\napi = 1\ncapabilities = [session_status]\n\
+             commands = { hello = { aliases = [\"hey\"] } }\n\
+             keybindings = [{ lhs = \"<F7>\", command = \"hello\" }]\n"
+                .to_owned(),
+        ),
+        (
+            "init.stav",
+            "import \"./modules/m.stav\" as m\ncommand hello { run = m.hello }\n".to_owned(),
+        ),
+        (
+            "modules/m.stav",
+            format!(
+                "fn hello(input: Str) -> List<CommandEffect> = [show(\"{text} #{{input}}\"), badge(\"met\")]\n"
+            ),
+        ),
+    ] {
+        std::fs::write(dir.join(file), source).unwrap();
+    }
+}
+
+#[test]
+fn a_package_serves_its_commands_and_follows_edits() {
+    let env = Env::new();
+    env.write_config("[plugins.capabilities]\ngreeter = [\"session_status\"]\n");
+    write_greeter(&env, "hello");
+    let mut rpc = env.rpc(&[]);
+    rpc.request("initialize", json!({"protocolVersion": 1}));
+    let cwd = env.dir.path().display().to_string();
+    let ui = rpc.request("_kage/ui/attach", json!({"cwd": cwd, "attachId": 1}));
+    let ui = &ui["result"];
+    assert_eq!(ui["commands"][0]["name"], "hello");
+    assert_eq!(
+        ui["commands"][0]["aliases"],
+        json!(["greeter.hello", "hey"])
+    );
+    let keys = ui["keymap"].as_array().unwrap();
+    assert!(
+        keys.iter()
+            .any(|key| key["lhs"] == "<F7>" && key["rhs"]["kind"] == "command")
+    );
+    let run = |rpc: &mut Rpc| {
+        let params = json!({"cwd": cwd, "name": "hello", "args": "you"});
+        rpc.request("_kage/ui/command", params)["result"]["text"].clone()
+    };
+    assert_eq!(run(&mut rpc), "hello you");
+    write_greeter(&env, "welcome");
+    let deadline = Instant::now() + WAIT;
+    while run(&mut rpc) != "welcome you" {
+        assert!(Instant::now() < deadline, "the edit never loaded");
+        thread::sleep(Duration::from_millis(100));
+    }
+}

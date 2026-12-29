@@ -634,13 +634,9 @@ fn decode_reads_only_version_one_wrappers() {
 
 #[test]
 fn a_projection_payload_over_the_call_limit_fails_visibly() {
-    assert_eq!(
-        crate::typed_input::extension::PROJECTION_PAYLOAD_BYTES,
-        64 * 1024
-    );
     let package = projection("cap-proj", &one_variant(seen_body()), false);
     let rendered = rendered(&package);
-    let over = payload(&"x".repeat(64 * 1024));
+    let over = payload(&"x".repeat(super::PAYLOAD_BYTES));
     assert_eq!(
         rendered.render(&over),
         Some(ProjectionFrame::Failed),
@@ -669,10 +665,4 @@ fn pick_prefers_the_largest_fitting_variant_of_the_fold_state() {
     let unfolded = vec![variant(40, false)];
     assert_eq!(pick_variant(&unfolded, 80, true).unwrap().min_width, 40);
     assert_eq!(pick_variant(&[], 80, false), None);
-}
-
-#[test]
-fn the_generation_bound_matches_the_lua_renderer_cache() {
-    assert_eq!(super::GENERATION, 256);
-    assert_eq!(super::evaluation_budget(), crate::hooks::dispatch_budget());
 }

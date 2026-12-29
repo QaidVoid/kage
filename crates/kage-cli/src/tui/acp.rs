@@ -772,6 +772,7 @@ struct FeedState {
     keymap: Mutex<Option<Keymap>>,
     buffer: Mutex<Option<SharedBuffer>>,
     status: Mutex<Option<Vec<(String, String)>>>,
+    draft: Mutex<String>,
     /// Wakes the App's event loop to take what was handed over.
     wake: Option<crossbeam_channel::Sender<()>>,
 }
@@ -797,6 +798,11 @@ impl FeedState {
         self.wake();
     }
 
+    fn send_draft(&self, text: &str) {
+        self.draft.lock().unwrap().push_str(text);
+        self.wake();
+    }
+
     /// Wakes the App to repaint, as after the pump folded a transcript
     /// change into a buffer it draws.
     fn wake(&self) {
@@ -813,6 +819,7 @@ impl kage_tui::AcpFeed for FeedState {
             keymap: self.keymap.lock().unwrap().take(),
             root_buffer: self.buffer.lock().unwrap().take(),
             status: self.status.lock().unwrap().take(),
+            draft: std::mem::take(&mut *self.draft.lock().unwrap()),
         }
     }
 }
@@ -2209,7 +2216,12 @@ impl Pump {
                 } else {
                     NoticeLevel::Info
                 };
-                self.conversation_notice(level, output.text);
+                if !output.text.is_empty() {
+                    self.conversation_notice(level, output.text);
+                }
+                if !output.insert.is_empty() {
+                    self.feed.send_draft(&output.insert);
+                }
             }
             Change::Dialog => self.dialogs_moved(),
             Change::Released { id } => self.session_released(&id),
@@ -4591,6 +4603,7 @@ pub(crate) fn run(
     let runtime = setup_user_runtime(
         config.keybindings.clone(),
         Arc::clone(&options),
+        Vec::new(),
         Arc::clone(&sink),
     );
     let ui_state = runtime.slots().ui_state();

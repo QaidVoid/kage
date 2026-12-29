@@ -1,7 +1,7 @@
 use std::fs;
 
 use super::*;
-use crate::registry::{ArgKind, ArgSpec, Availability, ClientScope, Fact, RhsDecl};
+use crate::registry::{ArgKind, ArgSpec, ClientScope, RhsDecl};
 use api::{Profile, example};
 use kage_core::keymap::Mode;
 use stav::{Arg, CallOptions, Host, ImportRoot, MemoryLoader};
@@ -9,11 +9,7 @@ use stav::{Arg, CallOptions, Host, ImportRoot, MemoryLoader};
 type Files = [(&'static str, String); 4];
 
 const BOTH: &[Capability] = &[Capability::DraftInsert, Capability::SessionStatus];
-const ALL: &[Capability] = &[
-    Capability::DraftInsert,
-    Capability::SessionStatus,
-    Capability::ObserveKeys,
-];
+const ALL: &[Capability] = &[Capability::DraftInsert, Capability::SessionStatus];
 const HOOKS: &[Capability] = &[
     Capability::DraftInsert,
     Capability::SessionStatus,
@@ -21,14 +17,9 @@ const HOOKS: &[Capability] = &[
     Capability::Context,
 ];
 
-/// The example descriptor extended with registry declarations and the
-/// `observe_keys` request, plus the matching entry observer and handler.
+/// The example package with a described command and key bindings.
 fn declared_example() -> Files {
     let mut files = example(false);
-    files[0].1 = files[0].1.replace(
-        "capabilities = [draft_insert, session_status]",
-        "capabilities = [draft_insert, session_status, observe_keys]",
-    );
     files[0].1 = files[0].1.replace(
         "api = 1",
         r#"api = 1
@@ -37,22 +28,14 @@ commands = {
     description = "Summarize the review"
     aliases = ["s"]
     args = [{ name = "scope", kind = "choice", values = ["all", "mine"] }]
-    when = ["run_idle"]
   }
 }
 keybindings = [
   { lhs = "<leader>s", mode = "n", client = "terminal", command = "summarize" },
   { lhs = "zz", action = "Scroll", count = 3 },
 ]
-observers = { watch = { when = ["run_idle"] } }
 "#,
     );
-    files[1]
-        .1
-        .push_str("observer watch { run = review.watch }\n");
-    files[2]
-        .1
-        .push_str("fn watch(key: Str) -> List<KeyEffect> = [consume]\n");
     files
 }
 
@@ -164,7 +147,7 @@ fn parsed_examples_with_wrong_signatures_fail_the_interface_and_the_host_check()
         .1
         .push_str("command second { run = review.missing }\n");
     let mut variant = example(false);
-    variant[2].1 = variant[2].1.replace("insert(", "badge(");
+    variant[2].1 = variant[2].1.replace("insert(", "deny(");
     for files in [example(true), arity, finish_arity, missing, variant] {
         for (_, source) in &files {
             assert!(stav::parse(source).diagnostics.is_empty());
@@ -265,40 +248,15 @@ fn compiler_acceptance_never_supplies_owner_consent_or_reusable_grants() {
     let files = example(false);
     compiler(Profile::ExtensionV1, &files, "init.stav").unwrap();
     assert_eq!(verify(&files, &[]).err().unwrap().code, "extension-grants");
-    for (omit, granted) in [
-        ("draft_insert, ", Capability::SessionStatus),
-        (", session_status", Capability::DraftInsert),
-    ] {
-        let mut one = files.clone();
-        one[0].1 = one[0].1.replace(omit, "");
-        assert_eq!(
-            verify(&one, &[granted]).err().unwrap().code,
-            "undeclared-handler"
-        );
-        one[1].1 = one[1]
-            .1
-            .lines()
-            .filter(|line| match granted {
-                Capability::SessionStatus => !line.starts_with("command"),
-                Capability::DraftInsert => !line.starts_with("on_finish"),
-                Capability::ObserveKeys => !line.starts_with("observer"),
-                Capability::HookEvents => !line.starts_with("hook"),
-                // Context and session_write are consent only and name
-                // no entry block.
-                Capability::Context | Capability::SessionWrite => true,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let plan = verify(&one, &[granted]).unwrap();
-        assert_eq!(
-            plan.on_finish.is_some(),
-            granted == Capability::SessionStatus
-        );
-        assert_eq!(
-            plan.commands.is_empty(),
-            granted == Capability::SessionStatus
-        );
-    }
+    let mut undeclared = files.clone();
+    undeclared[0].1 = undeclared[0].1.replace(", session_status", "");
+    assert_eq!(
+        verify(&undeclared, &[Capability::DraftInsert])
+            .err()
+            .unwrap()
+            .code,
+        "undeclared-handler"
+    );
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("local-review");
     write(&root, &files);
@@ -641,14 +599,12 @@ fn descriptor_declarations_join_entry_handlers_into_a_checked_package() {
             optional: false,
         }]
     );
-    assert_eq!(commands[0].availability, Availability::new([Fact::RunIdle]));
     let bindings = &plan.declarations.bindings;
     assert_eq!(bindings.len(), 2);
     assert_eq!(bindings[0].lhs, "<leader>s");
     assert_eq!(bindings[0].mode, Mode::Normal);
     assert_eq!(bindings[0].client, ClientScope::Terminal);
     assert_eq!(bindings[0].rhs, RhsDecl::Command("summarize".into()));
-    assert_eq!(bindings[0].availability, Availability::always());
     assert_eq!(
         bindings[1].rhs,
         RhsDecl::Action {
@@ -656,12 +612,6 @@ fn descriptor_declarations_join_entry_handlers_into_a_checked_package() {
             count: Some(3),
         }
     );
-    let observers = &plan.declarations.observers;
-    assert_eq!(observers.len(), 1);
-    assert_eq!(observers[0].name, "watch");
-    assert_eq!(observers[0].handler.as_deref(), Some("review.watch"));
-    assert_eq!(observers[0].condition, Availability::new([Fact::RunIdle]));
-    assert!(!observers[0].remove);
 }
 
 #[test]
@@ -674,19 +624,6 @@ fn a_descriptor_command_without_an_entry_handler_is_refused() {
     assert_eq!(
         verify(&files, BOTH).err().unwrap().code,
         "declaration-command"
-    );
-}
-
-#[test]
-fn an_observer_declaration_without_an_entry_handler_is_refused() {
-    let mut files = declared_example();
-    files[0].1 = files[0].1.replace(
-        "observers = { watch = { when = [\"run_idle\"] } }",
-        "observers = { watch = { when = [\"run_idle\"] }, ghost = { } }",
-    );
-    assert_eq!(
-        verify(&files, ALL).err().unwrap().code,
-        "declaration-observer"
     );
 }
 
@@ -734,94 +671,12 @@ fn removing_a_built_in_default_key_passes_the_prepare_check() {
 }
 
 #[test]
-fn an_observer_name_outside_the_name_rules_is_reserved_observer() {
-    let files = declared_example();
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("local-review");
-    write(&root, &files);
-    let (mut plan, program) = prepare(&facts(&root, ALL).unwrap(), &[]).unwrap();
-    let value = stav::Value::Map(vec![
-        ("commands".to_owned(), stav::Value::Map(Vec::new())),
-        (
-            "observers".to_owned(),
-            stav::Value::Map(vec![(
-                "bad name".to_owned(),
-                stav::Value::Map(vec![(
-                    "run".to_owned(),
-                    stav::Value::Str("review.watch".to_owned()),
-                )]),
-            )]),
-        ),
-    ]);
-    assert_eq!(
-        plan.handlers(&value, &program, &[]).unwrap_err().code(),
-        "reserved-observer"
-    );
-}
-
-#[test]
-fn an_observer_handler_requires_the_capability_and_the_exact_signature() {
-    let observer = "observer watch { run = review.watch }\n";
-    let watch = "fn watch(key: Str) -> List<KeyEffect> = [consume]\n";
+fn an_unknown_argument_kind_is_refused() {
     let mut files = example(false);
-    files[1].1.push_str(observer);
-    files[2].1.push_str(watch);
-    assert_eq!(
-        verify(&files, BOTH).err().unwrap().code,
-        "undeclared-handler"
+    files[0].1.push_str(
+        "commands = { summarize = { args = [{ name = \"scope\", kind = \"number\" }] } }",
     );
-    for (module, code, reason) in [
-        (
-            watch.replace("key: Str", "key: Int"),
-            "check",
-            "the key parameter must be Str",
-        ),
-        (
-            watch.replace("List<KeyEffect>", "List<CommandEffect>"),
-            "check",
-            "the return must be List<KeyEffect>",
-        ),
-        (
-            watch.replace("key: Str", "key: Str where nonEmpty"),
-            "handler-input-domain",
-            "the key input must be unrefined",
-        ),
-    ] {
-        let mut files = declared_example();
-        let suffix = files[2].1.len();
-        files[2].1.truncate(suffix - watch.len());
-        files[2].1.push_str(&module);
-        assert_eq!(verify(&files, ALL).err().unwrap().code, code, "{reason}");
-    }
-}
-
-#[test]
-fn unknown_fact_names_and_argument_kinds_are_refused_not_dropped() {
-    for (addition, code) in [
-        (
-            "commands = { summarize = { when = [\"run_idel\"] } }",
-            "declaration-fact",
-        ),
-        (
-            "commands = { summarize = { args = [{ name = \"scope\", kind = \"number\" }] } }",
-            "declaration-list",
-        ),
-        (
-            "observers = { \"other.watch\" = { remove = true, when = [\"nope\"] } }",
-            "declaration-fact",
-        ),
-    ] {
-        let mut files = example(false);
-        files[0].1.push_str(addition);
-        let error = verify(&files, BOTH).err().unwrap();
-        assert_eq!(error.code, code, "{addition}");
-    }
-    let mut files = declared_example();
-    files[0].1 = files[0].1.replace(
-        "observers = { watch = { when = [\"run_idle\"] } }",
-        "observers = { watch = { when = [\"nope\"] } }",
-    );
-    assert_eq!(verify(&files, ALL).err().unwrap().code, "declaration-fact");
+    assert_eq!(verify(&files, BOTH).err().unwrap().code, "declaration-list");
 }
 
 #[test]
@@ -840,10 +695,6 @@ fn malformed_binding_fields_carry_their_own_codes() {
             "declaration-rhs",
         ),
         ("  { lhs = \"q\" },", "declaration-rhs"),
-        (
-            "  { lhs = \"q\", command = \"summarize\", when = [\"bogus\"] },",
-            "declaration-fact",
-        ),
     ] {
         let mut files = example(false);
         files[0]

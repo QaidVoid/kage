@@ -49,22 +49,10 @@ impl App {
             skill_specs: Vec::new(),
             keymap: kage_plugin::SharedKeymap::default(),
             sequencer: Sequencer::new(Duration::from_secs(1)),
-            #[cfg(target_os = "linux")]
-            replay: std::collections::VecDeque::new(),
-            plugin_texts_refreshed_at: None,
-            plugin_texts_width: 0,
-            plugin_texts_dirty: false,
-            plugin_status: None,
             plugin_status_cache: Vec::new(),
             draw_snapshot: None,
             draw_snapshot_version: 0,
             color_depth: crate::theme::ColorDepth::TrueColor,
-            plugin_usage: None,
-            plugin_compact_request: None,
-            plugin_session_list: None,
-            plugin_sessions_stale: true,
-            plugin_fork_request: None,
-            plugin_switch_request: None,
             highlights: None,
             highlights_generation: 0,
             options: kage_plugin::SharedOptions::default(),
@@ -89,7 +77,6 @@ impl App {
             last_cursor_style: None,
             session_usage: None,
             toasts: Some(toast::shared_toasts()),
-            extensions: None,
             toast_position: crate::view::toast::ToastPosition::default(),
             toast_hit: None,
             toast_pointer: None,
@@ -300,10 +287,7 @@ impl App {
     /// in a previous call reuses that call's leaked spec, so repeated
     /// hot reloads of an unchanged plugin set do not grow the leak;
     /// it grows only when a reload actually changes the command set.
-    /// Cached specs no live command list references are dropped after
-    /// each rebuild, so the reuse cache stays bounded by the commands
-    /// the app has ever shown at once, not by every reload. MCP
-    /// prompt commands are rebuilt so plugin names win over them.
+    /// MCP prompt commands are rebuilt so plugin names win over them.
     pub fn set_plugin_commands(&mut self, mut commands: Vec<PluginCommand>) {
         // A regular plugin command (or any of its aliases) may not
         // shadow a builtin; an `override_command` is allowed to and
@@ -479,20 +463,6 @@ impl App {
             .into_iter()
             .map(|cmd| self.leaked_spec(cmd))
             .collect();
-        self.evict_stale_leaked_specs();
-    }
-
-    /// Drop the cached leaked specs no live command list references,
-    /// so repeated changed reloads cannot grow the reuse cache without
-    /// bound. An unchanged reload keeps every entry, because the
-    /// rebuilt specs are pointer-equal to the cached ones.
-    fn evict_stale_leaked_specs(&mut self) {
-        self.plugin_commands_leaked.retain(|(_, spec)| {
-            self.plugin_command_specs
-                .iter()
-                .chain(&self.mcp_command_specs)
-                .any(|live| std::ptr::eq(*live, *spec))
-        });
     }
 
     /// Hand the App a shared handle on the active `provider/model`
@@ -646,26 +616,12 @@ impl App {
     pub fn set_session_tree_source(&mut self, source: SessionTreeSource) {
         self.session_tree_source = Some(source);
     }
-    /// Wire the shared state of the plugin runtime `rt`: status labels,
-    /// usage, the compaction, fork and switch requests, the session
-    /// list, the highlight table, the UI slots and the keymap. Without
-    /// it the App never shows or acts on what plugins ask for.
+    /// Wire the shared state of the plugin runtime `rt`: the highlight
+    /// table, the UI slots and the keymap.
     pub fn attach_plugins(&mut self, rt: &kage_plugin::PluginRuntime) {
-        self.plugin_status = Some(rt.shared_status());
-        self.plugin_usage = Some(rt.shared_usage());
-        self.plugin_compact_request = Some(rt.shared_compact_request());
-        self.set_plugin_session_list(rt.shared_session_list());
-        self.plugin_fork_request = Some(rt.shared_fork_request());
-        self.plugin_switch_request = Some(rt.shared_switch_request());
         self.set_highlights(rt.highlights());
         self.set_slots(rt.slots());
         self.set_keymap(rt.keymap());
-    }
-
-    /// Wire the shared session list plugins read from.
-    /// Without this, plugins always see an empty list.
-    pub fn set_plugin_session_list(&mut self, list: kage_plugin::SharedSessionList) {
-        self.plugin_session_list = Some(list);
     }
 
     /// Wire the plugin runtime's highlight table and compile the
@@ -679,19 +635,14 @@ impl App {
     }
 
     /// Wire the shared slot specs. Without this every slot paints its default
-    /// spec. A native shell keeps its retained slots.
+    /// spec.
     pub fn set_slots(&mut self, slots: kage_plugin::Slots) {
-        if !self.native_shell() {
-            self.slots = Some(super::SlotSource::Runtime(slots));
-        }
+        self.slots = Some(slots);
     }
 
     /// Apply the configured editor model at startup (and live from
     /// the settings dialog). `true` selects non-modal editing.
     pub fn set_editor_modeless(&mut self, on: bool) {
-        if self.input.is_modeless() != on {
-            self.discard_native_input();
-        }
         self.input.set_modeless(on);
     }
 
@@ -703,9 +654,8 @@ impl App {
 
     /// Point theme resolution at the user theme directory
     /// (`~/.config/kage/themes`). Without this only bundled themes
-    /// resolve; with it, `<name>.theme.stav` files there become
-    /// selectable wherever a theme name is. A native shell reads only
-    /// the checked documents in this directory.
+    /// resolve; with it, `<name>.toml` files there become selectable
+    /// everywhere a bundled name is.
     pub fn set_themes_dir(&mut self, dir: std::path::PathBuf) {
         self.themes_dir = Some(dir);
         self.theme_names_cache = None;

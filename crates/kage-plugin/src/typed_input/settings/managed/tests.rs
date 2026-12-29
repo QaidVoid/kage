@@ -486,12 +486,15 @@ fn media_voice_is_supported_only_for_the_native_speech_tool() {
 fn set_edits_count_repeated_path_segments_toward_the_input_limit() {
     let temp = tempfile::tempdir().unwrap();
     let base = patch(temp.path());
-    let server = "s".repeat(1024);
-    let paths =
-        ["a", "b", "c", "d", "e", "f", "g", "h"].map(|key| ["mcp", "servers", &server, "env", key]);
+    let server = "s".repeat(1700);
+    let keys: Vec<_> = (0..40).map(|n| format!("k{n}")).collect();
+    let paths: Vec<_> = keys
+        .iter()
+        .map(|key| ["mcp", "servers", &server, "env", key])
+        .collect();
     let value = json!("v");
-    let edits = paths.each_ref().map(|path| set(path, &value));
-    assert!(base.encode(base.revision(), &edits[..7]).is_ok());
+    let edits: Vec<_> = paths.iter().map(|path| set(path, &value)).collect();
+    assert!(base.encode(base.revision(), &edits[..36]).is_ok());
     assert!(matches!(
         base.encode(base.revision(), &edits),
         Err(Error::Managed)
@@ -502,13 +505,22 @@ fn set_edits_count_repeated_path_segments_toward_the_input_limit() {
 fn keep_edits_count_repeated_path_segments_toward_the_input_limit() {
     let temp = tempfile::tempdir().unwrap();
     let server = "s".repeat(1700);
+    let keys: Vec<_> = (0..40).map(|n| format!("k{n}")).collect();
+    let env: Vec<_> = keys.iter().map(|key| format!("{key} = \"v\"")).collect();
     let user = format!(
-        r#"mcp = {{ servers = {{ "{server}" = {{ command = "cmd", env = {{ a = "v", b = "v", c = "v", d = "v", e = "v" }} }} }} }}"#
+        r#"mcp = {{ servers = {{ "{server}" = {{ command = "cmd", env = {{ {} }} }} }} }}"#,
+        env.join(", ")
     );
     fs::write(temp.path().join("kage.config.stav"), user).unwrap();
     let base = patch(temp.path());
-    let paths = ["a", "b", "c", "d", "e"].map(|key| ["mcp", "servers", &server, "env", key]);
-    let refs = paths.each_ref().map(|path| base.reference(path).unwrap());
+    let paths: Vec<_> = keys
+        .iter()
+        .map(|key| ["mcp", "servers", &server, "env", key])
+        .collect();
+    let refs: Vec<_> = paths
+        .iter()
+        .map(|path| base.reference(path).unwrap())
+        .collect();
     let edits: Vec<_> = paths
         .iter()
         .zip(&refs)
@@ -517,7 +529,7 @@ fn keep_edits_count_repeated_path_segments_toward_the_input_limit() {
             change: Change::Keep(reference),
         })
         .collect();
-    assert!(base.encode(base.revision(), &edits[..4]).is_ok());
+    assert!(base.encode(base.revision(), &edits[..36]).is_ok());
     assert!(matches!(
         base.encode(base.revision(), &edits),
         Err(Error::Managed)

@@ -26,7 +26,7 @@ impl App {
         // Shortest gap between two paints driven by engine events, so a
         // burst of streamed deltas repaints at most once per frame.
         const FRAME: Duration = Duration::from_millis(16);
-        let mut input = InputReader::spawn()?;
+        let input = InputReader::spawn()?;
         self.forward_engine_events();
         let mut engine = Some(self.wake.1.clone());
         // Always paint once before the steady-state loop.
@@ -43,9 +43,6 @@ impl App {
             if let Some(enable) = self.pending_mouse_capture.take() {
                 tui.set_mouse_capture(enable);
             }
-            self.drain_plugin_compact_request();
-            self.drain_plugin_fork_request();
-            self.drain_plugin_switch_request();
             self.drain_clipboard_attach();
             if self.drain_acp_feed() {
                 needs_redraw = true;
@@ -75,33 +72,20 @@ impl App {
             if self.tick_ivy_preview(now) {
                 needs_redraw = true;
             }
-            if self.tick_commands() {
-                needs_redraw = true;
-            }
             if self.escalation.is_some_and(|(_, until)| until <= now) {
                 self.escalation = None;
                 needs_redraw = true;
             }
-            if self.native_shell() && self.keyboard_modal_open() {
-                self.invalidate_draft_bindings();
-            }
             if self.keymap_deadline().is_some_and(|at| at <= now) {
                 needs_redraw = true;
-                if let Some(exit) = self.expire_keymap(now) {
+                if let Some(exit) = self.apply_keeping_read_only_draft(|app| app.tick_keymap(now)) {
                     if let Some(state) = self.active_dialog.take() {
                         let _ = state.reply().send(None);
                     }
                     return Ok(exit);
                 }
-                if self.native_shell() && self.pending_login.is_some() {
-                    // Timer dispatch runs while the reader owns stdin. A
-                    // login flow needs exclusive terminal input.
-                    drop(input);
-                    self.consume_pending_login(tui);
-                    input = InputReader::spawn()?;
-                }
+                self.refresh_input_completion();
             }
-            self.refresh_plugin_session_list_if_stale();
             if self.notification_revision() != last_notification_revision {
                 needs_redraw = true;
             }
@@ -128,8 +112,7 @@ impl App {
             let animating = self.opening.is_some()
                 || self.is_working()
                 || self.is_run_in_flight()
-                || self.has_running_tool_call()
-                || self.extension_pending();
+                || self.has_running_tool_call();
             let tick = if animating {
                 // 50ms keeps the spinner and the timers moving, and
                 // shaves the worst-case lag after `working` flips false
@@ -189,32 +172,23 @@ impl App {
                         needs_redraw = true;
                         // `Ctrl+G` suspends the terminal for an
                         // external editor, so it bypasses dispatch.
-                        let exit = if self.external_edit_key(key) {
-                            let focus = self.focus;
-                            let exit = self.before_edit();
-                            if exit.is_none() && focus == self.focus && self.external_edit_key(key)
-                            {
-                                self.edit_in_external_editor(tui);
-                            }
-                            exit
-                        } else {
-                            self.dispatch_key(key)
-                        };
-                        if let Some(exit) = exit {
+                        if self.external_edit_key(key) {
+                            self.edit_in_external_editor(tui);
+                        } else if let Some(exit) = self.dispatch_key(key) {
                             if let Some(state) = self.active_dialog.take() {
                                 let _ = state.reply().send(None);
                             }
                             return Ok(exit);
+                        }
+                        // `:login` defers here: only this loop
+                        // owns the [`Tui`] it suspends.
+                        if self.consume_pending_login(tui) {
+                            needs_redraw = true;
                         }
                     }
                     Event::Paste(text) => {
                         needs_redraw = true;
-                        if let Some(exit) = self.handle_paste(&text) {
-                            if let Some(state) = self.active_dialog.take() {
-                                let _ = state.reply().send(None);
-                            }
-                            return Ok(exit);
-                        }
+                        self.handle_paste(&text);
                     }
                     Event::Mouse(mouse) => {
                         if !matches!(mouse.kind, MouseEventKind::Moved) {
@@ -231,9 +205,6 @@ impl App {
                         buf.invalidate_all_heights();
                     }
                     _ => {}
-                }
-                if self.consume_pending_login(tui) {
-                    needs_redraw = true;
                 }
                 input.resume();
             } else if self.buffer_version() != last_buffer_version
@@ -420,7 +391,6 @@ impl App {
         };
         let render_width = terminal.size().map_or(80, |r| r.width.max(1));
         let branch = self.branch();
-        self.refresh_plugin_texts_if_due(render_width);
         let (mut buffer, buffer_version) = self.take_draw_snapshot();
         let todos = view::todo::from_blocks(buffer.blocks());
         let mut session_usage = self.session_usage_snapshot();

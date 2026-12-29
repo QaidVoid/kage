@@ -45,7 +45,6 @@ impl App {
                 }
             })
             .collect();
-        self.invalidate_draft_bindings();
         match (self.ivy_surface, self.ivy.as_mut()) {
             (Some(IvySurface::File), Some(panel)) => {
                 panel.set_preserve_order(false);
@@ -74,7 +73,6 @@ impl App {
         source: &str,
         candidates: Vec<Candidate>,
     ) -> bool {
-        self.invalidate_draft_bindings();
         if self.ivy_surface == Some(surface)
             && let Some(panel) = self.ivy.as_mut()
         {

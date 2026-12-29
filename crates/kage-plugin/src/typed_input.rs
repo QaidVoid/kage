@@ -118,13 +118,16 @@ pub struct CheckedInput {
     pub revision: [u8; 32],
 }
 
-/// A bounded failure report without source text, path strings or underlying IO errors.
+/// A bounded failure report. For settings and themes it carries no source
+/// text and no path. For packages it names the file, the line and the
+/// problem, because their author has to find it.
 #[derive(Debug, Eq, PartialEq)]
 pub struct InputError {
     code: &'static str,
     input: usize,
     hint: Option<&'static str>,
     locations: Vec<(&'static str, usize, usize)>,
+    detail: Option<String>,
 }
 
 impl InputError {
@@ -168,6 +171,7 @@ impl InputError {
             input,
             hint: None,
             locations: vec![(code, file, offset)],
+            detail: None,
         }
     }
 
@@ -177,6 +181,7 @@ impl InputError {
             input,
             hint: None,
             locations: Vec::new(),
+            detail: None,
         }
     }
 
@@ -210,15 +215,29 @@ impl InputError {
                     )
                 })
                 .collect(),
+            detail: None,
         }
+    }
+
+    /// Point at `offset` of a package file.
+    fn at_source(mut self, path: &Path, text: &str, offset: usize, problem: &str) -> Self {
+        let before = text.get(..offset).unwrap_or(text);
+        let line = before.matches('\n').count() + 1;
+        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+        self.detail = Some(format!("{}:{line}:{column}: {problem}", path.display()));
+        self
     }
 }
 
 impl fmt::Display for InputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} input {}", self.code, self.input)?;
-        for &(code, file, offset) in &self.locations {
-            write!(f, " {code}:{file}:{offset}")?;
+        if let Some(detail) = &self.detail {
+            f.write_str(detail)?;
+        } else {
+            write!(f, "{} input {}", self.code, self.input)?;
+            for &(code, file, offset) in &self.locations {
+                write!(f, " {code}:{file}:{offset}")?;
+            }
         }
         if let Some(hint) = self.hint {
             write!(f, ". {hint}")?;

@@ -4,16 +4,15 @@
 //! document the catalog producer writes beside the JSON bundle, and
 //! [`providers`] converts it to exactly what [`source::parse`] reads
 //! from the published JSON for the same data. On top of them,
-//! [`refresh`] and [`refresh_if_changed`] run the dormant catalog
+//! [`refresh`] and [`refresh_if_changed`] run the Stav catalog
 //! refresh: they write the Stav catalog cache, a `models.cache.stav`
 //! document that also carries the three validator fields today's JSON
 //! cache keeps in a separate `.etag` sidecar, and
 //! [`catalog_cache_from_legacy`] turns today's JSON cache into that
 //! shape for the explicit migration.
 //!
-//! Every path here is dormant: ordinary startup, the shipped refresh
-//! command and the cache loader stay on the JSON cache, and none of
-//! this touches the bundled snapshot.
+//! Ordinary startup, the default refresh and the cache loader still use
+//! the JSON cache, and none of this touches the bundled snapshot.
 //!
 //! The read is strict. Any decode failure fails the whole read with a
 //! located error, the way a JSON cache that is not an object fails the
@@ -394,8 +393,8 @@ fn model(entry: &ArtifactModel, api_id: &str) -> SourceModel {
 /// [`read_artifact`] reads.
 ///
 /// Providers go under their catalog key in key order, so one catalog
-/// always renders to the same bytes. This is the staging form of the
-/// dormant paths and of the fixture the offline checks read.
+/// always renders to the same bytes. The offline checks
+/// read a fixture in this form.
 ///
 /// # Errors
 ///
@@ -411,7 +410,7 @@ pub fn render_catalog(version: i64, providers: &[SourceProvider]) -> Result<Stri
 /// Render the Stav catalog cache holding `providers`, the validator
 /// fields of `url` and `etag`, and the digest of the record.
 ///
-/// The document is what [`read_cache`] reads, what the dormant refresh
+/// The document is what [`read_cache`] reads, what [`refresh`]
 /// writes instead of a cache body plus a `.etag` sidecar, and what
 /// [`catalog_cache_from_legacy`] produces from today's JSON cache.
 ///
@@ -739,8 +738,7 @@ pub fn load_cache(path: &Path) -> Result<Vec<SourceProvider>, String> {
 /// Read the catalog at `url` as the published artifact, check it
 /// converts to at least one of kage's providers, and write the Stav
 /// catalog cache to `dest`, replacing it atomically. A `file://` URL
-/// reads a local file, which is how a rehearsal run or a test stages an
-/// artifact. Returns the number of models kage's providers expose.
+/// reads a local file, which is how a test stages an artifact. Returns the number of models kage's providers expose.
 ///
 /// No validator file is written beside `dest`: the entity tag, its
 /// digest and the source URL travel inside the document.
@@ -917,9 +915,9 @@ pub fn migrate_catalog_cache(legacy: &Path, dest: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod rehearsal {
-    //! The dormant refresh run in process, against staged artifacts and
-    //! a local server, the way the shipped JSON refresh is rehearsed.
+mod refresh_tests {
+    //! The refresh run in process, against staged artifacts and a local
+    //! server.
 
     use std::io::{Read as _, Write as _};
     use std::time::Duration;

@@ -9,7 +9,7 @@
 ## also request `context`.
 ## `session_write` covers the session writes and `read_entries`: it
 ## does not widen any hook point.
-type Capability = draft_insert | session_status | observe_keys | hook_events | context | session_write
+type Capability = draft_insert | session_status | hook_events | context | session_write
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.
@@ -19,13 +19,10 @@ struct Arg {
     values: List<Str> = []
     optional: Bool = false
 }
-# Availability is data over the host fact set: run_idle, run_busy,
-# plan_mode and plan_off. Every listed fact must hold.
 struct CommandMeta {
     description: Str = ""
     aliases: List<Str> = []
     args: List<Arg> = []
-    when: List<Str> = []
 }
 # One key binding. Exactly one of command, action, nop and remove is
 # set. The notation is the host key notation, and <leader> expands at
@@ -34,18 +31,10 @@ struct KeyBinding {
     lhs: Str
     mode: Str = "global"
     client: Str = "both"
-    when: List<Str> = []
     command: Str = ""
     action: Str = ""
     count: Int = 0
     nop: Bool = false
-    remove: Bool = false
-}
-# One key observer. The name keys the handler the entry declares; a
-# remove names the qualified observer id to drop and carries no
-# handler here.
-struct ObserverMeta {
-    when: List<Str> = []
     remove: Bool = false
 }
 # One hook point subscription. The event names a host hook point or a
@@ -115,7 +104,6 @@ struct Root {
     tags: List<Str> = []
     commands: Map<Str, CommandMeta> = {}
     keybindings: List<KeyBinding> = []
-    observers: Map<Str, ObserverMeta> = {}
     hooks: Map<Str, HookMeta> = {}
     hook_groups: Map<Str, HookGroupMeta> = {}
     events: Map<Str, EventMeta> = {}

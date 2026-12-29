@@ -24,7 +24,7 @@ const DATA_DECODED_BYTES: usize = 8_192;
 // A package's decoded documents: the descriptor plus the evaluated
 // entry. Headroom covers the tagged hook's second field per hook
 // block and the descriptor's event map.
-const PACKAGE_DECODED_BYTES: usize = 1_152;
+const PACKAGE_DECODED_BYTES: usize = 16_384;
 
 /// Stav's own package manifest, the only source of a package name and version.
 const MANIFEST: &str = stav::manifest::FILE_NAME;
@@ -213,7 +213,15 @@ impl<'a> Snapshot<'a> {
             &mut budget.tokens,
             &mut self.project_group,
         )
-        .map_err(|(code, offset)| InputError::new(code, self.number, file, offset))?;
+        .map_err(|(code, offset)| {
+            let error = InputError::new(code, self.number, file, offset);
+            if !role.package() {
+                return error;
+            }
+            let parsed = stav::parse(&text);
+            let problem = parsed.diagnostics.first().map(|d| d.message.as_str());
+            error.at_source(path, &text, offset, problem.unwrap_or(code))
+        })?;
         self.files.insert(
             path.to_owned(),
             Captured {
@@ -289,6 +297,26 @@ impl<'a> Snapshot<'a> {
                 .map_err(|_| InputError::unlocated("managed-format", self.number))?;
         }
         Ok(CheckedInput { value, revision })
+    }
+
+    /// Name the source of the first error in `errors` for a package whose
+    /// files were checked under `root`.
+    fn locate(&self, error: InputError, root: &Path, errors: &stav::Diagnostics) -> InputError {
+        if !self.input.role.package() {
+            return error;
+        }
+        let first = errors
+            .iter()
+            .find(|entry| entry.diagnostic.severity == stav::Severity::Error);
+        let source = first.and_then(|entry| {
+            let (_, name) = errors.files().find(|(id, _)| Some(*id) == entry.file)?;
+            let path = Path::new(name).strip_prefix(root).ok()?;
+            Some((path, &self.files.get(path)?.text, &entry.diagnostic))
+        });
+        match source {
+            Some((path, text, d)) => error.at_source(path, text, d.span.start, &d.message),
+            None => error,
+        }
     }
 
     fn approved_revision(&self) -> Result<[u8; 32], InputError> {
@@ -385,7 +413,8 @@ impl<'a> Snapshot<'a> {
                 .map_or(0, |file| file.file)
         };
         let diagnose = |code, errors: &stav::Diagnostics| {
-            InputError::from_stav(self.number, code, errors, file_number)
+            let error = InputError::from_stav(self.number, code, errors, file_number);
+            self.locate(error, root, errors)
         };
         let checked = stav::check(&host, &spec).map_err(|e| diagnose("check", &e))?;
         let limits = match input.role {
@@ -491,13 +520,15 @@ pub(super) fn check_generated(text: &str) -> Result<Value, settings::Error> {
 }
 
 /// Evaluator limits for descriptors and extension code.
+/// Evaluator limits of a package. A handler may receive a whole tool
+/// output, so they bound a runaway handler, not ordinary work.
 fn limits() -> stav::Limits {
     let mut limits = stav::Limits::default();
-    limits.steps = 100_000;
-    limits.value_bytes = 131_072;
-    limits.string_bytes = 2_048;
-    limits.collection_len = 512;
-    limits.depth = 32;
+    limits.steps = 5_000_000;
+    limits.value_bytes = 64 * 1024 * 1024;
+    limits.string_bytes = 8 * 1024 * 1024;
+    limits.collection_len = 100_000;
+    limits.depth = 128;
     limits
 }
 
@@ -509,8 +540,12 @@ fn limits() -> stav::Limits {
 /// Settings with 80 models are charged 268,478 bytes. This limit
 /// lets the decoded budget decide the size of such documents.
 fn data_limits() -> stav::Limits {
-    let mut limits = limits();
+    let mut limits = stav::Limits::default();
+    limits.steps = 100_000;
     limits.value_bytes = 1_048_576;
+    limits.string_bytes = 2_048;
+    limits.collection_len = 512;
+    limits.depth = 32;
     limits
 }
 

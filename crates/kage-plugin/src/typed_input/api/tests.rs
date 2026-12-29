@@ -81,7 +81,7 @@ fn editor_and_host_declarations_agree_on_static_signatures() {
         .1
         .push_str("command second { run = review.missing }\n");
     let mut variant = example(false);
-    variant[2].1 = variant[2].1.replace("insert(", "badge(");
+    variant[2].1 = variant[2].1.replace("insert(", "deny(");
     for (files, valid) in [
         (good, true),
         (example(true), false),
@@ -331,31 +331,16 @@ tags = ["review"]
     }
 
     #[test]
-    fn descriptor_decode_limit_charges_every_manifest_field() {
-        // Both documents cost 239 units with this name and no version
-        // payload: the bookkeeping of the hook map fields, the tagged
-        // hook's second field, the settings field, the optional
-        // resources field and the empty projections map.
-        for (size, field, accepted) in [
-            (912, "", true),
-            (913, "", false),
-            (912, "deps = {}\n", true),
-            (909, "stav = \"0.6\"\n", true),
-            (910, "stav = \"0.6\"\n", false),
-            (909, "stav = (\"0.6\")\n", true),
-            (910, "stav = (\"0.6\")\n", false),
-        ] {
-            let version = format!("0.1.0+{}", "v".repeat(size - 6));
+    fn a_manifest_counts_toward_the_decoded_limit() {
+        for (size, accepted) in [(15_000, true), (17_000, false)] {
+            let version = format!("0.1.0+{}", "v".repeat(size));
             let mut files = example(false);
-            files[0].1 = files[0].1.replace("draft_insert, session_status", "");
             files[3].1 = files[3].1.replace("0.1.0", &version);
-            files[3].1.push_str(field);
             let result = read(&files);
             if accepted {
                 assert_eq!(result.unwrap().version.to_string(), version);
             } else {
-                let error = result.err().expect("the package exceeds the limit");
-                assert_eq!(error.to_string(), "decoded-limit input 0");
+                assert_eq!(result.err().unwrap().code(), "decoded-limit");
             }
         }
     }

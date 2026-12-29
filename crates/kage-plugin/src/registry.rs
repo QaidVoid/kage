@@ -1,20 +1,12 @@
-//! The dormant host registry of commands, actions, key bindings and key
-//! observers.
+//! The commands, actions and key bindings packages build on.
 //!
-//! One registry merges a built-in layer (the compiled-in actions and the
-//! built-in slash commands the host feeds in) with the declarations of
-//! loaded Stav packages, one layer per package in load order. Every entry
-//! carries its provenance, so a view or a dispatch can say where it came
-//! from. A binding in a later layer replaces the same key in an earlier
-//! layer silently; two bindings of one key inside one layer are a check
-//! error, as is the removal of a binding or observer that does not
-//! exist or that the layer already removed. An alias declared twice in
-//! one layer is a check error, and an alias resolves to the highest
-//! layer that declares it.
-//!
-//! The registry serves nothing on its own. Live slash commands, keymaps,
-//! desktop shortcuts and help keep their current sources; a host reaches
-//! this registry only through its rehearsal entry points.
+//! One [`Registry`] merges a built-in layer, which is the actions, the
+//! slash commands and the default keys, with the declarations of the
+//! loaded packages, one layer per package in load order. Every entry
+//! records where it came from. A binding replaces the same key of an
+//! earlier layer, and two bindings of one key inside a layer are an
+//! error, as is the removal of a binding that does not exist. An alias
+//! resolves to the highest layer that declares it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -101,86 +93,6 @@ pub enum ArgValue {
     Flag(bool),
 }
 
-/// The facts a host can answer about itself without running a handler.
-/// This is the whole fact set: an availability condition is data over
-/// these, and nothing here runs package code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Fact {
-    /// No turn is in flight.
-    RunIdle,
-    /// A turn is in flight.
-    RunBusy,
-    /// Plan mode is on.
-    PlanMode,
-    /// Plan mode is off.
-    PlanOff,
-}
-
-impl Fact {
-    /// The fact name a Stav declaration writes.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::RunIdle => "run_idle",
-            Self::RunBusy => "run_busy",
-            Self::PlanMode => "plan_mode",
-            Self::PlanOff => "plan_off",
-        }
-    }
-
-    /// The fact named `name`, or `None` for a name outside the fact set.
-    #[must_use]
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "run_idle" => Some(Self::RunIdle),
-            "run_busy" => Some(Self::RunBusy),
-            "plan_mode" => Some(Self::PlanMode),
-            "plan_off" => Some(Self::PlanOff),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for Fact {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// An availability condition: every listed fact must hold for the entry
-/// to be offered. An empty condition always holds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Availability(Vec<Fact>);
-
-impl Availability {
-    /// A condition that always holds.
-    #[must_use]
-    pub fn always() -> Self {
-        Self(Vec::new())
-    }
-
-    /// A condition over `facts`, deduplicated and in fact order.
-    #[must_use]
-    pub fn new(facts: impl IntoIterator<Item = Fact>) -> Self {
-        let mut set = facts.into_iter().collect::<Vec<_>>();
-        set.sort_unstable();
-        set.dedup();
-        Self(set)
-    }
-
-    /// Whether `answer` holds for every fact of the condition.
-    #[must_use]
-    pub fn holds(&self, answer: impl Fn(Fact) -> bool) -> bool {
-        self.0.iter().all(|fact| answer(*fact))
-    }
-
-    /// The facts of the condition.
-    #[must_use]
-    pub fn facts(&self) -> &[Fact] {
-        &self.0
-    }
-}
-
 /// The client surface an entry is offered on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ClientScope {
@@ -258,9 +170,6 @@ pub enum RhsTarget {
     },
     /// Swallow the key, shadowing what a built-in maps there.
     Nop,
-    /// Remove the binding at the key. Never stored: a merge applies it
-    /// and keeps nothing.
-    Remove,
 }
 
 impl fmt::Display for RhsTarget {
@@ -273,7 +182,6 @@ impl fmt::Display for RhsTarget {
                 count: Some(count),
             } => write!(f, "action:{name} {count}"),
             Self::Nop => f.write_str("nop"),
-            Self::Remove => f.write_str("remove"),
         }
     }
 }
@@ -328,10 +236,19 @@ pub struct CommandEntry {
     pub aliases: Vec<String>,
     /// Typed arguments, in declaration order.
     pub args: Vec<ArgSpec>,
-    /// When the command is offered.
-    pub availability: Availability,
     /// Where the command came from.
     pub provenance: Provenance,
+}
+
+impl CommandEntry {
+    /// The name after the package's own, or `None` for a built-in
+    /// command.
+    #[must_use]
+    pub fn local_name(&self) -> Option<&str> {
+        self.id
+            .strip_prefix(self.provenance.owner.as_str())?
+            .strip_prefix('.')
+    }
 }
 
 /// One built-in action in the registry.
@@ -349,23 +266,6 @@ pub struct ActionEntry {
     pub provenance: Provenance,
 }
 
-/// One key observer in the registry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ObserverEntry {
-    /// Qualified id, `owner.name`.
-    pub id: String,
-    /// The checked module address the verdict comes from.
-    pub handler: String,
-    /// When the observer is attached.
-    pub condition: Availability,
-    /// Where the observer came from.
-    pub provenance: Provenance,
-    /// Load position: the order the merge assigned the entry in, so a
-    /// delivery runs package load order, then declaration order within
-    /// a package.
-    pub order: u64,
-}
-
 /// One binding in the registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
@@ -375,8 +275,6 @@ pub struct Binding {
     pub lhs: String,
     /// What the key does.
     pub rhs: RhsTarget,
-    /// When the binding applies.
-    pub availability: Availability,
     /// Where the binding came from.
     pub provenance: Provenance,
 }
@@ -419,8 +317,6 @@ pub struct CommandDecl {
     pub aliases: Vec<String>,
     /// Typed arguments, in declaration order.
     pub args: Vec<ArgSpec>,
-    /// When the command is offered.
-    pub availability: Availability,
 }
 
 /// What a declared binding does.
@@ -452,46 +348,6 @@ pub struct BindingDecl {
     pub client: ClientScope,
     /// What the key does.
     pub rhs: RhsDecl,
-    /// When the binding applies.
-    pub availability: Availability,
-}
-
-/// One key observer declaration of a package.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ObserverDecl {
-    /// Local observer name; the registry keys it as `owner.name`. On a
-    /// removal this is the qualified id of the observer to remove.
-    pub name: String,
-    /// The checked module address the verdict comes from. Present
-    /// exactly when the declaration is not a removal.
-    pub handler: Option<String>,
-    /// When the observer is attached.
-    pub condition: Availability,
-    /// Whether the declaration removes an earlier observer of this name.
-    pub remove: bool,
-}
-
-/// Where a key event came from. Only plain user keys reach package
-/// observers; every other source stays inside the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeySource {
-    /// A key the user pressed on a normal surface.
-    User,
-    /// A key press inside an approval dialog.
-    ApprovalPrompt,
-    /// A key press inside the recovery shell.
-    RecoveryShell,
-    /// A synthetic key the host itself injected.
-    Confidential,
-}
-
-impl KeySource {
-    /// Whether a key from this source is delivered to observers. An
-    /// observer never sees approval, recovery or host-injected keys.
-    #[must_use]
-    pub fn delivers(self) -> bool {
-        matches!(self, Self::User)
-    }
 }
 
 /// The declarations of one package: one registry layer, applied in load
@@ -504,8 +360,6 @@ pub struct PackageDeclarations {
     pub commands: Vec<CommandDecl>,
     /// Binding declarations, in declaration order.
     pub bindings: Vec<BindingDecl>,
-    /// Observer declarations, in declaration order.
-    pub observers: Vec<ObserverDecl>,
 }
 
 /// Why a package failed to check against a registry.
@@ -555,11 +409,6 @@ pub enum CheckError {
         /// The package that declares the removal.
         owner: String,
     },
-    /// A removal names an observer that does not exist.
-    RemoveObserverMissing {
-        /// The qualified observer id the removal asks for.
-        id: String,
-    },
     /// Two removals of one binding inside one layer.
     DuplicateRemoval {
         /// The rejected notation.
@@ -568,13 +417,6 @@ pub enum CheckError {
         owner: String,
         /// The notation of the removal that came first.
         earlier: String,
-    },
-    /// Two removals of one observer id inside one layer.
-    DuplicateObserverRemoval {
-        /// The qualified observer id both removals name.
-        id: String,
-        /// The package that declares both removals.
-        owner: String,
     },
     /// Two commands of one layer declare the same alias.
     DuplicateAlias {
@@ -589,13 +431,6 @@ pub enum CheckError {
     ValuesOutsideChoice {
         /// The argument declared with values.
         arg: String,
-    },
-    /// A non-removal observer declares no handler.
-    ObserverWithoutHandler {
-        /// The local observer name.
-        name: String,
-        /// The package that declares the observer.
-        owner: String,
     },
 }
 
@@ -626,12 +461,6 @@ impl fmt::Display for CheckError {
                 f,
                 "package {owner} removes the binding {lhs:?}, which does not exist"
             ),
-            Self::RemoveObserverMissing { id } => {
-                write!(
-                    f,
-                    "the removal of observer {id:?} names no declared observer"
-                )
-            }
             Self::DuplicateRemoval {
                 lhs,
                 owner,
@@ -640,10 +469,6 @@ impl fmt::Display for CheckError {
                 f,
                 "package {owner} removes {lhs:?} twice in one layer; \
                  the removal of {earlier:?} came first"
-            ),
-            Self::DuplicateObserverRemoval { id, owner } => write!(
-                f,
-                "package {owner} removes the observer {id:?} twice in one layer"
             ),
             Self::DuplicateAlias {
                 alias,
@@ -658,12 +483,6 @@ impl fmt::Display for CheckError {
                 f,
                 "argument {arg:?} declares values; only a choice argument takes a value list"
             ),
-            Self::ObserverWithoutHandler { name, owner } => {
-                write!(
-                    f,
-                    "observer {owner}.{name} declares no handler and no removal"
-                )
-            }
         }
     }
 }
@@ -677,11 +496,6 @@ pub enum ArgsError {
     UnknownCommand {
         /// The rejected name or alias.
         name: String,
-    },
-    /// The command exists but its availability does not hold.
-    Unavailable {
-        /// The qualified command id.
-        command: String,
     },
     /// The caller names an argument the command does not declare.
     UnknownArg {
@@ -720,9 +534,6 @@ impl fmt::Display for ArgsError {
         match self {
             Self::UnknownCommand { name } => {
                 write!(f, "no command or alias named {name:?}")
-            }
-            Self::Unavailable { command } => {
-                write!(f, "command {command} is not offered now")
             }
             Self::UnknownArg { given, command } => {
                 write!(f, "command {command} takes no argument {given:?}")
@@ -786,13 +597,11 @@ pub struct Registry {
     commands: BTreeMap<String, CommandEntry>,
     actions: BTreeMap<&'static str, ActionEntry>,
     bindings: BTreeMap<BindingKey, Binding>,
-    observers: BTreeMap<String, ObserverEntry>,
-    observer_order: u64,
 }
 
 impl Registry {
     /// A registry with every built-in action from [`ACTIONS`] and the
-    /// built-in key bindings from [`defaults`]. No commands or observers. The
+    /// built-in key bindings from [`defaults`]. No commands. The
     /// host layers its live built-in commands and default keys on top
     /// through [`Self::add_builtin_commands`] and
     /// [`Self::add_builtin_bindings`].
@@ -831,7 +640,6 @@ impl Registry {
                         name: def.name,
                         count: row.count,
                     },
-                    availability: Availability::always(),
                     provenance: Provenance::builtin("built-in defaults"),
                 },
             );
@@ -857,7 +665,6 @@ impl Registry {
                     description,
                     aliases,
                     args,
-                    availability: Availability::always(),
                     provenance,
                 });
         }
@@ -900,7 +707,6 @@ impl Registry {
                     key,
                     lhs: builtin.lhs,
                     rhs: builtin.rhs,
-                    availability: Availability::always(),
                     provenance: Provenance::builtin("built-in defaults"),
                 },
             );
@@ -927,7 +733,7 @@ impl Registry {
     /// Apply `package` as layer `layer` after checking it, with
     /// `<leader>` in every chord expanded to `leader`. A binding in this
     /// layer replaces the same key in an earlier layer silently. A
-    /// reload drops the package's own earlier-layer commands, observers
+    /// reload drops the package's own earlier-layer commands
     /// and bindings that this layer does not restate, so the layer's
     /// declarations are the package's whole contribution; layers of
     /// other owners keep everything. Nothing is applied when the check
@@ -953,28 +759,15 @@ impl Registry {
             .iter()
             .map(|decl| format!("{}.{}", package.owner, decl.name))
             .collect();
-        let restated_observers: BTreeSet<String> = package
-            .observers
-            .iter()
-            .filter(|decl| !decl.remove)
-            .map(|decl| format!("{}.{}", package.owner, decl.name))
-            .collect();
         let restated_keys: BTreeSet<BindingKey> =
             parsed.iter().map(|(_, key)| key.clone()).collect();
-        self.sweep_earlier_layers(
-            package,
-            layer,
-            &restated_commands,
-            &restated_observers,
-            &restated_keys,
-        );
+        self.sweep_earlier_layers(package, layer, &restated_commands, &restated_keys);
         for decl in &package.commands {
             let entry = CommandEntry {
                 id: format!("{}.{}", package.owner, decl.name),
                 description: decl.description.clone(),
                 aliases: decl.aliases.clone(),
                 args: decl.args.clone(),
-                availability: decl.availability.clone(),
                 provenance: provenance.clone(),
             };
             self.commands.insert(entry.id.clone(), entry);
@@ -1008,40 +801,16 @@ impl Registry {
                             key,
                             lhs: decl.lhs.clone(),
                             rhs,
-                            availability: decl.availability.clone(),
                             provenance: provenance.clone(),
                         },
                     );
                 }
             }
         }
-        for decl in &package.observers {
-            let id = if decl.remove {
-                decl.name.clone()
-            } else {
-                format!("{}.{}", package.owner, decl.name)
-            };
-            if decl.remove {
-                self.observers.remove(&id);
-                continue;
-            }
-            let order = self.observer_order;
-            self.observer_order += 1;
-            self.observers.insert(
-                id.clone(),
-                ObserverEntry {
-                    id,
-                    handler: decl.handler.clone().unwrap_or_default(),
-                    condition: decl.condition.clone(),
-                    provenance: provenance.clone(),
-                    order,
-                },
-            );
-        }
         Ok(())
     }
 
-    /// Drop the owner's earlier-layer commands, observers and bindings
+    /// Drop the owner's earlier-layer commands and bindings
     /// that the new declarations do not restate, so a reload replaces
     /// the package's whole contribution instead of accumulating across
     /// layers. Other owners' layers stay untouched.
@@ -1050,7 +819,6 @@ impl Registry {
         package: &PackageDeclarations,
         layer: u64,
         restated_commands: &BTreeSet<String>,
-        restated_observers: &BTreeSet<String>,
         restated_keys: &BTreeSet<BindingKey>,
     ) {
         let stale_commands: Vec<String> = self
@@ -1065,19 +833,6 @@ impl Registry {
             .collect();
         for id in stale_commands {
             self.commands.remove(&id);
-        }
-        let stale_observers: Vec<String> = self
-            .observers
-            .iter()
-            .filter(|(id, entry)| {
-                entry.provenance.owner == package.owner
-                    && entry.provenance.layer < layer
-                    && !restated_observers.contains(*id)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in stale_observers {
-            self.observers.remove(&id);
         }
         let stale_bindings: Vec<BindingKey> = self
             .bindings
@@ -1129,7 +884,6 @@ impl Registry {
         }
         let parsed = package_bindings(package, leader)?;
         self.check_bindings(package, &parsed)?;
-        self.check_observers(package)?;
         Ok(parsed)
     }
 
@@ -1202,49 +956,21 @@ impl Registry {
         Ok(())
     }
 
-    /// Check the observer declarations: an addition carries a handler,
-    /// a removal names an existing observer once.
-    fn check_observers(&self, package: &PackageDeclarations) -> Result<(), CheckError> {
-        let mut removed_observers: BTreeSet<String> = BTreeSet::new();
-        for decl in &package.observers {
-            let id = if decl.remove {
-                decl.name.clone()
-            } else {
-                format!("{}.{}", package.owner, decl.name)
-            };
-            if decl.remove {
-                if !removed_observers.insert(id.clone()) {
-                    return Err(CheckError::DuplicateObserverRemoval {
-                        id,
-                        owner: package.owner.clone(),
-                    });
-                }
-                if !self.observers.contains_key(&id) {
-                    return Err(CheckError::RemoveObserverMissing { id });
-                }
-            } else if decl.handler.is_none() {
-                return Err(CheckError::ObserverWithoutHandler {
-                    name: decl.name.clone(),
-                    owner: package.owner.clone(),
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// The command with this id or alias. An alias resolves to the
-    /// highest layer that declares it, so a later package takes an
-    /// alias an earlier one holds; the id order breaks a tie that a
-    /// check error already refuses within one layer.
+    /// The command `name` runs: the one with this id, else with this
+    /// alias, else the package command with this name after its package.
+    /// The latest layer wins an alias or a name that several declare.
     #[must_use]
-    pub fn command(&self, id_or_alias: &str) -> Option<&CommandEntry> {
-        if let Some(entry) = self.commands.get(id_or_alias) {
-            return Some(entry);
-        }
+    pub fn command(&self, name: &str) -> Option<&CommandEntry> {
+        let latest = |matches: &dyn Fn(&CommandEntry) -> bool| {
+            self.commands
+                .values()
+                .filter(|entry| matches(entry))
+                .max_by_key(|entry| entry.provenance.layer)
+        };
         self.commands
-            .values()
-            .filter(|entry| entry.aliases.iter().any(|alias| alias == id_or_alias))
-            .max_by_key(|entry| entry.provenance.layer)
+            .get(name)
+            .or_else(|| latest(&|entry| entry.aliases.iter().any(|alias| alias == name)))
+            .or_else(|| latest(&|entry| entry.local_name() == Some(name)))
     }
 
     /// Every command, in id order.
@@ -1285,21 +1011,6 @@ impl Registry {
                     && binding.key.client.covers(client)
             })
             .max_by_key(|binding| u8::from(binding.key.client != ClientScope::Both))
-    }
-
-    /// Every observer, in id order.
-    pub fn observers(&self) -> impl Iterator<Item = &ObserverEntry> {
-        self.observers.values()
-    }
-
-    /// Every observer, in load order: the order the merges assigned
-    /// the entries in, so package load order first and declaration
-    /// order within each package.
-    #[must_use]
-    pub fn observers_in_load_order(&self) -> Vec<&ObserverEntry> {
-        let mut out: Vec<&ObserverEntry> = self.observers.values().collect();
-        out.sort_unstable_by_key(|entry| entry.order);
-        out
     }
 }
 

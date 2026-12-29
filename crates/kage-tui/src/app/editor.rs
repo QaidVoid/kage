@@ -68,8 +68,10 @@ impl super::App {
     /// `Ctrl+C`/`Ctrl+Q` hatches. A read-only view has no visible
     /// draft, so it never opens the editor.
     pub(crate) fn external_edit_key(&self, key: ratatui::crossterm::event::KeyEvent) -> bool {
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
         if self.focused_read_only()
-            || self.recovery_letter(&key) != Some('g')
+            || !key.modifiers.contains(KeyModifiers::CONTROL)
+            || !matches!(key.code, KeyCode::Char('g'))
             || self.user_mapped(&key)
         {
             return false;
@@ -145,14 +147,7 @@ impl super::App {
             self.notify("editor: could not read back the temp file");
             return;
         };
-        self.replace_from_editor(&edited);
-    }
-
-    /// Replace the whole draft after a successful external edit. No native
-    /// completion range from the previous text remains valid.
-    pub(super) fn replace_from_editor(&mut self, text: &str) {
-        let edited = normalize_edited_text(text);
-        self.invalidate_draft_bindings();
+        let edited = normalize_edited_text(&edited);
         let old_len = self.input.text().len();
         self.input.splice(0, old_len, &edited);
     }

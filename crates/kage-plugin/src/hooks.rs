@@ -1,74 +1,19 @@
-//! The dormant typed hook catalog and its dispatch.
+//! The hooks packages declare and the points they hook into.
 //!
-//! One [`HookRegistry`] merges the hook declarations of loaded Stav
-//! packages, one layer per package in load order, over the same
-//! provenance and sweep discipline as the command and key registry
-//! ([`crate::registry`]). A hook point is an entry of
-//! [`crate::events::KNOWN_EVENTS`]; each point kind maps to a dispatch
-//! mode ([`HookMode`]): notification points observe, transform points
-//! transform, predicate and veto points guard. `resources_discover`
-//! maps to transform because its handlers feed directory sets to the
-//! host instead of only reacting: an observe point ignores returns and
-//! would erase the feature, and an elect point keeps only the first
-//! contributor's paths, so the chained transform over the accumulated
-//! directory set is the shape that keeps the documented union
-//! semantics. Elect is otherwise a mode of the machinery with no
-//! concrete catalog point yet; [`FIXTURE_ELECT_POINT`] exists for the
-//! dispatch tests alone and no package can declare it.
+//! One [`HookRegistry`] holds the hook declarations of the loaded
+//! packages, one layer per package in load order. A hook point is an
+//! entry of [`crate::events::KNOWN_EVENTS`] or an event a package
+//! declares. The kind of the point sets how handlers are called
+//! ([`HookMode`]). `resources_discover` is a notification that
+//! transforms, because each handler adds to the directories the ones
+//! before it returned.
 //!
-//! Declarations are data-only entries of `kage.plugin.stav` joined with
-//! checked module addresses at activation, so handlers register when
-//! their package loads. There is no run-time registration path: the
-//! registry is mutated only by [`HookRegistry::merge_layer`], and a
-//! handler cannot register through its return value, because the
-//! decoder refuses every output outside the mode's typed effect shape.
-//! A guard can only deny or tighten, and a guard that errors, runs out
-//! of fuel or times out denies. Dispatch never runs package code
-//! itself: the host snapshots a handler set with [`HookRegistry::begin`]
-//! and runs it on the bounded workers under [`Fuel`], so no handler
-//! performs I/O, runs on the UI thread or runs during paint. The live
-//! path is wired by a later task; nothing shipped reaches this module.
+//! The registry only holds data. [`crate::host`] calls the handlers.
 
 use std::fmt;
-use std::time::{Duration, Instant};
 
 use crate::events::KNOWN_EVENTS;
 use crate::registry::Provenance;
-
-/// The elect point the dispatch tests drive. No host path fires it and
-/// the package checker refuses it, because it is not a catalog point.
-pub const FIXTURE_ELECT_POINT: &str = "elect_fixture";
-
-/// The delay handler kind the delay tests drive, standing in for the
-/// tool and provider handler kinds a later task declares. No package
-/// can declare it, no host path fires it, and the package checker
-/// refuses it, because no catalog point or entry block selects it; the
-/// delay engine alone calls it.
-pub const FIXTURE_DELAY_KIND: &str = "delay_fixture";
-
-/// Cap on the delay one handler call may request. Handlers that need to wait longer loop the
-/// request so cancellation stays responsive.
-pub const DELAY_MS_MAX: i64 = 500;
-
-/// The payload window of one hook call, in UTF-8 bytes. The request
-/// path of a later task serializes the point's payload into this
-/// window; the rehearsal fixtures stay far below it.
-pub const PAYLOAD_BYTES: usize = 4096;
-
-/// How many handlers one dispatch may call: one call per slot of the
-/// bounded worker pool (two lanes of four).
-pub const HOOK_CALLS: usize = 8;
-
-/// The effect text window of one observe note or guard reason, in
-/// UTF-8 bytes, shared with the preview output bound.
-pub(crate) const EFFECT_BYTES: usize = 640;
-
-/// The deadline budget one dispatch shares across its handler calls,
-/// taken from the bounded worker budget.
-#[must_use]
-pub fn dispatch_budget() -> Duration {
-    crate::typed_input::extension::dispatch::worker_budget()
-}
 
 /// How a hook point calls its handlers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,27 +23,18 @@ pub enum HookMode {
     /// Every matching handler receives the chained payload and may
     /// replace it.
     Transform,
-    /// Every matching handler may deny or tighten; a fault denies.
+    /// Every matching handler may deny or tighten.
     Guard,
-    /// Handlers are asked in reverse load order and the first nonempty
-    /// result wins.
-    Elect,
-    /// The fixture delay kind the delay engine drives in steps: the
-    /// decode admits one positive delay per call and the host performs
-    /// it off the worker. No registry point maps here.
-    Delay,
 }
 
 impl HookMode {
-    /// The mode name a view or a rehearsal row writes.
+    /// The mode name a view writes.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Observe => "observe",
             Self::Transform => "transform",
             Self::Guard => "guard",
-            Self::Elect => "elect",
-            Self::Delay => "delay",
         }
     }
 }
@@ -125,17 +61,6 @@ pub fn point_mode(event: &str) -> Option<HookMode> {
         "notification" => Some(HookMode::Observe),
         _ => None,
     }
-}
-
-/// The mode of `event` over the catalog points plus the fixture elect
-/// point. Only the dispatch tests and the dormant rehearsal reach for
-/// the fixture point; the package checker reads [`point_mode`] alone.
-#[must_use]
-pub fn point_mode_or_fixture(event: &str) -> Option<HookMode> {
-    if event == FIXTURE_ELECT_POINT {
-        return Some(HookMode::Elect);
-    }
-    point_mode(event)
 }
 
 /// Payload field each event matches patterns against.
@@ -499,19 +424,14 @@ impl HookEntry {
         pattern_accepts(&self.pattern, match_value)
     }
 
-    /// Whether `entry` runs before `other` at a point of this mode: a
-    /// larger priority first, and among equal priorities the earlier
-    /// load order first, except that an elect point asks the latest
-    /// load order first.
+    /// Whether this entry runs before `other`: a larger priority first,
+    /// then the earlier load order.
     #[must_use]
     pub fn runs_before(&self, other: &Self) -> bool {
         if self.priority != other.priority {
             return self.priority > other.priority;
         }
-        match self.mode {
-            HookMode::Elect => self.order > other.order,
-            _ => self.order < other.order,
-        }
+        self.order < other.order
     }
 }
 
@@ -604,7 +524,7 @@ impl HookRegistry {
     ) -> Result<(), HookCheckError> {
         let declared = &self.events;
         declarations.check_against(&|event| {
-            if let Some(mode) = point_mode_or_fixture(event) {
+            if let Some(mode) = point_mode(event) {
                 return EventAdmission::Known(mode);
             }
             if declared.contains_key(event) {
@@ -676,7 +596,7 @@ impl HookRegistry {
                     event: decl.event.clone(),
                     // A custom event dispatches as observe: handlers
                     // see the plain emitted payload.
-                    mode: point_mode_or_fixture(&decl.event).unwrap_or(HookMode::Observe),
+                    mode: point_mode(&decl.event).unwrap_or(HookMode::Observe),
                     handler: decl.handler.clone().unwrap_or_default(),
                     group: (!decl.group.is_empty()).then(|| decl.group.clone()),
                     pattern: decl.pattern.clone(),
@@ -746,8 +666,7 @@ impl HookRegistry {
     /// from the registry before their first call. A removal applied
     /// while this dispatch runs waits for the next dispatch.
     #[must_use]
-    pub fn begin(&mut self, event: &str, match_value: Option<&str>) -> HookDispatch {
-        let mode = point_mode_or_fixture(event).unwrap_or(HookMode::Observe);
+    pub fn begin(&mut self, event: &str, match_value: Option<&str>) -> Vec<HookEntry> {
         let mut entries: Vec<HookEntry> = self
             .hooks
             .values()
@@ -771,450 +690,7 @@ impl HookRegistry {
         for id in once {
             self.hooks.remove(&id);
         }
-        HookDispatch {
-            event: event.to_owned(),
-            mode,
-            entries,
-        }
-    }
-}
-
-/// The handler set one dispatch runs over, captured by
-/// [`HookRegistry::begin`]. The set is owned, so a registry change
-/// that lands while the dispatch runs waits for the next dispatch.
-#[derive(Clone, Debug)]
-pub struct HookDispatch {
-    event: String,
-    mode: HookMode,
-    entries: Vec<HookEntry>,
-}
-
-impl HookDispatch {
-    /// The point's mode.
-    #[must_use]
-    pub fn mode(&self) -> HookMode {
-        self.mode
-    }
-
-    /// The point's event name.
-    #[must_use]
-    pub fn event(&self) -> &str {
-        &self.event
-    }
-
-    /// How many handlers the dispatch runs or asks.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Whether no handler matched.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Run the snapshot over `payload` under `fuel`, calling each
-    /// handler through `call`. `default` is the built-in answer an
-    /// elect point applies when no handler returns a result, and
-    /// `turn` names the turn the provenance of a transform point
-    /// records. No handler observes or changes the registry: a removal
-    /// during this dispatch waits for the next one.
-    #[must_use]
-    pub fn run(
-        &self,
-        payload: &str,
-        default: Option<&str>,
-        turn: u64,
-        fuel: Fuel,
-        mut call: impl FnMut(&HookEntry, &str, &Fuel) -> Result<CallOutput, Fault>,
-    ) -> Outcome {
-        let mut outcome = Outcome {
-            payload: payload.to_owned(),
-            ..Outcome::default()
-        };
-        let mut remaining = fuel.calls;
-        for entry in &self.entries {
-            if remaining == 0 {
-                outcome.record_exhausted(entry, Fault::OutOfFuel, self.mode);
-                break;
-            }
-            if Instant::now() >= fuel.deadline {
-                outcome.record_exhausted(entry, Fault::TimedOut, self.mode);
-                break;
-            }
-            remaining -= 1;
-            match call(entry, &outcome.payload, &fuel) {
-                Ok(output) => {
-                    if outcome.absorb(entry, output, turn, self.mode) {
-                        break;
-                    }
-                }
-                Err(fault) => {
-                    outcome.failures.push(HandlerFault {
-                        owner: entry.provenance.owner.clone(),
-                        handler: entry.id.clone(),
-                        fault,
-                    });
-                    if self.mode == HookMode::Guard {
-                        outcome.verdict = Some(GuardOutcome {
-                            owner: entry.provenance.owner.clone(),
-                            verdict: GuardVerdict::Deny {
-                                reason: "handler fault".to_owned(),
-                            },
-                        });
-                        break;
-                    }
-                }
-            }
-        }
-        if self.mode == HookMode::Elect && outcome.winner.is_none() {
-            outcome.default_used = true;
-            if let Some(default) = default {
-                default.clone_into(&mut outcome.payload);
-            }
-        }
-        outcome
-    }
-}
-
-/// The fuel one dispatch spends: the deadline its handler calls share
-/// and how many calls it may make.
-#[derive(Clone, Copy, Debug)]
-pub struct Fuel {
-    /// Absolute deadline. A call the dispatch reaches after it counts
-    /// as timed out.
-    pub deadline: Instant,
-    /// How many handler calls the dispatch may make.
-    pub calls: usize,
-}
-
-impl Fuel {
-    /// Fuel over the existing bounded worker budget: one shared
-    /// deadline of 100 ms and one call per worker slot.
-    #[must_use]
-    pub fn budget() -> Self {
-        Self {
-            deadline: Instant::now() + dispatch_budget(),
-            calls: HOOK_CALLS,
-        }
-    }
-}
-
-/// The typed output one handler call decodes into. The host validates
-/// and applies these; no other shape crosses the boundary.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CallOutput {
-    /// Observe effects the host applies: notes it may log, session
-    /// effects it performs after the dispatch ends, and events the
-    /// handlers emitted.
-    Observe {
-        /// Notes the host may log.
-        notes: Vec<String>,
-        /// Session effects the host performs after the call.
-        session: Vec<crate::stav_sessions::SessionAction>,
-        /// Events the handler emitted.
-        emits: Vec<crate::emit::EmitAction>,
-    },
-    /// The replacement payload of a transform handler, unchanged when
-    /// it equals its input.
-    Replaced(String),
-    /// The guard verdict; none allows the point.
-    Verdict(Option<GuardVerdict>),
-    /// The elect result; none counts as empty and asks the next
-    /// handler.
-    Result(Option<String>),
-    /// One delay request the host performs off the worker before it
-    /// asks the handler again; the notes decoded alongside it are
-    /// logged before the wait starts. Only the fixture delay kind
-    /// decodes to this.
-    Delay(Duration, Vec<String>),
-}
-
-/// How one handler call failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Fault {
-    /// The handler raised, or its output failed validation.
-    Raised(String),
-    /// The dispatch ran out of fuel before the handler was asked.
-    OutOfFuel,
-    /// The deadline passed before the handler finished.
-    TimedOut,
-}
-
-impl Fault {
-    /// The fault name a view or a rehearsal row writes.
-    #[must_use]
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Raised(_) => "raised",
-            Self::OutOfFuel => "fuel",
-            Self::TimedOut => "timeout",
-        }
-    }
-}
-
-impl fmt::Display for Fault {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Raised(message) => write!(f, "raised: {message}"),
-            Self::OutOfFuel => f.write_str("out of fuel"),
-            Self::TimedOut => f.write_str("timed out"),
-        }
-    }
-}
-
-/// What a guard decided.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GuardVerdict {
-    /// Refuse the point's action with a human-facing reason.
-    Deny {
-        /// Why the action is refused.
-        reason: String,
-    },
-    /// Run the action against a tightened target instead.
-    Tighten {
-        /// The tightened target.
-        target: String,
-    },
-}
-
-/// One observe note a handler returned.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Note {
-    /// The package that returned the note.
-    pub owner: String,
-    /// The note text.
-    pub text: String,
-}
-
-/// One guard decision with its owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GuardOutcome {
-    /// The package that decided.
-    pub owner: String,
-    /// What it decided.
-    pub verdict: GuardVerdict,
-}
-
-/// One elect winner with its owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ElectOutcome {
-    /// The package that won.
-    pub owner: String,
-    /// The result that won.
-    pub result: String,
-}
-
-/// One payload change of a transform point, with the turn it belongs
-/// to. This is the request-change provenance the indicator reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OwnerChange {
-    /// The turn the change happened in.
-    pub turn: u64,
-    /// The package that changed the payload.
-    pub owner: String,
-    /// The qualified handler that changed it.
-    pub handler: String,
-    /// Payload size before the change, in bytes.
-    pub before_bytes: usize,
-    /// Payload size after the change, in bytes.
-    pub after_bytes: usize,
-}
-
-/// One handler call that failed, with its owner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HandlerFault {
-    /// The package that owns the handler.
-    pub owner: String,
-    /// The qualified handler.
-    pub handler: String,
-    /// How it failed.
-    pub fault: Fault,
-}
-
-/// What one dispatch produced.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Outcome {
-    /// The transform chain's final payload, or an elect point's
-    /// winning result or built-in default. Every other mode leaves the
-    /// payload as given.
-    pub payload: String,
-    /// Observe notes, in run order.
-    pub notes: Vec<Note>,
-    /// Session effects, in run order, each with its proposing
-    /// package.
-    pub session: Vec<crate::stav_sessions::OwnedSessionAction>,
-    /// Emits, in run order, each with its proposing package.
-    pub emits: Vec<crate::emit::OwnedEmitAction>,
-    /// The guard decision, when one handler denied or tightened or a
-    /// fault denied.
-    pub verdict: Option<GuardOutcome>,
-    /// The elect winner, when one handler returned a result.
-    pub winner: Option<ElectOutcome>,
-    /// Whether no elect handler returned a result and the built-in
-    /// default applies.
-    pub default_used: bool,
-    /// Transform provenance: who changed the payload, in change order.
-    pub changes: Vec<OwnerChange>,
-    /// The handler calls that failed, in run order.
-    pub failures: Vec<HandlerFault>,
-}
-
-impl Outcome {
-    /// Absorb one handler output. Returns whether the dispatch stops
-    /// here: a guard decision ends it, everything else continues.
-    fn absorb(&mut self, entry: &HookEntry, output: CallOutput, turn: u64, mode: HookMode) -> bool {
-        match (mode, output) {
-            (
-                HookMode::Observe,
-                CallOutput::Observe {
-                    notes,
-                    session,
-                    emits,
-                },
-            ) => {
-                self.notes.extend(notes.into_iter().map(|text| Note {
-                    owner: entry.provenance.owner.clone(),
-                    text,
-                }));
-                self.session.extend(session.into_iter().map(|action| {
-                    crate::stav_sessions::OwnedSessionAction {
-                        owner: entry.provenance.owner.clone(),
-                        action,
-                    }
-                }));
-                self.emits.extend(
-                    emits
-                        .into_iter()
-                        .map(|action| crate::emit::OwnedEmitAction {
-                            owner: entry.provenance.owner.clone(),
-                            action,
-                        }),
-                );
-            }
-            (HookMode::Transform, CallOutput::Replaced(next)) => {
-                if next != self.payload {
-                    self.changes.push(OwnerChange {
-                        turn,
-                        owner: entry.provenance.owner.clone(),
-                        handler: entry.id.clone(),
-                        before_bytes: self.payload.len(),
-                        after_bytes: next.len(),
-                    });
-                    self.payload = next;
-                }
-            }
-            (HookMode::Guard, CallOutput::Verdict(Some(verdict))) => {
-                self.verdict = Some(GuardOutcome {
-                    owner: entry.provenance.owner.clone(),
-                    verdict,
-                });
-                return true;
-            }
-            (HookMode::Guard, CallOutput::Verdict(None))
-            | (HookMode::Elect, CallOutput::Result(None)) => {}
-            (HookMode::Elect, CallOutput::Result(Some(result))) => {
-                self.winner = Some(ElectOutcome {
-                    owner: entry.provenance.owner.clone(),
-                    result,
-                });
-                self.payload = self.winner.as_ref().expect("just set").result.clone();
-                return true;
-            }
-            (_, output) => {
-                self.failures.push(HandlerFault {
-                    owner: entry.provenance.owner.clone(),
-                    handler: entry.id.clone(),
-                    fault: Fault::Raised(format!("{} cannot absorb {output:?}", mode.as_str())),
-                });
-                if mode == HookMode::Guard {
-                    self.verdict = Some(GuardOutcome {
-                        owner: entry.provenance.owner.clone(),
-                        verdict: GuardVerdict::Deny {
-                            reason: "wrong output shape".to_owned(),
-                        },
-                    });
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    /// Record that the dispatch stopped before `entry` because the
-    /// fuel or the deadline ran out. A guard point denies fail-closed.
-    fn record_exhausted(&mut self, entry: &HookEntry, fault: Fault, mode: HookMode) {
-        let name = fault.as_str().to_owned();
-        self.failures.push(HandlerFault {
-            owner: entry.provenance.owner.clone(),
-            handler: entry.id.clone(),
-            fault,
-        });
-        if mode == HookMode::Guard {
-            self.verdict = Some(GuardOutcome {
-                owner: entry.provenance.owner.clone(),
-                verdict: GuardVerdict::Deny { reason: name },
-            });
-        }
-    }
-}
-
-/// One compact expandable request-change indicator for a turn: a
-/// summary line naming every contributing package once, and one detail
-/// row per change to show when the indicator expands. An unchanged
-/// turn produces none. The live surface that renders it folds on the
-/// summary arrives with the request path; this is the fixture-level
-/// shape.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RequestChangeIndicator {
-    /// The turn the changes belong to.
-    pub turn: u64,
-    /// Package names, in first-change order, each once.
-    pub owners: Vec<String>,
-    /// One row per change, in change order.
-    pub details: Vec<String>,
-}
-
-impl RequestChangeIndicator {
-    /// The indicator for one turn's transform provenance, or `None`
-    /// for a turn that changed nothing.
-    #[must_use]
-    pub fn for_changes(turn: u64, changes: &[OwnerChange]) -> Option<Self> {
-        if changes.is_empty() {
-            return None;
-        }
-        let mut owners: Vec<String> = Vec::new();
-        for change in changes {
-            if !owners.contains(&change.owner) {
-                owners.push(change.owner.clone());
-            }
-        }
-        let details = changes
-            .iter()
-            .map(|change| {
-                format!(
-                    "{}: {} -> {} bytes",
-                    change.handler, change.before_bytes, change.after_bytes
-                )
-            })
-            .collect();
-        Some(Self {
-            turn,
-            owners,
-            details,
-        })
-    }
-
-    /// The compact folded line: every contributing package once.
-    #[must_use]
-    pub fn summary(&self) -> String {
-        let count = self.details.len();
-        let plural = if count == 1 { "" } else { "s" };
-        format!(
-            "request changed by {} ({count} change{plural})",
-            self.owners.join(", ")
-        )
+        entries
     }
 }
 

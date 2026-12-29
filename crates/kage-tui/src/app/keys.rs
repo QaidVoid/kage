@@ -62,32 +62,15 @@ impl App {
         }
     }
 
-    /// Whether this view uses retained slots and native shortcut precedence.
-    pub(super) fn native_shell(&self) -> bool {
-        match self.slots {
-            #[cfg(target_os = "linux")]
-            Some(super::SlotSource::Retained { .. }) => true,
-            _ => false,
-        }
-    }
-
-    /// Use the same ownership rule for recovery shortcuts and their labels.
-    pub(super) fn authored_mapping(&self, mapping: &kage_core::keymap::Mapping) -> bool {
-        #[cfg(target_os = "linux")]
-        if self.native_shell() {
-            return mapping.owner == super::shell::USER;
-        }
-        mapping.user_owned()
-    }
-
-    /// Whether the user's own mapping claims this key by itself in the
-    /// current editing state, ahead of recovery and external editor keys.
+    /// Whether `init.lua` or `config.toml` mapped `key` alone in the
+    /// current editing state. The global hatches and the external
+    /// editor key yield to such a mapping.
     pub(crate) fn user_mapped(&self, key: &ratatui::crossterm::event::KeyEvent) -> bool {
         let Some(key) = key_from_event(key) else {
             return false;
         };
         match lock(&self.keymap).lookup(self.edit_state().modes(), &[key]) {
-            Lookup::Exact(m) | Lookup::Prefix { exact: Some(m) } => self.authored_mapping(m),
+            Lookup::Exact(m) | Lookup::Prefix { exact: Some(m) } => m.user_owned(),
             _ => false,
         }
     }
@@ -106,50 +89,21 @@ impl App {
         }
     }
 
-    /// Unsupported modifiers have no lossless keymap representation.
-    /// Never let them alias a plain key or a recovery shortcut.
-    fn unsupported_modifiers(key: &ratatui::crossterm::event::KeyEvent) -> bool {
-        use ratatui::crossterm::event::KeyModifiers;
-        let supported =
-            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::SUPER;
-        !supported.contains(key.modifiers)
-    }
-
-    /// Classify native recovery chords with the same shift folding as the
-    /// keymap. A terminal may report Shift+Q as either q or Q with Shift.
-    pub(super) fn recovery_letter(
-        &self,
-        key: &ratatui::crossterm::event::KeyEvent,
-    ) -> Option<char> {
-        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-        if !key.modifiers.contains(KeyModifiers::CONTROL)
-            || (self.native_shell() && Self::unsupported_modifiers(key))
-        {
-            return None;
-        }
-        if self.native_shell() {
-            return match key_from_event(key)?.code() {
-                kage_core::keymap::KeyCode::Char(c) => Some(c),
-                _ => None,
-            };
-        }
-        match key.code {
-            KeyCode::Char(c) => Some(c),
-            _ => None,
-        }
-    }
-
     /// Global escape hatches before any modal layer: ctrl+q quits,
     /// ctrl+c escalates from every mode (insert, modeless, any open
     /// overlay while a run is in flight). Idle, ctrl+c reaches an
     /// open overlay, which closes. Both yield to a mapping from
-    /// the user on that chord, so `quit` and
+    /// `init.lua` or `config.toml` on the chord, so `quit` and
     /// `:cancel` stay reachable through whatever the user mapped
     /// instead.
     fn global_quit_hatch(&mut self, key: &ratatui::crossterm::event::KeyEvent) -> Hatch {
-        match self.recovery_letter(key) {
-            Some('q') if !self.user_mapped(key) => Hatch::Consumed(Some(AppExit::Quit)),
-            Some('c')
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+        if !key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Hatch::Pass;
+        }
+        match key.code {
+            KeyCode::Char('q') if !self.user_mapped(key) => Hatch::Consumed(Some(AppExit::Quit)),
+            KeyCode::Char('c')
                 if !self.user_mapped(key)
                     && (self.is_run_in_flight() || !self.keyboard_modal_open()) =>
             {
@@ -168,58 +122,15 @@ impl App {
             && matches!(self.escalation, Some((Escalation::RewindArmed, _)))
     }
 
-    /// Apply each action before routing the next key in a failed sequence.
+    /// Dispatch one key event through the overlay layers, the keymap,
+    /// and the editor grammar. Grows with every overlay; the line
+    /// count is layer plumbing, not complexity.
     pub(crate) fn dispatch_key(
         &mut self,
         key: ratatui::crossterm::event::KeyEvent,
     ) -> Option<AppExit> {
-        if self.native_shell() && key.kind != ratatui::crossterm::event::KeyEventKind::Press {
-            return None;
-        }
-        if self.native_shell() && self.keymap_deadline().is_some() {
-            let focus = self.focus;
-            let exit = self.expire_keymap(Instant::now());
-            if exit.is_some() || self.focus != focus {
-                return exit;
-            }
-        }
-        let key = if self.native_shell() {
-            if Self::unsupported_modifiers(&key) {
-                self.discard_native_input();
-                return None;
-            }
-            key_from_event(&key).map_or(key, event_from_key)
-        } else {
-            key
-        };
-        let exit = self.dispatch_one(key);
-        self.finish_dispatch(exit)
-    }
-
-    fn finish_dispatch(&mut self, exit: Option<AppExit>) -> Option<AppExit> {
-        #[cfg(target_os = "linux")]
-        {
-            let mut exit = exit;
-            while exit.is_none() {
-                let Some(key) = self.replay.pop_front() else {
-                    break;
-                };
-                exit = self.dispatch_one(event_from_key(key));
-            }
-            self.replay.clear();
-            exit
-        }
-        #[cfg(not(target_os = "linux"))]
-        exit
-    }
-
-    fn dispatch_one(&mut self, key: ratatui::crossterm::event::KeyEvent) -> Option<AppExit> {
         use ratatui::crossterm::event::KeyCode;
-        if self.native_shell() && self.keyboard_modal_open() {
-            self.invalidate_draft_bindings();
-        }
         if let Hatch::Consumed(exit) = self.global_quit_hatch(&key) {
-            self.discard_native_input();
             return exit;
         }
         if !self.keeps_escalation(&key) {
@@ -303,9 +214,7 @@ impl App {
         // own navigation/accept/dismiss keys, before any mapping.
         // Anything else falls through to the keymap and the editor
         // and then re-queries the stack.
-        if self.input_completion.is_some()
-            && !(self.native_shell() && self.keymap_deadline().is_some())
-        {
+        if self.input_completion.is_some() {
             let action = self
                 .input_completion
                 .as_mut()
@@ -328,7 +237,7 @@ impl App {
         }
 
         let exit = self.with_read_only_editor(|app| app.dispatch_editor_key(key));
-        if exit.is_none() && !(self.native_shell() && self.keymap_deadline().is_some()) {
+        if exit.is_none() {
             self.refresh_input_completion();
         }
         exit
@@ -443,66 +352,16 @@ impl App {
         out
     }
 
-    /// Stop delivery of remaining keys when their original view is gone or
-    /// a recovery chord has interrupted dispatch.
-    pub(super) fn discard_native_input(&mut self) {
-        self.invalidate_draft_bindings();
-        #[cfg(target_os = "linux")]
-        self.replay.clear();
-    }
-
-    /// A draft edit invalidates earlier completion ranges and prefixes.
-    /// Keystrokes following that edit still belong to the same view.
-    pub(super) fn invalidate_draft_bindings(&mut self) {
-        if self.native_shell() {
-            self.sequencer.clear();
-            self.input.cancel_pending_command();
-            self.input_completion = None;
-        }
-    }
-
-    /// Resolve a pending shortcut before an edit outside normal key dispatch.
-    pub(super) fn before_edit(&mut self) -> Option<AppExit> {
-        if !self.native_shell() {
-            return None;
-        }
-        let exit = self
-            .keymap_deadline()
-            .and_then(|deadline| self.expire_keymap(deadline));
-        self.input.cancel_pending_command();
-        exit
-    }
-
-    /// Finish one expired sequence, including any suffix that is a prefix
-    /// in its own right. Every pass consumes at least one buffered key.
-    /// No fresh input joins a suffix whose original wait has elapsed.
-    pub(super) fn expire_keymap(&mut self, now: Instant) -> Option<AppExit> {
-        if self.keymap_deadline()? > now {
-            return None;
-        }
-        let exit = self.apply_timeout(now);
-        if exit.is_none() && !self.native_shell() {
-            self.refresh_input_completion();
-        }
-        if exit.is_none() && self.native_shell() {
-            while let Some(deadline) = self.keymap_deadline() {
-                if let Some(exit) = self.apply_timeout(deadline) {
-                    return Some(exit);
-                }
-            }
-        }
-        exit
-    }
-
-    fn apply_timeout(&mut self, now: Instant) -> Option<AppExit> {
-        let exit = self.with_read_only_editor(|app| {
-            let routed = app.tick_keymap(now);
+    /// Route a key and apply the actions it produced, keeping the
+    /// hidden editor state on a read-only view.
+    pub(super) fn apply_keeping_read_only_draft(
+        &mut self,
+        route: impl FnOnce(&mut Self) -> Vec<Routed>,
+    ) -> Option<AppExit> {
+        self.with_read_only_editor(|app| {
+            let routed = route(app);
             app.apply_routed(routed)
-        });
-        if self.native_shell() && exit.is_none() {
-            self.refresh_input_completion();
-        }
-        self.finish_dispatch(exit)
+        })
     }
 
     fn route_editor_key_unguarded(
@@ -513,18 +372,6 @@ impl App {
         let focus = self.focus;
         self.input
             .set_recallable(self.pending.iter().any(|(session, _)| *session == focus));
-        #[cfg(target_os = "linux")]
-        if self.native_shell() {
-            use ratatui::crossterm::event::KeyModifiers;
-            if key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
-            {
-                self.input.cancel_pending_command();
-            } else {
-                self.input.discard_missed_prefix(key);
-            }
-        }
         let mapped = if self.input.is_pending() {
             None
         } else {
@@ -554,38 +401,12 @@ impl App {
                 Lookup::Prefix { .. } => {}
             }
         }
-        #[cfg(target_os = "linux")]
-        if self.native_shell() {
-            let steps =
-                self.sequencer
-                    .route_next(&keymap, modes, Some(mapped), now, &mut self.replay);
-            drop(keymap);
-            return self.resolve_steps(steps);
-        }
         let steps = self.sequencer.feed(&keymap, modes, mapped, now);
         drop(keymap);
         self.resolve_steps(steps)
     }
 
     fn grammar(&mut self, key: ratatui::crossterm::event::KeyEvent) -> Vec<Routed> {
-        use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-        if self.native_shell() && matches!(key.code, KeyCode::Char(_)) {
-            let modified = key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
-            let redo = key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('r');
-            if self.input.mode() != Mode::Insert && modified && !redo {
-                return Vec::new();
-            }
-            if self.input.mode() == Mode::Insert
-                && self
-                    .recovery_letter(&key)
-                    .is_some_and(|c| c.is_ascii_uppercase())
-                && !key.modifiers.contains(KeyModifiers::ALT)
-            {
-                return Vec::new();
-            }
-        }
         self.input
             .handle_key(key)
             .into_iter()
@@ -610,14 +431,7 @@ impl App {
         let modes = self.edit_state().modes();
         let steps = {
             let keymap = lock(&self.keymap);
-            match self.slots {
-                #[cfg(target_os = "linux")]
-                Some(super::SlotSource::Retained { .. }) => {
-                    self.sequencer
-                        .route_next(&keymap, modes, None, now, &mut self.replay)
-                }
-                _ => self.sequencer.tick(&keymap, modes, now),
-            }
+            self.sequencer.tick(&keymap, modes, now)
         };
         self.resolve_steps(steps)
     }
@@ -634,7 +448,6 @@ impl App {
                 routed.extend(keymap::action(name, arg).map(Routed::Input));
             }
             Rhs::Command(command) => routed.push(Routed::Command(command)),
-            Rhs::Extension { id, revision } => routed.push(Routed::Extension { id, revision }),
             Rhs::Nop => {}
         }
     }
@@ -647,7 +460,8 @@ impl App {
                 Step::Pending { .. } => {}
                 Step::Replay(keys) => {
                     for key in keys {
-                        routed.extend(self.grammar(event_from_key(key)));
+                        let actions = self.input.handle_key(event_from_key(key));
+                        routed.extend(actions.into_iter().map(Routed::Input));
                     }
                 }
             }
@@ -662,10 +476,6 @@ impl App {
             let exit = match item {
                 Routed::Input(action) => self.apply(action),
                 Routed::Command(command) => self.run_mapped_command(&command),
-                Routed::Extension { id, revision } => {
-                    self.run_extension_command(&id, revision);
-                    None
-                }
             };
             if exit.is_some() {
                 return exit;

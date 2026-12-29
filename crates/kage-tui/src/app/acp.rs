@@ -30,6 +30,8 @@ pub struct AcpUpdate {
     pub root_buffer: Option<SharedBuffer>,
     /// Status entries plugins set, by key, for the status bar.
     pub status: Option<Vec<(String, String)>>,
+    /// Text a package command inserts into the prompt draft.
+    pub draft: String,
 }
 
 /// A source of [`AcpUpdate`]s the App drains between event polls.
@@ -66,6 +68,11 @@ impl App {
         }
         if let Some(status) = update.status {
             self.plugin_status_cache = status;
+            changed = true;
+        }
+        if !update.draft.is_empty() {
+            self.input.insert_text(&update.draft);
+            self.refresh_input_completion();
             changed = true;
         }
         if let Some(buffer) = update.root_buffer {
@@ -107,14 +114,12 @@ impl App {
         self.agent_buffers.clear();
         self.evicted_agents.clear();
         self.drafts.clear();
-        self.switch_extension_session(session);
         if switched {
             self.pending.clear();
             self.swarm_oneshot = None;
             self.compacting = None;
             self.pending_compaction_before = None;
         }
-        self.plugin_sessions_stale = true;
         self.on_session_changed();
     }
 
@@ -185,6 +190,7 @@ mod tests {
                 keymap: Some(one_mapping_keymap()),
                 root_buffer: Some(Arc::clone(&sent_buffer)),
                 status: Some(vec![("mood".to_owned(), "fine".to_owned())]),
+                draft: "from a package".to_owned(),
             },
         )))));
         assert!(app.drain_acp_feed());
@@ -198,6 +204,7 @@ mod tests {
             app.plugin_status_cache,
             [("mood".to_owned(), "fine".to_owned())]
         );
+        assert_eq!(app.input.text(), "from a package");
         assert!(
             !Arc::ptr_eq(&app.root_buffer, &sent_buffer),
             "the buffer waits for its session's adoption"

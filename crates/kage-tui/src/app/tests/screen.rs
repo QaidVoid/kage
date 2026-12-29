@@ -31,45 +31,6 @@ fn render_into_paints_status_and_buffer() {
 }
 
 #[test]
-fn plugin_header_replaces_builtin_status_bar() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval("kage.ui.set_header(function() return 'PLUGINHEADER' end)")
-        .unwrap();
-    app.set_slots(rt.slots());
-    let backend = TestBackend::new(40, 8);
-    let mut terminal = Terminal::new(backend).unwrap();
-    app.render_into(&mut terminal).unwrap();
-    let rows = snapshot_rows(&terminal);
-    assert!(rows[0].contains("PLUGINHEADER"), "top row: {:?}", rows[0]);
-    assert!(
-        !rows[0].contains("kage"),
-        "builtin label leaked: {:?}",
-        rows[0]
-    );
-}
-
-#[test]
-fn plugin_footer_replaces_builtin_modeline() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    app.set_session_usage(crate::usage::shared_session_usage());
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval("kage.ui.set_footer(function() return 'PLUGINFOOTER' end)")
-        .unwrap();
-    app.set_slots(rt.slots());
-    let backend = TestBackend::new(40, 8);
-    let mut terminal = Terminal::new(backend).unwrap();
-    app.render_into(&mut terminal).unwrap();
-    let rows = snapshot_rows(&terminal);
-    let bottom = rows.last().unwrap();
-    assert!(bottom.contains("PLUGINFOOTER"), "bottom row: {bottom:?}");
-}
-
-#[test]
 fn default_slot_specs_paint_exactly_the_built_in_chrome() {
     let usage = crate::usage::SessionUsage {
         model: "fake:m".into(),
@@ -94,8 +55,7 @@ fn default_slot_specs_paint_exactly_the_built_in_chrome() {
         }
         render_app(&mut app).backend().buffer().clone()
     };
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    kage_plugin::load_all(None, &rt).unwrap();
+    let rt = kage_plugin::PluginRuntime::builder().build();
     let (from_specs, built_in) = loop {
         let tick = crate::view::spinner_frame_index();
         let pair = (frame(Some(rt.slots())), frame(None));
@@ -107,72 +67,24 @@ fn default_slot_specs_paint_exactly_the_built_in_chrome() {
 }
 
 #[test]
-fn slot_components_recompute_on_events_and_never_on_frames() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    app.set_session_usage(crate::usage::shared_session_usage());
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        "n = 0
-         kage.ui.set_slot('footer', { left = { {
-             events = { 'turn_end' },
-             render = function(ctx) n = n + 1 return 'N' .. n .. ' w' .. ctx.width end,
-         } } })",
-    )
-    .unwrap();
-    app.set_slots(rt.slots());
-    let count = || rt.eval("return n").unwrap().as_i64().unwrap();
-    let mut terminal = render_app(&mut app);
-    assert_eq!(count(), 2, "the new width recomputes once");
-    for _ in 0..5 {
-        app.render_into(&mut terminal).unwrap();
-    }
-    assert_eq!(count(), 2);
-    rt.dispatch_event("turn_end", &serde_json::json!({}))
-        .unwrap();
-    assert_eq!(count(), 3);
-    app.render_into(&mut terminal).unwrap();
-    let rows = snapshot_rows(&terminal);
-    assert!(rows.last().unwrap().contains("N3 w60"), "{rows:?}");
-}
-
-#[test]
-fn set_header_nil_restores_the_built_in_header() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    kage_plugin::load_all(None, &rt).unwrap();
-    app.set_slots(rt.slots());
-    rt.eval("kage.ui.set_header(function() return 'TAKEOVER' end)")
-        .unwrap();
-    assert!(snapshot_rows(&render_app(&mut app))[0].contains("TAKEOVER"));
-    rt.eval("kage.ui.set_header(nil)").unwrap();
-    let rows = snapshot_rows(&render_app(&mut app));
-    assert!(rows.iter().all(|r| !r.contains("TAKEOVER")), "{rows:?}");
-    lock(&rt.slots().ui_state()).session_title = Some("the title".to_owned());
-    let rows = snapshot_rows(&render_app(&mut app));
-    assert_eq!(rows[0], " the title", "{rows:?}");
-}
-
-#[test]
 fn a_start_spec_paints_on_an_empty_buffer_only() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer.clone(), tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        "kage.ui.set_slot('start', { lines = {
-             { text = 'HELLO START' },
-             { render = function() return 'from lua' end },
-         } })",
-    )
-    .unwrap();
-    app.set_slots(rt.slots());
+    let mut specs = kage_plugin::SlotSpecs::default();
+    specs.set_spec(
+        kage_plugin::SlotName::Start,
+        Some(Arc::new(kage_plugin::SlotSpec {
+            lines: vec![kage_plugin::SlotItem::Text(kage_plugin::ChromeSpan {
+                text: "HELLO START".into(),
+                ..kage_plugin::ChromeSpan::default()
+            })],
+            ..kage_plugin::SlotSpec::default()
+        })),
+    );
+    app.set_slots(specs.into());
     let rows = snapshot_rows(&render_app(&mut app));
     assert!(rows.iter().any(|r| r.contains("HELLO START")), "{rows:?}");
-    assert!(rows.iter().any(|r| r.contains("from lua")), "{rows:?}");
     lock(&buffer).push_user("hi");
     let rows = snapshot_rows(&render_app(&mut app));
     assert!(!rows.iter().any(|r| r.contains("HELLO START")), "{rows:?}");
@@ -224,47 +136,31 @@ fn the_footer_hint_follows_the_editor_state() {
 
 #[test]
 fn key_label_follows_a_remap_of_the_model_picker() {
-    let (mut app, _rx, _buffer) = app_with_config("", &[]);
+    let (mut app, _rx, _buffer) = app_with_config(&[]);
     assert_eq!(app.key_label("OpenModelPicker").as_deref(), Some("ctrl+p"));
     assert_eq!(
         app.key_label("CycleThinkingLevel").as_deref(),
         Some("alt+t")
     );
-    let (mut app, _rx, _buffer) = app_with_config(
-        "kage.keymap.set('g', '<M-m>', kage.action.OpenModelPicker)",
-        &[],
-    );
+    let (mut app, _rx, _buffer) = app_with_keys(&[(
+        kage_core::keymap::Mode::Global,
+        "<M-m>",
+        Some(act("OpenModelPicker")),
+    )]);
     assert_eq!(app.key_label("OpenModelPicker").as_deref(), Some("alt+m"));
     assert_eq!(app.key_label("NoSuchAction"), None);
 }
 
 #[test]
 fn the_card_hint_follows_a_remap_of_the_model_picker() {
-    let (mut app, _rx, _buffer) = app_with_config(
-        "kage.keymap.set('g', '<M-m>', kage.action.OpenModelPicker)",
-        &[],
-    );
+    let (mut app, _rx, _buffer) = app_with_keys(&[(
+        kage_core::keymap::Mode::Global,
+        "<M-m>",
+        Some(act("OpenModelPicker")),
+    )]);
     let rows = snapshot_rows(&render_app(&mut app));
     let model = rows.iter().find(|r| r.starts_with("   model ")).unwrap();
     assert!(model.ends_with("alt+m to change"), "{rows:#?}");
-}
-
-#[test]
-fn a_user_start_spec_replaces_the_card_until_set_to_nil() {
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(shared_buffer(), tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    kage_plugin::load_all(None, &rt).unwrap();
-    app.set_slots(rt.slots());
-    let has_card = |rows: &[String]| rows.iter().any(|r| r.starts_with("   permissions "));
-    assert!(has_card(&snapshot_rows(&render_app(&mut app))));
-    rt.eval("kage.ui.set_slot('start', { lines = { { text = 'MINE' } } })")
-        .unwrap();
-    let rows = snapshot_rows(&render_app(&mut app));
-    assert!(!has_card(&rows), "{rows:#?}");
-    assert!(rows.iter().any(|r| r == "   MINE"), "{rows:#?}");
-    rt.eval("kage.ui.set_slot('start', nil)").unwrap();
-    assert!(has_card(&snapshot_rows(&render_app(&mut app))));
 }
 
 #[test]
@@ -446,22 +342,29 @@ fn the_activity_row_shows_while_working_with_elapsed_seconds() {
 fn the_palette_follows_the_highlight_table_without_a_turn_boundary() {
     let rt = kage_plugin::PluginRuntime::builder()
         .themes(Arc::new(crate::theme::Themes::new(None)))
-        .build()
-        .unwrap();
+        .build();
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
     app.set_highlights(rt.highlights());
     assert_eq!(crate::theme::current().name, "default");
 
-    rt.eval("kage.theme.set('kage-dawn')").unwrap();
+    rt.set_option("theme", OptionValue::Str("kage-dawn".into()))
+        .unwrap();
     assert!(app.refresh_highlights());
     assert!(!app.refresh_highlights());
     let dawn = crate::theme::Theme::kage_dawn();
     assert_eq!(crate::theme::current().name, "kage-dawn");
     assert_eq!(crate::theme::current().user_bg, dawn.user_bg);
 
-    rt.eval("kage.api.hl_set('KageUserBubble', { bg = '#010203' })")
+    lock(&rt.highlights())
+        .set(
+            "KageUserBubble",
+            kage_core::highlight::HlSpec {
+                bg: Some("#010203".into()),
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert!(app.refresh_highlights());
     assert_eq!(
@@ -578,15 +481,18 @@ fn a_running_compaction_names_the_turns_it_is_summarizing() {
 fn a_long_start_tip_wraps_instead_of_clipping() {
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(shared_buffer(), tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    kage_plugin::load_all(None, &rt).unwrap();
-    app.set_slots(rt.slots());
-    rt.eval(
-        "kage.ui.set_slot('start', { lines = {
-             { text = 'Tip: one two three four five six seven eight nine' },
-         } })",
-    )
-    .unwrap();
+    let mut specs = kage_plugin::SlotSpecs::default();
+    specs.set_spec(
+        kage_plugin::SlotName::Start,
+        Some(Arc::new(kage_plugin::SlotSpec {
+            lines: vec![kage_plugin::SlotItem::Text(kage_plugin::ChromeSpan {
+                text: "Tip: one two three four five six seven eight nine".into(),
+                ..kage_plugin::ChromeSpan::default()
+            })],
+            ..kage_plugin::SlotSpec::default()
+        })),
+    );
+    app.set_slots(specs.into());
     let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
     app.render_into(&mut terminal).unwrap();
     let rows = snapshot_rows(&terminal);
@@ -602,8 +508,7 @@ fn a_long_start_tip_wraps_instead_of_clipping() {
 fn a_theme_switch_repaints_existing_notice_rows() {
     let rt = kage_plugin::PluginRuntime::builder()
         .themes(Arc::new(crate::theme::Themes::new(None)))
-        .build()
-        .unwrap();
+        .build();
     let buffer = shared_buffer();
     lock(&buffer).push_custom("kage:notify", "Interrupted", false);
     let (tx, _rx) = mpsc::channel();
@@ -623,7 +528,8 @@ fn a_theme_switch_repaints_existing_notice_rows() {
     app.render_into(&mut terminal).unwrap();
     assert_eq!(notice_fg(&terminal), crate::theme::current().muted_fg);
 
-    rt.eval("kage.theme.set('kage-dawn')").unwrap();
+    rt.set_option("theme", OptionValue::Str("kage-dawn".into()))
+        .unwrap();
     assert!(app.refresh_highlights());
     app.render_into(&mut terminal).unwrap();
     let dawn = crate::theme::current().muted_fg;

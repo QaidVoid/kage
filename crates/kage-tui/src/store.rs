@@ -1917,7 +1917,7 @@ mod tests {
                 {
                     "mode": "i",
                     "lhs": "<C-r>",
-                    "rhs": {"kind": "lua", "id": 7},
+                    "rhs": {"kind": "not-known-yet", "id": 7},
                     "owner": "greet-plugin",
                 },
                 {
@@ -1959,7 +1959,7 @@ mod tests {
         );
         assert!(
             data.iter()
-                .any(|m| m.mode == "i" && m.lhs == "<C-r>" && m.rhs == RhsData::Lua { id: 7 }),
+                .any(|m| m.mode == "i" && m.lhs == "<C-r>" && m.rhs == RhsData::Nop),
             "{data:#?}"
         );
     }
@@ -2017,12 +2017,6 @@ mod tests {
                 "mode": "q",
                 "lhs": "zk",
                 "rhs": {"kind": "nop"},
-                "owner": "p",
-            }]),
-            json!([{
-                "mode": "n",
-                "lhs": "zk",
-                "rhs": {"kind": "wat"},
                 "owner": "p",
             }]),
             json!([{

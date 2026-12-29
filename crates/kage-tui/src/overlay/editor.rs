@@ -1,7 +1,6 @@
 //! Multi-line text editor overlay.
 //!
-//! Bare-minimum primitive behind the `kage.ui.editor(title, prefill?)`
-//! plugin dialog. The overlay paints a large bordered modal hosting a
+//! Bare-minimum primitive behind the plugin editor dialog. The overlay paints a large bordered modal hosting a
 //! multi-line text buffer. `Ctrl+S` resolves with the edited string as
 //! a JSON string value; Esc and Ctrl+C close without resolving.
 //!

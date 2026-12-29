@@ -182,7 +182,7 @@ impl Prepared {
         let result = handler.call(&options, vec![Arg::Value(Value::Str(payload.to_owned()))]);
         hook_active(deadline, cancel)?;
         // A raise names itself in the fault, so the scheduler log line
-        // carries the callback's own message like the Lua host's does.
+        // carries the callback's own message.
         let value = result
             .map_err(|error| crate::hooks::Fault::Raised(format!("timer call failed: {error}")))?;
         let actions = crate::stav_timers::decode_timer_output(&value)?;

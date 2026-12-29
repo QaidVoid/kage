@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use kage_core::config::{Config, PluginsConfig};
-use kage_kura::{Index, Kind, Lock, Registry};
-use kage_plugin::package::{self, Found, Manifest};
+use kage_kura::{Index, Lock, Registry};
+use kage_plugin::package;
 use semver::Version;
 use serde_json::json;
 
@@ -111,10 +111,6 @@ impl Ctx {
         let effective = effective_plugins(&self.user);
         let width = statuses.iter().map(|s| s.name.len()).max().unwrap_or(0);
         for status in &statuses {
-            let kind = match status.kind {
-                Kind::Script => "script",
-                Kind::Package => "package",
-            };
             let version = status
                 .version
                 .as_ref()
@@ -144,7 +140,7 @@ impl Ctx {
                 notes.push(format!("changed: {}", status.changed.join(", ")));
             }
             let line = format!(
-                "{:<width$}  {kind:<7}  {version:<9}  {source:<8}  {}",
+                "{:<width$}  {version:<9}  {source:<8}  {}",
                 status.name,
                 notes.join(", ")
             );
@@ -338,20 +334,15 @@ impl Ctx {
     fn grant(&self, name: &str, capabilities: &[String]) -> Result<bool, String> {
         let declared = self.declared(name)?;
         let wanted: Vec<String> = if capabilities.is_empty() {
-            declared.clone().ok_or_else(|| {
-                format!("{name} is a script, which declares nothing; name the capabilities")
-            })?
+            declared.clone()
         } else {
             capabilities.to_vec()
         };
         for cap in &wanted {
             kage_plugin::check_capability(cap)?;
-            if declared
-                .as_ref()
-                .is_some_and(|declared| !declared.contains(cap))
-            {
+            if !declared.contains(cap) {
                 return Err(format!(
-                    "{name} does not declare {cap} in its plugin.toml, so it could never use it"
+                    "{name} does not declare {cap} in its kage.plugin.stav, so it could never use it"
                 ));
             }
         }
@@ -378,20 +369,19 @@ impl Ctx {
             .unwrap_or_default()
     }
 
-    /// The capabilities installed package `name` declares; `None` for
-    /// a script.
-    fn declared(&self, name: &str) -> Result<Option<Vec<String>>, String> {
+    /// The capabilities installed package `name` declares.
+    fn declared(&self, name: &str) -> Result<Vec<String>, String> {
         let found = package::discover(&self.plugins_dir).map_err(|e| e.to_string())?;
-        for entry in found {
-            match entry {
-                Found::Package { name: n, dir } if n == name => {
-                    return Manifest::read(&dir).map(|m| Some(m.capabilities));
-                }
-                Found::Script { name: n, .. } if n == name => return Ok(None),
-                _ => {}
-            }
-        }
-        Err(format!("no plugin named {name} is installed"))
+        let package = found
+            .iter()
+            .find(|package| package.name == name)
+            .ok_or_else(|| format!("no plugin named {name} is installed"))?;
+        let descriptor = package::describe(&package.dir)?;
+        Ok(descriptor
+            .requests
+            .iter()
+            .map(|cap| cap.name().to_owned())
+            .collect())
     }
 
     fn write_grants(&self, name: &str, mut caps: Vec<String>) -> Result<(), String> {
@@ -443,10 +433,8 @@ impl Ctx {
         if legacy {
             let found = package::discover(&self.plugins_dir).map_err(|e| e.to_string())?;
             for entry in found {
-                if let Found::Script { name: n, .. } | Found::Package { name: n, .. } = entry
-                    && !self.user.enabled.contains(&n)
-                {
-                    disabled.push(n);
+                if !self.user.enabled.contains(&entry.name) {
+                    disabled.push(entry.name);
                 }
             }
         }

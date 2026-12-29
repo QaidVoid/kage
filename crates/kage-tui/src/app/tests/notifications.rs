@@ -348,7 +348,7 @@ fn completion_hides_the_card_but_leaves_unread_attention_visible() {
     mouse_at(&mut app, MouseEventKind::Moved, hit.area.as_position());
     assert!(app.live_toasts()[0].deadline().is_none());
     app.input_completion =
-        crate::overlay::InputCompletion::new(vec![kage_plugin::AutocompleteItem {
+        crate::overlay::InputCompletion::new(vec![crate::overlay::completion::AutocompleteItem {
             label: "completion stays visible".into(),
             detail: None,
             value: "completed".into(),

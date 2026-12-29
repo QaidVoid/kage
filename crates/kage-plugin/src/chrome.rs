@@ -1,20 +1,9 @@
-//! Styled lines returned by Lua render functions.
+//! Styled lines for the chrome.
 //!
-//! Slot components (see [`crate::slots`]), including the
-//! `kage.ui.set_header` and `kage.ui.set_footer` row takeovers, and
-//! block renderers return one of: a plain string (one unstyled span), a
-//! span table (`{ text = "x", hl = "KageMuted", fg = "red", bold = true }`),
-//! or an array of those (one line per element; an element that is
-//! itself an array becomes a multi-span line). A `nil` return or a
-//! non-conforming value yields no lines.
-//!
-//! Styles are passed through as strings and resolved by the host when
-//! it paints, so retained lines never depend on the theme. `hl` names
-//! a highlight group whose colors and attributes apply first. `fg` and
-//! `bg` take a group name (its fg or bg), a theme role name
-//! (`muted_fg`), or a color (`"red"`, `"#1f1f28"`).
-
-use mlua::{Table, Value};
+//! Styles stay strings the host resolves when it paints, so a line never
+//! depends on the theme. `hl` names a highlight group whose colors and
+//! attributes apply first. `fg` and `bg` take a group name, a theme role
+//! name (`muted_fg`) or a color (`"red"`, `"#1f1f28"`).
 
 /// Text attributes for a [`ChromeSpan`], packed into a bitset so the
 /// span struct stays narrow and the host can map the whole set to
@@ -96,100 +85,4 @@ pub struct ChromeSpan {
 pub struct ChromeLine {
     /// Spans painted left to right on this row.
     pub spans: Vec<ChromeSpan>,
-}
-
-/// Parse the value a render function returned into a list of styled
-/// lines. See the module docs for the accepted shapes; anything else
-/// yields no lines.
-pub(crate) fn parse_lines(value: &Value) -> Vec<ChromeLine> {
-    match value {
-        Value::String(s) => vec![ChromeLine {
-            spans: vec![ChromeSpan {
-                text: s.to_str().map(|s| s.to_owned()).unwrap_or_default(),
-                ..ChromeSpan::default()
-            }],
-        }],
-        Value::Table(t) => {
-            if t.contains_key("text").unwrap_or(false) {
-                return vec![ChromeLine {
-                    spans: vec![parse_span_table(t)],
-                }];
-            }
-            let mut lines = Vec::new();
-            for entry in t.clone().sequence_values::<Value>().flatten() {
-                lines.push(parse_line(&entry));
-            }
-            lines
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// Parse one element of the outer array into a chrome line.
-fn parse_line(value: &Value) -> ChromeLine {
-    match value {
-        Value::String(s) => ChromeLine {
-            spans: vec![ChromeSpan {
-                text: s.to_str().map(|s| s.to_owned()).unwrap_or_default(),
-                ..ChromeSpan::default()
-            }],
-        },
-        Value::Table(t) => {
-            if t.contains_key("text").unwrap_or(false) {
-                return ChromeLine {
-                    spans: vec![parse_span_table(t)],
-                };
-            }
-            let mut spans = Vec::new();
-            for entry in t.clone().sequence_values::<Value>().flatten() {
-                spans.push(parse_span(&entry));
-            }
-            ChromeLine { spans }
-        }
-        _ => ChromeLine::default(),
-    }
-}
-
-/// Parse one element of a line's span array.
-fn parse_span(value: &Value) -> ChromeSpan {
-    match value {
-        Value::String(s) => ChromeSpan {
-            text: s.to_str().map(|s| s.to_owned()).unwrap_or_default(),
-            ..ChromeSpan::default()
-        },
-        Value::Table(t) => parse_span_table(t),
-        _ => ChromeSpan::default(),
-    }
-}
-
-/// Parse a `{ text = ..., fg = ..., bold = ... }` span table. Missing
-/// or wrong-typed fields fall back to the span default.
-pub(crate) fn parse_span_table(t: &Table) -> ChromeSpan {
-    let opt_string = |key: &str| -> Option<String> {
-        match t.get::<Value>(key) {
-            Ok(Value::String(s)) => s.to_str().map(|s| s.to_owned()).ok(),
-            _ => None,
-        }
-    };
-    let flag = |key: &str| -> bool { matches!(t.get::<Value>(key), Ok(Value::Boolean(true))) };
-    let mut attrs = ChromeAttrs::empty();
-    if flag("bold") {
-        attrs.insert(ChromeAttrs::BOLD);
-    }
-    if flag("dim") {
-        attrs.insert(ChromeAttrs::DIM);
-    }
-    if flag("italic") {
-        attrs.insert(ChromeAttrs::ITALIC);
-    }
-    if flag("underline") {
-        attrs.insert(ChromeAttrs::UNDERLINE);
-    }
-    ChromeSpan {
-        text: opt_string("text").unwrap_or_default(),
-        hl: opt_string("hl"),
-        fg: opt_string("fg"),
-        bg: opt_string("bg"),
-        attrs,
-    }
 }

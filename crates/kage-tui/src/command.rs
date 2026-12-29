@@ -29,7 +29,7 @@ pub enum ArgSource {
     Themes,
     /// Resumable session identifiers.
     Sessions,
-    /// Names registered by Lua plugins via `kage.register_command`.
+    /// Names of commands plugins registered.
     PluginCommands,
 }
 
@@ -148,7 +148,7 @@ pub struct PluginCommand {
     pub name: String,
     /// Alternate names that resolve to this command.
     pub aliases: Vec<String>,
-    /// Registered via `kage.override_command`: may shadow a built-in
+    /// Overrides on purpose: may shadow a built-in
     /// and is dispatched ahead of it.
     pub is_override: bool,
     /// One-line description shown in the palette and help output.
@@ -688,7 +688,7 @@ pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "events",
         aliases: &[],
-        description: "list events plugins can hook with kage.on",
+        description: "list the events plugins can hook",
         category: CommandCategory::Both,
         args: &[],
         subcommands: &[],
@@ -712,7 +712,7 @@ pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "reload",
         aliases: &[],
-        description: "reload init.lua and plugins",
+        description: "reload plugins, providers and themes",
         category: CommandCategory::Both,
         args: &[],
         subcommands: &[],

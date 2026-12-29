@@ -26,7 +26,7 @@ use kage_core::environment::Environment;
 use kage_core::permissions::{PermissionAction, PermissionsConfig};
 use kage_core::sync::lock;
 use kage_mcp::{McpError, McpManager};
-use kage_plugin::{LogLevel, PluginRuntime, SharedHostLog, default_host_log};
+use kage_plugin::{LogLevel, SharedHostLog, default_host_log};
 use kage_tools::ToolRegistry;
 
 /// Serve the built-in `tools` as an MCP server until stdin closes.
@@ -149,48 +149,24 @@ fn serve_verdict(
     }
 }
 
-/// The MCP servers to spawn: `[mcp.servers.*]` from layered config,
-/// then any a plugin declared via `kage.mcp.add_server` (a plugin
-/// entry overrides a config entry of the same name, matching the
-/// "plugins configure, core spawns" model used for ACP agents). A
-/// malformed config warns through `sink` and degrades to just the
-/// plugin-declared set rather than failing the run.
-fn merged_config(
-    workdir: &Path,
-    runtime: Option<&PluginRuntime>,
-    sink: &SharedHostLog,
-) -> McpConfig {
-    let mut merged = match Config::load_layered(workdir) {
-        Ok(c) => c.mcp,
-        Err(e) => {
-            lock(sink).log(
-                LogLevel::Warn,
-                &format!("mcp: {e}; spawning only plugin-declared servers"),
-            );
+/// The MCP servers `[mcp.servers.*]` configures for `workdir`. A
+/// malformed config warns through `sink` and starts none rather than
+/// failing the run.
+fn configured_or_none(workdir: &Path, sink: &SharedHostLog) -> McpConfig {
+    Config::load_layered(workdir).map_or_else(
+        |e| {
+            lock(sink).log(LogLevel::Warn, &format!("mcp: {e}; no server starts"));
             McpConfig::default()
-        }
-    };
-    if let Some(rt) = runtime {
-        for (name, server) in rt.registered_mcp_servers() {
-            merged.servers.insert(name, server);
-        }
-    }
-    merged
+        },
+        |config| config.mcp,
+    )
 }
 
-/// The MCP policy and servers configured for `workdir`, including the
-/// servers `runtime`'s plugins declare. `None` when the configuration does
-/// not load, as while a file is half edited, so the running servers
-/// stay instead of all going down.
-pub(crate) fn configured_servers(
-    workdir: &Path,
-    runtime: Option<&PluginRuntime>,
-) -> Option<McpConfig> {
-    let mut config = Config::load_layered(workdir).ok()?.mcp;
-    if let Some(rt) = runtime {
-        config.servers.extend(rt.registered_mcp_servers());
-    }
-    Some(config)
+/// The MCP policy and servers configured for `workdir`. `None` when the
+/// configuration does not load, as while a file is half edited, so the
+/// running servers stay instead of all going down.
+pub(crate) fn configured_servers(workdir: &Path) -> Option<McpConfig> {
+    Some(Config::load_layered(workdir).ok()?.mcp)
 }
 
 /// Spawn every enabled MCP server and register its tools into
@@ -202,34 +178,12 @@ pub(crate) fn configured_servers(
 pub(crate) fn spawn_and_register(
     tools: &mut ToolRegistry,
     workdir: &Path,
-    runtime: Option<&PluginRuntime>,
 ) -> (McpManager, Vec<(String, McpError)>) {
-    spawn_and_register_with(
-        tools,
-        workdir,
-        runtime,
-        BTreeMap::new(),
-        Environment::inherit(),
-    )
-}
-
-/// [`spawn_and_register`] plus `extra`, the servers an editor passed
-/// for this session. They are user level, so no trust prompt applies,
-/// and each replaces a configured or plugin server of the same name.
-/// Stdio servers start with `env`.
-pub(crate) fn spawn_and_register_with(
-    tools: &mut ToolRegistry,
-    workdir: &Path,
-    runtime: Option<&PluginRuntime>,
-    extra: BTreeMap<String, McpServer>,
-    env: Environment,
-) -> (McpManager, Vec<(String, McpError)>) {
-    let sink = runtime.map_or_else(default_host_log, PluginRuntime::sink);
-    let mut cfg = merged_config(workdir, runtime, &sink);
-    merge_extra(&mut cfg, extra, &sink);
+    let sink = default_host_log();
+    let env = Environment::inherit();
     let handler = sampling_handler(workdir, &env, &sink);
     let (mut manager, mut errors) = McpManager::spawn_all_with(
-        &cfg,
+        &configured_or_none(workdir, &sink),
         vec![workdir.to_path_buf()],
         handler,
         crate::mcp_auth::token_source(),
@@ -239,18 +193,17 @@ pub(crate) fn spawn_and_register_with(
     (manager, errors)
 }
 
-/// The MCP servers a session gets from the config, its plugins and
-/// `extra`, configured but not started: the engine brings them up once
+/// The MCP servers a session gets from the config and `extra`,
+/// configured but not started: the engine brings them up once
 /// the session is open, so opening one never waits on a server.
 pub(crate) fn unstarted_with(
     workdir: &Path,
-    runtime: Option<&PluginRuntime>,
     extra: BTreeMap<String, McpServer>,
     env: Environment,
     sink: &SharedHostLog,
 ) -> McpManager {
     let handed: Vec<String> = extra.keys().cloned().collect();
-    let mut cfg = merged_config(workdir, runtime, sink);
+    let mut cfg = configured_or_none(workdir, sink);
     merge_extra(&mut cfg, extra, sink);
     let handler = sampling_handler(workdir, &env, sink);
     McpManager::unstarted(
@@ -449,7 +402,7 @@ mod tests {
             std::fs::write(root.join("config/kage/config.toml"), "[invalid").unwrap();
             let toasts = kage_tui::toast::shared_toasts();
             let sink = kage_tui::hostlog::notification_host_log(toasts.clone());
-            let mut config = super::merged_config(&root, None, &sink);
+            let mut config = super::configured_or_none(&root, &sink);
             assert!(config.servers.is_empty());
             config.servers.insert("both".into(), stdio("configured"));
             merge_extra(

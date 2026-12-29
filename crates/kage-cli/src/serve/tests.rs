@@ -15,7 +15,6 @@ use kage_core::permissions::PermissionsConfig;
 use kage_core::{CancelFlag, StopReason as CoreStopReason, TokenUsage};
 use kage_jsonrpc::{Inbound, Peer};
 use kage_loop::{AgentContext, LoopConfig};
-use kage_plugin::session_plugins::SessionPlugins;
 use kage_provider::testing::MockProvider;
 use kage_provider::{
     EventStream, Provider, ProviderError, ProviderEvent, ProviderMetadata, ProviderModel,
@@ -95,7 +94,6 @@ fn test_host(scripts: Vec<Script>, workdir: &Path) -> Arc<Host> {
               model: &str,
               _servers: BTreeMap<String, McpSpec>,
               _env: &kage_core::environment::Environment,
-              _plugins: Option<Arc<dyn SessionPlugins>>,
               _client_system: Option<&str>| {
             Ok((
                 SessionSpec {

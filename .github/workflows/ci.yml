@@ -31,7 +31,7 @@ jobs:
       # Regenerate the tracked generated files and fail when the
       # committed copies drift (same shape as the cargo fmt --check
       # gate).
-      - run: cargo xtask gen-lua-types --check
+      #
       # Re-render crates/kage-provider/src/catalog/generated.rs from
       # the committed catalog, so hand edits to the snapshot and
       # unregenerated generator changes fail here. The catalog is
@@ -50,8 +50,8 @@ jobs:
         run: |
           cargo build -p kage-cli
           ./target/debug/kage gen-manpage --out man/kage.1 --check
-      # Enforce the ASCII-only source rule. Scans crates/, xtask/src,
-      # plugins/ and man/; Unicode glyphs must be written as
+      # Enforce the ASCII-only source rule. Scans crates/, xtask/src
+      # and man/; Unicode glyphs must be written as
       # `\u{..}` escapes, not raw bytes.
       - run: cargo xtask check-ascii
 

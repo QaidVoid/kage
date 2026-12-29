@@ -10,13 +10,12 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use kage_core::config::Config;
 use kage_mcp::server::{INITIALIZE_TIMEOUT, REQUEST_TIMEOUT};
-use kage_plugin::{HostLog, LogLevel, PluginRuntime};
-use serde_json::json;
+use kage_plugin::package;
 
 use crate::auth::{self, AuthStore};
 
@@ -660,102 +659,62 @@ fn usable_provider_ids(registry: &kage_provider::ProviderRegistry) -> String {
     ids.join(", ")
 }
 
+/// Reads every package in the plugins directory without running it.
 fn check_plugins(workdir: &Path) -> Check {
+    let check = |status, body, hint: Option<&str>| Check {
+        name: "plugins",
+        status,
+        body,
+        hint: hint.map(Into::into),
+    };
     let dir = match crate::plugins_dir() {
         Ok(p) => p,
-        Err(err) => {
-            return Check {
-                name: "plugins",
-                status: Status::Warn,
-                body: format!("plugin dir unresolved: {err}"),
-                hint: None,
-            };
-        }
+        Err(err) => return check(Status::Warn, format!("plugin dir unresolved: {err}"), None),
     };
     if !dir.exists() {
-        return Check {
-            name: "plugins",
-            status: Status::Ok,
-            body: format!("no plugin dir at {} (skipped)", dir.display()),
-            hint: None,
-        };
+        let body = format!("no plugin dir at {} (skipped)", dir.display());
+        return check(Status::Ok, body, None);
     }
-    // Use a no-op sink so plugin errors don't pollute stderr while we
-    // diagnose - we surface them in our own line instead.
-    let sink: kage_plugin::SharedHostLog = Arc::new(Mutex::new(Box::new(SilentSink)));
     let plugins = match Config::load_layered_raw(workdir) {
         Ok(c) => c.plugins,
         Err(err) => {
-            return Check {
-                name: "plugins",
-                status: Status::Warn,
-                body: format!("config unreadable: {err} (skipped)"),
-                hint: None,
-            };
+            let body = format!("config unreadable: {err} (skipped)");
+            return check(Status::Warn, body, None);
         }
     };
-    let runtime = match PluginRuntime::builder()
-        .sink(Arc::clone(&sink))
-        .workdir(workdir.to_path_buf())
-        .enabled(plugins.enabled.clone())
-        .disabled(plugins.disabled)
-        .config(json!({}))
-        .build()
-    {
-        Ok(r) => r,
+    let found = match package::discover(&dir) {
+        Ok(found) => found,
         Err(err) => {
-            return Check {
-                name: "plugins",
-                status: Status::Fail,
-                body: format!("runtime: {err}"),
-                hint: Some("check Lua dependencies; rerun with RUST_LOG=debug".into()),
-            };
+            let body = format!("scan {}: {err}", dir.display());
+            return check(Status::Fail, body, None);
         }
     };
-    let deprecated = !plugins.enabled.is_empty();
-    match kage_plugin::load_dir(&dir, &runtime) {
-        Ok(report) if report.failed.is_empty() => Check {
-            name: "plugins",
-            status: if deprecated { Status::Warn } else { Status::Ok },
-            body: if report.skipped.is_empty() {
-                format!("{} loaded from {}", report.loaded.len(), dir.display())
-            } else {
-                format!(
-                    "{} loaded, {} disabled, from {}",
-                    report.loaded.len(),
-                    report.skipped.len(),
-                    dir.display()
-                )
-            },
-            hint: deprecated.then(|| {
-                "[plugins] enabled is deprecated: list the plugins to leave out in \
-                 [plugins] disabled"
-                    .into()
-            }),
-        },
-        Ok(report) => {
-            let first = report
-                .failed
-                .first()
-                .map(|(p, err)| format!("{}: {err}", p.display()))
-                .unwrap_or_default();
-            Check {
-                name: "plugins",
-                status: Status::Warn,
-                body: format!(
-                    "{} loaded, {} failed (first: {first})",
-                    report.loaded.len(),
-                    report.failed.len()
-                ),
-                hint: Some("inspect the failing file; broken plugins are skipped".into()),
-            }
-        }
-        Err(err) => Check {
-            name: "plugins",
-            status: Status::Fail,
-            body: format!("scan {}: {err}", dir.display()),
-            hint: None,
-        },
+    let (on, off): (Vec<_>, Vec<_>) = found.iter().partition(|p| plugins.loads(&p.name));
+    let failed: Vec<String> = on
+        .iter()
+        .filter_map(|p| Some(format!("{}: {}", p.name, package::describe(&p.dir).err()?)))
+        .collect();
+    if let Some(first) = failed.first() {
+        let body = format!(
+            "{} readable, {} broken (first: {first})",
+            on.len() - failed.len(),
+            failed.len()
+        );
+        let hint = "fix or remove the broken package; it does not load";
+        return check(Status::Warn, body, Some(hint));
+    }
+    let disabled = if off.is_empty() {
+        String::new()
+    } else {
+        format!(", {} disabled", off.len())
+    };
+    let body = format!("{} installed{disabled}, from {}", on.len(), dir.display());
+    if plugins.enabled.is_empty() {
+        check(Status::Ok, body, None)
+    } else {
+        let hint = "[plugins] enabled is deprecated: list the plugins to leave out in \
+                    [plugins] disabled";
+        check(Status::Warn, body, Some(hint))
     }
 }
 
@@ -764,17 +723,6 @@ fn check_plugins(workdir: &Path) -> Check {
 #[cfg(test)]
 fn run_check_config(workdir: &Path) -> Check {
     check_config(workdir)
-}
-
-/// Drop-on-floor [`HostLog`] used while `check_plugins` evaluates Lua
-/// chunks. Doctor reports plugin failures through its own row, so the
-/// usual stderr-backed sink would just duplicate noise.
-#[derive(Debug)]
-struct SilentSink;
-
-impl HostLog for SilentSink {
-    fn notify(&mut self, _message: &str) {}
-    fn log(&mut self, _level: LogLevel, _message: &str) {}
 }
 
 #[cfg(test)]
@@ -971,7 +919,7 @@ mod tests {
                 })
                 .collect(),
         };
-        kage_provider::ProviderRegistry::new().with(Arc::new(provider))
+        kage_provider::ProviderRegistry::new().with(std::sync::Arc::new(provider))
     }
 
     #[test]

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
-/// The newest index schema this client reads.
-pub const SCHEMA: u32 = 1;
+/// The index schema this client reads.
+pub const SCHEMA: u32 = 2;
 
 /// A registry's index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +55,7 @@ pub struct Package {
 pub struct Release {
     /// The release's version.
     pub version: Version,
-    /// The lowest `kage.api_version()` it needs.
+    /// The package interface version it needs.
     pub api: i64,
     /// Every capability it may request.
     #[serde(default)]
@@ -100,6 +100,11 @@ impl Index {
                 head.schema
             )));
         }
+        if head.schema < SCHEMA {
+            return Err(Error::Index(
+                "the registry still serves Lua plugins, which kage no longer loads".to_owned(),
+            ));
+        }
         let index: Self = serde_json::from_slice(text)
             .map_err(|e| Error::Index(format!("not a kura index: {e}")))?;
         for (name, package) in &index.packages {
@@ -128,7 +133,7 @@ impl Index {
             .packages
             .get(name)
             .ok_or_else(|| Error::NotFound(name.to_owned()))?;
-        let api = kage_plugin::api::API_VERSION;
+        let api = kage_plugin::package::API;
         if let Some(version) = version {
             let release = package
                 .releases

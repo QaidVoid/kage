@@ -224,8 +224,7 @@ struct Timer {
 }
 ## A guard denies a host action or tightens its target. Returning
 ## none allows the point. The session guards are veto points whose
-## decision is cancel or patch: `tighten` is the veto's patch half,
-## the same decision as the Lua `{patch = "..."}` answer.
+## decision is cancel or patch: `tighten` is the veto's patch half.
 type GuardEffect = deny(reason: Str) | tighten(target: Str)
 ## A projection turns one block's payload JSON into a JSON wrapper of
 ## width-keyed display-body variants the host paints. Returning
@@ -428,9 +427,53 @@ pub enum Capability {
     /// text. Declared alongside `hook_events`; a hook on such a point
     /// is refused without it.
     Context,
-    /// The session writes and `kage.session.entries` on the Lua
-    /// surface: `switch`, `fork_to`, `append`, `send` and `read_entries`.
+    /// Session writes and reads: `switch`, `fork_to`, `append`, `send`
+    /// and `read_entries`.
     SessionWrite,
+}
+
+impl Capability {
+    /// Every capability, in declaration order.
+    pub const ALL: [Self; 6] = [
+        Self::DraftInsert,
+        Self::SessionStatus,
+        Self::ObserveKeys,
+        Self::HookEvents,
+        Self::Context,
+        Self::SessionWrite,
+    ];
+
+    /// The name a descriptor and a grant spell.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DraftInsert => "draft_insert",
+            Self::SessionStatus => "session_status",
+            Self::ObserveKeys => "observe_keys",
+            Self::HookEvents => "hook_events",
+            Self::Context => "context",
+            Self::SessionWrite => "session_write",
+        }
+    }
+
+    /// The capability called `name`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|cap| cap.name() == name)
+    }
+
+    /// What it lets a package do, in a few words.
+    #[must_use]
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::DraftInsert => "insert text into the prompt draft",
+            Self::SessionStatus => "show a badge on a session",
+            Self::ObserveKeys => "see and consume keys it declares",
+            Self::HookEvents => "run handlers when things happen in a session",
+            Self::Context => "read and change conversation and prompt text",
+            Self::SessionWrite => "read, switch, fork and write sessions",
+        }
+    }
 }
 
 /// Checked package metadata only. This is not an approval, a package

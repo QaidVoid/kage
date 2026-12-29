@@ -376,13 +376,14 @@ fn session_changed_resets_view_state_even_when_already_on_the_main_view() {
         app.handle_key(key(c));
     }
     app.mouse_drag_anchor = Some((3, 0, false));
-    app.input_completion =
-        crate::overlay::completion::InputCompletion::new(vec![kage_plugin::AutocompleteItem {
+    app.input_completion = crate::overlay::completion::InputCompletion::new(vec![
+        crate::overlay::completion::AutocompleteItem {
             label: "run".into(),
             detail: None,
             value: "run".into(),
             range: None,
-        }]);
+        },
+    ]);
     assert!(app.input_completion.is_some());
 
     let message = kage_core::Message::new(

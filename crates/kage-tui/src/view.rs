@@ -14,7 +14,6 @@ pub mod compaction;
 pub mod custom;
 pub mod display;
 pub(crate) mod mark;
-pub mod plugin_block;
 pub mod projection_block;
 pub mod registry;
 pub mod thinking;
@@ -79,12 +78,7 @@ pub struct StatusCtx<'a> {
     /// is `0` when the focus isn't on any match. Painted as
     /// `match X/Y` by the `search` component and on the search line.
     pub search_match_count: Option<(usize, usize)>,
-    /// Pre-rendered output of any plugin-registered status-bar widgets,
-    /// in registration order. The host pre-renders each entry by
-    /// calling `LuaWidget::render(width)`; non-empty texts are painted
-    /// on the right edge before built-in pills.
-    pub plugin_widgets: &'a [String],
-    /// Transient `(key, text)` entries set by `kage.set_status`.
+    /// Transient `(key, text)` entries set by plugins.
     /// Painted alongside widgets on the right edge in key-sorted
     /// order. Empty when no plugins push status.
     pub plugin_status: &'a [(String, String)],

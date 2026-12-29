@@ -511,23 +511,6 @@ fn a_command_and_a_mapping_answer_as_output() {
             },
         }]
     );
-
-    let mapping = client.ui_keymap("/srv/proj", 3, None);
-    let sent = client.take_outgoing();
-    assert!(
-        matches!(&sent[..], [Frame::Request { method, params, .. }]
-            if method == "_kage/ui/keymap" && params["id"] == 3),
-        "the mapping goes out with its handler id: {sent:#?}"
-    );
-    let changes = client.handle(Frame::Success {
-        id: n(mapping),
-        result: json!({"text": "mapped"}),
-    });
-    assert!(
-        matches!(&changes[..], [Change::UiOutput { cwd, output }]
-            if cwd == "/srv/proj" && output.text == "mapped"),
-        "the mapping's output lands: {changes:#?}"
-    );
 }
 
 #[test]

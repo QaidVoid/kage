@@ -36,13 +36,10 @@ theme_dark = "kimi-dark"
 theme_light = "kimi-light"
 ```
 
-`init.lua` sets them with `kage.opt.theme_dark = "name"` and
-`kage.opt.theme_light = "name"`, and the `/settings` dialog cycles
-through them too. A change applies at once while `default` is the
-active theme. When the named theme is unknown or fails to load at
-startup, kage reports the error inline and `default` shows the kage
-palette instead. From `init.lua` or `/settings`, such a name is
-rejected.
+The `/settings` dialog cycles through both. A change applies at once
+while `default` is the active theme. When the named theme is unknown or
+fails to load at startup, kage reports the error inline and `default`
+shows the kage palette instead. `/settings` rejects such a name.
 
 ## switching themes
 
@@ -65,12 +62,6 @@ or use the `/settings` dialog, which writes only that key back to
 The configured theme is resolved at startup. An unknown name leaves
 the default palette in place and reports the error inline rather than
 failing silently.
-
-`init.lua` sets the theme with `kage.opt.theme = "name"`, which wins
-over `config.toml`. Plugins and `init.lua` can also call
-`kage.theme.set("name")`. It switches before it returns and raises on
-an unknown name. Every switch fires the `color_scheme` event (see
-[lua config](/guide/lua-config#highlight-groups)).
 
 ## writing a custom theme
 
@@ -184,9 +175,10 @@ second column.
 and each entry replaces its group, so list both colors of a group that
 has two. An entry takes `fg`, `bg`, `bold`, `italic`, `underline`,
 `dim`, `reverse` and `link`. A `link` follows another group and wins
-over the other fields.
+over the other fields. A `link` to a group that does not exist is an
+error, and a link cycle gives an empty style.
 
-Five chrome groups are not theme roles. Every theme links them to
+Six chrome groups are not theme roles. Every theme links them to
 another group, and `groups` can replace them like any other:
 
 | Group | Default link | Colors |
@@ -207,12 +199,10 @@ groups = {
 
 A `Kage*` name must be one of the groups in the two tables above, and
 a typo is an error. Any other name defines a group of your own, which
-plugin spans and slot components can use through `hl`. The built-in
-renderer reads only the colors of `Kage*` groups. Attributes such as
-`bold` show where a group is used by name.
-
-`init.lua` can change groups at runtime with `kage.api.hl_set`. See
-[lua config](/guide/lua-config#highlight-groups).
+other groups can follow with `link`. The built-in renderer reads the
+colors of a theme role's group and ignores its attributes. Attributes
+such as `bold` show only where kage uses a group by name, such as
+`KagePlan` for the `plan` chip.
 
 ## the gui section
 

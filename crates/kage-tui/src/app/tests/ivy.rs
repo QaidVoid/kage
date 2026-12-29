@@ -503,12 +503,13 @@ fn the_completion_popup_does_not_paint_behind_the_picker() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "x").unwrap();
     let mut app = picker_app(dir.path());
-    app.input_completion = InputCompletion::new(vec![kage_plugin::AutocompleteItem {
-        label: "sentinel-completion".into(),
-        detail: None,
-        value: "sentinel-completion".into(),
-        range: None,
-    }]);
+    app.input_completion =
+        InputCompletion::new(vec![crate::overlay::completion::AutocompleteItem {
+            label: "sentinel-completion".into(),
+            detail: None,
+            value: "sentinel-completion".into(),
+            range: None,
+        }]);
     app.open_ivy_file_picker();
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     app.render_into(&mut terminal).unwrap();

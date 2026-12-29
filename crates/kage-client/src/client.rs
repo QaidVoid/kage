@@ -24,8 +24,7 @@ use kage_acp_wire::{
     SessionHistoryRequest, SessionHistoryResponse, SessionNotification, SessionPromptsResponse,
     SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
     SessionUsageResponse, SetSessionConfigOptionRequest, ShellRequest, SubagentState,
-    SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiDialogRequest, UiKeymapRequest,
-    UiSnapshot, UiUpdate,
+    SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiDialogRequest, UiSnapshot, UiUpdate,
 };
 
 use crate::change::Change;
@@ -221,9 +220,6 @@ enum Pending {
         buffered: Vec<UiUpdate>,
     },
     UiCommand {
-        cwd: String,
-    },
-    UiKeymap {
         cwd: String,
     },
 }
@@ -922,23 +918,6 @@ impl Client {
         )
     }
 
-    /// Runs the Lua handler `id` of a key mapping whose rhs is
-    /// `{ kind: "lua", id }` in the project at `cwd`. Dialogs and the
-    /// output flow as in [`Client::ui_command`].
-    pub fn ui_keymap(&mut self, cwd: &str, id: u64, session_id: Option<&str>) -> u64 {
-        self.request(
-            "_kage/ui/keymap",
-            params(&UiKeymapRequest {
-                cwd: cwd.to_owned(),
-                session_id: session_id.map(str::to_owned),
-                id,
-            }),
-            Pending::UiKeymap {
-                cwd: cwd.to_owned(),
-            },
-        )
-    }
-
     /// Answers the dialog `request_id` with `answer`, the value the
     /// parked plugin call resumes with, or `Value::Null` when the user
     /// dismissed it. What a kind expects: `ui.select` the chosen
@@ -1087,21 +1066,6 @@ impl Client {
         )
     }
 
-    /// Installs a plugin file from `source`, an `https://` URL or a
-    /// path on the engine's machine. The answer arrives as
-    /// [`Change::Plugins`].
-    pub fn plugin_install(&mut self, source: &str, replace: bool) -> u64 {
-        self.request(
-            "_kage/plugins/install",
-            params(&kage_acp_wire::PluginInstallRequest {
-                source: source.to_owned(),
-                name: None,
-                replace,
-            }),
-            Pending::Plugins,
-        )
-    }
-
     /// Removes the installed plugin `name`. The answer arrives as
     /// [`Change::Plugins`].
     pub fn plugin_remove(&mut self, name: &str) -> u64 {
@@ -1220,19 +1184,6 @@ impl Client {
         self.request(
             "_kage/providers/reload",
             serde_json::json!({}),
-            Pending::Started,
-        )
-    }
-
-    /// Asks the agent to read the plugin registrations of `session_id`
-    /// again, after this client reloaded the plugins it hosts for the
-    /// session. A failure arrives as [`Change::Failed`].
-    pub fn plugins_resync(&mut self, session_id: &str) -> u64 {
-        self.request(
-            "_kage/plugin/resync",
-            params(&SessionRequest {
-                session_id: session_id.to_owned(),
-            }),
             Pending::Started,
         )
     }
@@ -2021,9 +1972,7 @@ impl Client {
                 cwd,
                 buffered,
             } => self.land_attach(id, attach_id, result, cwd, buffered),
-            Pending::UiCommand { cwd } | Pending::UiKeymap { cwd } => {
-                Self::land_ui_output(id, result, cwd)
-            }
+            Pending::UiCommand { cwd } => Self::land_ui_output(id, result, cwd),
         }
     }
 
@@ -2054,7 +2003,7 @@ impl Client {
         }
     }
 
-    /// Lands a `_kage/ui/command` or `_kage/ui/keymap` answer: the
+    /// Lands a `_kage/ui/command` answer: the
     /// output is handed to the host to show where it started.
     fn land_ui_output(id: u64, result: Value, cwd: String) -> Vec<Change> {
         match answer::<kage_acp_wire::UiOutput>(id, result, "_kage/ui command result") {

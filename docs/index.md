@@ -3,7 +3,7 @@ layout: home
 title: kage
 hero:
   title: your coding shadow
-  tagline: A coding agent for your terminal, your editor and your browser. Hand it a task, split it across a swarm or send it to the background, and see every step it takes. Rust core, Lua plugins, sessions as plain files.
+  tagline: A coding agent for your terminal, your editor and your browser. Hand it a task, split it across a swarm or send it to the background, and see every step it takes. Rust core, one TOML config, sessions as plain files.
   actions:
     - text: get started
       link: /guide/install
@@ -22,8 +22,8 @@ features:
     title: any client
     text: the same engine in the terminal, in a desktop and browser client, and in Zed or any ACP editor.
   - tag: "04"
-    title: lua plugins
-    text: tools, commands, keybindings, dialogs, status widgets and event hooks in sandboxed Lua, reloaded when you save.
+    title: one config file
+    text: keys, themes, tools, limits and permissions live in config.toml, and a settings dialog applies most changes at once.
   - tag: "05"
     title: sessions are files
     text: every turn lands in an append-only JSONL file you can read with cat, search with rg, fork at any entry and resume.

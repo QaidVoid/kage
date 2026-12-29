@@ -48,9 +48,9 @@ pub fn run_tui(
     )
 }
 
-/// Load the layered config for `workdir` and seed the options from it
-/// before any Lua runs, so `init.lua` overrides them. Option values
-/// that do not apply are shown in `buffer` and keep their defaults.
+/// Load the layered config for `workdir` and seed the options from it.
+/// Option values that do not apply are shown in `buffer` and keep their
+/// defaults.
 /// `None` once a config error that must stop kage is printed.
 pub(super) fn startup_config(
     workdir: &std::path::Path,
@@ -89,7 +89,8 @@ pub(super) struct Frontend {
     pub(super) options: kage_plugin::SharedOptions,
     pub(super) config: kage_core::config::Config,
     pub(super) workdir: PathBuf,
-    pub(super) plugins: Option<Arc<PluginRuntime>>,
+    /// The options, keymap, highlights and slots the App draws with.
+    pub(super) runtime: Arc<PluginRuntime>,
     pub(super) mirror: Arc<Mutex<Mirror>>,
     /// App child session id to the wire id the child's transcript is
     /// recorded under, kept by the ACP pump for the agent loader.
@@ -97,7 +98,6 @@ pub(super) struct Frontend {
     pub(super) requests: mpsc::Sender<RunRequest>,
     pub(super) events: mpsc::Receiver<Envelope>,
     pub(super) dialogs: mpsc::Receiver<PluginDialog>,
-    pub(super) refresh: mpsc::Receiver<PluginRefresh>,
     /// The feed an ACP connection's pump fills.
     pub(super) acp_feed: Arc<dyn kage_tui::AcpFeed>,
     /// The App's wake channel, shared with the connection that feeds it.
@@ -110,7 +110,6 @@ pub(super) struct Frontend {
     pub(super) model_choices: Vec<PickItem>,
     /// Fresh model lists after the model lists were refreshed.
     pub(super) model_updates: mpsc::Receiver<Vec<PickItem>>,
-    pub(super) plugin_commands: Vec<kage_tui::command::PluginCommand>,
     pub(super) skills: Vec<kage_core::Skill>,
     /// Lines the start card shows.
     pub(super) notices: Vec<(NoticeLevel, String)>,
@@ -163,7 +162,6 @@ impl Frontend {
         )));
         app.set_status_model(Arc::new(Mutex::new(self.model)));
         app.set_engine_events(self.events);
-        app.set_plugin_commands(self.plugin_commands);
         app.set_skills(self.skills);
         // `:login` runs the interactive credential flow in the real
         // terminal (the App suspends itself around the call) and then
@@ -181,10 +179,7 @@ impl Frontend {
         // `/mcp login` runs the flow of `kage mcp login` the same way, and
         // the App restarts the server once it succeeds.
         {
-            let mut servers = self.config.mcp.servers.clone();
-            if let Some(rt) = self.plugins.as_ref() {
-                servers.extend(rt.registered_mcp_servers());
-            }
+            let servers = self.config.mcp.servers.clone();
             app.set_mcp_login_runner(std::sync::Arc::new(move |server| {
                 crate::mcp_auth::tui_login(server, &servers)
             }));
@@ -193,17 +188,13 @@ impl Frontend {
         if let Ok(dir) = crate::themes_dir() {
             app.set_themes_dir(dir);
         }
-        let setter = self.plugins.clone().map(|rt| {
-            Box::new(move |name: &str, value: OptionValue| {
-                rt.set_option(name, value).map_err(|e| e.to_string())
-            }) as kage_tui::OptionSetter
+        let runtime = Arc::clone(&self.runtime);
+        let setter: kage_tui::OptionSetter = Box::new(move |name: &str, value: OptionValue| {
+            runtime.set_option(name, value).map_err(|e| e.to_string())
         });
-        app.set_options(Arc::clone(&self.options), setter);
-        if let Some(rt) = self.plugins.as_ref() {
-            app.attach_plugins(rt);
-        }
+        app.set_options(Arc::clone(&self.options), Some(setter));
+        app.attach_plugins(&self.runtime);
         app.set_plugin_dialog(self.dialogs);
-        app.set_plugin_refresh(self.refresh);
         app.set_acp_feed(self.acp_feed);
         app.set_wake(self.wake);
         app.set_toasts(self.toasts.clone());
@@ -334,8 +325,7 @@ fn saved_session(session: Option<&std::path::Path>, recorded: bool) -> Option<&s
 }
 
 /// Read the options that apply when a session starts: the loop config
-/// and the thinking level. Called after the runtime loaded `init.lua`,
-/// so values set there reach the first session.
+/// and the thinking level.
 pub(crate) fn startup_options(
     options: &kage_plugin::SharedOptions,
 ) -> (LoopConfig, Option<ThinkingLevel>) {

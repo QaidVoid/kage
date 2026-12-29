@@ -8,7 +8,7 @@
 # kage
 
 A coding agent for your terminal, your editor and your browser.
-Written in Rust, configured and extended in Lua, and small enough to
+Written in Rust, configured in one TOML file, and small enough to
 read.
 
 ## What it does
@@ -24,10 +24,10 @@ read.
   parallel, or many at once with one `swarm` call. Each one shows up
   as a live card, a pinned row above the prompt, and a full view you
   can open, steer or stop.
-- **Configured in Lua.** `~/.config/kage/init.lua` sets options,
-  keymaps, highlights, autocmds and the chrome around the prompt.
-  Plugins add tools, commands, providers and custom blocks, each behind
-  the capabilities it asks for.
+- **Configured in one file.** `~/.config/kage/config.toml` sets the
+  theme, key bindings, models, tools, agent limits and permissions, and
+  `/settings` edits the common options in place. Plugins are moving to
+  [Stav packages](docs/plugins/index.md), which kage does not load yet.
 - **Many providers, one model picker.** Anthropic, OpenAI, Gemini,
   DeepSeek, Z.ai, OpenRouter and other OpenAI-compatible APIs, plus
   your own endpoints in `config.toml`. A bundled model catalog knows
@@ -88,25 +88,23 @@ Keys come from environment variables such as `ANTHROPIC_API_KEY`, or
 from `kage auth login`. Inside the TUI, `/` opens the command palette,
 `ctrl+p` switches models and `?` lists every key.
 
-A taste of `init.lua`:
+A taste of `config.toml`:
 
-```lua
-kage.opt.theme = "kage-dawn"
+```toml
+[ui]
+theme = "kage-dawn"
 
-kage.keymap.set("i", "<F2>", kage.action.OpenModelPicker, { desc = "switch model" })
+[keybindings]
+bindings = { "<F2>" = "action:OpenModelPicker" }
 
-kage.api.autocmd_create("tool_call", {
-  pattern = "shell",
-  callback = function(ev)
-    kage.log("info", "shell: " .. tostring(ev.data.input.command))
-  end,
-})
+[permissions.tools.shell]
+deny = ["rm -rf *"]
 ```
 
 ## Docs
 
 The guide lives in `docs/`: install, keybindings, commands, providers,
-Lua config, agents, MCP, permissions, themes, plugins and editor setup.
+configuration, agents, MCP, permissions, themes, plugins and editor setup.
 Preview it with `cd docs && bun run dev`.
 
 ## Build and test

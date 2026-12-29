@@ -1,4 +1,4 @@
-//! Key handling: the keymap, config and Lua bindings, the editor modes
+//! Key handling: the keymap, config bindings, the editor modes
 //! and interrupts.
 
 use super::*;
@@ -21,13 +21,13 @@ fn ctrl_q_exits_immediately() {
 
 #[test]
 fn config_keybinding_runs_bound_command() {
-    let (mut app, _rx, _) = app_with_config("", &[("ctrl+g", "quit")]);
+    let (mut app, _rx, _) = app_with_config(&[("ctrl+g", "quit")]);
     assert_eq!(app.handle_key(ctrl('g')), Some(AppExit::Quit));
 }
 
 #[test]
 fn config_can_reclaim_ctrl_q_from_the_quit_hatch() {
-    let (mut app, _rx, buffer) = app_with_config("", &[("ctrl+q", "clear")]);
+    let (mut app, _rx, buffer) = app_with_config(&[("ctrl+q", "clear")]);
     if let Ok(mut buf) = buffer.lock() {
         buf.push_custom("note", "x", false);
     }
@@ -60,13 +60,21 @@ fn ctrl_q_yields_only_to_a_user_owned_mapping() {
     let shared = Arc::new(Mutex::new(km));
     app.set_keymap(Arc::clone(&shared));
     assert_eq!(app.handle_key(ctrl('q')), Some(AppExit::Quit));
-    lock(&shared).set(kage_core::keymap::Mode::Global, lhs, mapping("init.lua"));
+    lock(&shared).set(
+        kage_core::keymap::Mode::Global,
+        lhs,
+        mapping(kage_core::keymap::OWNER_TOML),
+    );
     assert_eq!(app.handle_key(ctrl('q')), None);
 }
 
 #[test]
-fn init_lua_can_reclaim_ctrl_c_in_one_mode() {
-    let (mut app, rx, _) = app_with_config("kage.keymap.set('i', '<C-c>', ':clear')", &[]);
+fn a_user_mapping_can_reclaim_ctrl_c_in_one_mode() {
+    let (mut app, rx, _) = app_with_keys(&[(
+        kage_core::keymap::Mode::Insert,
+        "<C-c>",
+        Some(Rhs::Command("clear".into())),
+    )]);
     let usage = crate::usage::shared_session_usage();
     app.set_session_usage(usage.clone());
     app.handle_key(key('x'));
@@ -90,13 +98,10 @@ fn init_lua_can_reclaim_ctrl_c_in_one_mode() {
 
 #[test]
 fn keybindings_command_lists_the_table_per_mode_with_owners() {
-    let (mut app, _rx, buffer) = app_with_config(
-        "kage.keymap.set('b', '<PageDown>', kage.action.scroll(20))",
-        &[
-            ("ctrl+t", "theme set kage-dawn"),
-            ("ctrl+g", "action:BeginCommand"),
-        ],
-    );
+    let (mut app, _rx, buffer) = app_with_config(&[
+        ("ctrl+t", "theme set kage-dawn"),
+        ("ctrl+g", "action:BeginCommand"),
+    ]);
     app.push_keybindings();
     let rendered = last_block_text(&buffer);
     for wanted in [
@@ -106,8 +111,7 @@ fn keybindings_command_lists_the_table_per_mode_with_owners() {
         "action:BeginCommand",
         "config.toml",
         "b: vim normal mode, conversation pane",
-        "action:Scroll(20)",
-        "init.lua",
+        "action:Scroll(10)",
         "action:OpenModelPicker",
         "defaults",
         "built in (editor grammar",
@@ -120,7 +124,7 @@ fn keybindings_command_lists_the_table_per_mode_with_owners() {
 
 #[test]
 fn keybindings_panel_does_not_advertise_a_draft_clear() {
-    let (mut app, _rx, buffer) = app_with_config("", &[]);
+    let (mut app, _rx, buffer) = app_with_config(&[]);
     app.push_keybindings();
     let rendered = last_block_text(&buffer);
     for stale in ["clear the draft", "clears the draft", "draft cleared"] {
@@ -130,7 +134,7 @@ fn keybindings_panel_does_not_advertise_a_draft_clear() {
 
 #[test]
 fn config_action_binding_fires_builtin_action() {
-    let (mut app, _rx, _) = app_with_config("", &[("ctrl+g", "action:BeginCommand")]);
+    let (mut app, _rx, _) = app_with_config(&[("ctrl+g", "action:BeginCommand")]);
     assert_eq!(app.handle_key(ctrl('g')), None);
     assert!(
         app.cmdline.is_some(),
@@ -143,7 +147,7 @@ fn config_action_binding_fires_builtin_action() {
 
 #[test]
 fn config_action_binding_wins_over_builtin_handler() {
-    let (mut app, _rx, buffer) = app_with_config("", &[("ctrl+o", "action:BeginCommand")]);
+    let (mut app, _rx, buffer) = app_with_config(&[("ctrl+o", "action:BeginCommand")]);
     if let Ok(mut buf) = buffer.lock() {
         buf.append_thinking_delta("step one");
         buf.finish_streaming();
@@ -165,7 +169,7 @@ fn config_action_binding_wins_over_builtin_handler() {
 
 #[test]
 fn a_bad_mapped_command_records_an_error_notification() {
-    let (mut app, _rx, buffer) = app_with_config("", &[("ctrl+g", "nosuchcommand")]);
+    let (mut app, _rx, buffer) = app_with_config(&[("ctrl+g", "nosuchcommand")]);
     assert_eq!(app.handle_key(ctrl('g')), None);
     assert_error_notification(&app, "mapping `:nosuchcommand`");
     assert!(lock(&buffer).blocks().is_empty());
@@ -299,79 +303,6 @@ fn tab_queues_only_while_working() {
 }
 
 #[test]
-fn terminal_input_hook_consumes_matching_key() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        r"
-            kage.on_terminal_input(function(ev)
-                return ev.code == 'char' and ev.char == 'x'
-            end)
-            ",
-    )
-    .unwrap();
-    app.set_plugin_terminal_hooks(rt.shared_terminal_hooks());
-    app.handle_key(key('x'));
-    assert_eq!(app.input().text(), "", "x consumed by hook");
-    app.handle_key(key('y'));
-    assert_eq!(app.input().text(), "y", "y passes through");
-}
-
-#[test]
-fn terminal_input_hook_cannot_block_ctrl_q() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval("kage.on_terminal_input(function() return true end)")
-        .unwrap();
-    app.set_plugin_terminal_hooks(rt.shared_terminal_hooks());
-    assert_eq!(app.handle_key(ctrl('q')), Some(AppExit::Quit));
-}
-
-#[test]
-fn terminal_input_hook_cannot_swallow_approval_panel_keys() {
-    let (mut app, _rx, events) = app_with_events();
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval("kage.on_terminal_input(function() return true end)")
-        .unwrap();
-    app.set_plugin_terminal_hooks(rt.shared_terminal_hooks());
-    feed(
-        &mut app,
-        &events,
-        vec![shell_start("c1"), permission_request("c1", 1)],
-    );
-    assert!(app.approval_panel.is_some());
-    // handle_key reads the clock itself, so the guard has to elapse
-    // in real time here.
-    std::thread::sleep(crate::overlay::approval::TYPE_AHEAD_GUARD);
-    app.handle_key(key('4'));
-    assert!(app.approval_panel.is_none(), "4 reached the panel");
-}
-
-#[test]
-fn terminal_input_off_stops_consuming() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        r"
-            _G.off = kage.on_terminal_input(function() return true end)
-            ",
-    )
-    .unwrap();
-    app.set_plugin_terminal_hooks(rt.shared_terminal_hooks());
-    app.handle_key(key('a'));
-    assert_eq!(app.input().text(), "", "hook swallows everything");
-    rt.eval("_G.off()").unwrap();
-    app.handle_key(key('b'));
-    assert_eq!(app.input().text(), "b", "off restores normal input");
-}
-
-#[test]
 fn set_editor_modeless_flips_the_input_editor() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
@@ -389,44 +320,26 @@ fn set_editor_modeless_flips_the_input_editor() {
 }
 
 #[test]
-fn lua_option_sets_apply_on_the_next_tick() {
+fn option_sets_apply_on_the_next_tick() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
     let store = kage_plugin::SharedOptions::default();
-    let rt = Arc::new(
-        kage_plugin::PluginRuntime::builder()
-            .options(Arc::clone(&store))
-            .build()
-            .unwrap(),
-    );
-    let setter = Arc::clone(&rt);
-    app.set_options(
-        store,
-        Some(Box::new(move |name, value| {
-            setter.set_option(name, value).map_err(|e| e.to_string())
-        })),
-    );
+    let rt = kage_plugin::PluginRuntime::builder()
+        .options(Arc::clone(&store))
+        .build();
+    app.set_options(store, None);
     assert!(app.input().is_modeless(), "the default editor applies");
 
-    rt.eval(
-        "seen = {}
-         kage.on('option_set', function(d) seen[#seen + 1] = d.name .. ':' .. d.source end)
-         kage.opt.editor = 'vim'
-         kage.opt.mouse = false",
-    )
-    .unwrap();
+    rt.set_option("editor", OptionValue::Str("vim".into()))
+        .unwrap();
+    rt.set_option("mouse", OptionValue::Bool(false)).unwrap();
     assert!(app.input().is_modeless(), "nothing applies before the tick");
     assert!(app.apply_option_changes());
     assert!(!app.input().is_modeless());
     assert_eq!(app.pending_mouse_capture.take(), Some(false));
 
     app.run_mouse_command("toggle");
-    let seen = rt.eval("return table.concat(seen, ' ')").unwrap();
-    assert_eq!(
-        seen.as_string().unwrap().to_string_lossy(),
-        "editor:lua mouse:lua mouse:runtime"
-    );
     assert!(app.apply_option_changes());
     assert_eq!(app.pending_mouse_capture.take(), Some(true));
 }
@@ -515,28 +428,8 @@ fn fold_all_then_unfold_all_toggles_folds() {
 }
 
 #[test]
-fn lua_mapping_dispatches_invoke_request() {
-    let (mut app, rx, _) = app_with_config(
-        "kage.register_keybinding('ctrl+t', function() end)
-         kage.keymap.set('i', '<C-l>', function() end)",
-        &[],
-    );
-    app.handle_key(ctrl('t'));
-    let Ok(RunRequest::InvokeKeymap { id: first }) = rx.try_recv() else {
-        panic!("expected an InvokeKeymap request");
-    };
-    app.handle_key(ctrl('l'));
-    let Ok(RunRequest::InvokeKeymap { id: second }) = rx.try_recv() else {
-        panic!("expected an InvokeKeymap request");
-    };
-    assert_ne!(first, second);
-    app.handle_key(ctrl('h'));
-    assert!(rx_idle(&rx), "an unmapped chord sends nothing");
-}
-
-#[test]
 fn open_overlay_suppresses_mappings() {
-    let (mut app, rx, _) = app_with_config("kage.keymap.set('g', '<C-t>', function() end)", &[]);
+    let (mut app, rx, _) = app_with_config(&[("ctrl+t", "clear")]);
     app.open_test_surface(IvySurface::Model, vec![PickItem::simple("x")]);
 
     app.handle_key(ctrl('t'));
@@ -548,8 +441,7 @@ fn ctrl_code(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::CONTROL)
 }
 
-// Keys `_defaults.lua` maps, resolved through an App holding the
-// embedded defaults.
+// The built-in keys, resolved through an App holding them.
 
 #[test]
 fn jk_arrows_and_capital_g_scroll_in_the_buffer_pane() {
@@ -725,7 +617,7 @@ fn ctrl_s_opens_the_session_picker_in_every_editing_state() {
 
 #[test]
 fn deleting_the_default_ctrl_s_lets_it_reach_the_grammar() {
-    let (mut app, _rx, _) = app_with_config("kage.keymap.del('g', '<C-s>')", &[]);
+    let (mut app, _rx, _) = app_with_keys(&[(kage_core::keymap::Mode::Global, "<C-s>", None)]);
     assert!(routes(&mut app, ctrl('s')).is_empty());
     assert_eq!(app.handle_key(ctrl('s')), None);
     assert!(!app.ivy_open());
@@ -738,7 +630,8 @@ fn deleting_the_default_ctrl_s_lets_it_reach_the_grammar() {
 
 #[test]
 fn a_nop_mapping_swallows_a_grammar_key() {
-    let (mut app, _rx, _) = app_with_config("kage.keymap.set('i', 'x', '<Nop>')", &[]);
+    let (mut app, _rx, _) =
+        app_with_keys(&[(kage_core::keymap::Mode::Insert, "x", Some(Rhs::Nop))]);
     assert!(routes(&mut app, key('x')).is_empty());
     assert!(routes(&mut app, key('y')).is_empty());
     assert_eq!(app.input().text(), "y");
@@ -772,11 +665,18 @@ fn insert_and_modeless_scroll_and_focus_keys() {
 
 #[test]
 fn a_pending_leader_fires_its_exact_match_after_timeoutlen() {
-    let (mut app, _rx, _) = app_with_config(
-        "kage.keymap.set('n', '<leader>', kage.action.OpenHelp)
-         kage.keymap.set('n', '<leader>m', kage.action.OpenModelPicker)",
-        &[],
-    );
+    let (mut app, _rx, _) = app_with_keys(&[
+        (
+            kage_core::keymap::Mode::Normal,
+            "<leader>",
+            Some(act("OpenHelp")),
+        ),
+        (
+            kage_core::keymap::Mode::Normal,
+            "<leader>m",
+            Some(act("OpenModelPicker")),
+        ),
+    ]);
     normal(&mut app, Pane::Input);
     let start = Instant::now();
     assert!(app.route_editor_key(key('\\'), start).is_empty());
@@ -806,7 +706,11 @@ fn a_pending_leader_fires_its_exact_match_after_timeoutlen() {
 
 #[test]
 fn a_pending_sequence_is_dropped_when_a_modal_opens() {
-    let (mut app, _rx, _) = app_with_config("kage.keymap.set('n', '<leader>', ':quit')", &[]);
+    let (mut app, _rx, _) = app_with_keys(&[(
+        kage_core::keymap::Mode::Normal,
+        "<leader>",
+        Some(Rhs::Command("quit".into())),
+    )]);
     normal(&mut app, Pane::Input);
     let start = Instant::now();
     app.route_editor_key(key('\\'), start);
@@ -817,20 +721,18 @@ fn a_pending_sequence_is_dropped_when_a_modal_opens() {
 
 #[test]
 fn completion_keeps_ctrl_n_while_open() {
-    let (mut app, _rx, buffer) = app_with_config("kage.keymap.set('i', '<C-n>', ':clear')", &[]);
+    let (mut app, _rx, buffer) = app_with_keys(&[(
+        kage_core::keymap::Mode::Insert,
+        "<C-n>",
+        Some(Rhs::Command("clear".into())),
+    )]);
     buffer.lock().unwrap().push_custom("note", "x", false);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        "kage.add_autocomplete_provider({
-           name = 'two',
-           complete = function(prefix)
-             if prefix == '' then return {} end
-             return { { value = prefix .. '1' }, { value = prefix .. '2' } }
-           end,
-         })",
-    )
-    .unwrap();
-    app.set_plugin_autocomplete(rt.registered_autocomplete_providers());
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["fa.md", "fb.md"] {
+        std::fs::write(dir.path().join(name), "x").unwrap();
+    }
+    app.set_workdir(dir.path().to_path_buf());
+    app.handle_key(key('@'));
     app.handle_key(key('f'));
     assert_eq!(
         app.input_completion
@@ -890,27 +792,28 @@ fn help_rows_come_from_the_live_keymap() {
     app.open_help();
     assert_eq!(help_descs(&app), descs(EditState::Insert.modes()));
 
-    let (mut app, _rx, _) = app_with_config(
-        "kage.keymap.set('g', '<C-t>', ':theme set dark', { desc = 'dark theme' })
-         kage.keymap.del('g', '<C-s>')",
-        &[],
-    );
+    let (mut app, _rx, _) = app_with_keys(&[
+        (kage_core::keymap::Mode::Global, "<C-s>", None),
+        (
+            kage_core::keymap::Mode::Global,
+            "<M-z>",
+            Some(act("OpenModelPicker")),
+        ),
+    ]);
     app.open_help();
     let rows = app.help_overlay.as_ref().unwrap().mapped_rows();
-    assert!(rows.contains(&("ctrl+t", "dark theme")), "{rows:?}");
     assert!(!rows.iter().any(|(lhs, _)| *lhs == "ctrl+s"), "{rows:?}");
 }
 
 #[test]
-fn lua_toast_position_changes_move_the_live_card_to_each_corner() {
+fn toast_position_changes_move_the_live_card_to_each_corner() {
     use crate::view::toast::ToastPosition;
     let (mut app, _rx, _events) = app_with_events();
     lock(&app.buffer).push_user("conversation");
     let store = kage_plugin::SharedOptions::default();
     let runtime = kage_plugin::PluginRuntime::builder()
         .options(store.clone())
-        .build()
-        .unwrap();
+        .build();
     app.set_options(store, None);
     app.notify("live positioned card");
     let _rows = rendered(&mut app, 100, 24);
@@ -924,7 +827,7 @@ fn lua_toast_position_changes_move_the_live_card_to_each_corner() {
     ] {
         let before = app.toast_hit.unwrap();
         runtime
-            .eval(&format!("kage.opt.toast_position = '{name}'"))
+            .set_option("toast_position", OptionValue::Str(name.into()))
             .unwrap();
         assert_eq!(
             app.toast_hit,

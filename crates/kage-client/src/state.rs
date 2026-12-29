@@ -160,7 +160,7 @@ pub struct PluginUi {
     pub highlights: Value,
     /// Every engine and UI option by name, with its current value.
     pub options: BTreeMap<String, Value>,
-    /// Where each option's value came from: `default`, `toml`, `lua`
+    /// Where each option's value came from: `default`, `toml`
     /// or `runtime`.
     pub option_sources: BTreeMap<String, String>,
     /// The commands plugins registered or override.
@@ -186,7 +186,7 @@ pub struct DialogAsk {
     pub request_id: RequestId,
     /// `ui.select`, `ui.confirm`, `ui.input` or `ui.editor`.
     pub kind: String,
-    /// The fields the plugin passed, as in `kage.ui`.
+    /// The fields the plugin passed, by name.
     pub payload: Value,
 }
 

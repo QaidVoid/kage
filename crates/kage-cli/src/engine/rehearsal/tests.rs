@@ -128,7 +128,6 @@ fn defaults() -> Vec<MappingData> {
             },
             OWNER_DEFAULTS,
         ),
-        mapping("n", "<F2>", RhsData::Lua { id: 7 }, "user"),
     ]
 }
 

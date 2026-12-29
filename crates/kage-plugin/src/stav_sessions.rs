@@ -1,7 +1,5 @@
-//! Dormant Stav session effects: the typed successor of the Lua
-//! `kage.session.*` calls, `kage.context_usage`, `kage.compact` and
-//! `kage.send_message` ([`crate::sessions`], [`crate::session_write`],
-//! [`crate::messages`]).
+//! What a package may do to its session: read it, label it, append to
+//! it, message it, compact it, fork it or switch away from it.
 //!
 //! A handler proposes one of the ten session effects of the command,
 //! hook and timer effect unions through its return. The host decodes
@@ -15,9 +13,7 @@
 //! `switch`, `fork`, and `fork_to` (its fork and its reseat) pass
 //! through the same vetted guards an explicit command passes, because
 //! the performer reaches the engine's own fork and switch paths.
-//! `fork_to` is the one difference from the Lua surface: it forks and
-//! reseats onto the child as one effect, where Lua needs a fork call
-//! and then a switch call.
+//! `fork_to` forks and reseats onto the child as one effect.
 //!
 //! A read names the timers entry `key` of its own package that receives
 //! the result JSON on a later zero-delay delivery, exactly like a
@@ -242,19 +238,18 @@ pub fn session_write_refusal(action: &SessionAction) -> String {
     )
 }
 
-/// The semantic refusals the performer repeats from the Lua surface,
-/// in the Lua wording. The rest of the wording lives at the call
-/// sites: an unknown anchor or target stays the callee's answer.
+/// The refusals that need no session to decide. The others live at the
+/// call sites: an unknown anchor or target stays the callee's answer.
 pub fn validate(action: &SessionAction) -> Result<(), String> {
     match action {
         SessionAction::Label { anchor, .. } if anchor.is_empty() => {
-            Err("kage.session.set_label: anchor must be a non-empty entry id".to_owned())
+            Err("label: anchor must be a non-empty entry id".to_owned())
         }
         SessionAction::Switch { target } if target.is_empty() => {
-            Err("kage.session.switch: target must be non-empty".to_owned())
+            Err("switch: target must be non-empty".to_owned())
         }
         SessionAction::Append { kind, .. } if kind.is_empty() => {
-            Err("kage.session.append_entry: kind must be a non-empty namespaced string".to_owned())
+            Err("append: kind must be a non-empty namespaced string".to_owned())
         }
         _ => Ok(()),
     }
@@ -301,8 +296,7 @@ pub fn to_message(action: &SessionAction) -> Option<PendingMessage> {
 pub enum SessionOutcome {
     /// The action was performed.
     Ok,
-    /// The action was refused for a reason the package can see, in
-    /// the Lua wording where one exists.
+    /// The action was refused for a reason the package can see.
     Refused(String),
     /// The action failed inside the host.
     Fault(String),
@@ -323,7 +317,7 @@ pub trait SessionPerformer: Send {
     ) -> SessionOutcome;
 
     /// Read the result JSON one read action delivers. An error names
-    /// the rule, in the Lua wording where one exists.
+    /// the rule.
     fn read(
         &mut self,
         session: Option<SessionId>,
@@ -491,7 +485,7 @@ impl SessionPlugins for StavSessionPlugins {
 
     /// Consult the session-op guards over `target`: each package's
     /// checked handler runs in install order and the first deny or
-    /// tighten wins, like the Lua chain. A handler error is logged
+    /// tighten wins. A handler error is logged
     /// and read as a pass. Only the two session guard points carry
     /// handlers here; every other event proceeds.
     fn dispatch_session_op(
@@ -566,10 +560,6 @@ impl SessionPlugins for StavSessionPlugins {
     fn take_pending_session_ops_for(&self, _session: SessionId) -> Vec<PendingSessionOp> {
         Vec::new()
     }
-
-    fn set_session_env(&self, _session: SessionId, _env: kage_core::environment::Environment) {}
-
-    fn forget_session(&self, _session: SessionId) {}
 
     fn sink(&self) -> SharedHostLog {
         Arc::clone(&self.sink)

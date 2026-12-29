@@ -1,88 +1,9 @@
-//! Input completion: plugin autocomplete providers and the built-in
-//! `@file` completion.
+//! Input completion.
 
 use super::*;
 
 #[test]
-fn autocomplete_popup_opens_and_tab_accepts() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        r"
-            kage.add_autocomplete_provider({
-                name = 'demo',
-                complete = function(prefix, _ctx)
-                    if prefix == '' or prefix:sub(-3) == 'bar' then return {} end
-                    return { { value = prefix .. 'bar' } }
-                end,
-            })
-            ",
-    )
-    .unwrap();
-    app.set_plugin_autocomplete(rt.registered_autocomplete_providers());
-    app.handle_key(key('f'));
-    app.handle_key(key('o'));
-    assert!(app.input_completion.is_some(), "popup should open");
-    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.input().text(), "fobar");
-    assert!(app.input_completion.is_none(), "popup closes after accept");
-}
-
-#[test]
-fn autocomplete_respects_explicit_range() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        r"
-            kage.add_autocomplete_provider({
-                name = 'at',
-                complete = function(prefix, ctx)
-                    if prefix:sub(1, 1) ~= '@' then return {} end
-                    return { { value = '@README.md', range = { 0, ctx.cursor } } }
-                end,
-            })
-            ",
-    )
-    .unwrap();
-    app.set_plugin_autocomplete(rt.registered_autocomplete_providers());
-    app.handle_key(key('@'));
-    assert!(app.input_completion.is_some());
-    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.input().text(), "@README.md");
-}
-
-#[test]
-fn autocomplete_honours_an_explicit_range_past_the_token() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        r"
-            kage.add_autocomplete_provider({
-                name = 'phrase',
-                complete = function(_prefix, ctx)
-                    return { { value = 'x', range = { 0, ctx.cursor } } }
-                end,
-            })
-            ",
-    )
-    .unwrap();
-    app.set_plugin_autocomplete(rt.registered_autocomplete_providers());
-    for c in "\"foo\" bar".chars() {
-        app.handle_key(key(c));
-    }
-    assert_eq!(app.input().text(), "\"foo\" bar");
-    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.input().text(), "x");
-}
-
-#[test]
-fn builtin_at_file_completion_without_plugins() {
+fn at_completes_file_paths() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("README.md"), "x").unwrap();
     std::fs::write(dir.path().join("my notes.md"), "x").unwrap();
@@ -132,7 +53,7 @@ fn builtin_at_file_completion_without_plugins() {
 }
 
 #[test]
-fn autocomplete_inert_without_providers() {
+fn plain_text_opens_no_completion() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
@@ -147,33 +68,18 @@ fn history_recall_keeps_up_out_of_the_completion_popup() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        r"
-            kage.add_autocomplete_provider({
-                name = 'demo',
-                complete = function(prefix, _ctx)
-                    if prefix == '' or prefix:sub(-3) == 'bar' then return {} end
-                    return { { value = prefix .. 'bar' } }
-                end,
-            })
-            ",
-    )
-    .unwrap();
-    app.set_plugin_autocomplete(rt.registered_autocomplete_providers());
-    app.set_history(vec!["older prompt".into(), "newer".into()]);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("README.md"), "x").unwrap();
+    app.set_workdir(dir.path().to_path_buf());
+    app.set_history(vec!["see @REA".into(), "@RE".into()]);
     app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert_eq!(app.input().text(), "newer");
+    assert_eq!(app.input().text(), "@RE");
     assert!(
         app.input_completion.is_none(),
         "a recall must not open the popup"
     );
     app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
-    assert_eq!(
-        app.input().text(),
-        "older prompt",
-        "Up keeps walking history"
-    );
+    assert_eq!(app.input().text(), "see @REA", "Up keeps walking history");
     // Real editing ends the history walk and the popup returns.
     app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
     assert!(app.input_completion.is_some(), "editing reopens the popup");
@@ -399,28 +305,4 @@ fn slash_completion_stops_once_arguments_begin() {
         app.handle_key(key(c));
     }
     assert!(app.input_completion.is_none());
-}
-
-#[test]
-fn autocomplete_ignores_a_range_that_splits_a_character() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
-    let rt = kage_plugin::PluginRuntime::new().unwrap();
-    rt.eval(
-        r"
-            kage.add_autocomplete_provider({
-                name = 'bad',
-                complete = function(_prefix, _ctx)
-                    return { { value = 'x', range = { 1, 1 } } }
-                end,
-            })
-            ",
-    )
-    .unwrap();
-    app.set_plugin_autocomplete(rt.registered_autocomplete_providers());
-    app.handle_key(key('\u{e9}'));
-    assert!(app.input_completion.is_some());
-    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-    assert_eq!(app.input().text(), "\u{e9}");
 }

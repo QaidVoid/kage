@@ -74,19 +74,19 @@ The table lists every built-in command.
 | `/unfold all`             | Unfold every block                              |
 | `/clear`                  | Clear the conversation buffer                   |
 | `/noh`                    | Clear search highlighting                       |
-| `/events`                 | List events plugins can hook with `kage.on`     |
+| `/events`                 | List the events plugins can hook                |
 | `/cancel`                 | Cancel the current turn                         |
-| `/reload`                 | Reload `init.lua` and plugins now, without waiting for a file change. A toast reports the result. Full diagnostics remain in `/notifications`. |
+| `/reload`                 | Read plugins, providers and themes again now. A toast reports the result. Full diagnostics remain in `/notifications`. |
 | `/quit` / `/q`            | Exit the TUI                                    |
 
 ## notifications
 
-Action feedback, plugin messages, and runtime diagnostics appear as compact
-floating cards with a thin rounded outline, a small severity marker, and
-wrapped text. Cards stay inside the conversation viewport, clear of the
-prompt, activity row, and footer, without changing the conversation layout.
-Long messages have a short preview with a `/notifications` hint for the full
-text. Trace and debug logs enter history without interrupting you.
+Action feedback and runtime diagnostics appear as compact floating
+cards with a thin rounded outline, a small severity marker, and wrapped
+text. Cards stay inside the conversation viewport, clear of the prompt,
+activity row, and footer, without changing the conversation layout.
+Long messages have a short preview with a `/notifications` hint for the
+full text. Trace and debug logs enter history without interrupting you.
 
 One card is shown at a time. New arrivals wait in order instead of replacing
 the current card, and a small pending count indicates waiting notices. Each
@@ -103,8 +103,7 @@ dialogs, and completion lists.
 
 The default position is bottom-right. Set `[ui] toast_position` in
 `config.toml` to `"bottom-right"`, `"bottom-left"`, `"top-right"`, or
-`"top-left"`. You can also change it live in `/settings` or with
-`kage.opt.toast_position` in `init.lua`.
+`"top-left"`. You can also change it live in `/settings`.
 
 `/notifications` opens the full wrapped messages, newest first, including
 source, severity, repeat count, and review status. Use `up` / `down` or
@@ -114,7 +113,7 @@ closes the reader without changing your draft. Opening the reader alone
 does not mark messages reviewed or fix the underlying issue.
 
 History keeps the latest 100 message groups in memory for this TUI run,
-across conversation switches and plugin reloads. It is not saved with the
+across conversation switches and reloads. It is not saved with the
 conversation. Identical messages from the same source and severity merge
 within five seconds. Unreviewed warnings and errors continue merging
 until reviewed, without extending the card lifetime or repeatedly
@@ -141,9 +140,9 @@ See [external sessions](/editors/acp-client#external-sessions).
 
 ## settings
 
-`/settings` opens one list with a row per option: its name, its
-value, and `set in init.lua` when Lua set it last. The selected
-option's description shows below the list.
+`/settings` opens one list with a row per option: its name and its
+value. The selected option's description shows below the list, and
+[options](/guide/config#options) lists them all.
 
 - `up` / `down` move the selection.
 - `left` / `right` or `space` cycle a choice, a boolean or the theme,
@@ -168,12 +167,5 @@ tags it `[mcp]` and shows its arguments as the hint, `<name>` for a
 required one and `[name]` for an optional one. Arguments are
 whitespace separated in declared order, and the last one takes the
 rest of the line. The prompt's messages become your prompt. A prompt
-whose name a built-in or plugin command takes is not listed. See
+whose name a built-in command takes is not listed. See
 [mcp](/guide/mcp#prompts-as-commands).
-
-## plugin commands
-
-Plugins register their own commands via `kage.register_command`. They
-appear in command completion tagged `[plugin]` and accept the same
-argument grammar as built-ins. See
-[plugins / lua api](/plugins/api#commands).

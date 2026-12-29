@@ -1,6 +1,6 @@
 //! Fuzzy-filtered modal picker.
 //!
-//! [`OverlayPicker`] backs the blocking `kage.ui.select` plugin
+//! [`OverlayPicker`] backs the blocking select plugin
 //! dialog. The data model (search, selection, paginated window) is
 //! identical to the standalone [`crate::picker`] used outside the TUI.
 //! We share [`crate::picker::PickItem`], [`crate::picker::filter`],

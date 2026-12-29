@@ -5,8 +5,7 @@
 //! on Windows) so changes are observed instantly and atomic-rename writes
 //! are picked up reliably. The host calls [`PluginWatcher::poll`] at safe
 //! points (typically the start of a new turn). If anything changed since
-//! the last poll, the caller drives a reload through
-//! [`crate::PluginRuntime::reload_all`].
+//! the last poll, the caller reloads.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,11 +17,9 @@ use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watche
 use crate::error::PluginError;
 
 /// Filesystem watcher that flips a flag whenever a watched file is
-/// added, modified, or removed: a script directly in the plugins
-/// directory, a package directory there, a `*.lua` file or `plugin.toml`
-/// anywhere inside one, the user `init.lua`, or a `*.lua` file anywhere
-/// under the user `lua/` directory. A checked theme document directly
-/// under the user `themes` directory counts too. Entries whose name
+/// added, modified, or removed: a package directory in the plugins
+/// directory, a `.stav` file anywhere inside one, or a theme document
+/// directly under the user `themes` directory. Entries whose name
 /// starts with `.` are ignored, so a package staged there reloads only
 /// once it is renamed into place.
 pub struct PluginWatcher {
@@ -51,24 +48,14 @@ impl std::fmt::Debug for PluginWatcher {
 #[derive(Clone, Debug, Default)]
 struct Scope {
     plugins: Option<PathBuf>,
-    init: Option<PathBuf>,
-    modules: Option<PathBuf>,
     themes: Option<PathBuf>,
 }
 
 impl Scope {
     fn matches(&self, kind: EventKind, path: &Path) -> bool {
-        let lua = path.extension().is_some_and(|ext| ext == "lua");
-        self.init.as_deref() == Some(path)
-            || self
-                .plugins
-                .as_deref()
-                .is_some_and(|dir| in_plugins(dir, path, lua, kind))
-            || lua
-                && self
-                    .modules
-                    .as_deref()
-                    .is_some_and(|dir| path.starts_with(dir))
+        self.plugins
+            .as_deref()
+            .is_some_and(|dir| in_plugins(dir, path, kind))
             || self
                 .themes
                 .as_deref()
@@ -76,10 +63,10 @@ impl Scope {
     }
 }
 
-/// Whether `path` under the plugins directory `dir` belongs to a plugin:
-/// a script, a package directory, a manifest, or a Lua file inside a
-/// directory that holds one.
-fn in_plugins(dir: &Path, path: &Path, lua: bool, kind: EventKind) -> bool {
+/// Whether `path` under the plugins directory `dir` belongs to a
+/// package: its directory, or a `.stav` file inside one that holds a
+/// manifest.
+fn in_plugins(dir: &Path, path: &Path, kind: EventKind) -> bool {
     let Ok(rest) = path.strip_prefix(dir) else {
         return false;
     };
@@ -98,11 +85,12 @@ fn in_plugins(dir: &Path, path: &Path, lua: bool, kind: EventKind) -> bool {
             kind,
             EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_))
         );
-        return lua || path.extension().is_none() && !touched;
+        return path.extension().is_none() && !touched;
     }
     let manifest = crate::package::MANIFEST;
     path.file_name().is_some_and(|name| name == manifest)
-        || lua && dir.join(top).join(manifest).is_file()
+        || path.extension().is_some_and(|ext| ext == "stav")
+            && dir.join(top).join(manifest).is_file()
 }
 
 /// Whether `path` under the checked themes directory `dir` counts: the
@@ -179,26 +167,22 @@ impl PluginWatcher {
         Self::start(scope, &[(dir, true)])
     }
 
-    /// Watch the plugins directory, when given, plus the trusted user
-    /// config in `user_dir`: its `init.lua`, its `lua/` directory and
-    /// its checked `themes/` directory. `user_dir` is watched
-    /// recursively as a whole, so a `lua/` directory created later is
-    /// seen. The plugins and themes directories are watched when they
-    /// exist; when they do not, [`PluginWatcher::poll`] starts
-    /// watching each one the moment it is created. Dot-named
-    /// directories are never watched.
+    /// Watch the plugins directory, when given, and the `themes`
+    /// directory of `user_dir`. Each is watched when it exists;
+    /// [`PluginWatcher::poll`] starts watching one that appears later.
+    ///
+    /// # Errors
+    ///
+    /// The watcher does not start, or a directory cannot be watched.
     pub fn for_config(
         plugins_dir: Option<PathBuf>,
         user_dir: Option<PathBuf>,
     ) -> Result<Self, PluginError> {
         let plugins_dir = plugins_dir.map(canonical);
         let user_dir = user_dir.map(canonical);
-        let modules = user_dir.as_ref().map(|dir| dir.join("lua"));
         let themes = user_dir.as_ref().map(|dir| dir.join("themes"));
         let scope = Scope {
             plugins: plugins_dir.clone(),
-            init: user_dir.as_ref().map(|dir| dir.join("init.lua")),
-            modules,
             themes: themes.clone(),
         };
         let plugins_root = plugins_dir.filter(|dir| {
@@ -328,7 +312,6 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::test_support::wait_until;
 
     /// Wait up to `timeout` for the watcher to flip dirty. Returns the
     /// final value the watcher reported. The OS-level events propagate
@@ -346,44 +329,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn detects_new_lua_file() {
-        let dir = tempdir().unwrap();
-        let w = PluginWatcher::new(dir.path().to_path_buf()).unwrap();
-        fs::write(dir.path().join("a.lua"), "-- hi").unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
+    /// A package with a manifest, ready to be edited.
+    fn package(plugins: &Path, name: &str) -> PathBuf {
+        let dir = plugins.join(name);
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        fs::write(dir.join(crate::package::MANIFEST), "").unwrap();
+        dir
     }
 
     #[test]
-    fn detects_modification_via_overwrite() {
+    fn detects_a_package_that_goes_away() {
         let dir = tempdir().unwrap();
-        fs::write(dir.path().join("a.lua"), "v1").unwrap();
-        let w = PluginWatcher::new(dir.path().to_path_buf()).unwrap();
-        // Drain any spurious initial-event the watcher might emit while
-        // settling the watch.
-        let _ = wait_for_change(&w, Duration::from_millis(50));
-        fs::write(dir.path().join("a.lua"), "v2").unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
-    }
-
-    #[test]
-    fn detects_deletion() {
-        let dir = tempdir().unwrap();
-        fs::write(dir.path().join("a.lua"), "x").unwrap();
+        let pkg = package(dir.path(), "p");
         let w = PluginWatcher::new(dir.path().to_path_buf()).unwrap();
         let _ = wait_for_change(&w, Duration::from_millis(50));
-        fs::remove_file(dir.path().join("a.lua")).unwrap();
+        fs::remove_dir_all(pkg).unwrap();
         assert!(wait_for_change(&w, Duration::from_secs(2)));
-    }
-
-    #[test]
-    fn ignores_non_lua_files() {
-        let dir = tempdir().unwrap();
-        let w = PluginWatcher::new(dir.path().to_path_buf()).unwrap();
-        fs::write(dir.path().join("notes.txt"), "y").unwrap();
-        // Wait the same window we'd allow for a real event; if we don't
-        // see one, the filter is doing its job.
-        assert!(!wait_for_change(&w, Duration::from_millis(300)));
     }
 
     #[test]
@@ -393,65 +354,19 @@ mod tests {
     }
 
     #[test]
-    fn detects_user_init_and_nested_modules() {
-        let user = tempdir().unwrap();
-        fs::create_dir_all(user.path().join("lua/a")).unwrap();
-        let w = PluginWatcher::for_config(None, Some(user.path().to_path_buf())).unwrap();
-        let _ = wait_for_change(&w, Duration::from_millis(50));
-        fs::write(user.path().join("lua/a/b.lua"), "return 1").unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
-        fs::write(user.path().join("init.lua"), "-- hi").unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
-        sleep(Duration::from_millis(200));
-        let _ = w.poll();
-        fs::write(user.path().join("other.lua"), "-- not init").unwrap();
-        fs::write(user.path().join("lua/a/notes.txt"), "x").unwrap();
-        assert!(!wait_for_change(&w, Duration::from_millis(300)));
-    }
-
-    #[test]
-    fn detects_modules_in_a_lua_dir_created_later() {
-        let user = tempdir().unwrap();
-        let w = PluginWatcher::for_config(None, Some(user.path().to_path_buf())).unwrap();
-        fs::create_dir(user.path().join("lua")).unwrap();
-        wait_until(|| {
-            fs::write(user.path().join("lua/x.lua"), "return 1").unwrap();
-            w.poll()
-        });
-    }
-
-    #[test]
-    fn detects_plugins_inside_the_user_dir() {
-        let user = tempdir().unwrap();
-        let plugins = user.path().join("plugins");
-        fs::create_dir(&plugins).unwrap();
-        let w = PluginWatcher::for_config(Some(plugins.clone()), Some(user.path().to_path_buf()))
-            .unwrap();
-        let _ = wait_for_change(&w, Duration::from_millis(50));
-        fs::write(plugins.join("p.lua"), "-- hi").unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
-        sleep(Duration::from_millis(200));
-        let _ = w.poll();
-        fs::create_dir(plugins.join("nested")).unwrap();
-        sleep(Duration::from_millis(200));
-        let _ = w.poll();
-        fs::write(plugins.join("nested/q.lua"), "-- nested").unwrap();
-        assert!(!wait_for_change(&w, Duration::from_millis(300)));
-    }
-
-    #[test]
-    fn detects_changes_inside_a_package() {
+    fn only_stav_files_of_a_package_count() {
         let dir = tempdir().unwrap();
-        let pkg = dir.path().join("p");
-        fs::create_dir_all(pkg.join("lua/p")).unwrap();
-        fs::write(pkg.join("plugin.toml"), "").unwrap();
+        let pkg = package(dir.path(), "p");
+        fs::create_dir(dir.path().join("bare")).unwrap();
         let w = PluginWatcher::new(dir.path().to_path_buf()).unwrap();
         let _ = wait_for_change(&w, Duration::from_millis(50));
-        fs::write(pkg.join("lua/p/m.lua"), "return 1").unwrap();
+        fs::write(pkg.join("lib/m.stav"), "x = 1").unwrap();
         assert!(wait_for_change(&w, Duration::from_secs(2)));
         sleep(Duration::from_millis(200));
         let _ = w.poll();
         fs::write(pkg.join("README.md"), "docs").unwrap();
+        fs::write(dir.path().join("bare/m.stav"), "x = 1").unwrap();
+        fs::write(dir.path().join("notes.txt"), "y").unwrap();
         assert!(!wait_for_change(&w, Duration::from_millis(300)));
     }
 
@@ -460,24 +375,9 @@ mod tests {
         let dir = tempdir().unwrap();
         let w = PluginWatcher::new(dir.path().to_path_buf()).unwrap();
         let _ = wait_for_change(&w, Duration::from_millis(50));
-        let staged = dir.path().join(".p.tmp");
-        fs::create_dir_all(staged.join("lua")).unwrap();
-        fs::write(staged.join("plugin.toml"), "").unwrap();
-        fs::write(staged.join("init.lua"), "").unwrap();
+        let staged = package(dir.path(), ".p.tmp");
         assert!(!wait_for_change(&w, Duration::from_millis(300)));
         fs::rename(&staged, dir.path().join("p")).unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
-    }
-
-    #[test]
-    fn config_watch_skips_missing_dirs() {
-        let user = tempdir().unwrap();
-        let w = PluginWatcher::for_config(
-            Some(user.path().join("plugins")),
-            Some(user.path().to_path_buf()),
-        )
-        .unwrap();
-        fs::write(user.path().join("init.lua"), "-- hi").unwrap();
         assert!(wait_for_change(&w, Duration::from_secs(2)));
     }
 
@@ -512,7 +412,7 @@ mod tests {
         fs::create_dir(user.path().join("plugins")).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         assert!(!w.poll(), "an empty plugins directory is not content");
-        fs::write(user.path().join("plugins/p.lua"), "-- hi").unwrap();
+        package(&user.path().join("plugins"), "p");
         assert!(wait_for_change(&w, Duration::from_secs(2)));
     }
 

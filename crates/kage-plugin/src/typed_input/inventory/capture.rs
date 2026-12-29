@@ -135,7 +135,7 @@ pub(super) fn scan(roots: Roots<'_>) -> Result<Snapshot, Error> {
             let meta = pin.metadata().map_err(|_| Error::Unreadable)?;
             let mut kind = identify(role, &relative, meta.is_dir());
             if kind == Kind::Package && !package_candidate(&reader, &relative)? {
-                pending.push(relative.join(crate::package::MODULES));
+                pending.push(relative.join("lua"));
                 kind = Kind::Unknown;
             }
             let mut entry = Entry::new(&meta, kind);
@@ -181,7 +181,7 @@ pub(super) fn scan(roots: Roots<'_>) -> Result<Snapshot, Error> {
 }
 
 fn package_candidate(reader: &Reader, path: &Path) -> Result<bool, Error> {
-    for name in [crate::package::MANIFEST, crate::package::ENTRY] {
+    for name in ["plugin.toml", "init.lua"] {
         match reader.open(&path.join(name), OFlag::O_PATH | OFlag::O_NOFOLLOW) {
             Ok(_) => return Ok(true),
             Err("source-missing") => {}

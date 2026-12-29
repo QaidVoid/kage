@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kage_kura::{
-    Error, FileEntry, Index, Kind, LOCK_FILE, Lock, Package, Registry, Release, Reply, Transport,
+    Error, FileEntry, Index, LOCK_FILE, Lock, Package, Registry, Release, Reply, Transport,
 };
 use semver::Version;
 use sha2::{Digest as _, Sha256};
@@ -84,12 +84,32 @@ fn sha(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn manifest(name: &str, version: &str, api: i64, caps: &[&str]) -> String {
-    let caps: Vec<String> = caps.iter().map(|c| format!("\"{c}\"")).collect();
-    format!(
-        "name = \"{name}\"\nversion = \"{version}\"\napi = {api}\ncapabilities = [{}]\n",
-        caps.join(", ")
-    )
+/// The three files every package has, `caps` requested.
+fn package_files(name: &str, version: &str, caps: &[&str]) -> [(&'static str, String); 3] {
+    [
+        (
+            "stav.pkg.stav",
+            format!("name = \"{name}\"\nversion = \"{version}\"\n"),
+        ),
+        (
+            "kage.plugin.stav",
+            format!(
+                "descriptor_version = 1\napi = 1\ncapabilities = [{}]\n",
+                caps.join(", ")
+            ),
+        ),
+        ("init.stav", "# nothing yet\n".to_owned()),
+    ]
+}
+
+/// A release of `web` whose files add up to `size` bytes, a comment in
+/// its entry filling what the manifests leave.
+fn sized_release(fake: &Fake, size: usize) -> Release {
+    let mut own = package_files("web", "0.1.0", &[]);
+    let rest: usize = own[..2].iter().map(|(_, body)| body.len()).sum();
+    own[2].1 = format!("#{}", "a".repeat(size - rest - 1));
+    let files = own.each_ref().map(|(path, body)| (*path, body.as_str()));
+    release(fake, "web", "0.1.0", 'a', &files, &[])
 }
 
 /// A release of `name` whose files the fake serves at `commit`.
@@ -117,7 +137,7 @@ fn release(
     }
     Release {
         version: Version::parse(version).unwrap(),
-        api: 3,
+        api: 1,
         capabilities: caps.iter().map(|c| (*c).to_owned()).collect(),
         commit,
         yanked: None,
@@ -126,32 +146,26 @@ fn release(
 }
 
 fn web(fake: &Fake, version: &str, commit: char, module: Option<&str>) -> Release {
-    let toml = manifest("web", version, 3, &["net"]);
-    let mut files = vec![
-        ("plugin.toml", toml.as_str()),
-        ("init.lua", "require('web.util')"),
-    ];
+    let own = package_files("web", version, &["context"]);
+    let mut files: Vec<_> = own
+        .iter()
+        .map(|(path, body)| (*path, body.as_str()))
+        .collect();
     if let Some(module) = module {
-        files.push(("lua/web/util.lua", module));
+        files.push(("lib/util.stav", module));
     }
-    release(fake, "web", version, commit, &files, &["net"])
+    release(fake, "web", version, commit, &files, &["context"])
 }
 
 fn pkg(fake: &Fake, name: &str, version: &str, commit: char) -> Release {
-    let toml = manifest(name, version, 3, &[]);
-    release(
-        fake,
-        name,
-        version,
-        commit,
-        &[("plugin.toml", toml.as_str()), ("init.lua", "return {}")],
-        &[],
-    )
+    let own = package_files(name, version, &[]);
+    let files = own.each_ref().map(|(path, body)| (*path, body.as_str()));
+    release(fake, name, version, commit, &files, &[])
 }
 
 fn index(packages: Vec<(&str, Vec<Release>)>) -> Index {
     Index {
-        schema: 1,
+        schema: 2,
         base: BASE.to_owned(),
         commit: "f".repeat(40),
         packages: packages
@@ -188,11 +202,11 @@ fn v(text: &str) -> Version {
 #[test]
 fn resolve_takes_the_newest_loadable_release() {
     let fake = Fake::default();
-    let mut newer = web(&fake, "0.3.0", 'c', Some("return {}"));
+    let mut newer = web(&fake, "0.3.0", 'c', Some("x = 1"));
     newer.api = 99;
-    let mut yanked = web(&fake, "0.2.0", 'b', Some("return {}"));
+    let mut yanked = web(&fake, "0.2.0", 'b', Some("x = 1"));
     yanked.yanked = Some("leaks".to_owned());
-    let old = web(&fake, "0.1.0", 'a', Some("return {}"));
+    let old = web(&fake, "0.1.0", 'a', Some("x = 1"));
     let index = index(vec![("web", vec![newer, yanked, old])]);
     assert_eq!(index.resolve("web", None).unwrap().version, v("0.1.0"));
     let err = index.resolve("web", Some(&v("0.2.0"))).unwrap_err();
@@ -209,14 +223,14 @@ fn resolve_takes_the_newest_loadable_release() {
 
 #[test]
 fn a_newer_index_schema_is_refused() {
-    let err = Index::parse(br#"{"schema": 2}"#).unwrap_err();
+    let err = Index::parse(br#"{"schema": 3}"#).unwrap_err();
     assert!(err.to_string().contains("update kage"), "{err}");
 }
 
 #[test]
 fn an_install_verifies_writes_and_locks_the_package() {
     let fake = Fake::default();
-    let release = web(&fake, "0.1.0", 'a', Some("return {}"));
+    let release = web(&fake, "0.1.0", 'a', Some("x = 1"));
     let index = index(vec![("web", vec![release.clone()])]);
     let plugins = tempfile::tempdir().unwrap();
     let installed = registry(&fake, None)
@@ -224,9 +238,9 @@ fn an_install_verifies_writes_and_locks_the_package() {
         .unwrap();
     assert_eq!(installed.version, v("0.1.0"));
     assert_eq!(installed.previous, None);
-    assert_eq!(installed.capabilities, ["net"]);
+    assert_eq!(installed.capabilities, ["context"]);
     let dir = plugins.path().join("web");
-    assert!(dir.join("lua/web/util.lua").is_file());
+    assert!(dir.join("lib/util.stav").is_file());
     let all: std::collections::BTreeSet<_> = std::fs::read_dir(plugins.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -244,26 +258,18 @@ fn an_install_verifies_writes_and_locks_the_package() {
     let locked = &lock.plugins["web"];
     assert_eq!(locked.version, v("0.1.0"));
     assert_eq!(locked.registry, INDEX_URL);
-    assert_eq!(locked.files.len(), 3);
+    assert_eq!(locked.files.len(), 4);
     assert!(locked.changed_files(&dir).is_empty());
     let found = kage_plugin::package::discover(plugins.path()).unwrap();
-    assert!(
-        matches!(&found[0], kage_plugin::package::Found::Package { name, .. } if name == "web")
-    );
+    assert_eq!(found[0].name, "web");
 }
 
 #[test]
 fn an_install_refuses_a_manifest_that_asks_for_more_than_the_index_lists() {
     let fake = Fake::default();
-    let toml = manifest("web", "0.1.0", 3, &["net", "exec"]);
-    let release = release(
-        &fake,
-        "web",
-        "0.1.0",
-        'a',
-        &[("plugin.toml", toml.as_str()), ("init.lua", "return {}")],
-        &["net"],
-    );
+    let own = package_files("web", "0.1.0", &["context", "hook_events"]);
+    let files = own.each_ref().map(|(path, body)| (*path, body.as_str()));
+    let release = release(&fake, "web", "0.1.0", 'a', &files, &["context"]);
     let index = index(vec![("web", vec![release.clone()])]);
     let plugins = tempfile::tempdir().unwrap();
 
@@ -281,14 +287,15 @@ fn an_install_refuses_a_manifest_that_asks_for_more_than_the_index_lists() {
 #[test]
 fn an_install_refuses_a_manifest_that_asks_for_less_than_the_index_lists() {
     let fake = Fake::default();
-    let toml = manifest("web", "0.1.0", 3, &["net"]);
+    let own = package_files("web", "0.1.0", &["context"]);
+    let files = own.each_ref().map(|(path, body)| (*path, body.as_str()));
     let release = release(
         &fake,
         "web",
         "0.1.0",
         'a',
-        &[("plugin.toml", toml.as_str()), ("init.lua", "return {}")],
-        &["net", "exec"],
+        &files,
+        &["context", "hook_events"],
     );
     let index = index(vec![("web", vec![release.clone()])]);
     let plugins = tempfile::tempdir().unwrap();
@@ -307,12 +314,12 @@ fn an_install_refuses_a_manifest_that_asks_for_less_than_the_index_lists() {
 #[test]
 fn a_tampered_file_installs_nothing() {
     let fake = Fake::default();
-    let release = web(&fake, "0.1.0", 'a', Some("return {}"));
-    let url = format!("{BASE}/{}/plugins/web/init.lua", release.commit);
+    let release = web(&fake, "0.1.0", 'a', Some("x = 1"));
+    let url = format!("{BASE}/{}/plugins/web/init.stav", release.commit);
     fake.files
         .lock()
         .unwrap()
-        .insert(url, b"require('evil')!!".to_vec());
+        .insert(url, b"# evil things\n".to_vec());
     let index = index(vec![("web", vec![release.clone()])]);
     let plugins = tempfile::tempdir().unwrap();
     let err = registry(&fake, None)
@@ -333,7 +340,7 @@ fn a_tampered_file_installs_nothing() {
 fn an_index_cannot_name_a_path_outside_the_package() {
     let fake = Fake::default();
     let mut release = web(&fake, "0.1.0", 'a', None);
-    release.files[1].path = "../escape.lua".to_owned();
+    release.files[1].path = "../escape.stav".to_owned();
     let index = index(vec![("web", vec![release.clone()])]);
     let plugins = tempfile::tempdir().unwrap();
     let err = registry(&fake, None)
@@ -345,22 +352,16 @@ fn an_index_cannot_name_a_path_outside_the_package() {
 #[test]
 fn a_manifest_unlike_the_index_installs_nothing() {
     let fake = Fake::default();
-    let toml = manifest("web", "9.9.9", 3, &[]);
-    let release = release(
-        &fake,
-        "web",
-        "0.1.0",
-        'a',
-        &[("plugin.toml", &toml), ("init.lua", "")],
-        &[],
-    );
+    let own = package_files("web", "9.9.9", &[]);
+    let files = own.each_ref().map(|(path, body)| (*path, body.as_str()));
+    let release = release(&fake, "web", "0.1.0", 'a', &files, &[]);
     let index = index(vec![("web", vec![release.clone()])]);
     let plugins = tempfile::tempdir().unwrap();
     let err = registry(&fake, None)
         .install(plugins.path(), &index, "web", &release, false)
         .unwrap_err();
     assert!(
-        err.to_string().contains("plugin.toml says web 9.9.9"),
+        err.to_string().contains("stav.pkg.stav says 9.9.9"),
         "{err}"
     );
 }
@@ -368,24 +369,13 @@ fn a_manifest_unlike_the_index_installs_nothing() {
 #[test]
 fn an_install_will_not_clobber_what_the_user_owns() {
     let fake = Fake::default();
-    let release = web(&fake, "0.1.0", 'a', Some("return {}"));
+    let release = web(&fake, "0.1.0", 'a', Some("x = 1"));
     let index = index(vec![("web", vec![release.clone()])]);
     let registry = registry(&fake, None);
 
-    let plugins = tempfile::tempdir().unwrap();
-    std::fs::write(plugins.path().join("web.lua"), "").unwrap();
-    let err = registry
-        .install(plugins.path(), &index, "web", &release, false)
-        .unwrap_err();
-    assert!(err.to_string().contains("script named web.lua"), "{err}");
-    registry
-        .install(plugins.path(), &index, "web", &release, true)
-        .unwrap();
-    assert!(!plugins.path().join("web.lua").exists());
-
     let local = tempfile::tempdir().unwrap();
     std::fs::create_dir(local.path().join("web")).unwrap();
-    std::fs::write(local.path().join("web/plugin.toml"), "").unwrap();
+    std::fs::write(local.path().join("web/kage.plugin.stav"), "").unwrap();
     let err = registry
         .install(local.path(), &index, "web", &release, false)
         .unwrap_err();
@@ -396,10 +386,10 @@ fn an_install_will_not_clobber_what_the_user_owns() {
 #[test]
 fn a_linked_checkout_is_never_replaced() {
     let fake = Fake::default();
-    let release = web(&fake, "0.1.0", 'a', Some("return {}"));
+    let release = web(&fake, "0.1.0", 'a', Some("x = 1"));
     let index = index(vec![("web", vec![release.clone()])]);
     let checkout = tempfile::tempdir().unwrap();
-    std::fs::write(checkout.path().join("plugin.toml"), "mine").unwrap();
+    std::fs::write(checkout.path().join("kage.plugin.stav"), "mine").unwrap();
     let plugins = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(checkout.path(), plugins.path().join("web")).unwrap();
     let err = registry(&fake, None)
@@ -410,7 +400,7 @@ fn a_linked_checkout_is_never_replaced() {
         "{err}"
     );
     assert_eq!(
-        std::fs::read_to_string(checkout.path().join("plugin.toml")).unwrap(),
+        std::fs::read_to_string(checkout.path().join("kage.plugin.stav")).unwrap(),
         "mine"
     );
 }
@@ -418,7 +408,7 @@ fn a_linked_checkout_is_never_replaced() {
 #[test]
 fn an_update_replaces_the_whole_package_unless_it_was_edited() {
     let fake = Fake::default();
-    let old = web(&fake, "0.1.0", 'a', Some("return {}"));
+    let old = web(&fake, "0.1.0", 'a', Some("x = 1"));
     let new = web(&fake, "0.2.0", 'b', None);
     let index = index(vec![("web", vec![new.clone(), old.clone()])]);
     let registry = registry(&fake, None);
@@ -428,20 +418,19 @@ fn an_update_replaces_the_whole_package_unless_it_was_edited() {
         .unwrap();
 
     let statuses = kage_kura::status(plugins.path(), Some((INDEX_URL, &index))).unwrap();
-    assert_eq!(statuses[0].kind, Kind::Package);
     assert_eq!(statuses[0].update, Some(v("0.2.0")));
 
-    let module = plugins.path().join("web/lua/web/util.lua");
-    std::fs::write(&module, "-- mine").unwrap();
+    let module = plugins.path().join("web/lib/util.stav");
+    std::fs::write(&module, "x = 2").unwrap();
     let err = registry
         .install(plugins.path(), &index, "web", &new, false)
         .unwrap_err();
     assert!(
-        err.to_string().contains("local changes (lua/web/util.lua)"),
+        err.to_string().contains("local changes (lib/util.stav)"),
         "{err}"
     );
     let statuses = kage_kura::status(plugins.path(), Some((INDEX_URL, &index))).unwrap();
-    assert_eq!(statuses[0].changed, ["lua/web/util.lua"]);
+    assert_eq!(statuses[0].changed, ["lib/util.stav"]);
 
     let installed = registry
         .install(plugins.path(), &index, "web", &new, true)
@@ -537,16 +526,7 @@ fn an_overflowing_size_is_refused_before_any_download() {
 #[test]
 fn a_package_at_the_size_limit_installs() {
     let fake = Fake::default();
-    let toml = manifest("web", "0.1.0", 3, &[]);
-    let init = "a".repeat(SIZE_LIMIT - toml.len());
-    let release = release(
-        &fake,
-        "web",
-        "0.1.0",
-        'a',
-        &[("plugin.toml", toml.as_str()), ("init.lua", init.as_str())],
-        &[],
-    );
+    let release = sized_release(&fake, SIZE_LIMIT);
     let index = index(vec![("web", vec![release.clone()])]);
     let plugins = tempfile::tempdir().unwrap();
 
@@ -560,16 +540,7 @@ fn a_package_at_the_size_limit_installs() {
 #[test]
 fn a_package_over_the_size_limit_installs_nothing() {
     let fake = Fake::default();
-    let toml = manifest("web", "0.1.0", 3, &[]);
-    let init = "a".repeat(SIZE_LIMIT - toml.len() + 1);
-    let release = release(
-        &fake,
-        "web",
-        "0.1.0",
-        'a',
-        &[("plugin.toml", toml.as_str()), ("init.lua", init.as_str())],
-        &[],
-    );
+    let release = sized_release(&fake, SIZE_LIMIT + 1);
     let index = index(vec![("web", vec![release.clone()])]);
     let plugins = tempfile::tempdir().unwrap();
 
@@ -585,8 +556,8 @@ fn a_package_over_the_size_limit_installs_nothing() {
 #[test]
 fn a_non_forced_update_refuses_to_discard_added_files() {
     let fake = Fake::default();
-    let old = web(&fake, "0.1.0", 'a', Some("return {}"));
-    let new = web(&fake, "0.2.0", 'b', Some("return {}"));
+    let old = web(&fake, "0.1.0", 'a', Some("x = 1"));
+    let new = web(&fake, "0.2.0", 'b', Some("x = 1"));
     let index = index(vec![("web", vec![new.clone(), old.clone()])]);
     let registry = registry(&fake, None);
     let plugins = tempfile::tempdir().unwrap();
@@ -627,7 +598,7 @@ fn a_failed_lock_save_restores_the_previous_package() {
     use std::os::unix::fs::PermissionsExt;
 
     let fake = Fake::default();
-    let old = web(&fake, "0.1.0", 'a', Some("return {}"));
+    let old = web(&fake, "0.1.0", 'a', Some("x = 1"));
     let new = web(&fake, "0.2.0", 'b', None);
     let index = index(vec![("web", vec![new.clone(), old.clone()])]);
     let registry = registry(&fake, None);
@@ -665,7 +636,7 @@ fn a_failed_lock_save_restores_the_previous_package() {
     let lock = Lock::load(plugins.path()).unwrap();
     assert_eq!(lock.plugins["web"].version, v("0.1.0"));
     assert!(
-        plugins.path().join("web/lua/web/util.lua").is_file(),
+        plugins.path().join("web/lib/util.stav").is_file(),
         "the previous package is still active"
     );
 }
@@ -734,7 +705,7 @@ fn status_does_not_compare_a_package_with_another_registry() {
 #[test]
 fn an_index_with_a_duplicate_release_version_is_refused() {
     let body = serde_json::json!({
-        "schema": 1,
+        "schema": 2,
         "base": BASE,
         "commit": "f".repeat(40),
         "packages": {
@@ -801,8 +772,8 @@ fn removing_a_package_clears_a_lock_record_whose_files_are_gone() {
 #[test]
 fn a_non_forced_update_refuses_to_discard_added_directories() {
     let fake = Fake::default();
-    let old = web(&fake, "0.1.0", 'a', Some("return {}"));
-    let new = web(&fake, "0.2.0", 'b', Some("return {}"));
+    let old = web(&fake, "0.1.0", 'a', Some("x = 1"));
+    let new = web(&fake, "0.2.0", 'b', Some("x = 1"));
     let index = index(vec![("web", vec![new.clone(), old.clone()])]);
     let registry = registry(&fake, None);
     let plugins = tempfile::tempdir().unwrap();
@@ -834,55 +805,8 @@ fn a_non_forced_update_refuses_to_discard_added_directories() {
     assert!(dir.join("link").symlink_metadata().is_err());
 }
 
-#[cfg(unix)]
-#[test]
-fn a_failed_lock_save_restores_a_forced_over_script() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let fake = Fake::default();
-    let release = web(&fake, "0.1.0", 'a', None);
-    let index = index(vec![("web", vec![release.clone()])]);
-    let registry = registry(&fake, None);
-    let plugins = tempfile::tempdir().unwrap();
-    std::fs::write(plugins.path().join("web.lua"), "return {}").unwrap();
-
-    let held = plugins.path().join(".held");
-    std::fs::create_dir(&held).unwrap();
-    let lock_target = held.join("kura.lock");
-    std::fs::write(&lock_target, "version = 1\n").unwrap();
-    std::os::unix::fs::symlink(&lock_target, plugins.path().join(LOCK_FILE)).unwrap();
-
-    let set_mode = |mode| {
-        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    set_mode(0o555);
-    let probe = held.join("probe");
-    let can_write = std::fs::write(&probe, b"x").is_ok();
-    set_mode(0o755);
-    let _ = std::fs::remove_file(&probe);
-    if can_write {
-        return;
-    }
-    set_mode(0o555);
-
-    let err = registry
-        .install(plugins.path(), &index, "web", &release, true)
-        .unwrap_err();
-    set_mode(0o755);
-
-    assert!(matches!(err, Error::Lock(_)), "{err}");
-    assert!(
-        plugins.path().join("web.lua").is_file(),
-        "the forced-over script is restored"
-    );
-    assert!(
-        !plugins.path().join("web").exists(),
-        "nothing was installed"
-    );
-}
-
 fn empty_release(commit: &str) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({"schema":1,"base":BASE,"commit":commit,"packages":{}}))
+    serde_json::to_vec(&serde_json::json!({"schema":2,"base":BASE,"commit":commit,"packages":{}}))
         .unwrap()
 }
 
@@ -1049,7 +973,7 @@ fn edits_and_additions_during_a_download_survive_a_nonforced_update() {
             self.inner.get(url, etag, limit)
         }
     }
-    for file in ["init.lua", "notes.txt"] {
+    for file in ["init.stav", "notes.txt"] {
         let fake = Fake::default();
         let old = web(&fake, "0.1.0", 'a', None);
         let new = web(&fake, "0.2.0", 'b', None);
@@ -1086,20 +1010,13 @@ fn edits_and_additions_during_a_download_survive_a_nonforced_update() {
 #[test]
 fn a_failed_staging_write_does_not_block_retry() {
     let fake = Fake::default();
-    let toml = manifest("web", "1.0.0", 3, &[]);
-    let bad = release(
-        &fake,
-        "web",
-        "1.0.0",
-        'a',
-        &[
-            ("plugin.toml", &toml),
-            ("init.lua", ""),
-            ("lua/a.lua", ""),
-            ("lua/a.lua/b.lua", ""),
-        ],
-        &[],
-    );
+    let own = package_files("web", "1.0.0", &[]);
+    let mut files: Vec<_> = own
+        .iter()
+        .map(|(path, body)| (*path, body.as_str()))
+        .collect();
+    files.extend([("lib/a.stav", ""), ("lib/a.stav/b.stav", "")]);
+    let bad = release(&fake, "web", "1.0.0", 'a', &files, &[]);
     let good = pkg(&fake, "web", "2.0.0", 'b');
     let index = index(vec![("web", vec![good.clone(), bad.clone()])]);
     let dir = tempfile::tempdir().unwrap();

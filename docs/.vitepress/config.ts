@@ -35,7 +35,6 @@ export default defineConfig({
           { text: "keybindings", link: "/guide/keybindings" },
           { text: "commands", link: "/guide/commands" },
           { text: "configuration", link: "/guide/config" },
-          { text: "lua config", link: "/guide/lua-config" },
           { text: "providers", link: "/guide/providers" },
           { text: "themes", link: "/guide/themes" },
           { text: "desktop and web", link: "/guide/desktop" },
@@ -52,12 +51,7 @@ export default defineConfig({
         glyph: "02",
         items: [
           { text: "overview", link: "/plugins/" },
-          { text: "lua api", link: "/plugins/api" },
-          { text: "packages", link: "/plugins/packages" },
           { text: "kura", link: "/plugins/kura" },
-          { text: "capabilities", link: "/plugins/capabilities" },
-          { text: "editor setup", link: "/plugins/editor" },
-          { text: "examples", link: "/plugins/examples" },
         ],
       },
       {

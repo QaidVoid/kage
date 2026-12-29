@@ -40,8 +40,8 @@ patterns are tried in written order.
 Patterns match against the tool's command line: the `command` string
 for `shell`, or the compact JSON encoding of the whole input, with
 keys sorted, for every other tool. A `deny` pattern also matches the
-`command` string of any other tool that takes one, such as an MCP or
-plugin tool that runs commands. An `allow` pattern never does, so a
+`command` string of any other tool that takes one, such as an MCP
+tool that runs commands. An `allow` pattern never does, so a
 stray `command` field cannot hide what a tool really acts on. The
 globs are the standard `globset` syntax (`*`, `?`, `[...]`).
 

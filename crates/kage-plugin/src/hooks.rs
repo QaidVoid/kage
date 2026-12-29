@@ -46,8 +46,7 @@ pub const FIXTURE_ELECT_POINT: &str = "elect_fixture";
 /// delay engine alone calls it.
 pub const FIXTURE_DELAY_KIND: &str = "delay_fixture";
 
-/// Cap on the delay one handler call may request, mirroring the Lua
-/// `kage.sleep_ms` cap. Handlers that need to wait longer loop the
+/// Cap on the delay one handler call may request. Handlers that need to wait longer loop the
 /// request so cancellation stays responsive.
 pub const DELAY_MS_MAX: i64 = 500;
 
@@ -139,17 +138,30 @@ pub fn point_mode_or_fixture(event: &str) -> Option<HookMode> {
     point_mode(event)
 }
 
-/// The payload field an event matches patterns against, mirroring the
-/// autocmd match fields.
+/// Payload field each event matches patterns against.
+const MATCH_FIELDS: &[(&str, &str)] = &[
+    ("tool_call", "name"),
+    ("tool_result", "name"),
+    ("model_select", "next"),
+    ("thinking_level_select", "next"),
+    ("option_set", "name"),
+    ("color_scheme", "name"),
+    ("user", "match"),
+];
+
+/// The payload field an event matches patterns against.
 #[must_use]
 pub fn match_field(event: &str) -> Option<&'static str> {
-    crate::autocmd::match_field(event)
+    let (_, field) = MATCH_FIELDS.iter().find(|(name, _)| *name == event)?;
+    Some(field)
 }
 
 /// The value a payload for `event` matches patterns against.
 #[must_use]
 pub fn match_value<'a>(event: &str, payload: &'a serde_json::Value) -> Option<&'a str> {
-    crate::autocmd::match_value(event, payload)
+    payload
+        .get(match_field(event)?)
+        .and_then(serde_json::Value::as_str)
 }
 
 /// Whether `pattern` accepts `match_value`: `*` or the empty pattern
@@ -160,13 +172,11 @@ pub fn pattern_accepts(pattern: &str, match_value: Option<&str>) -> bool {
 }
 
 /// Whether `pattern` is a legal declaration for `event`. An event
-/// without a match key accepts only the every-payload patterns, the
-/// rule `kage.on` enforces; the `user` event matches its exec
-/// pattern, so exact patterns are legal there too.
+/// without a match field accepts only the every-payload patterns.
 #[must_use]
 pub fn pattern_is_legal(event: &str, pattern: &str) -> bool {
     pattern_accepts(pattern, None)
-        || (crate::autocmd::has_match_key(event) && !pattern.is_empty() && pattern != "*")
+        || (match_field(event).is_some() && !pattern.is_empty() && pattern != "*")
 }
 
 /// One named hook group of a package layer.

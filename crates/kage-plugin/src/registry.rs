@@ -25,9 +25,7 @@ use kage_core::keymap::{ACTIONS, Key, Mode, find_action, parse_keys};
 /// `<leader>` expands to when a declaration does not name a leader.
 pub const DEFAULT_LEADER: &str = "\\";
 
-/// The typed argument kinds a declared command accepts. They mirror the
-/// kinds the Lua `kage.register_command` surface accepts, so a package
-/// declaration can express the same commands.
+/// The typed argument kinds a declared command accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ArgKind {
     /// Free text.
@@ -794,13 +792,10 @@ pub struct Registry {
 
 impl Registry {
     /// A registry with every built-in action from [`ACTIONS`] and the
-    /// embedded default key bindings, the rows [`_defaults.lua`] maps
-    /// mirrored as data in [`defaults`]. No commands or observers. The
+    /// built-in key bindings from [`defaults`]. No commands or observers. The
     /// host layers its live built-in commands and default keys on top
     /// through [`Self::add_builtin_commands`] and
     /// [`Self::add_builtin_bindings`].
-    ///
-    /// [`_defaults.lua`]: crate::stdlib::DEFAULTS
     #[must_use]
     pub fn builtin() -> Self {
         let provenance = Provenance::builtin("built-in actions");

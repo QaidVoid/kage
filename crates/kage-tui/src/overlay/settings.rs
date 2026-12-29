@@ -1,7 +1,7 @@
 //! `/settings` dialog: one list generated from the option registry.
 //!
 //! A modal [`OverlayWidget`] with a row per [`OPTIONS`] entry showing
-//! its name, its value and whether `init.lua` set it. The selected
+//! its name and its value. The selected
 //! option's doc shows below the list. Left, Right and Space cycle
 //! booleans, choices and themes and step numbers, digits type a
 //! number, and any printable key sets a key option. Each edit is
@@ -10,7 +10,7 @@
 //! host to persist, and `Esc` closes so the host restores
 //! [`SettingsOverlay::reverts`].
 
-use kage_core::options::{OPTIONS, OptionDef, OptionKind, OptionSource, OptionStore, OptionValue};
+use kage_core::options::{OPTIONS, OptionDef, OptionKind, OptionStore, OptionValue};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -21,9 +21,6 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget, Wrap};
 
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
 use crate::view::scroll_offset_centered;
-
-/// Row marker for an option whose value came from Lua.
-const LUA_MARK: &str = "set in init.lua";
 
 /// Rows reserved for the selected option's doc.
 const DOC_ROWS: u16 = 3;
@@ -42,7 +39,6 @@ struct Row {
     def: &'static OptionDef,
     value: OptionValue,
     seed: OptionValue,
-    lua: bool,
 }
 
 /// The `/settings` overlay.
@@ -74,7 +70,6 @@ impl SettingsOverlay {
                     def,
                     seed: value.clone(),
                     value,
-                    lua: store.source(def.name) == Some(OptionSource::Lua),
                 }
             })
             .collect();
@@ -261,9 +256,6 @@ impl SettingsOverlay {
         if !row.def.live {
             doc.push_str(" Applies to new sessions.");
         }
-        if row.lua {
-            doc.push_str(" init.lua sets it again on the next start.");
-        }
         doc
     }
 
@@ -285,11 +277,6 @@ impl SettingsOverlay {
             Some(draft) => (format!("{draft}_"), base),
             None => (display(&row.value), base),
         };
-        let mark_style = if selected {
-            base
-        } else {
-            base.fg(ctx.theme.muted_fg)
-        };
         let (nw, vw) = (self.name_width, self.value_width);
         Line::from(vec![
             Span::styled(
@@ -301,14 +288,13 @@ impl SettingsOverlay {
                 base,
             ),
             Span::styled(format!("{value:<vw$}  "), value_style),
-            Span::styled(if row.lua { LUA_MARK } else { "" }, mark_style),
         ])
     }
 }
 
 impl OverlayWidget for SettingsOverlay {
     fn measure(&self, available: Rect) -> Rect {
-        let row = 2 + self.name_width + 2 + self.value_width + 2 + LUA_MARK.len();
+        let row = 2 + self.name_width + 2 + self.value_width;
         let hint = [NUMBER_HINT, KEY_HINT, CYCLE_HINT]
             .iter()
             .map(|h| h.len() + 2)
@@ -530,25 +516,6 @@ mod tests {
         assert!(rows.contains("timeoutlen"), "{rows}");
         assert!(rows.contains("enter to save"), "{rows}");
         assert!(rows.contains("Color theme"), "{rows}");
-    }
-
-    #[test]
-    fn lua_marker_shows_for_a_lua_set_option() {
-        let mut store = OptionStore::default();
-        store
-            .set("mouse", OptionValue::Bool(false), OptionSource::Lua)
-            .unwrap();
-        let mut s = SettingsOverlay::new(&store, themes());
-        let rows = rendered(&mut s, 120, 36);
-        let marked: Vec<&String> = rows.iter().filter(|r| r.contains(LUA_MARK)).collect();
-        assert_eq!(marked.len(), 1, "{rows:#?}");
-        assert!(marked[0].contains("mouse"));
-        select(&mut s, "mouse");
-        assert!(
-            rendered(&mut s, 120, 36)
-                .join(" ")
-                .contains("init.lua sets it again")
-        );
     }
 
     #[test]

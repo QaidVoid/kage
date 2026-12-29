@@ -258,7 +258,7 @@ them until that response is written.
 ## mcp servers from the editor
 
 The `mcpServers` of `session/new`, `session/load` and `session/resume`
-start for that session, next to your configured and plugin servers:
+start for that session, next to your configured servers:
 
 - stdio entries `{name, command, args, env: [{name, value}]}`.
 - HTTP entries `{type: "http", name, url, headers: [{name, value}]}`.

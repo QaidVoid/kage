@@ -165,9 +165,7 @@ fn bench_scale(c: &mut Criterion) {
         *buffer.lock().expect("buffer") = scale_buffer();
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut app = App::new(buffer, tx);
-        let runtime = kage_plugin::PluginRuntime::new().expect("plugin runtime");
-        kage_plugin::load_all(None, &runtime).expect("default keymap");
-        app.set_keymap(runtime.keymap());
+        app.set_keymap(kage_plugin::PluginRuntime::builder().build().keymap());
         let keys = [
             KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
             KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),

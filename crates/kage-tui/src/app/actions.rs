@@ -978,7 +978,7 @@ impl App {
             ),
             _ => (
                 "key mappings (last set wins):",
-                "hatches (above every layer; they yield only to init.lua or config.toml):",
+                "hatches (above every layer; they yield only to config.toml):",
             ),
         };
         let mut lines = vec![heading.to_owned()];
@@ -1004,7 +1004,6 @@ impl App {
                             Rhs::Action { name, arg: None } => format!("action:{name}"),
                             Rhs::Command(command) => format!(":{command}"),
                             Rhs::Extension { id, .. } => format!("extension {id}"),
-                            Rhs::Lua(_) => "lua function".to_owned(),
                             Rhs::Nop => "<Nop>".to_owned(),
                         };
                         let lhs = crate::keymap::key_labels(e.lhs);
@@ -1044,15 +1043,13 @@ impl App {
         buf.push_custom("kage:help", body, false);
     }
 
-    /// Render every event a plugin can hook with `kage.on`, grouped
+    /// Render every event a plugin can hook, grouped
     /// by dispatch kind, sourced from the single
     /// [`kage_plugin::KNOWN_EVENTS`] catalog so it cannot drift from
     /// what the host actually fires.
     pub(crate) fn push_events(&mut self) {
-        let mut lines = vec![
-            "events (kage.on(name, fn)); kinds: notification | transform | predicate | veto"
-                .to_owned(),
-        ];
+        let mut lines =
+            vec!["plugin events; kinds: notification | transform | predicate | veto".to_owned()];
         for kind in ["notification", "transform", "predicate", "veto"] {
             lines.push(String::new());
             lines.push(format!("{kind}:"));

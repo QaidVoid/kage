@@ -1094,7 +1094,7 @@ impl App {
         }
     }
 
-    /// Drive the active plugin dialog overlay (`kage.ui.*`), or the
+    /// Drive the active plugin dialog overlay, or the
     /// `:tree` delete confirmation hosted in the same slot. The
     /// overlay owns its keys; on resolve/close the chosen value is
     /// sent back to the parked worker through [`Self::active_dialog`]

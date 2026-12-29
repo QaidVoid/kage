@@ -3,7 +3,6 @@
 //! extension identity without invoking the command or forwarding a line.
 
 mod commands;
-mod defaults;
 mod reload;
 
 pub(super) use commands::Commands;
@@ -101,10 +100,10 @@ impl Shell {
             .check_links()
             .map_err(|_| "invalid theme links")?;
         let mut shell = Self {
-            keys: defaults::keys(),
+            keys: kage_plugin::keymap::default_keymap(),
             options,
             highlights,
-            slots: defaults::slots(tip),
+            slots: kage_plugin::slots::default_specs(tip),
             issues: Vec::new(),
         };
         shell.customize(settings, packages);

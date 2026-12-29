@@ -11,7 +11,6 @@
 //! accepted; this widget only owns selection and painting.
 
 use kage_core::protocol::McpServerInfo;
-use kage_plugin::AutocompleteItem;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
@@ -23,6 +22,20 @@ use crate::layout::Regions;
 use crate::overlay::ivy::{Scheme, score};
 use crate::view::UnicodeWidthStr as _;
 use crate::view::{pad_to_width, scroll_offset_centered, truncate_to_width};
+
+/// One completion candidate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutocompleteItem {
+    /// Text shown in the popup row.
+    pub label: String,
+    /// Optional dim annotation painted beside the label.
+    pub detail: Option<String>,
+    /// Replacement text inserted when the item is accepted.
+    pub value: String,
+    /// `(from, to)` byte offsets into the input that [`Self::value`]
+    /// overwrites. `None` replaces the prefix before the cursor.
+    pub range: Option<(usize, usize)>,
+}
 
 /// Most visible rows before `... N more` indicators kick in.
 const MAX_VISIBLE: usize = 8;

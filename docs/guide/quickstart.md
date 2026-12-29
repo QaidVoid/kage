@@ -156,6 +156,30 @@ work on the buffer once you press `esc`. `/` in Normal mode starts a
 buffer search, `n` and `N` walk matches, and `ctrl+w` in Normal mode
 cycles focus between the input and buffer panes.
 
+## the rows around the prompt
+
+The header row at the top collapses while it has nothing to show. The
+working row above the input shows only while a run is in flight. Two
+footer rows sit below the input.
+
+| Row | Shows |
+| --- | --- |
+| header, left | the session title once there is one. In an agent view, the path to the agent and its task, then its state, time, tokens and tool count |
+| header, right | the match count while a search is active, such as `match 2/5` |
+| working row | what the run is doing and for how long, such as `Running cargo test (14s, esc to interrupt)` |
+| input rule, left | `NORMAL`, `INSERT` or `VISUAL` in vim mode, and `shell` while shell mode is armed |
+| input rule, right | the thinking level the next run sends, such as `thinking high (auto)`, hidden when off |
+| first footer row, left | what the next keys do, such as `? for shortcuts` or the keys of an open picker |
+| first footer row, right | the active model, and the context use against its window, such as `12% ctx (24k/200k)` |
+| second footer row, left | the permission mode, `plan` and `swarm` while those modes are on, the live agents, such as `3 agents (2 bg)`, and the `!` commands still running, such as `1 shell` |
+| second footer row, right | the working directory with its git branch, then the input and output tokens, the cached share and the cost when known |
+
+The token counts and the cost include the agents of the session on
+screen. When a row is too narrow, the right side drops its items from
+the front. The `:` command line and the `/` search line paint over the
+first footer row while they are open. Keys named in hints follow your
+[key bindings](/guide/keybindings#remapping-keys).
+
 ## running shell commands
 
 Type `!` on an empty prompt to switch to shell mode (the prompt glyph
@@ -239,4 +263,4 @@ kage -p "summarize this Cargo.toml" --model anthropic/claude-sonnet-4-6
 - [Keybindings](/guide/keybindings): the full key map
 - [Commands](/guide/commands): everything the `/` prompt accepts
 - [Agents](/guide/agents): delegate tasks to agents and write your own
-- [Plugins](/plugins/): extend kage in Lua
+- [Configuration](/guide/config): every key of `config.toml`

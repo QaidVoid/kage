@@ -28,7 +28,7 @@ readme = "README.md"
 homepage = "https://github.com/QaidVoid/kage"
 repository = "https://github.com/QaidVoid/kage"
 license = "MIT"
-keywords = ["agent", "ai", "llm", "lua", "tui"]
+keywords = ["agent", "ai", "llm", "stav", "tui"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
@@ -47,12 +47,8 @@ kage-session = { path = "crates/kage-session", version = "0.7.0" }
 kage-tools = { path = "crates/kage-tools", version = "0.7.0" }
 kage-tui = { path = "crates/kage-tui", version = "0.7.0" }
 
-aes-gcm = "0.11.1"
 base64 = "0.23.1"
-ed25519-dalek = "3.0.0"
 hex = "0.4.3"
-hkdf = "0.13.0"
-hmac = "0.13.0"
 clap = { version = "4.6.7", features = ["derive"] }
 clap_complete = "4.6.11"
 clap_mangen = "0.3.3"
@@ -72,7 +68,6 @@ html2text = "0.17.1"
 ignore = "0.4.33"
 libc = "0.2.189"
 mimalloc = { version = "0.1.52", features = ["no_thp"] }
-mlua = { version = "0.12.1", features = ["lua54", "send", "vendored", "async"] }
 nix = { version = "0.31.3", default-features = false, features = ["fs", "poll", "process", "signal", "socket", "user"] }
 notify = "8.2.0"
 pulldown-cmark = { version = "0.13.4", default-features = false, features = [
@@ -114,8 +109,8 @@ missing_docs = "warn"
 unsafe_code = "forbid"
 
 # Size and speed for shipped binaries, after soar's profile. Panics keep
-# unwinding because the plugin host catches a panicking Lua job and keeps
-# its thread alive.
+# unwinding because the engine catches a panicking job and keeps its
+# thread alive.
 [profile.release]
 codegen-units = 1
 lto = true

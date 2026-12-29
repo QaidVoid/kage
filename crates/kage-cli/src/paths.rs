@@ -66,8 +66,7 @@ pub(crate) fn new_session_path(root: &Path, cwd: &Path, id: kage_core::SessionId
 }
 
 /// Resolve the kage config directory: `$XDG_CONFIG_HOME/kage` (default
-/// `~/.config/kage`), the same resolution as `Config::default_path`. It
-/// holds `config.toml`, the trusted `init.lua` and its `lua/` modules.
+/// `~/.config/kage`), the same resolution as `Config::default_path`.
 pub(crate) fn config_dir() -> Result<PathBuf, String> {
     Ok(xdg_dir("XDG_CONFIG_HOME", ".config")?.join("kage"))
 }

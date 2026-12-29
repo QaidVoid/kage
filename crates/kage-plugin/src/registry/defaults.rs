@@ -1,13 +1,10 @@
-//! The embedded default key bindings as data: the exact rows the
-//! embedded `_defaults.lua` maps, in its map order. The registry's
-//! built-in layer and the shell's fallback keymap both build from this
-//! one table, so a prepare-time check and the live host agree on which
-//! default keys exist. Tests pin the table to the Lua source on both
-//! sides.
+//! The built-in key bindings as data. The registry's built-in layer and
+//! the live keymap both build from this one table, so a check and the
+//! live host agree on which default keys exist.
 
 use kage_core::keymap::Mode;
 
-/// One embedded default key binding, as `_defaults.lua` maps it.
+/// One embedded default key binding.
 #[derive(Clone, Copy, Debug)]
 pub struct EmbeddedDefault {
     /// The mode the binding applies in.
@@ -24,7 +21,7 @@ pub struct EmbeddedDefault {
     pub group: &'static str,
 }
 
-/// The embedded default key bindings, in `_defaults.lua` map order.
+/// The embedded default key bindings.
 pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
     EmbeddedDefault {
         mode: Mode::Global,

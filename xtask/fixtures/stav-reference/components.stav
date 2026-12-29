@@ -926,7 +926,7 @@ struct Components {
     }
     ## clear search highlighting
     command_noh: Command as "command:noh" = Command { aliases = [], args = [], subcommands = [] }
-    ## list events plugins can hook with kage.on
+    ## list the events plugins can hook
     command_events: Command as "command:events" = Command {
         aliases = []
         args = []
@@ -944,7 +944,7 @@ struct Components {
         args = []
         subcommands = []
     }
-    ## reload init.lua and plugins
+    ## reload plugins, providers and themes
     command_reload: Command as "command:reload" = Command {
         aliases = []
         args = []
@@ -1309,7 +1309,7 @@ struct Components {
     hook_option_set: NoSettings as "hook:option_set" = NoSettings {}
     ## the theme's base groups changed
     hook_color_scheme: NoSettings as "hook:color_scheme" = NoSettings {}
-    ## fired by autocmd_exec with a pattern
+    ## fired by the host or a package with a pattern
     hook_user: NoSettings as "hook:user" = NoSettings {}
     ## return {skills?,templates?,themes?} dirs
     hook_resources_discover: NoSettings as "hook:resources_discover" = NoSettings {}

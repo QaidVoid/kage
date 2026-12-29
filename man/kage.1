@@ -333,14 +333,11 @@ Run \fBkage \fR\fIcommand\fR\fB \-\-help\fR for the options of a command.
 \fI~/.config/kage/config.toml\fR
 User config, written by kage init.
 .TP
-\fI~/.config/kage/init.lua\fR
-Lua config the TUI runs after config.toml.
-.TP
 \fI<workdir>/.kage/config.toml\fR
 Project config, merged over the user config. Only the safe keys (ui, keybindings, loop, agents, provider.default_model, plugins.disabled) apply before kage trust and the rest after it, except providers, acp, plugins.registry and the media tables under [tools], which a project never sets.
 .TP
 \fI~/.config/kage/{plugins,themes,agents,skills,templates}/\fR
-Lua plugins, user themes, agent definitions, skills and prompt templates.
+Plugins, user themes, agent definitions, skills and prompt templates.
 .TP
 \fI~/.local/share/kage/sessions/\fR
 Recorded sessions, one JSONL file each.

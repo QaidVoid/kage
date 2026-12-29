@@ -246,8 +246,8 @@ pub(crate) fn plugin_op_entry(op: PendingSessionOp, sink: &SharedHostLog) -> Opt
 
 #[cfg(test)]
 mod tests {
+    use crate::engine::test_plugins::TestPlugins;
     use kage_core::{Content, MessageId, StopReason};
-    use kage_plugin::PluginRuntime;
     use kage_session::{FORMAT_VERSION, SessionReader};
 
     use super::*;
@@ -660,32 +660,26 @@ mod tests {
     fn plugin_session_ops_are_written_at_turn_end() {
         let dir = tempfile::tempdir().unwrap();
         let (path, header) = header(dir.path());
-        let mut caps = std::collections::BTreeMap::new();
-        caps.insert("t".to_owned(), vec!["session_write".to_owned()]);
         let recording = RecordingSink::default();
-        let sink: kage_plugin::SharedHostLog =
-            Arc::new(std::sync::Mutex::new(Box::new(recording.clone())));
-        let runtime = Arc::new(
-            PluginRuntime::builder()
-                .capabilities(caps)
-                .sink(sink)
-                .build()
-                .unwrap(),
-        );
-        runtime
-            .eval_plugin(
-                "t",
-                "kage.request_capabilities({'session_write'}); \
-                 kage.session.append_entry('plugin:tps', { rate = 12.5 })",
-            )
-            .unwrap();
+        let sink: SharedHostLog = Arc::new(std::sync::Mutex::new(Box::new(recording.clone())));
+        let runtime = Arc::new(TestPlugins {
+            runtime: kage_plugin::PluginRuntime::builder().sink(sink).build(),
+            ..TestPlugins::default()
+        });
+        runtime.queue_op(PendingSessionOp::AppendCustom {
+            kind: "plugin:tps".to_owned(),
+            data: serde_json::json!({ "rate": 12.5 }),
+        });
         let anchor = EntryId::new();
-        runtime
-            .eval(&format!("kage.session.set_label('{anchor}', 'milestone')"))
-            .unwrap();
-        runtime
-            .eval("kage.session.set_label('not-a-ulid', 'dropped')")
-            .unwrap();
+        for (anchor, text) in [
+            (anchor.to_string(), "milestone"),
+            ("not-a-ulid".to_owned(), "dropped"),
+        ] {
+            runtime.queue_op(PendingSessionOp::SetLabel {
+                anchor,
+                text: text.to_owned(),
+            });
+        }
         let mut recorder = Recorder::planned(
             path.clone(),
             header,

@@ -7,7 +7,7 @@ use kage_core::agents::{AgentDefs, Isolation};
 use kage_core::permissions::{PermissionAction, PermissionsConfig};
 use kage_core::protocol::{EXIT_PLAN_TOOL, Envelope, Event, RunOutcome};
 use kage_core::{LoopError, LoopEvent, StopReason, TokenUsage, ToolCallId, ToolOutput};
-use kage_plugin::PluginRuntime;
+use kage_plugin::{PendingSessionOp, SessionOpDecision};
 use kage_provider::testing::MockProvider;
 use kage_provider::{
     EventStream, Provider, ProviderError, ProviderEvent, ProviderMetadata, StreamRequest,
@@ -16,6 +16,7 @@ use kage_session::{EntryId, FORMAT_VERSION, Header, SessionWriter};
 use kage_tools::{Tool, ToolContext, ToolError};
 
 use super::shell::run_shell;
+use super::test_plugins::TestPlugins;
 use super::*;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -1552,19 +1553,19 @@ fn clone_and_resume_keep_the_title() {
     assert_eq!(title.as_deref(), Some("hello"));
 }
 
-/// A recorded session whose plugins are `runtime`, so the engine's
+/// A recorded session whose plugins are `plugins`, so the engine's
 /// switch and fork guards consult it, with `count` recorded exchanges.
 fn recorded_with_plugins(
     h: &Harness,
     dir: &std::path::Path,
-    runtime: &std::sync::Arc<PluginRuntime>,
+    plugins: &Arc<TestPlugins>,
     count: usize,
 ) -> (SessionId, std::path::PathBuf) {
     let id = SessionId::new();
     let (recorder, path) = recorder_in(dir, id);
     h.engine.open(SessionSpec {
         recorder: Some(recorder),
-        plugins: Some(Arc::clone(runtime) as Arc<dyn SessionPlugins>),
+        plugins: Some(Arc::clone(plugins) as Arc<dyn SessionPlugins>),
         ..h.spec(id)
     });
     for i in 0..count {
@@ -1589,6 +1590,31 @@ fn first_prompt_entry(path: &std::path::Path) -> EntryId {
         .expect("a recorded session carries a user prompt")
 }
 
+fn cancel(reason: &str) -> SessionOpDecision {
+    SessionOpDecision::Cancel {
+        reason: reason.to_owned(),
+        owner: Some("gatekeeper".to_owned()),
+    }
+}
+
+fn patch(target: &str) -> SessionOpDecision {
+    SessionOpDecision::Patch {
+        target: target.to_owned(),
+        owner: Some("gatekeeper".to_owned()),
+    }
+}
+
+/// Cancels `event` with `reason` and lets the other one through.
+fn cancelling(event: &'static str, reason: &'static str) -> Arc<TestPlugins> {
+    TestPlugins::deciding(move |fired, _| {
+        if fired == event {
+            cancel(reason)
+        } else {
+            SessionOpDecision::Proceed
+        }
+    })
+}
+
 fn refused(envelope: &Envelope) -> bool {
     matches!(
         &envelope.event,
@@ -1604,15 +1630,9 @@ fn a_switch_veto_refuses_and_names_the_package() {
     let (_, other) = recorded_session(&first, dir.path());
     first.engine.shutdown();
 
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
-    runtime
-        .eval_plugin(
-            "gatekeeper",
-            "kage.on('session_before_switch', function(_) return { cancel = 'busy' } end)",
-        )
-        .unwrap();
+    let plugins = cancelling("session_before_switch", "busy");
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let (id, _) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+    let (id, _) = recorded_with_plugins(&h, dir.path(), &plugins, 1);
 
     h.engine.send(Command::to(
         id,
@@ -1642,20 +1662,18 @@ fn a_switch_patch_lands_on_the_patched_session() {
     let (_, patched) = recorded_session(&first, dir.path());
     first.engine.shutdown();
 
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
     let requested = requested.to_string_lossy().into_owned();
     let patched = patched.to_string_lossy().into_owned();
-    runtime
-        .eval_plugin(
-            "redirector",
-            &format!(
-                "kage.on('session_before_switch', function(target) \
-                 if target == '{requested}' then return {{ patch = '{patched}' }} end end)",
-            ),
-        )
-        .unwrap();
+    let (from, to) = (requested.clone(), patched.clone());
+    let plugins = TestPlugins::deciding(move |_, target| {
+        if target == from {
+            patch(&to)
+        } else {
+            SessionOpDecision::Proceed
+        }
+    });
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let (id, _) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+    let (id, _) = recorded_with_plugins(&h, dir.path(), &plugins, 1);
 
     h.engine.send(Command::to(
         id,
@@ -1678,21 +1696,20 @@ fn a_switch_redirect_to_a_denied_session_refuses() {
     let (_, denied) = recorded_session(&first, dir.path());
     first.engine.shutdown();
 
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
     let requested = first_file.to_string_lossy().into_owned();
     let denied = denied.to_string_lossy().into_owned();
-    runtime
-        .eval_plugin(
-            "gatekeeper",
-            &format!(
-                "kage.on('session_before_switch', function(target) \
-                 if target == '{requested}' then return {{ patch = '{denied}' }} end \
-                 if target == '{denied}' then return {{ cancel = 'denied' }} end end)",
-            ),
-        )
-        .unwrap();
+    let from = requested.clone();
+    let plugins = TestPlugins::deciding(move |_, target| {
+        if target == from {
+            patch(&denied)
+        } else if target == denied {
+            cancel("denied")
+        } else {
+            SessionOpDecision::Proceed
+        }
+    });
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let (id, _) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+    let (id, _) = recorded_with_plugins(&h, dir.path(), &plugins, 1);
 
     h.engine.send(Command::to(
         id,
@@ -1717,15 +1734,9 @@ fn a_switch_redirect_to_a_denied_session_refuses() {
 #[test]
 fn a_fork_veto_refuses_and_names_the_package() {
     let dir = tempfile::tempdir().unwrap();
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
-    runtime
-        .eval_plugin(
-            "gatekeeper",
-            "kage.on('session_before_fork', function(_) return { cancel = 'no forks' } end)",
-        )
-        .unwrap();
+    let plugins = cancelling("session_before_fork", "no forks");
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &plugins, 1);
 
     h.engine.send(Command::to(
         id,
@@ -1750,19 +1761,17 @@ fn a_fork_veto_refuses_and_names_the_package() {
 #[test]
 fn a_fork_patch_lands_at_the_patched_earlier_entry() {
     let dir = tempfile::tempdir().unwrap();
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    let plugins = Arc::new(TestPlugins::default());
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 2);
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &plugins, 2);
     let earlier = first_prompt_entry(&path).to_string();
-    runtime
-        .eval_plugin(
-            "rewinder",
-            &format!(
-                "kage.on('session_before_fork', function(target) \
-                 if target ~= '{earlier}' then return {{ patch = '{earlier}' }} end end)",
-            ),
-        )
-        .unwrap();
+    plugins.decide(move |event, target| {
+        if event == "session_before_fork" && target != earlier {
+            patch(&earlier)
+        } else {
+            SessionOpDecision::Proceed
+        }
+    });
 
     h.engine.send(Command::to(
         id,
@@ -1789,22 +1798,21 @@ fn a_fork_patch_lands_at_the_patched_earlier_entry() {
 #[test]
 fn a_fork_redirect_to_a_denied_entry_refuses() {
     let dir = tempfile::tempdir().unwrap();
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    let plugins = Arc::new(TestPlugins::default());
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 2);
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &plugins, 2);
     let tree = kage_session::SessionTree::read(&path).unwrap();
     let head = tree.head().to_string();
     let earlier = first_prompt_entry(&path).to_string();
-    runtime
-        .eval_plugin(
-            "gatekeeper",
-            &format!(
-                "kage.on('session_before_fork', function(target) \
-                 if target == '{head}' then return {{ patch = '{earlier}' }} end \
-                 if target == '{earlier}' then return {{ cancel = 'denied' }} end end)",
-            ),
-        )
-        .unwrap();
+    plugins.decide(move |_, target| {
+        if target == head {
+            patch(&earlier)
+        } else if target == earlier {
+            cancel("denied")
+        } else {
+            SessionOpDecision::Proceed
+        }
+    });
 
     h.engine.send(Command::to(
         id,
@@ -1828,22 +1836,13 @@ fn a_fork_redirect_to_a_denied_entry_refuses() {
 #[test]
 fn a_fork_patch_loop_refuses_at_the_pass_bound() {
     let dir = tempfile::tempdir().unwrap();
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
+    let plugins = Arc::new(TestPlugins::default());
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 2);
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &plugins, 2);
     let tree = kage_session::SessionTree::read(&path).unwrap();
     let head = tree.head().to_string();
     let earlier = first_prompt_entry(&path).to_string();
-    runtime
-        .eval_plugin(
-            "looper",
-            &format!(
-                "kage.on('session_before_fork', function(target) \
-                 if target == '{earlier}' then return {{ patch = '{head}' }} end \
-                 return {{ patch = '{earlier}' }} end)",
-            ),
-        )
-        .unwrap();
+    plugins.decide(move |_, target| patch(if target == earlier { &head } else { &earlier }));
 
     h.engine.send(Command::to(
         id,
@@ -1854,9 +1853,9 @@ fn a_fork_patch_loop_refuses_at_the_pass_bound() {
     ));
     let seen = wait_for(&h.events, refused);
     assert!(
-        notices(&seen)
-            .iter()
-            .any(|text| text == "fork refused by looper: the veto kept patching across 4 passes"),
+        notices(&seen).iter().any(
+            |text| text == "fork refused by gatekeeper: the veto kept patching across 4 passes"
+        ),
         "{:?}",
         notices(&seen)
     );
@@ -1866,15 +1865,9 @@ fn a_fork_patch_loop_refuses_at_the_pass_bound() {
 #[test]
 fn an_already_open_switch_does_not_consult_the_veto() {
     let dir = tempfile::tempdir().unwrap();
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
-    runtime
-        .eval_plugin(
-            "gatekeeper",
-            "kage.on('session_before_switch', function(_) return { cancel = 'busy' } end)",
-        )
-        .unwrap();
+    let plugins = cancelling("session_before_switch", "busy");
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &plugins, 1);
 
     h.engine.send(Command::to(
         id,
@@ -1897,15 +1890,9 @@ fn an_already_open_switch_does_not_consult_the_veto() {
 #[test]
 fn a_refused_reseat_after_fork_still_acknowledges_the_fork() {
     let dir = tempfile::tempdir().unwrap();
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
-    runtime
-        .eval_plugin(
-            "gatekeeper",
-            "kage.on('session_before_switch', function(_) return { cancel = 'stay' } end)",
-        )
-        .unwrap();
+    let plugins = cancelling("session_before_switch", "stay");
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let (id, path) = recorded_with_plugins(&h, dir.path(), &runtime, 1);
+    let (id, path) = recorded_with_plugins(&h, dir.path(), &plugins, 1);
 
     h.engine.send(Command::to(
         id,
@@ -2354,15 +2341,7 @@ fn a_prompt_waits_for_the_shell_command_before_it() {
 #[test]
 #[cfg(unix)]
 fn a_finished_shell_command_fires_user_shell() {
-    let runtime = Arc::new(PluginRuntime::new().unwrap());
-    runtime
-        .eval(
-            "seen = {} \
-            kage.on('user_shell', function(p) \
-                table.insert(seen, p.cmd .. '=' .. tostring(p.exit_code)) \
-            end)",
-        )
-        .unwrap();
+    let runtime = Arc::new(TestPlugins::default());
     let h = harness(MockProvider::replaying(text_turn("ok")));
     let id = SessionId::new();
     h.engine.open(SessionSpec {
@@ -2380,8 +2359,18 @@ fn a_finished_shell_command_fires_user_shell() {
             matches!(e.event, Event::Host(HostEvent::ShellFinished { .. }))
         });
     }
-    let seen = runtime.eval("return table.concat(seen, ';')").unwrap();
-    assert_eq!(seen.to_string().unwrap(), "exit 3=3;kill -9 $$=nil");
+    let seen: Vec<_> = lock(&runtime.events)
+        .iter()
+        .filter(|(event, _)| event == "user_shell")
+        .map(|(_, payload)| (payload["cmd"].clone(), payload["exit_code"].clone()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("exit 3".into(), 3.into()),
+            ("kill -9 $$".into(), serde_json::Value::Null)
+        ]
+    );
 }
 
 #[test]
@@ -2821,18 +2810,10 @@ fn a_title_that_arrives_while_a_run_is_active_is_recorded_when_it_ends() {
 #[test]
 fn plugin_turn_end_entries_land_in_the_session_file() {
     let dir = tempfile::tempdir().unwrap();
-    let mut caps = std::collections::BTreeMap::new();
-    caps.insert("t".to_owned(), vec!["session_write".to_owned()]);
-    let runtime = Arc::new(PluginRuntime::builder().capabilities(caps).build().unwrap());
-    runtime
-        .eval_plugin(
-            "t",
-            "kage.request_capabilities({'session_write'}); \
-            kage.on('turn_end', function() \
-                kage.session.append_entry('plugin:mark', { ok = true }) \
-            end)",
-        )
-        .unwrap();
+    let runtime = Arc::new(TestPlugins {
+        append_on: Some(("turn_end", "plugin:mark")),
+        ..TestPlugins::default()
+    });
     let h = harness(MockProvider::replaying(text_turn("hello")));
     let id = SessionId::new();
     let (_, path) = recorder_in(dir.path(), id);
@@ -3758,19 +3739,14 @@ fn new_session_waits_for_agents_then_drops_them() {
 #[test]
 fn agent_runs_skip_plugin_events_and_session_ops() {
     let dir = tempfile::tempdir().unwrap();
-    let mut caps = std::collections::BTreeMap::new();
-    caps.insert("t".to_owned(), vec!["session_write".to_owned()]);
-    let runtime = Arc::new(PluginRuntime::builder().capabilities(caps).build().unwrap());
-    runtime
-        .eval_plugin(
-            "t",
-            "kage.request_capabilities({'session_write'}); \
-            kage.session.append_entry('plugin:queued', {}) \
-            kage.on('turn_start', function() \
-                kage.session.append_entry('plugin:turn', {}) \
-            end)",
-        )
-        .unwrap();
+    let runtime = Arc::new(TestPlugins {
+        append_on: Some(("turn_start", "plugin:turn")),
+        ..TestPlugins::default()
+    });
+    runtime.queue_op(PendingSessionOp::AppendCustom {
+        kind: "plugin:queued".to_owned(),
+        data: serde_json::Value::Null,
+    });
     let h = harness(MockProvider::sequence(vec![
         agent_turn(&[("call_a", task("work"))]),
         text_turn("child reply"),
@@ -3802,149 +3778,6 @@ fn agent_runs_skip_plugin_events_and_session_ops() {
     assert!(parent_file.contains("plugin:queued"), "{parent_file}");
     let child_file = std::fs::read_to_string(agent_file(dir.path(), child)).unwrap();
     assert!(!child_file.contains("plugin:"), "{child_file}");
-}
-
-/// A spawned child runs the plugin tool its registry copied from its
-/// parent and reads the environment the child captured, not the
-/// runtime default; once the engine reaps the child, its registration
-/// is forgotten and the runtime default answers again.
-#[test]
-fn a_child_reads_its_own_environment_not_the_runtime_default() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut caps = std::collections::BTreeMap::new();
-    caps.insert("t".to_owned(), vec!["env".to_owned()]);
-    let runtime = Arc::new(
-        PluginRuntime::builder()
-            .capabilities(caps)
-            .env(Environment::captured(vec![(
-                "CLIENT".into(),
-                "host".into(),
-            )]))
-            .build()
-            .unwrap(),
-    );
-    runtime
-        .eval_plugin(
-            "t",
-            "kage.request_capabilities({'env'}) \
-             kage.register_tool({ name = 'who', description = 'd', \
-               schema = { type = 'object' }, \
-               execute = function() return 'client:' .. tostring(kage.env('CLIENT')) end })",
-        )
-        .unwrap();
-    let h = harness(MockProvider::sequence(vec![
-        agent_turn(&[("call_a", task("work"))]),
-        tool_turn("who"),
-        text_turn("child reply"),
-        text_turn("parent done"),
-    ]));
-    let parent = SessionId::new();
-    let (_, path) = recorder_in(dir.path(), parent);
-    let writer = SessionWriter::open(&path).unwrap();
-    let mut spec = h.spec(parent);
-    spec.cx.env = Environment::captured(vec![("CLIENT".into(), "editor".into())]);
-    spec.recorder = Some(Recorder::new(
-        writer,
-        Some(Arc::clone(&runtime) as Arc<dyn SessionPlugins>),
-    ));
-    spec.plugins = Some(Arc::clone(&runtime) as Arc<dyn SessionPlugins>);
-    spec.agents = Some(agent_setup(1, 1));
-    h.engine.open(spec);
-    prompt(&h.engine, parent, "go", Delivery::Steer);
-    let events = until_runs_end(&h.events, 2);
-    let (child, _) = spawned(&events)[0].clone();
-    let output = tool_output(&events, child, "call_who");
-    assert_eq!(output.text, "client:editor");
-    let reads = || {
-        kage_plugin::Invocation::session(child).scope(|| {
-            runtime
-                .eval_plugin("t", "return kage.env('CLIENT')")
-                .unwrap()
-        })
-    };
-    let deadline = Instant::now() + WAIT;
-    while reads().as_string().unwrap().to_str().unwrap() != "host" {
-        assert!(
-            Instant::now() < deadline,
-            "the reaped child was not forgotten"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    h.engine.shutdown();
-}
-
-/// A grandchild spawned by a child reads the environment the
-/// grandchild captured, through the chain of registrations each open
-/// makes on its parent's runtime.
-#[test]
-fn a_grandchild_reads_its_own_environment_too() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut caps = std::collections::BTreeMap::new();
-    caps.insert("t".to_owned(), vec!["env".to_owned()]);
-    let runtime = Arc::new(
-        PluginRuntime::builder()
-            .capabilities(caps)
-            .env(Environment::captured(vec![(
-                "CLIENT".into(),
-                "host".into(),
-            )]))
-            .build()
-            .unwrap(),
-    );
-    runtime
-        .eval_plugin(
-            "t",
-            "kage.request_capabilities({'env'}) \
-             kage.register_tool({ name = 'who', description = 'd', \
-               schema = { type = 'object' }, \
-               execute = function() return 'client:' .. tostring(kage.env('CLIENT')) end })",
-        )
-        .unwrap();
-    let h = harness(MockProvider::sequence(vec![
-        agent_turn(&[("call_a", task("work"))]),
-        agent_turn(&[("call_g", task("deep"))]),
-        tool_turn("who"),
-        text_turn("deep done"),
-        text_turn("child done"),
-        text_turn("parent done"),
-    ]));
-    let parent = SessionId::new();
-    let (_, path) = recorder_in(dir.path(), parent);
-    let writer = SessionWriter::open(&path).unwrap();
-    let mut spec = h.spec(parent);
-    spec.cx.env = Environment::captured(vec![("CLIENT".into(), "editor".into())]);
-    spec.recorder = Some(Recorder::new(
-        writer,
-        Some(Arc::clone(&runtime) as Arc<dyn SessionPlugins>),
-    ));
-    spec.plugins = Some(Arc::clone(&runtime) as Arc<dyn SessionPlugins>);
-    spec.agents = Some(agent_setup(2, 1));
-    h.engine.open(spec);
-    prompt(&h.engine, parent, "go", Delivery::Steer);
-    let events = until_runs_end(&h.events, 3);
-    let spawned = spawned(&events);
-    let child = spawned[0].0;
-    let grandchild = spawned[1].0;
-    let output = tool_output(&events, grandchild, "call_who");
-    assert_eq!(output.text, "client:editor");
-    let reads = |id: SessionId| {
-        kage_plugin::Invocation::session(id).scope(|| {
-            runtime
-                .eval_plugin("t", "return kage.env('CLIENT')")
-                .unwrap()
-        })
-    };
-    let deadline = Instant::now() + WAIT;
-    for id in [child, grandchild] {
-        while reads(id).as_string().unwrap().to_str().unwrap() != "host" {
-            assert!(
-                Instant::now() < deadline,
-                "the reaped session was not forgotten"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-    h.engine.shutdown();
 }
 
 #[test]
@@ -8857,59 +8690,6 @@ fn events_a_named_command_publishes_carry_its_id() {
     assert_eq!(rx.recv_timeout(WAIT).unwrap(), None);
 }
 
-/// A session's plugin work reads the environment the session opened with:
-/// a hook on the run thread, and a plugin tool on a dispatch worker. Once
-/// the session closes, the runtime forgets it.
-#[test]
-fn plugin_work_runs_in_its_sessions_environment() {
-    let mut caps = std::collections::BTreeMap::new();
-    caps.insert("p".to_owned(), vec!["env".to_owned()]);
-    let runtime = Arc::new(PluginRuntime::builder().capabilities(caps).build().unwrap());
-    runtime
-        .eval_plugin(
-            "p",
-            "kage.request_capabilities({'env'}) \
-             kage.on('agent_start', function() hooked = kage.env('KAGE_TEST_CLIENT') end) \
-             kage.register_tool({ name = 'client', description = 'd', \
-               schema = { type = 'object' }, \
-               execute = function() return kage.env('KAGE_TEST_CLIENT') or 'none' end })",
-        )
-        .unwrap();
-    let mock = MockProvider::sequence(vec![tool_turn("client"), text_turn("done")]);
-    let h = harness(mock.clone());
-    let id = SessionId::new();
-    let mut spec = h.spec(id);
-    spec.cx.env = kage_core::environment::Environment::captured(vec![(
-        "KAGE_TEST_CLIENT".into(),
-        "editor".into(),
-    )]);
-    spec.plugins = Some(Arc::clone(&runtime) as Arc<dyn SessionPlugins>);
-    h.engine.open(spec);
-    prompt(&h.engine, id, "go", Delivery::Steer);
-    until_runs_end(&h.events, 1);
-    let sent = serde_json::to_string(&mock.requests()[1].messages).unwrap();
-    assert!(sent.contains("editor"), "{sent}");
-    let hooked = runtime.eval_plugin("p", "return hooked").unwrap();
-    assert_eq!(hooked.as_string().unwrap().to_str().unwrap(), "editor");
-
-    h.engine.send(Command::to(id, CommandKind::Close));
-    let read = || {
-        kage_plugin::Invocation::session(id).scope(|| {
-            runtime
-                .eval_plugin("p", "return kage.env('KAGE_TEST_CLIENT')")
-                .unwrap()
-        })
-    };
-    let deadline = Instant::now() + WAIT;
-    while !read().is_nil() {
-        assert!(
-            Instant::now() < deadline,
-            "the closed session was not forgotten"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[test]
 fn a_plugin_renamed_tool_is_judged_under_its_real_name() {
     use kage_core::permissions::ToolPermissionRules;
@@ -8929,9 +8709,10 @@ fn a_plugin_renamed_tool_is_judged_under_its_real_name() {
         },
     );
     let gate = PermissionGate::new(rules);
-    let rt = Arc::new(PluginRuntime::builder().build().unwrap());
-    rt.eval("kage.rename_tool({ from = 'gate', to = 'portal' })")
-        .unwrap();
+    let rt = Arc::new(TestPlugins {
+        renames: vec![("gate".to_owned(), "portal".to_owned())],
+        ..TestPlugins::default()
+    });
     h.engine.open(SessionSpec {
         recorder: None,
         tools: h.tools.clone(),
@@ -9494,9 +9275,7 @@ fn a_stav_label_anchors_its_entry_and_an_empty_anchor_refuses() {
     );
     assert_eq!(
         refused,
-        SessionOutcome::Refused(
-            "kage.session.set_label: anchor must be a non-empty entry id".to_owned()
-        )
+        SessionOutcome::Refused("label: anchor must be a non-empty entry id".to_owned())
     );
 }
 
@@ -9982,7 +9761,7 @@ fn a_write_effect_refuses_a_read_action_and_semantic_refusals_hold() {
                 target: String::new()
             }
         ),
-        SessionOutcome::Refused("kage.session.switch: target must be non-empty".to_owned())
+        SessionOutcome::Refused("switch: target must be non-empty".to_owned())
     );
     assert_eq!(
         perform_effect(
@@ -9993,9 +9772,7 @@ fn a_write_effect_refuses_a_read_action_and_semantic_refusals_hold() {
                 data: "{}".to_owned(),
             }
         ),
-        SessionOutcome::Refused(
-            "kage.session.append_entry: kind must be a non-empty namespaced string".to_owned()
-        )
+        SessionOutcome::Refused("append: kind must be a non-empty namespaced string".to_owned())
     );
     assert!(matches!(
         perform_effect(&h, id, &SessionAction::Append {

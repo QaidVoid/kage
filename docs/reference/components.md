@@ -203,10 +203,10 @@ tool:mcp_resource = ToolToggle { enabled = true, description = none }
 | `command:unfold` | `Command` | unfold every foldable block |  |  |
 | `command:clear` | `Command` | clear the rendered conversation buffer |  |  |
 | `command:noh` | `Command` | clear search highlighting |  |  |
-| `command:events` | `Command` | list events plugins can hook with kage.on |  |  |
+| `command:events` | `Command` | list the events plugins can hook |  |  |
 | `command:cancel` | `Command` | cancel the in-flight turn |  |  |
 | `command:notifications` | `Command` | review notification history and mark messages reviewed |  |  |
-| `command:reload` | `Command` | reload init.lua and plugins |  |  |
+| `command:reload` | `Command` | reload plugins, providers and themes |  |  |
 | `command:quit` | `Command` | leave the TUI |  |  |
 
 These are the default settings.
@@ -724,7 +724,7 @@ agent:general = Agent {
 | `hook:permission_mode_select` | `NoSettings` | permission mode changed | `host:approval` |  |
 | `hook:option_set` | `NoSettings` | an option changed |  |  |
 | `hook:color_scheme` | `NoSettings` | the theme's base groups changed |  |  |
-| `hook:user` | `NoSettings` | fired by autocmd_exec with a pattern |  |  |
+| `hook:user` | `NoSettings` | fired by the host or a package with a pattern |  |  |
 | `hook:resources_discover` | `NoSettings` | return {skills?,templates?,themes?} dirs |  |  |
 | `hook:transform_context` | `NoSettings` | rewrite message history before send |  |  |
 | `hook:before_provider_request` | `NoSettings` | patch the outgoing StreamRequest |  |  |

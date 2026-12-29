@@ -10,7 +10,6 @@ use toml::de::{DeTable, DeValue};
 
 use super::capture::{Entry, Snapshot, plugin_path};
 use super::{Action, Error, Item, Kind, Root};
-use crate::package::Manifest;
 use crate::typed_input::syntax::name_component;
 
 #[derive(Default)]
@@ -221,8 +220,35 @@ fn disposition(snapshot: &Snapshot, role: Root, path: &Path, entry: &Entry) -> A
     }
 }
 
+/// The keys of an old `plugin.toml` that decide how it converts.
+#[derive(serde::Deserialize)]
+struct Manifest {
+    name: String,
+    #[serde(rename = "version")]
+    _version: semver::Version,
+    api: i64,
+    #[serde(default)]
+    capabilities: Vec<String>,
+}
+
+impl Manifest {
+    /// The newest plugin API generation an old package could name.
+    const API: i64 = 3;
+
+    fn parse(text: &str) -> Option<Self> {
+        let manifest: Self = toml::from_str(text).ok()?;
+        let valid = crate::package::check_name(&manifest.name).is_ok()
+            && (1..=Self::API).contains(&manifest.api)
+            && manifest
+                .capabilities
+                .iter()
+                .all(|name| crate::capabilities::Capability::parse(name).is_ok());
+        valid.then_some(manifest)
+    }
+}
+
 fn manifest(path: &Path, text: &str, table: &DeTable<'_>) -> Action {
-    let Ok(manifest) = Manifest::parse(text) else {
+    let Some(manifest) = Manifest::parse(text) else {
         return Action::Repair;
     };
     if path
@@ -230,7 +256,6 @@ fn manifest(path: &Path, text: &str, table: &DeTable<'_>) -> Action {
         .and_then(Path::file_name)
         .and_then(|s| s.to_str())
         != Some(&manifest.name)
-        || manifest.check_api().is_err()
         || table.keys().any(|k| {
             !matches!(
                 k.get_ref().as_ref(),

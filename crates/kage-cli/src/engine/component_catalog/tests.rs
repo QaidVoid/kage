@@ -3,14 +3,14 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::engine::test_plugins::{PluginTool, TestPlugins};
 use kage_core::keymap::{Rhs, find_action};
 use kage_core::options::OptionStore;
 use kage_core::protocol::PermissionDecision;
 use kage_core::{CancelFlag, Content, ToolCallId};
 use kage_loop::{AgentContext, Hooks, LoopConfig};
 use kage_mcp::RESOURCE_TOOL;
-use kage_plugin::session_plugins::SessionPlugins;
-use kage_plugin::{PluginRuntime, SlotSpecs, ThemeResolver};
+use kage_plugin::{SlotSpecs, ThemeResolver};
 use kage_provider::ProviderRegistry;
 use kage_tools::{ToolContext, builtin_registry};
 use kage_tui::theme::{Themes, terminal_light};
@@ -156,20 +156,6 @@ fn sorted<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut names: Vec<&str> = names.into_iter().collect();
     names.sort_unstable();
     names
-}
-
-fn plugin(lua: &str) -> Arc<dyn SessionPlugins> {
-    let runtime = PluginRuntime::new().unwrap();
-    runtime.eval(lua).unwrap();
-    Arc::new(runtime)
-}
-
-/// Lua that hands a tool called `name` to `kage.<function>`.
-fn lua_tool(function: &str, name: &str) -> String {
-    format!(
-        "kage.{function}({{ name = '{name}', description = 'plugin', \
-         schema = {{ type = 'object' }}, execute = function() return 'x' end }})\n"
-    )
 }
 
 fn check(catalog: &Catalog, tools: &NativeTools) -> Result<(), CatalogError> {
@@ -516,11 +502,14 @@ fn a_typed_tool_selection_runs_the_native_tool() {
 
 #[test]
 fn a_plugin_tool_is_not_selected_for_an_absent_native_one() {
-    let lua = [EXIT_PLAN_TOOL, RESOURCE_TOOL]
-        .map(|name| lua_tool("register_tool", name))
-        .concat();
+    let plugins = TestPlugins {
+        tools: [EXIT_PLAN_TOOL, RESOURCE_TOOL]
+            .map(PluginTool::named)
+            .to_vec(),
+        ..TestPlugins::default()
+    };
     let with_plugin = SessionSpec {
-        plugins: Some(plugin(&lua)),
+        plugins: Some(Arc::new(plugins)),
         ..spec()
     };
     let host = Host::open(with_plugin, None);
@@ -544,15 +533,17 @@ fn a_plugin_tool_is_not_selected_for_an_absent_native_one() {
 
 #[test]
 fn overrides_and_renames_do_not_change_the_native_selection() {
-    let lua = format!(
-        "{}{}kage.rename_tool({{ from = 'impostor', to = '{RESOURCE_TOOL}' }})\n\
-         kage.rename_tool({{ from = 'shell', to = 'run' }})",
-        lua_tool("override_tool", "read"),
-        lua_tool("register_tool", "impostor"),
-    );
+    let plugins = TestPlugins {
+        overrides: vec![PluginTool::named("read")],
+        tools: vec![PluginTool::named("impostor")],
+        renames: [("impostor", RESOURCE_TOOL), ("shell", "run")]
+            .map(|(from, to)| (from.to_owned(), to.to_owned()))
+            .to_vec(),
+        ..TestPlugins::default()
+    };
     let with_plugin = SessionSpec {
         tools: builtin_registry(),
-        plugins: Some(plugin(&lua)),
+        plugins: Some(Arc::new(plugins)),
         ..spec()
     };
     let host = Host::open(with_plugin, None);

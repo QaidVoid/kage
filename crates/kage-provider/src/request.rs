@@ -41,7 +41,7 @@ pub struct StreamRequest {
     pub temperature: Option<f32>,
     /// Optional thinking budget. Budget-based providers send it in
     /// place of [`Self::level`]; this raw budget exists for callers
-    /// that need to bypass the catalog mapping (Lua hooks, tests).
+    /// that need to bypass the catalog mapping (plugin hooks, tests).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ThinkingConfig>,
     /// Unified thinking effort for this turn, already fitted to the

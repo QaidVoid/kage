@@ -1,6 +1,4 @@
-//! Dormant Stav timers: the typed successor of the Lua `kage.schedule`,
-//! `kage.defer` and `kage.timer` machinery ([`crate::schedule`]) and of
-//! the Lua owner loop's job alternation ([`crate::host`]).
+//! Timers packages declare, and the deferred work they schedule.
 //!
 //! A package declares its timers as `timer <key>` entry blocks; the key
 //! is the whole declaration and doubles as the request handle, because
@@ -8,8 +6,7 @@
 //! event's payload JSON and returns `List<TimerEffect>`; the host
 //! performs the decoded effects: notes go to the host sink, scheduling
 //! requests enter the deadline heap, and cancels remove entries that
-//! have not run. Everything else mirrors the Lua ground truth: one
-//! deadline heap per generation, a 50 ms repeat floor, a negative
+//! have not run. There is one deadline heap per generation, a 50 ms repeat floor, a negative
 //! deferral that runs at once, an overflow that refuses with
 //! "ms is too large", a pass that freezes `now` at its start and runs
 //! only the callbacks due then, a raising repeating timer that logs
@@ -17,17 +14,13 @@
 //! every pending timer.
 //!
 //! The [`Scheduler`] owns the ordering between dispatcher host jobs and
-//! timer passes the way the Lua owner loop does: after one queued host
+//! timer passes: after one queued host
 //! job completes, one pass over the callbacks that are due runs before
 //! the next queued host job starts, so a callback scheduled from a
 //! timer or deferred callback runs after the next queued host job and
 //! before the one after it, and a self-rescheduling callback cannot
-//! starve queued work. Drivers that need timers submit host jobs through the scheduler; drivers
-//! that do not keep calling the dispatcher directly, and nothing in
-//! the render or paint path runs a pass.
-//!
-//! The whole module stays dormant by design: no shipped engine path
-//! constructs it yet.
+//! starve queued work. Drivers that need timers submit host jobs through
+//! the scheduler. Nothing in the render or paint path runs a pass.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
@@ -52,8 +45,7 @@ use crate::typed_input::extension::Prepared;
 use crate::typed_input::extension::dispatch::{Binding, Dispatcher, worker_budget};
 
 /// Shortest interval a repeating timer accepts, in milliseconds. A
-/// request below the floor is raised to the floor, like the Lua
-/// `MIN_INTERVAL_MS` clamp.
+/// request below the floor is raised to the floor.
 pub const MIN_INTERVAL_MS: u64 = 50;
 
 /// How long one host-job delivery may hold the scheduler, matching the
@@ -61,8 +53,7 @@ pub const MIN_INTERVAL_MS: u64 = 50;
 const JOB_WAIT: Duration = Duration::from_secs(20);
 
 /// The grain at which the delay wait polls its cancel token, so a
-/// cancellation ends the delay at once like the dropped coroutine
-/// await point does on the Lua side.
+/// cancellation ends the delay at once.
 const DELAY_POLL: Duration = Duration::from_millis(2);
 
 /// One decoded timer effect. The host validates and performs these; no
@@ -258,9 +249,8 @@ struct TimerEntry {
     package: usize,
 }
 
-/// The deadline heap behind one scheduler generation, mirroring
-/// [`crate::schedule::Scheduler`]: one heap, live entries keyed by id,
-/// a frozen-`now` pass and a generation swap that cancels everything
+/// The deadline heap behind one scheduler generation. Live entries are keyed by id, with a
+/// frozen-`now` pass and a generation swap that cancels everything
 /// pending. A later request under the same key replaces the earlier one.
 #[derive(Default)]
 struct Heap {
@@ -300,7 +290,7 @@ impl Heap {
     }
 
     /// Cancel the live entry under `package` and `key`; stale keys are
-    /// a no-op, like `kage.timer.cancel` on the Lua side. A handler
+    /// a no-op. A handler
     /// reaches only its own package's entries, so cross-package keys
     /// never interfere.
     fn cancel(&mut self, package: usize, key: &str) -> bool {
@@ -345,7 +335,7 @@ impl Heap {
 
     /// Pop the next entry whose deadline has passed, comparing against
     /// the caller's frozen instant only. A repeating entry stays in the
-    /// live set across its handler call, exactly like the Lua pop: a
+    /// live set across its handler call: a
     /// handler's `cancel` of its own key must be able to reach its own
     /// entry, and a same-key re-arm must replace it before the pass
     /// reschedules.
@@ -365,8 +355,8 @@ impl Heap {
         None
     }
 
-    /// Re-arm one repeating entry under its own id, the way the Lua
-    /// reschedule keeps the timer's handle stable. The caller checks
+    /// Re-arm one repeating entry under its own id, so
+    /// the timer's handle stays stable. The caller checks
     /// that the id is still live, so a handler that cancelled or
     /// re-armed the key during its call stops the repetition. A missed
     /// deadline re-anchors at the frozen pass instant, so a missed run
@@ -408,9 +398,8 @@ fn record(trace: &SharedTrace, label: String) {
     lock(trace).push(label);
 }
 
-/// The dormant Stav timer scheduler. It owns a [`Dispatcher`], the
-/// deadline heap and one evaluation worker, and reproduces the Lua
-/// owner loop: queued host jobs run before due timer passes, one pass
+/// The timer scheduler. It owns a [`Dispatcher`], the
+/// deadline heap and one evaluation worker. Queued host jobs run before due timer passes, one pass
 /// runs after each job, and the pass freezes `now` at its start.
 pub struct Scheduler {
     host: Dispatcher,
@@ -509,7 +498,7 @@ impl Scheduler {
     }
 
     /// Schedule the timers entry `key` once at delay zero, with no
-    /// handle, like `kage.schedule`.
+    /// handle.
     ///
     /// # Errors
     ///
@@ -742,8 +731,7 @@ impl Scheduler {
 
     /// Perform the session effects one delivered command proposed,
     /// each under its proposing package's grants. A refusal or fault
-    /// is logged once and the remaining effects still run, the way a
-    /// Lua session write that raises leaves the later ones queued.
+    /// is logged once and the remaining effects still run.
     fn perform_job_sessions(&mut self, batch: Vec<crate::stav_sessions::OwnedSessionAction>) {
         for owned in batch {
             let crate::stav_sessions::OwnedSessionAction { owner, action } = owned;
@@ -782,7 +770,7 @@ impl Scheduler {
     /// Grant-check one session effect for `package`, then perform it
     /// through the attached session host or, for a read, produce the
     /// result JSON with the timers key it schedules under. Every
-    /// refusal names its rule, in the Lua wording where one exists.
+    /// refusal names its rule.
     fn run_session_action(
         &mut self,
         owner: &str,
@@ -916,8 +904,7 @@ impl Scheduler {
     }
 
     /// Perform one decoded effect. A refused request cancels the
-    /// raising entry and is logged once, like a raise inside a Lua
-    /// callback body.
+    /// raising entry and is logged once.
     fn perform(&mut self, action: TimerAction, entry: &TimerEntry) -> Result<(), Fault> {
         match action {
             TimerAction::Note(text) => {
@@ -1036,7 +1023,7 @@ impl Scheduler {
     }
 
     /// Stop a raising entry and log exactly one error, naming the
-    /// declaring package the way the Lua origin wording does; a
+    /// declaring package; a
     /// repeating timer says "and was stopped". A raised fault is
     /// reported by its payload, so the line never doubles "raised".
     fn fail_entry(&mut self, entry: &TimerEntry, fault: &Fault) {
@@ -1171,16 +1158,14 @@ fn wait_delay(duration: Duration, cancel: &CancelToken) -> Result<(), Fault> {
     }
 }
 
-/// Clamp one deferral: a negative delay runs at once, like `kage.defer`
-/// on the Lua side. Every `i64` fits the duration, so an oversized
+/// Clamp one deferral: a negative delay runs at once. Every `i64` fits the duration, so an oversized
 /// request refuses later, at the deadline.
 fn checked_delay(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
 /// One deadline for a request: an overflowing delay refuses with the
-/// requesting kind's wording, like `kage.defer` and `kage.timer` on the
-/// Lua side.
+/// requesting kind's wording.
 fn checked_deadline(delay: Duration, kind: EntryKind) -> Result<Instant, Fault> {
     Instant::now()
         .checked_add(delay)
@@ -1188,7 +1173,7 @@ fn checked_deadline(delay: Duration, kind: EntryKind) -> Result<Instant, Fault> 
 }
 
 /// Clamp one interval below the floor up to it and negatives to the
-/// floor, like `kage.timer` on the Lua side. An oversized request
+/// floor. An oversized request
 /// refuses at the deadline with the timer wording.
 fn checked_interval(ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(ms).unwrap_or(0).max(MIN_INTERVAL_MS))

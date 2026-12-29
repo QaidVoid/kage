@@ -26,11 +26,14 @@ impl Transport for Fixture {
     fn get(&self, url: &str, _: Option<&str>, _: u64) -> Result<Reply, String> {
         let name = self.name;
         let version = format!("{}.0.0", self.version);
-        let manifest =
-            format!("name = \"{name}\"\nversion = \"{version}\"\napi = 3\ncapabilities = []\n");
+        let manifest = format!("name = \"{name}\"\nversion = \"{version}\"\n");
         let files = [
-            ("plugin.toml", manifest.as_str()),
-            ("init.lua", "return {}"),
+            ("stav.pkg.stav", manifest.as_str()),
+            (
+                "kage.plugin.stav",
+                "descriptor_version = 1\napi = 1\ncapabilities = []\n",
+            ),
+            ("init.stav", "# nothing yet\n"),
         ];
         let bytes = if url.ends_with('/') {
             if let Some((started, resume)) = &self.pause {
@@ -45,9 +48,9 @@ impl Transport for Fixture {
                 })
             });
             json!({
-                "schema":1, "base":"https://raw.invalid", "commit":"a".repeat(40),
+                "schema":2, "base":"https://raw.invalid", "commit":"a".repeat(40),
                 "packages":{(name):{"releases":[{
-                    "version":version, "api":3, "commit":"b".repeat(40), "files":entries
+                    "version":version, "api":1, "commit":"b".repeat(40), "files":entries
                 }]}}
             })
             .to_string()
@@ -127,9 +130,9 @@ fn update_rechecks_the_selected_package_after_fetching_the_index() {
                         if change == "commit" {
                             web.commit = "c".repeat(40);
                         } else {
-                            let body = "return 1";
-                            std::fs::write(dir.join("web/init.lua"), body).unwrap();
-                            web.files.insert("init.lua".into(), digest(body));
+                            let body = "# changed\n";
+                            std::fs::write(dir.join("web/init.stav"), body).unwrap();
+                            web.files.insert("init.stav".into(), digest(body));
                         }
                         lock.save(dir).unwrap();
                     }

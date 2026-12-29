@@ -7,7 +7,8 @@ Nothing changes until you approve the plan.
 ## turning it on
 
 - `shift+tab` toggles plan mode in any editing state (terminals that
-  do not send it can use `/plan`, or rebind `kage.action.TogglePlanMode`).
+  do not send it can use `/plan`, or bind `action:TogglePlanMode` to
+  another key).
 - `/plan on` and `/plan off` set it, and a bare `/plan` toggles it.
 - `/plan <task>` turns plan mode on and sends the task as a prompt,
   for example `/plan move the retry logic into its own module`. It
@@ -28,8 +29,8 @@ conversation once, so the model knows which mode it is in.
 
 Asking before commands lets you approve a read-only command such as
 `git log` while refusing anything else. A `deny` rule in
-`[permissions]` and `/permission deny` still deny. Tools from plugins
-follow their declared risk, and a tool of unknown risk asks.
+`[permissions]` and `/permission deny` still deny. A tool of unknown
+risk asks.
 
 ## reviewing the plan
 
@@ -53,12 +54,15 @@ again.
 Plan mode is recorded in the session file. Resuming a session restores
 it without adding the note again. `/new` starts with plan mode off.
 
-## from Lua
+## its key and color
 
-The footer component is `plan`, and its color is the `KagePlan`
-highlight group (see [themes](/guide/themes)). `kage.action.TogglePlanMode`
-is the action `shift+tab` runs, so a config can bind it elsewhere:
+`shift+tab` runs the `TogglePlanMode` action, so `[keybindings]` in
+`config.toml` can bind it to another key as well:
 
-```lua
-kage.keymap.set("g", "<F7>", kage.action.TogglePlanMode, { desc = "plan mode" })
+```toml
+[keybindings]
+bindings = { "<F7>" = "action:TogglePlanMode" }
 ```
+
+The `plan` chip in the footer takes its color from the `KagePlan`
+highlight group (see [themes](/guide/themes#groups)).

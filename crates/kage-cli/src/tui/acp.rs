@@ -23,18 +23,9 @@
 //! goes idle. The child is killed when the transport drops, which
 //! happens when the user quits; a socket or pipe merely hangs up.
 //!
-//! The plugins load in this process: the runtime the engine path would
-//! build runs beside the pump, answers the agent's
-//! `_kage/plugin/{tools,call,hook,event,drain}` reverse requests from
-//! it, and serves the App's plugin surfaces (commands, keymap,
-//! widgets) locally. The agent learns this at initialize through
-//! `plugin_host` and opens sessions with `_meta.kage.plugins =
-//! "client"`. The plugin requests run in order on a worker thread
-//! and are answered from there, so the pump keeps serving the App and
-//! the agent's frames while a Lua tool runs; `Esc` raises the
-//! worker's cancel flag. A resumed or loaded session carries the same
-//! `_meta.kage` a new one does, so its settings and the plugin
-//! hosting survive the switch.
+//! The host runs the plugins. The TUI attaches to their commands,
+//! keymap and status over the wire, asks the host to run a command,
+//! and answers the dialogs one opens.
 //!
 //! Backend-specific actions are refused when the active session does not
 //! support them.
@@ -46,14 +37,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use kage_client::wire::{
-    BlobContent, ClientCapabilities, ClientMeta, ContentBlock, EnvVariable,
-    EnvironmentNotification, HttpHeader, Implementation, KageClientCapabilities, McpServer,
-    McpServerHttp, McpServerStdio, NewSessionKage, NewSessionMeta, PermissionOptionKind,
-    PluginCallRequest, PluginCallResult, PluginDrainQueue, PluginDrainRequest, PluginDrainResult,
-    PluginEventRequest, PluginHookKind, PluginHookRequest, PluginPendingMessage, PluginPendingRole,
-    PluginSessionOp, PluginToolRename, PluginToolSpec, PluginToolsRequest, PluginToolsResult,
-    PluginsSource, PromptDelivery, SessionNotification, SessionOpt, SessionUpdate, SubagentState,
-    TextContent, ToolCallStatus, UnconfiguredTools,
+    BlobContent, ClientCapabilities, ClientMeta, ContentBlock, EnvironmentNotification,
+    Implementation, KageClientCapabilities, NewSessionKage, NewSessionMeta, PermissionOptionKind,
+    PromptDelivery, SessionNotification, SessionOpt, SessionUpdate, SubagentState, TextContent,
+    ToolCallStatus, UnconfiguredTools,
 };
 use kage_client::{Change, DialogAsk, Frame, PermissionDecision, RequestId, RpcError};
 use kage_core::keymap::{Keymap, MappingData};
@@ -63,12 +50,9 @@ use kage_core::protocol::{
     QuestionOption, RunOutcome, SessionId, SessionState, SwarmMember,
 };
 use kage_core::{
-    CancelFlag, LoopEvent, MediaSource, Message, MessageId, Modality, Role, ThinkingLevel,
-    ToolCallId, ToolOutput,
+    LoopEvent, MediaSource, Message, MessageId, Modality, Role, ThinkingLevel, ToolCallId,
+    ToolOutput,
 };
-use kage_plugin::events::KNOWN_EVENTS;
-use kage_plugin::messages::PendingRole;
-use kage_plugin::sessions::PendingSessionOp;
 use kage_tui::command::PluginCommand;
 use kage_tui::{AcpUpdate, SharedBuffer, Store};
 use serde::Deserialize;
@@ -290,20 +274,6 @@ type PrivatePair = (
 /// Rebuilds local providers for model metadata lookups on the pump.
 type ModelRebuild = Box<dyn Fn() -> Option<Arc<ProviderRegistry>> + Send>;
 type MediaOpener = fn(&str, &[u8]) -> Result<PathBuf, String>;
-
-/// The local providers used for model metadata, including plugin
-/// registrations. Warnings go to `sink` so a background rebuild never
-/// writes over the screen.
-fn rebuilt_registry(
-    plugins: Option<&PluginRuntime>,
-    sink: &kage_plugin::SharedHostLog,
-) -> Option<ProviderRegistry> {
-    let mut registry = crate::build_provider_registry_with_log(sink).ok()?;
-    if let Some(runtime) = plugins {
-        crate::plugins::merge_plugin_providers(runtime, &mut registry);
-    }
-    Some(registry)
-}
 
 /// An event for the App's engine channel.
 type AppEvent = kage_core::protocol::Event;
@@ -875,14 +845,12 @@ fn choice_values(option: &kage_acp::acp::SessionConfigOption) -> String {
 /// The `_meta.kage` the TUI asks of the session it opens: what this
 /// process would have set up on the engine path, phrased for the
 /// agent to apply instead. Only what the user actually set is sent.
-/// `plugins` marks this process as the session's plugin host.
 fn session_meta(
     options: &kage_plugin::SharedOptions,
     registry: &ProviderRegistry,
     model: &str,
     system: &str,
     yolo: bool,
-    plugins: bool,
     no_record: bool,
 ) -> NewSessionMeta {
     let store = lock(options);
@@ -921,7 +889,6 @@ fn session_meta(
         });
     NewSessionMeta {
         kage: Some(NewSessionKage {
-            plugins: plugins.then_some(PluginsSource::Client),
             background: None,
             yolo,
             no_record,
@@ -932,59 +899,6 @@ fn session_meta(
             model: (!model.is_empty() && external_agent(model).is_none()).then(|| model.to_owned()),
         }),
     }
-}
-
-/// The wire form of the plugins' MCP servers, and a warning for each
-/// server using a setting the wire cannot carry, `disabled_tools` or
-/// OAuth, which the agent then runs without. A disabled server and one
-/// with neither a command nor a URL, which the config validator
-/// rejects, are left out.
-fn wire_mcp_servers(
-    registered: Vec<(String, kage_core::config::McpServer)>,
-) -> (Vec<McpServer>, Vec<String>) {
-    let mut servers = Vec::new();
-    let mut warnings = Vec::new();
-    for (name, server) in registered {
-        if server.disabled {
-            continue;
-        }
-        let lost = match (server.disabled_tools.is_empty(), server.oauth.is_some()) {
-            (true, false) => None,
-            (false, false) => Some("disabled_tools"),
-            (true, true) => Some("oauth"),
-            (false, true) => Some("disabled_tools and oauth"),
-        };
-        let wire = match (server.command, server.url) {
-            (Some(command), _) => McpServer::Stdio(McpServerStdio {
-                name: name.clone(),
-                command,
-                args: server.args,
-                env: server
-                    .env
-                    .into_iter()
-                    .map(|(name, value)| EnvVariable { name, value })
-                    .collect(),
-            }),
-            (None, Some(url)) => McpServer::Http(McpServerHttp {
-                name: name.clone(),
-                url,
-                headers: server
-                    .headers
-                    .into_iter()
-                    .map(|(name, value)| HttpHeader { name, value })
-                    .collect(),
-            }),
-            (None, None) => continue,
-        };
-        if let Some(lost) = lost {
-            warnings.push(format!(
-                "plugin MCP server `{name}` sets {lost}, which the ACP link cannot carry; \
-                 the agent runs it without"
-            ));
-        }
-        servers.push(wire);
-    }
-    (servers, warnings)
 }
 
 /// The external agent a recorded session file names in its header,
@@ -1013,327 +927,6 @@ fn recorded_external_agent(path: &Path) -> Option<String> {
 struct OutgoingPrompt {
     session_id: String,
     prompt: Vec<ContentBlock>,
-}
-
-/// The `_kage/plugin/*` surface of the session whose plugins this
-/// process hosts: the local runtime answering for it. One surface per
-/// connection, whatever session the agent names, like the engine
-/// serves every session from one runtime.
-#[derive(Clone)]
-struct PluginSurface {
-    runtime: Arc<PluginRuntime>,
-    /// Where the runtime's tools execute.
-    workdir: PathBuf,
-    /// Raised when the connection ends, so no tool call runs on.
-    cancel: CancelFlag,
-    /// The flag the tool calls queued from now on run under, a child of
-    /// `cancel`. `Esc` raises it and puts a fresh one in its place, so
-    /// it stops the calls queued before it and no later one.
-    turn: Arc<Mutex<CancelFlag>>,
-}
-
-/// The threads answering plugin reverse requests: tool calls, which a
-/// Lua tool may hold for as long as it runs, apart from the snapshot,
-/// hook, event and drain requests, so those never wait behind a call.
-struct PluginWorkers {
-    calls: mpsc::Sender<PluginJob>,
-    rest: mpsc::Sender<PluginJob>,
-}
-
-/// One plugin reverse request waiting for a worker.
-struct PluginJob {
-    id: RequestId,
-    method: String,
-    params: Value,
-    /// The flag a tool call runs under, taken when it was queued.
-    turn: CancelFlag,
-}
-
-/// What the worker answers a [`PluginJob`] with.
-type PluginAnswer = (RequestId, Result<Value, RpcError>);
-
-impl PluginSurface {
-    fn new(runtime: Arc<PluginRuntime>, workdir: PathBuf) -> Self {
-        let cancel = CancelFlag::new();
-        let turn = Arc::new(Mutex::new(cancel.child()));
-        Self {
-            runtime,
-            workdir,
-            cancel,
-            turn,
-        }
-    }
-
-    /// The flag a tool call queued now runs under.
-    fn current_turn(&self) -> CancelFlag {
-        lock(&self.turn).clone()
-    }
-
-    /// Stops the tool calls queued so far, running or waiting, and
-    /// leaves later ones a fresh flag.
-    fn cancel_turn(&self) {
-        let mut turn = lock(&self.turn);
-        turn.cancel();
-        *turn = self.cancel.child();
-    }
-
-    /// Starts the threads that answer plugin requests, each in arrival
-    /// order. They end with the returned queues.
-    fn start_workers(
-        &self,
-        answers: &crossbeam_channel::Sender<PluginAnswer>,
-    ) -> Result<PluginWorkers, String> {
-        Ok(PluginWorkers {
-            calls: self.start_worker("kage-acp-plugin-calls", answers.clone())?,
-            rest: self.start_worker("kage-acp-plugins", answers.clone())?,
-        })
-    }
-
-    fn start_worker(
-        &self,
-        name: &str,
-        answers: crossbeam_channel::Sender<PluginAnswer>,
-    ) -> Result<mpsc::Sender<PluginJob>, String> {
-        let surface = self.clone();
-        let (jobs, queue) = mpsc::channel::<PluginJob>();
-        thread::Builder::new()
-            .name(name.to_owned())
-            .spawn(move || {
-                for job in queue {
-                    let answer = surface.answer(&job.method, &job.params, &job.turn);
-                    if answers.send((job.id, answer)).is_err() {
-                        break;
-                    }
-                }
-            })
-            .map_err(|error| format!("cannot start the plugin thread: {error}"))?;
-        Ok(jobs)
-    }
-
-    /// Answer one reverse request. Unknown methods cannot reach here:
-    /// the pump only routes the `_kage/plugin/` prefix.
-    fn answer(&self, method: &str, params: &Value, turn: &CancelFlag) -> Result<Value, RpcError> {
-        match method {
-            crate::rpc::client_plugins::PLUGIN_TOOLS => self.tools(params),
-            crate::rpc::client_plugins::PLUGIN_CALL => self.call(params, turn),
-            crate::rpc::client_plugins::PLUGIN_HOOK => self.hook(params),
-            crate::rpc::client_plugins::PLUGIN_EVENT => self.event(params),
-            crate::rpc::client_plugins::PLUGIN_DRAIN => self.drain(params),
-            other => Err(RpcError::method_not_found(other)),
-        }
-    }
-
-    /// Runs `f` with the request session's invocation in effect, the
-    /// way the engine scopes its dispatches, so work the handlers
-    /// queue is tagged to the session that asked for it.
-    fn in_session<R>(session_id: &str, f: impl FnOnce() -> R) -> Result<R, RpcError> {
-        let session = ulid::Ulid::from_string(session_id)
-            .map(kage_core::SessionId)
-            .map_err(|e| RpcError::invalid_params(format!("plugin session: {e}")))?;
-        Ok(kage_plugin::Invocation::session(session).scope(f))
-    }
-
-    /// Drains `take` inside the request session's scope when it names
-    /// one, so only that session's queued work leaves. A session-less
-    /// ask drains across every session, as the wire describes.
-    fn drain_scoped<R>(session_id: Option<&str>, take: impl FnOnce() -> R) -> Result<R, RpcError> {
-        match session_id {
-            Some(id) => Self::in_session(id, take),
-            None => Ok(take()),
-        }
-    }
-
-    /// The registration snapshot the host takes once at session open:
-    /// the tools, overrides and renames the runtime holds, the
-    /// per-event handler counts that let it skip round trips, and the
-    /// skill directories the plugins report for the session.
-    fn tools(&self, params: &Value) -> Result<Value, RpcError> {
-        let request = serde_json::from_value::<PluginToolsRequest>(params.clone())
-            .map_err(|e| RpcError::invalid_params(format!("plugin tools: {e}")))?;
-        let runtime = &*self.runtime;
-        let discover = || kage_plugin::session_plugins::SessionPlugins::skill_dirs(runtime);
-        let skills = Self::in_session(&request.session_id, discover).unwrap_or_else(|_| discover());
-        let spec = |tool: &Arc<dyn kage_tools::Tool>| PluginToolSpec {
-            name: tool.name().to_owned(),
-            description: tool.description().to_owned(),
-            schema: tool.schema(),
-            risk: serde_json::to_value(tool.risk())
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_owned)),
-            parallel: tool
-                .execution_mode()
-                .map(|mode| mode == kage_tools::ExecMode::Parallel),
-        };
-        let result = PluginToolsResult {
-            tools: runtime.registered_tools().iter().map(spec).collect(),
-            overrides: runtime
-                .registered_tool_overrides()
-                .iter()
-                .map(spec)
-                .collect(),
-            renames: runtime
-                .registered_renames()
-                .into_iter()
-                .map(|(from, to)| PluginToolRename { from, to })
-                .collect(),
-            handlers: KNOWN_EVENTS
-                .iter()
-                .filter_map(|(name, _, _)| {
-                    let count = u32::try_from(runtime.handler_count(name)).ok()?;
-                    (count > 0).then(|| (name.to_string(), count))
-                })
-                .collect(),
-            skills: skills.iter().map(|dir| dir.display().to_string()).collect(),
-        };
-        serde_json::to_value(result).map_err(|e| plugin_internal(format!("plugin tools: {e}")))
-    }
-
-    /// Run one tool call on the runtime. A tool that reports failure
-    /// answers `is_error`; one that throws or was cancelled fails the
-    /// request, which the host turns into a failed tool call. An
-    /// override wins the name, the way the engine's registry replaces
-    /// tools by name.
-    fn call(&self, params: &Value, turn: &CancelFlag) -> Result<Value, RpcError> {
-        let request = serde_json::from_value::<PluginCallRequest>(params.clone())
-            .map_err(|e| RpcError::invalid_params(format!("plugin call: {e}")))?;
-        let runtime = &*self.runtime;
-        let tool = runtime
-            .registered_tool_overrides()
-            .into_iter()
-            .chain(runtime.registered_tools())
-            .find(|tool| tool.name() == request.tool);
-        let Some(tool) = tool else {
-            return Err(plugin_internal(format!(
-                "no plugin tool `{}`",
-                request.tool
-            )));
-        };
-        let cx = kage_tools::ToolContext::new(&self.workdir, turn);
-        let output = Self::in_session(&request.session_id, || tool.execute(request.input, &cx))?
-            .map_err(|e| plugin_internal(format!("plugin tool `{}`: {e}", request.tool)))?;
-        let result = PluginCallResult {
-            is_error: output.is_error,
-            text: output.text,
-            structured: output.structured,
-        };
-        serde_json::to_value(result).map_err(|e| plugin_internal(format!("plugin call: {e}")))
-    }
-
-    /// Run one synchronous hook. A transform's reply replaces the
-    /// payload, a predicate's is the decision.
-    fn hook(&self, params: &Value) -> Result<Value, RpcError> {
-        let request = serde_json::from_value::<PluginHookRequest>(params.clone())
-            .map_err(|e| RpcError::invalid_params(format!("plugin hook: {e}")))?;
-        let runtime = &*self.runtime;
-        match request.kind {
-            PluginHookKind::Transform => Self::in_session(&request.session_id, || {
-                runtime.dispatch_transform(&request.event, request.payload)
-            })?
-            .map_err(|e| plugin_internal(format!("{} transform: {e}", request.event))),
-            PluginHookKind::Predicate => Self::in_session(&request.session_id, || {
-                runtime.dispatch_predicate(&request.event, &request.payload)
-            })?
-            .map(Value::Bool)
-            .map_err(|e| plugin_internal(format!("{} predicate: {e}", request.event))),
-        }
-    }
-
-    /// Fire one event. The runtime queues notify events and logs
-    /// handler trouble itself, so a notify failure still answers.
-    fn event(&self, params: &Value) -> Result<Value, RpcError> {
-        let request = serde_json::from_value::<PluginEventRequest>(params.clone())
-            .map_err(|e| RpcError::invalid_params(format!("plugin event: {e}")))?;
-        let runtime = &*self.runtime;
-        let outcome = Self::in_session(&request.session_id, || {
-            if request.notify {
-                runtime.notify_event(&request.event, &request.payload)
-            } else {
-                runtime.dispatch_event(&request.event, &request.payload)
-            }
-        })?;
-        outcome.map_err(|e| plugin_internal(format!("{} event: {e}", request.event)))?;
-        Ok(Value::Null)
-    }
-
-    /// Hand over one queued queue of plugin work. Only the requested
-    /// queue's field carries anything.
-    fn drain(&self, params: &Value) -> Result<Value, RpcError> {
-        let request = serde_json::from_value::<PluginDrainRequest>(params.clone())
-            .map_err(|e| RpcError::invalid_params(format!("plugin drain: {e}")))?;
-        let runtime = &*self.runtime;
-        let result = match request.queue {
-            PluginDrainQueue::McpRestarts => {
-                Self::drain_scoped(request.session_id.as_deref(), || PluginDrainResult {
-                    restarts: runtime.take_mcp_restarts(),
-                    ..PluginDrainResult::default()
-                })?
-            }
-            PluginDrainQueue::Messages => {
-                Self::drain_scoped(request.session_id.as_deref(), || PluginDrainResult {
-                    messages: runtime
-                        .take_pending_messages()
-                        .into_iter()
-                        .map(|message| PluginPendingMessage {
-                            text: message.text,
-                            trigger_turn: message.trigger_turn,
-                            deliver_as: match message.deliver_as {
-                                PendingRole::User => PluginPendingRole::User,
-                                PendingRole::Assistant => PluginPendingRole::Assistant,
-                                PendingRole::System => PluginPendingRole::System,
-                            },
-                        })
-                        .collect(),
-                    ..PluginDrainResult::default()
-                })?
-            }
-            PluginDrainQueue::SessionOps => PluginDrainResult {
-                ops: runtime
-                    .take_pending_session_ops()
-                    .into_iter()
-                    .map(plugin_session_op)
-                    .collect(),
-                ..PluginDrainResult::default()
-            },
-            PluginDrainQueue::SessionOpsFor => {
-                let session = request
-                    .session_id
-                    .as_deref()
-                    .map(ulid::Ulid::from_string)
-                    .transpose()
-                    .map_err(|e| RpcError::invalid_params(format!("plugin drain: {e}")))?;
-                let Some(session) = session else {
-                    return Err(RpcError::invalid_params(
-                        "plugin drain: SessionOpsFor needs a session",
-                    ));
-                };
-                PluginDrainResult {
-                    ops: runtime
-                        .take_pending_session_ops_for(kage_core::SessionId(session))
-                        .into_iter()
-                        .map(plugin_session_op)
-                        .collect(),
-                    ..PluginDrainResult::default()
-                }
-            }
-        };
-        serde_json::to_value(result).map_err(|e| plugin_internal(format!("plugin drain: {e}")))
-    }
-}
-
-/// The internal-error answer for a well-formed plugin request the
-/// runtime could not serve.
-fn plugin_internal(message: impl std::fmt::Display) -> RpcError {
-    RpcError::new(-32603, message.to_string())
-}
-
-/// The plugin form of one queued session write.
-fn plugin_session_op(op: PendingSessionOp) -> PluginSessionOp {
-    match op {
-        PendingSessionOp::AppendCustom { kind, data } => {
-            PluginSessionOp::AppendCustom { kind, data }
-        }
-        PendingSessionOp::SetLabel { anchor, text } => PluginSessionOp::SetLabel { anchor, text },
-    }
 }
 
 /// The `_kage/environment` notification carrying this process's
@@ -1471,6 +1064,8 @@ struct Pump {
     frames: crossbeam_channel::Receiver<Event>,
     events: mpsc::Sender<Envelope>,
     requests: crossbeam_channel::Receiver<RunRequest>,
+    /// What the App's slots draw from.
+    ui_state: kage_plugin::SharedUiState,
     dialog_tx: mpsc::Sender<PluginDialog>,
     /// Dialogs the App is showing, by wire request id, with the
     /// channel its answer lands on.
@@ -1511,26 +1106,6 @@ struct Pump {
     options: kage_plugin::SharedOptions,
     /// The provider registry, for the model's output token cap.
     registry: Arc<ProviderRegistry>,
-    /// The plugins this process hosts for the wire session, answering
-    /// the agent's `_kage/plugin/*` reverse requests. `None` leaves
-    /// plugin loading to the agent.
-    plugins: Option<PluginSurface>,
-    /// Where plugin reverse requests queue for the worker.
-    plugin_jobs: Option<PluginWorkers>,
-    /// The worker's answers, to send on the wire.
-    plugin_answers: crossbeam_channel::Receiver<PluginAnswer>,
-    plugin_answers_tx: crossbeam_channel::Sender<PluginAnswer>,
-    /// The thread running this TUI's plugin commands and key mappings,
-    /// started on first use.
-    command_jobs: Option<crossbeam_channel::Sender<CommandJob>>,
-    /// What those commands and plugin reloads report, to act on here.
-    command_notices: crossbeam_channel::Receiver<CommandNote>,
-    command_notices_tx: crossbeam_channel::Sender<CommandNote>,
-    /// Where a plugin reload reads the plugins from.
-    plugins_dir: Option<PathBuf>,
-    /// Where a plugin reload hands the App the new commands, widgets
-    /// and completions.
-    plugin_refresh: mpsc::Sender<PluginRefresh>,
     /// Where finished runs go to be written to the saved state, off
     /// this thread.
     recorder: mpsc::Sender<(String, RunOutcome)>,
@@ -1619,8 +1194,6 @@ struct Pump {
     media_opener: MediaOpener,
     /// Update kinds this build cannot show, warned of once each.
     unknown: HashSet<String>,
-    /// Dropped MCP server settings, warned of once each.
-    mcp_warnings: HashSet<String>,
     /// The mode the wire session was in before it entered plan mode,
     /// so `/plan off` restores it. Cleared once the agent reports a
     /// mode other than plan.
@@ -1661,9 +1234,8 @@ impl Pump {
     }
 
     /// One turn of the loop: waits up to a tick for whichever comes
-    /// first, a frame from the agent (until it is gone), a request from
-    /// the App or a plugin answer, then handles everything else already
-    /// queued. The tick bounds the wait only for plugin dialogs, which
+    /// first, a frame from the agent (until it is gone) or a request
+    /// from the App, then handles everything else already queued. The tick bounds the wait only for plugin dialogs, which
     /// are polled. `false` once the App is gone, which ends the child
     /// with the transport.
     fn pass(&mut self) -> bool {
@@ -1673,23 +1245,11 @@ impl Pump {
             self.frames.clone()
         };
         let requests = self.requests.clone();
-        let answers = self.plugin_answers.clone();
-        let command_notices = self.command_notices.clone();
         crossbeam_channel::select_biased! {
             recv(frames) -> event => self.take_frame(event.ok()),
             recv(requests) -> request => match request {
                 Ok(request) => self.handle(request),
                 Err(_) => return false,
-            },
-            recv(answers) -> answer => {
-                if let Ok(answer) = answer {
-                    self.send_plugin_answer(answer);
-                }
-            },
-            recv(command_notices) -> note => {
-                if let Ok(note) = note {
-                    self.command_note(note);
-                }
             },
             default(TICK) => {}
         }
@@ -1710,82 +1270,8 @@ impl Pump {
                 Err(crossbeam_channel::TryRecvError::Empty) => break,
             }
         }
-        while let Ok(answer) = answers.try_recv() {
-            self.send_plugin_answer(answer);
-        }
-        while let Ok(note) = command_notices.try_recv() {
-            self.command_note(note);
-        }
         self.poll_dialogs();
         self.flush();
-        true
-    }
-
-    fn command_note(&mut self, note: CommandNote) {
-        match note {
-            CommandNote::Notice(level, text) => self.conversation_notice(level, text),
-            CommandNote::Notification(level, text) => self.toast(level, text),
-            CommandNote::Reloaded => self.plugins_reloaded(),
-        }
-    }
-
-    /// Asks the agent to read the session's plugin registrations again
-    /// after this TUI reloaded the plugins it hosts, so the session's
-    /// next run uses their tools. An external agent's session hosts no
-    /// plugins of this TUI.
-    fn plugins_reloaded(&mut self) {
-        self.refresh_providers();
-        if self.wire.is_empty() || self.external.contains_key(&self.wire) {
-            return;
-        }
-        let wire = self.wire.clone();
-        let request = self.store.client().plugins_resync(&wire);
-        self.operational_requests.insert(request);
-    }
-
-    fn send_plugin_answer(&mut self, (id, answer): PluginAnswer) {
-        match answer {
-            Ok(result) => self.store.client().reply(id, result),
-            Err(error) => self.store.client().fail(id, error),
-        }
-    }
-
-    /// Starts answering the plugin reverse requests from `surface`.
-    fn host_plugins(&mut self, surface: PluginSurface) -> Result<(), String> {
-        self.plugin_jobs = Some(surface.start_workers(&self.plugin_answers_tx)?);
-        self.plugins = Some(surface);
-        Ok(())
-    }
-
-    /// Hands a plugin reverse request in `frame` to its worker when this
-    /// TUI hosts the plugins: tool calls to their own, the rest to the
-    /// other. Whether `frame` was one.
-    fn route_plugin_request(&mut self, frame: &Frame) -> bool {
-        let Frame::Request { id, method, params } = frame else {
-            return false;
-        };
-        let (Some(workers), Some(surface)) = (&self.plugin_jobs, &self.plugins) else {
-            return false;
-        };
-        if !method.starts_with("_kage/plugin/") {
-            return false;
-        }
-        let job = PluginJob {
-            id: id.clone(),
-            method: method.clone(),
-            params: params.clone(),
-            turn: surface.current_turn(),
-        };
-        let queue = if method == crate::rpc::client_plugins::PLUGIN_CALL {
-            &workers.calls
-        } else {
-            &workers.rest
-        };
-        if queue.send(job).is_err() {
-            self.store
-                .client()
-                .fail(id.clone(), plugin_internal("the plugin thread stopped"));
-        }
         true
     }
 
@@ -1825,11 +1311,7 @@ impl Pump {
         }
     }
 
-    /// Feeds one frame in. The plugin reverse requests never touch the
-    /// store: the worker answers them, because the client would
-    /// otherwise fail them as methods it does not know. Hosting
-    /// nothing leaves them to the store, which fails them the same way.
-    /// A failed prompt is reported once: by the run it ends, or by
+    /// Feeds one frame in. A failed prompt is reported once: by the run it ends, or by
     /// handing the prompt back, not again as a failed request.
     fn absorb(&mut self, frame: Frame) {
         if let Frame::Success {
@@ -1838,9 +1320,6 @@ impl Pump {
         } = &frame
         {
             self.operational_requests.remove(id);
-        }
-        if self.route_plugin_request(&frame) {
-            return;
         }
         self.withdrawn_child_prompt(&frame);
         let answer = self.answer_of(&frame);
@@ -2107,9 +1586,7 @@ impl Pump {
     }
 
     /// Opens the connection before the App starts: handshake, session
-    /// and, when the agent hosts the plugins, their UI, with the frames
-    /// these produce sent at once. A TUI hosting the plugins serves
-    /// their UI itself, so the agent never loads them a second time.
+    /// and the plugins' UI, with the frames these produce sent at once.
     /// Resuming replays on a fresh buffer; otherwise the new session's
     /// answer lands while the App runs and adopts the wire then.
     fn bootstrap(&mut self, resume: Option<&Path>) {
@@ -2126,7 +1603,7 @@ impl Pump {
                     // Built-in tools run without asking, like the
                     // engine path of a default configuration.
                     unconfigured_tools: Some(UnconfiguredTools::Allow),
-                    plugin_host: self.plugins.is_some(),
+                    plugin_host: false,
                     attempt_output: true,
                     // Opening a long session replays its latest items
                     // only, about what the buffer keeps.
@@ -2153,12 +1630,14 @@ impl Pump {
             self.handed = Some(Arc::clone(&fresh));
             self.feed.send_buffer(fresh);
             self.note_session_file();
+            if let Some(path) = resume {
+                self.mark_external(&id, path);
+            }
             let meta = self.load_meta();
-            let servers = self.recorded_servers(&id, resume.expect("a recorded session"));
-            let (request, _) =
-                self.store
-                    .client()
-                    .load_session(&id, &self.cwd, &servers, Some(meta));
+            let (request, _) = self
+                .store
+                .client()
+                .load_session(&id, &self.cwd, &[], Some(meta));
             self.pending_open = Some(PendingOpen {
                 id,
                 request,
@@ -2167,9 +1646,7 @@ impl Pump {
         } else {
             self.request_new_session();
         }
-        if self.plugins.is_none() {
-            self.store.client().ui_attach(&self.cwd, None);
-        }
+        self.store.client().ui_attach(&self.cwd, None);
         self.flush();
     }
 
@@ -2201,11 +1678,7 @@ impl Pump {
             return;
         }
         let meta = self.session_meta();
-        let servers = self.mcp_servers();
-        let request = self
-            .store
-            .client()
-            .new_session(&self.cwd, &servers, Some(meta));
+        let request = self.store.client().new_session(&self.cwd, &[], Some(meta));
         self.pending_new = Some(request);
     }
 
@@ -2513,7 +1986,6 @@ impl Pump {
             &self.model,
             &self.system_prompt,
             self.yolo,
-            self.plugins.is_some(),
             self.no_record,
         )
     }
@@ -2527,25 +1999,6 @@ impl Pump {
             kage.max_output_tokens = None;
         }
         meta
-    }
-
-    /// The MCP servers the session brings: the hosted plugins' own
-    /// registrations, disabled ones left out, like the engine path.
-    /// The agent spawns them, so none of this process's MCP runs
-    /// beside the pump. A setting the wire cannot carry is warned of.
-    fn mcp_servers(&mut self) -> Vec<McpServer> {
-        let Some(surface) = self.plugins.as_ref() else {
-            return Vec::new();
-        };
-        let (servers, warnings) = wire_mcp_servers(surface.runtime.registered_mcp_servers());
-        for warning in warnings {
-            // Every session open recomputes these; one toast each is
-            // enough.
-            if self.mcp_warnings.insert(warning.clone()) {
-                self.notice(NoticeLevel::Warning, warning);
-            }
-        }
-        servers
     }
 
     /// Sends what the client produced, watching its own prompts go by
@@ -2819,8 +2272,7 @@ impl Pump {
             NoticeLevel::Info,
             "The other kage process closed this session, so it is open here now.".to_owned(),
         );
-        let servers = self.mcp_servers();
-        self.load_recorded(id.to_owned(), &servers);
+        self.load_recorded(id.to_owned());
     }
 
     /// A session moved. Only the active one is followed: it publishes
@@ -3531,13 +2983,6 @@ impl Pump {
     }
 
     fn ui_moved(&mut self) {
-        // Hosting the plugins makes the local runtime authoritative
-        // for its own surfaces: the agent's `_kage/ui` snapshot
-        // describes the host process's project runtime, whose handler
-        // ids and command set never match what this process serves.
-        if self.plugins.is_some() {
-            return;
-        }
         let commands = self.store.plugin_commands();
         let keymap = self.store.plugin_keymap();
         let status = self.store.state().plugin_ui.as_ref().map(|ui| {
@@ -3962,7 +3407,6 @@ impl Pump {
             RunRequest::InvokePluginCommand { name, args } => {
                 self.invoke_plugin_command(&name, &args);
             }
-            RunRequest::InvokeKeymap { id } => self.invoke_keymap(id),
             RunRequest::RunShell(command) => {
                 self.store.client().shell(&self.wire, &command);
             }
@@ -4029,11 +3473,9 @@ impl Pump {
             }
             RunRequest::RefreshProviders => self.refresh_providers(),
             RunRequest::ReloadPlugins => {
-                if self.plugins.is_some() {
-                    self.run_command(CommandJob::Reload);
-                } else {
-                    self.notice(NoticeLevel::Warning, "no plugins are loaded".to_owned());
-                }
+                self.store.client().ui_attach(&self.cwd, None);
+                self.refresh_providers();
+                self.toast(NoticeLevel::Success, "plugins reloaded".to_owned());
             }
             other => self.refuse(&other),
         }
@@ -4134,9 +3576,6 @@ impl Pump {
     fn cancel_of(&mut self, session: Option<SessionId>) {
         match self.route_of(session) {
             Some(wire) if wire == self.wire => {
-                if let Some(surface) = &self.plugins {
-                    surface.cancel_turn();
-                }
                 self.store.client().cancel(&self.wire);
             }
             Some(wire) => self.store.client().cancel(&wire),
@@ -4540,20 +3979,28 @@ impl Pump {
             return;
         }
         self.stop_for_switch();
-        let servers = self.recorded_servers(&id, path);
-        self.load_recorded(id, &servers);
+        self.mark_external(&id, path);
+        self.load_recorded(id);
     }
 
-    /// Loads recorded session `id` with MCP `servers` into a fresh client
-    /// session, to be adopted once the agent answers.
-    fn load_recorded(&mut self, id: String, servers: &[McpServer]) {
+    /// Notes the external agent the session file at `path` names, before
+    /// the agent answers the load of session `id`.
+    fn mark_external(&mut self, id: &str, path: &Path) {
+        if let Some(agent) = recorded_external_agent(path) {
+            self.external.insert(id.to_owned(), agent);
+        }
+    }
+
+    /// Loads recorded session `id` into a fresh client session, to be
+    /// adopted once the agent answers.
+    fn load_recorded(&mut self, id: String) {
         self.store.reset_session(&id);
         self.shells.remove(&id);
         let meta = self.load_meta();
         let (request, _) = self
             .store
             .client()
-            .load_session(&id, &self.cwd, servers, Some(meta));
+            .load_session(&id, &self.cwd, &[], Some(meta));
         self.pending_open = Some(PendingOpen {
             id,
             request,
@@ -4632,17 +4079,6 @@ impl Pump {
         }
     }
 
-    fn recorded_servers(&mut self, id: &str, path: &Path) -> Vec<McpServer> {
-        if let Some(agent) = recorded_external_agent(path) {
-            self.external.insert(id.to_owned(), agent);
-        }
-        if self.external_agent_of(id).is_some() {
-            Vec::new()
-        } else {
-            self.mcp_servers()
-        }
-    }
-
     fn refuse(&mut self, request: &RunRequest) {
         let what = match request {
             RunRequest::SwitchSession(SwitchTarget::PendingFork(_)) => "that switch",
@@ -4664,11 +4100,6 @@ impl Pump {
             held.extend(switch.held);
         }
         self.return_held(held, DETACHED);
-        // A tool call the agent left running must not run on: the
-        // surface's next execute sees the flag at once.
-        if let Some(surface) = &self.plugins {
-            surface.cancel.cancel();
-        }
         self.store.interrupt_running();
         let children: Vec<String> = self.children.keys().cloned().collect();
         for wire in children {
@@ -4736,15 +4167,9 @@ impl Pump {
         }
     }
 
-    /// Feeds the runtime's UI-state slot the way the engine path's
-    /// bus subscriber does, so plugin widgets and slots read the
-    /// session's current shape.
+    /// Updates the state the App's slots draw from.
     fn update_ui_slot(&self, f: impl FnOnce(&mut kage_plugin::UiState)) {
-        let Some(surface) = self.plugins.as_ref() else {
-            return;
-        };
-        let ui = surface.runtime.slots().ui_state();
-        f(&mut lock(&ui));
+        f(&mut lock(&self.ui_state));
     }
 
     fn notice(&mut self, level: NoticeLevel, text: String) {
@@ -4837,234 +4262,14 @@ impl Pump {
         });
     }
 
-    /// Runs a plugin command the App asked for. Hosting the plugins
-    /// runs it on the command thread, where its handler's dialogs ride
-    /// the App's dialog channel and the output comes back as a notice;
-    /// otherwise the agent, which hosts them, is asked over the wire.
+    /// Asks the agent, which runs the plugins, for a plugin command the
+    /// App asked for. Without a session open it runs at project scope.
     fn invoke_plugin_command(&mut self, name: &str, args: &str) {
-        if self.plugins.is_none() {
-            // Without a session open it runs at project scope.
-            let session = (!self.wire.is_empty()).then_some(self.wire.as_str());
-            self.store
-                .client()
-                .ui_command(&self.cwd, name, args, session);
-            return;
-        }
-        self.run_command(CommandJob::Command {
-            name: name.to_owned(),
-            args: args.to_owned(),
-        });
+        let session = (!self.wire.is_empty()).then_some(self.wire.as_str());
+        self.store
+            .client()
+            .ui_command(&self.cwd, name, args, session);
     }
-
-    /// Runs a key mapping's handler the way
-    /// [`Self::invoke_plugin_command`] runs a command.
-    fn invoke_keymap(&mut self, id: u64) {
-        if self.plugins.is_none() {
-            let session = (!self.wire.is_empty()).then_some(self.wire.as_str());
-            self.store.client().ui_keymap(&self.cwd, id, session);
-            return;
-        }
-        self.run_command(CommandJob::Keymap(id));
-    }
-
-    /// Hands `job` to the command thread, starting it on first use.
-    fn run_command(&mut self, job: CommandJob) {
-        if self.command_jobs.is_none() {
-            let Some(runtime) = self.plugins.as_ref().map(|s| Arc::clone(&s.runtime)) else {
-                return;
-            };
-            self.command_jobs = start_command_worker(
-                runtime,
-                self.dialog_tx.clone(),
-                self.feed.wake.clone(),
-                self.command_notices_tx.clone(),
-                Reload {
-                    dir: self.plugins_dir.clone(),
-                    workdir: PathBuf::from(&self.cwd),
-                    refresh: self.plugin_refresh.clone(),
-                },
-            );
-        }
-        let sent = self
-            .command_jobs
-            .as_ref()
-            .is_some_and(|jobs| jobs.send(job).is_ok());
-        if !sent {
-            self.command_jobs = None;
-            self.notice(
-                NoticeLevel::Error,
-                "the plugin command thread is not running".to_owned(),
-            );
-        }
-    }
-}
-
-/// A plugin command or key mapping this TUI hosts, or a reload of
-/// its plugins.
-enum CommandJob {
-    /// The command `name` with its raw `args`.
-    Command { name: String, args: String },
-    /// The key mapping with this id.
-    Keymap(u64),
-    /// Read the plugins from disk again.
-    Reload,
-}
-
-/// What the command thread reports to the pump.
-enum CommandNote {
-    /// Output explicitly returned by a command for the conversation.
-    Notice(NoticeLevel, String),
-    /// Operational feedback retained in notification history.
-    Notification(NoticeLevel, String),
-    /// The plugins reloaded, so the agent reads their registrations
-    /// again.
-    Reloaded,
-}
-
-/// What a plugin reload on the command thread needs: where the plugins
-/// live, the workdir whose layered config holds the grants, and where
-/// the App takes the new surfaces.
-struct Reload {
-    dir: Option<PathBuf>,
-    workdir: PathBuf,
-    refresh: mpsc::Sender<PluginRefresh>,
-}
-
-/// Reads the plugins from disk again and republishes what they
-/// contribute: block renderers, then commands, widgets and completions
-/// to the App. Reports the outcome, and `Reloaded` once the runtime
-/// holds the new registrations.
-fn reload_plugins(
-    runtime: &PluginRuntime,
-    reload: &Reload,
-    wake: Option<&crossbeam_channel::Sender<()>>,
-    notes: &crossbeam_channel::Sender<CommandNote>,
-) {
-    let grants = match kage_core::config::Config::load_layered(&reload.workdir) {
-        Ok(config) => config.plugins.capabilities,
-        Err(err) => {
-            let _ = notes.send(CommandNote::Notification(
-                NoticeLevel::Error,
-                format!("plugin reload: {err}"),
-            ));
-            return;
-        }
-    };
-    if let Err(err) = runtime.set_capabilities(grants) {
-        let _ = notes.send(CommandNote::Notification(
-            NoticeLevel::Error,
-            format!("plugin reload: {err}"),
-        ));
-        return;
-    }
-    let report = runtime.reload_all(reload.dir.as_deref());
-    register_block_renderers(runtime);
-    let _ = reload.refresh.send(PluginRefresh {
-        commands: snapshot_plugin_commands(runtime),
-        widgets: runtime.registered_widgets(),
-        autocomplete: runtime.registered_autocomplete_providers(),
-        models: Vec::new(),
-    });
-    if let Some(wake) = wake {
-        let _ = wake.try_send(());
-    }
-    let report = match report {
-        Ok(report) => report,
-        Err(err) => {
-            let _ = notes.send(CommandNote::Notification(
-                NoticeLevel::Error,
-                format!("plugin reload: {err}"),
-            ));
-            return;
-        }
-    };
-    let init = match report.init {
-        Some(Ok(())) => ", init.lua ok",
-        Some(Err(_)) => ", init.lua failed",
-        None => "",
-    };
-    let failed = !report.failed.is_empty()
-        || !report.keymap_errors.is_empty()
-        || matches!(report.init, Some(Err(_)));
-    let summary = if report.failed.is_empty() {
-        format!("plugins reloaded ({} loaded{init})", report.loaded.len())
-    } else {
-        format!(
-            "plugins reloaded ({} ok, {} failed{init})",
-            report.loaded.len(),
-            report.failed.len()
-        )
-    };
-    let _ = notes.send(CommandNote::Notification(
-        if failed {
-            NoticeLevel::Warning
-        } else {
-            NoticeLevel::Success
-        },
-        summary,
-    ));
-    let _ = notes.send(CommandNote::Reloaded);
-}
-
-/// Starts the thread that runs this TUI's plugin commands and key
-/// mappings one at a time, so a handler waiting on a dialog or slow Lua
-/// never stalls the pump. Dialogs go to the App on `dialog_tx` with a
-/// `wake`; what a handler reports comes back on `notices`.
-fn start_command_worker(
-    runtime: Arc<PluginRuntime>,
-    dialog_tx: mpsc::Sender<PluginDialog>,
-    wake: Option<crossbeam_channel::Sender<()>>,
-    notices: crossbeam_channel::Sender<CommandNote>,
-    reload: Reload,
-) -> Option<crossbeam_channel::Sender<CommandJob>> {
-    let (jobs, queue) = crossbeam_channel::unbounded::<CommandJob>();
-    let dialog_wake = wake.clone();
-    let show = move |dialog: PluginDialog| {
-        let shown = dialog_tx.send(dialog).is_ok();
-        if let Some(wake) = &dialog_wake {
-            let _ = wake.try_send(());
-        }
-        shown
-    };
-    thread::Builder::new()
-        .name("kage-acp-commands".to_owned())
-        .spawn(move || {
-            for job in queue {
-                let mut errors = |text| {
-                    let _ = notices.send(CommandNote::Notice(NoticeLevel::Error, text));
-                };
-                let output = match job {
-                    CommandJob::Command { name, args } => {
-                        let command = runtime
-                            .registered_command_overrides()
-                            .into_iter()
-                            .chain(runtime.registered_commands())
-                            .find(|command| command.name() == name);
-                        if let Some(command) = command {
-                            run_bridged_command(&runtime, &command, &args, &show, &mut errors)
-                        } else {
-                            errors(format!("no plugin command: {name}"));
-                            None
-                        }
-                    }
-                    CommandJob::Keymap(id) => run_bridged_keymap(&runtime, id, &show, &mut errors),
-                    CommandJob::Reload => {
-                        reload_plugins(&runtime, &reload, wake.as_ref(), &notices);
-                        None
-                    }
-                };
-                if let Some(output) = output.filter(|output| !output.text.is_empty()) {
-                    let level = if output.is_error {
-                        NoticeLevel::Error
-                    } else {
-                        NoticeLevel::Info
-                    };
-                    let _ = notices.send(CommandNote::Notice(level, output.text));
-                }
-            }
-        })
-        .ok()?;
-    Some(jobs)
 }
 
 /// Watches the user configuration and asks for the providers again when
@@ -5089,44 +4294,6 @@ fn watch_user_config(requests: mpsc::Sender<RunRequest>) {
                 }
             }
         });
-}
-
-/// Watches the plugins directory, `init.lua` and `lua/` for changes
-/// and asks for a reload when a Lua file changes. The thread ends with
-/// the App's request channel.
-fn watch_plugins(
-    dir: Option<PathBuf>,
-    user: Option<PathBuf>,
-    requests: mpsc::Sender<RunRequest>,
-    sink: &kage_plugin::SharedHostLog,
-) {
-    let errors = sink.clone();
-    let spawned = thread::Builder::new()
-        .name("kage-plugin-watch".to_owned())
-        .spawn(move || {
-            let watcher = match kage_plugin::PluginWatcher::for_config(dir, user) {
-                Ok(watcher) => watcher,
-                Err(err) => {
-                    lock(&errors).log(
-                        kage_plugin::LogLevel::Error,
-                        &format!("plugin watcher: {err}"),
-                    );
-                    return;
-                }
-            };
-            loop {
-                thread::sleep(Duration::from_millis(150));
-                if watcher.poll() && requests.send(RunRequest::ReloadPlugins).is_err() {
-                    return;
-                }
-            }
-        });
-    if let Err(err) = spawned {
-        lock(sink).log(
-            kage_plugin::LogLevel::Error,
-            &format!("plugin watcher: {err}"),
-        );
-    }
 }
 
 /// The session and progress of a user shell command update.
@@ -5421,55 +4588,13 @@ pub(crate) fn run(
         return ExitCode::from(1);
     };
     let mut shown_model = model.map_or_else(|| crate::default_model(&registry), str::to_owned);
-    // The plugins load in this process, like the engine path builds its
-    // runtime: tools, commands, handlers and the UI surfaces run beside
-    // the pump, and the session names this process the plugin host.
-    let plugins_dir_path = match crate::plugins_dir() {
-        Ok(dir) => Some(dir),
-        Err(e) => {
-            lock(&sink).log(kage_plugin::LogLevel::Error, &e);
-            None
-        }
-    };
-    let user_dir = crate::config_dir().ok();
-    // Built against a bare prompt, like the engine path; the session's
-    // real prompt is the agent's business.
-    let bare_prompt = crate::runtime_env::build_system_prompt(
-        system,
-        &workdir,
-        &shown_model,
-        &[],
-        config.shell.program.as_deref(),
-    );
-    let plugins = match setup_user_runtime(
-        plugins_dir_path.as_deref(),
-        user_dir.as_deref(),
-        config.plugins.clone(),
+    let runtime = setup_user_runtime(
         config.keybindings.clone(),
         Arc::clone(&options),
-        &workdir,
-        &shown_model,
-        &bare_prompt,
         Arc::clone(&sink),
-        &kage_core::environment::Environment::inherit(),
-    ) {
-        Ok(rt) => Some(rt),
-        Err(e) => {
-            lock(&sink).log(kage_plugin::LogLevel::Error, &e);
-            None
-        }
-    };
-    if let Some(rt) = plugins.as_ref() {
-        for id in crate::plugins::merge_plugin_providers(rt, &mut registry) {
-            lock(&sink).log(
-                kage_plugin::LogLevel::Warn,
-                &format!("plugin provider `{id}` shadows the built-in registration"),
-            );
-        }
-        register_block_renderers(rt);
-        let ui = rt.slots().ui_state();
-        lock(&ui).cwd = workdir.display().to_string();
-    }
+    );
+    let ui_state = runtime.slots().ui_state();
+    lock(&ui_state).cwd = workdir.display().to_string();
     // First-run onboarding, like the engine path ran it: with no
     // credentials anywhere, walk the new user through `auth login`
     // (its provider picker and key prompt run in the normal terminal
@@ -5491,22 +4616,13 @@ pub(crate) fn run(
                     return ExitCode::from(1);
                 }
             };
-            if let Some(rt) = plugins.as_ref() {
-                for id in crate::plugins::merge_plugin_providers(rt, &mut registry) {
-                    lock(&sink).log(
-                        kage_plugin::LogLevel::Warn,
-                        &format!("plugin provider `{id}` shadows the built-in registration"),
-                    );
-                }
-            }
             if crate::has_usable_provider(&registry) {
                 break;
             }
             eprintln!("kage: credential saved, but no provider is usable yet; add another.");
         }
     }
-    // Recompute the default against the merged registry so a last-used
-    // plugin-provided model resolves on restart.
+    // A credential the onboarding saved can change the default.
     if model.is_none() {
         shown_model = crate::default_model(&registry);
     }
@@ -5559,35 +4675,24 @@ pub(crate) fn run(
     let (requests_tx, app_requests) = mpsc::channel::<RunRequest>();
     let requests_rx = forward_requests(app_requests);
     let (dialog_tx, dialog_rx) = mpsc::channel::<PluginDialog>();
-    let (refresh_tx, refresh_rx) = mpsc::channel::<PluginRefresh>();
     watch_user_config(requests_tx.clone());
-    if plugins.is_some() {
-        watch_plugins(
-            plugins_dir_path.clone(),
-            user_dir.clone(),
-            requests_tx.clone(),
-            &sink,
-        );
-    }
     let (wake_tx, wake_rx) = crossbeam_channel::bounded(1);
     let feed = Arc::new(FeedState {
         wake: Some(wake_tx.clone()),
         ..FeedState::default()
     });
-    let surface = plugins
-        .as_ref()
-        .map(|rt| PluginSurface::new(Arc::clone(rt), workdir.clone()));
-    let (plugin_answers_tx, plugin_answers) = crossbeam_channel::unbounded();
-    let (command_notices_tx, command_notices) = crossbeam_channel::unbounded();
     let (recorder, finished_runs) = mpsc::channel();
     start_run_recorder(finished_runs);
     let mirror = Arc::new(Mutex::new(Mirror::new()));
     let child_files = Arc::new(Mutex::new(HashMap::new()));
     let (model_updates_tx, model_updates) = mpsc::channel();
     let rebuild_models: ModelRebuild = {
-        let plugins = plugins.clone();
         let sink = Arc::clone(&sink);
-        Box::new(move || rebuilt_registry(plugins.as_deref(), &sink).map(Arc::new))
+        Box::new(move || {
+            crate::build_provider_registry_with_log(&sink)
+                .ok()
+                .map(Arc::new)
+        })
     };
     let mut pump = Pump {
         store,
@@ -5595,6 +4700,7 @@ pub(crate) fn run(
         frames: frames_rx,
         events: events_tx.clone(),
         requests: requests_rx,
+        ui_state,
         dialog_tx,
         dialogs: Vec::new(),
         feed: Arc::clone(&feed),
@@ -5611,15 +4717,6 @@ pub(crate) fn run(
         warned_model: None,
         options: Arc::clone(&options),
         registry: Arc::clone(&registry),
-        plugins: None,
-        plugin_jobs: None,
-        plugin_answers,
-        plugin_answers_tx,
-        command_jobs: None,
-        command_notices,
-        command_notices_tx,
-        plugins_dir: plugins_dir_path.clone(),
-        plugin_refresh: refresh_tx,
         recorder,
         prompts: HashMap::new(),
         history_requests: HashMap::new(),
@@ -5654,7 +4751,6 @@ pub(crate) fn run(
         operational_requests: HashSet::new(),
         media_opener: crate::engine::images::open,
         unknown: HashSet::new(),
-        mcp_warnings: HashSet::new(),
         pre_plan_mode: None,
         last_mode: None,
         mode_switch: None,
@@ -5663,12 +4759,6 @@ pub(crate) fn run(
         mirror_rechecks: 0,
         closed: false,
     };
-    if let Some(surface) = surface
-        && let Err(error) = pump.host_plugins(surface)
-    {
-        eprintln!("kage: {error}");
-        return ExitCode::from(1);
-    }
     pump.bootstrap(resume);
     // The buffer the App draws first: a resumed session's replay
     // target, or the startup notes until the new session's answer
@@ -5688,13 +4778,12 @@ pub(crate) fn run(
     }
     let model_choices = external_agent_items(&config, &shown_model);
     {
-        let plugins = plugins.clone();
         let sink = Arc::clone(&sink);
         let requests = requests_tx.clone();
         crate::model_refresh::spawn_watcher(applied, move || {
             // A config that does not build cannot say what the lists now
             // hold; the next wake tries again.
-            if rebuilt_registry(plugins.as_deref(), &sink).is_none() {
+            if crate::build_provider_registry_with_log(&sink).is_err() {
                 return crate::model_refresh::Rebuilt::Failed;
             }
             if requests.send(RunRequest::RefreshProviders).is_ok() {
@@ -5704,38 +4793,24 @@ pub(crate) fn run(
             }
         });
     }
-    // The commands the local plugins register; the App completes them
-    // and the pump runs them, never the agent.
-    let plugin_commands = plugins
-        .as_ref()
-        .map(|rt| snapshot_plugin_commands(rt))
-        .unwrap_or_default();
-    let skills = crate::load_skills_with_log(
-        &workdir,
-        plugins
-            .as_deref()
-            .map(|rt| rt as &dyn kage_plugin::session_plugins::SessionPlugins),
-        &sink,
-    );
+    let skills = crate::load_skills_with_log(&workdir, None, &sink);
     Frontend {
         buffer: root,
         toasts,
         options,
         config,
         workdir,
-        plugins,
+        runtime,
         mirror,
         child_files,
         requests: requests_tx,
         events: events_rx,
         dialogs: dialog_rx,
-        refresh: refresh_rx,
         acp_feed: feed,
         wake: (wake_tx, wake_rx),
         model: shown_model,
         model_choices,
         model_updates,
-        plugin_commands,
         skills,
         notices,
         session: app_session,
@@ -5849,109 +4924,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kage-acp-{}-{unique}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn private_host_reload_uses_the_ui_log_after_startup() {
-        const CHILD: &str = "KAGE_PRIVATE_HOST_UI_LOG_CHILD";
-        const NAME: &str = "tui::acp::tests::private_host_reload_uses_the_ui_log_after_startup";
-        const MARKER: &str = "private-host-ui-log-marker";
-        if std::env::var_os(CHILD).is_none() {
-            let root = tempfile::tempdir().unwrap();
-            let output = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", NAME, "--nocapture"])
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", root.path())
-                .env("XDG_CONFIG_HOME", root.path().join("config"))
-                .env("XDG_DATA_HOME", root.path().join("data"))
-                .env("XDG_STATE_HOME", root.path().join("state"))
-                .env("XDG_CACHE_HOME", root.path().join("cache"))
-                .env(CHILD, "1")
-                .current_dir(root.path())
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "stdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-            assert!(
-                output.stderr.is_empty(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(!String::from_utf8_lossy(&output.stdout).contains(MARKER));
-            return;
-        }
-        let config = crate::config_dir().unwrap();
-        std::fs::create_dir_all(&config).unwrap();
-        std::fs::write(
-            config.join("config.toml"),
-            "[models]\nauto_refresh = false\n",
-        )
-        .unwrap();
-        std::fs::write(
-            config.join("init.lua"),
-            format!("kage.log('warn', '{MARKER}')\nkage.notify('{MARKER}')"),
-        )
-        .unwrap();
-        let buffer = shared_buffer();
-        let toasts = shared_toasts();
-        let sink = notification_host_log(toasts.clone());
-        let (events, received) = crossbeam_channel::unbounded();
-        let transport = Transport::memory(None, "test", false, events, sink).unwrap();
-        assert!(lock(&buffer).blocks().is_empty());
-        assert!(
-            lock(&toasts)
-                .history
-                .iter()
-                .any(|entry| entry.kind == kage_tui::toast::ToastKind::Warning
-                    && entry.text.contains(MARKER))
-        );
-        for (id, method, params) in [
-            (1, "initialize", serde_json::json!({"protocolVersion": 1})),
-            (2, "_kage/providers/reload", serde_json::json!({})),
-        ] {
-            transport.send(Frame::Request {
-                id: RequestId::Number(id),
-                method: method.to_owned(),
-                params,
-            });
-            loop {
-                match received.recv_timeout(Duration::from_secs(10)).unwrap() {
-                    Event::Frame(Frame::Success { id: response, .. })
-                        if response == RequestId::Number(id) =>
-                    {
-                        break;
-                    }
-                    Event::Frame(Frame::Notification { .. }) => {}
-                    other => panic!("unexpected response: {other:?}"),
-                }
-            }
-        }
-        assert!(lock(&buffer).blocks().is_empty());
-        let state = lock(&toasts);
-        let warning = state
-            .history
-            .iter()
-            .find(|entry| {
-                entry.kind == kage_tui::toast::ToastKind::Warning && entry.text.contains(MARKER)
-            })
-            .unwrap();
-        assert_eq!(warning.count, 2);
-        assert_eq!(
-            state
-                .history
-                .iter()
-                .filter(|entry| entry.text.contains(MARKER))
-                .count(),
-            2
-        );
-        drop(state);
-        drop(transport);
     }
 
     #[cfg(unix)]
@@ -6380,8 +5352,6 @@ mod tests {
         let (_requests, requests_rx) = crossbeam_channel::unbounded::<RunRequest>();
         let (dialog_tx, dialog_rx) = mpsc::channel::<PluginDialog>();
         let feed = Arc::new(FeedState::default());
-        let (plugin_answers_tx, plugin_answers) = crossbeam_channel::unbounded();
-        let (command_notices_tx, command_notices) = crossbeam_channel::unbounded();
         let (recorder, _recorded) = mpsc::channel();
         let pump = Pump {
             store: Store::new(),
@@ -6389,6 +5359,7 @@ mod tests {
             frames: frames_rx,
             events,
             requests: requests_rx,
+            ui_state: kage_plugin::SharedUiState::default(),
             dialog_tx,
             dialogs: Vec::new(),
             feed: Arc::clone(&feed),
@@ -6405,15 +5376,6 @@ mod tests {
             warned_model: None,
             options: Arc::new(Mutex::new(kage_core::options::OptionStore::default())),
             registry: Arc::new(ProviderRegistry::default()),
-            plugins: None,
-            plugin_jobs: None,
-            plugin_answers,
-            plugin_answers_tx,
-            command_jobs: None,
-            command_notices,
-            command_notices_tx,
-            plugins_dir: None,
-            plugin_refresh: mpsc::channel().0,
             recorder,
             prompts: HashMap::new(),
             history_requests: HashMap::new(),
@@ -6448,7 +5410,6 @@ mod tests {
             operational_requests: HashSet::new(),
             media_opener: crate::engine::images::open,
             unknown: HashSet::new(),
-            mcp_warnings: HashSet::new(),
             pre_plan_mode: None,
             last_mode: None,
             mode_switch: None,
@@ -8498,21 +7459,6 @@ mod tests {
     }
 
     #[test]
-    fn the_bootstrap_of_a_plugin_host_does_not_ask_for_display_details() {
-        let (mut pump, _app, dir) = hosted_pump();
-        assert_bootstrap_without_display_details(
-            &mut pump,
-            &serde_json::json!({
-                "unconfiguredTools": "allow",
-                "pluginHost": true,
-                "attemptOutput": true,
-                "historyWindow": HISTORY_WINDOW,
-            }),
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn the_bootstrap_advertises_subagents() {
         let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
         let initialize = bootstrap_initialize(&mut pump);
@@ -8857,7 +7803,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_resumed_session_rides_the_same_meta_a_new_one_does() {
-        let (mut pump, _app, dir) = hosted_pump();
+        let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
         pump.yolo = true;
         pump.open_recorded(Path::new("/sessions/resumed.jsonl"));
         let frames = pump.store.take_outgoing();
@@ -8867,10 +7813,6 @@ mod tests {
             .expect("the load went out");
         let params = &load.to_value()["params"];
         let kage = &params["_meta"]["kage"];
-        assert_eq!(
-            kage["plugins"], "client",
-            "a hosted pump hosts the resume too"
-        );
         assert_eq!(kage["yolo"], pump.yolo);
         assert_eq!(params["sessionId"], "resumed");
         let _ = std::fs::remove_dir_all(&dir);
@@ -9086,29 +8028,29 @@ mod tests {
                 // Off the default of 0.8: a value the default already
                 // holds never changes its source.
                 OptionValue::Float(0.6),
-                kage_core::options::OptionSource::Lua,
+                kage_core::options::OptionSource::Runtime,
             )
             .unwrap();
         lock(&options)
             .set(
                 "max_provider_retries",
                 OptionValue::Int(2),
-                kage_core::options::OptionSource::Lua,
+                kage_core::options::OptionSource::Runtime,
             )
             .unwrap();
         lock(&options)
             .set(
                 "thinking_level",
                 OptionValue::Str("high".to_owned()),
-                kage_core::options::OptionSource::Lua,
+                kage_core::options::OptionSource::Runtime,
             )
             .unwrap();
         let registry = ProviderRegistry::default();
-        let meta = session_meta(&options, &registry, "test:model", "", false, false, false);
+        let meta = session_meta(&options, &registry, "test:model", "", false, false);
         let kage = meta.kage.expect("the settings are set");
         assert_eq!(kage.model.as_deref(), Some("test:model"));
         assert!(
-            session_meta(&options, &registry, "acp:reviewer", "", false, false, false)
+            session_meta(&options, &registry, "acp:reviewer", "", false, false)
                 .kage
                 .unwrap()
                 .model
@@ -9128,22 +8070,14 @@ mod tests {
         // A clean store sends nothing, and a system prompt rides along.
         let clean: kage_plugin::SharedOptions =
             Arc::new(Mutex::new(kage_core::options::OptionStore::default()));
-        let meta = session_meta(
-            &clean,
-            &registry,
-            "test:model",
-            "be brief",
-            true,
-            false,
-            false,
-        );
+        let meta = session_meta(&clean, &registry, "test:model", "be brief", true, false);
         let kage = meta.kage.expect("yolo and the system prompt are set");
         assert!(kage.yolo);
         assert!(!kage.no_record);
         assert_eq!(kage.system_prompt.as_deref(), Some("be brief"));
         assert!(kage.opt.is_none(), "nothing set sends nothing");
 
-        let meta = session_meta(&clean, &registry, "test:model", "", false, false, true);
+        let meta = session_meta(&clean, &registry, "test:model", "", false, true);
         assert!(
             meta.kage.expect("no_record is set").no_record,
             "the no-record flag did not reach the meta"
@@ -9158,7 +8092,7 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let options = Arc::new(Mutex::new(store));
         let registry = ProviderRegistry::default();
-        let current = session_meta(&options, &registry, "test:model", "", false, false, false);
+        let current = session_meta(&options, &registry, "test:model", "", false, false);
         assert_eq!(
             current
                 .kage
@@ -9171,14 +8105,14 @@ mod tests {
             Some(24_000)
         );
 
-        let runtime = kage_plugin::PluginRuntime::builder()
-            .options(Arc::clone(&options))
-            .build()
+        lock(&options)
+            .set(
+                "compaction_reserve_tokens",
+                OptionValue::Int(0),
+                kage_core::options::OptionSource::Runtime,
+            )
             .unwrap();
-        runtime
-            .eval("kage.opt.compaction_reserve_tokens = 0")
-            .unwrap();
-        let next = session_meta(&options, &registry, "test:model", "", false, false, false);
+        let next = session_meta(&options, &registry, "test:model", "", false, false);
         let json = serde_json::to_value(&next).unwrap();
         assert_eq!(json["kage"]["opt"]["compactionReserveTokens"], 0);
         assert_eq!(
@@ -9199,10 +8133,10 @@ mod tests {
             .set(
                 "compaction_threshold",
                 OptionValue::Float(0.6),
-                kage_core::options::OptionSource::Lua,
+                kage_core::options::OptionSource::Runtime,
             )
             .unwrap();
-        let meta = session_meta(&clean, &registry, "test:model", "", false, false, false);
+        let meta = session_meta(&clean, &registry, "test:model", "", false, false);
         let json = serde_json::to_value(meta).unwrap();
         assert!(json["kage"]["opt"].get("compactionReserveTokens").is_none());
     }
@@ -9490,814 +8424,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The Lua fixture the hosted-pump tests load: an echo tool and
-    /// an override of it, a failing tool, and notification, transform
-    /// and predicate handlers.
-    const FIXTURE: &str = r"
-kage.request_capabilities({ 'exec', 'session_write' })
-kage.register_tool({
-    name = 'plugin_echo',
-    description = 'echoes input.msg',
-    schema = { type = 'object' },
-    risk = 'read',
-    execute = function(input) return 'echo:' .. (input.msg or '?') end,
-})
-kage.override_tool({
-    name = 'plugin_echo',
-    description = 'shouts instead',
-    schema = { type = 'object' },
-    risk = 'read',
-    execute = function(input) return 'override:' .. (input.msg or '?') end,
-})
-kage.register_tool({
-    name = 'plugin_fail',
-    description = 'fails the call',
-    schema = { type = 'object' },
-    execute = function(input) error('no can do') end,
-})
-kage.register_tool({
-    name = 'plugin_wait',
-    description = 'waits on a process',
-    schema = { type = 'object' },
-    execute = function(input) kage.exec({ cmd = 'sleep', args = { '30' } }) return 'late' end,
-})
-kage.register_tool({
-    name = 'plugin_queue',
-    description = 'queues a message and a session entry',
-    schema = { type = 'object' },
-    execute = function(input)
-        kage.send_message('queued text', { trigger_turn = true })
-        kage.session.append_entry('plugin:note', { n = 1 })
-        return 'queued'
-    end,
-})
-kage.register_tool({
-    name = 'plugin_fork_to',
-    description = 'asks for a fork at an entry',
-    schema = { type = 'object' },
-    execute = function(input) kage.session.fork_to('e1') return 'queued' end,
-})
-kage.register_command({
-    name = 'hello',
-    description = 'greets',
-    handler = function(args, ctx) return 'hello ' .. args end,
-})
-kage.api.keymap_set('n', 'zz', function() return 'mapped' end)
-kage.on('message_end', function(ev) count = (count or 0) + 1 end)
-kage.on('transform_context', function(messages) return { replaced = true } end)
-kage.on('should_stop_after_turn', function(ev) return true end)
-kage.on('resources_discover', function() return { skills = { '/fixture/skills' } } end)
-";
-
-    /// A pump hosting a runtime with [`FIXTURE`] loaded from its
-    /// workdir, standing in for what `run()` builds. The context
-    /// capability is granted in config, the way
-    /// `[plugins.capabilities]` does.
-    fn hosted_pump() -> (Pump, mpsc::Receiver<Envelope>, PathBuf) {
-        let (mut pump, app, _dialogs, _feed, dir) = test_pump();
-        std::fs::write(dir.join("fixture.lua"), FIXTURE).unwrap();
-        let runtime = PluginRuntime::builder()
-            .workdir(dir.clone())
-            .config(serde_json::json!({"model": "mock/m"}))
-            .capabilities(std::collections::BTreeMap::from([(
-                "fixture".to_owned(),
-                vec![
-                    "context".to_owned(),
-                    "exec".to_owned(),
-                    "session_write".to_owned(),
-                ],
-            )]))
-            .build()
-            .unwrap();
-        kage_plugin::load_all(Some(&dir), &runtime).unwrap();
-        pump.host_plugins(PluginSurface::new(Arc::new(runtime), dir.clone()))
-            .unwrap();
-        (pump, app, dir)
-    }
-
-    /// A session id the wire shape demands: a real ULID, since the
-    /// surface scopes dispatches by it.
-    fn fixture_session() -> String {
-        ulid::Ulid::generate().to_string()
-    }
-
-    /// Feed one request in and return the one reply the surface
-    /// queued, waiting for the worker's answer when the pump hosts.
-    fn plugin_reply(pump: &mut Pump, id: u64, method: &str, params: Value) -> Frame {
-        pump.absorb(Frame::Request {
-            id: RequestId::Number(id),
-            method: method.to_owned(),
-            params,
-        });
-        if pump.plugin_jobs.is_some() {
-            let answer = pump
-                .plugin_answers
-                .recv_timeout(Duration::from_secs(30))
-                .expect("the worker answers");
-            pump.send_plugin_answer(answer);
-        }
-        let mut outgoing = pump.store.take_outgoing();
-        assert_eq!(outgoing.len(), 1, "exactly one reply, got {outgoing:?}");
-        outgoing.remove(0)
-    }
-
     #[test]
-    fn a_hosted_session_serves_the_plugin_tools() {
-        let (mut pump, _app, dir) = hosted_pump();
-        let reply = plugin_reply(
-            &mut pump,
-            7,
-            "_kage/plugin/tools",
-            serde_json::json!({"sessionId": "s1"}),
-        );
-        let Frame::Success { id, result } = reply else {
-            panic!("the tools answer succeeds, got {reply:?}")
-        };
-        assert_eq!(id, RequestId::Number(7));
-        assert_eq!(result["tools"][0]["name"], "plugin_echo");
-        assert_eq!(result["tools"][0]["risk"], "read");
-        assert_eq!(result["handlers"]["message_end"], 1);
-        assert_eq!(result["handlers"]["transform_context"], 1);
-        assert_eq!(result["handlers"]["should_stop_after_turn"], 1);
-        assert_eq!(
-            result["skills"],
-            serde_json::json!(["/fixture/skills"]),
-            "the host lists the plugins' skills too"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_hosted_session_runs_a_plugin_tool_call() {
-        let (mut pump, _app, dir) = hosted_pump();
-        // The override wins the name, like the engine's registry.
-        let reply = plugin_reply(
-            &mut pump,
-            8,
-            "_kage/plugin/call",
-            serde_json::json!({
-                "sessionId": fixture_session(),
-                "tool": "plugin_echo",
-                "input": {"msg": "ping"},
-            }),
-        );
-        let Frame::Success { result, .. } = reply else {
-            panic!("the call answers, got {reply:?}")
-        };
-        assert_eq!(result["text"], "override:ping");
-        assert_eq!(result["isError"], false);
-        // A tool that raises answers is_error on a success frame, the
-        // way a Lua tool's failure is an output.
-        let reply = plugin_reply(
-            &mut pump,
-            9,
-            "_kage/plugin/call",
-            serde_json::json!({"sessionId": fixture_session(), "tool": "plugin_fail", "input": {}}),
-        );
-        let Frame::Success { result, .. } = reply else {
-            panic!("the failure is an output, got {reply:?}")
-        };
-        assert_eq!(result["isError"], true);
-        assert!(
-            result["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("no can do")),
-            "{result}"
-        );
-        // A tool the runtime does not hold fails the request.
-        let reply = plugin_reply(
-            &mut pump,
-            10,
-            "_kage/plugin/call",
-            serde_json::json!({"sessionId": fixture_session(), "tool": "nope", "input": {}}),
-        );
-        assert!(matches!(reply, Frame::Failure { .. }), "{reply:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_hosted_session_serves_the_hooks() {
-        let (mut pump, _app, dir) = hosted_pump();
-        let reply = plugin_reply(
-            &mut pump,
-            10,
-            "_kage/plugin/hook",
-            serde_json::json!({
-                "sessionId": fixture_session(),
-                "event": "transform_context",
-                "kind": "transform",
-                "payload": [],
-            }),
-        );
-        let Frame::Success { result, .. } = reply else {
-            panic!("the transform answers, got {reply:?}")
-        };
-        assert_eq!(result["replaced"], true);
-        let reply = plugin_reply(
-            &mut pump,
-            11,
-            "_kage/plugin/hook",
-            serde_json::json!({
-                "sessionId": fixture_session(),
-                "event": "should_stop_after_turn",
-                "kind": "predicate",
-                "payload": {},
-            }),
-        );
-        let Frame::Success { result, .. } = reply else {
-            panic!("the predicate answers, got {reply:?}")
-        };
-        assert_eq!(result, Value::Bool(true));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_hosted_session_serves_events_and_drains() {
-        let (mut pump, _app, dir) = hosted_pump();
-        let reply = plugin_reply(
-            &mut pump,
-            12,
-            "_kage/plugin/event",
-            serde_json::json!({
-                "sessionId": fixture_session(),
-                "event": "message_end",
-                "payload": {"usage": {"output": 3}},
-                "notify": false,
-            }),
-        );
-        assert!(
-            matches!(&reply, Frame::Success { result, .. } if result.is_null()),
-            "{reply:?}"
-        );
-        // Nothing queued: the drain comes back empty.
-        let reply = plugin_reply(
-            &mut pump,
-            13,
-            "_kage/plugin/drain",
-            serde_json::json!({"sessionId": fixture_session(), "queue": "mcp_restarts"}),
-        );
-        let Frame::Success { result, .. } = reply else {
-            panic!("the drain answers, got {reply:?}")
-        };
-        assert_eq!(result, serde_json::json!({}));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_pump_without_plugins_leaves_plugin_requests_to_the_store() {
-        let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
-        let reply = plugin_reply(
-            &mut pump,
-            14,
-            "_kage/plugin/tools",
-            serde_json::json!({"sessionId": "s1"}),
-        );
-        let Frame::Failure { error, .. } = reply else {
-            panic!("the store refuses what it cannot serve, got {reply:?}")
-        };
-        assert_eq!(error.code, -32601);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_hosting_pump_names_itself_the_plugin_host() {
-        let (pump, _app, dir) = hosted_pump();
-        let meta = pump.session_meta();
-        assert_eq!(
-            meta.kage.expect("the settings are set").plugins,
-            Some(PluginsSource::Client)
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[cfg(unix)]
-    /// A TUI hosting the plugins does not ask the agent for their UI,
-    /// which would make the agent load the same plugins again.
-    #[test]
-    fn a_hosting_pump_does_not_attach_the_agents_plugin_ui() {
-        let (mut pump, _app, dir) = hosted_pump();
-        let (to_agent, from_pump) = crate::tui::pipe::channel_pair();
-        let (unwritten, from_agent) = crate::tui::pipe::channel_pair();
-        Box::leak(Box::new(unwritten));
-        pump.transport = Transport::stream(
-            BufReader::new(from_agent),
-            to_agent,
-            None,
-            crossbeam_channel::unbounded().0,
-        )
-        .unwrap();
-        let (lines_tx, lines) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(from_pump).lines() {
-                if lines_tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        pump.bootstrap(None);
-        let mut sent = Vec::new();
-        while let Ok(Ok(line)) = lines.recv_timeout(Duration::from_millis(300)) {
-            sent.push(line);
-        }
-        assert!(
-            sent.iter().any(|line| line.contains("session/new")),
-            "{sent:?}"
-        );
-        assert!(
-            !sent.iter().any(|line| line.contains("_kage/ui/attach")),
-            "{sent:?}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A long tool call holds only its own worker: the snapshot a new
-    /// session asks for is answered meanwhile.
-    #[test]
-    fn a_running_plugin_tool_does_not_hold_up_the_snapshot() {
-        let (mut pump, _app, dir) = hosted_pump();
-        pump.absorb(Frame::Request {
-            id: RequestId::Number(40),
-            method: "_kage/plugin/call".to_owned(),
-            params: serde_json::json!({
-                "sessionId": fixture_session(),
-                "tool": "plugin_wait",
-                "input": {},
-            }),
-        });
-        pump.absorb(Frame::Request {
-            id: RequestId::Number(41),
-            method: "_kage/plugin/tools".to_owned(),
-            params: serde_json::json!({"sessionId": fixture_session()}),
-        });
-        let (id, answer) = pump
-            .plugin_answers
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the snapshot is answered while the tool runs");
-        assert_eq!(id, RequestId::Number(41));
-        assert!(answer.is_ok(), "{answer:?}");
-        pump.handle(RunRequest::Cancel { session: None });
-        let (id, _) = pump
-            .plugin_answers
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the cancel ends the tool call");
-        assert_eq!(id, RequestId::Number(40));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// `Esc` stops the calls queued before it, even one not started
-    /// yet, and none queued after it.
-    #[test]
-    fn a_cancel_reaches_queued_calls_and_spares_later_ones() {
-        let surface = PluginSurface::new(
-            Arc::new(PluginRuntime::builder().build().unwrap()),
-            PathBuf::from("."),
-        );
-        let queued = surface.current_turn();
-        surface.cancel_turn();
-        assert!(queued.is_cancelled());
-        assert!(!surface.current_turn().is_cancelled());
-        surface.cancel.cancel();
-        assert!(
-            surface.current_turn().is_cancelled(),
-            "the connection ending stops all"
-        );
-    }
-
-    #[test]
-    fn a_running_plugin_tool_leaves_the_pump_free_and_esc_cancels_it() {
-        let (mut pump, _app, dir) = hosted_pump();
-        pump.absorb(Frame::Request {
-            id: RequestId::Number(30),
-            method: "_kage/plugin/call".to_owned(),
-            params: serde_json::json!({
-                "sessionId": fixture_session(),
-                "tool": "plugin_wait",
-                "input": {},
-            }),
-        });
-        // The tool waits on a 30 second process, yet the pump is back
-        // here with no answer sent.
-        assert!(pump.store.take_outgoing().is_empty());
-        assert!(pump.plugin_answers.try_recv().is_err());
-        let (_requests, requests_rx) = crossbeam_channel::unbounded::<RunRequest>();
-        pump.requests = requests_rx;
-        assert!(pump.pass(), "the pump keeps serving while the tool runs");
-        let start = std::time::Instant::now();
-        pump.handle(RunRequest::Cancel { session: None });
-        let (id, answer) = pump
-            .plugin_answers
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the cancel ends the tool call");
-        assert!(
-            start.elapsed() < Duration::from_secs(15),
-            "the tool ran on after the cancel: {:?}",
-            start.elapsed()
-        );
-        assert_eq!(id, RequestId::Number(30));
-        let error = answer.expect_err("a cancelled tool fails the request");
-        assert!(error.message.contains("plugin_wait"), "{}", error.message);
-        let sent = pump.store.take_outgoing();
-        assert!(has_notification(&sent, "session/cancel"), "{sent:?}");
-        // The next call is not poisoned by the cancel before it.
-        let reply = plugin_reply(
-            &mut pump,
-            31,
-            "_kage/plugin/call",
-            serde_json::json!({
-                "sessionId": fixture_session(),
-                "tool": "plugin_echo",
-                "input": {"msg": "again"},
-            }),
-        );
-        let Frame::Success { result, .. } = reply else {
-            panic!("the next call runs, got {reply:?}")
-        };
-        assert_eq!(result["text"], "override:again");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_dead_connection_cancels_the_plugin_calls() {
-        let (mut pump, _app, dir) = hosted_pump();
-        pump.close();
-        let reply = plugin_reply(
-            &mut pump,
-            32,
-            "_kage/plugin/call",
-            serde_json::json!({
-                "sessionId": fixture_session(),
-                "tool": "plugin_wait",
-                "input": {},
-            }),
-        );
-        assert!(
-            matches!(reply, Frame::Failure { .. }),
-            "a call after the close does not start: {reply:?}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_drain_hands_over_the_queued_messages_and_session_ops() {
-        let (mut pump, _app, dir) = hosted_pump();
-        let session = fixture_session();
-        let queue = |pump: &mut Pump, id: u64| {
-            let reply = plugin_reply(
-                pump,
-                id,
-                "_kage/plugin/call",
-                serde_json::json!({"sessionId": session, "tool": "plugin_queue", "input": {}}),
-            );
-            assert!(matches!(reply, Frame::Success { .. }), "{reply:?}");
-        };
-        let drain = |pump: &mut Pump, id: u64, queue: &str, session: Option<&str>| {
-            let reply = plugin_reply(
-                pump,
-                id,
-                "_kage/plugin/drain",
-                serde_json::json!({"sessionId": session, "queue": queue}),
-            );
-            let Frame::Success { result, .. } = reply else {
-                panic!("the drain answers, got {reply:?}")
-            };
-            result
-        };
-        queue(&mut pump, 40);
-        let messages = drain(&mut pump, 41, "messages", Some(&session));
-        assert_eq!(messages["messages"][0]["text"], "queued text");
-        assert_eq!(messages["messages"][0]["triggerTurn"], true);
-        assert_eq!(messages["messages"][0]["deliverAs"], "user");
-        let again = drain(&mut pump, 42, "messages", Some(&session));
-        assert_eq!(again, serde_json::json!({}), "a drain empties the queue");
-        let ops = drain(&mut pump, 43, "session_ops", None);
-        assert_eq!(ops["ops"][0]["kind"], "plugin:note", "{ops}");
-        queue(&mut pump, 44);
-        let ops = drain(&mut pump, 45, "session_ops_for", Some(&session));
-        assert_eq!(ops["ops"].as_array().map(Vec::len), Some(1), "{ops}");
-        assert_eq!(ops["ops"][0]["kind"], "plugin:note", "{ops}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_fork_to_over_the_acp_link_refuses_and_keeps_the_session() {
-        let (mut pump, app, dir) = hosted_pump();
-        let reply = plugin_reply(
-            &mut pump,
-            46,
-            "_kage/plugin/call",
-            serde_json::json!({"sessionId": fixture_session(), "tool": "plugin_fork_to", "input": {}}),
-        );
-        assert!(matches!(reply, Frame::Success { .. }), "{reply:?}");
-        let switch = {
-            let surface = pump.plugins.as_ref().unwrap();
-            let switch = surface.runtime.take_switch_request();
-            assert_eq!(surface.runtime.take_fork_request(), None);
-            switch
-        };
-        assert_eq!(switch, Some(SwitchTarget::PendingFork("e1".to_owned())));
-        pump.handle(RunRequest::SwitchSession(SwitchTarget::PendingFork(
-            "e1".to_owned(),
-        )));
-        let envelopes: Vec<Envelope> = app.try_iter().collect();
-        assert!(
-            envelopes.iter().all(|envelope| !matches!(
-                &envelope.event,
-                kage_core::protocol::Event::Host(HostEvent::SessionChanged { .. })
-            )),
-            "the fork must not land over the link: {envelopes:?}"
-        );
-        let delivered: Vec<_> = envelopes
-            .iter()
-            .filter_map(|envelope| match &envelope.event {
-                kage_core::protocol::Event::Host(HostEvent::Notice { level, text, .. }) => {
-                    Some((*level, text.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            delivered,
-            [(
-                NoticeLevel::Error,
-                "that switch is not available over the ACP link yet".to_owned()
-            )]
-        );
-        assert!(
-            pump.store.take_outgoing().is_empty(),
-            "no session/load or fork may reach the wire"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_session_id_that_is_not_a_ulid_is_refused() {
-        let (mut pump, _app, dir) = hosted_pump();
-        for (id, method, params) in [
-            (
-                50,
-                "_kage/plugin/call",
-                serde_json::json!({"sessionId": "s1", "tool": "plugin_echo", "input": {}}),
-            ),
-            (
-                51,
-                "_kage/plugin/hook",
-                serde_json::json!({
-                    "sessionId": "s1", "event": "transform_context",
-                    "kind": "transform", "payload": [],
-                }),
-            ),
-            (
-                52,
-                "_kage/plugin/drain",
-                serde_json::json!({"sessionId": "s1", "queue": "session_ops_for"}),
-            ),
-            (
-                53,
-                "_kage/plugin/drain",
-                serde_json::json!({"queue": "session_ops_for"}),
-            ),
-        ] {
-            let reply = plugin_reply(&mut pump, id, method, params);
-            let Frame::Failure { error, .. } = reply else {
-                panic!("{method} takes a ULID session, got {reply:?}")
-            };
-            assert_eq!(error.code, -32602, "{method}: {}", error.message);
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A plugin command waiting on its dialog runs on its own thread:
-    /// the pump keeps serving meanwhile, and the answer finishes it.
-    #[test]
-    fn a_command_waiting_on_a_dialog_does_not_stall_the_pump() {
-        let (mut pump, app, dialogs, _feed, dir) = test_pump();
-        std::fs::write(
-            dir.join("ask.lua"),
-            "kage.register_command({ name = 'ask', description = 'asks', \
-             handler = function() if kage.ui.confirm('Sure', 'go on?') then return 'yes' end \
-             return 'no' end })",
-        )
-        .unwrap();
-        let runtime = PluginRuntime::builder()
-            .workdir(dir.clone())
-            .config(serde_json::json!({"model": "mock/m"}))
-            .build()
-            .unwrap();
-        kage_plugin::load_all(Some(&dir), &runtime).unwrap();
-        pump.host_plugins(PluginSurface::new(Arc::new(runtime), dir.clone()))
-            .unwrap();
-        let _ = app.try_iter().count();
-        pump.handle(RunRequest::InvokePluginCommand {
-            name: "ask".to_owned(),
-            args: String::new(),
-        });
-        let dialog = dialogs
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the command asks");
-        let (_requests, requests_rx) = crossbeam_channel::unbounded::<RunRequest>();
-        pump.requests = requests_rx;
-        assert!(pump.pass(), "the pump serves while the dialog is open");
-        let PluginDialog::Confirm { reply, .. } = dialog else {
-            panic!("a confirm dialog")
-        };
-        reply.send(Some(Value::Bool(true))).unwrap();
-        assert_eq!(
-            command_notice(&mut pump, &app),
-            [(NoticeLevel::Info, "yes".to_owned())]
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The one notice the command thread reports for the job just
-    /// handed to it, published the way the pump's loop publishes it.
-    fn command_notice(
-        pump: &mut Pump,
-        app: &mpsc::Receiver<Envelope>,
-    ) -> Vec<(NoticeLevel, String)> {
-        let note = pump
-            .command_notices
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the command reports");
-        pump.command_note(note);
-        notices(app)
-    }
-
-    /// `/reload` reads the plugins from disk again on the command
-    /// thread, hands the App the new commands, and asks the agent to
-    /// read the session's plugin registrations again.
-    #[test]
-    fn a_plugin_reload_refreshes_the_app_and_resyncs_the_agent() {
-        let (mut pump, app, dir) = hosted_pump();
-        let (refresh, refreshed) = mpsc::channel();
-        pump.plugin_refresh = refresh;
-        pump.plugins_dir = Some(dir.clone());
-        pump.wire = "s1".to_owned();
-        std::fs::write(
-            dir.join("fresh.lua"),
-            "kage.register_command({ name = 'fresh', description = 'd', \
-             handler = function() return 'new' end })",
-        )
-        .unwrap();
-        let _ = pump.store.take_outgoing();
-        pump.handle(RunRequest::ReloadPlugins);
-        loop {
-            let note = pump
-                .command_notices
-                .recv_timeout(Duration::from_secs(5))
-                .expect("the reload reports");
-            let done = matches!(note, CommandNote::Reloaded);
-            pump.command_note(note);
-            if done {
-                break;
-            }
-        }
-        let refresh = refreshed.try_recv().expect("the App gets the new surfaces");
-        assert!(
-            refresh
-                .commands
-                .iter()
-                .any(|command| command.name == "fresh")
-        );
-        assert!(
-            notices(&app)
-                .iter()
-                .any(|(_, text)| text.starts_with("plugins reloaded")),
-        );
-        assert!(has_request(
-            &pump.store.take_outgoing(),
-            "_kage/plugin/resync"
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_hosted_pump_runs_plugin_commands_and_keymaps_itself() {
-        let (mut pump, app, dir) = hosted_pump();
-        let _ = app.try_iter().count();
-        pump.handle(RunRequest::InvokePluginCommand {
-            name: "hello".to_owned(),
-            args: "world".to_owned(),
-        });
-        assert_eq!(
-            command_notice(&mut pump, &app),
-            [(NoticeLevel::Info, "hello world".to_owned())]
-        );
-        pump.handle(RunRequest::InvokePluginCommand {
-            name: "missing".to_owned(),
-            args: String::new(),
-        });
-        assert_eq!(
-            command_notice(&mut pump, &app),
-            [(NoticeLevel::Error, "no plugin command: missing".to_owned())]
-        );
-        let handler = {
-            let surface = pump.plugins.as_ref().expect("hosted");
-            let keymap = surface.runtime.keymap();
-            lock(&keymap)
-                .to_data()
-                .into_iter()
-                .find_map(|mapping| match mapping.rhs {
-                    kage_core::keymap::RhsData::Lua { id } if mapping.lhs == "zz" => Some(id),
-                    _ => None,
-                })
-                .expect("the fixture maps zz")
-        };
-        pump.handle(RunRequest::InvokeKeymap { id: handler });
-        assert_eq!(
-            command_notice(&mut pump, &app),
-            [(NoticeLevel::Info, "mapped".to_owned())]
-        );
-        assert!(
-            pump.store.take_outgoing().is_empty(),
-            "a hosted pump never asks the agent to run them"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_pump_without_plugins_asks_the_agent_to_run_commands_and_keymaps() {
+    fn plugin_commands_run_on_the_agent() {
         let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
         pump.handle(RunRequest::InvokePluginCommand {
             name: "hello".to_owned(),
             args: "world".to_owned(),
         });
-        pump.handle(RunRequest::InvokeKeymap { id: 3 });
         let sent = pump.store.take_outgoing();
         assert!(has_request(&sent, "_kage/ui/command"), "{sent:?}");
-        assert!(has_request(&sent, "_kage/ui/keymap"), "{sent:?}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn mcp_server(json: Value) -> kage_core::config::McpServer {
-        serde_json::from_value(json).unwrap()
-    }
-
-    #[test]
-    fn plugin_mcp_servers_map_to_the_wire_and_warn_of_what_it_drops() {
-        let (servers, warnings) = wire_mcp_servers(vec![
-            (
-                "files".to_owned(),
-                mcp_server(serde_json::json!({
-                    "command": "mcp-files", "args": ["--ro"], "env": {"K": "V"},
-                })),
-            ),
-            (
-                "remote".to_owned(),
-                mcp_server(serde_json::json!({
-                    "url": "https://mcp.test", "headers": {"Authorization": "t"},
-                })),
-            ),
-            (
-                "off".to_owned(),
-                mcp_server(serde_json::json!({"command": "x", "disabled": true})),
-            ),
-            ("empty".to_owned(), mcp_server(serde_json::json!({}))),
-            (
-                "trimmed".to_owned(),
-                mcp_server(serde_json::json!({"command": "t", "disabled_tools": ["rm"]})),
-            ),
-            (
-                "login".to_owned(),
-                mcp_server(serde_json::json!({"url": "https://o.test", "oauth": {}})),
-            ),
-            (
-                "both".to_owned(),
-                mcp_server(serde_json::json!({
-                    "url": "https://b.test", "oauth": {}, "disabled_tools": ["x"],
-                })),
-            ),
-        ]);
-        let names: Vec<&str> = servers
-            .iter()
-            .map(|server| match server {
-                McpServer::Stdio(server) => server.name.as_str(),
-                McpServer::Http(server) | McpServer::Sse(server) => server.name.as_str(),
-            })
-            .collect();
-        assert_eq!(
-            names,
-            ["files", "remote", "trimmed", "login", "both"],
-            "disabled and transport-less servers are left out"
-        );
-        assert!(matches!(
-            &servers[0],
-            McpServer::Stdio(stdio)
-                if stdio.command == "mcp-files" && stdio.args == ["--ro"]
-                    && stdio.env == [EnvVariable { name: "K".into(), value: "V".into() }]
-        ));
-        assert!(matches!(
-            &servers[1],
-            McpServer::Http(http)
-                if http.url == "https://mcp.test"
-                    && http.headers == [HttpHeader { name: "Authorization".into(), value: "t".into() }]
-        ));
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
-        assert!(warnings[0].contains("`trimmed`") && warnings[0].contains("disabled_tools"));
-        assert!(warnings[1].contains("`login`") && warnings[1].contains("oauth"));
-        assert!(
-            warnings[2].contains("disabled_tools and oauth"),
-            "{warnings:?}"
-        );
     }
 
     #[test]
@@ -11904,63 +10040,6 @@ kage.on('resources_discover', function() return { skills = { '/fixture/skills' }
             ["host/small", "acp:reviewer"]
         );
         assert_eq!(choices[0].group.as_deref(), Some("Host provider"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn plugin_mcp_servers_only_accompany_native_reopens() {
-        let (mut pump, _app, dir) = hosted_pump();
-        pump.plugins
-            .as_ref()
-            .unwrap()
-            .runtime
-            .eval_plugin(
-                "fixture",
-                "kage.mcp.add_server({name='fixture', command='fixture'})",
-            )
-            .unwrap();
-        pump.open_recorded(&dir.join("native.jsonl"));
-        assert_eq!(
-            request_params(&pump.store.take_outgoing(), "session/load")["mcpServers"][0]["name"],
-            "fixture"
-        );
-        pump.external
-            .insert("live".to_owned(), "reviewer".to_owned());
-        pump.open_recorded(&dir.join("live.jsonl"));
-        assert_eq!(
-            request_params(&pump.store.take_outgoing(), "session/load")["mcpServers"],
-            serde_json::json!([])
-        );
-        let path = dir.join("recorded.jsonl");
-        let mut header = kage_session::entry::Header {
-            version: kage_session::FORMAT_VERSION,
-            session: SessionId::new(),
-            id: kage_session::EntryId::new(),
-            ts: chrono::Utc::now(),
-            cwd: dir.clone(),
-            model: "external".to_owned(),
-            system_prompt: String::new(),
-            backend: None,
-            parent_session: None,
-            parent_entry: None,
-        };
-        header.backend = Some(kage_session::SessionBackend::ExternalAcp(
-            kage_session::entry::ExternalAcpSession {
-                agent_name: "reviewer".to_owned(),
-                protocol_version: 1,
-                upstream_session_id: "up".to_owned(),
-            },
-        ));
-        drop(kage_session::SessionWriter::create(&path, header).unwrap());
-        pump.open_recorded(&path);
-        assert_eq!(
-            request_params(&pump.store.take_outgoing(), "session/load")["mcpServers"],
-            serde_json::json!([])
-        );
-        assert_eq!(
-            pump.external.get("recorded").map(String::as_str),
-            Some("reviewer")
-        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

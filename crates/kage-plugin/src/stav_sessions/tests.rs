@@ -303,7 +303,7 @@ fn an_empty_anchor_refuses_in_the_lua_wording() {
     };
     assert_eq!(
         validate(&action).unwrap_err(),
-        "kage.session.set_label: anchor must be a non-empty entry id"
+        "label: anchor must be a non-empty entry id"
     );
 }
 
@@ -314,7 +314,7 @@ fn an_empty_switch_target_refuses_in_the_lua_wording() {
     };
     assert_eq!(
         validate(&action).unwrap_err(),
-        "kage.session.switch: target must be non-empty"
+        "switch: target must be non-empty"
     );
 }
 
@@ -326,7 +326,7 @@ fn an_empty_kind_refuses_in_the_lua_wording() {
     };
     assert_eq!(
         validate(&action).unwrap_err(),
-        "kage.session.append_entry: kind must be a non-empty namespaced string"
+        "append: kind must be a non-empty namespaced string"
     );
 }
 

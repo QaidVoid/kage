@@ -32,7 +32,6 @@
 //! tree, on that session's top-level `agent` call.
 
 mod bridge;
-pub(crate) mod client_plugins;
 pub(crate) mod config_set;
 mod content;
 mod directory;
@@ -82,18 +81,17 @@ use kage_acp::acp::{
     KageAgentInfo, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
     LoadSessionResponse, McpCapabilities, McpRestartRequest, ModelsResponse, NewSessionMeta,
     NewSessionRequest, NewSessionResponse, OptionSetRequest, OptionsResponse, PROTOCOL_VERSION,
-    PluginInstallRequest, PluginRemoveRequest, PluginsSource, PromptCapabilities, PromptDelivery,
-    PromptRequest, PromptResponse, PromptWithdrawn, RegistryInstallRequest, RegistryInstallResult,
-    RegistrySearchRequest, RegistrySearchResult, ResumeSessionRequest, ResumeSessionResponse,
-    RunPhase, RunUpdate, SessionBackground, SessionCapabilities, SessionConfigOption,
-    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
-    SessionHistoryResponse, SessionOpt, SessionPromptsResponse, SessionRenameRequest,
-    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUsageResponse,
-    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest, StopReason,
-    Supported, SwarmResumeRequest, SwarmResumeResponse, ThemesRequest, ThemesResult,
-    WithdrawRequest,
+    PluginRemoveRequest, PromptCapabilities, PromptDelivery, PromptRequest, PromptResponse,
+    PromptWithdrawn, RegistryInstallRequest, RegistryInstallResult, RegistrySearchRequest,
+    RegistrySearchResult, ResumeSessionRequest, ResumeSessionResponse, RunPhase, RunUpdate,
+    SessionBackground, SessionCapabilities, SessionConfigOption, SessionExportResponse,
+    SessionForkRequest, SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse,
+    SessionOpt, SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
+    SessionUndoResponse, SessionUsageResponse, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, ShellRequest, StopReason, Supported, SwarmResumeRequest,
+    SwarmResumeResponse, ThemesRequest, ThemesResult, WithdrawRequest,
 };
-use kage_acp::acp::{UiAttachRequest, UiCommandRequest, UiKeymapRequest, UiOutput, UiSnapshot};
+use kage_acp::acp::{UiAttachRequest, UiSnapshot};
 use kage_acp::agent::{Agent, AgentPeer, OpenReceipt, OpenResult, PromptContext};
 use kage_core::config::{Config, McpServer as McpSpec, PluginsConfig};
 use kage_core::environment::Environment;
@@ -117,7 +115,6 @@ use kage_core::sync::lock;
 use kage_core::{Content, LoopError, SessionId, StopReason as CoreStopReason, ThinkingLevel};
 use kage_jsonrpc::RpcError;
 use kage_plugin::PluginRuntime;
-use kage_plugin::session_plugins::SessionPlugins;
 
 use bridge::{Ask, AskSet, Bridge, HeldUpdates};
 use content::prompt_content;
@@ -271,7 +268,7 @@ fn validate_opt(opt: &SessionOpt) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// The plugins in `dir`, scripts and packages, by name, each marked
+/// The packages in `dir`, by name, each marked
 /// with whether `plugins` lets it load, its version and whether it came
 /// from a registry. A missing or unreadable directory has none, and an
 /// entry that cannot load is left out (the load reports it).
@@ -623,13 +620,6 @@ struct CliAcpAgent {
     /// The most transcript items the client shows, `0` for all of them:
     /// see [`sessions::window`].
     history_window: Arc<AtomicU32>,
-    /// Whether the client hosts session plugins and answers the
-    /// `_kage/plugin/*` reverse requests for them.
-    plugin_host: AtomicBool,
-    /// The plugins the client hosts for each session it opened, which a
-    /// `_kage/plugin/resync` asks again. Weak, so a closed session's
-    /// plugins go with it.
-    client_plugins: Mutex<HashMap<SessionId, std::sync::Weak<client_plugins::ClientPlugins>>>,
     /// The environment the client sent, which sessions it opens from now
     /// on start their processes with. The host's own until it sends one.
     env: Mutex<Environment>,
@@ -717,8 +707,6 @@ impl CliAcpAgent {
             shown,
             subagents,
             unconfigured_run: AtomicBool::new(false),
-            plugin_host: AtomicBool::new(false),
-            client_plugins: Mutex::default(),
             kage_client,
             attempt_output,
             history_window,
@@ -737,42 +725,6 @@ impl CliAcpAgent {
         }
     }
 
-    /// The runtime of the project at `cwd`, and the invocation of work this
-    /// connection asks for in its session `client_session`.
-    fn ui_context(
-        &self,
-        cwd: &str,
-        client_session: Option<&str>,
-    ) -> Result<(Arc<kage_plugin::PluginRuntime>, kage_plugin::Invocation), RpcError> {
-        let invocation = |session| kage_plugin::Invocation {
-            session,
-            client: Some(self.connection),
-        };
-        if let Some(client_session) = client_session {
-            let id = self.engine_id(client_session)?;
-            let runtime = self
-                .host
-                .session_runtime(id)
-                .ok_or_else(|| RpcError::new(-32602, "the session runs without plugins"))?;
-            return Ok((runtime, invocation(Some(id))));
-        }
-        let env = lock(&self.env).clone();
-        let cwd = Path::new(cwd);
-        let project = match self.host.project(cwd, &env) {
-            Some(project) => project,
-            None if !self.host.project_has_content(cwd) => {
-                return Err(RpcError::new(
-                    -32602,
-                    format!("the project at {} has no plugins", cwd.display()),
-                ));
-            }
-            None => {
-                return Err(RpcError::internal("the project's plugins did not load"));
-            }
-        };
-        Ok((project.runtime, invocation(None)))
-    }
-
     /// Accept the client's `_kage/environment` on this connection.
     pub(super) fn take_environment(&self) {
         self.takes_env.store(true, Ordering::SeqCst);
@@ -786,47 +738,10 @@ impl CliAcpAgent {
         config_options(&providers.models, &settings)
     }
 
-    /// The session plugins a `session/new` asks for: a proxy over the
-    /// client's own plugin host when it names the `client` source. A
-    /// client that did not advertise the capability gets refused.
-    fn hosted_plugins(
-        &self,
-        id: SessionId,
-        meta: Option<&NewSessionMeta>,
-    ) -> Result<Option<Arc<dyn SessionPlugins>>, RpcError> {
-        let source = meta
-            .and_then(|meta| meta.kage.as_ref())
-            .and_then(|kage| kage.plugins);
-        if source == Some(PluginsSource::Client) && !self.plugin_host.load(Ordering::SeqCst) {
-            return Err(RpcError::new(
-                -32602,
-                "client-hosted plugins need the pluginHost capability",
-            ));
-        }
-        match source {
-            Some(PluginsSource::Client) => {
-                let plugins = Arc::new(client_plugins::ClientPlugins::open(
-                    id,
-                    self.peer.clone(),
-                    self.host.sink(),
-                )?);
-                let mut hosted = lock(&self.client_plugins);
-                hosted.retain(|_, plugins| plugins.strong_count() > 0);
-                hosted.insert(id, Arc::downgrade(&plugins));
-                Ok(Some(plugins as Arc<dyn SessionPlugins>))
-            }
-            None => Ok(None),
-        }
-    }
-
     /// What a session of this connection runs with: the host's spec,
     /// with the permission fallback the client asked for at
     /// `initialize`, and the settings its `session/new` asked for.
     /// Agents the session starts inherit its gate.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the session setup and its provider snapshot"
-    )]
     fn session_spec(
         &self,
         providers: &host::ProviderSnapshot,
@@ -834,7 +749,6 @@ impl CliAcpAgent {
         cwd: &str,
         model: &str,
         servers: BTreeMap<String, McpSpec>,
-        plugins: Option<Arc<dyn SessionPlugins>>,
         settings: &SessionSettings,
     ) -> Result<(SessionSpec, Option<Arc<PluginRuntime>>), RpcError> {
         let env = lock(&self.env).clone();
@@ -845,25 +759,12 @@ impl CliAcpAgent {
             model,
             servers,
             &env,
-            plugins,
             settings.system_prompt.as_deref(),
         )?;
         if self.unconfigured_run.load(Ordering::SeqCst) {
             spec.gate = spec.gate.with_fallback(PermissionAction::Allow);
         }
         settings.apply(&mut spec);
-        // A concrete runtime always stands in the spec. The reverse,
-        // plugins without a concrete runtime, is the client-hosted
-        // case: the spec carries the client's proxy and there is no
-        // project runtime to keep.
-        debug_assert!(
-            runtime.as_ref().is_none_or(|runtime| {
-                spec.plugins.as_ref().is_some_and(|plugins| {
-                    std::ptr::addr_eq(Arc::as_ptr(plugins), Arc::as_ptr(runtime))
-                })
-            }),
-            "a spec's runtime is the one its plugins are"
-        );
         Ok((spec, runtime))
     }
 
@@ -1180,8 +1081,6 @@ impl Agent for CliAcpAgent {
             req.client_capabilities.supports_attempt_output(),
             Ordering::SeqCst,
         );
-        self.plugin_host
-            .store(req.client_capabilities.hosts_plugins(), Ordering::SeqCst);
         self.history_window.store(
             req.client_capabilities.history_window().unwrap_or(0),
             Ordering::SeqCst,
@@ -1276,12 +1175,10 @@ impl Agent for CliAcpAgent {
         let (path, mut header) =
             crate::plan_session_in(&self.host.sessions, Path::new(&req.cwd), &model, "");
         let id = header.session;
-        let plugins = self.hosted_plugins(id, req.meta.as_ref())?;
         let settings =
             SessionSettings::of(req.meta.as_ref(), self.kage_client.load(Ordering::SeqCst))?;
-        let (mut spec, runtime) = self.session_spec(
-            &providers, id, &req.cwd, &model, servers, plugins, &settings,
-        )?;
+        let (mut spec, runtime) =
+            self.session_spec(&providers, id, &req.cwd, &model, servers, &settings)?;
         header.cwd.clone_from(&spec.cx.workdir);
         header.system_prompt.clone_from(&spec.cx.system_prompt);
         if !settings.no_record {
@@ -1584,30 +1481,6 @@ impl Agent for CliAcpAgent {
         Ok(serde_json::json!({}))
     }
 
-    /// Asks the client again what the session's plugins register, after
-    /// it reloaded them, and has the engine register the new tools for
-    /// the session's next run.
-    fn plugins_resync(&self, req: SessionRequest) -> Result<serde_json::Value, RpcError> {
-        let id = self.engine_id(&req.session_id)?;
-        let plugins = lock(&self.client_plugins)
-            .get(&id)
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| {
-                RpcError::new(
-                    -32602,
-                    format!("this client hosts no plugins for {}", req.session_id),
-                )
-            })?;
-        plugins.resync()?;
-        self.host
-            .set_plugin_renames(id, &plugins.registered_renames());
-        self.host
-            .engine
-            .commander()
-            .send(Command::to(id, CommandKind::ReloadPluginTools));
-        Ok(serde_json::json!({}))
-    }
-
     fn auth_set(&self, req: AuthSetRequest) -> Result<serde_json::Value, RpcError> {
         if req.provider.is_empty() {
             return Err(RpcError::new(-32602, "name the provider the key is for"));
@@ -1638,12 +1511,6 @@ impl Agent for CliAcpAgent {
     fn themes(&self, _req: ThemesRequest) -> Result<ThemesResult, RpcError> {
         let dir = crate::themes_dir().map_err(RpcError::internal)?;
         Ok(themes::themes(&dir))
-    }
-
-    fn plugin_install(&self, req: PluginInstallRequest) -> Result<serde_json::Value, RpcError> {
-        let dir = crate::plugins_dir().map_err(RpcError::internal)?;
-        let name = plugin_files::install(&dir, &req)?;
-        Ok(serde_json::json!({ "name": name }))
     }
 
     fn plugin_remove(&self, req: PluginRemoveRequest) -> Result<serde_json::Value, RpcError> {
@@ -1715,7 +1582,6 @@ impl Agent for CliAcpAgent {
     }
 
     fn ui_attach(&self, req: UiAttachRequest) -> Result<UiSnapshot, RpcError> {
-        let env = lock(&self.env).clone();
         // Held across the whole attach, so two attaches of one
         // connection resolve, replace their watchers and answer in the
         // order the host processed them.
@@ -1741,19 +1607,11 @@ impl Agent for CliAcpAgent {
             (runtime, false)
         } else {
             let cwd = Path::new(&req.cwd);
-            match self.host.project(cwd, &env) {
-                Some(project) => (project.runtime, true),
-                // A project with nothing to load answers the empty
-                // snapshot it would have served, not an error: the
-                // TUI attaches once at startup, plugins or not.
-                None if !self.host.project_has_content(cwd) => {
-                    ui_watch.stop.store(true, Ordering::SeqCst);
-                    return Ok(UiSnapshot::default());
-                }
-                None => {
-                    return Err(RpcError::internal("the project's plugins did not load"));
-                }
-            }
+            let Some(project) = self.host.project(cwd) else {
+                ui_watch.stop.store(true, Ordering::SeqCst);
+                return Ok(UiSnapshot::default());
+            };
+            (project, true)
         };
         // Marked first, so a change while the snapshot is built is sent.
         let marker = ui::marker(&runtime);
@@ -1762,7 +1620,6 @@ impl Agent for CliAcpAgent {
         ui::watch(ui::Watch {
             host: Arc::clone(&self.host),
             cwd: req.cwd,
-            env,
             runtime,
             reload,
             attach_id: req.attach_id,
@@ -1774,16 +1631,6 @@ impl Agent for CliAcpAgent {
         ui_watch.stop.store(true, Ordering::SeqCst);
         ui_watch.stop = stop;
         Ok(snapshot)
-    }
-
-    fn ui_command(&self, req: UiCommandRequest) -> Result<UiOutput, RpcError> {
-        let (runtime, invocation) = self.ui_context(&req.cwd, req.session_id.as_deref())?;
-        invocation.scope(|| ui::run_command(&runtime, &req.name, &req.args, &self.peer))
-    }
-
-    fn ui_keymap(&self, req: UiKeymapRequest) -> Result<UiOutput, RpcError> {
-        let (runtime, invocation) = self.ui_context(&req.cwd, req.session_id.as_deref())?;
-        invocation.scope(|| ui::run_keymap(&runtime, req.id, &self.peer))
     }
 
     fn mcp_restart(&self, req: McpRestartRequest) -> Result<serde_json::Value, RpcError> {

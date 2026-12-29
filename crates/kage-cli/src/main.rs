@@ -33,7 +33,6 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-mod acp_glue;
 mod agents;
 mod auth;
 mod chatgpt;
@@ -117,7 +116,6 @@ pub(crate) use providers::{
 };
 
 use crate::engine::component_catalog::reference::Artifact;
-use crate::plugins::setup_runtime;
 
 /// The system prompt role when `--system` is not given.
 pub(crate) const DEFAULT_SYSTEM: &str = "You are kage, a helpful coding agent.";
@@ -1079,16 +1077,12 @@ const MANPAGE_FILES: &[(&str, &str)] = &[
         "User config, written by kage init.",
     ),
     (
-        "~/.config/kage/init.lua",
-        "Lua config the TUI runs after config.toml.",
-    ),
-    (
         "<workdir>/.kage/config.toml",
         "Project config, merged over the user config. Only the safe keys (ui, keybindings, loop, agents, provider.default_model, plugins.disabled) apply before kage trust and the rest after it, except providers, acp, plugins.registry and the media tables under [tools], which a project never sets.",
     ),
     (
         "~/.config/kage/{plugins,themes,agents,skills,templates}/",
-        "Lua plugins, user themes, agent definitions, skills and prompt templates.",
+        "Plugins, user themes, agent definitions, skills and prompt templates.",
     ),
     (
         "~/.local/share/kage/sessions/",
@@ -1486,7 +1480,6 @@ fn configured_shell(workdir: &std::path::Path) -> Option<String> {
 
 /// One `-p` print-mode run: provider and tool setup, permission gate,
 /// session recording, and the exit code.
-#[expect(clippy::too_many_lines, reason = "one linear print run")]
 fn run_print_mode(cli: Cli) -> ExitCode {
     let Some(prompt) = cli.print else {
         return tui::run_tui(
@@ -1498,7 +1491,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
             cli.no_session,
         );
     };
-    let mut registry = match build_provider_registry() {
+    let registry = match build_provider_registry() {
         Ok(registry) => registry,
         Err(e) => {
             eprintln!("kage: {e}");
@@ -1508,43 +1501,6 @@ fn run_print_mode(cli: Cli) -> ExitCode {
 
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let shell = configured_shell(&workdir);
-    let provisional_model = cli
-        .model
-        .clone()
-        .unwrap_or_else(|| default_model(&registry));
-    let bare_prompt = runtime_env::build_system_prompt(
-        &cli.system,
-        &workdir,
-        &provisional_model,
-        &[],
-        shell.as_deref(),
-    );
-    let plugin_runtime = match plugins_dir() {
-        Ok(dir) => match setup_runtime(
-            &dir,
-            &workdir,
-            &provisional_model,
-            &bare_prompt,
-            &kage_core::environment::Environment::inherit(),
-        ) {
-            Ok(rt) => rt,
-            Err(e) => {
-                eprintln!("kage: {e}");
-                None
-            }
-        },
-        Err(e) => {
-            eprintln!("kage: {e}");
-            None
-        }
-    };
-    if let Some(rt) = plugin_runtime.as_ref() {
-        for id in plugins::merge_plugin_providers(rt, &mut registry) {
-            eprintln!("kage: plugin provider `{id}` shadows the built-in registration");
-        }
-        acp_glue::set_runtime(Some(rt));
-    }
-
     let model = cli.model.unwrap_or_else(|| default_model(&registry));
     if !has_usable_provider(&registry) && registry.resolve(&model).is_err() {
         eprintln!("{NO_CREDENTIALS_MESSAGE}");
@@ -1561,16 +1517,11 @@ fn run_print_mode(cli: Cli) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let skills = load_skills(
-        &workdir,
-        plugin_runtime
-            .as_deref()
-            .map(|rt| rt as &dyn kage_plugin::session_plugins::SessionPlugins),
-    );
+    let skills = load_skills(&workdir, None);
     let system_prompt =
         runtime_env::build_system_prompt(&cli.system, &workdir, &model, &skills, shell.as_deref());
 
-    let Ok((layered, tools, mcp_manager)) = run_tools(&workdir, plugin_runtime.as_deref()) else {
+    let Ok((layered, tools, mcp_manager)) = run_tools(&workdir) else {
         return ExitCode::from(1);
     };
     let cx = print_context(
@@ -1596,7 +1547,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
         None,
         prompt,
         writer,
-        plugin_runtime,
+        None,
         Some(mcp_manager),
         cli.json,
         cli.yolo,
@@ -1891,7 +1842,6 @@ fn model_arg(value: &str) -> Result<String, String> {
 /// `[permissions]` and `[shell]` too.
 fn run_tools(
     workdir: &Path,
-    plugin_runtime: Option<&kage_plugin::PluginRuntime>,
 ) -> Result<
     (
         kage_core::config::Config,
@@ -1908,7 +1858,7 @@ fn run_tools(
         }
     };
     let mut tools = kage_tools::configured_registry(&layered.tools, &layered.shell);
-    let (mcp_manager, mcp_errors) = mcp::spawn_and_register(&mut tools, workdir, plugin_runtime);
+    let (mcp_manager, mcp_errors) = mcp::spawn_and_register(&mut tools, workdir);
     for (server, err) in mcp_errors {
         eprintln!("kage: mcp `{server}`: {err}");
     }

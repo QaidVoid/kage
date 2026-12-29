@@ -2,8 +2,7 @@
 //! footer and the start card, composed from their [`SlotSpec`]s.
 //!
 //! Built-in components render here from frame state and carry their own
-//! spacing. Lua components and span items paint the lines the plugin
-//! runtime retained, so painting never calls Lua. A spec's `sep` goes
+//! spacing. Span items paint as they are. A spec's `sep` goes
 //! between two adjacent items that both produced output, except after
 //! `working`, which is a lead-in indicator followed by one space.
 
@@ -16,7 +15,7 @@ use crate::usage::format_tokens;
 
 /// Styles one slot paints with.
 pub(super) struct Styles {
-    /// Base under Lua component and span items.
+    /// Base under span items.
     pub base: Style,
     /// Built-in component text.
     pub text: Style,
@@ -344,14 +343,6 @@ fn start_lines(spec: &SlotSpec, src: &Sources<'_>, width: usize) -> Vec<(Keep, L
                         Keep::Tip,
                         Line::from(vec![indent(), Span::styled(row, style)]),
                     ));
-                }
-            }
-            SlotItem::Lua(component) => {
-                let base = with_hl(styles.base, component.hl());
-                for line in chrome_lines_to_ratatui(&component.lines(), base) {
-                    let mut spans = vec![indent()];
-                    spans.extend(line.spans);
-                    out.push((Keep::Tip, Line::from(spans)));
                 }
             }
         }
@@ -687,13 +678,6 @@ fn row_spans(
     out
 }
 
-fn with_hl(base: Style, hl: Option<&str>) -> Style {
-    match hl {
-        Some(group) => base.patch(crate::theme::current().group_style(group)),
-        None => base,
-    }
-}
-
 fn push_item(item: &SlotItem, src: &Sources<'_>, styles: &Styles, out: &mut Vec<Span<'static>>) {
     match item {
         SlotItem::Builtin(name) => push_builtin(name, src, styles, out),
@@ -702,11 +686,6 @@ fn push_item(item: &SlotItem, src: &Sources<'_>, styles: &Styles, out: &mut Vec<
                 spans: vec![span.clone()],
             };
             push_line(&line, styles.base, out);
-        }
-        SlotItem::Lua(component) => {
-            if let Some(line) = component.lines().first() {
-                push_line(line, with_hl(styles.base, component.hl()), out);
-            }
         }
     }
 }
@@ -748,10 +727,7 @@ pub(super) fn push_builtin(
             }
         }
         "widgets" => {
-            let texts = status
-                .plugin_widgets
-                .iter()
-                .chain(status.plugin_status.iter().map(|(_, text)| text));
+            let texts = status.plugin_status.iter().map(|(_, text)| text);
             for text in texts.filter(|t| !t.is_empty()) {
                 out.push(Span::styled(format!("{text}  "), styles.text));
             }
@@ -1025,7 +1001,7 @@ mod tests {
             shells: 1,
             ..SessionUsage::default()
         };
-        let widgets = ["w".to_owned()];
+        let labels = [("k".to_owned(), "w".to_owned())];
         let agents = [crate::view::AgentRow {
             session: kage_core::SessionId::new(),
             depth: 1,
@@ -1043,7 +1019,7 @@ mod tests {
             session_id: Some("s"),
             title: Some("t"),
             search_match_count: Some((1, 2)),
-            plugin_widgets: &widgets,
+            plugin_status: &labels,
             hint: Some("g"),
             activity: Some("Working"),
             cwd: Some("/w"),

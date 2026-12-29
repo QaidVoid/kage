@@ -1,11 +1,10 @@
 //! `check-ascii`: enforce the ASCII-only source rule.
 //!
-//! Scans the Rust, Lua, markdown and Stav files under `crates/`,
-//! `xtask/src`, `plugins/` and `man/` for raw non-ASCII bytes. The TUI
+//! Scans the Rust, markdown and Stav files under `crates/`, `xtask/src`
+//! and `man/` for raw non-ASCII bytes. The TUI
 //! renders Unicode glyphs through `\u{...}` escapes, which are ASCII in
 //! source, so this gate bans only literal multibyte characters and
-//! leaves intentional escapes alone. It mirrors the `gen-lua-types
-//! --check` drift gate: CI runs it and a violation fails with the
+//! leaves intentional escapes alone. CI runs it, and a violation fails with the
 //! offending `path:line`.
 
 use std::path::{Path, PathBuf};
@@ -16,7 +15,6 @@ fn scan_roots() -> Vec<PathBuf> {
     vec![
         root.join("crates"),
         root.join("xtask").join("src"),
-        root.join("plugins"),
         root.join("man"),
     ]
 }
@@ -28,7 +26,7 @@ fn skipped(dir: &Path) -> bool {
         .is_some_and(|n| n == "target" || n == "node_modules")
 }
 
-/// Scan every `*.rs`, `*.lua`, `*.md` and `*.stav` under the default
+/// Scan every `*.rs`, `*.md` and `*.stav` under the default
 /// roots and fail on raw non-ASCII bytes.
 ///
 /// # Errors
@@ -39,7 +37,7 @@ pub fn run() -> Result<(), String> {
     run_roots(&scan_roots())
 }
 
-/// Scan every `*.rs`, `*.lua`, `*.md` and `*.stav` under `roots` and
+/// Scan every `*.rs`, `*.md` and `*.stav` under `roots` and
 /// fail on raw non-ASCII bytes.
 ///
 /// # Errors
@@ -62,7 +60,7 @@ pub fn run_roots(roots: &[PathBuf]) -> Result<(), String> {
                 dirs.push(path);
             } else if matches!(
                 path.extension().and_then(|s| s.to_str()),
-                Some("rs" | "lua" | "md" | "stav")
+                Some("rs" | "md" | "stav")
             ) {
                 scan_file(&path, &mut offenders)?;
             }
@@ -107,11 +105,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sub = dir.path().join("plugins");
         std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join("ok.lua"), "local x = 1\n").unwrap();
-        std::fs::write(sub.join("bad.lua"), "local s = \"caf\u{e9}\"\n").unwrap();
+        std::fs::write(sub.join("ok.stav"), "x = 1\n").unwrap();
+        std::fs::write(sub.join("bad.stav"), "s = \"caf\u{e9}\"\n").unwrap();
         let err = super::run_roots(&[dir.path().to_path_buf()]).unwrap_err();
-        assert!(err.contains("bad.lua:1"), "{err}");
-        assert!(!err.contains("ok.lua"), "{err}");
+        assert!(err.contains("bad.stav:1"), "{err}");
+        assert!(!err.contains("ok.stav"), "{err}");
     }
 
     #[test]

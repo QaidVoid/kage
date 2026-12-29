@@ -97,8 +97,7 @@ struct Timer {
 }
 ## A guard denies a host action or tightens its target. Returning
 ## none allows the point. The session guards are veto points whose
-## decision is cancel or patch: `tighten` is the veto's patch half,
-## the same decision as the Lua `{patch = "..."}` answer.
+## decision is cancel or patch: `tighten` is the veto's patch half.
 type GuardEffect = deny(reason: Str) | tighten(target: Str)
 ## A projection turns one block's payload JSON into a JSON wrapper of
 ## width-keyed display-body variants the host paints. Returning

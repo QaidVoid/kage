@@ -16,7 +16,6 @@
 //!   models.dev does not describe; this command only renders it. Run
 //!   by maintainers; `cargo build` itself is offline. `--check`
 //!   re-renders and diffs without writing (the CI drift gate).
-//! * `gen-lua-types`: regenerate `plugins/types/kage.lua`.
 //! * `gen-stav-reference`: regenerate the dormant Stav compiler references.
 //! * `gen-component-prelude`: regenerate the Stav prelude of the built-in
 //!   components, `xtask/fixtures/stav-reference/components.stav`.
@@ -38,7 +37,6 @@ use component_reference::Output;
 
 mod ascii;
 mod component_reference;
-mod luatypes;
 mod stav_reference;
 
 #[derive(Parser, Debug)]
@@ -67,13 +65,6 @@ enum Command {
         /// the Stav paths are dormant.
         #[arg(long, hide = true)]
         stav: bool,
-    },
-    /// Regenerate `plugins/types/kage.lua` from the in-tree spec.
-    GenLuaTypes {
-        /// Do not write; fail if the committed file is out of date
-        /// (the CI drift gate).
-        #[arg(long)]
-        check: bool,
     },
     /// Regenerate the dormant Stav compiler references for developers.
     GenStavReference {
@@ -113,17 +104,6 @@ fn main() -> ExitCode {
             }
             Err(e) => {
                 eprintln!("xtask: refresh-models failed: {e}");
-                ExitCode::from(1)
-            }
-        },
-        Command::GenLuaTypes { check } => match luatypes::run(check) {
-            Ok(path) => {
-                let verb = if check { "up to date" } else { "wrote" };
-                eprintln!("xtask: {verb} {}", path.display());
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("xtask: gen-lua-types failed: {e}");
                 ExitCode::from(1)
             }
         },

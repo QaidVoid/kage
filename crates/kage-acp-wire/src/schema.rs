@@ -97,9 +97,8 @@ pub struct KageClientCapabilities {
     /// [`UnconfiguredTools::Ask`], the editor default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unconfigured_tools: Option<UnconfiguredTools>,
-    /// The client hosts session plugins itself and answers the
-    /// `_kage/plugin/*` reverse requests for the sessions it opens with
-    /// `_meta.kage.plugins = "client"`.
+    /// The client runs package handlers the host asks it to, when both
+    /// sides also negotiate the service for it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plugin_host: bool,
     /// The client can discard provisional message output after a provider retry.
@@ -146,8 +145,7 @@ impl ClientCapabilities {
             .is_some_and(|v| *v != serde_json::Value::Bool(false))
     }
 
-    /// Whether the client hosts session plugins and answers the
-    /// `_kage/plugin/*` reverse requests.
+    /// Whether the client runs package handlers the host asks it to.
     #[must_use]
     pub fn hosts_plugins(&self) -> bool {
         self.meta
@@ -351,10 +349,6 @@ pub struct NewSessionMeta {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewSessionKage {
-    /// Where the session's plugins run. Unset means the host loads
-    /// the project's plugins as always.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugins: Option<PluginsSource>,
     /// How the session treats a background agent's result while it is
     /// idle. Unset keeps the host's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -384,15 +378,6 @@ pub struct NewSessionKage {
     /// one the host cannot run, keeps the host's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-}
-
-/// Where a session's plugins run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginsSource {
-    /// The client that opened the session hosts the plugins: it
-    /// answers the `_kage/plugin/*` reverse requests for them.
-    Client,
 }
 
 /// How a session treats a background agent's result that arrives
@@ -769,8 +754,7 @@ pub struct UiSnapshot {
     pub generation: u64,
     /// Every key mapping, in table order: `{ mode, lhs, rhs, desc?, group?,
     /// owner }`, where `rhs` is `{ kind: "action", name, arg? }`,
-    /// `{ kind: "command", line }`, `{ kind: "lua", id }` or
-    /// `{ kind: "nop" }`.
+    /// `{ kind: "command", line }` or `{ kind: "nop" }`.
     pub keymap: Vec<serde_json::Value>,
     /// The highlight table: `{ base, overrides, theme, transparent }`,
     /// each group `{ fg?, bg?, bold, italic, underline, dim, reverse,
@@ -778,7 +762,7 @@ pub struct UiSnapshot {
     pub highlights: serde_json::Value,
     /// Every engine and UI option by name, with its current value.
     pub options: BTreeMap<String, serde_json::Value>,
-    /// Where each option's value came from: `default`, `toml`, `lua` or
+    /// Where each option's value came from: `default`, `toml` or
     /// `runtime`.
     pub option_sources: BTreeMap<String, String>,
     /// The commands plugins registered or override.
@@ -810,20 +794,6 @@ pub struct UiCommandRequest {
     /// The rest of the command line, its arguments.
     #[serde(default)]
     pub args: String,
-}
-
-/// `_kage/ui/keymap` request params: run a key mapping's Lua handler for
-/// the client.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UiKeymapRequest {
-    /// The project whose plugins run it.
-    pub cwd: String,
-    /// The client's session the mapping runs for, if it has one open.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// The handler id of a mapping whose `rhs` is `{ kind: "lua", id }`.
-    pub id: u64,
 }
 
 /// What a plugin command or key mapping returned, for the client to show.
@@ -1000,238 +970,6 @@ pub struct McpRestartRequest {
     pub session_id: String,
     /// The configured server name.
     pub server: String,
-}
-
-/// `_kage/plugin/tools` request params: the host asks the client that
-/// hosts a session's plugins what the session's plugins register.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginToolsRequest {
-    /// The session whose plugins to describe.
-    pub session_id: String,
-}
-
-/// The `_kage/plugin/tools` result.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginToolsResult {
-    /// Tools the plugins register as their own.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<PluginToolSpec>,
-    /// Tools that replace engine tools of the same name.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub overrides: Vec<PluginToolSpec>,
-    /// In-place renames of engine tools, `from` to `to`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub renames: Vec<PluginToolRename>,
-    /// How many handlers each event has, so the host skips events
-    /// nobody listens to without a round trip.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub handlers: BTreeMap<String, u32>,
-    /// Directories of skills the plugins' `resources_discover` handlers
-    /// reported, which the host lists in the session's system prompt
-    /// like its own.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
-}
-
-/// One tool a client-hosted plugin registers.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginToolSpec {
-    /// Stable tool name, `snake_case`.
-    pub name: String,
-    /// Short, model-readable description.
-    pub description: String,
-    /// JSON Schema of the tool's input.
-    pub schema: serde_json::Value,
-    /// Coarse risk classification, `read`, `write`, `exec` or
-    /// `network`. Unset means `read`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub risk: Option<String>,
-    /// Safe to run beside other calls even when the loop's parallel
-    /// flag is off. Unset means the loop decides. `false` is stricter
-    /// than the unset default: it forces sequential dispatch even when
-    /// the loop's parallel flag is on, which the Lua plugin API cannot
-    /// express.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parallel: Option<bool>,
-}
-
-/// One engine-tool rename a client-hosted plugin asks for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginToolRename {
-    /// The engine tool's name.
-    pub from: String,
-    /// What the plugins call it.
-    pub to: String,
-}
-
-/// `_kage/plugin/call` request params: the host runs one client-hosted
-/// tool call on the client.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginCallRequest {
-    /// The session the call belongs to.
-    pub session_id: String,
-    /// The tool's name, as the client registered it.
-    pub tool: String,
-    /// The call's input, as the model produced it.
-    pub input: serde_json::Value,
-}
-
-/// The `_kage/plugin/call` result: the tool's final output.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginCallResult {
-    /// Whether the tool reported failure.
-    #[serde(default)]
-    pub is_error: bool,
-    /// Stringified output, verbatim into the next assistant turn.
-    #[serde(default)]
-    pub text: String,
-    /// Optional structured detail for richer rendering.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured: Option<serde_json::Value>,
-}
-
-/// `_kage/plugin/hook` request params: a synchronous hook, either a
-/// transform (the result replaces the payload) or a predicate (the
-/// result is its decision).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginHookRequest {
-    /// The session whose plugins to run.
-    pub session_id: String,
-    /// The hook's event name.
-    pub event: String,
-    /// Which dispatch mode the hook runs.
-    pub kind: PluginHookKind,
-    /// The event's payload.
-    pub payload: serde_json::Value,
-}
-
-/// Which dispatch mode a `_kage/plugin/hook` request runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginHookKind {
-    /// Chain the handlers' return values; the reply is the final payload.
-    Transform,
-    /// Short-circuit on the first truthy return; the reply is the
-    /// decision.
-    Predicate,
-}
-
-/// `_kage/plugin/event` request params: an event fired at the client's
-/// plugin handlers. `notify` marks the coalescing kind, where repeated
-/// events may collapse into one.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginEventRequest {
-    /// The session whose plugins to run.
-    pub session_id: String,
-    /// The event name.
-    pub event: String,
-    /// The event's payload.
-    pub payload: serde_json::Value,
-    /// Whether repeats of this event may coalesce.
-    #[serde(default)]
-    pub notify: bool,
-}
-
-/// `_kage/plugin/drain` request params: the host takes one queue of
-/// plugin-supplied work for the session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginDrainRequest {
-    /// The session to serve, absent only for the cross-session
-    /// `SessionOps` queue. A client that hosts one session's plugins
-    /// answers it with that session's own work.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// Which queue to drain.
-    pub queue: PluginDrainQueue,
-}
-
-/// Which queue a `_kage/plugin/drain` request serves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginDrainQueue {
-    /// MCP restarts the plugins asked for.
-    McpRestarts,
-    /// Steering and follow-up messages the plugins queued.
-    Messages,
-    /// Session operations queued without a session. No host sends
-    /// this anymore: the recorder names its session with
-    /// `SessionOpsFor`. A client that answers it keeps compatibility
-    /// with an older host.
-    SessionOps,
-    /// Session operations queued for the request's session, plus those
-    /// queued without a session.
-    SessionOpsFor,
-}
-
-/// The `_kage/plugin/drain` result. Only the field for the requested
-/// queue carries anything.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginDrainResult {
-    /// MCP server names to restart.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub restarts: Vec<String>,
-    /// Messages the plugins queued.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub messages: Vec<PluginPendingMessage>,
-    /// Session operations the plugins queued.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ops: Vec<PluginSessionOp>,
-}
-
-/// One message a client-hosted plugin queued for the host to deliver.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginPendingMessage {
-    /// Raw text the plugin asked the host to deliver.
-    pub text: String,
-    /// Whether the plugin wants the host to wake the loop at once.
-    #[serde(default)]
-    pub trigger_turn: bool,
-    /// Conversation role to deliver it as.
-    pub deliver_as: PluginPendingRole,
-}
-
-/// The role a queued plugin message is delivered as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginPendingRole {
-    /// A synthetic user message.
-    User,
-    /// A synthetic assistant message.
-    Assistant,
-    /// A synthetic system note.
-    System,
-}
-
-/// One session write a client-hosted plugin queued for the host.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-pub enum PluginSessionOp {
-    /// Append a `SessionEntry::Custom` with a plugin-defined kind.
-    AppendCustom {
-        /// Namespaced kind tag (e.g. `"my-plugin:bookmark"`).
-        kind: String,
-        /// Free-form JSON payload.
-        #[serde(default)]
-        data: serde_json::Value,
-    },
-    /// Attach a label to an entry, or clear it with empty text.
-    SetLabel {
-        /// Entry id of the entry being labeled.
-        anchor: String,
-        /// Label text; empty when the plugin asked to clear.
-        text: String,
-    },
 }
 
 /// The `_kage/shell` update: a user shell command's progress, sent to
@@ -1847,21 +1585,6 @@ pub struct ProbeModel {
     /// The effort levels it accepts, when listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
-}
-
-/// `_kage/plugins/install` request params.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginInstallRequest {
-    /// Where the plugin is: an `https://` URL or a path on the agent's
-    /// machine, to one `.lua` file.
-    pub source: String,
-    /// The name to install it as; the source file's stem when omitted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Whether an installed plugin of the same name is replaced.
-    #[serde(default)]
-    pub replace: bool,
 }
 
 /// `_kage/plugins/remove` request params.
@@ -3538,22 +3261,8 @@ mod tests {
             mcp_servers: Vec::new(),
             meta: Some(NewSessionMeta { kage: Some(kage) }),
         };
-        // An empty `_meta.kage` serializes away, so a client that only
-        // names a plugin source keeps the old wire shape.
         roundtrip(
             &kage(NewSessionKage {
-                plugins: Some(PluginsSource::Client),
-                ..NewSessionKage::default()
-            }),
-            serde_json::json!({
-                "cwd": "/proj",
-                "mcpServers": [],
-                "_meta": {"kage": {"plugins": "client"}},
-            }),
-        );
-        roundtrip(
-            &kage(NewSessionKage {
-                plugins: None,
                 background: Some(SessionBackground::Wake),
                 yolo: true,
                 no_record: false,

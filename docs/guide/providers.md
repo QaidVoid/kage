@@ -465,7 +465,7 @@ provider settings actions can fetch a missing list; `kage models refresh`
 is a separate deliberate network refresh. To go back to the snapshot,
 set `auto_refresh = false`, delete the cache and restart kage.
 
-The host owns provider registration, including providers in `init.lua`.
+The host owns provider registration.
 The TUI model picker uses the host's list rather than an independent local
 registry. A reload updates the current default model while preserving a
 startup `-m` choice. An explicitly requested model that is unavailable
@@ -561,8 +561,6 @@ thinking another model produced, so it is left out.
 
 Thinking never goes back as text in the message content: a model
 shown its own reasoning that way starts writing it into its replies.
-Plugin providers that do not set `preserves_thinking` get the history
-without thinking.
 Custom providers of `kind = "anthropic"` or `"gemini"` follow the
 same rules.
 

@@ -58,8 +58,7 @@ You need a working Rust toolchain at version 1.89 or newer. The
 project pins 1.95 in `rust-toolchain.toml`, which rustup installs the
 first time you build. You also need a C compiler: the Xcode
 command-line tools on macOS, the Visual Studio C++ build tools on
-Windows, or a C compiler and `pkg-config` on Linux. Lua 5.4 is
-vendored and built with kage, so no system Lua is needed.
+Windows, or a C compiler and `pkg-config` on Linux.
 
 ```bash
 git clone https://github.com/QaidVoid/kage
@@ -166,9 +165,8 @@ kage completions zsh > ~/.zfunc/_kage
 
 ## first-run setup
 
-`kage init` writes a starter `~/.config/kage/config.toml`, installs
-the Lua type definitions for plugin editing, and offers to save a
-provider credential interactively. `--force` overwrites an existing
+`kage init` writes a starter `~/.config/kage/config.toml` and offers to
+save a provider credential interactively. `--force` overwrites an existing
 config, and `--non-interactive` skips the prompts:
 
 ```bash

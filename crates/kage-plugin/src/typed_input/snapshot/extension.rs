@@ -22,7 +22,6 @@ pub use preview::{
 pub use stav::CancelToken;
 
 const DESCRIPTOR_VERSION: i64 = 1;
-const EXTENSION_API: i64 = 1;
 
 fn signature(kind: Capability) -> Signature {
     let parameter = match kind {
@@ -361,7 +360,7 @@ fn metadata(
     if descriptor.get("descriptor_version") != Some(&Value::Int(DESCRIPTOR_VERSION)) {
         return Err(invalid("descriptor-version"));
     }
-    if descriptor.get("api") != Some(&Value::Int(EXTENSION_API)) {
+    if descriptor.get("api") != Some(&Value::Int(crate::package::API)) {
         return Err(invalid("extension-api"));
     }
     let name = manifest.name;
@@ -395,15 +394,7 @@ fn requests(descriptor: &Value) -> Result<BTreeSet<Capability>, InputError> {
         let Value::Variant { name, .. } = request else {
             return Err(invalid("extension-capability"));
         };
-        let capability = match name.as_str() {
-            "draft_insert" => Capability::DraftInsert,
-            "session_status" => Capability::SessionStatus,
-            "observe_keys" => Capability::ObserveKeys,
-            "hook_events" => Capability::HookEvents,
-            "context" => Capability::Context,
-            "session_write" => Capability::SessionWrite,
-            _ => return Err(invalid("extension-capability")),
-        };
+        let capability = Capability::parse(name).ok_or_else(|| invalid("extension-capability"))?;
         if !capabilities.insert(capability) {
             return Err(invalid("duplicate-capability"));
         }

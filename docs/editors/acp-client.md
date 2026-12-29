@@ -90,47 +90,15 @@ project's `[acp]` table is ignored.
   clients. A client that falls 2 MiB behind fails the session, which
   you can reopen.
 
-## configure from a plugin
-
-Plugins can declare agents at runtime. Plugins *configure* and core
-spawns. Naming a command for the host to spawn is process execution,
-so `kage.acp.add_agent` requires the `exec` capability
-(`[plugins.capabilities] your-plugin = ["exec"]`, then request it at
-load):
-
-```lua
-kage.request_capabilities({ "exec" })
-kage.acp.add_agent({
-  name = "reviewer",
-  command = "my-agent",
-  args = { "--acp" },
-  env = { MY_AGENT_MODE = "review" },
-})
-```
-
-Static `[acp.agents.*]` config wins on a name clash.
-
 ## tool permissions
 
 The upstream agent runs its **own** tool loop. When it wants to run a
 tool it asks kage (`session/request_permission`). kage **never
-auto-approves** another agent's tools. Decide with a plugin policy,
-which requires the `exec` capability because it approves the tools the
-upstream agent runs:
-
-```lua
-kage.request_capabilities({ "exec" })
-kage.on_acp_permission(function(req)
-  -- req carries the upstream tool call; return a boolean.
-  -- This is policy, not UI: it must NOT open a dialog.
-  return false
-end)
-```
-
-Return `true` to allow once, `false` (or no handler at all) to deny.
-A handler that errors or returns a non-boolean also denies. If the agent
-does not offer an option with the requested scope, kage cancels the
-request instead of choosing an option that remembers the decision.
+auto-approves** another agent's tools, so behind an `acp:<name>` model
+it denies every request. If the agent offers no option that denies the
+call once, kage cancels the request instead of choosing an option that
+remembers the decision. An [external session](#external-sessions) asks
+the client instead.
 
 ## v1 limitations
 
@@ -142,9 +110,8 @@ request instead of choosing an option that remembers the decision.
 - kage advertises **no** `fs` / `terminal` client capabilities, so a
   conformant upstream will not ask kage to read/write files or open
   terminals on its behalf. It uses its own.
-- `kage.on_acp_permission` is a synchronous policy callback. An
-  interactive "ask the human" prompt for an upstream tool is not
-  available in v1. The handler must decide programmatically.
+- An interactive "ask the human" prompt for an upstream tool is not
+  available behind an `acp:<name>` model.
 - Every turn starts a **fresh agent process and session**, and only
   the latest user message is forwarded. The upstream has no memory
   of the conversation beyond that message.

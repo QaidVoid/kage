@@ -12,7 +12,7 @@ use kage_acp::acp::{
 };
 use kage_client::wire::{READ_ONLY_NOTICE_KIND, RELEASED_NOTICE_KIND};
 use kage_core::agents::AgentDefs;
-use kage_core::config::{McpServer as McpSpec, PluginsConfig};
+use kage_core::config::McpServer as McpSpec;
 use kage_core::environment::Environment;
 use kage_core::permissions::{PermissionAction, PermissionsConfig, ToolPermissionRules};
 use kage_core::protocol::{HostEvent, McpServerInfo, McpServerStatus, Usage};
@@ -391,7 +391,6 @@ fn serve_on_host(
                     BTreeMap::new(),
                     &Environment::inherit(),
                     None,
-                    None,
                 )
                 .unwrap();
                 if record {
@@ -482,8 +481,7 @@ fn test_host_agents(
     )
 }
 
-/// [`test_host_agents`] whose sessions run with `runtime` as their
-/// plugins, so a session-bound UI attach has a runtime to pin to.
+/// [`test_host_agents`] whose sessions run with `plugins`.
 #[expect(clippy::too_many_arguments, reason = "a flat test fixture")]
 fn test_host_with_plugins(
     provider: Arc<dyn kage_provider::Provider>,
@@ -492,7 +490,7 @@ fn test_host_with_plugins(
     mcp: bool,
     agents: AgentSetup,
     fallback: PermissionAction,
-    runtime: Option<Arc<kage_plugin::PluginRuntime>>,
+    plugins: Option<Arc<dyn kage_plugin::session_plugins::SessionPlugins>>,
     titled: bool,
 ) -> Arc<Host> {
     let registry = Arc::new(ProviderRegistry::new().with(provider));
@@ -504,7 +502,6 @@ fn test_host_with_plugins(
               model: &str,
               servers,
               env: &Environment,
-              plugins: Option<Arc<dyn SessionPlugins>>,
               _client_system: Option<&str>| {
             let agents = Arc::clone(&agents);
             let mut rules = PermissionsConfig::default();
@@ -537,11 +534,7 @@ fn test_host_with_plugins(
                     tools,
                     gate,
                     loop_cfg: LoopConfig::default(),
-                    plugins: plugins.or_else(|| {
-                        runtime.clone().map(|runtime| {
-                            runtime as Arc<dyn kage_plugin::session_plugins::SessionPlugins>
-                        })
-                    }),
+                    plugins: plugins.clone(),
                     mcp,
                     interactive: true,
                     title: true,
@@ -549,7 +542,7 @@ fn test_host_with_plugins(
                     shell: None,
                     agents: Some((*agents).clone()),
                 },
-                runtime.clone(),
+                None,
             ))
         },
     );
@@ -2986,29 +2979,6 @@ fn a_session_load_meta_sets_the_session_up_like_a_new_ones() {
 }
 
 #[test]
-fn a_load_without_the_plugin_host_capability_refuses_client_plugins() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().display().to_string();
-    let session = record(
-        dir.path(),
-        &cwd,
-        "mock/recorded",
-        1,
-        &[message(Role::User, vec![text("hello")], None)],
-    );
-    let h = serve(vec![text_turn("ok")], dir.path(), dir.path());
-    let params = serde_json::json!({
-        "sessionId": session,
-        "cwd": cwd,
-        "mcpServers": [],
-        "_meta": { "kage": { "plugins": "client" } },
-    });
-    let error = h.client.request("session/load", params).unwrap_err();
-    assert_eq!(error.code, -32602);
-    assert!(error.message.contains("pluginHost"), "{}", error.message);
-}
-
-#[test]
 fn session_load_replays_the_whole_transcript_and_restores_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().display().to_string();
@@ -4671,46 +4641,6 @@ fn mcp_prompts_are_commands_that_expand_when_sent_back() {
     let err = h.client.request("session/prompt", params).unwrap_err();
     assert_eq!(err.code, -32602);
     assert_eq!(err.message, "mcp srv:p: missing argument a");
-}
-
-#[test]
-fn installed_plugins_are_the_scripts_and_packages_the_allowlist_marks() {
-    let dir = tempfile::tempdir().unwrap();
-    for file in ["b.lua", "a.lua", "@kage.lua", "notes.txt"] {
-        std::fs::write(dir.path().join(file), "").unwrap();
-    }
-    std::fs::create_dir(dir.path().join("c")).unwrap();
-    std::fs::write(dir.path().join("c/plugin.toml"), "").unwrap();
-    std::fs::create_dir(dir.path().join("data")).unwrap();
-    let all = super::installed_plugins(dir.path(), &PluginsConfig::default());
-    let names: Vec<_> = all.iter().map(|p| (p.name.as_str(), p.enabled)).collect();
-    assert_eq!(names, [("a", true), ("b", true), ("c", true)]);
-    let off_a = PluginsConfig {
-        disabled: vec!["a".to_owned()],
-        ..PluginsConfig::default()
-    };
-    let names: Vec<_> = super::installed_plugins(dir.path(), &off_a)
-        .into_iter()
-        .map(|p| (p.name, p.enabled))
-        .collect();
-    assert_eq!(
-        names,
-        [("a", false), ("b", true), ("c", true)].map(|(n, on)| (n.to_owned(), on))
-    );
-    let only_b = PluginsConfig {
-        enabled: vec!["b".to_owned()],
-        ..PluginsConfig::default()
-    };
-    let names: Vec<_> = super::installed_plugins(dir.path(), &only_b)
-        .into_iter()
-        .map(|p| (p.name, p.enabled))
-        .collect();
-    assert_eq!(
-        names,
-        [("a", false), ("b", true), ("c", false)].map(|(n, on)| (n.to_owned(), on))
-    );
-    let missing = dir.path().join("missing");
-    assert!(super::installed_plugins(&missing, &PluginsConfig::default()).is_empty());
 }
 
 #[test]
@@ -6800,7 +6730,6 @@ fn serve_paused(
                     "mock/m",
                     BTreeMap::new(),
                     &Environment::inherit(),
-                    None,
                     None,
                 )
                 .unwrap();
@@ -8924,7 +8853,7 @@ fn only_a_local_client_sets_the_environment_of_its_sessions() {
     let record = Arc::clone(&seen);
     let registry =
         Arc::new(ProviderRegistry::new().with(Arc::new(MockProvider::sequence(Vec::new()))));
-    let spec: super::host::SpecBuilder = Box::new(move |_, _, _, _, _, env: &Environment, _, _| {
+    let spec: super::host::SpecBuilder = Box::new(move |_, _, _, _, _, env: &Environment, _| {
         let from_client = env
             .vars()
             .iter()
@@ -9529,7 +9458,6 @@ fn a_stale_close_report_spares_a_relaunched_session() {
             BTreeMap::new(),
             &Environment::inherit(),
             None,
-            None,
         )
         .unwrap();
         let settings = super::options::Settings::of(&spec, &host.registry());
@@ -9599,7 +9527,6 @@ fn a_launch_installs_only_after_a_report_is_consumed() {
             BTreeMap::new(),
             &Environment::inherit(),
             None,
-            None,
         )
         .unwrap();
         let settings = super::options::Settings::of(&spec, &host.registry());
@@ -9638,17 +9565,6 @@ fn a_launch_installs_only_after_a_report_is_consumed() {
     until(|| host.workdir(id).is_none());
 }
 
-/// A load that finds content but fails anyway, for the attach-id test.
-fn failing_load(
-    _: &Path,
-    _: &str,
-    _: &str,
-    _: &Environment,
-    _: &kage_plugin::SharedHostLog,
-) -> Option<super::projects::Project> {
-    None
-}
-
 /// An attach whose id is not newer than the newest one this
 /// connection processed is refused, and a failed attach still counts,
 /// so the bar never moves backwards.
@@ -9656,43 +9572,34 @@ fn failing_load(
 fn an_attach_id_that_is_not_newer_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(Vec::new(), dir.path(), dir.path());
-    // A load that finds content but fails anyway, so the first attach
-    // errors after it counted its id.
-    h.host
-        .set_projects_for_test(super::projects::Projects::with_hooks(failing_load, |_| {
-            true
-        }));
     let attach = |id: u64| {
-        h.client.request(
-            "_kage/ui/attach",
-            serde_json::json!({
-                "cwd": dir.path().display().to_string(),
-                "attachId": id,
-            }),
-        )
+        h.client
+            .request(
+                "_kage/ui/attach",
+                serde_json::json!({
+                    "cwd": dir.path().display().to_string(),
+                    "attachId": id,
+                    "sessionId": h.session,
+                }),
+            )
+            .unwrap_err()
+            .message
     };
-    // A failed attach counts its id but must not lower the bar.
-    let spent = attach(2);
-    assert_eq!(spent.unwrap_err().code, -32603);
-    let older = attach(1);
-    assert_eq!(older.unwrap_err().code, -32602);
-    let repeat = attach(2);
-    assert_eq!(repeat.unwrap_err().code, -32602);
+    assert_eq!(attach(2), "the session runs without plugins");
+    assert_eq!(attach(1), "attach id 1 is not newer than 2");
+    assert_eq!(attach(2), "attach id 2 is not newer than 2");
 }
 
-/// A session the host launched with plugins runs the commands and
-/// mappings its own runtime registered; the UI a client attaches to
-/// that session pins to it.
 /// A tool a session's plugin renamed renders as the real tool when
 /// the model calls it under the advertised name.
 #[test]
 fn a_plugin_renamed_tool_renders_as_the_real_one() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("note.txt"), "hi").unwrap();
-    let runtime = Arc::new(kage_plugin::PluginRuntime::builder().build().unwrap());
-    runtime
-        .eval("kage.rename_tool({ from = 'read', to = 'peek' })")
-        .unwrap();
+    let runtime = Arc::new(crate::engine::test_plugins::TestPlugins {
+        renames: vec![("read".to_owned(), "peek".to_owned())],
+        ..Default::default()
+    });
     let mock = MockProvider::sequence(vec![
         tool_turn("call_peek", "peek", serde_json::json!({"path": "note.txt"})),
         text_turn("done"),
@@ -9720,151 +9627,30 @@ fn a_plugin_renamed_tool_renders_as_the_real_one() {
     assert_eq!(call["kind"], "read", "{call}");
 }
 
-#[test]
-fn a_session_bound_attach_pins_its_runtime() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut caps = std::collections::BTreeMap::new();
-    caps.insert("p".to_owned(), Vec::<String>::new());
-    let runtime = Arc::new(
-        kage_plugin::PluginRuntime::builder()
-            .capabilities(caps)
-            .build()
-            .unwrap(),
-    );
-    runtime
-        .eval_plugin(
-            "p",
-            "kage.register_command({ name = 'first', description = 'd', \
-               handler = function() return 'one' end }) \
-             kage.keymap.set('n', '<F1>', function() return 'k1' end)",
-        )
-        .unwrap();
-    let mock = MockProvider::sequence(vec![text_turn("ready")]);
-    let provider = Listed {
-        mock: mock.clone(),
-        input: Modalities::default(),
-    };
-    let host = test_host_with_plugins(
-        Arc::new(provider),
-        dir.path().to_path_buf(),
-        dir.path().to_path_buf(),
-        false,
-        default_agents(),
-        PermissionAction::Allow,
-        Some(Arc::clone(&runtime)),
-        false,
-    );
-    let h = serve_on_host(mock, host, SessionId::new(), dir.path(), false);
-    let cwd = dir.path().display().to_string();
-    let attach = h
-        .client
-        .request(
-            "_kage/ui/attach",
-            serde_json::json!({"cwd": cwd, "attachId": 1, "sessionId": h.session}),
-        )
-        .unwrap_or_else(|e| panic!("attach failed: {e}"));
-    let ui = &attach;
-    assert!(
-        ui["commands"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["name"] == "first"),
-        "{ui}"
-    );
-    assert!(
-        ui["keymap"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["lhs"] == "<F1>"),
-        "{ui}"
-    );
-    let run = h
-        .client
-        .request(
-            "_kage/ui/command",
-            serde_json::json!({"cwd": cwd, "name": "first", "sessionId": h.session}),
-        )
-        .unwrap();
-    assert_eq!(run["text"], "one", "{run}");
-    let key = h
-        .client
-        .request(
-            "_kage/ui/keymap",
-            serde_json::json!({"cwd": cwd, "sessionId": h.session, "id":
-                ui["keymap"].as_array().unwrap().iter().find(|m| m["lhs"] == "<F1>").unwrap()["rhs"]["id"].clone()}),
-        )
-        .unwrap();
-    assert_eq!(key["text"], "k1", "{key}");
-    let missing = h
-        .client
-        .request(
-            "_kage/ui/command",
-            serde_json::json!({"cwd": cwd, "name": "nope", "sessionId": h.session}),
-        )
-        .unwrap_err();
-    assert_eq!(missing.code, -32602);
-}
-
 /// The cwd-based attach follows the same plugin-content gate as a
 /// session open: a project with nothing to load has no runtime to
 /// attach to, and one with content does.
 #[test]
 fn the_cwd_attach_follows_the_plugin_content_gate() {
-    #[expect(clippy::unnecessary_wraps, reason = "the loader's signature")]
-    fn load(
-        _: &Path,
-        _: &str,
-        _: &str,
-        _: &Environment,
-        _: &kage_plugin::SharedHostLog,
-    ) -> Option<super::projects::Project> {
-        let mut caps = std::collections::BTreeMap::new();
-        caps.insert("p".to_owned(), Vec::<String>::new());
-        let runtime = Arc::new(
-            kage_plugin::PluginRuntime::builder()
-                .capabilities(caps)
-                .build()
-                .unwrap(),
-        );
-        runtime
-            .eval_plugin(
-                "p",
-                "kage.register_command({ name = 'first', description = 'd', \
-                   handler = function() return 'one' end })",
-            )
-            .unwrap();
-        Some(super::projects::Project {
-            runtime,
-            options: kage_plugin::SharedOptions::default(),
-        })
-    }
     let attach = |has_content: fn(&Path) -> bool| {
         let dir = tempfile::tempdir().unwrap();
         let h = serve(Vec::new(), dir.path(), dir.path());
         h.host
-            .set_projects_for_test(super::projects::Projects::with_hooks(load, has_content));
-        h.client.request(
+            .set_projects_for_test(super::projects::Projects::with_hooks(
+                |_, _| Arc::default(),
+                has_content,
+            ));
+        let ui = h.client.request(
             "_kage/ui/attach",
             serde_json::json!({
                 "cwd": dir.path().display().to_string(),
                 "attachId": 1,
             }),
-        )
+        );
+        ui.unwrap()["keymap"].as_array().unwrap().is_empty()
     };
-    // Nothing to load answers the empty snapshot it would have served.
-    let empty = attach(|_| false).unwrap();
-    assert_eq!(empty["commands"].as_array().map(Vec::len), Some(0));
-    let ui = attach(|_| true).unwrap();
-    assert!(
-        ui["commands"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["name"] == "first"),
-        "{ui}"
-    );
+    assert!(attach(|_| false));
+    assert!(!attach(|_| true));
 }
 
 #[test]
@@ -9872,29 +9658,23 @@ fn an_attach_to_an_empty_project_stops_the_previous_watcher() {
     static RUNTIME: std::sync::OnceLock<Arc<kage_plugin::PluginRuntime>> =
         std::sync::OnceLock::new();
 
-    fn load(
-        _: &Path,
-        _: &str,
-        _: &str,
-        _: &Environment,
-        _: &kage_plugin::SharedHostLog,
-    ) -> Option<super::projects::Project> {
-        RUNTIME.get().map(|runtime| super::projects::Project {
-            runtime: Arc::clone(runtime),
-            options: kage_plugin::SharedOptions::default(),
-        })
+    fn load(_: &Path, _: &kage_plugin::SharedHostLog) -> Arc<kage_plugin::PluginRuntime> {
+        Arc::clone(RUNTIME.get().unwrap())
     }
 
     fn has_plugin(path: &Path) -> bool {
-        path.join("plugin.lua").is_file()
+        path.join("plugins.marker").is_file()
     }
 
     let sessions = tempfile::tempdir().unwrap();
     let populated = tempfile::tempdir().unwrap();
     let empty = tempfile::tempdir().unwrap();
-    std::fs::write(populated.path().join("plugin.lua"), "").unwrap();
-    let runtime = Arc::new(kage_plugin::PluginRuntime::builder().build().unwrap());
+    std::fs::write(populated.path().join("plugins.marker"), "").unwrap();
+    let runtime = Arc::new(kage_plugin::PluginRuntime::default());
     RUNTIME.set(Arc::clone(&runtime)).unwrap();
+    let set_status = |text: &str| {
+        lock(&runtime.shared_status()).insert("mood".to_owned(), text.to_owned());
+    };
     let h = serve(Vec::new(), sessions.path(), sessions.path());
     h.host
         .set_projects_for_test(super::projects::Projects::with_hooks(load, has_plugin));
@@ -9905,9 +9685,7 @@ fn an_attach_to_an_empty_project_stops_the_previous_watcher() {
         )
     };
     attach(populated.path(), 1).unwrap();
-    runtime
-        .eval("kage.keymap.set('n', '<F1>', function() return 'one' end)")
-        .unwrap();
+    set_status("one");
     let mut seen = false;
     let until = Instant::now() + Duration::from_secs(5);
     while Instant::now() < until {
@@ -9924,9 +9702,7 @@ fn an_attach_to_an_empty_project_stops_the_previous_watcher() {
     assert!(seen, "the first attach's watcher sent no update");
 
     attach(empty.path(), 2).unwrap();
-    runtime
-        .eval("kage.keymap.set('n', '<F2>', function() return 'two' end)")
-        .unwrap();
+    set_status("two");
     let until = Instant::now() + Duration::from_millis(700);
     while Instant::now() < until {
         match h
@@ -10242,282 +10018,6 @@ fn withdrawing_a_pending_prompt_answers_the_requester_alone() {
     }
 }
 
-/// What a scripted plugin-host client answers to `_kage/plugin/tools`:
-/// one tool, and one handler for `message_start`.
-fn client_tools() -> serde_json::Value {
-    serde_json::json!({
-        "tools": [{
-            "name": "echo_client",
-            "description": "Echoes on the client",
-            "schema": { "type": "object", "properties": {} },
-        }],
-        "handlers": { "message_start": 1 },
-    })
-}
-
-/// Initializes as a client that hosts session plugins.
-fn initialize_plugin_host(client: &Peer) {
-    let params = serde_json::json!({
-        "protocolVersion": PROTOCOL_VERSION,
-        "clientCapabilities": { "_meta": { "kage": { "pluginHost": true } } },
-    });
-    client.request("initialize", params).unwrap();
-}
-
-/// What the scripted plugin-host client answered, per method.
-type PluginLog = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
-
-/// Answers the `_kage/plugin/*` reverse requests of a client-hosted
-/// session: `tools` and `call` with the given results, events and
-/// hooks with nothing, drains with empty queues. Everything else is
-/// forwarded to the test, and every answered method lands in the
-/// returned log with its params.
-fn serve_plugin_answers(
-    client: &Peer,
-    inbox: mpsc::Receiver<Inbound>,
-    tools: serde_json::Value,
-    call: serde_json::Value,
-) -> (mpsc::Receiver<Inbound>, PluginLog) {
-    serve_changing_plugin_answers(client, inbox, Arc::new(Mutex::new(tools)), call)
-}
-
-/// [`serve_plugin_answers`] with a snapshot the test can change, as a
-/// client that reloads its plugins.
-fn serve_changing_plugin_answers(
-    client: &Peer,
-    inbox: mpsc::Receiver<Inbound>,
-    tools: Arc<Mutex<serde_json::Value>>,
-    call: serde_json::Value,
-) -> (mpsc::Receiver<Inbound>, PluginLog) {
-    let (tx, rx) = mpsc::channel();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let record = Arc::clone(&seen);
-    let client = client.clone();
-    std::thread::spawn(move || {
-        for msg in inbox {
-            let Inbound::Request { id, method, params } = &msg else {
-                let _ = tx.send(msg);
-                continue;
-            };
-            let answer = match method.as_str() {
-                "_kage/plugin/tools" => Some(lock(&tools).clone()),
-                "_kage/plugin/call" => Some(call.clone()),
-                "_kage/plugin/event" | "_kage/plugin/hook" => Some(serde_json::Value::Null),
-                "_kage/plugin/drain" => Some(serde_json::json!({})),
-                _ => None,
-            };
-            match answer {
-                Some(answer) => {
-                    lock(&record).push((method.clone(), params.clone()));
-                    let _ = client.respond(id, Ok(answer));
-                }
-                None => {
-                    let _ = tx.send(msg);
-                }
-            }
-        }
-    });
-    (rx, seen)
-}
-
-/// A `session/new` that asks for the client to host the session's
-/// plugins.
-fn client_hosted_new_session(client: &Peer, dir: &tempfile::TempDir) -> String {
-    let params = serde_json::json!({
-        "cwd": dir.path().display().to_string(),
-        "mcpServers": [],
-        "_meta": { "kage": { "plugins": "client" } },
-    });
-    let created = client.request("session/new", params).unwrap();
-    created["sessionId"].as_str().unwrap().to_owned()
-}
-
-#[test]
-fn a_client_plugin_ask_without_the_capability_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = serve(vec![text_turn("hi")], dir.path(), dir.path());
-    initialize(&h.client);
-    let params = serde_json::json!({
-        "cwd": dir.path().display().to_string(),
-        "mcpServers": [],
-        "_meta": { "kage": { "plugins": "client" } },
-    });
-    let err = h.client.request("session/new", params).unwrap_err();
-    assert!(err.to_string().contains("pluginHost"), "{err}");
-    let probe = h
-        .client
-        .request("_kage/round_trip", serde_json::Value::Null);
-    assert!(
-        probe.is_err(),
-        "an unknown method is answered with an error"
-    );
-    let asked_plugin = std::iter::from_fn(|| h.inbox.try_recv().ok()).any(|msg| {
-        matches!(
-            msg,
-            Inbound::Request { method, .. } if method.starts_with("_kage/plugin/")
-        )
-    });
-    assert!(
-        !asked_plugin,
-        "no plugin request may reach a client without the capability"
-    );
-}
-
-#[test]
-fn session_new_fails_when_the_client_cannot_list_its_plugin_tools() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = serve(vec![text_turn("hi")], dir.path(), dir.path());
-    initialize_plugin_host(&h.client);
-    let client = h.client.clone();
-    std::thread::spawn(move || {
-        for msg in h.inbox {
-            if let Inbound::Request { id, method, .. } = msg {
-                assert_eq!(method, "_kage/plugin/tools");
-                let _ = client.respond(&id, Err(RpcError::internal("plugin host crashed")));
-            }
-        }
-    });
-    let params = serde_json::json!({
-        "cwd": dir.path().display().to_string(),
-        "mcpServers": [],
-        "_meta": { "kage": { "plugins": "client" } },
-    });
-    let err = h.client.request("session/new", params).unwrap_err();
-    assert!(err.to_string().contains("plugin host crashed"), "{err}");
-}
-
-#[test]
-fn a_client_hosted_tool_runs_on_the_client() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = serve(
-        vec![
-            tool_turn(
-                "call_echo",
-                "echo_client",
-                serde_json::json!({ "text": "ping" }),
-            ),
-            text_turn("done"),
-            text_turn("title"),
-        ],
-        dir.path(),
-        dir.path(),
-    );
-    initialize_plugin_host(&h.client);
-    let (inbox, seen) = serve_plugin_answers(
-        &h.client,
-        h.inbox,
-        client_tools(),
-        serde_json::json!({ "text": "client says hi" }),
-    );
-    let session = client_hosted_new_session(&h.client, &dir);
-    let end = prompt_async(&h.client, &session, "call the client tool");
-    let response = end.recv_timeout(WAIT).unwrap().unwrap();
-    assert_eq!(response["stopReason"], "end_turn");
-    let requests = lock(&seen).clone();
-    let snapshots = requests
-        .iter()
-        .filter(|(m, _)| m.as_str() == "_kage/plugin/tools")
-        .collect::<Vec<_>>();
-    assert_eq!(snapshots.len(), 1, "the snapshot is taken once");
-    assert_eq!(snapshots[0].1["sessionId"], session);
-    let calls = requests
-        .iter()
-        .filter(|(m, _)| m.as_str() == "_kage/plugin/call")
-        .collect::<Vec<_>>();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].1["tool"], "echo_client");
-    assert_eq!(calls[0].1["input"]["text"], "ping");
-    assert_eq!(calls[0].1["sessionId"], session);
-    let updates = drain_quiet(&inbox, &session);
-    assert!(
-        contents_of(&updates, "call_echo")
-            .iter()
-            .any(|text| text.contains("client says hi"))
-    );
-}
-
-/// A client that reloaded its plugins asks the host to read them
-/// again; the session's next run has the tool the reload added.
-#[test]
-fn a_plugin_resync_registers_the_reloaded_tools() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = serve(
-        vec![
-            tool_turn(
-                "call_echo",
-                "echo_client",
-                serde_json::json!({ "text": "ping" }),
-            ),
-            text_turn("done"),
-            text_turn("title"),
-        ],
-        dir.path(),
-        dir.path(),
-    );
-    initialize_plugin_host(&h.client);
-    let tools = Arc::new(Mutex::new(serde_json::json!({})));
-    let (_inbox, seen) = serve_changing_plugin_answers(
-        &h.client,
-        h.inbox,
-        Arc::clone(&tools),
-        serde_json::json!({ "text": "client says hi" }),
-    );
-    let session = client_hosted_new_session(&h.client, &dir);
-    *lock(&tools) = client_tools();
-    h.client
-        .request(
-            "_kage/plugin/resync",
-            serde_json::json!({ "sessionId": session }),
-        )
-        .unwrap();
-    let end = prompt_async(&h.client, &session, "call the client tool");
-    let response = end.recv_timeout(WAIT).unwrap().unwrap();
-    assert_eq!(response["stopReason"], "end_turn");
-    let requests = lock(&seen).clone();
-    let count = |method: &str| requests.iter().filter(|(m, _)| m == method).count();
-    assert_eq!(count("_kage/plugin/tools"), 2, "opened, then resynced");
-    assert_eq!(count("_kage/plugin/call"), 1, "the reloaded tool ran");
-
-    let unknown = h
-        .client
-        .request(
-            "_kage/plugin/resync",
-            serde_json::json!({ "sessionId": "nobody" }),
-        )
-        .unwrap_err();
-    assert_eq!(unknown.code, -32602);
-}
-
-#[test]
-fn client_hosted_hooks_fire_only_for_reported_handlers() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = serve(vec![text_turn("hi")], dir.path(), dir.path());
-    initialize_plugin_host(&h.client);
-    let (_inbox, seen) =
-        serve_plugin_answers(&h.client, h.inbox, client_tools(), serde_json::json!({}));
-    let session = client_hosted_new_session(&h.client, &dir);
-    let end = prompt_async(&h.client, &session, "say hi");
-    let response = end.recv_timeout(WAIT).unwrap().unwrap();
-    assert_eq!(response["stopReason"], "end_turn");
-    let requests = lock(&seen).clone();
-    assert!(
-        !requests
-            .iter()
-            .any(|(m, _)| m.as_str() == "_kage/plugin/call"),
-        "no tool ran"
-    );
-    let events = requests
-        .iter()
-        .filter(|(m, _)| m.as_str() == "_kage/plugin/event")
-        .collect::<Vec<_>>();
-    assert!(!events.is_empty(), "message_start has a handler");
-    assert!(
-        events
-            .iter()
-            .all(|(_, params)| { params["event"] == "message_start" && params["notify"] == false })
-    );
-}
-
 /// A spec the meta settings can apply to, with everything at its
 /// default.
 fn default_spec() -> SessionSpec {
@@ -10548,7 +10048,6 @@ fn default_spec() -> SessionSpec {
 fn session_meta_settings_reach_the_spec() {
     let meta = NewSessionMeta {
         kage: Some(NewSessionKage {
-            plugins: None,
             background: Some(SessionBackground::Wake),
             yolo: true,
             no_record: false,

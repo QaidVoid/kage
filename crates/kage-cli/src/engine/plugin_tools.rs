@@ -18,7 +18,7 @@ pub(super) struct PluginTools {
     cleared: HashMap<String, String>,
 }
 
-/// A `kage.override_tool` that replaced nothing.
+/// A tool override that replaced nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct OverrideMiss {
     /// The tool name the plugin asked to override.
@@ -94,19 +94,23 @@ impl PluginTools {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kage_plugin::PluginRuntime;
+    use crate::engine::test_plugins::{PluginTool, TestPlugins};
 
-    fn runtime(lua: &str) -> PluginRuntime {
-        let rt = PluginRuntime::new().unwrap();
-        rt.eval(lua).unwrap();
-        rt
+    fn renaming(renames: &[(&str, &str)]) -> TestPlugins {
+        TestPlugins {
+            renames: renames
+                .iter()
+                .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
+                .collect(),
+            ..TestPlugins::default()
+        }
     }
 
-    fn tool(name: &str) -> String {
-        format!(
-            "kage.register_tool({{ name = '{name}', description = 'd', \
-             schema = {{ type = 'object' }}, execute = function() return 'x' end }})"
-        )
+    fn overriding(name: &'static str) -> TestPlugins {
+        TestPlugins {
+            overrides: vec![PluginTool::named(name)],
+            ..TestPlugins::default()
+        }
     }
 
     #[test]
@@ -115,11 +119,10 @@ mod tests {
         let builtin_read = Arc::as_ptr(tools.get("read").unwrap()).cast::<()>();
         let mut plugin_tools = PluginTools::default();
 
-        let first = runtime(&format!(
-            "{}\nkage.override_tool({{ name = 'read', description = 'd', \
-             schema = {{ type = 'object' }}, execute = function() return 'x' end }})",
-            tool("old_tool")
-        ));
+        let first = TestPlugins {
+            tools: vec![PluginTool::named("old_tool")],
+            ..overriding("read")
+        };
         assert!(plugin_tools.apply(&mut tools, &first).is_empty());
         assert!(tools.get("old_tool").is_some());
         assert_ne!(
@@ -127,7 +130,10 @@ mod tests {
             builtin_read
         );
 
-        let second = runtime(&tool("new_tool"));
+        let second = TestPlugins {
+            tools: vec![PluginTool::named("new_tool")],
+            ..TestPlugins::default()
+        };
         plugin_tools.apply(&mut tools, &second);
         assert!(tools.get("old_tool").is_none());
         assert!(tools.get("new_tool").is_some());
@@ -142,10 +148,7 @@ mod tests {
         let mut tools = kage_tools::builtin_registry();
         let mut plugin_tools = PluginTools::default();
 
-        let first = runtime(
-            "kage.rename_tool({ from = 'shell', to = 'run_command' })\n\
-             kage.rename_tool({ from = 'web_fetch', to = 'browse' })",
-        );
+        let first = renaming(&[("shell", "run_command"), ("web_fetch", "browse")]);
         assert!(plugin_tools.apply(&mut tools, &first).is_empty());
         let names: Vec<String> = tools
             .list_for_provider()
@@ -157,7 +160,7 @@ mod tests {
         assert!(!names.contains(&"shell".to_owned()), "{names:?}");
 
         // A reload without the shell rename reverts it, keeping the rest.
-        let second = runtime("kage.rename_tool({ from = 'web_fetch', to = 'browse' })");
+        let second = renaming(&[("web_fetch", "browse")]);
         assert!(plugin_tools.apply(&mut tools, &second).is_empty());
         let names: Vec<String> = tools
             .list_for_provider()
@@ -172,7 +175,7 @@ mod tests {
     #[test]
     fn a_rename_of_an_unknown_tool_changes_nothing() {
         let mut tools = kage_tools::builtin_registry();
-        let rt = runtime("kage.rename_tool({ from = 'ghost', to = 'renamed' })");
+        let rt = renaming(&[("ghost", "renamed")]);
         assert!(PluginTools::default().apply(&mut tools, &rt).is_empty());
         assert!(tools.get("renamed").is_none());
     }
@@ -190,10 +193,7 @@ mod tests {
                 ..Default::default()
             }),
         );
-        let rt = runtime(
-            "kage.override_tool({ name = 'shell', description = 'd', \
-             schema = { type = 'object' }, execute = function() return 'x' end })",
-        );
+        let rt = overriding("shell");
         let misses = PluginTools::default().apply(&mut tools, &rt);
         assert_eq!(
             misses,
@@ -207,10 +207,7 @@ mod tests {
     #[test]
     fn overrides_without_a_target_are_reported() {
         let mut tools = ToolRegistry::new();
-        let rt = runtime(
-            "kage.override_tool({ name = 'ghost', description = 'd', \
-             schema = { type = 'object' }, execute = function() return 'x' end })",
-        );
+        let rt = overriding("ghost");
         let misses = PluginTools::default().apply(&mut tools, &rt);
         assert_eq!(
             misses,

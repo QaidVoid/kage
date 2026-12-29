@@ -1,7 +1,7 @@
 //! Highlight groups: named styles with links, shared by the TUI and the
 //! plugin runtime.
 //!
-//! A theme provides the base groups. Lua overrides them or adds its own
+//! A theme provides the base groups. The host can override them or add its own
 //! with [`Highlights::set`]. Switching theme replaces the base and drops
 //! overrides of `Kage*` groups, while other groups persist. Colors stay
 //! strings here and are checked by [`parse_color`]; the TUI turns them

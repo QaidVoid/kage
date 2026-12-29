@@ -415,12 +415,11 @@ asks on the next start.
 | --- | --- |
 | Model | the call's `model`, else the definition's, else `agent_model`, else the parent's current model |
 | Thinking | the call's `thinking`, else the definition's, else `agent_thinking`, else the parent's current level |
-| Tools | the parent's tools narrowed by `tools`, including plugin and MCP tools, plus `agent` while the depth limit allows it |
+| Tools | the parent's tools narrowed by `tools`, including MCP tools, plus `agent` while the depth limit allows it |
 | Permissions | the parent's rules, permission mode and session approvals, shared live (see [permissions](/guide/permissions#agents)) |
 | Asking | it asks you when the parent can ask. Print mode refuses its asks, like the main session's. |
 | Working directory | the parent's, or its own checkout for a [worktree agent](#worktree-agents) |
 | History | only the task prompt |
-| Plugins | plugin tools only. Plugins get no events from agent runs, and their hooks do not run there. |
 | Session file | a file next to the parent's when the parent is recorded |
 
 An agent never gets more permission than its parent. It uses the same
@@ -450,16 +449,8 @@ max_depth = 2
 max_running = 8
 ```
 
-or in `init.lua`:
-
-```lua
-kage.opt.agent_max_depth = 2
-kage.opt.agent_max_running = 8
-```
-
-Both apply when kage starts. `init.lua` only applies to the TUI.
-Print mode and `kage rpc` read the `[agents]` table of your config
-files. With `agent_max_depth = 0` the model sees neither the `agent`
+They apply when kage starts, in the TUI, print mode and `kage rpc`
+alike. With `agent_max_depth = 0` the model sees neither the `agent`
 nor the `swarm` tool. The swarm limits in the table above apply the
 same way, and are described in [swarms](#swarms).
 

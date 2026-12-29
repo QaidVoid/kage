@@ -5,11 +5,9 @@ press `?` on an empty prompt (or run `/help`) for the same reference
 as an overlay.
 
 The TUI supports two editor modes: **modeless** (the default) and
-**vim** (`[ui] editor = "vim"` in `config.toml`, or
-`kage.opt.editor = "vim"` in `init.lua`). Both share the same
-buffer navigation keys. Every key on this page that is not part of
-the editor grammar can be remapped. See
-[remapping keys](#remapping-keys).
+**vim** (`[ui] editor = "vim"` in `config.toml`, or the `editor` row
+of `/settings`). Both share the same buffer navigation keys. See
+[remapping keys](#remapping-keys) for binding keys of your own.
 
 ## buffer navigation (works in both modes)
 
@@ -43,7 +41,7 @@ switch modes or panes.
 in the input. When no paste is collapsed, it toggles the fold.
 
 Terminals that do not send `shift+tab` can run `/plan` instead, or
-rebind `kage.action.TogglePlanMode` to another key.
+bind `action:TogglePlanMode` to another key.
 
 ## vim modes
 
@@ -52,7 +50,7 @@ rebind `kage.action.TogglePlanMode` to another key.
 | `esc`           | Insert, Visual | Return to Normal mode        |
 | `i`             | Normal  | Enter Insert mode                   |
 | `v`             | Normal  | Enter Visual mode                   |
-| `ctrl+w`        | Normal  | Cycle focused pane (input / buffer) |
+| `ctrl+w` / `gw` | Normal  | Cycle focused pane (input / buffer) |
 | `?`             | Normal  | Open the keyboard reference         |
 | `:`             | Normal  | Open the `:` command line           |
 | `ctrl+q`        | any     | Quit                                |
@@ -445,21 +443,37 @@ operators are available for editing the prompt text.
 ## remapping keys
 
 Most keys above are mappings in one keymap table, which kage fills
-from its embedded defaults at startup. Plugins, `config.toml` and
-`init.lua` add to the same table in that order, and the last mapping
-set for a key wins. So `init.lua` beats `config.toml`, which beats
-plugins, which beat the defaults.
+from its built-in defaults at startup. The `[keybindings]` table in
+`config.toml` adds your mappings to it.
 
-`init.lua` is the full interface: modes, key sequences, a leader,
-Lua functions and deleting defaults. See
-[lua config](/guide/lua-config#keymaps). The `[keybindings]` table in
-`config.toml` covers the common case.
+Each mapping belongs to one mode:
 
-The editor grammar is not in the table: vim motions, operators,
-counts, registers, undo and redo, readline edits, `enter`, `esc`,
-history `up` and `down`, `ctrl+o` in insert mode, `ctrl+g` and the
-modeless `/`, `!` and `?` prefixes. A mapping on one of these keys shadows it, but
-cannot remove it.
+| Mode | Where it applies |
+| --- | --- |
+| `n` | vim normal mode, in either pane |
+| `b` | vim normal mode with the conversation pane focused |
+| `i` | vim insert mode and the modeless editor |
+| `v` | visual mode |
+| `g` | every editing state above |
+
+A key is looked up in these modes, and the first match wins:
+
+| Editing state | Modes searched |
+| --- | --- |
+| vim normal, conversation pane | `b`, `n`, `g` |
+| vim normal, input pane | `n`, `g` |
+| vim insert, or modeless | `i`, `g` |
+| visual | `v`, `g` |
+
+Mappings never apply while an overlay is open, such as a picker, a
+dialog, the `:` line, the search line or the approval panel. While the
+completion popup is open, it sees its own keys first.
+
+The editor grammar is not in the table: vim motions, operators, counts,
+registers, undo and redo, readline edits, `enter`, `esc`, history `up`
+and `down`, `ctrl+o` in insert mode, `ctrl+g` and the modeless `/`, `!`
+and `?` prefixes. A mapping on one of these keys shadows it, but cannot
+remove it.
 
 ### `[keybindings]` in config.toml
 
@@ -481,19 +495,48 @@ Mappings go in the `bindings` table, written inline as above or as a
 `[keybindings]`, as older versions of this page showed, is reported as
 an error at startup instead of being dropped.
 
-Every binding maps in mode `g`, which covers every editing state. A
-key is either the chord form (`ctrl+shift+x`, `alt+p`, `f5`) or Vim
-notation (`<C-t>`, `<F2>`, `<leader>s`, `gs`). `<leader>` expands with
-the `leader` value from the same table. A key sequence waits up to
-`timeoutlen` for the next key. Prefer modified keys. A bare letter, or
-a leader that is a letter or punctuation, catches that key while you
-type in the prompt.
+Every binding maps in mode `g`, which covers every editing state and
+is searched last. So a binding replaces a default that is also in mode
+`g`: `ctrl+p`, `ctrl+s`, `ctrl+t`, `ctrl+v`, `f3`, `f4`, `shift+tab`
+and `alt+t`. A default in a narrower mode keeps its key there. A
+binding on `ctrl+x`, for example, runs in vim Normal mode, while
+`ctrl+x` still steers in Insert mode and in the modeless editor. The
+`/keybindings` command shows the mode of every mapping.
 
-The value is a command line, run through the same executor as the
-`:` line, so anything `/` can do is bindable, including `quit`
-and plugin commands. A value starting with `action:` names a built-in
-action instead and is never run as a command. A key or action that
-does not parse is reported inline at startup, never silently dropped.
+Prefer modified keys. A bare letter, or a leader that is a letter or
+punctuation, catches that key while you type in the prompt.
+
+The value is a command line, run through the same executor as the `:`
+line, so anything `/` can do is bindable, including `quit`. A value
+starting with `action:` names a built-in action instead and is never
+run as a command. A key or action that does not parse is reported
+inline at startup, never silently dropped.
+
+#### key notation
+
+A key is written in Vim notation or in chord form:
+
+| Form | Examples |
+| --- | --- |
+| characters, case-sensitive | `gg`, `zM`, `Y`, `?` |
+| Ctrl, Alt, Shift, Super | `<C-l>`, `<M-p>`, `<S-Tab>`, `<D-k>`, `<C-S-x>` |
+| named keys | `<CR>`, `<Esc>`, `<Tab>`, `<BS>`, `<Del>`, `<Space>`, `<Up>`, `<Down>`, `<Left>`, `<Right>`, `<Home>`, `<End>`, `<PageUp>`, `<PageDown>`, `<Insert>`, `<F1>` to `<F12>` |
+| special characters | `<lt>`, `<gt>`, `<Bslash>`, `<Bar>` |
+| the leader | `<leader>m` |
+| chord form, for a single key | `ctrl+shift+x`, `alt+p`, `f5` |
+
+`<C-L>` is the same as `<C-l>`. Add `S-` for Ctrl with Shift.
+`<leader>` expands to the `leader` value from the same table.
+
+A mapping can be several keys long. While the keys typed so far are
+the start of a longer mapping, kage waits for more, and the footer
+shows the pending keys, such as `g ...`. When the keys stop matching,
+the longest mapping they complete fires and the rest are looked up
+again. If none fires, the keys go to the editor in order. A mapping
+that is also the start of a longer one fires after `timeoutlen`
+milliseconds with no further key.
+
+#### actions
 
 These action names work after `action:`:
 
@@ -529,8 +572,8 @@ These action names work after `action:`:
 | misc       | `SteerNow`             | stop the run and send the prompt at once (does nothing while idle) |
 | misc       | `RecallPrompt`         | pull the newest pending prompt back into the editor to edit (does nothing while idle; `up` does this by default) |
 
-Scrolling by a line count needs an argument, so it is only available
-from Lua as `kage.action.scroll(n)`.
+The `Scroll` action that the default scroll keys run needs a line
+count, so `[keybindings]` cannot name it.
 
 `CycleThinkingLevel` steps the thinking level (also `alt+t`),
 visiting only the levels the model accepts. The level a new TUI
@@ -544,24 +587,14 @@ still overrides it per session. See
 
 `ctrl+q` quits and `ctrl+c` escalates (see
 [esc and ctrl+c](#esc-and-ctrl-c)) from anywhere, even a stuck
-overlay. They yield **only** to a mapping from `config.toml` or
-`init.lua` on the same key. Then your mapping wins, and quit stays
-reachable through whatever key you mapped `quit` to. A plugin mapping
-on either key never fires and logs a warning.
+overlay. They yield **only** to a mapping from `config.toml` on the
+same key. Then your mapping wins, and quit stays reachable through
+whatever key you mapped `quit` to.
 
 ### listing mappings
 
 Run `:keybindings` (alias `:keys`) to list the table per mode, with
-each mapping's action or command and its owner (`defaults`, a plugin
-name, `config.toml` or `init.lua`), followed by the editor grammar
+each mapping's action or command and its owner (`defaults` or
+`config.toml`), followed by the editor grammar
 keys and the two hatches. The `?` reference is built from the same
 table: it shows every mapping with a description.
-
-## plugin keybindings
-
-Plugins bind keys with
-[`kage.register_keybinding`](/plugins/api#keybindings), which maps a
-chord in mode `g`, or with `kage.keymap.set`. Plugins load after the
-defaults, so a plugin mapping replaces a default one on the same key.
-`config.toml` and `init.lua` load after plugins, so your mappings
-replace plugin ones. No mapping applies while a modal layer is open.

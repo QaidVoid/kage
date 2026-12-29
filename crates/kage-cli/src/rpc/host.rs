@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
@@ -26,7 +26,7 @@ use kage_plugin::{
 use kage_provider::ProviderRegistry;
 
 use super::options::{Settings, choice};
-use super::projects::{Project, Projects};
+use super::projects::Projects;
 use super::{
     CliAcpAgent,
     live::{AskRef, Live},
@@ -55,7 +55,6 @@ pub(crate) type SpecBuilder = Box<
             &str,
             BTreeMap<String, McpSpec>,
             &Environment,
-            Option<Arc<dyn SessionPlugins>>,
             Option<&str>,
         ) -> Result<(SessionSpec, Option<Arc<kage_plugin::PluginRuntime>>), RpcError>
         + Send
@@ -203,8 +202,7 @@ impl Host {
         yolo: bool,
         sink: SharedHostLog,
     ) -> Result<Arc<Self>, String> {
-        let mut registry = crate::providers::build_provider_registry_with_log(&sink)?;
-        merge_plugin_providers(&mut registry, model_override, system_role, &sink);
+        let registry = crate::providers::build_provider_registry_with_log(&sink)?;
         let default_model =
             model_override.map_or_else(|| crate::default_model(&registry), str::to_owned);
         if crate::has_usable_provider(&registry) {
@@ -234,7 +232,6 @@ impl Host {
                       model: &str,
                       servers,
                       env,
-                      plugins,
                       client_system| {
                     let (spec, runtime) = session_spec(
                         registry,
@@ -245,7 +242,6 @@ impl Host {
                         servers,
                         env,
                         &projects,
-                        plugins,
                         client_system,
                     )?;
                     if yolo {
@@ -296,9 +292,6 @@ impl Host {
     /// open session's directory.
     fn config_files(&self) -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = Config::default_path().into_iter().collect();
-        if let Ok(dir) = crate::config_dir() {
-            files.push(dir.join("init.lua"));
-        }
         for workdir in lock(&self.workdirs).values() {
             let project = Config::project_path(workdir);
             if !files.contains(&project) {
@@ -313,8 +306,7 @@ impl Host {
     /// open session whose configuration changed brings its MCP servers
     /// in line.
     fn config_changed(self: &Arc<Self>, changed: &[PathBuf]) {
-        let user = Config::default_path().is_some_and(|path| changed.contains(&path))
-            || crate::config_dir().is_ok_and(|dir| changed.contains(&dir.join("init.lua")));
+        let user = Config::default_path().is_some_and(|path| changed.contains(&path));
         if user {
             match self.reload_providers() {
                 Ok(()) => {
@@ -336,8 +328,7 @@ impl Host {
             if !user && !changed.contains(&Config::project_path(&workdir)) {
                 continue;
             }
-            let runtime = lock(&self.runtimes).get(&id).cloned();
-            if let Some(servers) = crate::mcp::configured_servers(&workdir, runtime.as_deref()) {
+            if let Some(servers) = crate::mcp::configured_servers(&workdir) {
                 commander.sync_mcp(id, servers);
             }
         }
@@ -469,11 +460,6 @@ impl Host {
         Arc::clone(&self.providers().registry)
     }
 
-    /// The model new sessions use without an explicit choice.
-    pub(super) fn default_model(&self) -> String {
-        self.providers().default_model.clone()
-    }
-
     /// The model choices shared with connection event bridges.
     pub(super) fn shared_models(&self) -> Arc<RwLock<Arc<[SessionConfigSelectOption]>>> {
         Arc::clone(&self.models)
@@ -484,17 +470,11 @@ impl Host {
         Arc::clone(&self.providers().models)
     }
 
-    /// Rebuilds configured and Lua providers without fetching model lists.
+    /// Rebuilds the configured providers without fetching model lists.
     pub(crate) fn reload_providers(&self) -> Result<(), String> {
         let _reloading = lock(&self.reloading);
-        let mut registry = crate::providers::build_provider_registry_with_log(&self.sink)?;
+        let registry = crate::providers::build_provider_registry_with_log(&self.sink)?;
         let model_override = lock(&self.model_override);
-        merge_plugin_providers(
-            &mut registry,
-            model_override.as_deref(),
-            &lock(&self.system_role),
-            &self.sink,
-        );
         let default_model = model_override
             .as_deref()
             .map_or_else(|| crate::default_model(&registry), str::to_owned);
@@ -687,36 +667,10 @@ impl Host {
         }
     }
 
-    /// Records the renames session `id`'s plugins apply after they
-    /// reloaded, over the `[tools.rename]` of its project.
-    pub(super) fn set_plugin_renames(&self, id: SessionId, renames: &[(String, String)]) {
-        let Some(workdir) = self.workdir(id) else {
-            return;
-        };
-        let config = Config::load_layered(&workdir)
-            .map(|config| config.tools.rename)
-            .unwrap_or_default();
-        let aliases = kage_tools::ToolRegistry::new()
-            .with_renames(&config)
-            .alias_map();
-        self.store_aliases(id, aliases, renames);
-    }
-
-    /// The plugin runtime of the project at `workdir`, loading it with the
-    /// default model, the system prompt a session there would start with,
-    /// and `env`, when no session has.
-    pub(super) fn project(&self, workdir: &std::path::Path, env: &Environment) -> Option<Project> {
-        let model = self.default_model();
-        let prompt = || {
-            crate::runtime_env::build_system_prompt(
-                lock(&self.system_role).as_str(),
-                workdir,
-                &model,
-                &[],
-                None,
-            )
-        };
-        self.projects.get()?.get(workdir, &model, &prompt, env)
+    /// The plugin runtime of the project at `workdir`, loading it when no
+    /// session has.
+    pub(super) fn project(&self, workdir: &std::path::Path) -> Option<Arc<PluginRuntime>> {
+        self.projects.get()?.get(workdir)
     }
 
     /// Installs the project registry a test host loads runtimes from.
@@ -741,14 +695,6 @@ impl Host {
     /// Release host entries whose upstream process has terminated.
     pub(super) fn prune_external_sessions(&self) {
         lock(&self.external).retain(|_, session| !session.is_closed());
-    }
-
-    /// Whether the project at `workdir` has anything to load, by the
-    /// same check a runtime load would make.
-    pub(super) fn project_has_content(&self, workdir: &std::path::Path) -> bool {
-        self.projects
-            .get()
-            .is_some_and(|projects| projects.has_content(workdir))
     }
 
     /// A fresh id for a command a request waits on.
@@ -868,34 +814,6 @@ impl Host {
     }
 }
 
-/// Loads the host's Lua providers, including the user's init.lua.
-fn merge_plugin_providers(
-    registry: &mut ProviderRegistry,
-    model_override: Option<&str>,
-    system_role: &str,
-    sink: &SharedHostLog,
-) {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let model = model_override.map_or_else(|| crate::default_model(registry), str::to_owned);
-    let bare = crate::runtime_env::build_system_prompt(system_role, &cwd, &model, &[], None);
-    let Some(project) = Projects::with_log(Arc::clone(sink)).get(
-        &cwd,
-        &model,
-        &|| bare.clone(),
-        &Environment::inherit(),
-    ) else {
-        crate::acp_glue::set_runtime(None);
-        return;
-    };
-    for id in crate::plugins::merge_plugin_providers(&project.runtime, registry) {
-        lock(sink).log(
-            LogLevel::Warn,
-            &format!("plugin provider `{id}` shadows the built-in registration"),
-        );
-    }
-    crate::acp_glue::set_runtime(Some(&project.runtime));
-}
-
 /// The model choices `registry` offers a client.
 fn model_choices(registry: &ProviderRegistry) -> Arc<[SessionConfigSelectOption]> {
     crate::tui::available_model_items(registry, "")
@@ -904,46 +822,15 @@ fn model_choices(registry: &ProviderRegistry) -> Arc<[SessionConfigSelectOption]
         .collect()
 }
 
-/// The project runtime a session opens with, or `None` when the project
-/// has no plugin content or its runtime did not load.
-fn project_runtime(
-    projects: &Projects,
-    workdir: &Path,
-    model: &str,
-    system_role: &str,
-    env: &Environment,
-) -> Option<Project> {
-    let bare = crate::runtime_env::build_system_prompt(system_role, workdir, model, &[], None);
-    projects.get(workdir, model, &|| bare.clone(), env)
-}
-
-/// The loop settings a session runs with and the thinking level init.lua or
-/// a plugin chose, if one did. The project's options start from the config
-/// and then take what init.lua set; with no project, the config's own.
-fn project_options(
-    project: Option<&Project>,
-    config: &Config,
-) -> (LoopConfig, Option<kage_core::ThinkingLevel>) {
-    let Some(project) = project else {
-        // The config's own values, through the option store's
-        // validation, so an out-of-range one keeps its default, like a
-        // session with plugins sees.
-        let (store, _) = kage_core::options::OptionStore::from_config(config);
-        let (loop_cfg, _) = crate::tui::startup_options(&Arc::new(Mutex::new(store)));
-        let loop_cfg = LoopConfig {
-            parallel_tools: false,
-            ..loop_cfg
-        };
-        return (loop_cfg, None);
-    };
-    let (loop_cfg, thinking) = crate::tui::startup_options(&project.options);
-    let from_lua = lock(&project.options).source("thinking_level")
-        == Some(kage_core::options::OptionSource::Lua);
-    let loop_cfg = LoopConfig {
+/// The loop settings `config` gives a session, through the option store's
+/// validation, so an out-of-range one keeps its default.
+fn loop_config(config: &Config) -> LoopConfig {
+    let (store, _) = kage_core::options::OptionStore::from_config(config);
+    let (loop_cfg, _) = crate::tui::startup_options(&Arc::new(Mutex::new(store)));
+    LoopConfig {
         parallel_tools: false,
         ..loop_cfg
-    };
-    (loop_cfg, thinking.filter(|_| from_lua))
+    }
 }
 
 /// Everything an engine session for `cwd` on `model` runs with, including
@@ -963,7 +850,6 @@ fn session_spec(
     servers: BTreeMap<String, McpSpec>,
     env: &Environment,
     projects: &Projects,
-    plugins: Option<Arc<dyn SessionPlugins>>,
     client_system: Option<&str>,
 ) -> Result<(SessionSpec, Option<Arc<PluginRuntime>>), RpcError> {
     let workdir = if cwd.is_empty() {
@@ -978,24 +864,8 @@ fn session_spec(
     // The client's own role replaces the host's; what the host adds to
     // it (skills, context) still follows.
     let system_role = client_system.unwrap_or(system_role);
-    // The connection's own plugins replace the project's: nothing of
-    // the project runtime loads, so its plugin MCP servers and option
-    // stores stay out of a session whose plugins live in the client. A
-    // project without plugin content builds no runtime either: nothing
-    // a session consumes would register in one, so the session runs
-    // without plugins.
-    let project = plugins
-        .is_none()
-        .then(|| project_runtime(projects, &workdir, &model, system_role, env))
-        .flatten();
-    let concrete = project.as_ref().map(|project| Arc::clone(&project.runtime));
-    if let Some(runtime) = &concrete {
-        runtime.set_session_env(id, env.clone());
-    }
-    let session_plugins = plugins.map_or_else(
-        || concrete.clone().map(|rt| rt as Arc<dyn SessionPlugins>),
-        Some,
-    );
+    let runtime = projects.get(&workdir);
+    let session_plugins = runtime.clone().map(|rt| rt as Arc<dyn SessionPlugins>);
     let skills = kage_plugin::Invocation::session(id)
         .scope(|| crate::load_skills_with_log(&workdir, session_plugins.as_deref(), sink));
     let shell = config
@@ -1013,7 +883,7 @@ fn session_spec(
     let tools = kage_tools::configured_registry(&config.tools, &config.shell)
         .with_media_tools_log(&config, sink);
     let aliases = tools.alias_map();
-    let mcp = crate::mcp::unstarted_with(&workdir, concrete.as_deref(), servers, env.clone(), sink);
+    let mcp = crate::mcp::unstarted_with(&workdir, servers, env.clone(), sink);
     let (defs, agent_errors) = crate::agents::load(&workdir);
     for err in agent_errors {
         lock(sink).log(LogLevel::Warn, &err);
@@ -1029,10 +899,7 @@ fn session_spec(
         .map_err(|e| RpcError::internal(format!("shell: {e}")))?;
     let mut cx = AgentContext::new(model.clone(), &system_prompt).with_workdir(&workdir);
     cx.env = env.clone();
-    let (loop_cfg, thinking) = project_options(project.as_ref(), &config);
-    if thinking.is_some() {
-        cx.thinking_level = thinking;
-    }
+    let loop_cfg = loop_config(&config);
     if let Some(window) = crate::runtime_env::context_window_for(registry, &model) {
         cx = cx.with_context_window(window);
     }
@@ -1057,7 +924,7 @@ fn session_spec(
         agents: Some(agents),
         shell: config.shell.program.clone(),
     };
-    Ok((spec, concrete))
+    Ok((spec, runtime))
 }
 
 #[cfg(test)]
@@ -1131,7 +998,6 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(!String::from_utf8_lossy(&output.stdout).contains("lua-print-marker"));
         true
     }
 
@@ -1143,48 +1009,34 @@ mod tests {
             return;
         }
         let config_dir = crate::config_dir().unwrap();
-        let plugins = config_dir.join("plugins");
-        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
         let config_path = config_dir.join("config.toml");
-        std::fs::write(
-            &config_path,
-            "[plugins]\ndisabled = ['skip']\n[loop]\nmax_provider_retries = 100\n\
-             [providers.custom.deepseek]\nbase_url = 'http://127.0.0.1:1/v1'\napi_key_env = ''\n\
-             [[providers.custom.deepseek.models]]\nid = 'local'\n",
-        )
-        .unwrap();
-        std::fs::write(plugins.join("broken.lua"), "error('broken-plugin-marker')").unwrap();
-        std::fs::write(plugins.join("skip.lua"), "error('must-not-run')").unwrap();
-        std::fs::write(
-            config_dir.join("init.lua"),
-            "kage.notify('runtime-load-marker')\nprint('lua-print-marker')\n\
-             kage.register_provider({ id = 'acp', display_name = 'Test', models = {{ id = 'test' }}, \
-             stream = function() return {} end })",
-        ).unwrap();
+        let config = |key: &str| {
+            std::fs::write(
+                &config_path,
+                format!(
+                    "[loop]\nmax_provider_retries = 100\n[keybindings.bindings]\n'<C-g>' = 'action:{key}'\n\
+                     [providers.custom.deepseek]\nbase_url = 'http://127.0.0.1:1/v1'\napi_key_env = ''\n\
+                     [[providers.custom.deepseek.models]]\nid = 'local'\n"
+                ),
+            )
+            .unwrap();
+        };
+        config("no_such_action");
         let log = RecordedLog::default();
-        let host = Host::start_with_log(Some("acp/test"), "test", false, log.sink()).unwrap();
+        let host = Host::start_with_log(Some("deepseek/local"), "test", false, log.sink()).unwrap();
         assert_eq!(log.count("replaces the catalog provider"), 1);
-        assert_eq!(log.count("runtime-load-marker"), 1);
-        assert_eq!(log.count("lua-print-marker"), 1);
-        assert!(log.count("broken-plugin-marker") > 0);
-        assert!(log.count("skip") > 0);
-        assert!(log.count("max_provider_retries") > 0);
-        assert_eq!(log.count("shadows the built-in registration"), 1);
-        host.reload_providers().unwrap();
         host.reload_providers().unwrap();
         assert_eq!(log.count("replaces the catalog provider"), 1);
-        assert_eq!(log.count("runtime-load-marker"), 3);
-        assert_eq!(log.count("shadows the built-in registration"), 3);
         let workdir = std::env::current_dir().unwrap();
         let open = || {
             (host.spec)(
                 &host.registry(),
                 SessionId::new(),
                 workdir.to_str().unwrap(),
-                "acp/test",
+                "deepseek/local",
                 BTreeMap::new(),
                 &Environment::inherit(),
-                None,
                 None,
             )
             .unwrap()
@@ -1195,20 +1047,16 @@ mod tests {
             first.as_ref().unwrap(),
             cached.as_ref().unwrap()
         ));
-        assert_eq!(log.count("runtime-load-marker"), 4);
-        std::fs::write(
-            plugins.join("broken.lua"),
-            "error('changed-broken-plugin-marker')",
-        )
-        .unwrap();
+        assert!(log.count("max_provider_retries") > 0);
+        assert_eq!(log.count("no_such_action"), 1);
+        config("another_action");
         thread::sleep(Duration::from_millis(1100));
         let (_, fresh) = open();
         assert!(!Arc::ptr_eq(
             first.as_ref().unwrap(),
             fresh.as_ref().unwrap()
         ));
-        assert_eq!(log.count("runtime-load-marker"), 5);
-        assert!(log.count("changed-broken-plugin-marker") > 0);
+        assert_eq!(log.count("another_action"), 1);
         std::fs::write(&config_path, "[broken").unwrap();
         host.config_changed(&[config_path]);
         assert!(log.count("providers not reloaded") > 0);
@@ -1216,9 +1064,9 @@ mod tests {
     }
 
     #[test]
-    fn injected_log_covers_missing_credentials_and_runtime_fallback_errors() {
+    fn injected_log_covers_missing_credentials_and_a_broken_config() {
         if isolated_log_test(
-            "rpc::host::tests::injected_log_covers_missing_credentials_and_runtime_fallback_errors",
+            "rpc::host::tests::injected_log_covers_missing_credentials_and_a_broken_config",
         ) {
             return;
         }
@@ -1230,51 +1078,25 @@ mod tests {
         let config_dir = crate::config_dir().unwrap();
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::write(config_dir.join("config.toml"), "[broken").unwrap();
-        std::fs::write(config_dir.join("init.lua"), "error('init-error-marker')").unwrap();
-        std::fs::write(config_dir.join("plugins"), "not a directory").unwrap();
+        std::fs::create_dir_all(config_dir.join("plugins/greet")).unwrap();
         let projects = Projects::with_log(log.sink());
-        let workdir = std::env::current_dir().unwrap();
-        for _ in 0..2 {
-            assert!(
-                projects
-                    .get(&workdir, "acp/test", &String::new, &Environment::inherit())
-                    .is_none()
-            );
-        }
-        assert_eq!(log.count("loading with the defaults"), 2);
-        assert_eq!(log.count("plugin load:"), 2);
-        std::fs::remove_file(config_dir.join("plugins")).unwrap();
-        std::fs::create_dir(config_dir.join("plugins")).unwrap();
-        let project = projects
-            .get(&workdir, "acp/test", &String::new, &Environment::inherit())
-            .unwrap();
-        assert!(Arc::ptr_eq(&project.runtime.sink(), projects.sink()));
-        assert_eq!(log.count("loading with the defaults"), 3);
-        assert!(log.count("init-error-marker") > 0);
-        assert!(
-            lock(&log.0)
-                .iter()
-                .any(|(level, message)| *level == LogLevel::Error
-                    && message.contains("plugin load:"))
-        );
+        let project = projects.get(&std::env::current_dir().unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&project.sink(), projects.sink()));
+        assert_eq!(log.count("loading with the defaults"), 1);
     }
 
     #[test]
     fn an_out_of_range_loop_config_keeps_its_default_without_a_runtime() {
         let mut config = Config::default();
         config.loop_settings.max_provider_retries = 1_000_000;
-        let (loop_cfg, thinking) = project_options(None, &config);
-        assert_eq!(loop_cfg.max_provider_retries, 4);
-        assert_eq!(thinking, None);
+        assert_eq!(loop_config(&config).max_provider_retries, 4);
     }
 
     #[test]
     fn an_in_range_loop_config_reaches_the_session_without_a_runtime() {
         let mut config = Config::default();
         config.loop_settings.max_provider_retries = 7;
-        let (loop_cfg, thinking) = project_options(None, &config);
-        assert_eq!(loop_cfg.max_provider_retries, 7);
-        assert_eq!(thinking, None);
+        assert_eq!(loop_config(&config).max_provider_retries, 7);
     }
 
     #[test]
@@ -1282,8 +1104,7 @@ mod tests {
         for reserve in [0, 24_000, u32::MAX] {
             let mut config = Config::default();
             config.loop_settings.compaction_reserve_tokens = reserve;
-            let (loop_cfg, _) = project_options(None, &config);
-            assert_eq!(loop_cfg.compaction_reserve_tokens, reserve);
+            assert_eq!(loop_config(&config).compaction_reserve_tokens, reserve);
         }
     }
 
@@ -1291,7 +1112,7 @@ mod tests {
     fn host_in(dir: &tempfile::TempDir) -> Arc<Host> {
         let registry =
             Arc::new(ProviderRegistry::new().with(Arc::new(MockProvider::sequence(Vec::new()))));
-        let spec: SpecBuilder = Box::new(|_, id, cwd, _, _, _, _, _| {
+        let spec: SpecBuilder = Box::new(|_, id, cwd, _, _, _, _| {
             Ok((
                 SessionSpec {
                     id,
@@ -1417,7 +1238,6 @@ mod tests {
             BTreeMap::new(),
             &Environment::inherit(),
             None,
-            None,
         )
         .unwrap();
         let settings = Settings::of(&spec, &host.registry());
@@ -1456,7 +1276,6 @@ mod tests {
             "mock/m",
             BTreeMap::new(),
             &Environment::inherit(),
-            None,
             None,
         )
         .unwrap();

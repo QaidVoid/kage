@@ -1448,11 +1448,14 @@ fn the_more_row_and_the_working_hint_name_the_agents_key() {
     let (app, _rx, events) = app_with_events();
     check(app, &events, "ctrl+t");
 
-    let (mut app, _rx, _) = app_with_config(
-        "kage.keymap.del('g', '<C-t>')
-         kage.keymap.set('g', '<M-a>', kage.action.OpenAgents)",
-        &[],
-    );
+    let (mut app, _rx, _) = app_with_keys(&[
+        (kage_core::keymap::Mode::Global, "<C-t>", None),
+        (
+            kage_core::keymap::Mode::Global,
+            "<M-a>",
+            Some(act("OpenAgents")),
+        ),
+    ]);
     let (events, events_rx) = mpsc::channel();
     app.set_engine_events(events_rx);
     check(app, &events, "alt+a");

@@ -51,12 +51,9 @@ impl App {
             sequencer: Sequencer::new(Duration::from_secs(1)),
             #[cfg(target_os = "linux")]
             replay: std::collections::VecDeque::new(),
-            plugin_widgets: Vec::new(),
-            plugin_widget_texts: Vec::new(),
             plugin_texts_refreshed_at: None,
             plugin_texts_width: 0,
             plugin_texts_dirty: false,
-            plugin_redraw: None,
             plugin_status: None,
             plugin_status_cache: Vec::new(),
             draw_snapshot: None,
@@ -72,13 +69,11 @@ impl App {
             highlights_generation: 0,
             options: kage_plugin::SharedOptions::default(),
             option_setter: None,
-            autocomplete_providers: Vec::new(),
             input_completion: None,
             completion_workdir: None,
             branch: None,
             themes_dir: None,
             theme_names_cache: None,
-            terminal_hooks: None,
             slots: None,
             search_line: None,
             search_pattern: None,
@@ -100,7 +95,6 @@ impl App {
             toast_pointer: None,
             toast_mouse_down: None,
             dialog_rx: None,
-            plugin_refresh_rx: None,
             model_choices_rx: None,
             login_runner: None,
             mcp_login_runner: None,
@@ -652,17 +646,11 @@ impl App {
     pub fn set_session_tree_source(&mut self, source: SessionTreeSource) {
         self.session_tree_source = Some(source);
     }
-    /// Wire the shared state of the plugin runtime `rt`: the status-bar
-    /// widgets, the autocomplete providers, the maps behind
-    /// `kage.set_status` and `kage.context_usage()`, the slots
-    /// `kage.compact`, `kage.session.list`, `kage.session.fork` and the
-    /// `session_write` reseat fill, the highlight table, the UI slots,
-    /// the terminal-input hooks, the redraw flags and the keymap.
-    /// Without it plugins can call those APIs but the App never shows or
-    /// acts on the results.
+    /// Wire the shared state of the plugin runtime `rt`: status labels,
+    /// usage, the compaction, fork and switch requests, the session
+    /// list, the highlight table, the UI slots and the keymap. Without
+    /// it the App never shows or acts on what plugins ask for.
     pub fn attach_plugins(&mut self, rt: &kage_plugin::PluginRuntime) {
-        self.set_plugin_widgets(rt.registered_widgets());
-        self.set_plugin_autocomplete(rt.registered_autocomplete_providers());
         self.plugin_status = Some(rt.shared_status());
         self.plugin_usage = Some(rt.shared_usage());
         self.plugin_compact_request = Some(rt.shared_compact_request());
@@ -671,20 +659,10 @@ impl App {
         self.plugin_switch_request = Some(rt.shared_switch_request());
         self.set_highlights(rt.highlights());
         self.set_slots(rt.slots());
-        self.set_plugin_terminal_hooks(rt.shared_terminal_hooks());
-        self.plugin_redraw = Some((rt.redraw_flag(), rt.blocks_flag()));
         self.set_keymap(rt.keymap());
     }
 
-    /// Register the status-bar widgets supplied by plugins. Marks the
-    /// plugin text caches dirty so the next frame renders them at
-    /// once instead of waiting for the refresh tick.
-    pub fn set_plugin_widgets(&mut self, widgets: Vec<Arc<kage_plugin::LuaWidget>>) {
-        self.plugin_widgets = widgets;
-        self.plugin_texts_dirty = true;
-    }
-
-    /// Wire the shared session list `kage.session.list()` reads from.
+    /// Wire the shared session list plugins read from.
     /// Without this, plugins always see an empty list.
     pub fn set_plugin_session_list(&mut self, list: kage_plugin::SharedSessionList) {
         self.plugin_session_list = Some(list);
@@ -692,7 +670,7 @@ impl App {
 
     /// Wire the plugin runtime's highlight table and compile the
     /// palette from it. From then on the palette follows the table:
-    /// theme switches, `kage.api.hl_set` and theme files all land there.
+    /// theme switches and theme files all land there.
     /// Without this the palette stays the default one.
     pub fn set_highlights(&mut self, highlights: kage_plugin::SharedHighlights) {
         self.highlights = Some(highlights);
@@ -700,34 +678,12 @@ impl App {
         self.refresh_highlights();
     }
 
-    /// Wire the slot specs `kage.ui.set_slot`, `set_header` and
-    /// `set_footer` fill. Without this every slot paints its default
+    /// Wire the shared slot specs. Without this every slot paints its default
     /// spec. A native shell keeps its retained slots.
     pub fn set_slots(&mut self, slots: kage_plugin::Slots) {
         if !self.native_shell() {
             self.slots = Some(super::SlotSource::Runtime(slots));
         }
-    }
-
-    /// Wire the autocomplete provider stack from
-    /// `kage.add_autocomplete_provider`. Without this the Lua calls
-    /// still register providers in the runtime but the input never
-    /// queries them. Providers run synchronously inside the plugin
-    /// runtime's Lua mutex on each prompt-input change.
-    pub fn set_plugin_autocomplete(
-        &mut self,
-        providers: Vec<Arc<kage_plugin::LuaAutocompleteProvider>>,
-    ) {
-        self.autocomplete_providers = providers;
-    }
-
-    /// Wire the raw terminal-input hook list from
-    /// `kage.on_terminal_input`. Without this the Lua calls still
-    /// register hooks in the runtime but no key is ever offered to
-    /// them. Hooks run synchronously inside the plugin runtime's Lua
-    /// mutex, before every modal layer, on each keystroke.
-    pub fn set_plugin_terminal_hooks(&mut self, hooks: kage_plugin::RegisteredTerminalHooks) {
-        self.terminal_hooks = Some(hooks);
     }
 
     /// Apply the configured editor model at startup (and live from
@@ -740,8 +696,7 @@ impl App {
     }
 
     /// Set the workdir the built-in `@file` autocomplete lists under.
-    /// Without this the `@file` fallback is disabled; plugin providers
-    /// still function.
+    /// Without this `@file` completion is disabled.
     pub fn set_workdir(&mut self, workdir: std::path::PathBuf) {
         self.completion_workdir = Some(workdir);
     }
@@ -799,19 +754,11 @@ impl App {
     }
 
     /// Wire the channel the worker pushes blocking [`PluginDialog`]
-    /// requests onto. Without this, `kage.ui.select` has nowhere to
+    /// requests onto. Without this, a plugin dialog has nowhere to
     /// surface and the worker's send fails, which it treats as a
     /// cancel (the plugin call returns `nil`).
     pub fn set_plugin_dialog(&mut self, rx: std::sync::mpsc::Receiver<PluginDialog>) {
         self.dialog_rx = Some(rx);
-    }
-
-    /// Wire the channel the worker pushes a fresh [`PluginRefresh`]
-    /// snapshot onto after a plugin hot reload. Without it, a reload
-    /// leaves the `:` palette and status widgets serving the
-    /// pre-reload registration until the app restarts.
-    pub fn set_plugin_refresh(&mut self, rx: std::sync::mpsc::Receiver<PluginRefresh>) {
-        self.plugin_refresh_rx = Some(rx);
     }
 
     /// Wire the host hook `App::run_login_flow` uses to run an

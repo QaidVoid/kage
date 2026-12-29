@@ -86,8 +86,6 @@ pub(crate) enum Routed {
     Command(String),
     /// A checked extension shortcut that requires native invocation.
     Extension { id: String, revision: [u8; 32] },
-    /// A mapping's Lua handler, run by the worker.
-    Lua(u64),
 }
 
 /// When `KAGE_DEBUG_KEYS` is set to a non-empty value, every press is
@@ -298,14 +296,6 @@ pub enum RunRequest {
     /// the gate, updates the modeline state, and fires
     /// `permission_mode_select`.
     SetPermissionMode(Option<kage_core::permissions::PermissionAction>),
-    /// Run the Lua handler of a key mapping. The worker fetches it
-    /// with `PluginRuntime::keymap_handler` and runs it through the
-    /// coroutine bridge (so it may open `kage.ui.*` dialogs), like a
-    /// plugin command.
-    InvokeKeymap {
-        /// Handler id from the mapping's `Rhs::Lua`.
-        id: u64,
-    },
     /// Fork the session file at the given path at its last entry into
     /// a fresh session, without reseating the runtime. Issued by the
     /// `:tree` browser's `f` so any session (not just the active one)
@@ -338,13 +328,7 @@ pub enum RunRequest {
         /// `None` declines.
         answers: Option<Vec<Vec<String>>>,
     },
-    /// A plugin file changed on disk. The worker re-evaluates every
-    /// `.lua` in the plugins directory and toasts the outcome. Chrome
-    /// (`set_header`/`set_footer`), status, autocomplete, terminal
-    /// hooks, and block renderers reattach automatically because they
-    /// live in shared slots the runtime overwrites during load, and
-    /// so does the keymap. Commands arrive through a fresh
-    /// [`PluginRefresh`].
+    /// Read plugins and providers again, from `/reload`.
     ReloadPlugins,
     /// Restart the named MCP server of the main session, from `/mcp
     /// restart` or the `/mcp` picker.
@@ -427,14 +411,11 @@ pub(crate) enum IvySurface {
 
 /// A blocking plugin dialog the worker handed to the App to run.
 ///
-/// A `kage.ui.*` call suspends the plugin coroutine on the worker
-/// thread; the worker forwards this over a channel and parks on the
-/// carried `reply`. The App hosts the matching [`crate::overlay::OverlayWidget`],
-/// then sends the answer back, and the worker resumes the coroutine
-/// with it. `reply` carries `Some(value)` to resume with that JSON
-/// value or `None` to resume with `nil`.
+/// The asker parks on the carried `reply`. The App hosts the matching
+/// [`crate::overlay::OverlayWidget`], then sends the answer back:
+/// `Some(value)` with the JSON answer, or `None` when dismissed.
 pub enum PluginDialog {
-    /// `kage.ui.select`: pick one of `items`.
+    /// Pick one of `items`.
     Select {
         /// Picker title.
         title: String,
@@ -443,7 +424,7 @@ pub enum PluginDialog {
         /// Channel the App answers on.
         reply: std::sync::mpsc::Sender<Option<serde_json::Value>>,
     },
-    /// `kage.ui.confirm`: a yes/no question. Resumes with a boolean
+    /// A yes/no question, answered with a boolean
     /// (cancel counts as `false`).
     Confirm {
         /// Overlay title.
@@ -453,8 +434,7 @@ pub enum PluginDialog {
         /// Channel the App answers on.
         reply: std::sync::mpsc::Sender<Option<serde_json::Value>>,
     },
-    /// `kage.ui.input`: a single-line text prompt. Resumes with the
-    /// entered string, or `nil` on cancel.
+    /// A single-line text prompt, answered with the entered string.
     Input {
         /// Prompt title.
         title: String,
@@ -463,8 +443,7 @@ pub enum PluginDialog {
         /// Channel the App answers on.
         reply: std::sync::mpsc::Sender<Option<serde_json::Value>>,
     },
-    /// `kage.ui.editor`: a multi-line text editor. Resumes with the
-    /// final buffer, or `nil` on cancel.
+    /// A multi-line text editor, answered with the final buffer.
     Editor {
         /// Editor title.
         title: String,
@@ -473,25 +452,6 @@ pub enum PluginDialog {
         /// Channel the App answers on.
         reply: std::sync::mpsc::Sender<Option<serde_json::Value>>,
     },
-}
-
-/// A fresh plugin snapshot the worker pushes to the App after a hot
-/// reload, so the `:` command palette and status-bar widgets track the
-/// reloaded runtime instead of serving the pre-reload registration
-/// until restart. Delivered over the channel wired by
-/// [`App::set_plugin_refresh`].
-pub struct PluginRefresh {
-    /// Plugin commands (regulars then overrides) registered in the
-    /// reloaded runtime.
-    pub commands: Vec<crate::command::PluginCommand>,
-    /// Status-bar widgets registered in the reloaded runtime.
-    pub widgets: Vec<Arc<kage_plugin::LuaWidget>>,
-    /// Autocomplete providers registered in the reloaded runtime.
-    pub autocomplete: Vec<Arc<kage_plugin::LuaAutocompleteProvider>>,
-    /// The full model list for the picker/autocomplete, recomputed
-    /// from the current provider registry (builtin + plugin
-    /// contributions). Empty only when no providers exist.
-    pub models: Vec<crate::picker::PickItem>,
 }
 
 /// A login waiting for the run loop to suspend the terminal: `:login`
@@ -515,26 +475,26 @@ pub(crate) type McpLoginRunner = std::sync::Arc<dyn Fn(&str) -> Result<(), Strin
 pub use kage_core::protocol::PermissionDecision;
 
 /// In-flight dialog bookkeeping: the reply channel plus how to turn an
-/// [`OverlayAction`] outcome into the value the parked coroutine is
-/// resumed with. One variant per `kage.ui.*` dialog kind.
+/// [`OverlayAction`] outcome into the answer. One variant per dialog
+/// kind.
 enum PluginDialogState {
-    /// `kage.ui.select`: the overlay resolves with a stringified item
+    /// The overlay resolves with a stringified item
     /// index; map it back to that item's plugin value.
     Select {
         reply: std::sync::mpsc::Sender<Option<serde_json::Value>>,
         items: Vec<kage_plugin::SelectItem>,
     },
-    /// `kage.ui.confirm`: the overlay resolves with a JSON boolean;
+    /// The overlay resolves with a JSON boolean;
     /// pass it straight through.
     Confirm {
         reply: std::sync::mpsc::Sender<Option<serde_json::Value>>,
     },
-    /// `kage.ui.input`: the overlay resolves with the entered string;
+    /// The overlay resolves with the entered string;
     /// pass it straight through.
     Input {
         reply: std::sync::mpsc::Sender<Option<serde_json::Value>>,
     },
-    /// `kage.ui.editor`: the overlay resolves with the final buffer;
+    /// The overlay resolves with the final buffer;
     /// pass it straight through.
     Editor {
         reply: std::sync::mpsc::Sender<Option<serde_json::Value>>,
@@ -584,7 +544,7 @@ impl PluginDialogState {
 ///
 /// The `bool` argument is `include_all`: `false` restricts the result
 /// to sessions created in the current working directory (the picker
-/// default), `true` returns every session (used by `kage.session.list`
+/// default), `true` returns every session (used by plugins
 /// and `:resume` completion, and by the in-picker "all dirs" toggle).
 pub type SessionLister = Box<dyn Fn(bool) -> Vec<PickItem> + Send + 'static>;
 
@@ -878,7 +838,7 @@ pub struct App {
     /// resolves an alias to its canonical name before dispatch so the
     /// plugin runtime only ever needs to look a command up by name.
     plugin_command_aliases: Vec<(String, String)>,
-    /// Canonical names of `kage.override_command` registrations. These
+    /// Canonical names of command overrides. These
     /// may shadow a built-in and are dispatched ahead of it.
     plugin_command_overrides: Vec<String>,
     /// Synthetic `CommandSpec` entries built from `plugin_commands`
@@ -908,7 +868,7 @@ pub struct App {
     /// like the plugin ones so completion mixes them with builtins.
     skill_specs: Vec<&'static CommandSpec>,
     /// Keymap table shared with the plugin runtime, which fills it
-    /// from `_defaults.lua`, plugins, `config.toml` and `init.lua`.
+    /// from the defaults and `config.toml`.
     /// Keys resolve against it after the modal layers and before the
     /// editor grammar.
     keymap: kage_plugin::SharedKeymap,
@@ -917,59 +877,40 @@ pub struct App {
     /// Unconsumed suffix of a native sequence, in dispatch order.
     #[cfg(target_os = "linux")]
     replay: std::collections::VecDeque<kage_core::keymap::Key>,
-    /// Status-bar widgets supplied by plugins via
-    /// `kage.register_widget`. Each entry's `render(width)` runs on
-    /// the plugin-refresh cadence and the resulting string is painted
-    /// on the right edge of the status bar.
-    plugin_widgets: Vec<Arc<kage_plugin::LuaWidget>>,
-    /// Cache of [`Self::plugin_widgets`] outputs. Lives on the App so
-    /// [`view::StatusCtx`] can borrow it; refreshed on a coarse
-    /// cadence by [`Self::refresh_plugin_widget_texts_if_due`].
-    plugin_widget_texts: Vec<String>,
     /// Last time the plugin text caches were refreshed. Drives the
-    /// coarse refresh cadence for widget `render` calls.
+    /// coarse refresh cadence.
     plugin_texts_refreshed_at: Option<Instant>,
     /// Width the plugin text caches were last rendered at. A width
-    /// change forces an immediate refresh so widgets do not paint at
-    /// a stale width until the next tick.
+    /// change forces an immediate refresh.
     plugin_texts_width: u16,
-    /// Set when plugin widgets are (re)registered; the next frame
-    /// refreshes immediately instead of waiting for the tick.
+    /// Set when plugin text changed; the next frame refreshes
+    /// immediately instead of waiting for the tick.
     plugin_texts_dirty: bool,
-    /// Set by the plugin runtime when retained plugin output changed:
-    /// any output, and block renderer output.
-    plugin_redraw: Option<(
-        Arc<std::sync::atomic::AtomicBool>,
-        Arc<std::sync::atomic::AtomicBool>,
-    )>,
-    /// Transient status entries populated by `kage.set_status` /
-    /// `kage.clear_status`. The plugin-refresh tick snapshots the map
+    /// Transient status entries plugins set. The plugin-refresh tick snapshots the map
     /// into [`Self::plugin_status_cache`].
     plugin_status: Option<kage_plugin::SharedStatus>,
     /// Snapshot of [`Self::plugin_status`] at the last refresh tick.
     /// Owned so the view layer can borrow without holding the plugin
     /// status mutex.
     plugin_status_cache: Vec<(String, String)>,
-    /// JSON view of the live session usage so `kage.context_usage()`
-    /// can return up-to-date numbers. Refreshed on the same coarse
+    /// JSON view of the live session usage plugins can read. Refreshed on the same coarse
     /// tick as the plugin text caches, not per frame.
     plugin_usage: Option<kage_plugin::SharedUsage>,
-    /// Pending compact request flag populated by `kage.compact()`.
+    /// Pending compact request from a plugin.
     /// Drained between event polls; a non-empty `Some` dispatches a
     /// [`RunRequest::CompactNow`] to the worker.
     plugin_compact_request: Option<kage_plugin::SharedCompactRequest>,
-    /// Snapshot of resumable sessions exposed to `kage.session.list`.
+    /// Snapshot of resumable sessions plugins can read.
     /// Refreshed from [`Self::session_lister`] when
     /// [`Self::plugin_sessions_stale`] says a session file changed.
     plugin_session_list: Option<kage_plugin::SharedSessionList>,
     /// Whether a session was written, switched or started since the
     /// plugin session snapshot was taken.
     plugin_sessions_stale: bool,
-    /// Pending fork-request slot populated by `kage.session.fork`.
+    /// Pending fork request from a plugin.
     /// Drained between event polls; the worker performs the fork.
     plugin_fork_request: Option<kage_plugin::SharedForkRequest>,
-    /// Pending reseat slot populated by the `session_write`
-    /// `kage.session.switch` / `fork_to`. Drained between event polls
+    /// Pending reseat request from a plugin. Drained between event polls
     /// and relayed as [`RunRequest::SwitchSession`] to the worker.
     plugin_switch_request: Option<kage_plugin::SharedSwitchRequest>,
     /// Highlight table owned by the plugin runtime. The palette is
@@ -983,16 +924,11 @@ pub struct App {
     /// Route for option sets from commands and dialogs. `None` sets
     /// [`Self::options`] directly.
     option_setter: Option<OptionSetter>,
-    /// Autocomplete providers from `kage.add_autocomplete_provider`,
-    /// in registration order. Consulted in reverse (last registered
-    /// wins) on each prompt-input change; the first provider that
-    /// returns items populates [`Self::input_completion`].
-    autocomplete_providers: Vec<Arc<kage_plugin::LuaAutocompleteProvider>>,
-    /// Open input autocomplete popup, if the active provider returned
-    /// candidates for the current prefix. `None` when closed.
+    /// Open input autocomplete popup, if there are candidates
+    /// for the current prefix. `None` when closed.
     input_completion: Option<InputCompletion>,
     /// Workdir the built-in `@file` completion lists under. `None`
-    /// disables that fallback (plugin providers still work).
+    /// disables it.
     completion_workdir: Option<std::path::PathBuf>,
     /// The git branch of the workdir and when it was read, so the
     /// footer rereads it every few seconds rather than every frame.
@@ -1004,11 +940,6 @@ pub struct App {
     /// Cached names for the completion resolver's theme list, dropped
     /// when the theme directory or the plugin set changes.
     theme_names_cache: Option<Vec<String>>,
-    /// Shared raw terminal-input hooks from `kage.on_terminal_input`.
-    /// Snapshotted per keystroke (so an `off` takes effect at once)
-    /// and offered each key before any modal layer; a truthy return
-    /// consumes the event. `None` until wired.
-    terminal_hooks: Option<kage_plugin::RegisteredTerminalHooks>,
     /// Slot specs from the plugin runtime, snapshotted per frame. Each
     /// frame also reports the width and editor mode back. `None` paints
     /// the default chrome.
@@ -1082,13 +1013,9 @@ pub struct App {
     /// Card that received the press of a pending dismissal gesture.
     toast_mouse_down: Option<u64>,
     /// Channel the worker pushes blocking [`PluginDialog`] requests
-    /// onto (`kage.ui.select`). Drained between event polls; while a
+    /// onto. Drained between event polls; while a
     /// dialog is open the worker thread is parked awaiting the answer.
     dialog_rx: Option<std::sync::mpsc::Receiver<PluginDialog>>,
-    /// Channel the worker pushes a fresh [`PluginRefresh`] snapshot
-    /// onto after a plugin hot reload. Drained between event polls;
-    /// the newest snapshot re-seeds commands and status widgets.
-    plugin_refresh_rx: Option<std::sync::mpsc::Receiver<PluginRefresh>>,
     /// Channel the host pushes a fresh model list onto when the model
     /// lists were refreshed. Drained between event polls; the newest
     /// list replaces [`App::model_choices`].
@@ -1110,7 +1037,7 @@ pub struct App {
     /// session is active yet.
     expected_session_changes: usize,
     /// The overlay hosting the current plugin dialog, if any. A
-    /// trait object so every `kage.ui.*` dialog (picker, confirm,
+    /// trait object so every plugin dialog (picker, confirm,
     /// input, editor) shares one hosting path.
     plugin_overlay: Option<Box<dyn crate::overlay::OverlayWidget>>,
     /// Bookkeeping for the dialog currently in [`Self::plugin_overlay`]:
@@ -1225,40 +1152,6 @@ pub fn mode_label(mode: Mode) -> &'static str {
         Mode::Insert => "insert",
         Mode::Visual => "visual",
     }
-}
-
-/// Build the key descriptor a `kage.on_terminal_input` handler
-/// receives. See `kage_plugin::terminal_input` for the schema.
-fn key_event_to_json(key: ratatui::crossterm::event::KeyEvent) -> serde_json::Value {
-    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-    let mods = key.modifiers;
-    let (code, ch): (String, Option<String>) = match key.code {
-        KeyCode::Char(c) => ("char".to_owned(), Some(c.to_string())),
-        KeyCode::F(n) => (format!("f{n}"), None),
-        KeyCode::Enter => ("enter".to_owned(), None),
-        KeyCode::Esc => ("esc".to_owned(), None),
-        KeyCode::Tab => ("tab".to_owned(), None),
-        KeyCode::BackTab => ("backtab".to_owned(), None),
-        KeyCode::Backspace => ("backspace".to_owned(), None),
-        KeyCode::Up => ("up".to_owned(), None),
-        KeyCode::Down => ("down".to_owned(), None),
-        KeyCode::Left => ("left".to_owned(), None),
-        KeyCode::Right => ("right".to_owned(), None),
-        KeyCode::Home => ("home".to_owned(), None),
-        KeyCode::End => ("end".to_owned(), None),
-        KeyCode::PageUp => ("pageup".to_owned(), None),
-        KeyCode::PageDown => ("pagedown".to_owned(), None),
-        KeyCode::Delete => ("delete".to_owned(), None),
-        KeyCode::Insert => ("insert".to_owned(), None),
-        _ => ("other".to_owned(), None),
-    };
-    serde_json::json!({
-        "code": code,
-        "char": ch,
-        "ctrl": mods.contains(KeyModifiers::CONTROL),
-        "alt": mods.contains(KeyModifiers::ALT),
-        "shift": mods.contains(KeyModifiers::SHIFT),
-    })
 }
 
 #[cfg(test)]

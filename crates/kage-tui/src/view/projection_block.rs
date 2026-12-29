@@ -25,7 +25,6 @@ use ratatui::text::Line;
 
 use super::display::DisplayBlockWidget;
 use super::mark_emphasis;
-use super::plugin_block::block_payload;
 use super::registry::{BlockFactory, builtin_widget_for};
 use super::widget::{BlockWidget, RenderCtx};
 use crate::buffer::Block;
@@ -79,7 +78,7 @@ impl ProjectionBlockWidget {
     }
 
     /// The dim placeholder a custom kind paints while its frame is
-    /// still pending, exactly as the Lua bridge does.
+    /// still pending.
     fn pending_lines(&self, width: u16, ctx: &RenderCtx<'_>) -> Vec<Line<'static>> {
         if let Some(fallback) = &self.fallback {
             return fallback.lines(width, ctx);
@@ -139,6 +138,66 @@ impl BlockWidget for ProjectionBlockWidget {
             width,
             ctx.emphasis,
         )
+    }
+}
+
+/// Serialize a block into the JSON payload a projection sees.
+/// Always carries `kind`; per-variant fields let a builtin override
+/// (e.g. `assistant`) read the same data the built-in widget would.
+/// `width` is injected per-frame by the widget, not here.
+fn block_payload(block: &Block) -> serde_json::Value {
+    match block {
+        Block::User { text } => serde_json::json!({ "kind": "user", "text": text }),
+        Block::Assistant { text, live } => {
+            serde_json::json!({ "kind": "assistant", "text": text, "live": live })
+        }
+        Block::Thinking {
+            text, folded, live, ..
+        } => serde_json::json!({
+            "kind": "thinking", "text": text, "folded": folded, "live": live,
+        }),
+        Block::ToolCall {
+            call_id,
+            name,
+            input_summary,
+            input_pretty,
+            folded,
+            phase,
+            progress,
+            ..
+        } => serde_json::json!({
+            "kind": "tool_call", "call_id": call_id, "name": name,
+            "input_summary": input_summary, "input_pretty": input_pretty,
+            "folded": folded, "phase": phase_name(*phase), "progress": progress,
+        }),
+        Block::ToolResult {
+            name,
+            output,
+            is_error,
+            folded,
+            duration_ms,
+            ..
+        } => serde_json::json!({
+            "kind": "tool_result", "name": name, "output": output,
+            "is_error": is_error, "folded": folded, "duration_ms": duration_ms,
+        }),
+        Block::Custom { kind, text, folded } => serde_json::json!({
+            "kind": kind, "text": text, "folded": folded,
+        }),
+    }
+}
+
+fn phase_name(phase: super::tool_view::ToolPhase) -> &'static str {
+    match phase {
+        super::tool_view::ToolPhase::Streaming => "streaming",
+        super::tool_view::ToolPhase::Queued => "queued",
+        super::tool_view::ToolPhase::Waiting => "waiting",
+        super::tool_view::ToolPhase::Approved => "approved",
+        super::tool_view::ToolPhase::Running => "running",
+        super::tool_view::ToolPhase::Done => "done",
+        super::tool_view::ToolPhase::Failed => "failed",
+        super::tool_view::ToolPhase::Denied => "denied",
+        super::tool_view::ToolPhase::Interrupted => "interrupted",
     }
 }
 

@@ -28,7 +28,7 @@ pub use crate::agent_peer::AgentPeer;
 use kage_core::CancelFlag;
 use kage_jsonrpc::{CancelNotice, Inbound, RpcError, connect_with};
 
-use crate::acp::{UiAttachRequest, UiCommandRequest, UiKeymapRequest, UiOutput, UiSnapshot};
+use crate::acp::{UiAttachRequest, UiCommandRequest, UiOutput, UiSnapshot};
 
 use crate::acp::{
     AuthSetRequest, CloseSessionRequest, CloseSessionResponse, ConfigGetRequest, ConfigGetResult,
@@ -37,10 +37,10 @@ use crate::acp::{
     InitializeResponse, KageMeta, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
     LoadSessionResponse, McpRestartRequest, MediaReadRequest, MediaReadResponse, ModelsResponse,
     NewSessionRequest, NewSessionResponse, OptionSetRequest, OptionsResponse, PermissionOption,
-    PermissionOptionKind, PermissionOutcome, PlanReview, PluginInstallRequest, PluginRemoveRequest,
-    PromptRequest, PromptResponse, PromptWithdrawn, QuestionMeta, QuestionPrompt,
-    RegistryInstallRequest, RegistryInstallResult, RegistrySearchRequest, RegistrySearchResult,
-    RequestMeta, RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult,
+    PermissionOptionKind, PermissionOutcome, PlanReview, PluginRemoveRequest, PromptRequest,
+    PromptResponse, PromptWithdrawn, QuestionMeta, QuestionPrompt, RegistryInstallRequest,
+    RegistryInstallResult, RegistrySearchRequest, RegistrySearchResult, RequestMeta,
+    RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult,
     ResumeSessionRequest, ResumeSessionResponse, SessionExportResponse, SessionForkRequest,
     SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse, SessionNotification,
     SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
@@ -766,16 +766,6 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::method_not_found("_kage/ui/command"))
     }
 
-    /// Run a key mapping's Lua handler for the client
-    /// (`_kage/ui/keymap`), dialogs included. The default rejects.
-    ///
-    /// # Errors
-    ///
-    /// Returns an [`RpcError`] if no mapping has the handler.
-    fn ui_keymap(&self, _req: UiKeymapRequest) -> Result<UiOutput, RpcError> {
-        Err(RpcError::method_not_found("_kage/ui/keymap"))
-    }
-
     /// Delete a recorded session no client has open
     /// (`_kage/session/delete`). The default rejects.
     ///
@@ -866,18 +856,6 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::method_not_found("_kage/providers/reload"))
     }
 
-    /// Asks the client again what the session's plugins register
-    /// (`_kage/plugin/resync`), after it reloaded the plugins it hosts,
-    /// so the session's next run uses their tools. The default rejects.
-    ///
-    /// # Errors
-    ///
-    /// Returns an [`RpcError`] if this client hosts no plugins for the
-    /// session or does not answer.
-    fn plugins_resync(&self, _req: SessionRequest) -> Result<serde_json::Value, RpcError> {
-        Err(RpcError::method_not_found("_kage/plugin/resync"))
-    }
-
     /// Lists the providers of a directory in the models.dev `api.json`
     /// shape (`_kage/providers/directory`), fetched by the agent. The
     /// default rejects.
@@ -910,17 +888,6 @@ pub trait Agent: Send + Sync + 'static {
     /// Returns an [`RpcError`] if the themes cannot be listed.
     fn themes(&self, _req: ThemesRequest) -> Result<ThemesResult, RpcError> {
         Err(RpcError::method_not_found("_kage/themes"))
-    }
-
-    /// Installs a plugin file into the plugin directory
-    /// (`_kage/plugins/install`). The default rejects.
-    ///
-    /// # Errors
-    ///
-    /// Returns an [`RpcError`] if the source cannot be read, is not a
-    /// Lua plugin, or the plugin directory cannot be written.
-    fn plugin_install(&self, _req: PluginInstallRequest) -> Result<serde_json::Value, RpcError> {
-        Err(RpcError::method_not_found("_kage/plugins/install"))
     }
 
     /// Removes a plugin file from the plugin directory
@@ -1580,10 +1547,6 @@ fn handle_kage_request<A: Agent>(
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/providers/reload" => spawn_op(peer, agent, id, Agent::providers_reload),
-        "_kage/plugin/resync" => match parse::<SessionRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.plugins_resync(req)),
-            Err(e) => return parse_failed(peer, &id, e),
-        },
         "_kage/folders" => match parse::<FoldersRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| a.folders(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
@@ -1596,10 +1559,6 @@ fn handle_kage_request<A: Agent>(
             Ok(req) => spawn_op(peer, agent, id, move |a| {
                 a.providers_directory(req).and_then(encode)
             }),
-            Err(e) => return parse_failed(peer, &id, e),
-        },
-        "_kage/plugins/install" => match parse::<PluginInstallRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.plugin_install(req)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/plugins/remove" => match parse::<PluginRemoveRequest>(params) {
@@ -1700,10 +1659,6 @@ fn handle_session_request<A: Agent>(
         },
         "_kage/ui/command" => match parse::<UiCommandRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| a.ui_command(req).and_then(encode)),
-            Err(e) => return parse_failed(peer, &id, e),
-        },
-        "_kage/ui/keymap" => match parse::<UiKeymapRequest>(params) {
-            Ok(req) => spawn_op(peer, agent, id, move |a| a.ui_keymap(req).and_then(encode)),
             Err(e) => return parse_failed(peer, &id, e),
         },
         other => {

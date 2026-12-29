@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use kage_plugin::AutocompleteItem;
+use crate::overlay::completion::AutocompleteItem;
 
 use crate::picker::PickItem;
 

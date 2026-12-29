@@ -13,7 +13,7 @@ kage-provider  kage-session  kage-tools               (depend on core)
 kage-mcp        (core + jsonrpc + tools)
 kage-acp        (core + jsonrpc + provider + acp-wire)
 kage-client     (core + acp-wire)
-kage-plugin     (core + provider + tools)
+kage-plugin     (core + tools)
 kage-kura       (core + plugin + tools)
 kage-loop       (core + provider + tools)
 kage-remote     (core + tungstenite)
@@ -40,7 +40,7 @@ talks to it over ACP instead.
 | `kage-acp`       | ACP agent (editors drive kage) and ACP client (kage drives another agent as a provider) |
 | `kage-acp-wire`  | The ACP wire schema: serde-only, wasm-clean types (protocol version 1) shared by the agent, the serve host and the browser client |
 | `kage-client`    | The sans-IO client side of ACP: frames in mirrored into a renderable state, commands out as frames, over any transport |
-| `kage-plugin`    | Lua runtime, sandbox, host API surface, embedded stdlib and defaults, `init.lua` loading, package discovery and manifests |
+| `kage-plugin`    | The state packages and the host share (command, key and hook registries, keymap, options, highlights, slots), package discovery, and the checked Stav readers |
 | `kage-kura`      | The plugin registry client: the cached index, verified installs into the plugins directory, `kura.lock` |
 | `kage-remote`    | The ACP WebSocket transport: request-head parsing and token authorization, the bearer token file, and the frame-to-line pipe that turns one accepted TCP stream into the reader and writer pair the agent serving loop consumes |
 | `kage-tui`       | The interactive TUI, modal input, block renderer    |
@@ -56,7 +56,7 @@ edition prevents replacement.
 
 `kage-plugin` also has checked readers for Stav settings, themes and
 packages. They are built for Linux only and are not active. kage starts
-from `config.toml` and `init.lua` and does not read the files below. Each
+from `config.toml` and does not read the files below. Each
 role has one fixed name, and no other name is tried:
 
 | file                       | role                                                 |
@@ -85,9 +85,13 @@ manifest with the package `name` and `version`. The name must match
 `[a-z][a-z0-9-]{0,63}` and the directory name, and any entry in `deps`
 is an error. `kage.plugin.stav` holds `descriptor_version`, `api` and
 `capabilities`, with optional `description`, `authors`, `license`,
-`homepage`, `repository` and `tags`. `init.stav` is the entry. An
-approval covers the bytes of all three files and of the modules that
-the entry imports.
+`homepage`, `repository` and `tags`. Further optional fields declare the
+commands, key bindings, key observers, hooks, events, resource
+directories, settings and projections the package contributes. A
+settings field names its kind: `bool`, `int`, `float`, `string` or
+`choice`, and a `choice` lists the values it takes. `init.stav` is the
+entry, which holds the handlers. An approval covers the bytes of all
+three files and of the modules that the entry imports.
 
 The native data document API in `kage-plugin` also supports rebuildable
 caches. Reads leave invalid data in place. A successful refresh can
@@ -297,8 +301,7 @@ editor's command list.
 In-flight tool calls hold the old connection, so a busy session keeps
 the name until its next run starts, and an idle session restarts at
 once. The engine path sends it from `/mcp restart`, from the picker and
-after a login, including from the TUI over ACP. `kage.mcp.restart` from Lua
-joins the same list at run start.
+after a login, including from the TUI over ACP.
 
 **MCP work off the dispatcher.** The dispatcher never waits on an MCP
 server. A session's manager starts with its servers not spawned yet
@@ -375,16 +378,11 @@ the TUI against a `kage rpc` child of the same binary instead, and
 `KAGE_RPC_BIN` names another program to run as that child. Neither is
 a supported way to run kage.
 
-The TUI loads the user's plugins itself. At initialize it announces
-`plugin_host`, and the sessions it opens carry
-`_meta.kage.plugins = "client"`, so the agent asks the TUI for the
-plugin tools, hooks and events with `_kage/plugin/*` requests. A worker
-thread answers them in order, so the pump keeps serving the App while
-a Lua tool runs, and `Esc` cancels the running tool. A resumed or
-loaded session carries the same `_meta.kage` a new one does, so its
-settings and the TUI's plugin hosting survive the switch. A hosted
-plugin MCP server that sets `disabled_tools` or `oauth` is started by
-the agent without them, and the TUI warns when it sends one.
+Plugins run in the host. The TUI asks it for the key table, highlights,
+options and status lines of a project with `_kage/ui/attach`, and runs a
+plugin command there with `_kage/ui/command`. A resumed or loaded
+session carries the same `_meta.kage` a new one does, so its settings
+survive the switch.
 
 Native sessions expose shell, undo, rewind, fork, clone, delete, plugin
 reload, provider reload and MCP restart operations over ACP. The TUI
@@ -394,8 +392,7 @@ newest produced image or audio from the full recording through
 `_kage/image/save` on the host. External agents own their history and
 files, so the native engine operations do not apply to their sessions.
 
-The host loads `init.lua` provider registrations, and its model list is
-authoritative for the TUI picker.
+The host's model list is authoritative for the TUI picker.
 
 An attachment kept in the session's blob store cannot ride the link and
 is dropped with a warning.
@@ -505,8 +502,7 @@ every `kage rpc` of one user shares one engine. See
 - **Session environment.** A connection on the local socket may send
   its environment. `AgentContext::env` carries it, never persisted, to
   every `ToolContext`, the stdio MCP spawns and restarts of the
-  session's `McpManager`, its plugin runtime's `kage.exec` and
-  `kage.env`, worktree VCS commands, every agent the session spawns,
+  session's `McpManager`, worktree VCS commands, every agent the session spawns,
   and each `StreamRequest`, whose `workdir` and `env` start the agent
   behind an `acp:` model. A connection that
   sends none, and every `kage serve` connection, runs with the host's
@@ -526,7 +522,7 @@ agent runner thread: kage-loop run()
    v <- provider streams events
    v
 each loop event:
-   -> Lua plugin events ("turn_start", "message_update", ...)
+   -> plugin events ("turn_start", "message_update", ...)
    -> session recorder appends JSONL
    -> event bus: ACP session/update chunks, or print output
    v
@@ -583,58 +579,34 @@ and a blob that has gone missing reads as unavailable media rather
 than failing the session. Older files with inline base64 load
 unchanged.
 
-## the Lua layer
+## the plugin layer
 
-Lua is kage's configuration and extension layer. From the top down:
+`PluginRuntime` in `kage-plugin` holds what packages contribute and
+what the host shares with them: the command, key and hook registries,
+the keymap, the options, the highlight table, the slots, and the queues
+a session drains between turns. It runs no package code itself, and no
+session loads a package yet (see
+[host-written Stav documents](#host-written-stav-documents)).
 
-```text
-~/.config/kage/init.lua, lua/**   trusted user config, all capabilities
-plugins/*.lua (sorted by name)    sandboxed, capabilities on request
-kage.* stdlib (embedded Lua)      kage.on, kage.keymap, kage.ui.set_slot, aliases
-_defaults.lua (embedded Lua)      default keymaps and slot specs
-kage.api.* (Rust primitives)      autocmds, options, keymaps, highlights, slots
-kage-core registries              Keymap, OptionStore, Highlights (plain data)
-Rust renderers and components     kage-tui
-```
+The keymap starts with the built-in keys from one table in
+`kage-plugin`, and `[keybindings]` from `config.toml` maps over them.
+The options start from the merged configuration, and the theme they
+name gives the base highlight groups. The slots hold the built-in
+layout of the header, the working row, the input rule, the footer and
+the start card.
 
-`kage-plugin` builds one `PluginRuntime` per process. A single owner
-thread holds the Lua state. Everything else (tools, event dispatch,
-commands, key handlers, option changes from the TUI) sends it jobs
-and waits for the reply, so calls never interleave. Between jobs the
-same thread runs `kage.schedule`, `kage.defer` and `kage.timer`
-callbacks from a deadline heap. A long Lua tool or provider occupies
-the thread until it finishes.
-
-The TUI loads, in order: `_defaults.lua`, the plugins sorted by file
-name, `[keybindings]` from `config.toml`, then `init.lua`, and fires
-`color_scheme` once. Each layer overrides the ones before it. A host
-(`kage rpc` and `kage serve`) loads the same layers once per project,
-keyed by the canonical workdir, and every session in that project
-shares that runtime. A project with no plugin content, nothing under
-the plugins directory and no user `init.lua` or `lua/` modules, loads
-none for its sessions. Each piece of Lua work carries the session it
-runs for (`kage_plugin::Invocation`), so `kage.exec` and `kage.env`
-use that session's environment and its queued session writes reach its
-own file. A project runtime no session has held for a minute is
-dropped on the shared host's next tick, or elsewhere when a session
-opens. Print mode loads `_defaults.lua` and the plugins, never
-`init.lua`. Each file evaluates in its own environment with private
-copies of the shared `kage` tables, so no plugin can change another's
-view or reach the trusted user environment.
+A host builds this state per project, keyed by the canonical workdir,
+the model and the system prompt, and the sessions that share a key
+share it. A project runtime no session has held for a minute is dropped
+on the shared host's next tick, or elsewhere when a session opens. Each
+queued session write and message carries the session it belongs to
+(`kage_plugin::Invocation`), so it reaches that session's own file.
 
 The keymap table, the option store and the highlight table are plain
 data in `kage-core`, shared behind mutexes with generation counters.
-Lua writes them on the owner thread. The TUI reads them under a short
-lock and recompiles what it needs when a generation moves, so looking
-up a key or painting a color never runs Lua. A key mapped to a Lua
-function is sent to the owner thread as a job.
-
-Autocmd metadata and subscriber counts live on the Rust side, so an
-event nobody subscribes to never reaches the owner thread. Slot
-components, widgets and block renderers keep their last output. Slot
-components recompute on the owner thread only when a listed event
-fires, their interval passes, or the width changes, and the renderer
-reads the retained lines, so the screen never waits on Lua.
+The TUI reads them under a short lock and recompiles what it needs when
+a generation moves, so looking up a key or painting a color never waits
+on a handler.
 
 ## why no async
 

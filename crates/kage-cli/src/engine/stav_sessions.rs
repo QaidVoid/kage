@@ -1,9 +1,6 @@
-//! The dormant engine half of the Stav session effects.
+//! The engine half of the session effects packages propose.
 //!
-//! The live hosts (TUI, client) never wire these paths: Stav session
-//! effects reach them only through the timer schedule, and that
-//! schedule itself only runs in tests today. The dispatcher methods
-//! here give the timers scheduler a [`SessionPerformer`] that runs
+//! The dispatcher methods here give the timers scheduler a [`SessionPerformer`] that runs
 //! each write effect through the same guards and recording paths the
 //! interactive commands use, and answers the read effects from live
 //! session state.
@@ -11,11 +8,8 @@
 //! The write path reuses [`super::Dispatcher::vetted_fork_point`] and
 //! [`super::Dispatcher::load_session`], so a guard veto or redirect on
 //! `session_before_fork` or `session_before_switch` behaves exactly as
-//! it does for the interactive fork and switch commands. One
-//! divergence from the Lua surface while a run is in flight: a label
-//! on a busy session faults (`the session is busy; a label needs an
-//! idle recorder`), where the Lua runtime queues the op for the turn
-//! end.
+//! it does for the interactive fork and switch commands. A label on a
+//! busy session faults, because it needs an idle recorder.
 
 use std::path::PathBuf;
 
@@ -128,8 +122,7 @@ impl Dispatcher {
 
     /// Run one batch of Stav session write effects against a live
     /// session, one outcome per action, in order. Validation failures
-    /// refuse with the Lua wording so a plugin sees the same text it
-    /// would from a live host.
+    /// refuse and say why.
     pub(super) fn perform_session_effects(
         &mut self,
         session: Option<SessionId>,

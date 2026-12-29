@@ -4,12 +4,7 @@
 use super::*;
 
 impl App {
-    pub(crate) fn refresh_plugin_widget_texts(&mut self, width: u16) {
-        self.plugin_widget_texts = self
-            .plugin_widgets
-            .iter()
-            .map(|w| w.render(width))
-            .collect();
+    pub(crate) fn refresh_plugin_texts(&mut self) {
         if let Some(status) = self.plugin_status.as_ref() {
             let map = lock(status);
             self.plugin_status_cache.clear();
@@ -35,9 +30,8 @@ impl App {
 
     /// Refresh the plugin text caches only when something observable
     /// can have changed: the coarse tick elapsed, the width moved, a
-    /// (re)registration marked them dirty, or the plugin runtime
-    /// reported fresh output.
-    pub(crate) fn refresh_plugin_widget_texts_if_due(&mut self, width: u16) {
+    /// change marked them dirty.
+    pub(crate) fn refresh_plugin_texts_if_due(&mut self, width: u16) {
         const PLUGIN_TEXT_INTERVAL: Duration = Duration::from_millis(500);
         let due = self.plugin_texts_dirty
             || self.plugin_texts_width != width
@@ -50,36 +44,10 @@ impl App {
         self.plugin_texts_dirty = false;
         self.plugin_texts_width = width;
         self.plugin_texts_refreshed_at = Some(Instant::now());
-        self.refresh_plugin_widget_texts(width);
+        self.refresh_plugin_texts();
     }
 
-    /// Whether plugin output changed since the last check. Marks the
-    /// text caches for refresh, and re-measures blocks when block
-    /// renderer output changed.
-    pub(crate) fn take_plugin_redraw(&mut self) -> bool {
-        use std::sync::atomic::Ordering;
-        let Some((redraw, blocks)) = &self.plugin_redraw else {
-            return false;
-        };
-        if blocks.swap(false, Ordering::Relaxed) {
-            lock(&self.buffer).invalidate_all_heights();
-        }
-        let fresh = redraw.swap(false, Ordering::Relaxed);
-        if fresh {
-            self.plugin_texts_dirty = true;
-        }
-        fresh
-    }
-
-    /// Drain both redraw sources, evaluating each so a plugin redraw
-    /// that arrives alongside engine events is not left pending.
-    pub(crate) fn drain_redraw_sources(&mut self) -> bool {
-        let engine = self.drain_engine_events();
-        let plugin = self.take_plugin_redraw();
-        engine || plugin
-    }
-
-    /// Drain any pending `kage.compact()` request and forward it as
+    /// Drain any pending plugin request and forward it as
     /// [`RunRequest::CompactNow`] to the worker. The optional prompt
     /// is currently advisory; a future compaction hook will receive it.
     pub(crate) fn drain_plugin_compact_request(&mut self) {
@@ -92,7 +60,7 @@ impl App {
         }
     }
 
-    /// Drain any pending `kage.session.fork()` request and forward it
+    /// Drain any pending plugin request and forward it
     /// as [`RunRequest::ForkSession`] to the worker. The worker copies
     /// the current session through entry `at` into a fresh session
     /// file.
@@ -226,33 +194,7 @@ impl App {
         true
     }
 
-    /// Apply the newest pending [`PluginRefresh`] snapshot, if any.
-    /// Drained between event polls; if the worker pushed more than one
-    /// between ticks only the latest is applied. Returns `true` when a
-    /// snapshot was applied so the caller can force a repaint.
-    pub(crate) fn drain_plugin_refresh(&mut self) -> bool {
-        let Some(rx) = self.plugin_refresh_rx.as_ref() else {
-            return false;
-        };
-        let mut latest = None;
-        while let Ok(snapshot) = rx.try_recv() {
-            latest = Some(snapshot);
-        }
-        let Some(snapshot) = latest else {
-            return false;
-        };
-        self.set_plugin_commands(snapshot.commands);
-        self.set_plugin_widgets(snapshot.widgets);
-        self.set_plugin_autocomplete(snapshot.autocomplete);
-        lock(&self.buffer).invalidate_all_heights();
-        self.theme_names_cache = None;
-        if !snapshot.models.is_empty() {
-            self.model_choices = snapshot.models;
-        }
-        true
-    }
-
-    /// Refresh the session-list snapshot read by `kage.session.list`
+    /// Refresh the session-list snapshot plugins read
     /// when a session changed since the last one. Builds
     /// `[{id, value}]` entries from the registered [`SessionLister`].
     pub(crate) fn refresh_plugin_session_list_if_stale(&mut self) {
@@ -277,8 +219,7 @@ impl App {
             .into_iter()
             .map(|p| {
                 // `label` is the picker's display title; the id a
-                // plugin can feed back into `kage.session.switch` is
-                // the session file's stem.
+                // plugin can switch to is the session file's stem.
                 let id = std::path::Path::new(&p.value)
                     .file_stem()
                     .and_then(|stem| stem.to_str())

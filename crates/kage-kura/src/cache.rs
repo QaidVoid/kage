@@ -148,7 +148,7 @@ mod tests {
 
     fn body(id: &str) -> Vec<u8> {
         serde_json::to_vec(
-            &serde_json::json!({"schema":1,"base":"https://raw.invalid","commit":id,"packages":{}}),
+            &serde_json::json!({"schema":2,"base":"https://raw.invalid","commit":id,"packages":{}}),
         )
         .unwrap()
     }

@@ -1,6 +1,6 @@
 //! The plugin UI of a project or a session, for clients that draw it.
 //!
-//! Plugins and `init.lua` run on the host, in a project's runtime. A
+//! Plugins run on the host, in a project's runtime. A
 //! client that draws their keymaps, commands, highlights, options and
 //! status asks for them with `_kage/ui/attach`, which also keeps the
 //! runtime loaded while the client is attached, and pins the watcher
@@ -15,22 +15,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use kage_acp::acp::{UiCommand, UiCommandArg, UiDialogRequest, UiOutput, UiSnapshot, UiUpdate};
+use kage_acp::acp::{UiSnapshot, UiUpdate};
 use kage_acp::agent::AgentPeer;
-use kage_core::environment::Environment;
 use kage_core::options::{OPTIONS, option_to_json};
 use kage_core::sync::lock;
-use kage_jsonrpc::RpcError;
-use kage_plugin::{
-    BridgePrep, BridgeStep, CommandOutput, LuaCommand, PluginArgSpec, PluginRuntime,
-};
+use kage_plugin::PluginRuntime;
 
 use super::host::Host;
 
 /// How often a watcher looks for a change to send.
 const WATCH: Duration = Duration::from_millis(200);
 /// Every this many looks, a watcher also asks whether the project's
-/// plugins, `init.lua` or config changed, which loads them again.
+/// plugins or config changed, which loads them again.
 const RELOAD_EVERY: u32 = 5;
 
 /// What moves whenever the snapshot would change, cheap to read.
@@ -40,8 +36,6 @@ pub(super) struct Marker {
     highlights: u64,
     options: u64,
     status: BTreeMap<String, String>,
-    commands: Vec<UiCommand>,
-    registered: [usize; 3],
 }
 
 /// The marker of `runtime` as it stands now. Each table is locked on its
@@ -51,18 +45,11 @@ pub(super) fn marker(runtime: &PluginRuntime) -> Marker {
     let highlights = lock(&runtime.highlights()).generation();
     let options = lock(&runtime.options()).generation();
     let status = lock(&runtime.shared_status()).clone();
-    let hooks = lock(&runtime.shared_terminal_hooks()).len();
     Marker {
         keymap,
         highlights,
         options,
         status,
-        commands: commands(runtime),
-        registered: [
-            runtime.registered_block_renderers().len(),
-            runtime.registered_autocomplete_providers().len(),
-            hooks,
-        ],
     }
 }
 
@@ -70,7 +57,6 @@ pub(super) fn marker(runtime: &PluginRuntime) -> Marker {
 pub(super) struct Watch {
     pub(super) host: Arc<Host>,
     pub(super) cwd: String,
-    pub(super) env: Environment,
     pub(super) runtime: Arc<PluginRuntime>,
     /// Whether the watcher follows the project's latest loaded
     /// runtime. A watcher pinned to a session stays on the runtime its
@@ -103,10 +89,10 @@ fn run_watch(mut watch: Watch) {
         let mut moved = false;
         if watch.reload
             && looks.is_multiple_of(RELOAD_EVERY)
-            && let Some(current) = watch.host.project(Path::new(&watch.cwd), &watch.env)
-            && !Arc::ptr_eq(&current.runtime, &watch.runtime)
+            && let Some(current) = watch.host.project(Path::new(&watch.cwd))
+            && !Arc::ptr_eq(&current, &watch.runtime)
         {
-            watch.runtime = current.runtime;
+            watch.runtime = current;
             moved = true;
         }
         let now = marker(&watch.runtime);
@@ -191,167 +177,13 @@ pub(super) fn snapshot(runtime: &PluginRuntime) -> UiSnapshot {
             .collect();
         (options, sources)
     };
-    let commands = commands(runtime);
     UiSnapshot {
         generation: 0,
         keymap,
         highlights,
         options,
         option_sources,
-        commands,
         status: lock(&runtime.shared_status()).clone(),
-        block_kinds: runtime
-            .registered_block_renderers()
-            .iter()
-            .map(|renderer| renderer.kind().to_owned())
-            .collect(),
-        autocomplete: !runtime.registered_autocomplete_providers().is_empty(),
-        terminal_hooks: !lock(&runtime.shared_terminal_hooks()).is_empty(),
-    }
-}
-
-/// Run the plugin command `name` with the argument line `args`, asking
-/// `peer` for each dialog it opens. The caller sets the invocation.
-pub(super) fn run_command(
-    runtime: &PluginRuntime,
-    name: &str,
-    args: &str,
-    peer: &AgentPeer,
-) -> Result<UiOutput, RpcError> {
-    let command = runtime
-        .registered_command_overrides()
-        .into_iter()
-        .chain(runtime.registered_commands())
-        .find(|command| command.name() == name || command.aliases().iter().any(|a| a == name))
-        .ok_or_else(|| RpcError::new(-32602, format!("no plugin command {name}")))?;
-    let failed = |e: &dyn std::fmt::Display| RpcError::internal(format!("command {name}: {e}"));
-    let bridged = match command
-        .prepare_bridge(args, &serde_json::Value::Null)
-        .map_err(|e| failed(&e))?
-    {
-        BridgePrep::Ready(bridged) => bridged,
-        BridgePrep::ArgError(output) => return Ok(ui_output(output)),
-    };
-    let (call, step) = runtime
-        .bridge_start_for(bridged.owner.as_deref(), &bridged.handler, &bridged.args)
-        .map_err(|e| failed(&e))?;
-    drive(runtime, call, step, peer).map_err(|e| failed(&e))
-}
-
-/// Run the Lua handler `id` of a key mapping, asking `peer` for each
-/// dialog it opens. The caller sets the invocation.
-pub(super) fn run_keymap(
-    runtime: &PluginRuntime,
-    id: u64,
-    peer: &AgentPeer,
-) -> Result<UiOutput, RpcError> {
-    let failed = |e: &dyn std::fmt::Display| RpcError::internal(format!("key mapping: {e}"));
-    let owner = runtime.keymap_owner(id).map_err(|e| failed(&e))?;
-    let handler = runtime.keymap_handler(id).map_err(|e| failed(&e))?;
-    let (call, step) = runtime
-        .bridge_start_for(owner.as_deref(), &handler, &[])
-        .map_err(|e| failed(&e))?;
-    drive(runtime, call, step, peer).map_err(|e| failed(&e))
-}
-
-/// Drive the bridged `call` to its end, asking `peer` for every dialog. A
-/// client that cannot answer dismisses the dialog.
-fn drive(
-    runtime: &PluginRuntime,
-    call: u64,
-    mut step: BridgeStep,
-    peer: &AgentPeer,
-) -> Result<UiOutput, kage_plugin::PluginError> {
-    loop {
-        match step {
-            BridgeStep::Done(value) => return Ok(ui_output(CommandOutput::from_json(&value))),
-            BridgeStep::Suspended(request) => {
-                let dialog = UiDialogRequest {
-                    kind: request.kind,
-                    payload: request.payload,
-                };
-                let params = serde_json::to_value(&dialog).unwrap_or_default();
-                let resumed = match peer.request("_kage/ui/dialog", params) {
-                    Ok(answer) if !answer.is_null() => runtime.bridge_resume_call(call, &answer),
-                    // The client is gone: nothing could answer the next
-                    // dialog either, so the call ends here.
-                    Err(e) if e.is_connection_closed() => {
-                        let _ = runtime.bridge_abort_call(call);
-                        return Ok(UiOutput {
-                            text: "the client went away".to_owned(),
-                            is_error: true,
-                            structured: None,
-                        });
-                    }
-                    Ok(_) | Err(_) => runtime.bridge_cancel_call(call),
-                };
-                step = match resumed {
-                    Ok(step) => step,
-                    Err(e) => {
-                        let _ = runtime.bridge_abort_call(call);
-                        return Err(e);
-                    }
-                };
-            }
-        }
-    }
-}
-
-fn ui_output(output: CommandOutput) -> UiOutput {
-    UiOutput {
-        text: output.text,
-        is_error: output.is_error,
-        structured: output.structured,
-    }
-}
-
-/// The commands `runtime` registered, then the ones it overrides.
-fn commands(runtime: &PluginRuntime) -> Vec<UiCommand> {
-    runtime
-        .registered_commands()
-        .iter()
-        .map(|command| ui_command(command, false))
-        .chain(
-            runtime
-                .registered_command_overrides()
-                .iter()
-                .map(|command| ui_command(command, true)),
-        )
-        .collect()
-}
-
-fn ui_command(command: &LuaCommand, overrides: bool) -> UiCommand {
-    UiCommand {
-        name: command.name().to_owned(),
-        aliases: command.aliases().to_vec(),
-        description: command.description().to_owned(),
-        args: command.args().iter().map(ui_arg).collect(),
-        overrides,
-    }
-}
-
-fn ui_arg(arg: &PluginArgSpec) -> UiCommandArg {
-    match arg.clone() {
-        PluginArgSpec::Text {
-            name,
-            optional,
-            hint,
-        } => UiCommandArg::Text {
-            name,
-            optional,
-            hint,
-        },
-        PluginArgSpec::Choice {
-            name,
-            values,
-            optional,
-        } => UiCommandArg::Choice {
-            name,
-            values,
-            optional,
-        },
-        PluginArgSpec::Path { name, optional } => UiCommandArg::Path { name, optional },
-        PluginArgSpec::Session { name, optional } => UiCommandArg::Session { name, optional },
-        PluginArgSpec::Flag { name } => UiCommandArg::Flag { name },
+        ..UiSnapshot::default()
     }
 }

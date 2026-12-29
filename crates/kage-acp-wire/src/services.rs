@@ -67,7 +67,7 @@ pub struct Negotiated {
 
 /// Intersect offers after the local host version check and base ACP handshake.
 /// Unknown schemas, missing offers and an incompatible ACP version leave
-/// the optional services disabled. Legacy plugin hosting alone grants none.
+/// the optional services disabled.
 #[must_use]
 pub fn negotiate(request: &InitializeRequest, response: &InitializeResponse) -> Negotiated {
     let pair = kage_peers(request, response)

@@ -13,15 +13,12 @@ pub(crate) use std::thread;
 
 pub(crate) use kage_core::{Content, sync::lock};
 pub(crate) use kage_loop::LoopConfig;
-pub(crate) use kage_plugin::{
-    BridgePrep, BridgeStep, CommandOutput, ConfirmRequest, EditorRequest, InputRequest,
-    PluginRuntime, SelectRequest, SwitchTarget,
-};
+pub(crate) use kage_plugin::{PluginRuntime, SwitchTarget};
 pub(crate) use kage_provider::ProviderRegistry;
 pub(crate) use kage_session::SessionSummary;
 pub(crate) use kage_tui::{
-    App, PickItem, PluginDialog, PluginRefresh, RunRequest, Tui, notification_host_log,
-    shared_buffer, shared_session_usage, shared_toasts,
+    App, PickItem, PluginDialog, RunRequest, Tui, notification_host_log, shared_buffer,
+    shared_session_usage, shared_toasts,
 };
 
 pub(crate) use crate::plugins::setup_user_runtime;
@@ -37,7 +34,6 @@ pub(crate) use entry::startup_options;
 
 pub(crate) use support::{
     Mirror, available_model_items, external_agent_items, list_session_choices, list_session_nodes,
-    register_block_renderers, run_bridged_command, run_bridged_keymap, snapshot_plugin_commands,
     start_notices,
 };
 

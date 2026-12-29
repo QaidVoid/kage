@@ -1,5 +1,4 @@
-//! Declared Stav projections: the typed successor of the Lua
-//! `register_block_renderer`.
+//! Projections: how a package draws blocks of its own kind.
 //!
 //! A package declares one projection per block kind in its descriptor
 //! and one `projection` entry block naming the handler. The handler is
@@ -11,7 +10,7 @@
 //! projection reads block text, so declaring one needs the `context`
 //! capability, and the grant is re-checked at every evaluation.
 //!
-//! Evaluation follows the live Lua renderer semantics: retained output
+//! Output is retained,
 //! keyed by the serialized payload, a busy worker records a missed
 //! render and answers nothing, and the repayment raises the repaid
 //! flag the live host wiring reads to paint again; until that wiring
@@ -37,8 +36,11 @@ use serde_json::Value;
 use stav::CancelToken;
 
 use crate::registry::Provenance;
-use crate::retained::COLD_WAIT;
 use crate::typed_input::extension::Prepared;
+
+/// How long a first paint waits for a projection before it draws
+/// without it.
+const COLD_WAIT: Duration = Duration::from_millis(50);
 
 /// Longest one projection evaluation may run, taken from the shared
 /// bounded worker budget.
@@ -353,8 +355,7 @@ pub struct ProjectionVariant {
 pub enum ProjectionFrame {
     /// The handler returned these variants.
     Body(Vec<ProjectionVariant>),
-    /// The handler declined the payload, the way an unregistered Lua
-    /// renderer does: the client paints the built-in body.
+    /// The handler declined the payload, so the client paints the built-in body.
     Removed,
     /// The handler faulted (a raise, a timeout, a wrong version, an
     /// undecodable body): the client paints the built-in body plus a
@@ -544,7 +545,7 @@ struct FrameCache {
     pending: HashSet<String>,
 }
 
-/// Frames retained per generation, twice, like the Lua renderer cache.
+/// Frames retained per generation, twice.
 const GENERATION: usize = 256;
 
 impl FrameCache {
@@ -669,8 +670,7 @@ impl StavProjection {
         self.grants.granted(&self.entry.provenance.owner)
     }
 
-    /// The retained frame for a host-built `block` payload (the same
-    /// JSON object a Lua renderer reads). `None` while the payload is
+    /// The retained frame for a host-built `block` payload. `None` while the payload is
     /// not computed yet because the worker is busy or the grant was
     /// revoked; a revoked projection reaches neither package nor cache.
     #[must_use]

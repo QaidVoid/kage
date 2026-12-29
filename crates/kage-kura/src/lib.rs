@@ -25,7 +25,7 @@ use std::time::Duration;
 use cache::Cache;
 
 pub use index::{FileEntry, Index, Package, Release};
-pub use install::{Installed, Kind, PluginStatus, remove, status};
+pub use install::{Installed, PluginStatus, remove, status};
 pub use lock::{LOCK_FILE, Lock, Locked};
 pub use transport::{Http, Reply, Transport};
 
@@ -61,7 +61,7 @@ pub enum Error {
     /// The release needs a newer plugin API than this kage provides.
     #[error(
         "{release} needs plugin api {api}, and this kage provides {}; update kage",
-        kage_plugin::api::API_VERSION
+        kage_plugin::package::API
     )]
     NeedsNewerKage {
         /// `name@version`.
@@ -190,8 +190,8 @@ impl Registry {
     }
 
     /// Installs `release` of package `name` from `index` into
-    /// `plugins_dir`. `force` replaces a script of the same name, a local
-    /// package, or an installed one with local changes; a symlinked
+    /// `plugins_dir`. `force` replaces a local
+    /// package or an installed one with local changes; a symlinked
     /// package is never replaced.
     ///
     /// # Errors

@@ -611,7 +611,7 @@ mod tests {
         };
         let set = |name: &str, theme: &str| {
             lock(&options)
-                .set(name, OptionValue::Str(theme.into()), OptionSource::Lua)
+                .set(name, OptionValue::Str(theme.into()), OptionSource::Runtime)
                 .expect("valid");
         };
 

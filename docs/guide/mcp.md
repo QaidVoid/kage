@@ -278,7 +278,7 @@ the result as your prompt.
   user message as text starting with `Assistant: `, because providers
   disagree on which role sequences they accept.
 - Only prompts of connected servers are listed. A prompt whose name a
-  built-in or plugin command already takes is left out.
+  built-in command already takes is left out.
 
 The same text works in print mode (`kage -p "/everything:simple_prompt"`)
 and from an editor's command menu. Only the start of the first text
@@ -312,7 +312,7 @@ config.toml; it starts when you save the file.`
 Saving `config.toml`, or a project's `.kage/config.toml`, brings the
 open sessions' servers in line with it: a new server starts, a removed
 or disabled one stops, and a changed one starts again from its new
-entry. Servers an editor or plugin passed are left alone. Like a
+entry. Servers an editor passed are left alone. Like a
 restart, the change waits for the next run when a run is in flight. Newly watched project configs are reconciled too, including additions,
 edits and removals made before their first poll. A file that does not
 load leaves the servers as they are.
@@ -468,39 +468,6 @@ it like every envelope:
 `status` is `connected`, `failed` (with an `error` field) or
 `needs_auth`. The latest snapshot replaces the previous one. It is
 never recorded in the session file.
-
-## declaring servers from a plugin
-
-A plugin declares a server and kage spawns it. Naming a command for
-the host to spawn is process execution, so `add_server` and `restart`
-require the `exec` capability (`[plugins.capabilities]
-your-plugin = ["exec"]`, requested at load); `list_servers` needs no
-grant. From Lua:
-
-```lua
-kage.request_capabilities({ "exec" })
-kage.mcp.add_server({
-  name = "filesystem",
-  command = "npx",
-  args = { "-y", "@modelcontextprotocol/server-filesystem", "/tmp" },
-  env = { SOME_TOKEN = "..." },
-  disabled = false,   -- optional, default false
-})
-
-local names = kage.mcp.list_servers()  -- { "filesystem", ... }
-
-kage.mcp.restart("filesystem")          -- respawn a wedged server
-```
-
-`name` and `command` are required. A plugin-declared server overrides
-a `config.toml` entry of the same name, so a plugin can ship a
-working default a user can still replace. `kage.mcp.list_servers()`
-returns the plugin-declared servers only.
-
-`kage.mcp.restart(name)` enqueues a restart that the host applies
-when the next run starts, like `/mcp restart`. It works for any
-configured server, including one that failed to start or crashed. A
-name no server has is reported as unknown.
 
 ## running kage as an mcp server
 

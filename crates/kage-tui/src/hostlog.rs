@@ -27,11 +27,7 @@ impl NotificationHostLog {
             LogLevel::Warn => ToastKind::Warning,
             _ => ToastKind::Info,
         };
-        let text = if level == LogLevel::Error {
-            tidy_error(message)
-        } else {
-            message.to_owned()
-        };
+        let text = message.to_owned();
         let toast =
             Toast::with_kind(text, kind, toast::DEFAULT_TOAST_DURATION).with_source("runtime");
         toast::record_notification(
@@ -53,22 +49,6 @@ impl HostLog for NotificationHostLog {
 
     fn log(&mut self, level: LogLevel, message: &str) {
         self.record(level, message);
-    }
-}
-
-/// An error log line as the user reads it: the Lua traceback and the
-/// `lua error: ` wrapper dropped, and for `init.lua` how to retry.
-fn tidy_error(message: &str) -> String {
-    let message = message
-        .split_once("\nstack traceback:")
-        .map_or(message, |(head, _)| head)
-        .trim_end();
-    match message.strip_prefix("init.lua: ") {
-        Some(rest) => {
-            let rest = rest.strip_prefix("lua error: ").unwrap_or(rest);
-            format!("init.lua: {rest}\nFix init.lua; saving it reloads the plugins.")
-        }
-        None => message.to_owned(),
     }
 }
 
@@ -116,20 +96,5 @@ mod tests {
         assert_eq!(state.history[0].kind, ToastKind::Warning);
         assert_eq!(state.history[1].kind, ToastKind::Error);
         assert_eq!(state.unread_count(), 2);
-    }
-
-    #[test]
-    fn an_init_lua_error_names_how_to_retry() {
-        let notifications = shared_toasts();
-        let sink = notification_host_log(notifications.clone());
-        lock(&sink).log(
-            LogLevel::Error,
-            "init.lua: lua error: runtime error: init.lua:3: boom\nstack traceback:\n details",
-        );
-        let state = lock(&notifications);
-        let error = &state.history[0];
-        assert_eq!(error.kind, ToastKind::Error);
-        assert!(error.text.contains("Fix init.lua"));
-        assert!(!error.text.contains("stack traceback"));
     }
 }

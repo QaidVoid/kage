@@ -41,7 +41,7 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 | Model Providers | The providers that are set up and the ACP agents, and adding one: a known provider given its key, an import from models.dev or an `api.json` directory, a local server, a custom endpoint or an ACP agent |
 | MCP Servers | The configured MCP servers with their live status, and editing them |
 | Permissions | The permission mode and the allow, ask and deny rules |
-| Plugins | The installed Lua plugins, and installing one |
+| Plugins | The installed plugins, and installing one |
 | Connection | How the client reaches the engine, and the `kage` binary the desktop app runs |
 | Keyboard | Every shortcut, with the vim keys when vim mode is on |
 | Archived Sessions | Sessions archived from their menu, to restore |

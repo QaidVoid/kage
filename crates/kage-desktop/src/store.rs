@@ -1675,15 +1675,6 @@ impl Store {
         self.directories.get(&id)?.as_ref()
     }
 
-    /// Installs a plugin from `source`, an `https://` URL or a path on
-    /// the engine's machine; [`Store::write_outcome`] reports it under
-    /// the returned id.
-    pub fn install_plugin(&mut self, source: &str, replace: bool) -> u64 {
-        let id = self.client.plugin_install(source, replace);
-        self.writes.insert(id, None);
-        id
-    }
-
     /// Removes the installed plugin `name`; [`Store::write_outcome`]
     /// reports it under the returned id.
     pub fn remove_plugin(&mut self, name: &str) -> u64 {

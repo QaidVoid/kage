@@ -11,14 +11,6 @@ const ESCALATION_WINDOW: Duration = Duration::from_secs(2);
 /// escapes never read as "rewind".
 const DOUBLE_ESC_WINDOW: Duration = Duration::from_millis(600);
 
-/// How long a key waits for a plugin terminal-input hook's verdict.
-#[cfg(not(test))]
-const HOOK_DEADLINE: Duration = kage_plugin::terminal_input::INPUT_DEADLINE;
-/// Tests check the verdict itself, so a loaded machine must not turn
-/// it into a pass-through.
-#[cfg(test)]
-const HOOK_DEADLINE: Duration = Duration::from_secs(10);
-
 /// The key that asked [`App::escalate`] to step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Trigger {
@@ -112,23 +104,6 @@ impl App {
             }
             _ => false,
         }
-    }
-
-    /// Whether a raw plugin terminal-input hook consumed `key`. See
-    /// the call site in [`Self::dispatch_key`] for the ordering
-    /// rationale.
-    fn consumed_by_terminal_hook(&self, key: &ratatui::crossterm::event::KeyEvent) -> bool {
-        let Some(hooks) = self.terminal_hooks.as_ref() else {
-            return false;
-        };
-        let snapshot = lock(hooks).clone();
-        if snapshot.is_empty() {
-            return false;
-        }
-        let descriptor = key_event_to_json(*key);
-        snapshot
-            .iter()
-            .any(|hook| hook.handle(&descriptor, HOOK_DEADLINE))
     }
 
     /// Unsupported modifiers have no lossless keymap representation.
@@ -268,14 +243,6 @@ impl App {
                 return None;
             }
             return self.dispatch_permission_key(key);
-        }
-
-        // Raw plugin terminal-input hooks see the key before the
-        // remaining modal layers (but never before the global hatches
-        // above, so a hook cannot wedge the UI). A truthy return
-        // consumes it.
-        if self.consumed_by_terminal_hook(&key) {
-            return None;
         }
 
         // A blocking plugin dialog parks the worker waiting for its
@@ -668,7 +635,6 @@ impl App {
             }
             Rhs::Command(command) => routed.push(Routed::Command(command)),
             Rhs::Extension { id, revision } => routed.push(Routed::Extension { id, revision }),
-            Rhs::Lua(id) => routed.push(Routed::Lua(id)),
             Rhs::Nop => {}
         }
     }
@@ -700,10 +666,6 @@ impl App {
                     self.run_extension_command(&id, revision);
                     None
                 }
-                Routed::Lua(id) => {
-                    let _ = self.send_request(RunRequest::InvokeKeymap { id });
-                    None
-                }
             };
             if exit.is_some() {
                 return exit;
@@ -725,10 +687,9 @@ impl App {
         }
     }
 
-    /// Re-query the autocomplete provider stack from the current
-    /// prompt text and rebuild the popup. A no-op (and closes any open
-    /// popup) unless plugins registered providers and the user is
-    /// actively typing in the visible input pane.
+    /// Rebuild the completion popup from the current prompt text: the
+    /// command line after `/`, else files and MCP mentions. Closes it
+    /// unless the user is typing in the visible input pane.
     pub(crate) fn refresh_input_completion(&mut self) {
         if self.focused_read_only()
             || self.input.focused_pane() != Pane::Input
@@ -762,7 +723,7 @@ impl App {
             let mut items = completions
                 .items
                 .into_iter()
-                .map(|c| kage_plugin::AutocompleteItem {
+                .map(|c| crate::overlay::completion::AutocompleteItem {
                     label: c.value.clone(),
                     detail: match (&c.hint, &c.description) {
                         (Some(hint), Some(desc)) => Some(format!("{hint} \u{b7} {desc}")),
@@ -782,30 +743,14 @@ impl App {
             return;
         }
         let prefix = prefix_before_cursor(text, cursor);
-        let has_sources = !self.autocomplete_providers.is_empty()
-            || self.completion_workdir.is_some()
-            || !self.mcp_servers.is_empty();
-        if !has_sources {
-            self.input_completion = None;
-            return;
-        }
+        let mcp = crate::overlay::completion::mcp_completions(&self.mcp_servers, prefix, cursor);
         let mut items = Vec::new();
-        for provider in self.autocomplete_providers.iter().rev() {
-            let got = provider.complete(prefix, text, cursor);
-            if !got.is_empty() {
-                items = got;
-                break;
-            }
+        if (!prefix.contains(':') || mcp.is_empty())
+            && let Some(workdir) = self.completion_workdir.as_deref()
+        {
+            items = file_completions(workdir, prefix, cursor);
         }
-        if items.is_empty() {
-            let mcp =
-                crate::overlay::completion::mcp_completions(&self.mcp_servers, prefix, cursor);
-            let resources = prefix.contains(':') && !mcp.is_empty();
-            if !resources && let Some(workdir) = self.completion_workdir.as_deref() {
-                items = file_completions(workdir, prefix, cursor);
-            }
-            items.extend(mcp);
-        }
+        items.extend(mcp);
         if let [only] = items.as_slice()
             && self.completion_is_noop(only)
         {
@@ -816,10 +761,13 @@ impl App {
 
     /// Splice an accepted candidate into the input. Uses the item's
     /// explicit `range` when present, otherwise replaces the prefix
-    /// span the host computed. Re-queries afterward so a provider can
-    /// offer a follow-up (e.g. path segments). An MCP resource template
+    /// span the host computed. Completes again afterward, so a path continues into its next
+    /// segment. An MCP resource template
     /// leaves the cursor on its first placeholder instead.
-    pub(crate) fn accept_completion(&mut self, item: &kage_plugin::AutocompleteItem) {
+    pub(crate) fn accept_completion(
+        &mut self,
+        item: &crate::overlay::completion::AutocompleteItem,
+    ) {
         let (start, end) = self.completion_span(item);
         self.input.splice(start, end, &item.value);
         self.input_completion = None;
@@ -833,7 +781,10 @@ impl App {
     /// The input span an accepted `item` replaces: its explicit
     /// `range`, extended to the end of the token, else the prefix
     /// before the cursor.
-    fn completion_span(&self, item: &kage_plugin::AutocompleteItem) -> (usize, usize) {
+    fn completion_span(
+        &self,
+        item: &crate::overlay::completion::AutocompleteItem,
+    ) -> (usize, usize) {
         let (start, end) = item.range.unwrap_or_else(|| {
             let cursor = self.input.cursor();
             let plen = prefix_before_cursor(self.input.text(), cursor).len();
@@ -847,7 +798,7 @@ impl App {
 
     /// Whether accepting `item` would leave the input as it is, so
     /// Enter sends the prompt instead.
-    fn completion_is_noop(&self, item: &kage_plugin::AutocompleteItem) -> bool {
+    fn completion_is_noop(&self, item: &crate::overlay::completion::AutocompleteItem) -> bool {
         let (start, end) = self.completion_span(item);
         self.input.text().get(start..end) == Some(item.value.as_str())
     }

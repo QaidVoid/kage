@@ -6,17 +6,11 @@ starter one. A config that does not load stops kage with the error
 instead of running on defaults, and `kage doctor` names the file to
 fix.
 
-The host loads `~/.config/kage/init.lua` after this file, including
-its Lua provider registrations. The TUI also loads it for local UI
-settings, so anything set there wins. The `[ui]`, `[loop]` and `[agents]` keys
-that are options and the `[keybindings]` table feed the same settings `init.lua` sets.
-See [lua config](/guide/lua-config).
-
-In the TUI, configuration and plugin diagnostics appear in the notification
-history, with floating toast cards instead of repeated conversation messages.
-`/notifications` retains full messages and groups repeats, including diagnostics
-raised while files reload.
-See [notifications](/guide/commands#notifications).
+In the TUI, configuration diagnostics appear in the notification
+history, with floating toast cards instead of repeated conversation
+messages. `/notifications` retains full messages and groups repeats,
+including diagnostics raised while files reload. See
+[notifications](/guide/commands#notifications).
 
 Keys are grouped into tables:
 
@@ -28,7 +22,8 @@ Keys are grouped into tables:
 default_model = "anthropic/claude-sonnet-4-6"
 
 [ui]
-# bundled theme name, or a user theme under ~/.config/kage/themes/<name>.toml.
+# bundled theme name, or a user theme under
+# ~/.config/kage/themes/<name>.theme.stav.
 theme = "default"
 # the themes "default" picks on a dark and on a light terminal background.
 # theme_dark = "kage-shadow"
@@ -60,8 +55,8 @@ transcript_on_exit = "full"
 # override the plugin directory (default ~/.config/kage/plugins/).
 # `~` expands to home, and relative paths resolve against ~/.config/kage.
 # dir = "/path/to/plugins"
-# plugins that do not load, by file stem or package directory. a
-# project config can add to this list but never shorten it.
+# plugins that do not load, by package directory name. a project
+# config can add to this list but never shorten it.
 # (`enabled`, an allowlist, still works but is deprecated.)
 disabled = []
 # the plugin registry `kage plugin` installs from (default: kura).
@@ -89,8 +84,7 @@ disabled = []
 # advertise a tool under another name: the model sees only the new
 # name, while execution and permission rules keep working under the
 # real one. keys are real tool names, values are advertised names.
-# unknown tools are ignored, and plugin tools can rename themselves
-# with `kage.rename_tool({ from = "shell", to = "run_command" })`.
+# unknown tools are ignored.
 # tool cards in the transcript, the ACP kind hints, and read-only
 # grouping keep using the real name.
 # shell = "run_command"
@@ -225,6 +219,34 @@ wrote them. See [permissions](/guide/permissions) for the
 rules reference, [agents](/guide/agents#limits) for the `[agents]`
 limits, and [mcp](/guide/mcp) for MCP servers and OAuth logins.
 
+## options
+
+The `/settings` dialog lists these keys by option name. Each has the
+same type and bounds in `config.toml`, and a value outside them is
+reported at startup and leaves the default in place. The last column
+says when a change made in the dialog applies.
+
+| Option | TOML key | Values | Default | Applies |
+| --- | --- | --- | --- | --- |
+| `theme` | `ui.theme` | a bundled or user theme name | `"default"` | at once |
+| `theme_dark` | `ui.theme_dark` | a bundled or user theme name | `"kage-shadow"` | at once |
+| `theme_light` | `ui.theme_light` | a bundled or user theme name | `"kage-dawn"` | at once |
+| `mouse` | `ui.mouse` | boolean | `true` | at once |
+| `editor` | `ui.editor` | `"vim"` or `"modeless"` | `"modeless"` | at once |
+| `input_min_lines` | `ui.input_min_lines` | 1 to 64 | `1` | at once |
+| `input_max_lines` | `ui.input_max_lines` | 1 to 64 | `8` | at once |
+| `transcript_on_exit` | `ui.transcript_on_exit` | `"full"`, `"last"` or `"none"` | `"full"` | at exit |
+| `toast_position` | `ui.toast_position` | `"top-left"`, `"top-right"`, `"bottom-left"` or `"bottom-right"` | `"bottom-right"` | at once |
+| `thinking_level` | `ui.thinking_level` | `""`, `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` or `"ultra"` | `""` (automatic) | next session |
+| `compaction_threshold` | `loop.compaction_threshold` | 0 to 1 | `0.8` | next session |
+| `compaction_reserve_tokens` | `loop.compaction_reserve_tokens` | 0 to 4,294,967,295 | `50000` | next session |
+| `max_provider_retries` | `loop.max_provider_retries` | 0 to 10 | `4` | next session |
+| `leader` | `keybindings.leader` | one key, such as `","` or `"<Space>"` | `"\\"` (backslash) | next start |
+| `timeoutlen` | `keybindings.timeoutlen` | 0 to 5000 milliseconds | `1000` | at once |
+
+The dialog also lists the `[agents]` keys, which apply at the next
+start. See [agents](/guide/agents#limits) for their bounds.
+
 ## automatic compaction
 
 Automatic compaction runs when the estimated next request reaches
@@ -257,7 +279,7 @@ after the change.
 
 Every tool the model can call is configured under `[tools.<name>]`,
 keyed by its real name (never a `[tools.rename]` target). Two keys work
-for any tool, built-in, plugin or MCP:
+for any tool, built-in or MCP:
 
 - `enabled = false` removes the tool. The model never sees it, and a
   call to it fails as an unknown tool. Sub-agents, plan mode and
@@ -337,9 +359,6 @@ kage refuses to start on a value no tool could use: an empty
 model, so do that on purpose. `kage mcp serve --tools` refuses a tool
 you disabled, under its real name or a `[tools.rename]` one.
 
-To change what a tool does rather than what it is told, a plugin can
-replace it with `kage.override_tool` (see the plugin API).
-
 ## layering
 
 Configuration is merged lowest-to-highest precedence:
@@ -352,9 +371,6 @@ Configuration is merged lowest-to-highest precedence:
 
 Env vars use `KAGE_` with `__` for nesting, e.g.
 `KAGE_UI__THEME=kage-shadow` overrides the `[ui].theme` key.
-
-In the TUI, `init.lua` runs after all of these. An option it sets, such
-as `kage.opt.theme`, wins over every layer above.
 
 A running kage follows edits to these files. Saving the user config
 reloads the providers and updates the host-authoritative TUI model
@@ -737,19 +753,16 @@ endpoints, and per-provider overrides (base URL, headers, key env var).
 | Path                                | Contents                                                       |
 | ----------------------------------- | -------------------------------------------------------------- |
 | `~/.config/kage/config.toml`        | user config                                                    |
-| `~/.config/kage/init.lua`           | trusted Lua config, host and TUI ([lua config](/guide/lua-config)) |
-| `~/.config/kage/lua/`               | modules `init.lua` can `require`                               |
 | `<workdir>/.kage/config.toml`       | project-local config overlay                                   |
 | `~/.config/kage/agents/`            | agent definition `.md` files ([agents](/guide/agents))         |
 | `<workdir>/.kage/agents/`           | project agent definitions, loaded once the project is trusted  |
-| `~/.config/kage/themes/`            | user theme TOML files                                          |
-| `~/.config/kage/plugins/`           | Lua plugin scripts                                             |
+| `~/.config/kage/themes/`            | user themes, `<name>.theme.stav` ([themes](/guide/themes))     |
+| `~/.config/kage/plugins/`           | plugin packages and `kura.lock` ([plugins](/plugins/))         |
 | `~/.config/kage/skills/`            | `SKILL.md` skill directories                                   |
 | `~/.config/kage/templates/`         | prompt template `.md` files                                    |
 | `~/.local/share/kage/sessions/`     | append-only session JSONL files, one directory per project     |
 | `~/.local/share/kage/auth.json`     | saved provider credentials (`0600`)                            |
 | `~/.local/share/kage/mcp-auth.json` | OAuth tokens for remote MCP servers (`0600`)                   |
-| `~/.local/share/kage/plugin-state/` | per-plugin `kage.store` JSON files                             |
 | `~/.local/state/kage/`              | session state (`state.json`) and input history (`history.txt`) |
 | `~/.local/state/kage/trust.json`    | trusted project records: gated values plus file hashes          |
 | `~/.local/state/kage/trust/blobs/`  | approved agent, skill and instruction texts, one file per SHA-256            |
@@ -764,9 +777,7 @@ endpoints, and per-provider overrides (base URL, headers, key env var).
 directories it resolved. Skills and
 templates are also discovered
 under the project-local `<workdir>/.kage/skills/` and
-`<workdir>/.kage/templates/`, plus any directory a plugin
-contributes via the `resources_discover` event. A plugin must hold the
-`context` capability to contribute directories.
+`<workdir>/.kage/templates/`.
 
 ### session directories
 
@@ -826,5 +837,4 @@ A prompt template is a single `.md` file (frontmatter `name`,
 `description`, `argument-hint`) whose body becomes a user message
 with positional substitution. `$1`, `$2` and so on are single
 arguments, `$@` or `$ARGUMENTS` is all of them joined, and `${@:N:L}`
-is a bash-style slice. Drop files in the directories above. No Lua is
-required.
+is a bash-style slice. Drop files in the directories above.

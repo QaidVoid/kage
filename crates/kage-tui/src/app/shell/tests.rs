@@ -8,7 +8,6 @@ use kage_core::sync::lock;
 use kage_plugin::typed_input::api::example;
 use kage_plugin::typed_input::extension::{ConsentV1, dispatch::Dispatcher, inspect};
 use kage_plugin::typed_input::{CommandIds, settings::Roots};
-use kage_plugin::{PluginRuntime, SlotItem, SlotName};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
@@ -104,42 +103,13 @@ fn exact<'a>(shell: &'a Shell, text: &str) -> &'a Mapping {
 }
 
 #[test]
-fn all_default_keys_actions_help_and_slots_match_the_embedded_shell() {
-    let rt = PluginRuntime::new().unwrap();
-    assert!(kage_plugin::load_all(None, &rt).unwrap().all_ok());
-    let plan = build(&settings("", ""), &[]);
-    assert_eq!(plan.keys().entries().len(), 45);
-    assert_eq!(plan.keys().to_data(), lock(&rt.keymap()).to_data());
+fn every_action_runs_natively() {
     for def in ACTIONS {
         assert!(
             action(def.name, def.arg.then_some(-1)).is_some(),
             "{}",
             def.name
         );
-    }
-    for slot in SlotName::ALL {
-        let original = rt.slots().spec(slot).unwrap();
-        if slot != SlotName::Start {
-            assert_eq!(original, plan.slots.get(slot));
-            continue;
-        }
-        let cards = (0..8)
-            .map(|i| defaults::slots(i).get(slot))
-            .collect::<Vec<_>>();
-        assert!(cards.contains(&original));
-        let mut seen = std::collections::BTreeSet::new();
-        for card in &cards {
-            let (SlotItem::Text(tip), lines) = card.lines.split_last().unwrap() else {
-                panic!("missing tip")
-            };
-            assert_eq!(lines, &original.lines[..original.lines.len() - 1]);
-            assert_eq!(tip.hl.as_deref(), Some("KageMuted"));
-            assert!(seen.insert(&tip.text));
-            assert!(
-                include_str!("../../../../kage-plugin/lua/_defaults.lua")
-                    .contains(tip.text.strip_prefix("Tip: ").unwrap())
-            );
-        }
     }
 }
 
@@ -219,7 +189,7 @@ fn omitted_disabled_or_duplicate_packages_do_not_take_over_defaults() {
         program: &alpha,
         defaults: &[("<F8>", "summarize")],
     };
-    let baseline = defaults::keys().to_data();
+    let baseline = kage_plugin::keymap::default_keymap().to_data();
     for plan in [
         build(&absent, &[]),
         build(&disabled, &[package()]),
@@ -448,7 +418,7 @@ fn keybindings_help_identifies_the_authorized_source_for_each_shell() {
             panic!("expected keybinding help");
         };
         assert_eq!(text.contains("only kage.config.stav"), is_native);
-        assert_eq!(text.contains("init.lua or config.toml"), !is_native);
+        assert_eq!(text.contains("only to config.toml"), !is_native);
     }
 }
 

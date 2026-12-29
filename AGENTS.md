@@ -1,6 +1,6 @@
 # kage agent rules
 
-kage is a coding agent written in Rust and extended in Lua. It ships a terminal UI, an ACP server for editors, a shared host, and a desktop client that also builds for the browser. These rules apply to every change in this repository.
+kage is a coding agent written in Rust. It ships a terminal UI, an ACP server for editors, a shared host, and a desktop client that also builds for the browser. These rules apply to every change in this repository.
 
 ## Workspace
 
@@ -48,14 +48,13 @@ kage is a coding agent written in Rust and extended in Lua. It ships a terminal 
 - Optimize only with a measurement in hand. When complexity is added for performance, say so in a doc comment or commit body together with the measurement that justified it.
 - Library code must not panic on bad input. Use `expect` only for internal invariants, and write the message as the invariant that was broken.
 - `unsafe_code` is forbidden across the workspace. Do not relax it.
-- Source files are ASCII only. Write Unicode glyphs as `\u{..}` escapes. `cargo xtask check-ascii` enforces this over `crates/`, `xtask/src`, `plugins/` and `man/`.
+- Source files are ASCII only. Write Unicode glyphs as `\u{..}` escapes. `cargo xtask check-ascii` enforces this over `crates/`, `xtask/src` and `man/`.
 - Code that runs at process start runs inside every test that spawns `kage`. Gate destructive or data-moving startup work behind the commands that need it.
 
 ## Generated files
 
 These files are generated and committed. Never edit them by hand. Regenerate them in the same change that alters their source:
 
-- The Lua type definitions `plugins/types/kage.lua`: `cargo xtask gen-lua-types` after changing the plugin API.
 - The model catalog `crates/kage-provider/src/catalog/generated.rs`: `cargo xtask refresh-models`.
 - The man page `man/kage.1`: `cargo build -p kage-cli && ./target/debug/kage gen-manpage --out man/kage.1` after changing CLI flags.
 - The Stav prelude of the built-in components `xtask/fixtures/stav-reference/components.stav`: `cargo xtask gen-component-prelude` after changing a built-in component, its description, its settings, their bounds or their defaults.
@@ -94,7 +93,6 @@ cargo xtask check-ascii
 Add these when the change touches what they cover:
 
 ```sh
-cargo xtask gen-lua-types --check
 cargo xtask refresh-models --check --source file://xtask/fixtures/catalog.json
 cargo build -p kage-cli && ./target/debug/kage gen-manpage --out man/kage.1 --check
 cargo xtask gen-component-prelude --check

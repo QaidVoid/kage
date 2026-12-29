@@ -106,7 +106,7 @@ fn builtin_commands() -> Vec<BuiltinCommand> {
 /// The compiled-in default keys as registry bindings. Only the
 /// defaults the keymap data marks as such take part; user-owned
 /// mappings stay in the live keymap, and a mapping to a command line
-/// or a Lua handler has no registry form and is skipped.
+/// has no registry form and is skipped.
 #[must_use]
 pub(crate) fn default_bindings(defaults: &[MappingData]) -> Vec<BuiltinBinding> {
     defaults
@@ -119,8 +119,7 @@ pub(crate) fn default_bindings(defaults: &[MappingData]) -> Vec<BuiltinBinding> 
                     count: *arg,
                 },
                 kage_core::keymap::RhsData::Nop => RhsTarget::Nop,
-                kage_core::keymap::RhsData::Command { .. }
-                | kage_core::keymap::RhsData::Lua { .. } => return None,
+                kage_core::keymap::RhsData::Command { .. } => return None,
             };
             Some(BuiltinBinding {
                 lhs: data.lhs.clone(),

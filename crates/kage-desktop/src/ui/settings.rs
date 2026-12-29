@@ -5175,8 +5175,7 @@ fn options_for(store: &Rc<StoreCell>, id: &str) -> Option<kage_client::wire::Ses
 }
 
 /// Plugins: the directory, the installed plugins with their load switch
-/// and capability grants, an install field that reports its outcome, and
-/// the plugin registry's packages below.
+/// and capability grants, and the plugin registry's packages below.
 fn plugins(
     store: &Rc<StoreCell>,
     plugin_dir: &RwSignal<Option<String>>,
@@ -5202,9 +5201,6 @@ fn plugins(
             loaded_line(&snapshot)
         }
     };
-    let source = RwSignal::new(String::new());
-    let installing = RwSignal::new(false);
-    let install_id = RwSignal::new(None::<u64>);
     let open_plugin = RwSignal::new(None::<String>);
     let registry_request = RwSignal::new(Some(store.borrow_mut().ask_registry(false)));
     let registry_filter = RwSignal::new(String::new());
@@ -5242,7 +5238,7 @@ fn plugins(
                                     .text_color(KAGE_INK),
                             )
                             .child(
-                                label("Lua plugins load here at session start.")
+                                label("Installed plugins live here, one directory each.")
                                     .text_size(12.0)
                                     .text_color(KAGE_MUTED),
                             ),
@@ -5281,86 +5277,6 @@ fn plugins(
                     ),
             ),
     );
-
-    let show_install = installing.clone();
-    content = content.child(settings_action_group(
-        "Plugins",
-        "Install a plugin",
-        move || show_install.set(true),
-    ));
-    let install_row = {
-        let store = Rc::clone(store);
-        let source = source.clone();
-        let install_id = install_id.clone();
-        let installing = installing.clone();
-        move || {
-            let store = Rc::clone(&store);
-            let source = source.clone();
-            let install_id = install_id.clone();
-            row()
-                .wrap(true)
-                .gap(Size {
-                    width: 8.0,
-                    height: 6.0,
-                })
-                .align_items(Align::Center)
-                .child(
-                    text_input(source.clone())
-                        .placeholder("https://example.com/clock.lua")
-                        .width(px(300.0)),
-                )
-                .child(form_button("Install", Press::Primary, move || {
-                    let text = source.get();
-                    if !text.trim().is_empty() {
-                        let request = store.borrow_mut().install_plugin(&text, false);
-                        install_id.set(Some(request));
-                        source.set(String::new());
-                    }
-                }))
-                .child(form_button("Cancel", Press::Plain, {
-                    let close = installing.clone();
-                    move || close.set(false)
-                }))
-        }
-    };
-    content = content.child(show(
-        {
-            let installing = installing.clone();
-            move || installing.get()
-        },
-        {
-            let install_row = install_row.clone();
-            move || {
-                column()
-                    .gap(Size {
-                        width: 0.0,
-                        height: 6.0,
-                    })
-                    .child(install_row())
-                    .child(note("An https:// URL or a path on the engine's machine, to one .lua file. It is checked to compile, then loads with the next session."))
-            }
-        },
-    ));
-    let outcome_store = Rc::clone(store);
-    let outcome_tick = engine_tick.clone();
-    content = content.child(show(
-        {
-            let install_id = install_id.clone();
-            move || install_id.get().is_some()
-        },
-        move || {
-            outcome_tick.with(|_| ());
-            let Some(request) = install_id.get() else {
-                return label(String::new());
-            };
-            let text = match outcome_store.borrow().write_outcome(request) {
-                None => "Installing\u{2026}".to_owned(),
-                Some(Ok(())) => "Installed. It loads with the next session.".to_owned(),
-                Some(Err(why)) => format!("Not installed: {why}"),
-            };
-            note(text)
-        },
-    ));
 
     // The plugin rows: name, version, load state, the grant chips and a
     // remove button. The grants open under the row.
@@ -5608,7 +5524,7 @@ fn plugins(
     }));
     content
         .child(note(
-            "Lua plugins load from the plugin directory when a session opens, so a change applies to the next session. Blocks and widgets a plugin draws carry its name as an owner badge.",
+            "A change to the plugin directory applies to the next session. Blocks a plugin draws carry its name as an owner badge.",
         ))
         .into_any()
 }

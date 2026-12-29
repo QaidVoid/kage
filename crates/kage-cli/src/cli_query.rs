@@ -10,16 +10,14 @@ use kage_loop::AgentContext;
 use kage_session::{SessionId, SessionWriter};
 
 use crate::cli_loop_run::execute_print_run;
-use crate::plugins::setup_runtime;
 use crate::{
-    DEFAULT_SYSTEM, NO_CREDENTIALS_MESSAGE, acp_glue, build_provider_registry, has_usable_provider,
-    plugins, plugins_dir, sessions_dir, state, truncate_one_line, tui,
+    DEFAULT_SYSTEM, NO_CREDENTIALS_MESSAGE, build_provider_registry, has_usable_provider,
+    sessions_dir, state, truncate_one_line, tui,
 };
 
 /// Implement `kage resume`: open an existing session in the TUI, or with
 /// `print`, replay it and append a new user prompt before re-running the
 /// loop.
-#[expect(clippy::too_many_lines, reason = "one linear resume sequence")]
 pub(crate) fn run_resume(
     id: Option<&str>,
     last: bool,
@@ -62,7 +60,7 @@ pub(crate) fn run_resume(
         }
     };
 
-    let mut registry = match build_provider_registry() {
+    let registry = match build_provider_registry() {
         Ok(registry) => registry,
         Err(e) => {
             eprintln!("kage: {e}");
@@ -71,33 +69,6 @@ pub(crate) fn run_resume(
     };
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let provisional_model = kage_core::canonical_model(model_override.unwrap_or(&replay.model));
-    let plugin_runtime = match plugins_dir() {
-        Ok(dir) => match setup_runtime(
-            &dir,
-            &workdir,
-            &provisional_model,
-            &replay.header.system_prompt,
-            &kage_core::environment::Environment::inherit(),
-        ) {
-            Ok(rt) => rt,
-            Err(e) => {
-                eprintln!("kage: {e}");
-                None
-            }
-        },
-        Err(e) => {
-            eprintln!("kage: {e}");
-            None
-        }
-    };
-
-    if let Some(rt) = plugin_runtime.as_ref() {
-        for id in plugins::merge_plugin_providers(rt, &mut registry) {
-            eprintln!("kage: plugin provider `{id}` shadows the built-in registration");
-        }
-        acp_glue::set_runtime(Some(rt));
-    }
-
     let model = provisional_model;
     if !has_usable_provider(&registry) && registry.resolve(&model).is_err() {
         eprintln!("{NO_CREDENTIALS_MESSAGE}");
@@ -114,8 +85,7 @@ pub(crate) fn run_resume(
     if let Some(writer) = writer.as_ref() {
         eprintln!("kage: appending to session {}", writer.path().display());
     }
-    let Ok((layered, tools, mcp_manager)) = crate::run_tools(&workdir, plugin_runtime.as_deref())
-    else {
+    let Ok((layered, tools, mcp_manager)) = crate::run_tools(&workdir) else {
         return ExitCode::from(1);
     };
     let mut cx = AgentContext::new(resolved.model.clone(), &replay.header.system_prompt)
@@ -137,7 +107,7 @@ pub(crate) fn run_resume(
         Some(initial_usage),
         prompt.to_owned(),
         writer,
-        plugin_runtime,
+        None,
         Some(mcp_manager),
         json,
         flags.yolo,

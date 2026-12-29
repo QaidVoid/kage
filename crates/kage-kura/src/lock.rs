@@ -225,14 +225,14 @@ mod tests {
     fn a_symlinked_directory_cycle_does_not_hang_the_scan() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("pkg");
-        fs::create_dir_all(pkg.join("lua/sub")).unwrap();
-        fs::write(pkg.join("lua/a.lua"), "return {}").unwrap();
-        fs::write(pkg.join("lua/sub/b.lua"), "return {}").unwrap();
-        std::os::unix::fs::symlink(pkg.join("lua"), pkg.join("lua/loop")).unwrap();
+        fs::create_dir_all(pkg.join("lib/sub")).unwrap();
+        fs::write(pkg.join("lib/a.stav"), "x = 1").unwrap();
+        fs::write(pkg.join("lib/sub/b.stav"), "x = 1").unwrap();
+        std::os::unix::fs::symlink(pkg.join("lib"), pkg.join("lib/loop")).unwrap();
 
         assert_eq!(
             package_entries(&pkg).unwrap(),
-            ["lua", "lua/a.lua", "lua/loop", "lua/sub", "lua/sub/b.lua"]
+            ["lib", "lib/a.stav", "lib/loop", "lib/sub", "lib/sub/b.stav"]
         );
     }
 
@@ -241,13 +241,13 @@ mod tests {
     fn a_symlinked_file_is_listed() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("pkg");
-        fs::create_dir_all(pkg.join("lua")).unwrap();
-        fs::write(pkg.join("lua/a.lua"), "return {}").unwrap();
-        std::os::unix::fs::symlink(pkg.join("lua/a.lua"), pkg.join("lua/link.lua")).unwrap();
+        fs::create_dir_all(pkg.join("lib")).unwrap();
+        fs::write(pkg.join("lib/a.stav"), "x = 1").unwrap();
+        std::os::unix::fs::symlink(pkg.join("lib/a.stav"), pkg.join("lib/link.stav")).unwrap();
 
         assert_eq!(
             package_entries(&pkg).unwrap(),
-            ["lua", "lua/a.lua", "lua/link.lua"]
+            ["lib", "lib/a.stav", "lib/link.stav"]
         );
     }
 
@@ -259,10 +259,10 @@ mod tests {
         let modules = dir.path().join("modules");
         fs::create_dir_all(&pkg).unwrap();
         fs::create_dir_all(&modules).unwrap();
-        fs::write(modules.join("a.lua"), "return {}").unwrap();
-        std::os::unix::fs::symlink(&modules, pkg.join("lua")).unwrap();
+        fs::write(modules.join("a.stav"), "x = 1").unwrap();
+        std::os::unix::fs::symlink(&modules, pkg.join("lib")).unwrap();
 
-        assert_eq!(package_entries(&pkg).unwrap(), ["lua"]);
+        assert_eq!(package_entries(&pkg).unwrap(), ["lib"]);
     }
 
     #[cfg(unix)]
@@ -270,15 +270,15 @@ mod tests {
     fn a_symlinked_directory_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = dir.path().join("pkg");
-        fs::create_dir_all(pkg.join("lua")).unwrap();
+        fs::create_dir_all(pkg.join("lib")).unwrap();
         fs::create_dir_all(pkg.join("shared")).unwrap();
-        fs::write(pkg.join("lua/a.lua"), "return {}").unwrap();
-        fs::write(pkg.join("shared/b.lua"), "return {}").unwrap();
-        std::os::unix::fs::symlink(pkg.join("shared"), pkg.join("lua/linked")).unwrap();
+        fs::write(pkg.join("lib/a.stav"), "x = 1").unwrap();
+        fs::write(pkg.join("shared/b.stav"), "x = 1").unwrap();
+        std::os::unix::fs::symlink(pkg.join("shared"), pkg.join("lib/linked")).unwrap();
 
         assert_eq!(
             package_entries(&pkg).unwrap(),
-            ["lua", "lua/a.lua", "lua/linked", "shared", "shared/b.lua"]
+            ["lib", "lib/a.stav", "lib/linked", "shared", "shared/b.stav"]
         );
     }
 
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn a_directory_failure_after_the_last_known_file_invalidates_the_scan() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("init.lua"), "return {}").unwrap();
+        fs::write(dir.path().join("init.lua"), "x = 1").unwrap();
         let iter = fs::read_dir(dir.path()).unwrap().chain(std::iter::once(Err(
             std::io::ErrorKind::PermissionDenied.into(),
         )));

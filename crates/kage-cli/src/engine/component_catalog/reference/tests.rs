@@ -235,7 +235,6 @@ fn items_json(items: &[SlotItem]) -> serde_json::Value {
             "italic": span.attrs.italic(),
             "underline": span.attrs.underline(),
         } }),
-        SlotItem::Lua(_) => panic!("a built-in slot shows no Lua component"),
     };
     items.iter().map(item).collect()
 }

@@ -19,8 +19,8 @@ use kage_acp_wire as wire;
 pub use kage_acp_wire::services;
 
 pub use kage_acp_wire::schema::{
-    UiAttachRequest, UiCommand, UiCommandArg, UiCommandRequest, UiDialogRequest, UiKeymapRequest,
-    UiOutput, UiSnapshot, UiUpdate,
+    UiAttachRequest, UiCommand, UiCommandArg, UiCommandRequest, UiDialogRequest, UiOutput,
+    UiSnapshot, UiUpdate,
 };
 use kage_core::config::{AcpConfig, McpConfig, PluginsConfig, ProvidersConfig, UiConfig};
 use kage_core::permissions::PermissionsConfig;
@@ -42,13 +42,9 @@ pub use kage_acp_wire::schema::{
     ModelUsage, ModelsResponse, NewSessionKage, NewSessionMeta, NewSessionRequest,
     NewSessionResponse, NoticeTone, NoticeUpdate, OptionEntry, OptionSetRequest, OptionsResponse,
     PROTOCOL_VERSION, PastPrompt, PermissionOption, PermissionOptionKind, PermissionOutcome, Plan,
-    PlanReview, PluginCallRequest, PluginCallResult, PluginDrainQueue, PluginDrainRequest,
-    PluginDrainResult, PluginEventRequest, PluginHookKind, PluginHookRequest, PluginInstallRequest,
-    PluginPendingMessage, PluginPendingRole, PluginRemoveRequest, PluginSessionOp,
-    PluginToolRename, PluginToolSpec, PluginToolsRequest, PluginToolsResult, PluginsSource,
-    ProbeModel, ProbeTool, PromptCapabilities, PromptDelivery, PromptRef, PromptRequest,
-    PromptResponse, PromptWithdrawn, ProviderProbe, ProviderRetryUpdate, QuestionChoice,
-    QuestionMeta, QuestionPrompt, RegistryCapability, RegistryInstallRequest,
+    PlanReview, PluginRemoveRequest, ProbeModel, ProbeTool, PromptCapabilities, PromptDelivery,
+    PromptRef, PromptRequest, PromptResponse, PromptWithdrawn, ProviderProbe, ProviderRetryUpdate,
+    QuestionChoice, QuestionMeta, QuestionPrompt, RegistryCapability, RegistryInstallRequest,
     RegistryInstallResult, RegistryPackage, RegistrySearchRequest, RegistrySearchResult,
     RequestMeta, RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult,
     ResourceLink, ResumeSessionRequest, ResumeSessionResponse, RunPhase, RunUpdate, SelectedOption,

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kage_plugin::package::{self, Found, Manifest};
+use kage_plugin::package;
 use semver::Version;
 
 use crate::lock::{Lock, Locked, sha256_hex};
@@ -92,7 +92,6 @@ pub(crate) fn install(
     check_update(name, previous, expected)?;
     let replacing = check_target(plugins_dir, name, previous, force)?;
     let files = download(registry.transport.as_ref(), index, name, release)?;
-    let capabilities = check_manifest(name, release, &files)?;
 
     let io = |what: &str, path: &Path, err: std::io::Error| {
         Error::Io(format!("{what} {}: {err}", path.display()))
@@ -107,32 +106,24 @@ pub(crate) fn install(
             .collect(),
     };
     let target = plugins_dir.join(name);
-    let staging = plugins_dir.join(format!(".{name}.kura-new-{}", std::process::id()));
+    let holder = plugins_dir.join(format!(".{name}.kura-new-{}", std::process::id()));
+    let staging = holder.join(name);
     let old = plugins_dir.join(format!(".{name}.kura-old-{}", std::process::id()));
-    let script = plugins_dir.join(format!("{name}.lua"));
-    let script_old = plugins_dir.join(format!(".{name}.lua.kura-old-{}", std::process::id()));
     let retained = |err| {
         Error::Conflict(format!(
-            "{err}. Check for retained files at {}, {} and {} before retrying",
+            "{err}. Check for retained files at {} and {} before retrying",
             old.display(),
-            staging.display(),
-            script_old.display()
+            holder.display()
         ))
     };
-    check_backups([&old, &script_old, &staging])?;
-    std::fs::create_dir(&staging).map_err(|e| io("create", &staging, e))?;
-    let mut script_moved = false;
+    check_backups([&old, &holder])?;
+    std::fs::create_dir_all(&staging).map_err(|e| io("create", &staging, e))?;
     let attempt = (|| {
         stage(&staging, &files).map_err(|e| io("stage", &staging, e))?;
         verify_publication(&staging, name, Some(&proposed))?;
+        let capabilities = check_manifest(&staging, name, release)?;
         if check_target(plugins_dir, name, previous, force)? != replacing {
             return Err(Error::Conflict(format!("{name} changed during download")));
-        }
-        if force && metadata(&script)?.is_some() {
-            absent(&script_old)?;
-            move_exclusive(&script, &script_old).map_err(|e| io("move aside", &script, e))?;
-            script_moved = true;
-            check_parked_script(&script_old)?;
         }
         if replacing {
             absent(&old)?;
@@ -140,43 +131,39 @@ pub(crate) fn install(
             check_parked(&old, &target, name, previous, force)?;
         }
         let parked = replacing.then_some(old.as_path());
-        publish(&staging, &target, &script, parked)
+        publish(&staging, &target, parked)?;
+        Ok(capabilities)
     })();
-    if let Err(err) = attempt {
-        let cleanup = remove_dir(&staging);
-        let restored = restore_script(&script, &script_old, script_moved);
-        if cleanup.is_err() || restored.is_err() {
-            return Err(retained(err));
+    let capabilities = match attempt {
+        Ok(capabilities) => capabilities,
+        Err(err) => {
+            return Err(match remove_dir(&holder) {
+                Ok(()) => err,
+                Err(_) => retained(err),
+            });
         }
-        return Err(err);
-    }
+    };
 
     let displaced = lock.plugins.insert(name.to_owned(), proposed);
     let parked = replacing.then_some(old.as_path());
     let save = (|| {
         verify_publication(&target, name, lock.plugins.get(name))?;
-        absent(&script)?;
         lock.save(plugins_dir)
     })();
     if let Err(err) = save {
         let result = rollback_package(&target, &staging, parked, name, lock.plugins.get(name));
-        let script_result = restore_script(&script, &script_old, script_moved);
-        if result.is_err() || script_result.is_err() {
+        if result
+            .and_then(|()| remove_dir(&holder).map_err(|e| Error::Io(e.to_string())))
+            .is_err()
+        {
             return Err(retained(err));
         }
         return Err(err);
     }
-    let retired = parked
-        .map(|path| retire(path, name, displaced.as_ref(), force))
-        .transpose();
-    if script_moved
-        && (check_parked_script(&script_old).is_err() || std::fs::remove_file(&script_old).is_err())
-    {
-        return Err(retained(Error::Conflict(format!(
-            "{name} was installed but cleanup failed"
-        ))));
+    remove_dir(&holder).map_err(|e| io("remove", &holder, e))?;
+    if let Some(path) = parked {
+        retire(path, name, displaced.as_ref(), force)?;
     }
-    retired?;
     Ok(Installed {
         name: name.to_owned(),
         version: release.version.clone(),
@@ -185,7 +172,7 @@ pub(crate) fn install(
     })
 }
 
-fn check_backups(paths: [&Path; 3]) -> Result<(), Error> {
+fn check_backups(paths: [&Path; 2]) -> Result<(), Error> {
     for saved in paths {
         if metadata(saved)?.is_some() {
             return Err(Error::Conflict(format!(
@@ -267,14 +254,6 @@ fn check_target(
     locked: Option<&Locked>,
     force: bool,
 ) -> Result<bool, Error> {
-    let script = plugins_dir.join(format!("{name}.lua"));
-    if let Some(meta) = metadata(&script)?
-        && (!force || !meta.is_file())
-    {
-        return Err(Error::Conflict(format!(
-            "a script named {name}.lua is installed; remove it, or force the install to replace a regular file"
-        )));
-    }
     check_package(&plugins_dir.join(name), name, locked, force)
 }
 
@@ -357,7 +336,7 @@ fn move_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// The standard Windows rename can retry with replacement enabled.
-/// Use MoveFileExW without that flag for both scripts and directories.
+/// Use MoveFileExW without that flag.
 #[cfg(windows)]
 fn move_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
     if [from, to]
@@ -389,15 +368,6 @@ fn restore(backup: &Path, target: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn check_parked_script(path: &Path) -> Result<(), Error> {
-    if !metadata(path)?.is_some_and(|m| m.is_file()) {
-        return Err(Error::Conflict(
-            "the script changed during replacement".into(),
-        ));
-    }
-    Ok(())
-}
-
 fn place_package(staging: &Path, target: &Path) -> Result<(), Error> {
     move_exclusive(staging, target).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists || target.symlink_metadata().is_ok() {
@@ -408,15 +378,10 @@ fn place_package(staging: &Path, target: &Path) -> Result<(), Error> {
     })
 }
 
-/// Both names must still be free after the parked tree was scanned.
-/// A new occupant prevents restoration without concealing the backup.
-fn publish(
-    staging: &Path,
-    target: &Path,
-    script: &Path,
-    parked: Option<&Path>,
-) -> Result<(), Error> {
-    let result = absent(script).and_then(|()| place_package(staging, target));
+/// The name must still be free after the parked tree was scanned. A
+/// new occupant prevents restoration without concealing the backup.
+fn publish(staging: &Path, target: &Path, parked: Option<&Path>) -> Result<(), Error> {
+    let result = place_package(staging, target);
     if result.is_err()
         && let Some(old) = parked
     {
@@ -490,74 +455,58 @@ fn download(
     Ok(files)
 }
 
-/// The downloaded manifest must be the release the index describes,
-/// declare exactly the capabilities the index lists, and be loadable
-/// by this kage. Returns the installed manifest's capability list, the
-/// one the user approves.
-fn check_manifest(
-    name: &str,
-    release: &Release,
-    files: &BTreeMap<String, Vec<u8>>,
-) -> Result<Vec<String>, Error> {
-    if !files.contains_key(package::ENTRY) {
+/// The staged package must be the release the index describes and
+/// declare exactly the capabilities the index lists. Returns those, the
+/// list the user approves.
+fn check_manifest(staging: &Path, name: &str, release: &Release) -> Result<Vec<String>, Error> {
+    let version = &release.version;
+    if !staging.join(package::ENTRY).is_file() {
         return Err(Error::Integrity(format!(
-            "{name} {} has no {}",
-            release.version,
+            "{name} {version} has no {}",
             package::ENTRY
         )));
     }
-    let text = files
-        .get(package::MANIFEST)
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .ok_or_else(|| {
-            Error::Integrity(format!(
-                "{name} {} has no readable {}",
-                release.version,
-                package::MANIFEST
-            ))
-        })?;
-    let manifest = Manifest::parse(text).map_err(Error::Integrity)?;
-    if manifest.name != name || manifest.version != release.version {
+    let descriptor = package::describe(staging)
+        .map_err(|e| Error::Integrity(format!("{name} {version}: {e}")))?;
+    if descriptor.version != *version {
         return Err(Error::Integrity(format!(
-            "{name} {}: its plugin.toml says {} {}",
-            release.version, manifest.name, manifest.version
+            "{name} {version}: its {} says {}",
+            package::PACKAGE,
+            descriptor.version
         )));
     }
-    if manifest.api > kage_plugin::api::API_VERSION {
-        return Err(Error::NeedsNewerKage {
-            release: format!("{name}@{}", release.version),
-            api: manifest.api,
-        });
-    }
-    let mut declared = manifest.capabilities.clone();
+    let mut declared: Vec<String> = descriptor
+        .requests
+        .iter()
+        .map(|cap| cap.name().to_owned())
+        .collect();
     let mut listed = release.capabilities.clone();
     declared.sort();
     listed.sort();
     if declared != listed {
         return Err(Error::Integrity(format!(
-            "{name} {}: its plugin.toml declares capabilities [{}], but the index lists [{}]",
-            release.version,
-            manifest.capabilities.join(", "),
-            release.capabilities.join(", ")
+            "{name} {version}: its {} declares capabilities [{}], but the index lists [{}]",
+            package::MANIFEST,
+            declared.join(", "),
+            listed.join(", ")
         )));
     }
-    Ok(manifest.capabilities)
+    Ok(declared)
 }
 
-/// A path the index may name: `plugin.toml`, `init.lua`, or a `.lua`
-/// module under `lua/`, with plain segments only.
+/// A path the index may name: Stav and Markdown files, with plain
+/// segments only and none hidden.
 fn check_path(path: &str) -> Result<(), Error> {
     let plain = path.split('/').all(|segment| {
-        !segment.is_empty()
-            && segment != "."
-            && segment != ".."
+        !segment.starts_with('.')
+            && !segment.is_empty()
             && segment
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
     });
-    let shipped = path == package::MANIFEST
-        || path == package::ENTRY
-        || path.starts_with("lua/") && Path::new(path).extension().is_some_and(|ext| ext == "lua");
+    let shipped = Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext == "stav" || ext == "md");
     if plain && shipped {
         Ok(())
     } else {
@@ -585,18 +534,9 @@ fn remove_dir(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Puts a script moved aside by a forced install back when it fails.
-fn restore_script(script: &Path, script_old: &Path, moved: bool) -> Result<(), Error> {
-    if moved {
-        restore(script_old, script)?;
-    }
-    Ok(())
-}
-
-/// Removes plugin `name` from `plugins_dir`: its script, its package
-/// directory, or both, and its lock entry. A symlinked package loses
-/// only its link, never the checkout it points at. Returns whether
-/// anything was there.
+/// Removes package `name` from `plugins_dir` and its lock entry. A
+/// symlinked package loses only its link, never the checkout it points
+/// at. Returns whether anything was there.
 ///
 /// # Errors
 ///
@@ -607,40 +547,22 @@ pub fn remove(plugins_dir: &Path, name: &str) -> Result<bool, Error> {
         return Ok(false);
     }
     let _dir_lock = DirLock::acquire(plugins_dir)?;
-    let io =
-        |path: &Path, err: std::io::Error| Error::Io(format!("remove {}: {err}", path.display()));
-    let script = plugins_dir.join(format!("{name}.lua"));
     let dir = plugins_dir.join(name);
-    let is_package = dir.join(package::MANIFEST).is_file() || dir.join(package::ENTRY).is_file();
-    let mut found = false;
-    if script.is_file() {
-        std::fs::remove_file(&script).map_err(|e| io(&script, e))?;
-        found = true;
-    }
-    if is_package {
-        let linked = dir
-            .symlink_metadata()
-            .is_ok_and(|meta| meta.file_type().is_symlink());
-        if linked {
-            std::fs::remove_file(&dir)
-                .or_else(|_| std::fs::remove_dir(&dir))
-                .map_err(|e| io(&dir, e))?;
-        } else {
-            std::fs::remove_dir_all(&dir).map_err(|e| io(&dir, e))?;
+    let locked = Lock::load(plugins_dir)?.plugins.contains_key(name);
+    let found = match metadata(&dir)? {
+        Some(meta) if locked || package::is_package(&dir) => {
+            let removed = if meta.is_symlink() {
+                std::fs::remove_file(&dir).or_else(|_| std::fs::remove_dir(&dir))
+            } else {
+                std::fs::remove_dir_all(&dir)
+            };
+            removed.map_err(|e| Error::Io(format!("remove {}: {e}", dir.display())))?;
+            true
         }
-        found = true;
-    }
+        _ => false,
+    };
     Lock::forget(plugins_dir, name)?;
     Ok(found)
-}
-
-/// A plugin's kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// A `<name>.lua` file.
-    Script,
-    /// A `<name>/` package.
-    Package,
 }
 
 /// One installed plugin as the registry sees it.
@@ -648,8 +570,6 @@ pub enum Kind {
 pub struct PluginStatus {
     /// The plugin name.
     pub name: String,
-    /// Script or package.
-    pub kind: Kind,
     /// The package's own version, from its manifest.
     pub version: Option<Version>,
     /// Its lock entry, when it came from a registry.
@@ -687,25 +607,17 @@ pub fn status(
         None => (None, None),
     };
     let mut out = Vec::new();
-    for entry in found {
-        let (name, kind, dir) = match entry {
-            Found::Script { name, .. } => (name, Kind::Script, None),
-            Found::Package { name, dir } => (name, Kind::Package, Some(dir)),
-            Found::Invalid { .. } => continue,
-        };
-        let version = dir
-            .as_deref()
-            .and_then(|dir| Manifest::read(dir).ok())
-            .map(|manifest| manifest.version);
-        let locked = dir.as_ref().and_then(|_| lock.plugins.get(&name).cloned());
+    for package::Found { name, dir } in found {
+        let version = package::describe(&dir).ok().map(|found| found.version);
+        let locked = lock.plugins.get(&name).cloned();
         let registry_mismatch = match (&locked, registry_url) {
             (Some(locked), Some(url)) => locked.registry != url,
             _ => false,
         };
-        let changed = match (&locked, &dir) {
-            (Some(locked), Some(dir)) => locked.changed_files(dir),
-            _ => Vec::new(),
-        };
+        let changed = locked
+            .as_ref()
+            .map(|locked| locked.changed_files(&dir))
+            .unwrap_or_default();
         let package = if registry_mismatch {
             None
         } else {
@@ -723,7 +635,6 @@ pub fn status(
         let registry = locked.as_ref().map(|locked| locked.registry.clone());
         out.push(PluginStatus {
             name,
-            kind,
             version,
             locked,
             registry,
@@ -750,61 +661,52 @@ mod tests {
                 version: "1.0.0".parse().unwrap(),
                 registry: String::new(),
                 commit: String::new(),
-                files: BTreeMap::from([("init.lua".into(), sha256_hex(b"original"))]),
+                files: BTreeMap::from([("init.stav".into(), sha256_hex(b"original"))]),
             };
             std::fs::create_dir(&live).unwrap();
-            std::fs::write(live.join("init.lua"), "original").unwrap();
+            std::fs::write(live.join("init.stav"), "original").unwrap();
             assert!(check_target(root.path(), "notes", Some(&expected), false).unwrap());
-            std::fs::write(live.join("init.lua"), "local").unwrap();
+            std::fs::write(live.join("init.stav"), "local").unwrap();
             std::fs::rename(&live, &old).unwrap();
             if occupied {
                 std::fs::create_dir(&live).unwrap();
-                std::fs::write(live.join("init.lua"), "replacement").unwrap();
+                std::fs::write(live.join("init.stav"), "replacement").unwrap();
             }
             let err = check_parked(&old, &live, "notes", Some(&expected), false).unwrap_err();
             assert!(matches!(err, Error::Conflict(_)));
             let preserved = if occupied {
                 assert!(err.to_string().contains(&old.display().to_string()));
                 assert_eq!(
-                    std::fs::read(live.join("init.lua")).unwrap(),
+                    std::fs::read(live.join("init.stav")).unwrap(),
                     b"replacement"
                 );
                 &old
             } else {
                 &live
             };
-            assert_eq!(std::fs::read(preserved.join("init.lua")).unwrap(), b"local");
+            assert_eq!(
+                std::fs::read(preserved.join("init.stav")).unwrap(),
+                b"local"
+            );
         }
     }
 
     #[test]
-    fn a_new_script_or_directory_at_publication_preserves_both_generations() {
-        for add_script in [false, true] {
-            let root = tempfile::tempdir().unwrap();
-            let live = root.path().join("web");
-            let script = root.path().join("web.lua");
-            let old = root.path().join(".old");
-            let staging = root.path().join(".new");
-            std::fs::create_dir(&staging).unwrap();
-            std::fs::create_dir(&old).unwrap();
-            std::fs::write(old.join("init.lua"), "original").unwrap();
-            if add_script {
-                std::fs::write(&script, "script").unwrap();
-            } else {
-                std::fs::create_dir(&live).unwrap();
-                std::fs::write(live.join("notes.txt"), "new").unwrap();
-            }
-            let err = publish(&staging, &live, &script, Some(&old)).unwrap_err();
-            assert!(matches!(err, Error::Conflict(_)));
-            if add_script {
-                assert_eq!(std::fs::read(script).unwrap(), b"script");
-                assert_eq!(std::fs::read(live.join("init.lua")).unwrap(), b"original");
-            } else {
-                assert!(err.to_string().contains(&old.display().to_string()));
-                assert_eq!(std::fs::read(old.join("init.lua")).unwrap(), b"original");
-                assert_eq!(std::fs::read(live.join("notes.txt")).unwrap(), b"new");
-            }
+    fn a_new_directory_at_publication_preserves_both_generations() {
+        let root = tempfile::tempdir().unwrap();
+        let live = root.path().join("web");
+        let old = root.path().join(".old");
+        let staging = root.path().join(".new");
+        for dir in [&staging, &old, &live] {
+            std::fs::create_dir(dir).unwrap();
         }
+        std::fs::write(old.join("init.stav"), "original").unwrap();
+        std::fs::write(live.join("notes.txt"), "new").unwrap();
+        let err = publish(&staging, &live, Some(&old)).unwrap_err();
+        assert!(matches!(err, Error::Conflict(_)));
+        assert!(err.to_string().contains(&old.display().to_string()));
+        assert_eq!(std::fs::read(old.join("init.stav")).unwrap(), b"original");
+        assert_eq!(std::fs::read(live.join("notes.txt")).unwrap(), b"new");
     }
 
     #[cfg(unix)]
@@ -820,23 +722,6 @@ mod tests {
         assert_eq!(std::fs::read_link(live).unwrap(), Path::new("checkout"));
         assert!(old.is_dir());
         assert!(!staged.is_symlink());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_parked_script_link_must_be_restored() {
-        let root = tempfile::tempdir().unwrap();
-        let live = root.path().join("web.lua");
-        let saved = root.path().join(".script");
-        std::fs::write(root.path().join("checkout"), "local").unwrap();
-        std::os::unix::fs::symlink("checkout", &saved).unwrap();
-        assert!(matches!(
-            check_parked_script(&saved),
-            Err(Error::Conflict(_))
-        ));
-        restore_script(&live, &saved, true).unwrap();
-        assert!(live.is_symlink());
-        assert_eq!(std::fs::read(live).unwrap(), b"local");
     }
 
     #[test]
@@ -866,7 +751,7 @@ mod tests {
         let live = root.path().join("notes");
         let old = root.path().join(".notes.kura-old");
         std::fs::create_dir(&live).unwrap();
-        let mut file = std::fs::File::create(live.join("init.lua")).unwrap();
+        let mut file = std::fs::File::create(live.join("init.stav")).unwrap();
         file.write_all(b"old").unwrap();
         #[cfg(windows)]
         drop(file);
@@ -874,7 +759,7 @@ mod tests {
             version: "1.0.0".parse().unwrap(),
             registry: String::new(),
             commit: String::new(),
-            files: BTreeMap::from([("init.lua".into(), sha256_hex(b"old"))]),
+            files: BTreeMap::from([("init.stav".into(), sha256_hex(b"old"))]),
         };
         std::fs::rename(&live, &old).unwrap();
         check_parked(&old, &live, "notes", Some(&stamp), false).unwrap();
@@ -882,13 +767,13 @@ mod tests {
         #[cfg(windows)]
         let mut file = std::fs::OpenOptions::new()
             .append(true)
-            .open(old.join("init.lua"))
+            .open(old.join("init.stav"))
             .unwrap();
         file.write_all(b" edit").unwrap();
         drop(file);
         let err = retire(&old, "notes", Some(&stamp), false).unwrap_err();
         assert!(err.to_string().contains(&old.display().to_string()));
-        assert_eq!(std::fs::read(old.join("init.lua")).unwrap(), b"old edit");
+        assert_eq!(std::fs::read(old.join("init.stav")).unwrap(), b"old edit");
         assert!(live.is_dir());
     }
 }

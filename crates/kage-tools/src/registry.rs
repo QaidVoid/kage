@@ -176,7 +176,7 @@ impl ToolRegistry {
 
     /// Drop the configured description for `name`, returning it so the
     /// caller can put it back. A plugin that replaces a tool with
-    /// `kage.override_tool` calls this: its description is the one that
+    /// A plugin override calls this: its description is the one that
     /// matches the code now running, not the `[tools.<name>]` override
     /// written for the tool it replaced.
     pub fn clear_description(&mut self, name: &str) -> Option<String> {
@@ -586,7 +586,7 @@ mod tests {
         assert!(narrow.was_registered("shell"));
     }
 
-    /// A plugin that replaces a tool with `kage.override_tool` owns its
+    /// A plugin that overrides a tool owns its
     /// description from then on: a `[tools.<name>] description` written
     /// for the tool it displaced must not mask it. The cleared one comes
     /// back when the plugin stops overriding the tool.

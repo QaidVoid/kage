@@ -82,17 +82,8 @@ fn code(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
-/// The keymap the embedded `_defaults.lua` builds, loaded once.
 fn default_keymap() -> Keymap {
-    static DEFAULTS: std::sync::OnceLock<Keymap> = std::sync::OnceLock::new();
-    DEFAULTS
-        .get_or_init(|| {
-            let rt = kage_plugin::PluginRuntime::new().expect("runtime builds");
-            let report = kage_plugin::load_all(None, &rt).expect("defaults load");
-            assert!(report.all_ok(), "{report:?}");
-            lock(&rt.keymap()).clone()
-        })
-        .clone()
+    kage_plugin::keymap::default_keymap()
 }
 
 /// An App whose keymap holds the embedded defaults, as the TUI builds
@@ -103,14 +94,9 @@ fn app_with_defaults(buffer: SharedBuffer, tx: Sender<RunRequest>) -> App {
     app
 }
 
-/// An App whose keymap comes from a full load: the defaults, then
-/// `bindings` as `[keybindings] bindings`, then `init` as `init.lua`.
-fn app_with_config(
-    init: &str,
-    bindings: &[(&str, &str)],
-) -> (App, mpsc::Receiver<RunRequest>, SharedBuffer) {
-    let user = tempfile::tempdir().unwrap();
-    std::fs::write(user.path().join("init.lua"), init).unwrap();
+/// An App whose keymap holds the defaults and `bindings` as
+/// `[keybindings] bindings`.
+fn app_with_config(bindings: &[(&str, &str)]) -> (App, mpsc::Receiver<RunRequest>, SharedBuffer) {
     let keybindings = KeybindingsConfig {
         bindings: bindings
             .iter()
@@ -119,17 +105,49 @@ fn app_with_config(
         ..KeybindingsConfig::default()
     };
     let rt = kage_plugin::PluginRuntime::builder()
-        .user_dir(Some(user.path().to_path_buf()))
         .keybindings(keybindings)
-        .build()
-        .unwrap();
-    let report = kage_plugin::load_all(None, &rt).unwrap();
-    assert!(report.all_ok(), "{report:?}");
+        .build();
+    assert!(rt.keymap_errors().is_empty(), "{:?}", rt.keymap_errors());
     let buffer = shared_buffer();
     let (tx, rx) = mpsc::channel();
     let mut app = App::new(buffer.clone(), tx);
     app.set_keymap(rt.keymap());
     (app, rx, buffer)
+}
+
+/// An App whose keymap holds the defaults changed by `edits`: a mode, a
+/// key sequence and what it runs, or `None` to unmap it.
+fn app_with_keys(
+    edits: &[(kage_core::keymap::Mode, &str, Option<Rhs>)],
+) -> (App, mpsc::Receiver<RunRequest>, SharedBuffer) {
+    let (mut app, rx, buffer) = app_with_config(&[]);
+    let mut map = default_keymap();
+    for (mode, lhs, rhs) in edits {
+        let keys = kage_core::keymap::parse_keys(lhs, "\\").unwrap();
+        match rhs {
+            Some(rhs) => {
+                map.set(
+                    *mode,
+                    keys,
+                    kage_core::keymap::Mapping {
+                        rhs: rhs.clone(),
+                        desc: None,
+                        group: None,
+                        owner: kage_core::keymap::OWNER_TOML.to_owned(),
+                    },
+                );
+            }
+            None => {
+                map.del(*mode, &keys).unwrap();
+            }
+        }
+    }
+    app.set_keymap(Arc::new(Mutex::new(map)));
+    (app, rx, buffer)
+}
+
+fn act(name: &str) -> Rhs {
+    Rhs::action(name, None).unwrap()
 }
 
 /// Resolve `key` through the keymap and the editor grammar without

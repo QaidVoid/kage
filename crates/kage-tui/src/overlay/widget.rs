@@ -51,7 +51,7 @@ pub struct OverlayCtx<'a> {
 /// Outcome of one keystroke on an overlay.
 ///
 /// `Resolve` carries a JSON payload because the plugin dialog
-/// overlays round-trip results to Lua handlers; built-in overlays whose
+/// overlays round-trip results to plugin handlers; built-in overlays whose
 /// result is a single string still serialize it as
 /// `serde_json::Value::String`.
 #[derive(Clone, Debug, PartialEq, Eq)]

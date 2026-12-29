@@ -535,8 +535,6 @@ pub enum Rhs {
         /// Exact package revision to recheck on invocation.
         revision: [u8; 32],
     },
-    /// Call a Lua handler by id.
-    Lua(u64),
     /// Swallow the key.
     Nop,
 }
@@ -557,12 +555,10 @@ impl Rhs {
     }
 }
 
-/// Owner of the mappings in the embedded `_defaults.lua`.
+/// Owner of the mappings built into kage.
 pub const OWNER_DEFAULTS: &str = "defaults";
 /// Owner of the mappings from `[keybindings] bindings` in `config.toml`.
 pub const OWNER_TOML: &str = "config.toml";
-/// Owner of the mappings set by the trusted `init.lua`.
-pub const OWNER_USER: &str = "init.lua";
 
 /// One mapping in the table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -573,15 +569,15 @@ pub struct Mapping {
     pub desc: Option<String>,
     /// Help section.
     pub group: Option<String>,
-    /// Who set it: `defaults`, a plugin stem, `config.toml` or `init.lua`.
+    /// Who set it: `defaults`, a package name or `config.toml`.
     pub owner: String,
 }
 
 impl Mapping {
-    /// Whether the user set it, in `init.lua` or `config.toml`.
+    /// Whether the user set it, in `config.toml`.
     #[must_use]
     pub fn user_owned(&self) -> bool {
-        self.owner == OWNER_USER || self.owner == OWNER_TOML
+        self.owner == OWNER_TOML
     }
 }
 
@@ -622,12 +618,9 @@ pub enum RhsData {
         /// The line.
         line: String,
     },
-    /// A Lua handler, run where the plugins run.
-    Lua {
-        /// Handler id.
-        id: u64,
-    },
-    /// Swallow the key.
+    /// Swallow the key. A kind this version does not know reads as this,
+    /// so one mapping from another version never costs the whole keymap.
+    #[serde(other)]
     Nop,
 }
 
@@ -714,7 +707,6 @@ impl Keymap {
                         arg: *arg,
                     },
                     Rhs::Command(line) => RhsData::Command { line: line.clone() },
-                    Rhs::Lua(id) => RhsData::Lua { id: *id },
                     Rhs::Nop | Rhs::Extension { .. } => RhsData::Nop,
                 },
                 desc: entry.mapping.desc.clone(),
@@ -742,7 +734,6 @@ impl Keymap {
             let rhs = match &entry.rhs {
                 RhsData::Action { name, arg } => Rhs::action(name, *arg)?,
                 RhsData::Command { line } => Rhs::Command(line.clone()),
-                RhsData::Lua { id } => Rhs::Lua(*id),
                 RhsData::Nop => Rhs::Nop,
             };
             let mapping = Mapping {
@@ -879,7 +870,7 @@ mod tests {
         table.set(
             Mode::Normal,
             parse_keys("<C-x><lt> g", " ").unwrap(),
-            mapping(Rhs::action("Cancel", None).unwrap(), OWNER_USER),
+            mapping(Rhs::action("Cancel", None).unwrap(), OWNER_TOML),
         );
         table.set(
             Mode::Insert,
@@ -889,7 +880,7 @@ mod tests {
         table.set(
             Mode::Global,
             parse_keys("<F5>", " ").unwrap(),
-            mapping(Rhs::Lua(7), OWNER_TOML),
+            mapping(Rhs::Command("clear".into()), OWNER_TOML),
         );
         table.set(
             Mode::Visual,

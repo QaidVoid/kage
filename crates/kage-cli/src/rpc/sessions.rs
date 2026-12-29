@@ -189,15 +189,8 @@ impl super::CliAcpAgent {
             self.host.log(kage_plugin::LogLevel::Warn, &warning);
             providers.default_model.clone()
         };
-        let (mut spec, runtime) = self.session_spec(
-            &providers,
-            id,
-            cwd,
-            &model,
-            servers,
-            self.hosted_plugins(id, meta)?,
-            &settings,
-        )?;
+        let (mut spec, runtime) =
+            self.session_spec(&providers, id, cwd, &model, servers, &settings)?;
         // A session resumed without a recorded title gets one on its
         // next completed run.
         spec.has_title = replay_has_title;

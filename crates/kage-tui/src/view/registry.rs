@@ -147,7 +147,7 @@ impl BlockRenderer {
 ///
 /// `render_buffer` reads this once per frame instead of rebuilding
 /// the builtin set every time, so plugin-supplied custom renderers
-/// (`kage.register_block_renderer`, wired via [`register_custom`])
+/// (see [`register_custom`])
 /// persist across frames. Mirrors the `theme` module's global: a
 /// single shared value the renderer reads and the host mutates.
 static GLOBAL: LazyLock<RwLock<BlockRenderer>> =
@@ -162,20 +162,17 @@ pub fn global() -> &'static RwLock<BlockRenderer> {
 }
 
 /// Register (or replace) a plugin renderer for a custom block kind in
-/// the global registry. Called by the host when a plugin runs
-/// `kage.register_block_renderer`.
+/// the global registry. Called by the host for each kind a plugin draws.
 pub fn register_custom(name: impl Into<String>, factory: Arc<dyn BlockFactory>) {
     write(global()).set_custom(name, factory);
 }
 
-/// Override a built-in block kind's renderer in the global registry
-/// (Lua `kage.register_block_renderer` with a reserved kind name).
+/// Override a built-in block kind's renderer in the global registry.
 pub fn register_builtin(kind: BuiltinKind, factory: Arc<dyn BlockFactory>) {
     write(global()).set_builtin(kind, factory);
 }
 
-/// Map a reserved builtin-kind name (as a plugin would pass to
-/// `kage.register_block_renderer`) to a [`BuiltinKind`]. `None` for
+/// Map a reserved builtin-kind name to a [`BuiltinKind`]. `None` for
 /// any other string, which the host then treats as a custom kind.
 ///
 /// `tool_pair` is intentionally absent: a merged call+result spans
@@ -381,7 +378,7 @@ mod tests {
     fn usage_is_a_custom_kind_plugins_can_override() {
         // `None` routes `kage:usage` through the per-kind custom map
         // (`set_custom`), which is exactly what
-        // `kage.register_block_renderer` writes.
+        // `register_builtin` writes.
         assert_eq!(builtin_kind_from_name("kage:usage"), None);
     }
 

@@ -2,7 +2,7 @@
 //!
 //! Skills are markdown files with a YAML-subset frontmatter that get
 //! injected into the system prompt by default and can be invoked from the
-//! slash palette as `/skill:<name>`. They give non-Lua users a way to
+//! slash palette as `/skill:<name>`. They give users a way to
 //! extend kage with reusable instructions.
 //!
 //! Directory layout:

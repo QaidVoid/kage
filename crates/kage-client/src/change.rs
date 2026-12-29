@@ -274,7 +274,7 @@ pub enum Change {
     /// The plugin UI of the attached project changed: a
     /// `_kage/ui/attach` snapshot or a `_kage/ui/update` landed.
     Ui,
-    /// A `_kage/ui/command` or `_kage/ui/keymap` answer arrived. The
+    /// A `_kage/ui/command` answer arrived. The
     /// output is delivered here and not kept in state, because a
     /// client shows it where the command was started.
     UiOutput {

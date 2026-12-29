@@ -200,7 +200,6 @@ socket), and the sessions it opens start these with it:
 
 - the `shell` tool and `!` commands,
 - stdio MCP servers, including restarts,
-- plugin `kage.exec` processes, and what `kage.env` reads,
 - the `jj` and `git` commands of worktree agents,
 - the agent behind an `acp:` model, which also starts in the session's
   directory.
@@ -223,27 +222,13 @@ client:
 - provider credentials from the credential store, and API keys in
   environment variables of the client that started the host. Save keys
   with `kage auth login` so every client finds them;
-- tool renames and plugin providers, from the user config only. A
-  project `.kage/config.toml` still applies to sessions opened in that
+- tool renames, from the user config only. A project
+  `.kage/config.toml` still applies to sessions opened in that
   project, as before.
 
-Your plugins and `init.lua` load once per project on the host, and
-every session in that project shares them: their tools, hooks, MCP
-servers and engine options apply whichever client opened the session.
-A session that opens after a plugin, `init.lua`, the config or the
-project's trust changed gets them freshly loaded, while sessions already
-open keep what they started with. A project's plugins unload a minute
-after its last session closes. A project with nothing to load, no
-plugin under the plugins directory and no `init.lua` or `lua/` modules
-of the user, builds no runtime for its sessions.
-
-The host also loads user plugins and `init.lua` for its process-wide
-provider registrations, `kage.acp` agents and permission handlers. A
-provider reload replaces these registrations, including removed agents
-and permission policies. With no policy, upstream tool requests are
-denied. The TUI model picker uses the host's advertised models, and an
-explicit model the host cannot resolve is rejected instead of opening a
-session on another provider.
+The TUI model picker uses the host's advertised models, and an explicit
+model the host cannot resolve is rejected instead of opening a session
+on another provider.
 
 A config or credential change made through a client, such as the
 desktop's settings, reloads the providers for every client. New sessions

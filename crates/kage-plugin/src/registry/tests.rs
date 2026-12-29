@@ -85,45 +85,6 @@ fn the_builtin_layer_carries_the_embedded_default_bindings() {
 }
 
 #[test]
-fn the_embedded_defaults_match_the_runtime_keymap() {
-    use crate::{PluginRuntime, load_all};
-    use kage_core::keymap::{OWNER_DEFAULTS, RhsData};
-    use kage_core::sync::lock;
-
-    let runtime = PluginRuntime::new().unwrap();
-    let report = load_all(None, &runtime).unwrap();
-    assert!(report.all_ok());
-    let live = lock(&runtime.keymap()).to_data();
-    let expected: Vec<(&str, &str, &str, Option<i64>)> = defaults::EMBEDDED_DEFAULTS
-        .iter()
-        .map(|row| (row.mode.as_str(), row.lhs, row.action, row.count))
-        .collect();
-    let actual: Vec<(String, String, String, Option<i64>)> = live
-        .iter()
-        .filter(|data| data.owner == OWNER_DEFAULTS)
-        .map(|data| match &data.rhs {
-            RhsData::Action { name, arg } => {
-                (data.mode.clone(), data.lhs.clone(), name.clone(), *arg)
-            }
-            other => panic!("a default maps {other:?}; the table holds actions only"),
-        })
-        .collect();
-    assert_eq!(expected.len(), actual.len());
-    for (row, entry) in expected.iter().zip(actual.iter()) {
-        assert_eq!(
-            (row.0, row.1, row.2, row.3),
-            (
-                entry.0.as_str(),
-                entry.1.as_str(),
-                entry.2.as_str(),
-                entry.3
-            ),
-            "the embedded table drifted from _defaults.lua"
-        );
-    }
-}
-
-#[test]
 fn a_malformed_chord_is_refused() {
     let declarations = package("acme", vec![binding("<C-notakey>", RhsDecl::Nop)]);
     let error = Registry::builtin()

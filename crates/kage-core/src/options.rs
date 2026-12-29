@@ -2,7 +2,7 @@
 //!
 //! [`OPTIONS`] lists every option with its TOML path, type, default and
 //! doc. An [`OptionStore`] holds the current values, seeded from a
-//! loaded [`Config`] and then written by Lua or the TUI. Every set
+//! loaded [`Config`] and then written by packages or the TUI. Every set
 //! records its source, queues an [`OptionChange`] for the host to
 //! apply, and bumps a generation counter; a set that leaves the value
 //! unchanged does neither. The plugin runtime fires the `option_set`
@@ -56,7 +56,7 @@ pub enum OptionKind {
 /// One entry of [`OPTIONS`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OptionDef {
-    /// Name, as in `kage.opt.<name>`.
+    /// Name in the option table.
     pub name: &'static str,
     /// Dotted path of the matching `config.toml` key.
     pub toml: &'static str,
@@ -495,8 +495,6 @@ pub enum OptionSource {
     Default,
     /// `config.toml` or a `KAGE_` environment variable.
     Toml,
-    /// `init.lua` or a plugin.
-    Lua,
     /// The TUI: a command or the settings dialog.
     Runtime,
     /// The typed settings surface: a checked composition, package
@@ -505,13 +503,12 @@ pub enum OptionSource {
 }
 
 impl OptionSource {
-    /// Lowercase name, as reported to Lua.
+    /// Lowercase name, as clients see it.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::Toml => "toml",
-            Self::Lua => "lua",
             Self::Runtime => "runtime",
             Self::Typed => "typed",
         }
@@ -883,7 +880,7 @@ mod tests {
             assert_eq!(store.source(name), Some(OptionSource::Default));
             assert!(
                 store
-                    .set(name, OptionValue::Str(String::new()), OptionSource::Lua)
+                    .set(name, OptionValue::Str(String::new()), OptionSource::Runtime)
                     .is_err()
             );
         }
@@ -922,29 +919,41 @@ mod tests {
             .set(
                 "editor",
                 OptionValue::Str("emacs".into()),
-                OptionSource::Lua,
+                OptionSource::Runtime,
             )
             .unwrap_err();
         assert!(err.to_string().contains("\"vim\", \"modeless\""), "{err}");
         for bad in [0, 65] {
             assert!(
                 store
-                    .set("input_min_lines", OptionValue::Int(bad), OptionSource::Lua)
+                    .set(
+                        "input_min_lines",
+                        OptionValue::Int(bad),
+                        OptionSource::Runtime
+                    )
                     .is_err()
             );
         }
         let err = store
-            .set("input_min_lines", OptionValue::Int(65), OptionSource::Lua)
+            .set(
+                "input_min_lines",
+                OptionValue::Int(65),
+                OptionSource::Runtime,
+            )
             .unwrap_err();
         assert!(err.to_string().contains("from 1 to 64"), "{err}");
         assert!(
             store
-                .set("input_min_lines", OptionValue::Int(64), OptionSource::Lua)
+                .set(
+                    "input_min_lines",
+                    OptionValue::Int(64),
+                    OptionSource::Runtime
+                )
                 .is_ok()
         );
         assert!(
             store
-                .set("mouse", OptionValue::Int(1), OptionSource::Lua)
+                .set("mouse", OptionValue::Int(1), OptionSource::Runtime)
                 .is_err()
         );
     }
@@ -958,7 +967,7 @@ mod tests {
                     .set(
                         "compaction_threshold",
                         OptionValue::Float(bad),
-                        OptionSource::Lua
+                        OptionSource::Runtime
                     )
                     .is_err()
             );
@@ -968,7 +977,7 @@ mod tests {
                 .set(
                     "compaction_threshold",
                     OptionValue::Int(1),
-                    OptionSource::Lua
+                    OptionSource::Runtime
                 )
                 .unwrap()
                 .new,
@@ -980,7 +989,7 @@ mod tests {
                     .set(
                         "max_provider_retries",
                         OptionValue::Int(bad),
-                        OptionSource::Lua
+                        OptionSource::Runtime
                     )
                     .is_err()
             );
@@ -990,7 +999,7 @@ mod tests {
                 .set(
                     "max_provider_retries",
                     OptionValue::Int(10),
-                    OptionSource::Lua
+                    OptionSource::Runtime
                 )
                 .unwrap()
                 .new,
@@ -1003,7 +1012,11 @@ mod tests {
         let mut store = OptionStore::default();
         assert!(
             store
-                .set("leader", OptionValue::Str("ab".into()), OptionSource::Lua)
+                .set(
+                    "leader",
+                    OptionValue::Str("ab".into()),
+                    OptionSource::Runtime
+                )
                 .is_err()
         );
         assert!(
@@ -1011,13 +1024,17 @@ mod tests {
                 .set(
                     "leader",
                     OptionValue::Str("<Space>".into()),
-                    OptionSource::Lua
+                    OptionSource::Runtime
                 )
                 .is_ok()
         );
         assert!(
             store
-                .set("theme", OptionValue::Str(String::new()), OptionSource::Lua)
+                .set(
+                    "theme",
+                    OptionValue::Str(String::new()),
+                    OptionSource::Runtime
+                )
                 .is_err()
         );
         assert!(
@@ -1025,12 +1042,12 @@ mod tests {
                 .set(
                     "thinking_level",
                     OptionValue::Str(String::new()),
-                    OptionSource::Lua
+                    OptionSource::Runtime
                 )
                 .is_ok()
         );
         let err = store
-            .set("nope", OptionValue::Bool(true), OptionSource::Lua)
+            .set("nope", OptionValue::Bool(true), OptionSource::Runtime)
             .unwrap_err();
         assert!(
             err.to_string()
@@ -1048,7 +1065,7 @@ mod tests {
             .set(
                 "compaction_threshold",
                 OptionValue::Float(0.0),
-                OptionSource::Lua,
+                OptionSource::Runtime,
             )
             .unwrap();
         assert_eq!(change.new, OptionValue::Float(0.0));
@@ -1067,7 +1084,7 @@ mod tests {
         assert_eq!(store.get(def.name), Some(&OptionValue::Int(50_000)));
         for reserve in [0, 8_192, i64::from(u32::MAX)] {
             let change = store
-                .set(def.name, OptionValue::Int(reserve), OptionSource::Lua)
+                .set(def.name, OptionValue::Int(reserve), OptionSource::Runtime)
                 .unwrap();
             assert_eq!(change.new, OptionValue::Int(reserve));
             assert_eq!(store.get(def.name), Some(&OptionValue::Int(reserve)));
@@ -1080,7 +1097,7 @@ mod tests {
         for reserve in [-1, i64::from(u32::MAX) + 1] {
             assert!(
                 store
-                    .set(def.name, OptionValue::Int(reserve), OptionSource::Lua)
+                    .set(def.name, OptionValue::Int(reserve), OptionSource::Runtime)
                     .is_err()
             );
         }
@@ -1102,14 +1119,14 @@ mod tests {
             for ok in [low, high] {
                 assert!(
                     store
-                        .set(name, OptionValue::Int(ok), OptionSource::Lua)
+                        .set(name, OptionValue::Int(ok), OptionSource::Runtime)
                         .is_ok(),
                     "{name} = {ok}"
                 );
             }
             for bad in [low - 1, high + 1] {
                 let err = store
-                    .set(name, OptionValue::Int(bad), OptionSource::Lua)
+                    .set(name, OptionValue::Int(bad), OptionSource::Runtime)
                     .unwrap_err();
                 assert!(
                     err.to_string().contains(&format!("from {low} to {high}")),
@@ -1137,7 +1154,7 @@ mod tests {
                     .set(
                         "transcript_on_exit",
                         OptionValue::Str(value.into()),
-                        OptionSource::Lua
+                        OptionSource::Runtime
                     )
                     .is_ok(),
                 "{value}"
@@ -1147,7 +1164,7 @@ mod tests {
             .set(
                 "transcript_on_exit",
                 OptionValue::Str("all".into()),
-                OptionSource::Lua,
+                OptionSource::Runtime,
             )
             .unwrap_err();
         assert!(
@@ -1223,7 +1240,7 @@ mod tests {
                     .set(
                         "toast_position",
                         OptionValue::Str(invalid.into()),
-                        OptionSource::Lua,
+                        OptionSource::Runtime,
                     )
                     .is_err()
             );
@@ -1235,7 +1252,7 @@ mod tests {
     fn set_records_source_and_queues_changes() {
         let mut store = OptionStore::default();
         let change = store
-            .set("mouse", OptionValue::Bool(false), OptionSource::Lua)
+            .set("mouse", OptionValue::Bool(false), OptionSource::Runtime)
             .unwrap();
         assert_eq!(
             change,
@@ -1243,7 +1260,7 @@ mod tests {
                 name: "mouse",
                 old: OptionValue::Bool(true),
                 new: OptionValue::Bool(false),
-                source: OptionSource::Lua,
+                source: OptionSource::Runtime,
             }
         );
         store
@@ -1253,7 +1270,7 @@ mod tests {
                 OptionSource::Runtime,
             )
             .unwrap();
-        assert_eq!(store.source("mouse"), Some(OptionSource::Lua));
+        assert_eq!(store.source("mouse"), Some(OptionSource::Runtime));
         assert_eq!(store.source("editor"), Some(OptionSource::Runtime));
         assert_eq!(store.generation(), 2);
         let names: Vec<&str> = store.take_changes().iter().map(|c| c.name).collect();
@@ -1261,7 +1278,7 @@ mod tests {
         assert!(store.take_changes().is_empty());
         assert!(
             store
-                .set("mouse", OptionValue::Int(0), OptionSource::Lua)
+                .set("mouse", OptionValue::Int(0), OptionSource::Runtime)
                 .is_err()
         );
         assert_eq!(store.generation(), 2);
@@ -1352,12 +1369,12 @@ mod tests {
     fn an_idempotent_set_returns_the_change_without_queueing() {
         let mut store = OptionStore::default();
         let first = store
-            .set("mouse", OptionValue::Bool(false), OptionSource::Lua)
+            .set("mouse", OptionValue::Bool(false), OptionSource::Runtime)
             .unwrap();
         assert_eq!(first.old, OptionValue::Bool(true));
         assert_eq!(first.new, OptionValue::Bool(false));
         let second = store
-            .set("mouse", OptionValue::Bool(false), OptionSource::Lua)
+            .set("mouse", OptionValue::Bool(false), OptionSource::Runtime)
             .unwrap();
         assert_eq!(second.old, OptionValue::Bool(false));
         assert_eq!(second.new, OptionValue::Bool(false));
@@ -1365,7 +1382,7 @@ mod tests {
         assert_eq!(names, ["mouse"]);
         assert_eq!(store.generation(), 1);
         let third = store
-            .set("mouse", OptionValue::Bool(true), OptionSource::Lua)
+            .set("mouse", OptionValue::Bool(true), OptionSource::Runtime)
             .unwrap();
         assert_eq!(third.old, OptionValue::Bool(false));
         assert_eq!(third.new, OptionValue::Bool(true));

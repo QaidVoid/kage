@@ -545,10 +545,10 @@ fn slot(spec: &SlotSpec) -> Result<Record, String> {
     Ok(record(
         "Slot",
         [
-            ("left", slot_items(left)?),
-            ("right", slot_items(right)?),
+            ("left", slot_items(left)),
+            ("right", slot_items(right)),
             ("sep", text(sep)),
-            ("lines", slot_items(lines)?),
+            ("lines", slot_items(lines)),
             ("rows", Literal::List(rows)),
         ],
     ))
@@ -569,24 +569,22 @@ fn slot_row(spec: &SlotSpec) -> Result<Record, String> {
     Ok(record(
         "SlotRow",
         [
-            ("left", slot_items(left)?),
-            ("right", slot_items(right)?),
+            ("left", slot_items(left)),
+            ("right", slot_items(right)),
             ("sep", text(sep)),
         ],
     ))
 }
 
-fn slot_items(items: &[SlotItem]) -> Result<Literal, String> {
-    let items = items.iter().map(slot_item).collect::<Result<_, _>>()?;
-    Ok(Literal::List(items))
+fn slot_items(items: &[SlotItem]) -> Literal {
+    Literal::List(items.iter().map(slot_item).collect())
 }
 
-fn slot_item(item: &SlotItem) -> Result<Literal, String> {
+fn slot_item(item: &SlotItem) -> Literal {
     match item {
-        SlotItem::Builtin(name) => Ok(Literal::Variant(
-            "segment",
-            record("SlotItem", [("name", text(name))]),
-        )),
+        SlotItem::Builtin(name) => {
+            Literal::Variant("segment", record("SlotItem", [("name", text(name))]))
+        }
         SlotItem::Text(span) => {
             let ChromeSpan {
                 text: content,
@@ -608,9 +606,8 @@ fn slot_item(item: &SlotItem) -> Result<Literal, String> {
                     ("underline", Literal::Bool(attrs.underline())),
                 ],
             );
-            Ok(Literal::Variant("span", payload))
+            Literal::Variant("span", payload)
         }
-        SlotItem::Lua(_) => Err("a slot shows a component written in Lua".to_owned()),
     }
 }
 

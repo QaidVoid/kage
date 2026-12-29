@@ -55,6 +55,8 @@ mod speech_tool;
 #[cfg(test)]
 mod stav_sessions;
 mod swarm_tool;
+#[cfg(test)]
+pub(crate) mod test_plugins;
 mod worktree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -697,9 +699,6 @@ struct Session {
     queued: VecDeque<Vec<Content>>,
     tools: ToolRegistry,
     plugins: Option<Arc<dyn SessionPlugins>>,
-    /// Keeps the session's environment registered with its plugin runtime
-    /// while the session exists.
-    plugin_env: Option<PluginSession>,
     gate: PermissionGate,
     loop_cfg: LoopConfig,
     /// `None` while a run start, an idle restart or the first bring-up
@@ -1014,13 +1013,6 @@ impl Dispatcher {
         let workdir = cx.workdir.clone();
         let confine_paths = cx.confine_paths;
         let env = cx.env.clone();
-        // A child's registry carries the parent's plugin tools, so its
-        // `kage.env` work must read the child's captured environment:
-        // register it under the parent's runtime, dropping with the
-        // session. No hooks and no new tools: `plugins` stays `None`.
-        let plugin_session = self
-            .registration_runtime(plugins.as_ref(), link.as_ref())
-            .map(|runtime| PluginSession::new(&runtime, id, &env));
         let title_pending = title && !has_title;
         let starting_mcp = mcp
             .as_ref()
@@ -1071,7 +1063,6 @@ impl Dispatcher {
                 confine_paths,
                 env,
                 instance,
-                plugin_env: plugin_session,
                 swarm_mode: false,
                 output_cap,
             },
@@ -1082,22 +1073,6 @@ impl Dispatcher {
         if starting_mcp {
             self.start_mcp(id);
         }
-    }
-
-    /// The runtime a session registers its environment with: the one
-    /// its spec carries, else the one its parent's guard holds, which
-    /// is what a child of a plugin session runs its inherited plugin
-    /// tools against.
-    fn registration_runtime(
-        &self,
-        plugins: Option<&Arc<dyn SessionPlugins>>,
-        link: Option<&AgentLink>,
-    ) -> Option<Arc<dyn SessionPlugins>> {
-        plugins.cloned().or_else(|| {
-            link.and_then(|l| self.sessions.get(&l.parent))
-                .and_then(|parent| parent.plugin_env.as_ref())
-                .map(|guard| Arc::clone(&guard.runtime))
-        })
     }
 
     /// Report `[tools.<name>]` tables that name no tool this session can
@@ -2639,30 +2614,6 @@ fn usage_of(cx: &AgentContext) -> Usage {
         cost: 0.0,
         cost_status: kage_core::CostStatus::default(),
         context_estimated: false,
-    }
-}
-
-/// Keeps a session's environment registered with its plugin runtime, so
-/// `kage.exec` and `kage.env` in work for the session use it, until the
-/// session is dropped.
-struct PluginSession {
-    runtime: Arc<dyn SessionPlugins>,
-    id: SessionId,
-}
-
-impl PluginSession {
-    fn new(runtime: &Arc<dyn SessionPlugins>, id: SessionId, env: &Environment) -> Self {
-        runtime.set_session_env(id, env.clone());
-        Self {
-            runtime: Arc::clone(runtime),
-            id,
-        }
-    }
-}
-
-impl Drop for PluginSession {
-    fn drop(&mut self) {
-        self.runtime.forget_session(self.id);
     }
 }
 

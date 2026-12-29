@@ -1,10 +1,15 @@
 # kura
 
 **kura** (蔵, storehouse) is kage's plugin registry. It holds reviewed
-[packages](/plugins/packages), and `kage plugin` installs them by name.
+[packages](/plugins/#what-a-package-contains), and `kage plugin`
+installs them by name.
 The packages live in
 [QaidVoid/kage-kura](https://github.com/QaidVoid/kage-kura), which is
 also where you add your own.
+
+The commands on this page manage the plugins directory and your config.
+kage does not load the installed packages into a session yet (see
+[plugins](/plugins/)).
 
 ## finding a package
 
@@ -35,47 +40,44 @@ An install:
    kage provides;
 2. downloads every file the index lists for it, and checks each
    file's size and sha256 against the index;
-3. checks that the package's `plugin.toml` names the same package and
-   version;
+3. checks that the package names itself and its version the way the
+   index does;
 4. writes it to a hidden staging directory and renames it into place,
-   so a running session never loads half a package;
+   so the plugins directory never holds half a package;
 5. records it in `kura.lock` beside your plugins.
 
 Anything that does not match the index stops the install before a file
 is written.
 
 An install never replaces what you own unless you pass `--force`: a
-script of the same name, a package you put there yourself, or an
-installed package you edited. A package that is a symlink, such as a
-checkout you are developing, is never replaced.
+package you put there yourself, or an installed package you edited. A
+package that is a symlink, such as a checkout you are developing, is
+never replaced.
 
 Installation requires filesystem support for moving a package without
 overwriting a new occupant. If a move fails, check the reported backup
 paths before retrying.
 
-A running TUI loads the new package on its own. Other sessions load it
-when they next start.
-
 ## capabilities
 
-kura packages declare their [capabilities](/plugins/capabilities) in
-`plugin.toml`, and an install lists the ones not granted yet:
+Packages declare the capabilities they ask for in `kage.plugin.stav`,
+and an install lists the ones not granted yet:
 
 ```text
 installed web 0.2.0
 web asks for:
-  net           make outbound HTTP requests
+  session_write read the session's entries, fork, rewind and inject messages
 Grant them? [y/N]
 ```
 
 Yes writes them to `[plugins.capabilities]`. `--grant` grants without
 asking, and without a terminal nothing is granted. A package can never
-hold more than its manifest declares, whatever the config grants.
+hold more than it declares, whatever the config grants.
 
 ```sh
-kage plugin grant web           # everything web declares
-kage plugin grant web net       # just net
-kage plugin revoke web          # take everything back
+kage plugin grant web                 # everything web declares
+kage plugin grant web session_write   # just this one
+kage plugin revoke web                # take everything back
 ```
 
 ## keeping packages current
@@ -86,8 +88,8 @@ kage plugin update              # every package installed from kura
 kage plugin update web          # just web
 ```
 
-`list` shows each plugin's kind, version and source (`kura` or
-`local`), and flags one that is disabled, has an update, was yanked,
+`list` shows each package's version and source, such as `kura` or
+`local`, and flags one that is disabled, has an update, was yanked,
 was edited since it was installed, or came from a different registry
 than the one configured now. If your release is yanked, `update` says
 why and how to move off it.
@@ -118,7 +120,7 @@ kage plugin remove web          # delete it (a linked package loses only the lin
 ```
 
 `disable` and `enable` edit `[plugins] disabled` in your config. They
-work for scripts and packages alike, installed from kura or not.
+work for any package, installed from kura or not.
 
 ## kura.lock
 

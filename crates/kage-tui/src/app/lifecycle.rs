@@ -50,9 +50,6 @@ impl App {
             if self.drain_acp_feed() {
                 needs_redraw = true;
             }
-            if self.drain_plugin_refresh() {
-                needs_redraw = true;
-            }
             if self.drain_model_choices() {
                 needs_redraw = true;
             }
@@ -61,14 +58,14 @@ impl App {
             }
             // Dialog + theme drains can mutate the visible screen
             // (overlay open, theme swap). Without this, the worker
-            // pushes a `kage.ui.select` request from a /command, we
+            // pushes a select request from a /command, we
             // open the overlay, but `needs_redraw` is still false and
             // the loop waits until the user happens to press a key.
             // Force a paint on the next pass.
             if self.drain_plugin_dialog() {
                 needs_redraw = true;
             }
-            if self.drain_redraw_sources() {
+            if self.drain_engine_events() {
                 needs_redraw = true;
             }
             if self.refresh_highlights() {
@@ -145,7 +142,7 @@ impl App {
                 // plugin threads change without waking the loop: plugin
                 // dialogs, hot-reload snapshots, plugin output, clipboard
                 // reads and host log lines. A 1s wake felt frozen: after
-                // a /command that opened a `kage.ui.*` dialog, the
+                // a /command that opened a dialog, the
                 // overlay would not appear until the next keypress. The
                 // redraw gate below still skips repaints when nothing
                 // visible changed.
@@ -423,7 +420,7 @@ impl App {
         };
         let render_width = terminal.size().map_or(80, |r| r.width.max(1));
         let branch = self.branch();
-        self.refresh_plugin_widget_texts_if_due(render_width);
+        self.refresh_plugin_texts_if_due(render_width);
         let (mut buffer, buffer_version) = self.take_draw_snapshot();
         let todos = view::todo::from_blocks(buffer.blocks());
         let mut session_usage = self.session_usage_snapshot();
@@ -500,7 +497,6 @@ impl App {
             search_match_set: search_match_set.as_deref(),
             search_line: self.search_line.as_ref(),
             search_match_count,
-            plugin_widgets: &self.plugin_widget_texts,
             plugin_status: &self.plugin_status_cache,
             slots: self.slot_frame(render_width),
             hint: Some(hint.as_str()),

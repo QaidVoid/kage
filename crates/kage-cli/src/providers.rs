@@ -7,7 +7,7 @@ use std::sync::Arc;
 use kage_provider::{ProviderRegistry, anthropic, compat, gemini, openai, openai_responses};
 use serde::Serialize;
 
-use crate::{acp_glue, auth, chatgpt, state};
+use crate::{auth, chatgpt, state};
 
 /// A provider kage knows by id, and which config tables may name it.
 /// `kage providers` lists these, and `[providers]` validation reads
@@ -288,21 +288,17 @@ fn register_google(
 }
 
 /// Register the `acp` provider: `kage -m acp:<name>` drives an external
-/// ACP agent declared in `[acp.agents.*]` or via `kage.acp.add_agent`.
-/// It needs no key and always registers, since plugin-declared agents
-/// resolve lazily. Its permission resolver defers to
-/// `kage.on_acp_permission` and denies otherwise.
+/// ACP agent declared in `[acp.agents.*]`. It needs no key and always
+/// registers. Every tool the agent asks permission for is denied.
 fn register_acp(
     config: &kage_core::config::Config,
     _store: &auth::AuthStore,
     _env: EnvLookup,
     registry: &mut ProviderRegistry,
 ) {
-    registry.register(Arc::new(
-        kage_acp::client::AcpProvider::from_config(&config.acp)
-            .with_permission(acp_glue::permission_resolver())
-            .with_agent_source(acp_glue::agent_source()),
-    ));
+    registry.register(Arc::new(kage_acp::client::AcpProvider::from_config(
+        &config.acp,
+    )));
 }
 
 /// Register the built-in `openai` provider on the Responses API. An

@@ -1064,17 +1064,6 @@ fn directory_and_plugin_answers_arrive_under_their_ids() {
     assert_eq!(*request, id);
     assert_eq!(providers[0].models[0].id, "m");
 
-    let id = client.plugin_install("https://example.com/clock.lua", false);
-    let _ = client.take_outgoing();
-    let changes = drive(
-        &mut client,
-        &[Frame::Success {
-            id: n(id),
-            result: serde_json::json!({"name": "clock"}),
-        }],
-    );
-    assert_eq!(changes, vec![Change::Plugins { request: id }]);
-
     let id = client.registry_search("web", false);
     let sent = client.take_outgoing();
     assert!(

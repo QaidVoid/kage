@@ -1,4 +1,4 @@
-//! Path resolution for tools and the plugin filesystem helpers.
+//! Path resolution for tools.
 //!
 //! Three entry points, sharing canonicalization machinery:
 //!
@@ -11,10 +11,8 @@
 //!   wraps [`resolve`] and refuses a relative path that leaves the
 //!   workdir, so reaching outside takes an absolute or `~` path.
 //! - [`resolve_under`] wraps [`resolve`] with a `starts_with(workdir)`
-//!   check, returning [`ToolError::Path`] on escape. Used by the
-//!   plugin filesystem helpers (`kage.fs.read` / `kage.fs.write`)
-//!   because Lua plugins are third-party code running inside a
-//!   sandbox, and by agents working in their own worktree.
+//!   check, returning [`ToolError::Path`] on escape. Used by
+//!   agents working in their own worktree.
 //!
 //! [`is_sensitive`] names the files holding secrets (`.env`, SSH
 //! private keys, cloud credentials) that the file tools refuse.

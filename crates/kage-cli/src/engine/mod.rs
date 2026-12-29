@@ -50,6 +50,7 @@ mod speech_tool;
 mod swarm_tool;
 #[cfg(test)]
 pub(crate) mod test_plugins;
+mod tool_calls;
 mod worktree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -1050,18 +1051,8 @@ impl Dispatcher {
         let Some(rt) = session.plugins.as_deref() else {
             return;
         };
-        for miss in session.plugin_tools.apply(&mut session.tools, rt) {
-            let name = &miss.name;
-            let text = if miss.disabled {
-                format!(
-                    "override_tool: `{name}` is disabled by [tools.{name}] enabled = false; the override is ignored"
-                )
-            } else {
-                format!(
-                    "override_tool: no tool named `{name}` to override; treating as new registration"
-                )
-            };
-            notice(&self.bus, id, NoticeLevel::Warning, text);
+        for problem in session.plugin_tools.apply(&mut session.tools, rt) {
+            notice(&self.bus, id, NoticeLevel::Warning, problem.to_string());
         }
     }
 

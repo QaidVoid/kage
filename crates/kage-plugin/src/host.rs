@@ -21,9 +21,11 @@ use std::time::{Duration, Instant};
 
 use kage_core::SessionId;
 use kage_core::sync::lock;
+use kage_tools::Tool;
 use serde_json::Value as Json;
 use stav::Value;
 
+use self::tools::PackageTool;
 use crate::api::{LogLevel, SharedHostLog};
 use crate::effects::{self, Arm, Effect, Emit};
 use crate::events::{SessionOpDecision, required_capability};
@@ -216,6 +218,17 @@ impl PackageHost {
         for (source, package) in prepared {
             let registration = package.registration();
             let layer = packages.len() as u64 + 1;
+            let taken = registration.tools.iter().find(|tool| {
+                let declared = packages
+                    .iter()
+                    .flat_map(|p: &Prepared| &p.registration().tools);
+                declared.into_iter().any(|other| other.name == tool.name)
+            });
+            if let Some(tool) = taken {
+                let error = format!("another package has the tool `{}`", tool.name);
+                fail(&registration.owner, &error);
+                continue;
+            }
             match merge(&registry, &hooks, &package, layer, leader) {
                 Ok(()) => {
                     let dirs = &registration.resources.skills;
@@ -261,6 +274,27 @@ impl PackageHost {
     #[must_use]
     pub fn errors(&self) -> &[String] {
         &self.shared.errors
+    }
+
+    /// The tools packages give the model: those that take the place of
+    /// kage's tools when `replacing`, and the new ones otherwise.
+    #[must_use]
+    pub fn tools(&self, replacing: bool) -> Vec<Arc<dyn Tool>> {
+        let packages = self.shared.packages.iter().enumerate();
+        packages
+            .flat_map(|(package, prepared)| {
+                let declared = prepared.registration().tools.iter();
+                declared.map(move |decl| (package, decl))
+            })
+            .filter(|(_, decl)| decl.replaces == replacing)
+            .map(|(package, decl)| {
+                Arc::new(PackageTool {
+                    shared: Arc::clone(&self.shared),
+                    package,
+                    decl: decl.clone(),
+                }) as Arc<dyn Tool>
+            })
+            .collect()
     }
 
     /// The directories the packages keep skills in: the declared ones,
@@ -940,6 +974,8 @@ fn command_input(specs: &[ArgSpec], command: &str, typed: &str) -> Result<String
     let parsed = parse_args(specs, command, &given).map_err(|e| e.to_string())?;
     Ok(serialize_args(specs, &parsed))
 }
+
+pub(crate) mod tools;
 
 #[cfg(test)]
 mod tests;

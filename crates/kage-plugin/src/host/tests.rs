@@ -429,3 +429,140 @@ fn a_slow_handler_gets_message_deltas_joined() {
         .collect();
     assert_eq!(text, "abcd");
 }
+
+/// Answers each tool with the text registered for it.
+#[derive(Debug)]
+struct Canned(&'static [(&'static str, &'static str)]);
+
+impl kage_tools::ToolCaller for Canned {
+    fn call(
+        &self,
+        name: &str,
+        input: Json,
+        _: &kage_tools::ToolContext<'_>,
+    ) -> Result<kage_core::ToolOutput, kage_tools::ToolError> {
+        let found = self.0.iter().find(|(tool, _)| *tool == name);
+        let (_, text) = found.ok_or_else(|| kage_tools::ToolError::Other("no tool".to_owned()))?;
+        Ok(kage_core::ToolOutput {
+            text: format!("{text} for {input}"),
+            ..kage_core::ToolOutput::default()
+        })
+    }
+}
+
+/// Call the first tool of `host`, which may call the tools of `canned`.
+fn call_tool(host: &PackageHost, input: Json, canned: Canned) -> kage_core::ToolOutput {
+    let cancel = kage_core::CancelFlag::new();
+    let cx = kage_tools::ToolContext::new(std::path::Path::new("/"), &cancel)
+        .with_caller(Some(Arc::new(canned)));
+    host.tools(false)[0].execute(input, &cx).unwrap()
+}
+
+const COUNT: &str = "tools = { count = { description = \"Count words\", risk = \"read\", params = [
+    { name = \"path\", description = \"File\" },
+    { name = \"unit\", values = [\"word\", \"line\"], optional = true },
+] } }";
+
+#[test]
+fn a_tool_continues_with_the_answers_of_the_tools_it_called() {
+    let project = Project::new().package(
+        "words",
+        &[Capability::Tools],
+        COUNT,
+        r##"struct Input { path: Str }
+fn run(input: Str) -> ToolReply =
+  let parsed: Result<Input, Str> = parseJson(input)
+  in match parsed {
+  ok(value = i) => ToolReply.call(
+    calls = [
+      Call { tool = "read", input = toJson({ path = i.path }) },
+      Call { tool = "gone" },
+    ],
+    state = i.path,
+    next = finish,
+  )
+  err(..) => ToolReply.fail("bad input")
+}
+fn finish(path: Str, answers: List<Answer>) -> ToolReply = match answers[0] {
+  ok(text, ..) => ToolReply.done("#{path}: #{text}; #{why(answers[1])}", detail = toJson({ n = 2 }))
+  failed(error) => ToolReply.fail(error)
+}
+fn why(answer: Answer) -> Str = match answer {
+  failed(error) => error
+  ok(..) => "answered"
+}"##,
+        "tool count { run = m.run }",
+    );
+    let loaded = project.load().clean();
+
+    let output = call_tool(
+        &loaded.host,
+        serde_json::json!({ "path": "a.txt" }),
+        Canned(&[("read", "body")]),
+    );
+    assert_eq!(output.text, r#"a.txt: body for {"path":"a.txt"}; no tool"#);
+    assert_eq!(output.structured, Some(serde_json::json!({ "n": 2 })));
+
+    let output = call_tool(&loaded.host, serde_json::json!([]), Canned(&[]));
+    assert!(output.is_error);
+    assert_eq!(output.text, "bad input");
+}
+
+#[test]
+fn a_tool_describes_its_input_to_the_model() {
+    let project = Project::new().package(
+        "words",
+        &[Capability::Tools],
+        COUNT,
+        "fn run(input: Str) -> ToolReply = ToolReply.done(input)",
+        "tool count { run = m.run }",
+    );
+    let loaded = project.load().clean();
+    assert!(loaded.host.tools(true).is_empty());
+    let tools = loaded.host.tools(false);
+    assert_eq!(tools[0].name(), "count");
+    assert_eq!(tools[0].risk(), kage_core::Risk::Read);
+    assert_eq!(
+        tools[0].schema(),
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "File" },
+                "unit": { "type": "string", "enum": ["word", "line"] },
+            },
+            "required": ["path"],
+            "additionalProperties": false,
+        })
+    );
+}
+
+#[test]
+fn a_package_cannot_take_the_tool_name_of_another() {
+    let module = "fn run(input: Str) -> ToolReply = ToolReply.done(input)";
+    let entry = "tool count { run = m.run }";
+    let grants = &[Capability::Tools];
+    let project = Project::new()
+        .package("first", grants, COUNT, module, entry)
+        .package("second", grants, COUNT, module, entry);
+    let loaded = project.load();
+    assert_eq!(
+        loaded.host.errors(),
+        ["package `second`: another package has the tool `count`"]
+    );
+    assert_eq!(loaded.host.tools(false).len(), 1);
+}
+
+#[test]
+fn a_tool_needs_its_capability() {
+    let project = Project::new().package(
+        "words",
+        &[],
+        COUNT,
+        "fn run(input: Str) -> ToolReply = ToolReply.done(input)",
+        "tool count { run = m.run }",
+    );
+    let loaded = project.load();
+    assert!(loaded.host.tools(false).is_empty());
+    let error = &loaded.host.errors()[0];
+    assert!(error.contains("Declare the tools capability"), "{error}");
+}

@@ -26,6 +26,7 @@ use super::Input;
 use super::bus::Bus;
 use super::mcp::{McpDone, ToolDelta};
 use super::recorder::Recorder;
+use super::tool_calls::GatedCalls;
 use super::worktree::Worktree;
 use crate::permissions::PermissionGate;
 use crate::plugins::PluginEventHooks;
@@ -275,6 +276,10 @@ impl Run {
         };
         self.gate.set_risks(self.tools.risks());
         self.gate.set_aliases(self.tools.alias_map());
+        self.tools.set_caller(Arc::new(GatedCalls::new(
+            self.tools.clone(),
+            self.gate.clone(),
+        )));
         self.bus.publish(session, HostEvent::RunStarted);
         let started_at = Instant::now();
         let price = kage_provider::model_cost(self.provider.as_ref(), &self.cx.model);

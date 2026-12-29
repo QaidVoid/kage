@@ -9,7 +9,9 @@
 ## also request `context`.
 ## `session_write` covers the session writes and `read_entries`: it
 ## does not widen any hook point.
-type Capability = draft_insert | session_status | hook_events | context | session_write
+## `tools` adds tools for the model, which may call kage's own tools
+## under the user's permission rules.
+type Capability = draft_insert | session_status | hook_events | context | session_write | tools
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.
@@ -92,6 +94,28 @@ struct ProjectionMeta {
     exact_width: Bool = false
     remove: Bool = false
 }
+# One parameter of a declared tool. The kind is string, integer,
+# number, boolean, or list for a list of strings. A string with values
+# takes only those.
+struct Param {
+    name: Str
+    kind: Str = "string"
+    description: Str = ""
+    values: List<Str> = []
+    optional: Bool = false
+}
+# One tool the model can call. `schema` replaces `params` with a JSON
+# schema written as text. The risk is read, write, exec or network, and
+# decides what the permission rules ask. A parallel tool may run beside
+# others. A tool with the name of a kage tool must set `replaces`.
+struct ToolMeta {
+    description: Str
+    params: List<Param> = []
+    schema: Str = ""
+    risk: Str = "exec"
+    parallel: Bool = false
+    replaces: Bool = false
+}
 struct Root {
     descriptor_version: Int
     api: Int
@@ -110,5 +134,6 @@ struct Root {
     resources: Option<ResourceDirs>
     settings: Map<Str, SettingField> = {}
     projections: Map<Str, ProjectionMeta> = {}
+    tools: Map<Str, ToolMeta> = {}
 }
 # Kage descriptor/v1

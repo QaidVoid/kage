@@ -18,27 +18,50 @@ pub(super) struct PluginTools {
     cleared: HashMap<String, String>,
 }
 
-/// A tool override that replaced nothing.
+/// Why a plugin tool is missing or not what its plugin meant.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct OverrideMiss {
-    /// The tool name the plugin asked to override.
-    pub(super) name: String,
-    /// `true` when the tool exists but `[tools.<name>] enabled = false`
-    /// dropped it, `false` when no tool carries that name at all.
-    pub(super) disabled: bool,
+pub(super) enum ToolProblem {
+    /// The name belongs to a tool the plugin did not ask to replace, so
+    /// the plugin's tool is left out.
+    Taken(String),
+    /// The tool to replace does not exist, so the plugin's tool is new.
+    NothingToReplace(String),
+    /// `[tools.<name>] enabled = false` keeps the tool out.
+    Disabled(String),
+}
+
+impl std::fmt::Display for ToolProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Taken(name) => write!(
+                f,
+                "A package declares the tool `{name}`, which exists already. The package's tool is \
+                 left out unless it sets `replaces = true`."
+            ),
+            Self::NothingToReplace(name) => write!(
+                f,
+                "A package replaces the tool `{name}`, but there is no such tool. It is added as a \
+                 new one."
+            ),
+            Self::Disabled(name) => write!(
+                f,
+                "A package replaces the tool `{name}`, but [tools.{name}] enabled = false keeps it \
+                 out."
+            ),
+        }
+    }
 }
 
 impl PluginTools {
     /// Remove the previous plugin tools and renames from `tools`,
     /// restore what they displaced, then register what `rt` registers
-    /// now and re-apply its renames. Returns the overrides that matched
-    /// no live tool, so the caller can tell a disabled tool from a name
-    /// nothing ever registered.
+    /// now and re-apply its renames. Returns what the user should know
+    /// about the tools that did not fit.
     pub(super) fn apply(
         &mut self,
         tools: &mut ToolRegistry,
         rt: &dyn SessionPlugins,
-    ) -> Vec<OverrideMiss> {
+    ) -> Vec<ToolProblem> {
         for name in self.names.drain(..) {
             tools.unregister(&name);
         }
@@ -51,16 +74,21 @@ impl PluginTools {
         for (from, _) in self.renames.drain(..) {
             tools.remove_rename(&from);
         }
+        let mut problems = Vec::new();
         for tool in rt.registered_tools() {
-            self.add(tools, tool);
+            if tools.get(tool.name()).is_some() {
+                problems.push(ToolProblem::Taken(tool.name().to_owned()));
+            } else {
+                self.add(tools, tool);
+            }
         }
-        let mut unmatched = Vec::new();
         for tool in rt.registered_tool_overrides() {
             let name = tool.name().to_owned();
             if tools.get(&name).is_none() {
-                unmatched.push(OverrideMiss {
-                    disabled: tools.was_registered(&name),
-                    name: name.clone(),
+                problems.push(if tools.was_registered(&name) {
+                    ToolProblem::Disabled(name.clone())
+                } else {
+                    ToolProblem::NothingToReplace(name.clone())
                 });
             }
             self.add(tools, tool);
@@ -76,7 +104,7 @@ impl PluginTools {
         for (from, to) in &self.renames {
             tools.rename_in_place(from, to);
         }
-        unmatched
+        problems
     }
 
     fn add(&mut self, tools: &mut ToolRegistry, tool: Arc<dyn Tool>) {
@@ -195,13 +223,7 @@ mod tests {
         );
         let rt = overriding("shell");
         let misses = PluginTools::default().apply(&mut tools, &rt);
-        assert_eq!(
-            misses,
-            [OverrideMiss {
-                name: "shell".to_owned(),
-                disabled: true,
-            }]
-        );
+        assert_eq!(misses, [ToolProblem::Disabled("shell".to_owned())]);
     }
 
     #[test]
@@ -209,12 +231,6 @@ mod tests {
         let mut tools = ToolRegistry::new();
         let rt = overriding("ghost");
         let misses = PluginTools::default().apply(&mut tools, &rt);
-        assert_eq!(
-            misses,
-            [OverrideMiss {
-                name: "ghost".to_owned(),
-                disabled: false,
-            }]
-        );
+        assert_eq!(misses, [ToolProblem::NothingToReplace("ghost".to_owned())]);
     }
 }

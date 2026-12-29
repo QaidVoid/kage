@@ -97,11 +97,15 @@ pub trait SessionPlugins: Send + Sync {
 
 impl SessionPlugins for PluginRuntime {
     fn registered_tools(&self) -> Vec<Arc<dyn kage_tools::Tool>> {
-        Vec::new()
+        self.packages()
+            .map(|host| host.tools(false))
+            .unwrap_or_default()
     }
 
     fn registered_tool_overrides(&self) -> Vec<Arc<dyn kage_tools::Tool>> {
-        Vec::new()
+        self.packages()
+            .map(|host| host.tools(true))
+            .unwrap_or_default()
     }
 
     fn registered_renames(&self) -> Vec<(String, String)> {

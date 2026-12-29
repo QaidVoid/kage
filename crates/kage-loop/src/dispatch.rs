@@ -837,7 +837,8 @@ fn execute(
         .with_call_id(&call.id)
         .with_history(history)
         .with_env(scope.env.clone())
-        .with_session(scope.session);
+        .with_session(scope.session)
+        .with_caller(tools.caller());
     if scope.confine_paths {
         cx = cx.with_confine();
     }

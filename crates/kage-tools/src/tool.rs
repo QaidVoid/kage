@@ -8,6 +8,23 @@ use kage_core::{CancelFlag, Message, Risk, ToolCallId, ToolOutput, ToolUpdate};
 use crate::ToolError;
 use crate::path::{is_sensitive, resolve_reachable, resolve_under};
 
+/// Runs the tools another tool calls.
+pub trait ToolCaller: Send + Sync + std::fmt::Debug {
+    /// Run the tool `name` with `input` in `cx`, once the permission
+    /// rules allow it. A refusal is an output with `is_error` set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Other`] when there is no such tool, and the
+    /// errors of the tool.
+    fn call(
+        &self,
+        name: &str,
+        input: serde_json::Value,
+        cx: &ToolContext<'_>,
+    ) -> Result<ToolOutput, ToolError>;
+}
+
 /// Sink the dispatcher hands to a [`ToolContext`] so a long-running tool
 /// can stream progress without blocking on the loop's emit closure.
 ///
@@ -111,6 +128,7 @@ pub struct ToolContext<'a> {
     history: &'a [Arc<Message>],
     env: kage_core::environment::Environment,
     session: Option<kage_core::SessionId>,
+    caller: Option<Arc<dyn ToolCaller>>,
 }
 
 impl std::fmt::Debug for ToolContext<'_> {
@@ -140,7 +158,31 @@ impl<'a> ToolContext<'a> {
             history: &[],
             env: kage_core::environment::Environment::inherit(),
             session: None,
+            caller: None,
         }
+    }
+
+    /// Let the tool call other tools through `caller`.
+    #[must_use]
+    pub fn with_caller(mut self, caller: Option<Arc<dyn ToolCaller>>) -> Self {
+        self.caller = caller;
+        self
+    }
+
+    /// Call the tool `name` for this one, under the same permission
+    /// rules as a call of the model. The called tool cannot call others.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Other`] when this tool may not call `name`,
+    /// and the errors of that tool.
+    pub fn call_tool(&self, name: &str, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        let Some(caller) = &self.caller else {
+            return Err(ToolError::Other(
+                "this tool cannot call other tools here".to_owned(),
+            ));
+        };
+        caller.call(name, input, &self.clone().with_caller(None))
     }
 
     /// Start the processes a tool runs with `env` instead of this process's

@@ -105,6 +105,7 @@ says why, and `kage doctor` reports it too.
 | `command` | `Str -> List<CommandEffect>` | when you run the slash command |
 | `hook` | `Str` or `HookInput -> List<ObserveEffect>` | after an [event](#events) |
 | `timer` | `Str -> List<TimerEffect>` | when an effect scheduled it |
+| `tool` | `Str -> ToolReply` | when the model calls the [tool](#tools) |
 | `transform` | `Str -> Str` | to rewrite a payload, as JSON text |
 | `guard` | `Str -> Option<GuardEffect>` | before a session switches or forks |
 | `on_finish` | `Int -> List<StatusEffect>` | when a run ends, with the number of runs so far |
@@ -171,6 +172,82 @@ event share half a second. A handler that fails or runs over changes
 nothing: the payload stays as it was and the action goes ahead. The
 failure is logged to the notifications.
 
+## tools
+
+A package can give the model tools. Describe each one in
+`kage.plugin.stav`:
+
+```stav
+capabilities = [tools]
+
+tools = {
+  count_words = {
+    description = "Count the words of a file"
+    risk = "read"
+    params = [
+      { name = "path", description = "The file to count" },
+      { name = "unit", values = ["word", "line"], optional = true },
+    ]
+  }
+}
+```
+
+Name its function in `init.stav`:
+
+```stav
+import "./modules/count.stav" as count
+
+tool count_words { run = count.run }
+```
+
+The function takes the input as JSON text. It cannot read files itself,
+so it asks for calls of other tools and names the function that
+continues with their answers, here in `modules/count.stav`:
+
+```stav
+struct Input { path: Str }
+
+fn run(input: Str) -> ToolReply =
+  let parsed: Result<Input, Str> = parseJson(input)
+  in match parsed {
+    ok(value = i) => ToolReply.call(
+      calls = [Call { tool = "read", input = toJson({ path = i.path }) }],
+      state = i.path,
+      next = count,
+    )
+    err(error = e) => ToolReply.fail("bad input: #{e}")
+  }
+
+fn count(path: Str, answers: List<Answer>) -> ToolReply = match answers[0] {
+  ok(text, ..) => ToolReply.done("#{path} has #{len(text.split(" "))} words")
+  failed(error) => ToolReply.fail(error)
+}
+```
+
+| Reply | Does |
+| --- | --- |
+| `done(text, detail)` | gives the model `text`. `detail` is optional JSON text for the client that draws the result |
+| `fail(error)` | tells the model that the call failed |
+| `call(calls, state, next, status)` | runs `calls` in order, then calls `next` with `state` and one answer for each. `status` shows while they run |
+
+A tool can call every tool of the session: `read`, `write`, `shell`,
+`web_fetch`, the tools of MCP servers and those of other packages. Each
+call follows your permission rules and asks you when they say so. A
+denied call is a `failed` answer. A tool that another tool called cannot
+call more tools. One call can ask 64 times, for at most 32 calls each
+time.
+
+A tool declares:
+
+| Field | Meaning |
+| --- | --- |
+| `description` | what the model reads about it |
+| `params` | its parameters, each with a `name`, a `kind` (`string`, `integer`, `number`, `boolean` or `list` for a list of strings), a `description`, the `values` it takes and whether it is `optional` |
+| `schema` | a JSON schema as text, in place of `params` |
+| `risk` | `read`, `write`, `exec` or `network`, which decides how the permission rules treat it. The default is `exec` |
+| `parallel` | whether it may run beside other tools |
+| `replaces` | whether it takes the place of the kage tool with its name. Without it, a tool with a taken name is left out |
+
 ## capabilities
 
 A package asks for capabilities in `kage.plugin.stav`, and loads once
@@ -183,6 +260,7 @@ you granted them all:
 | `hook_events` | handle events |
 | `context` | see and change conversation text |
 | `session_write` | read entries, move and fork the session, and send messages |
+| `tools` | give the model [tools](#tools) |
 
 ```sh
 kage plugin grant greeter                 # everything it declares

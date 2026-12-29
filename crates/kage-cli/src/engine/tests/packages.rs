@@ -297,3 +297,110 @@ fn a_hook_acts_on_the_session_its_event_came_from() {
     until_runs_end(&h.events, 1);
     assert!(text_of(&path).contains("\"seen\""));
 }
+
+/// Run one turn in which the model calls the package tool `peek`, which
+/// reads `note.txt` through kage's `read`. `replaced` names the tool in
+/// the package. Returns everything the session published.
+fn peek(name: &str, rules: PermissionsConfig) -> Vec<Envelope> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("note.txt"), "remember the milk").unwrap();
+    let h = harness(MockProvider::sequence(vec![
+        tool_turn(name),
+        text_turn("done"),
+    ]));
+    let root = tempfile::tempdir().unwrap();
+    let package = root.path().join("demo");
+    std::fs::create_dir_all(package.join("modules")).unwrap();
+    for (file, text) in [
+        (
+            "stav.pkg.stav",
+            "name = \"demo\"\nversion = \"0.1.0\"\n".to_owned(),
+        ),
+        (
+            "kage.plugin.stav",
+            format!(
+                "descriptor_version = 1\napi = 1\ncapabilities = [tools]\n\
+                 tools = {{ {name} = {{ description = \"Peek\", risk = \"read\" }} }}\n"
+            ),
+        ),
+        (
+            "modules/m.stav",
+            "fn run(input: Str) -> ToolReply = ToolReply.call(\
+             calls = [Call { tool = \"read\", input = toJson({ path = \"note.txt\" }) }], \
+             next = show)\n\
+             fn show(state: Str, answers: List<Answer>) -> ToolReply = match answers[0] {\n\
+             ok(text, ..) => ToolReply.done(\"got #{text}\")\n\
+             failed(error) => ToolReply.fail(\"no luck: #{error}\")\n\
+             }\n"
+            .to_owned(),
+        ),
+        (
+            "init.stav",
+            format!("import \"./modules/m.stav\" as m\ntool {name} {{ run = m.run }}\n"),
+        ),
+    ] {
+        std::fs::write(package.join(file), text).unwrap();
+    }
+    let runtime = PluginRuntime::builder()
+        .packages(vec![PackageSource {
+            name: "demo".to_owned(),
+            dir: package,
+            grants: vec![Capability::Tools],
+        }])
+        .build();
+    assert_eq!(runtime.packages().unwrap().errors(), [] as [&str; 0]);
+    let id = SessionId::new();
+    h.engine.open(SessionSpec {
+        cx: AgentContext::new("m", "").with_workdir(dir.path().to_path_buf()),
+        tools: kage_tools::builtin_registry(),
+        plugins: Some(Arc::new(runtime)),
+        gate: PermissionGate::new(rules),
+        ..h.spec(id)
+    });
+    prompt(&h.engine, id, "peek", Delivery::Steer);
+    until_runs_end(&h.events, 1)
+}
+
+/// The text of the only tool result in `events`.
+fn tool_result(events: &[Envelope]) -> String {
+    events
+        .iter()
+        .find_map(|envelope| match &envelope.event {
+            Event::Loop(LoopEvent::ToolCallEnd { output, .. }) => Some(output.text.clone()),
+            _ => None,
+        })
+        .expect("no tool result")
+}
+
+#[test]
+fn a_package_tool_reads_files_through_the_read_tool() {
+    let result = tool_result(&peek("peek", PermissionsConfig::default()));
+    assert!(result.contains("remember the milk"), "{result}");
+}
+
+#[test]
+fn a_tool_a_package_calls_follows_the_permission_rules() {
+    let mut rules = PermissionsConfig::default();
+    rules.tools.insert(
+        "read".into(),
+        kage_core::permissions::ToolPermissionRules {
+            default: Some(PermissionAction::Deny),
+            allow: Vec::new(),
+            deny: Vec::new(),
+        },
+    );
+    let result = tool_result(&peek("peek", rules));
+    assert!(result.contains("no luck"), "{result}");
+    assert!(result.contains("permission denied"), "{result}");
+}
+
+#[test]
+fn a_package_tool_does_not_take_the_name_of_a_kage_tool_unasked() {
+    let events = peek("ls", PermissionsConfig::default());
+    let warned = notices(&events);
+    assert!(
+        warned.iter().any(|text| text.contains("exists already")),
+        "{warned:?}"
+    );
+    assert!(!tool_result(&events).contains("milk"));
+}

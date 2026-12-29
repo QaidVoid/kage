@@ -14,7 +14,9 @@ pub(super) const DESCRIPTOR: &str = r#"# The package name and version belong to 
 ## also request `context`.
 ## `session_write` covers the session writes and `read_entries`: it
 ## does not widen any hook point.
-type Capability = draft_insert | session_status | hook_events | context | session_write
+## `tools` adds tools for the model, which may call kage's own tools
+## under the user's permission rules.
+type Capability = draft_insert | session_status | hook_events | context | session_write | tools
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.
@@ -97,6 +99,28 @@ struct ProjectionMeta {
     exact_width: Bool = false
     remove: Bool = false
 }
+# One parameter of a declared tool. The kind is string, integer,
+# number, boolean, or list for a list of strings. A string with values
+# takes only those.
+struct Param {
+    name: Str
+    kind: Str = "string"
+    description: Str = ""
+    values: List<Str> = []
+    optional: Bool = false
+}
+# One tool the model can call. `schema` replaces `params` with a JSON
+# schema written as text. The risk is read, write, exec or network, and
+# decides what the permission rules ask. A parallel tool may run beside
+# others. A tool with the name of a kage tool must set `replaces`.
+struct ToolMeta {
+    description: Str
+    params: List<Param> = []
+    schema: Str = ""
+    risk: Str = "exec"
+    parallel: Bool = false
+    replaces: Bool = false
+}
 struct Root {
     descriptor_version: Int
     api: Int
@@ -115,6 +139,7 @@ struct Root {
     resources: Option<ResourceDirs>
     settings: Map<Str, SettingField> = {}
     projections: Map<Str, ProjectionMeta> = {}
+    tools: Map<Str, ToolMeta> = {}
 }
 "#;
 
@@ -187,6 +212,21 @@ struct Projection {
 struct Command {
     run: FnName<Fn(Str) -> List<CommandEffect>>
 }
+## A tool handler takes the input as JSON text and answers with its
+## result, or with calls of other tools. `call` runs them in order under
+## the user's permission rules, and hands `state` and one answer per call
+## to `next`, which answers the same way. A tool that a tool calls cannot
+## call others. `detail` is JSON text for the client that draws the
+## result, and `status` shows while the calls run.
+struct Call {
+    tool: Str
+    input: Str = "{}"
+}
+type Answer = ok(text: Str, detail: Str) | failed(error: Str)
+type ToolReply = done(text: Str, detail: Str = "{}") | fail(error: Str) | call(calls: List<Call>, state: Str = "", next: FnName<Fn(Str, List<Answer>) -> ToolReply>, status: Str = "")
+struct Tool {
+    run: FnName<Fn(Str) -> ToolReply>
+}
 struct Transform {
     run: FnName<Fn(Str) -> Str>
 }
@@ -200,6 +240,7 @@ struct Root {
     guards: Map<Str, Guard> = {} block guard
     projections: Map<Str, Projection> = {} block projection
     timers: Map<Str, Timer> = {} block timer
+    tools: Map<Str, Tool> = {} block tool
     on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
 }
 "#;
@@ -376,16 +417,20 @@ pub enum Capability {
     /// Session writes and reads: `switch`, `fork_to`, `append`, `send`
     /// and `read_entries`.
     SessionWrite,
+    /// Tools for the model, which may call kage's own tools under the
+    /// user's permission rules.
+    Tools,
 }
 
 impl Capability {
     /// Every capability, in declaration order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::DraftInsert,
         Self::SessionStatus,
         Self::HookEvents,
         Self::Context,
         Self::SessionWrite,
+        Self::Tools,
     ];
 
     /// The name a descriptor and a grant spell.
@@ -397,6 +442,7 @@ impl Capability {
             Self::HookEvents => "hook_events",
             Self::Context => "context",
             Self::SessionWrite => "session_write",
+            Self::Tools => "tools",
         }
     }
 
@@ -415,6 +461,7 @@ impl Capability {
             Self::HookEvents => "run handlers when things happen in a session",
             Self::Context => "read and change conversation and prompt text",
             Self::SessionWrite => "read, switch, fork and write sessions",
+            Self::Tools => "give the model tools, which may call kage's own",
         }
     }
 }

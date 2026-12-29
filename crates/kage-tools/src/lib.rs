@@ -17,4 +17,4 @@ pub use error::ToolError;
 pub use path::{is_sensitive, resolve, resolve_reachable, resolve_under};
 pub use registry::{ToolOverrides, ToolRegistry};
 pub use schema::schema_for;
-pub use tool::{ExecMode, ProgressSink, Tool, ToolContext};
+pub use tool::{ExecMode, ProgressSink, Tool, ToolCaller, ToolContext};

@@ -72,6 +72,21 @@ struct Projection {
 struct Command {
     run: FnName<Fn(Str) -> List<CommandEffect>>
 }
+## A tool handler takes the input as JSON text and answers with its
+## result, or with calls of other tools. `call` runs them in order under
+## the user's permission rules, and hands `state` and one answer per call
+## to `next`, which answers the same way. A tool that a tool calls cannot
+## call others. `detail` is JSON text for the client that draws the
+## result, and `status` shows while the calls run.
+struct Call {
+    tool: Str
+    input: Str = "{}"
+}
+type Answer = ok(text: Str, detail: Str) | failed(error: Str)
+type ToolReply = done(text: Str, detail: Str = "{}") | fail(error: Str) | call(calls: List<Call>, state: Str = "", next: FnName<Fn(Str, List<Answer>) -> ToolReply>, status: Str = "")
+struct Tool {
+    run: FnName<Fn(Str) -> ToolReply>
+}
 struct Transform {
     run: FnName<Fn(Str) -> Str>
 }
@@ -85,6 +100,7 @@ struct Root {
     guards: Map<Str, Guard> = {} block guard
     projections: Map<Str, Projection> = {} block projection
     timers: Map<Str, Timer> = {} block timer
+    tools: Map<Str, Tool> = {} block tool
     on_finish: Option<FnName<Fn(Int) -> List<StatusEffect>>>
 }
 # Kage extension/v1

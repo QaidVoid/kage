@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kage_core::{Risk, ToolSpec};
 
-use crate::Tool;
+use crate::{Tool, ToolCaller};
 
 /// Registry of tools keyed by their stable name.
 ///
@@ -36,6 +36,8 @@ pub struct ToolRegistry {
     /// so a name that matches no tool at all can be told apart from one
     /// that was disabled on purpose.
     seen: BTreeSet<String>,
+    /// Runs the tools that tools of this registry call.
+    caller: Option<Arc<dyn ToolCaller>>,
 }
 
 /// Per-tool overrides a registry applies to everything registered in
@@ -103,6 +105,17 @@ impl ToolRegistry {
             self.tools.remove(name);
         }
         self.overrides = overrides;
+    }
+
+    /// Let the tools of this registry call others through `caller`.
+    pub fn set_caller(&mut self, caller: Arc<dyn ToolCaller>) {
+        self.caller = Some(caller);
+    }
+
+    /// What runs the tools that a tool calls, when a host set it.
+    #[must_use]
+    pub fn caller(&self) -> Option<Arc<dyn ToolCaller>> {
+        self.caller.clone()
     }
 
     /// Whether the overrides keep `name` out of this registry.

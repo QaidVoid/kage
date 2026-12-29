@@ -16,7 +16,9 @@ use super::{
     Budget, CommandIds, DESCRIPTOR, Input, InputError, PACKAGE_DECODED_BYTES, Role, Snapshot, api,
     limits,
 };
+use crate::host::tools::{self, ToolDecl};
 use crate::package::check_name;
+use kage_core::Risk;
 
 const DESCRIPTOR_VERSION: i64 = 1;
 
@@ -24,9 +26,10 @@ fn signature(kind: Capability) -> Signature {
     let parameter = match kind {
         // Context and session_write are consent and never resolve a
         // handler address of their own.
-        Capability::DraftInsert | Capability::Context | Capability::SessionWrite => {
-            Param::of::<String>()
-        }
+        Capability::DraftInsert
+        | Capability::Context
+        | Capability::SessionWrite
+        | Capability::Tools => Param::of::<String>(),
         Capability::SessionStatus => Param::of::<i64>(),
         // Hook handlers come in both domains: `run` takes the plain
         // payload text, `run_event` takes the tagged input variant.
@@ -150,6 +153,10 @@ pub struct Registration {
     /// domain: a `run_event` block. The delivery engine reads this to
     /// pass the tagged variant instead of the plain payload text.
     pub tagged_hooks: BTreeSet<String>,
+    /// The tools the package gives the model.
+    pub tools: Vec<ToolDecl>,
+    /// Checked tool handler addresses by tool name.
+    pub tool_handlers: BTreeMap<String, String>,
 }
 
 /// The value kinds one declared settings field accepts.
@@ -240,7 +247,23 @@ impl Prepared {
     /// Returns why the call failed: an error the handler raised, a limit
     /// it hit, or the passed `deadline`.
     pub fn call(&self, address: &str, input: Value, deadline: Instant) -> Result<Value, String> {
-        let signature = Signature::new().param(Param::Dynamic);
+        self.call_with(address, vec![input], deadline)
+    }
+
+    /// [`Self::call`] for a function that takes any number of `inputs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::call`].
+    pub fn call_with(
+        &self,
+        address: &str,
+        inputs: Vec<Value>,
+        deadline: Instant,
+    ) -> Result<Value, String> {
+        let signature = inputs.iter().fold(Signature::new(), |signature, _| {
+            signature.param(Param::Dynamic)
+        });
         let handler = self
             .program
             .function_dyn(address, &signature)
@@ -249,7 +272,7 @@ impl Prepared {
         options.limits = limits();
         options.deadline = Some(deadline);
         handler
-            .call(&options, vec![Arg::Value(input)])
+            .call(&options, inputs.into_iter().map(Arg::Value).collect())
             .map_err(|error| error.to_string())
     }
 }
@@ -264,6 +287,74 @@ impl Prepared {
 /// names and all compiler, preparation and lookup failures.
 pub fn check(consent: &ConsentV1<'_>, reserved: &[&str]) -> Result<Registration, InputError> {
     prepare(consent, reserved).map(|(registration, _)| registration)
+}
+
+/// Read what the descriptor says about the tool `name`.
+fn tool_decl(name: &str, meta: &Value, handler: String) -> Result<ToolDecl, InputError> {
+    let legal = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let hinted = |hint| {
+        let mut failure = invalid("declaration-tool");
+        failure.hint = Some(hint);
+        failure
+    };
+    if name.is_empty() || name.len() > 64 || !name.chars().all(legal) {
+        return Err(hinted(
+            "A tool name has at most 64 letters, digits, underscores and hyphens.",
+        ));
+    }
+    let risk = match text(meta.get("risk")) {
+        Some("read") => Risk::Read,
+        Some("write") => Risk::Write,
+        Some("exec") => Risk::Exec,
+        Some("network") => Risk::Network,
+        _ => return Err(hinted("A tool's risk is read, write, exec or network.")),
+    };
+    let flag = |field| matches!(meta.get(field), Some(Value::Bool(true)));
+    let written = text(meta.get("schema")).unwrap_or_default();
+    let schema = if written.is_empty() {
+        tools::schema(&tool_params(meta)?)
+    } else {
+        serde_json::from_str(written)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .ok_or_else(|| hinted("A tool's schema is a JSON object."))?
+    };
+    Ok(ToolDecl {
+        name: name.to_owned(),
+        description: text(meta.get("description")).unwrap_or_default().to_owned(),
+        schema,
+        risk,
+        parallel: flag("parallel"),
+        replaces: flag("replaces"),
+        handler,
+    })
+}
+
+fn tool_params(meta: &Value) -> Result<Vec<tools::Param>, InputError> {
+    const KINDS: &[&str] = &["string", "integer", "number", "boolean", "list"];
+    let Some(Value::List(params)) = meta.get("params") else {
+        return Ok(Vec::new());
+    };
+    params
+        .iter()
+        .map(|param| {
+            let field = |name| text(param.get(name)).unwrap_or_default().to_owned();
+            let kind = field("kind");
+            if !KINDS.contains(&kind.as_str()) {
+                let mut failure = invalid("declaration-tool");
+                failure.hint =
+                    Some("A parameter's kind is string, integer, number, boolean or list.");
+                return Err(failure);
+            }
+            Ok(tools::Param {
+                name: field("name"),
+                kind,
+                description: field("description"),
+                values: text_list(param.get("values")).unwrap_or_default(),
+                optional: matches!(param.get("optional"), Some(Value::Bool(true))),
+            })
+        })
+        .collect()
 }
 
 fn invalid(code: &'static str) -> InputError {
@@ -332,6 +423,8 @@ fn prepare(
         timers: BTreeMap::new(),
         events: BTreeMap::new(),
         tagged_hooks: BTreeSet::new(),
+        tools: Vec::new(),
+        tool_handlers: BTreeMap::new(),
     };
     registration.join_events(&descriptor_value)?;
     check_emit_literals(&checked, &registration.events)?;
@@ -501,31 +594,21 @@ fn settings_shape(descriptor: &Value) -> Result<BTreeMap<String, SettingField>, 
 /// grant-free surface.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HandlerDomain {
-    /// A command handler: an unrefined Str input.
-    Command,
-    /// An observer handler: an unrefined Str input.
-    Observer,
-    /// A hook handler: `run` takes the plain payload text, `run_event`
-    /// takes the tagged input variant.
-    Hook {
-        /// Whether the block's attribute is `run_event`.
-        tagged: bool,
-    },
-    /// A transform or guard handler: an unrefined Str input.
-    HookText,
-    /// A projection handler: an unrefined Str input.
-    Projection,
-    /// The finish handler: an Int input.
-    Finish,
+    /// Unrefined text.
+    Text,
+    /// The tagged event input.
+    Event,
+    /// The number of runs so far.
+    Count,
 }
 
 impl HandlerDomain {
     /// The input type the compiler-resolved function must take.
     fn input(self) -> &'static str {
         match self {
-            Self::Finish => "Int",
-            Self::Hook { tagged: true } => "HookInput",
-            _ => "Str",
+            Self::Text => "Str",
+            Self::Event => "HookInput",
+            Self::Count => "Int",
         }
     }
 }
@@ -546,18 +629,18 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, HandlerDomain)>,
         let invalid = || InputError::new("extension-entry", 0, file, item.syntax().span().start);
         let handler = match item {
             Item::Import(_) => continue,
-            Item::Stmt(Stmt::Attr(attr)) => (direct(attr, "on_finish"), HandlerDomain::Finish),
+            Item::Stmt(Stmt::Attr(attr)) => (direct(attr, "on_finish"), HandlerDomain::Count),
             Item::Stmt(Stmt::Block(block))
                 if matches!(
                     block.kind().map(stav::SyntaxToken::text),
                     Some(
                         "command"
-                            | "observer"
                             | "hook"
                             | "transform"
                             | "guard"
                             | "projection"
-                            | "timer",
+                            | "timer"
+                            | "tool",
                     )
                 ) && match block.label() {
                     Some(Key::Name(_)) => true,
@@ -580,24 +663,11 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, HandlerDomain)>,
                 if fields.next().is_some() {
                     return Err(invalid());
                 }
-                let domain = match kind {
-                    "observer" => direct(attr, "run").map(|span| (span, HandlerDomain::Observer)),
-                    "hook" => {
-                        if let Some(span) = direct(attr, "run") {
-                            Some((span, HandlerDomain::Hook { tagged: false }))
-                        } else {
-                            direct(attr, "run_event")
-                                .map(|span| (span, HandlerDomain::Hook { tagged: true }))
-                        }
-                    }
-                    "transform" | "guard" | "timer" => {
-                        direct(attr, "run").map(|span| (span, HandlerDomain::HookText))
-                    }
-                    "projection" => {
-                        direct(attr, "run").map(|span| (span, HandlerDomain::Projection))
-                    }
-                    _ => direct(attr, "run").map(|span| (span, HandlerDomain::Command)),
-                };
+                let text = direct(attr, "run").map(|span| (span, HandlerDomain::Text));
+                let domain = text.or_else(|| {
+                    let span = direct(attr, "run_event").filter(|_| kind == "hook")?;
+                    Some((span, HandlerDomain::Event))
+                });
                 let (span, domain) = domain.ok_or_else(invalid)?;
                 (Some(span), domain)
             }
@@ -777,9 +847,8 @@ fn check_handler_domains(
         if !full_domain(checked, ty, expected) {
             let mut error = InputError::new("handler-input-domain", 0, file, span.start);
             error.hint = Some(
-                "Use an unrefined Str command or observer input, an Int finish input, \
-                 the tagged HookInput of a run_event hook, directly or through a \
-                 plain type alias.",
+                "Use an unrefined Str input, an Int for on_finish, or HookInput for \
+                 run_event, directly or through a plain type alias.",
             );
             return Err(error);
         }
@@ -967,6 +1036,14 @@ impl Registration {
                 }
             }
         }
+        if let Some(Value::Map(entries)) = value.get("tools") {
+            for (name, tool) in entries {
+                let address = Self::plain_handler(program, tool.get("run"))?;
+                if self.tool_handlers.insert(name.clone(), address).is_some() {
+                    return Err(invalid("duplicate-tool"));
+                }
+            }
+        }
         if let Some(event) = value.get("on_finish")
             && !matches!(event, Value::None)
         {
@@ -988,7 +1065,36 @@ impl Registration {
         self.join_hooks(descriptor)?;
         self.join_resources(descriptor)?;
         self.join_projections(descriptor)?;
-        Ok(())
+        self.join_tools(descriptor)
+    }
+
+    /// Join the declared tools with the functions the entry names.
+    fn join_tools(&mut self, descriptor: &Value) -> Result<(), InputError> {
+        let undescribed = || {
+            let mut failure = invalid("declaration-tool");
+            failure.hint = Some(
+                "Describe each tool block in kage.plugin.stav, and give each tool there a block.",
+            );
+            failure
+        };
+        let Some(Value::Map(declared)) = descriptor.get("tools") else {
+            return Ok(());
+        };
+        if !declared.is_empty() && !self.capabilities.contains(&Capability::Tools) {
+            let mut failure = invalid("declaration-tool-capability");
+            failure.hint = Some("Declare the tools capability too.");
+            return Err(failure);
+        }
+        for (name, meta) in declared {
+            let Some(handler) = self.tool_handlers.get(name) else {
+                return Err(undescribed());
+            };
+            self.tools.push(tool_decl(name, meta, handler.clone())?);
+        }
+        if self.tools.len() == self.tool_handlers.len() {
+            return Ok(());
+        }
+        Err(undescribed())
     }
 
     /// Join the descriptor's command metadata with the checked command

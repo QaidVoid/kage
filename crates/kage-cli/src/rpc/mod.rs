@@ -59,7 +59,6 @@ mod projects;
 mod registry;
 mod rewind;
 mod sessions;
-mod themes;
 mod ui;
 #[cfg(unix)]
 #[allow(dead_code)]
@@ -1510,7 +1509,7 @@ impl Agent for CliAcpAgent {
 
     fn themes(&self, _req: ThemesRequest) -> Result<ThemesResult, RpcError> {
         let dir = crate::themes_dir().map_err(RpcError::internal)?;
-        Ok(themes::themes(&dir))
+        Ok(kage_tui::theme::user_themes(&dir))
     }
 
     fn plugin_remove(&self, req: PluginRemoveRequest) -> Result<serde_json::Value, RpcError> {

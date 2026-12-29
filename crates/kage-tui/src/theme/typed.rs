@@ -7,7 +7,9 @@ use std::path::Path;
 use kage_client::wire::{ThemesResult, UserTheme};
 use kage_core::highlight::HlSpec;
 use kage_plugin::SharedOptions;
-use kage_plugin::typed_input::{CommandIds, Input, InputError, Role, check_inputs};
+use kage_plugin::typed_input::{
+    CheckedInput, CommandIds, Input, InputError, Role, check_inputs, check_theme,
+};
 use serde::Deserialize;
 
 use super::groups::{compile_palette, default_groups};
@@ -55,19 +57,29 @@ impl ThemeReadError {
 }
 
 impl CheckedTheme {
-    /// Read one named theme from `theme_root/themes/<name>.theme.stav`.
-    ///
-    /// The root is an absolute, host-selected configuration directory and
-    /// `name` is a stem. The data-only checker uses no client or callback.
+    /// Read one named theme from `themes_dir/<name>.theme.stav`. The file
+    /// or the directory may be a link.
     ///
     /// # Errors
     ///
     /// Returns a bounded capture or shape error. A non-string GUI entry
     /// invalidates the document rather than being silently omitted.
-    pub fn read(theme_root: &Path, name: &str) -> Result<Self, ThemeReadError> {
-        Self::read_revision(theme_root, name).map(|(theme, _)| theme)
+    pub fn read(themes_dir: &Path, name: &str) -> Result<Self, ThemeReadError> {
+        let path = themes_dir.join(format!("{name}{SUFFIX}"));
+        Self::from_checked(name, &check_theme(&path, name)?)
     }
 
+    fn from_checked(name: &str, checked: &CheckedInput) -> Result<Self, ThemeReadError> {
+        let palette = Palette::deserialize(&checked.value).map_err(|_| ThemeReadError::Shape)?;
+        Ok(Self {
+            name: name.to_owned(),
+            palette,
+            revision: checked.revision,
+        })
+    }
+
+    /// Read `root/themes/<name>.theme.stav` with the revision that binds
+    /// the file to its directory.
     pub(crate) fn read_revision(
         theme_root: &Path,
         name: &str,
@@ -81,15 +93,7 @@ impl CheckedTheme {
         let [checked] = checked.as_slice() else {
             return Err(ThemeReadError::Shape);
         };
-        let palette = Palette::deserialize(&checked.value).map_err(|_| ThemeReadError::Shape)?;
-        Ok((
-            Self {
-                name: name.to_owned(),
-                palette,
-                revision: checked.revision,
-            },
-            checked.revision,
-        ))
+        Ok((Self::from_checked(name, checked)?, checked.revision))
     }
 
     /// The checked revision of the captured theme source: directory
@@ -142,6 +146,18 @@ pub struct TypedThemeListing {
     pub rpc: ThemesResult,
 }
 
+/// The user themes in `themes_dir`, for a client that draws its own
+/// palette. A missing directory holds none.
+#[must_use]
+pub fn user_themes(themes_dir: &Path) -> ThemesResult {
+    let filenames = std::fs::read_dir(themes_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name());
+    scan_typed(themes_dir, filenames, |_, _| ()).rpc
+}
+
 /// Stream checked user themes from names in an authorized host listing.
 ///
 /// Pass filenames, not paths. Treat an unavailable directory as an empty
@@ -152,7 +168,7 @@ pub struct TypedThemeListing {
 /// wire projection, not a registry of terminal palettes. Files can change
 /// between captures; this is not an atomic whole-directory reload.
 pub fn scan_typed(
-    theme_root: &Path,
+    themes_dir: &Path,
     filenames: impl IntoIterator<Item = OsString>,
     mut visit: impl FnMut(&str, &CheckedTheme),
 ) -> TypedThemeListing {
@@ -183,7 +199,7 @@ pub fn scan_typed(
         .collect::<Vec<_>>();
     let mut themes = Vec::new();
     for stem in stems {
-        match CheckedTheme::read(theme_root, &stem) {
+        match CheckedTheme::read(themes_dir, &stem) {
             Ok(theme) => {
                 visit(&stem, &theme);
                 themes.push(theme.user_theme());

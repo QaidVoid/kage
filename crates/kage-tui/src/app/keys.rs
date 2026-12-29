@@ -805,17 +805,12 @@ impl App {
 
     /// Theme names offered by completion, scanned once and reused
     /// until [`Self::set_themes_dir`] or a plugin reload invalidates
-    /// the cache. A native shell completes only names it can read as
-    /// checked documents.
+    /// the cache.
     pub(crate) fn theme_names(&mut self) -> Vec<String> {
         if let Some(names) = &self.theme_names_cache {
             return names.clone();
         }
-        let names = if self.native_shell() {
-            crate::theme::Theme::available_checked_names(self.themes_dir.as_deref())
-        } else {
-            crate::theme::Theme::available_names(self.themes_dir.as_deref())
-        };
+        let names = crate::theme::Theme::available_names(self.themes_dir.as_deref());
         self.theme_names_cache = Some(names.clone());
         names
     }
@@ -969,7 +964,6 @@ impl App {
             plugin_commands: &self.plugin_commands,
             sessions: self.session_lister.as_ref(),
             themes_dir: self.themes_dir.as_deref(),
-            native: self.native_shell(),
             permission_modes: self.agent_mode_values(),
         };
         let event = self

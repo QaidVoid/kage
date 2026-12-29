@@ -60,7 +60,7 @@ fn checked_file_feeds_both_projections_after_source_changes() {
     source(dir.path(), "ember", EMBER);
     let mut terminal = None;
     let listing = scan_typed(
-        dir.path(),
+        &dir.path().join("themes"),
         ["ember.theme.stav".into(), "ember.theme.stav".into()],
         |name, checked| {
             assert_eq!(name, "ember");
@@ -72,7 +72,7 @@ fn checked_file_feeds_both_projections_after_source_changes() {
             terminal = Some(checked.terminal_groups().unwrap());
         },
     );
-    assert!(CheckedTheme::read(dir.path(), "ember").is_err());
+    assert!(CheckedTheme::read(&dir.path().join("themes"), "ember").is_err());
     let [wire] = listing.rpc.themes.as_slice() else {
         panic!("file should still be listed from the first capture");
     };
@@ -130,7 +130,7 @@ fn sorted_names_keep_bundled_collisions_and_failed_files_separate() {
     let ignored = OsString::from_vec(b"caf\xe9.stav".to_vec());
     let mut visited = Vec::new();
     let got = scan_typed(
-        dir.path(),
+        &dir.path().join("themes"),
         names.iter().cloned().chain([
             non_utf8.clone(),
             non_utf8.clone(),
@@ -140,7 +140,7 @@ fn sorted_names_keep_bundled_collisions_and_failed_files_separate() {
         |name, _| visited.push(name.to_owned()),
     );
     let reversed = scan_typed(
-        dir.path(),
+        &dir.path().join("themes"),
         names
             .into_iter()
             .rev()
@@ -200,12 +200,16 @@ fn only_the_full_theme_suffix_names_a_theme_and_dots_stay_in_the_name() {
         "theme.stav",
         "loud.THEME.stav",
     ];
-    let got = scan_typed(dir.path(), names.map(OsString::from), |_, _| ());
+    let got = scan_typed(
+        &dir.path().join("themes"),
+        names.map(OsString::from),
+        |_, _| (),
+    );
     assert_eq!(&got.names[Theme::bundled_names().len()..], ["deep.blue"]);
     assert_eq!(got.rpc.themes.len(), 1);
     assert_eq!(got.rpc.themes[0].name, "deep.blue");
     assert!(got.rpc.skipped.is_empty());
-    let error = CheckedTheme::read(dir.path(), "earlier").unwrap_err();
+    let error = CheckedTheme::read(&dir.path().join("themes"), "earlier").unwrap_err();
     assert_eq!(error.skip_reason(), "unreadable");
 }
 
@@ -226,7 +230,7 @@ fn gui_data_is_typed_but_terminal_validation_does_not_filter_wire_results() {
     ];
     for (name, text) in invalid {
         source(dir.path(), name, text);
-        let doc = CheckedTheme::read(dir.path(), name).unwrap();
+        let doc = CheckedTheme::read(&dir.path().join("themes"), name).unwrap();
         assert!(
             doc.terminal_groups()
                 .unwrap_err()
@@ -235,7 +239,7 @@ fn gui_data_is_typed_but_terminal_validation_does_not_filter_wire_results() {
         assert_eq!(doc.user_theme().name, name);
     }
     assert!(matches!(
-        CheckedTheme::read(dir.path(), "nonstring"),
+        CheckedTheme::read(&dir.path().join("themes"), "nonstring"),
         Err(ThemeReadError::Input(error)) if error.code() == "check"
     ));
     source(
@@ -243,7 +247,7 @@ fn gui_data_is_typed_but_terminal_validation_does_not_filter_wire_results() {
         "cycle",
         r#"groups = { A = { link = "B" }, B = { link = "A" } }"#,
     );
-    let doc = CheckedTheme::read(dir.path(), "cycle").unwrap();
+    let doc = CheckedTheme::read(&dir.path().join("themes"), "cycle").unwrap();
     assert_eq!(
         doc.terminal_groups()
             .unwrap()
@@ -256,11 +260,11 @@ fn gui_data_is_typed_but_terminal_validation_does_not_filter_wire_results() {
         "strings",
         r##"gui = { accent = "invalid-hex", new_token = "#010203" }"##,
     );
-    let doc = CheckedTheme::read(dir.path(), "strings").unwrap();
+    let doc = CheckedTheme::read(&dir.path().join("themes"), "strings").unwrap();
     assert_eq!(doc.user_theme().gui["accent"], "invalid-hex");
     assert_eq!(doc.user_theme().gui["new_token"], "#010203");
     let out = scan_typed(
-        dir.path(),
+        &dir.path().join("themes"),
         ["color.theme.stav".into(), "nonstring.theme.stav".into()],
         |_, _| (),
     );
@@ -276,7 +280,7 @@ fn system_and_file_base_fallback_follow_background_without_overriding_explicit_t
     source(dir.path(), "auto", "base = \"default\"");
     source(dir.path(), "ember", EMBER);
     fs::write(dir.path().join("themes/ember.toml"), ORIGINAL).unwrap();
-    let ember = CheckedTheme::read(dir.path(), "ember").unwrap();
+    let ember = CheckedTheme::read(&dir.path().join("themes"), "ember").unwrap();
     let lookup = |name: &str| match name {
         "ember" => ember.terminal_groups(),
         _ => Err("no matching typed palette".to_owned()),
@@ -302,7 +306,7 @@ fn system_and_file_base_fallback_follow_background_without_overriding_explicit_t
             assert_eq!(returned.transparent, want.transparent);
             let fallback = ThemeGroups::from_theme(&Theme::default_for_terminal());
             for name in ["unknown", "omitted", "auto"] {
-                let doc = CheckedTheme::read(dir.path(), name).unwrap();
+                let doc = CheckedTheme::read(&dir.path().join("themes"), name).unwrap();
                 assert_eq!(doc.terminal_groups().unwrap(), fallback);
                 let base = match name {
                     "unknown" => Some("unknown-base"),
@@ -335,7 +339,7 @@ fn checked_themes_cannot_use_expressions_or_imports() {
     ] {
         source(dir.path(), name, body);
         assert!(
-            matches!(CheckedTheme::read(dir.path(),name),Err(ThemeReadError::Input(e)) if e.code() == code),
+            matches!(CheckedTheme::read(&dir.path().join("themes"),name),Err(ThemeReadError::Input(e)) if e.code() == code),
             "{name}"
         );
     }
@@ -421,7 +425,7 @@ fn a_converted_tree_uses_the_current_names_and_loads_completely() {
     let names = fs::read_dir(user.join("themes"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name());
-    let listing = scan_typed(&user, names, |_, _| ());
+    let listing = scan_typed(&user.join("themes"), names, |_, _| ());
     let themes = listing.rpc.themes.iter().map(|theme| theme.name.as_str());
     assert_eq!(themes.collect::<Vec<_>>(), ["deep.dusk", "dusk"]);
     assert!(listing.rpc.skipped.is_empty());

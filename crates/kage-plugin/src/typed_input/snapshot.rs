@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
-use std::os::unix::ffi::OsStrExt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use stav::{Host, ImportRoot, MemoryLoader, RootSpec, Source, Value};
 
 use super::api;
+#[cfg(target_os = "linux")]
 use super::linux::{Reader, Stamp};
+#[cfg(not(target_os = "linux"))]
+use super::portable::{Reader, Stamp};
 use super::settings::{self, session_group};
 use super::syntax::{self, CHAIN, FILE_BYTES, FILES, TOTAL_BYTES};
 use super::{CheckedInput, CommandIds, Input, InputError, Role};
@@ -39,7 +42,8 @@ struct Budget {
 
 struct Captured {
     text: String,
-    stamp: Stamp,
+    /// Absent for text that did not come from a [`Reader`].
+    stamp: Option<Stamp>,
     file: usize,
     depth: usize,
 }
@@ -185,7 +189,7 @@ impl<'a> Snapshot<'a> {
         if self
             .files
             .values()
-            .any(|item| item.stamp.identity() == stamp.identity())
+            .any(|item| item.stamp.map(Stamp::identity) == Some(stamp.identity()))
         {
             return Err(at("source-alias"));
         }
@@ -214,7 +218,7 @@ impl<'a> Snapshot<'a> {
             path.to_owned(),
             Captured {
                 text,
-                stamp,
+                stamp: Some(stamp),
                 file,
                 depth: 0,
             },
@@ -240,9 +244,9 @@ impl<'a> Snapshot<'a> {
         }
         source_revision(
             self.identity,
-            self.files
-                .iter()
-                .map(|(path, captured)| (path.as_os_str().as_bytes(), captured.text.as_str())),
+            self.files.iter().map(|(path, captured)| {
+                (path.as_os_str().as_encoded_bytes(), captured.text.as_str())
+            }),
         )
     }
 
@@ -256,7 +260,7 @@ impl<'a> Snapshot<'a> {
             let (now, stamp) = reader
                 .read(path, captured.text.len())
                 .map_err(|_| changed(captured.file))?;
-            if now != captured.text || stamp != captured.stamp {
+            if now != captured.text || Some(stamp) != captured.stamp {
                 return Err(changed(captured.file));
             }
         }
@@ -427,6 +431,47 @@ impl<'a> Snapshot<'a> {
         check_value(value, decoded_remaining).map_err(invalid)?;
         Ok((value.clone(), checked))
     }
+}
+
+/// Check the text of one theme. A theme has no imports, so the text is the
+/// whole document and the reader's rules about links do not apply to it.
+pub(super) fn check_theme(input: &Input<'_>, text: String) -> Result<CheckedInput, InputError> {
+    let Role::Theme(name) = input.role else {
+        return Err(InputError::new("invalid-theme", 0, 0, 0));
+    };
+    if !syntax::name_component(name) {
+        return Err(InputError::new("invalid-theme", 0, 0, 0));
+    }
+    let entry = Path::new("themes").join(format!("{name}.theme.stav"));
+    syntax::imports(input.role, true, &entry, &text, &mut 0, &mut Ok(false))
+        .map_err(|(code, offset)| InputError::new(code, 0, 1, offset))?;
+    let captured = Captured {
+        text,
+        stamp: None,
+        file: 1,
+        depth: 1,
+    };
+    let snapshot = Snapshot {
+        input,
+        number: 0,
+        identity: (0, 0),
+        entry: entry.clone(),
+        files: BTreeMap::from([(entry, captured)]),
+        project_group: Ok(false),
+    };
+    snapshot.evaluate(CommandIds::default(), &mut DATA_DECODED_BYTES.clone(), None)
+}
+
+pub(super) fn read_bounded(input: impl Read, limit: usize) -> Result<Vec<u8>, Failure> {
+    let mut body = Vec::new();
+    input
+        .take((limit + 1) as u64)
+        .read_to_end(&mut body)
+        .map_err(|_| "source-read")?;
+    if body.len() > limit {
+        return Err("byte-limit");
+    }
+    Ok(body)
 }
 
 pub(super) fn check_generated(text: &str) -> Result<Value, settings::Error> {

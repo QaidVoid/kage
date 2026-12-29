@@ -1,5 +1,4 @@
 //! Render native settings fields for managed settings and configuration conversion.
-#![cfg(target_os = "linux")]
 
 use serde_json::{Map, Value as Data};
 use stav::{SchemaField, SchemaIndex, Value};

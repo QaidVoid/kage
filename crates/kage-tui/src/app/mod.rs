@@ -648,9 +648,6 @@ struct AppResolver<'a> {
     plugin_commands: &'a [(String, String)],
     sessions: Option<&'a SessionLister>,
     themes_dir: Option<&'a std::path::Path>,
-    /// A native shell completes only names it can read as checked
-    /// documents.
-    native: bool,
     permission_modes: Option<Vec<String>>,
 }
 
@@ -658,13 +655,7 @@ impl Resolver for AppResolver<'_> {
     fn dynamic_choice(&self, source: &ArgSource) -> Vec<String> {
         match source {
             ArgSource::Models => self.models.iter().map(|p| p.value.clone()).collect(),
-            ArgSource::Themes => {
-                if self.native {
-                    crate::theme::Theme::available_checked_names(self.themes_dir)
-                } else {
-                    crate::theme::Theme::available_names(self.themes_dir)
-                }
-            }
+            ArgSource::Themes => crate::theme::Theme::available_names(self.themes_dir),
             ArgSource::PluginCommands => self
                 .plugin_commands
                 .iter()
@@ -934,7 +925,7 @@ pub struct App {
     /// footer rereads it every few seconds rather than every frame.
     branch: Option<(Instant, Option<String>)>,
     /// User theme directory (`~/.config/kage/themes`). Names that are
-    /// not bundled are resolved to `<name>.toml` here. `None` (tests,
+    /// not bundled are resolved to `<name>.theme.stav` here. `None` (tests,
     /// no home) restricts theme switching to the bundled set.
     themes_dir: Option<std::path::PathBuf>,
     /// Cached names for the completion resolver's theme list, dropped

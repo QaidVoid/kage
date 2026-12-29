@@ -499,15 +499,7 @@ impl Descriptor {
     /// owners, reserved package names, declared dependencies and duplicate
     /// or unsupported requests.
     pub fn read(root: &Path, expected_owner: &str) -> Result<Self, InputError> {
-        #[cfg(target_os = "linux")]
-        {
-            super::snapshot::extension::read_metadata(root, expected_owner)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (root, expected_owner);
-            Err(InputError::new("unsupported-platform", 0, 0, 0))
-        }
+        super::snapshot::extension::read_metadata(root, expected_owner)
     }
 }
 

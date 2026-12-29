@@ -1,5 +1,4 @@
 use std::fs::{File, Metadata};
-use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -7,6 +6,8 @@ use std::path::Path;
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, open, openat, openat2};
 use nix::sys::stat::Mode;
 use nix::sys::statfs::{PROC_SUPER_MAGIC, fstatfs};
+
+use super::snapshot::read_bounded;
 
 type Failure = &'static str;
 
@@ -144,16 +145,4 @@ fn open_error(error: nix::errno::Errno) -> Failure {
         E::EAGAIN => "source-changed",
         _ => "source-open",
     }
-}
-
-pub(super) fn read_bounded(input: impl Read, limit: usize) -> Result<Vec<u8>, Failure> {
-    let mut body = Vec::new();
-    input
-        .take((limit + 1) as u64)
-        .read_to_end(&mut body)
-        .map_err(|_| "source-read")?;
-    if body.len() > limit {
-        return Err("byte-limit");
-    }
-    Ok(body)
 }

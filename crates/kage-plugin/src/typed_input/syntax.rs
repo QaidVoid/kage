@@ -1,31 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::IntErrorKind;
 use std::path::Path;
-#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
 use stav::ast::{self, Expr, Item};
 use stav::{NodeKind as N, SyntaxElement, SyntaxNode, TokenKind as T};
 
-#[cfg(target_os = "linux")]
 use super::Role;
 
-#[cfg(target_os = "linux")]
 pub(super) const FILE_BYTES: usize = 8192;
-#[cfg(target_os = "linux")]
 pub(super) const TOTAL_BYTES: usize = 32768;
-#[cfg(target_os = "linux")]
 pub(super) const FILES: usize = 20;
 pub(super) const TOKENS: usize = 4096;
-#[cfg(target_os = "linux")]
 pub(super) const CHAIN: usize = 4;
-#[cfg(target_os = "linux")]
 const EDGES: usize = 8;
 pub(super) const DEPTH: usize = 24;
 
 pub(super) type Problem = (&'static str, usize);
 
-#[cfg(target_os = "linux")]
 pub(super) struct Import {
     pub(super) path: PathBuf,
     pub(super) offset: usize,
@@ -67,7 +59,6 @@ fn preflight(text: &str, mut tokens: Option<&mut usize>, extension: bool) -> Res
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn imports(
     role: Role<'_>,
     is_entry: bool,
@@ -345,7 +336,6 @@ fn negative_number(node: SyntaxNode<'_>) -> bool {
         })
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn name_component(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !name.contains(['/', '\\', ':'])
@@ -353,7 +343,6 @@ pub(super) fn name_component(name: &str) -> bool {
 }
 
 /// Mirror Stav's slash-relative resolution, then apply the narrower module tree.
-#[cfg(target_os = "linux")]
 fn resolve(from: &Path, import: &str) -> Result<PathBuf, &'static str> {
     const OUTSIDE: &str = "import-outside-modules";
     if !import.starts_with("./") && !import.starts_with("../") {
@@ -383,7 +372,6 @@ fn resolve(from: &Path, import: &str) -> Result<PathBuf, &'static str> {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(super) fn check_schema(schema: &str, extension: bool) -> Result<(), Problem> {
     if schema.len() > FILE_BYTES {
         return Err(("schema-limit", 0));

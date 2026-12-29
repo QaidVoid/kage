@@ -22,7 +22,7 @@ use kage_core::sync::lock;
 use kage_plugin::SharedOptions;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::{Theme, terminal_light};
+use super::{CheckedTheme, Theme, terminal_light};
 
 /// Which color of a group a theme role reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -139,33 +139,30 @@ impl ThemeGroups {
 }
 
 /// Base groups for a theme name: a bundled name wins, otherwise
-/// `themes_dir/<name>.toml` is loaded.
+/// `themes_dir/<name>.theme.stav` is loaded.
 ///
 /// # Errors
 ///
 /// Returns a message when `name` is neither bundled nor a readable,
-/// valid `<name>.toml` under `themes_dir`.
+/// valid `<name>.theme.stav` under `themes_dir`.
 pub fn groups_for(name: &str, themes_dir: Option<&Path>) -> Result<ThemeGroups, String> {
     if Theme::bundled_names().contains(&name) {
         return Ok(ThemeGroups::from_theme(&Theme::by_name(name)));
     }
-    if let Some(dir) = themes_dir {
-        let path = dir.join(format!("{name}.toml"));
-        if path.exists() {
-            let body = std::fs::read_to_string(&path)
-                .map_err(|e| format!("read {}: {e}", path.display()))?;
-            return parse_theme_file(&body)
-                .map(|(_, groups)| groups)
-                .map_err(|e| format!("theme `{name}`: {e}"));
-        }
+    if let Some(dir) = themes_dir
+        && dir.join(format!("{name}.theme.stav")).exists()
+    {
+        return CheckedTheme::read(dir, name)
+            .map_err(|error| format!("theme `{name}`: {error}"))?
+            .terminal_groups();
     }
     Err(format!(
-        "unknown theme `{name}` (not bundled and no `{name}.toml`)"
+        "unknown theme `{name}` (not bundled and no `{name}.theme.stav`)"
     ))
 }
 
 /// The theme registry the plugin runtime resolves the `theme` option
-/// against: the bundled themes plus `<name>.toml` files in a themes
+/// against: the bundled themes plus `<name>.theme.stav` files in a themes
 /// directory.
 ///
 /// `default` resolves to the theme the `theme_dark` or `theme_light`
@@ -303,7 +300,7 @@ impl Theme {
     }
 }
 
-/// A user theme file (`~/.config/kage/themes/<name>.toml`).
+/// A user theme file (`~/.config/kage/themes/<name>.toml`), read when converting one.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeFile {
@@ -510,19 +507,18 @@ mod tests {
     fn user_theme_with_colors_and_groups_loads() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
-            dir.path().join("dusk.toml"),
+            dir.path().join("dusk.theme.stav"),
             r##"
             base = "kage-dawn"
             transparent = true
-            [colors]
-            muted_fg = "bright-red"
-            tool_error_bg = "reset"
-            [groups]
-            KageWarning = { fg = "#102030", bold = true }
-            KageMarkdownLink = { link = "KageWarning" }
-            KageInputHint = { link = "KageMuted" }
-            KageMuted = { fg = "#0a0b0c" }
-            MyPlugin = { fg = "cyan" }
+            colors = { muted_fg = "bright-red", tool_error_bg = "reset" }
+            groups = {
+                KageWarning = { fg = "#102030", bold = true }
+                KageMarkdownLink = { link = "KageWarning" }
+                KageInputHint = { link = "KageMuted" }
+                KageMuted = { fg = "#0a0b0c" }
+                MyPlugin = { fg = "cyan" }
+            }
             "##,
         )
         .expect("write");
@@ -597,7 +593,7 @@ mod tests {
         use kage_plugin::ThemeResolver as _;
 
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("broken.toml"), "wat = 1").expect("write");
+        std::fs::write(dir.path().join("broken.theme.stav"), "wat = 1").expect("write");
         let options = SharedOptions::default();
         let themes = Themes::new(Some(dir.path().to_path_buf()))
             .with_options(std::sync::Arc::clone(&options));

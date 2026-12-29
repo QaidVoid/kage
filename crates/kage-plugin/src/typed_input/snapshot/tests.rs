@@ -6,7 +6,6 @@ use nix::sys::stat::Mode;
 
 use super::*;
 use crate::typed_input::check_inputs as native_check_inputs;
-use crate::typed_input::linux::read_bounded;
 
 fn check_inputs(inputs: &[Input<'_>], user: &[&str]) -> Result<Vec<CheckedInput>, InputError> {
     native_check_inputs(inputs, CommandIds { user, project: &[] })

@@ -6,7 +6,6 @@ mod managed;
 use super::*;
 use kage_core::highlight::Highlights;
 use kage_core::options::{OptionDef, option_from_json, save_options};
-use std::path::Path;
 
 use super::ivy::candidate_value;
 use crate::overlay::ivy::{CandidateKind, CandidatePayload, PreviewSpec, from_pick_items};
@@ -24,11 +23,7 @@ impl App {
             }
             "list" => {
                 let cur = crate::theme::current().name.clone();
-                let names = if self.native_shell() {
-                    crate::theme::Theme::available_checked_names(self.themes_dir.as_deref())
-                } else {
-                    crate::theme::Theme::available_names(self.themes_dir.as_deref())
-                };
+                let names = crate::theme::Theme::available_names(self.themes_dir.as_deref());
                 let names = names
                     .iter()
                     .map(|n| {
@@ -70,9 +65,9 @@ impl App {
     /// swaps the palette before the option records the new name, so
     /// the option never runs ahead of the palette.
     fn apply_checked_theme(&mut self, name: &str) {
-        let theme_root = self.themes_dir.as_deref().and_then(Path::parent);
+        let themes_dir = self.themes_dir.as_deref();
         let groups = crate::theme::resolve_typed(name, Some(&self.options), |custom| {
-            let root = theme_root
+            let root = themes_dir
                 .ok_or_else(|| format!("theme `{custom}`: no checked theme directory"))?;
             let checked = crate::theme::CheckedTheme::read(root, custom)
                 .map_err(|error| format!("theme `{custom}`: {error}"))?;
@@ -265,14 +260,12 @@ impl App {
         }
         let registry = self.command_registry();
         let permission_modes = self.agent_mode_values();
-        let native = self.native_shell();
         if let Some(cl) = self.cmdline.as_mut() {
             let resolver = AppResolver {
                 models: &self.model_choices,
                 plugin_commands: &self.plugin_commands,
                 sessions: self.session_lister.as_ref(),
                 themes_dir: self.themes_dir.as_deref(),
-                native,
                 permission_modes,
             };
             cl.paste_str(text, &registry, &resolver);

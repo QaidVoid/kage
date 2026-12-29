@@ -2,7 +2,6 @@
 //! authority or changing the active configuration loader. Only the explicit
 //! managed writer publishes settings.
 
-#[cfg(target_os = "linux")]
 pub mod managed;
 pub mod preflight;
 
@@ -20,7 +19,6 @@ mod project_source;
 
 pub use project_source::ProjectSourceSelection;
 
-#[cfg(target_os = "linux")]
 pub(super) mod session_group;
 
 macro_rules! user_schema {
@@ -279,8 +277,6 @@ impl Roots<'_> {
         project_report: Option<&mut bool>,
         managed_entry: Option<&Path>,
     ) -> Result<Documents, Error> {
-        #[cfg(not(target_os = "linux"))]
-        let _ = managed_entry;
         let safe: Vec<_> = PROJECT_COMMANDS
             .iter()
             .copied()
@@ -307,9 +303,7 @@ impl Roots<'_> {
         let mut user_bindings = None;
         let mut project_bindings = None;
         let checked = match project_report {
-            #[cfg(target_os = "linux")]
             Some(ignored) => super::snapshot::check_settings(&inputs, commands, ignored),
-            #[cfg(target_os = "linux")]
             None if managed_entry.is_some() => super::snapshot::check_managed_candidate(
                 &inputs,
                 commands,
@@ -386,7 +380,6 @@ struct Documents {
 
 impl Documents {
     fn compose_ready(mut self) -> Result<Self, Error> {
-        #[cfg(target_os = "linux")]
         managed::apply(&mut self.layers)?;
         native_fields(&mut self.layers.user)?;
         native_fields(&mut self.layers.managed)?;

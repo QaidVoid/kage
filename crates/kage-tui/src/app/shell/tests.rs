@@ -271,7 +271,7 @@ fn a_retained_theme_and_narrow_frame_remain_available_during_held_work() {
         r##"groups = { KageMuted = {fg = "#123456"} }"##,
     )
     .unwrap();
-    let theme = CheckedTheme::read(root, "ember").unwrap();
+    let theme = CheckedTheme::read(&root.join("themes"), "ember").unwrap();
     let cfg = settings(r#"ui = {theme = "ember",editor = "vim"}"#, "");
     let alpha = program("alpha");
     let shell = Shell::build(

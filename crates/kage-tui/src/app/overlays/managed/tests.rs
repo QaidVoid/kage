@@ -221,7 +221,7 @@ fn managed_theme_picker_uses_the_typed_listing_even_when_toml_is_present() {
     let writer = writer(root, &env);
     let view = writer.inspect().unwrap();
     let listing = crate::theme::scan_typed(
-        root,
+        &themes,
         [
             "legacy.toml".into(),
             "ember.theme.stav".into(),

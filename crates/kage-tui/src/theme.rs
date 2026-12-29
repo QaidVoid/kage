@@ -38,7 +38,9 @@ pub use groups::{ROLE_GROUPS, Slot, ThemeGroups, Themes, groups_for};
 pub use terminal::{detect_terminal_background, set_terminal_light, terminal_light};
 #[cfg(target_os = "linux")]
 pub use typed::verify_converted_theme;
-pub use typed::{CheckedTheme, ThemeReadError, TypedThemeListing, resolve_typed, scan_typed};
+pub use typed::{
+    CheckedTheme, ThemeReadError, TypedThemeListing, resolve_typed, scan_typed, user_themes,
+};
 
 #[cfg(not(test))]
 static CURRENT: RwLock<Option<Arc<Theme>>> = RwLock::new(None);
@@ -318,48 +320,12 @@ impl Theme {
     }
 
     /// Every selectable theme name: the bundled set first, then the
-    /// stems of every `*.toml` under `themes_dir` (sorted, with any
-    /// that shadow a bundled name dropped). Drives `:theme list`,
-    /// tab-completion, the settings dialog, and the plugin snapshot so
-    /// user themes are first-class everywhere a bundled one is.
+    /// stems of every `<stem>.theme.stav` file in `themes_dir`, sorted,
+    /// with dot entries and names that shadow a bundled theme dropped.
+    /// Drives `:theme list`, completion and the settings dialog. The
+    /// files are not checked until one is read.
     #[must_use]
     pub fn available_names(themes_dir: Option<&Path>) -> Vec<String> {
-        let mut names: Vec<String> = Self::bundled_names()
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect();
-        if let Some(dir) = themes_dir
-            && let Ok(entries) = std::fs::read_dir(dir)
-        {
-            let mut user: Vec<String> = entries
-                .filter_map(Result::ok)
-                .filter_map(|e| {
-                    let path = e.path();
-                    if path.extension().and_then(|x| x.to_str()) != Some("toml") {
-                        return None;
-                    }
-                    path.file_stem()
-                        .and_then(|s| s.to_str())
-                        .map(str::to_owned)
-                        .filter(|n| !names.contains(n))
-                })
-                .collect();
-            user.sort();
-            user.dedup();
-            names.extend(user);
-        }
-        names
-    }
-
-    /// Every checked theme name the directory admits: the bundled set
-    /// first, then the stems of every `<stem>.theme.stav` file directly
-    /// inside `themes_dir`, sorted, with dot entries and names that
-    /// shadow a bundled theme dropped. This is the checked counterpart
-    /// of [`Theme::available_names`], which scans legacy `.toml`
-    /// documents. Names are only hints: a listed theme must still pass
-    /// a bounded capture when it is read.
-    #[must_use]
-    pub fn available_checked_names(themes_dir: Option<&Path>) -> Vec<String> {
         let suffix = b".theme.stav";
         let mut names: Vec<String> = Self::bundled_names()
             .iter()
@@ -425,18 +391,19 @@ impl Theme {
     ///
     /// Returns a message when the TOML is malformed, a color does not
     /// parse, a role name is unknown, or a `Kage*` group is unknown.
-    pub fn from_toml(toml: &str) -> Result<Self, String> {
+    #[cfg(test)]
+    fn from_toml(toml: &str) -> Result<Self, String> {
         let (base, groups) = groups::parse_theme_file(toml)?;
         Ok(Self::from_groups(&groups.into_highlights(&base)))
     }
 
     /// Resolve a theme name to a palette: a bundled name wins;
-    /// otherwise `themes_dir/<name>.toml` is loaded.
+    /// otherwise `themes_dir/<name>.theme.stav` is loaded.
     ///
     /// # Errors
     ///
     /// Returns a message when `name` is neither bundled nor a
-    /// readable, valid `<name>.toml` under `themes_dir`.
+    /// readable, valid `<name>.theme.stav` under `themes_dir`.
     pub fn resolve(name: &str, themes_dir: Option<&Path>) -> Result<Self, String> {
         if Self::bundled_names().contains(&name) {
             return Ok(Self::by_name(name));
@@ -638,8 +605,8 @@ mod tests {
     fn resolve_loads_user_file_and_keeps_name() {
         let dir = std::env::temp_dir().join(format!("kage-theme-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mkdir");
-        let path = dir.join("solar.toml");
-        std::fs::write(&path, "[colors]\nbg = \"#102030\"").expect("write");
+        let path = dir.join("solar.theme.stav");
+        std::fs::write(&path, "colors = { bg = \"#102030\" }").expect("write");
         let t = Theme::resolve("solar", Some(&dir)).expect("resolved");
         assert_eq!(t.name, "solar");
         assert_eq!(t.bg, Color::Rgb(16, 32, 48));
@@ -657,9 +624,9 @@ mod tests {
     fn available_names_lists_bundled_then_user_files() {
         let dir = std::env::temp_dir().join(format!("kage-avail-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mkdir");
-        std::fs::write(dir.join("zenburn.toml"), "").expect("write");
-        std::fs::write(dir.join("aurora.toml"), "").expect("write");
-        std::fs::write(dir.join("default.toml"), "").expect("write");
+        std::fs::write(dir.join("zenburn.theme.stav"), "").expect("write");
+        std::fs::write(dir.join("aurora.theme.stav"), "").expect("write");
+        std::fs::write(dir.join("default.theme.stav"), "").expect("write");
         std::fs::write(dir.join("notes.txt"), "").expect("write");
         let names = Theme::available_names(Some(&dir));
         let bundled = Theme::bundled_names().len();

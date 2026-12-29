@@ -266,13 +266,13 @@ fn accepting_a_mid_token_completion_replaces_the_whole_quoted_token() {
 #[test]
 fn theme_names_are_scanned_once_and_refreshed_when_the_dir_changes() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("zzcachetheme.toml"), "").unwrap();
+    std::fs::write(dir.path().join("zzcachetheme.theme.stav"), "").unwrap();
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
     app.set_themes_dir(dir.path().to_path_buf());
     assert!(app.theme_names().iter().any(|n| n == "zzcachetheme"));
-    std::fs::write(dir.path().join("zzlater.toml"), "").unwrap();
+    std::fs::write(dir.path().join("zzlater.theme.stav"), "").unwrap();
     assert!(!app.theme_names().iter().any(|n| n == "zzlater"));
     app.set_themes_dir(dir.path().to_path_buf());
     assert!(app.theme_names().iter().any(|n| n == "zzlater"));

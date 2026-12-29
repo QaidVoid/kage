@@ -13,16 +13,21 @@ pub mod settings;
 /// Composition documents: the layered, data-only component selection.
 pub mod composition;
 
-#[cfg(target_os = "linux")]
 pub use snapshot::extension;
 
 mod syntax;
 
-#[cfg(target_os = "linux")]
 mod snapshot;
 
 #[cfg(target_os = "linux")]
 mod linux;
+
+#[cfg(any(test, not(target_os = "linux")))]
+#[cfg_attr(
+    target_os = "linux",
+    expect(dead_code, reason = "only its tests run on Linux")
+)]
+mod portable;
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +64,6 @@ pub enum Role<'a> {
     },
 }
 
-#[cfg(target_os = "linux")]
 impl Role<'_> {
     fn imports(self) -> bool {
         matches!(self, Self::User | Self::Extension { .. })
@@ -167,7 +171,6 @@ impl InputError {
         }
     }
 
-    #[cfg(target_os = "linux")]
     fn unlocated(code: &'static str, input: usize) -> Self {
         Self {
             code,
@@ -177,7 +180,6 @@ impl InputError {
         }
     }
 
-    #[cfg(target_os = "linux")]
     fn from_stav(
         input: usize,
         code: &'static str,
@@ -238,7 +240,7 @@ impl std::error::Error for InputError {}
 ///
 /// # Errors
 ///
-/// Rejects unsupported platforms, inaccessible or changed sources, sources
+/// Rejects inaccessible or changed sources, sources
 /// outside their role or resource limits, and invalid typed values. Errors
 /// report a safe code, input ordinal, and when available a file number and byte
 /// offset. Input source text and path names are never formatted.
@@ -249,6 +251,31 @@ pub fn check_inputs(
     check_inputs_in_project(inputs, command_ids, None)
 }
 
+/// Check the theme `name` in the file at `path`, which may be a link.
+///
+/// # Errors
+///
+/// Returns a bounded code for an unreadable, oversized or invalid file.
+pub fn check_theme(path: &Path, name: &str) -> Result<CheckedInput, InputError> {
+    let error = |code| InputError::new(code, 0, 0, 0);
+    let regular = path
+        .metadata()
+        .map_err(|_| error("source-missing"))?
+        .is_file();
+    if !regular {
+        return Err(error("not-regular"));
+    }
+    let file = std::fs::File::open(path).map_err(|_| error("source-open"))?;
+    let body = snapshot::read_bounded(file, syntax::FILE_BYTES).map_err(error)?;
+    let text = String::from_utf8(body).map_err(|_| error("source-utf8"))?;
+    let input = Input {
+        root: path,
+        role: Role::Theme(name),
+        schema: THEME_SCHEMA,
+    };
+    snapshot::check_theme(&input, text)
+}
+
 fn check_inputs_in_project(
     inputs: &[Input<'_>],
     command_ids: CommandIds<'_>,
@@ -257,13 +284,5 @@ fn check_inputs_in_project(
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
-    #[cfg(target_os = "linux")]
-    {
-        snapshot::check(inputs, command_ids, project_root)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (command_ids, project_root);
-        Err(InputError::new("unsupported-platform", 0, 0, 0))
-    }
+    snapshot::check(inputs, command_ids, project_root)
 }

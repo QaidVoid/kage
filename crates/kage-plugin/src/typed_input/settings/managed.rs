@@ -1,6 +1,7 @@
 //! Prepare sparse, canonical edits from the authored and generated user roots.
 //! The writer rechecks all selected sources and effective policy before publishing.
 
+#[cfg(target_os = "linux")]
 pub mod writer;
 
 use std::collections::BTreeSet;

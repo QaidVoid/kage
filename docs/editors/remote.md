@@ -71,7 +71,7 @@ response. Browsers cannot set headers on a WebSocket, which is why
 the subprotocol and query forms exist.
 
 The token lives in `$XDG_DATA_HOME/kage/remote-token` with mode 0600
-on Unix, next to `auth.json`. It survives restarts, so the URL in
+on Unix, next to `kage.auth.stav`. It survives restarts, so the URL in
 `connect.txt` keeps working as long as the port does. `kage serve
 --rotate-token` replaces it with a fresh one and rewrites
 `connect.txt` with the new URL; every client holding the old URL must

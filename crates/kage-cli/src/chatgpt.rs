@@ -5,7 +5,7 @@
 //! browser authorizes kage against `auth.openai.com` (PKCE S256, a
 //! random `state`), the code comes back to a one-shot listener on
 //! `127.0.0.1:1455` (paste the redirect URL when no browser can reach
-//! this machine), and the tokens land in `auth.json` as an OAuth
+//! this machine), and the tokens land in `kage.auth.stav` as an OAuth
 //! credential carrying the `chatgpt_account_id` parsed from the
 //! `id_token`. The provider registry then routes `openai` models
 //! through the `ChatGPT` backend at
@@ -15,7 +15,7 @@
 //! Access tokens expire, so two paths renew them: [`ensure_fresh`] at
 //! registry build, and the provider's 401 handler through
 //! [`ChatGptBearer`]. Both persist the renewal under a lock file beside
-//! `auth.json`, because a refresh token rotates only once and several
+//! `kage.auth.stav`, because a refresh token rotates only once and several
 //! kage processes may share the login.
 //!
 //! Every constant here matches the flow Codex CLI performs; they are
@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn ensure_fresh_leaves_everything_but_a_due_chatgpt_login_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         let mut store = AuthStore::empty();
         store.set_api_key("openai", "sk-key");
         ensure_fresh(&mut store, &path, Utc::now()).unwrap();
@@ -967,7 +967,7 @@ mod tests {
     #[test]
     fn ensure_fresh_adopts_a_renewal_made_by_another_process() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         stored(
             &path,
             OAuthCredential {
@@ -994,7 +994,7 @@ mod tests {
     #[test]
     fn a_stale_rejection_adopts_the_stored_token_without_renewing() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         stored(
             &path,
             OAuthCredential {
@@ -1024,7 +1024,7 @@ mod tests {
             access_token: "at-1".to_owned(),
             ..OAuthCredential::default()
         };
-        let bearer = ChatGptBearer::new(&credential, PathBuf::from("auth.json"));
+        let bearer = ChatGptBearer::new(&credential, PathBuf::from("kage.auth.stav"));
         assert_eq!(kage_provider::BearerSource::token(&bearer), "at-1");
         assert!(format!("{bearer:?}").contains(REDACTED));
         assert!(!format!("{bearer:?}").contains("at-1"));

@@ -250,6 +250,62 @@ web = ["net", "tools"]
     let config = Config::load(&sandbox.path("project/.kage/kage.config.stav")).unwrap();
     assert!(!config.ui.mouse);
 
-    let again = sandbox.run(&["config", "migrate"], &[]);
-    assert!(!again.status.success(), "a second run overwrote the files");
+    let converted = std::fs::read(sandbox.path("config/kage/kage.config.stav")).unwrap();
+    std::fs::write(&user, "[ui]\nmouse = false\n").unwrap();
+    assert!(sandbox.run(&["config", "migrate"], &[]).status.success());
+    let kept = std::fs::read(sandbox.path("config/kage/kage.config.stav")).unwrap();
+    assert!(kept == converted, "a second run overwrote the settings");
+}
+
+#[test]
+fn saved_logins_and_state_wait_for_migrate_and_survive_it() {
+    let sandbox = Sandbox::new();
+    let old = [
+        (
+            "data/kage/auth.json",
+            r#"{"version":2,"providers":{"anthropic":{"type":"api_key","key":"sk-kept"}}}"#,
+        ),
+        (
+            "data/kage/mcp-auth.json",
+            r#"{"version":1,"servers":{"https://mcp.invalid/":{"issuer":"i","token_endpoint":"t",
+            "client_id":"c","resource":"r","token":{"access_token":"mcp-kept"}}}}"#,
+        ),
+        (
+            "state/kage/state.json",
+            r#"{"version":1,"last_model":"anthropic/kept"}"#,
+        ),
+        (
+            "state/kage/trust.json",
+            r#"{"version":3,"projects":{"/work":{"mcp":{"servers":{"web":{"command":"kept"}}},
+            "agents":{".kage/agents/a.md":"0a"}}}}"#,
+        ),
+    ];
+    for (path, text) in old {
+        let path = sandbox.path(path);
+        std::fs::create_dir_all(path.parent().expect("parent")).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    for args in [&["auth", "list"][..], &["-p", "hi"]] {
+        let refused = sandbox.run(args, &[]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{args:?} ignored the old files");
+        assert!(stderr.contains("kage config migrate"), "{stderr}");
+    }
+
+    assert!(sandbox.run(&["config", "migrate"], &[]).status.success());
+    for (new, kept) in [
+        ("data/kage/kage.auth.stav", "sk-kept"),
+        ("data/kage/kage.mcp-auth.stav", "mcp-kept"),
+        ("state/kage/kage.state.stav", "anthropic/kept"),
+        ("state/kage/kage.trust.stav", "command = \"kept\""),
+    ] {
+        let text = std::fs::read_to_string(sandbox.path(new)).unwrap();
+        assert!(text.contains(kept), "{new}: {text}");
+    }
+    for (path, text) in old {
+        assert_eq!(std::fs::read_to_string(sandbox.path(path)).unwrap(), text);
+    }
+    let list = sandbox.run(&["auth", "list"], &[]);
+    let stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(stdout.contains("kage.auth.stav"), "{stdout}");
 }

@@ -1,14 +1,15 @@
 //! Files kage writes as plain Stav data, checked against a schema.
 
 use std::collections::BTreeMap;
+use std::io::{ErrorKind, Read as _};
 use std::path::Path;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value as Json};
 use stav::{
-    Checked, Edition, Host, ImportRoot, Limits, MemoryLoader, RootSpec, SchemaField, SchemaIndex,
-    Source, Value,
+    Checked, Diagnostics, Edition, Host, ImportRoot, Limits, MemoryLoader, RootSpec, SchemaField,
+    SchemaIndex, Severity, Source, Value,
 };
 
 const ENTRY: &str = "/data/data.stav";
@@ -19,10 +20,19 @@ const ENTRY: &str = "/data/data.stav";
 ///
 /// The text does not fit the schema, or it imports another file.
 pub fn read<T: DeserializeOwned>(schema: &str, text: &str) -> Result<T, String> {
-    let checked = check(schema, text)?;
+    read_root(schema, "Root", text)
+}
+
+/// [`read`] for a schema whose root is the struct `root`.
+pub(crate) fn read_root<T: DeserializeOwned>(
+    schema: &str,
+    root: &str,
+    text: &str,
+) -> Result<T, String> {
+    let checked = check(schema, root, text)?;
     let evaluated = checked
         .eval(&Limits::default())
-        .map_err(|errors| errors.to_string())?;
+        .map_err(|errors| describe(&errors))?;
     serde_json::from_value(json(evaluated.value())).map_err(|error| error.to_string())
 }
 
@@ -32,24 +42,89 @@ pub fn read<T: DeserializeOwned>(schema: &str, text: &str) -> Result<T, String> 
 ///
 /// The value does not fit the schema.
 pub fn render<T: Serialize>(schema: &str, value: &T) -> Result<String, String> {
+    render_root(schema, "Root", value)
+}
+
+/// The text of the file at `path`, which holds secrets, or `None` when
+/// there is no such file.
+///
+/// # Errors
+///
+/// The file cannot be read, or other users can read or write it. The
+/// error names the command that fixes that.
+pub fn read_private(path: &Path) -> Result<Option<String>, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if file.metadata().map_err(failed)?.permissions().mode() & 0o077 != 0 {
+            return Err(format!(
+                "other users can read or change {0}. Run `chmod 600 {0}`",
+                path.display()
+            ));
+        }
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(failed)?;
+    Ok(Some(text))
+}
+
+/// [`render`] for a schema whose root is the struct `root`.
+pub(crate) fn render_root<T: Serialize>(
+    schema: &str,
+    root: &str,
+    value: &T,
+) -> Result<String, String> {
     let Json::Object(fields) = serde_json::to_value(value).map_err(|error| error.to_string())?
     else {
         return Err("a Stav file holds a struct".to_owned());
     };
-    let checked = check(schema, "")?;
-    let value = Converter(checked.schema()).structure("Root", &fields)?;
+    let checked = check(schema, root, "")?;
+    let value = Converter(checked.schema()).structure(root, &fields)?;
     checked
         .render_stav_source(Path::new(ENTRY), &value, &Limits::default(), Edition::FIRST)
         .map_err(|error| error.to_string())
 }
 
-fn check(schema: &str, text: &str) -> Result<Checked, String> {
+fn check(schema: &str, root: &str, text: &str) -> Result<Checked, String> {
     let mut host = Host::new(MemoryLoader::new().with_file(ENTRY, text));
     host.prelude.push(Source::new("kage-data", schema));
     let entry = Path::new(ENTRY).to_owned();
     let roots = vec![ImportRoot::new("/data")];
-    stav::check(&host, &RootSpec::new("Root", vec![entry], roots))
-        .map_err(|errors| errors.to_string())
+    stav::check(&host, &RootSpec::new(root, vec![entry], roots)).map_err(|errors| describe(&errors))
+}
+
+/// The first error of `errors` with its line and column. The text there
+/// is left out because it can hold a secret.
+fn describe(errors: &Diagnostics) -> String {
+    let Some(entry) = errors
+        .iter()
+        .find(|entry| entry.diagnostic.severity == Severity::Error)
+    else {
+        return "the file is not valid".to_owned();
+    };
+    let message = &entry.diagnostic.message;
+    let source = entry.file.and_then(|file| errors.source(file));
+    match source {
+        Some(source) => {
+            let (line, column) = line_column(source, entry.diagnostic.span.start);
+            format!("line {line}, column {column}: {message}")
+        }
+        None => message.clone(),
+    }
+}
+
+/// The line and column of byte `offset` of `text`, both from one.
+pub(crate) fn line_column(text: &str, offset: usize) -> (usize, usize) {
+    let before = text.get(..offset).unwrap_or(text);
+    let line = before.matches('\n').count() + 1;
+    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    (line, column)
 }
 
 /// `value` as JSON. A field that is not set is left out.

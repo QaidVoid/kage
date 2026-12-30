@@ -39,6 +39,10 @@ for the `.kage/config.toml` of the project in the current directory. It
 lists the keys that no longer exist, and leaves the old files in place.
 Comments are not carried over.
 
+The same command converts what an older kage saved in JSON: your
+credentials, MCP logins, trusted projects and state. Until you run it,
+kage stops with a message that names those files.
+
 ## all settings
 
 Settings are grouped into tables:
@@ -493,15 +497,14 @@ table is ignored while untrusted, even settings that only tighten
 your rules, such as a project that only adds `deny` patterns. `kage
 doctor` reports an untrusted project file and lists what changed.
 
-Trusted projects are recorded in `~/.local/state/kage/trust.json`,
-keyed by the project directory: the gated config values as JSON
+Trusted projects are recorded in `~/.local/state/kage/kage.trust.stav`,
+keyed by the project directory: the gated config values
 plus, for each project agent, skill and instruction file, a SHA-256 of
 its text. Older approvals that did not cover project instructions need
 reapproval before those instructions load.
 The approved texts are stored once under
 `~/.local/state/kage/trust/blobs/`, one file per distinct content,
-shared by every project that approved the same file. Kage converts
-an older store to this shape the first time it reads it.
+shared by every project that approved the same file.
 
 ## trusting directories
 
@@ -528,7 +531,7 @@ config error. A directory covered by several entries gets the union of
 them all.
 
 Config trust is standing trust. It never expires when the project's
-files change, and it is never written to `trust.json`. A stored
+files change, and it is never written to `kage.trust.stav`. A stored
 `kage trust` record is read with the parts your entries cover
 removed, so covering another part later never makes kage ask again
 about the parts the record already approved. It is read from
@@ -806,10 +809,10 @@ endpoints, and per-provider overrides (base URL, headers, key env var).
 | `~/.config/kage/skills/`            | one directory per skill ([skills](#skills-and-templates))      |
 | `~/.config/kage/templates/`         | `<name>.template.stav` files                                   |
 | `~/.local/share/kage/sessions/`     | append-only session JSONL files, one directory per project     |
-| `~/.local/share/kage/auth.json`     | saved provider credentials (`0600`)                            |
-| `~/.local/share/kage/mcp-auth.json` | OAuth tokens for remote MCP servers (`0600`)                   |
-| `~/.local/state/kage/`              | session state (`state.json`) and input history (`history.txt`) |
-| `~/.local/state/kage/trust.json`    | trusted project records: gated values plus file hashes          |
+| `~/.local/share/kage/kage.auth.stav`     | saved provider credentials (`0600`)                            |
+| `~/.local/share/kage/kage.mcp-auth.stav` | OAuth tokens for remote MCP servers (`0600`)                   |
+| `~/.local/state/kage/`              | session state (`kage.state.stav`) and input history (`history.txt`) |
+| `~/.local/state/kage/kage.trust.stav`    | trusted project records: gated values plus file hashes          |
 | `~/.local/state/kage/trust/blobs/`  | approved agent, skill and instruction texts, one file per SHA-256            |
 | `~/.cache/kage/models.json`         | model catalog, refreshed by a running kage or `kage models refresh` |
 | `~/.cache/kage/models.json.etag`    | what the catalog server tagged the cached catalog with          |

@@ -331,7 +331,7 @@ withdraws a permission request. A closed connection sends nothing.
 **OAuth.** `kage-mcp` implements the protocol (discovery, PKCE,
 registration, the loopback listener, token exchange and refresh) and
 never touches disk. The HTTP transport asks a `TokenSource` for a
-bearer token. `kage-cli` implements it over `mcp-auth.json` and owns
+bearer token. `kage-cli` implements it over `kage.mcp-auth.stav` and owns
 refresh and storage.
 
 ## the ACP projection

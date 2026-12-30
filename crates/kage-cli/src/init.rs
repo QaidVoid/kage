@@ -192,7 +192,7 @@ fn handle_auth<W: Write>(out: &mut W) -> Result<(), String> {
         return Ok(());
     }
     AuthStore::update(|store| store.set_api_key(&provider, key))?;
-    let _ = writeln!(out, "  saved {provider} key to auth.json");
+    let _ = writeln!(out, "  saved {provider} key to kage.auth.stav");
     Ok(())
 }
 

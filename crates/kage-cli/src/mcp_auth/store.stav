@@ -1,0 +1,21 @@
+struct Token {
+    access_token: Str
+    refresh_token: Option<Str>
+    expires_at: Option<Str>
+    scope: Option<Str>
+    account_id: Option<Str>
+}
+
+struct Login {
+    issuer: Str
+    token_endpoint: Str
+    client_id: Str
+    redirect_port: Int = 0
+    resource: Str
+    token: Token
+}
+
+struct Root {
+    version: Int
+    servers: Map<Str, Login> = {}
+}

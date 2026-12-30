@@ -101,7 +101,7 @@ fn next_connection_id() -> u64 {
 pub(crate) type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Where the token guarding the endpoint lives:
-/// `$XDG_DATA_HOME/kage/remote-token`, next to `auth.json`.
+/// `$XDG_DATA_HOME/kage/remote-token`, next to `kage.auth.stav`.
 fn token_path() -> Result<PathBuf, String> {
     Ok(crate::data_root()?.join("remote-token"))
 }

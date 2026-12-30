@@ -520,9 +520,10 @@ pub(crate) enum ConfigAction {
         /// `ui.mouse` or `providers.custom.local`.
         path: Option<String>,
     },
-    /// Convert the `config.toml` of an older kage, yours and the one of
-    /// the project in the current directory, to `kage.config.stav`. The
-    /// old files stay as they are.
+    /// Convert the files of an older kage to Stav: `config.toml`, yours
+    /// and the one of the project in the current directory, and your
+    /// saved credentials, trusted projects and state. The old files stay
+    /// as they are.
     Migrate,
 }
 
@@ -623,7 +624,7 @@ pub(crate) enum McpAction {
     /// authorization URL, opens it in a browser when one is available,
     /// and waits for the browser to return, or for the redirected URL to
     /// be pasted on a machine without one. The token is stored in
-    /// `$XDG_DATA_HOME/kage/mcp-auth.json` (mode 0600).
+    /// `$XDG_DATA_HOME/kage/kage.mcp-auth.stav` (mode 0600).
     Login {
         /// Server name from `mcp.servers.<name>`.
         server: String,
@@ -1082,12 +1083,12 @@ const MANPAGE_FILES: &[(&str, &str)] = &[
         "Recorded sessions, one JSONL file each.",
     ),
     (
-        "~/.local/share/kage/auth.json",
+        "~/.local/share/kage/kage.auth.stav",
         "Saved provider credentials (mode 0600).",
     ),
     (
         "~/.local/state/kage/",
-        "Session state, input history and trusted projects (trust.json, trust/blobs/).",
+        "Session state, input history and trusted projects (kage.trust.stav, trust/blobs/).",
     ),
     (
         "~/.cache/kage/models.json",
@@ -1300,6 +1301,11 @@ fn main() -> ExitCode {
     }
 
     if let Some(command) = cli.command {
+        if uses_saved_files(&command)
+            && let Some(code) = unconverted_error()
+        {
+            return code;
+        }
         return run_subcommand(
             command,
             cli.standalone,
@@ -1438,7 +1444,25 @@ pub(crate) fn user_host_config() -> kage_core::config::HostConfig {
 /// custom providers and could start the first-run wizard.
 fn config_error() -> Option<ExitCode> {
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let err = kage_core::config::Config::load_layered(&workdir).err()?;
+    if let Err(err) = kage_core::config::Config::load_layered(&workdir) {
+        eprintln!("kage: {err}");
+        return Some(ExitCode::from(1));
+    }
+    unconverted_error()
+}
+
+/// Whether `command` works on your credentials or on trust, without the
+/// checks a run starts with.
+fn uses_saved_files(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Auth { .. } | Command::Mcp { .. } | Command::Trust { .. } | Command::Init { .. }
+    )
+}
+
+/// Stops a command that would ignore what an older kage saved.
+fn unconverted_error() -> Option<ExitCode> {
+    let err = config_cmd::check_migrated().err()?;
     eprintln!("kage: {err}");
     Some(ExitCode::from(1))
 }

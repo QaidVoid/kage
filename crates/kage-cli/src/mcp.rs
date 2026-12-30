@@ -171,7 +171,7 @@ pub(crate) fn configured_servers(workdir: &Path) -> Option<McpConfig> {
 
 /// Spawn every enabled MCP server and register its tools into
 /// `tools`. HTTP servers get their stored OAuth tokens from
-/// `mcp-auth.json`. The caller must keep the returned [`McpManager`] alive
+/// `kage.mcp-auth.stav`. The caller must keep the returned [`McpManager`] alive
 /// for the session: dropping it kills the child processes. Spawn and
 /// discovery failures are returned as `(server, error)` for the
 /// caller to surface (never swallowed).

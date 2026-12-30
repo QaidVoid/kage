@@ -1,7 +1,7 @@
 //! OAuth tokens for remote MCP servers: storage, refresh and login.
 //!
-//! Tokens live in `$XDG_DATA_HOME/kage/mcp-auth.json` ([`McpAuthStore`]),
-//! written with mode `0600` by the same helper as `auth.json` and keyed
+//! Tokens live in `$XDG_DATA_HOME/kage/kage.mcp-auth.stav` ([`McpAuthStore`]),
+//! written with mode `0600` by the same helper as `kage.auth.stav` and keyed
 //! by the canonical server URL, so a token only ever goes to the server
 //! it was issued for. [`McpTokens`] hands them to the HTTP transport and
 //! refreshes them. [`login`] runs the authorization flow of
@@ -31,8 +31,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::auth::OAuthCredential;
 
-/// On-disk shape of `mcp-auth.json`.
+/// On-disk shape of the store.
 const FORMAT_VERSION: u32 = 1;
+
+const SCHEMA: &str = include_str!("mcp_auth/store.stav");
+
+/// The name of the store.
+const FILE: &str = "kage.mcp-auth.stav";
+
+/// The name of the store of an older kage.
+pub(crate) const LEGACY_FILE: &str = "mcp-auth.json";
 
 /// A token whose deadline falls inside this window from now is treated
 /// as expired, so a request about to fire does not race the expiry.
@@ -122,18 +130,17 @@ fn default_version() -> u32 {
 }
 
 impl McpAuthStore {
-    /// `$XDG_DATA_HOME/kage/mcp-auth.json`, next to `auth.json`.
+    /// `$XDG_DATA_HOME/kage/kage.mcp-auth.stav`, next to `kage.auth.stav`.
     pub(crate) fn default_path() -> Result<PathBuf, String> {
-        Ok(crate::data_root()?.join("mcp-auth.json"))
+        Ok(crate::data_root()?.join(FILE))
     }
 
     /// Load the store from `path`, empty when the file does not exist.
     pub(crate) fn load_from(path: &Path) -> Result<Self, String> {
-        match fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str(&raw)
+        match kage_core::data::read_private(path).map_err(|err| format!("mcp auth: {err}"))? {
+            Some(raw) => kage_core::data::read(SCHEMA, &raw)
                 .map_err(|e| format!("mcp auth: parse {}: {e}", path.display())),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(err) => Err(format!("mcp auth: read {}: {err}", path.display())),
+            None => Ok(Self::default()),
         }
     }
 
@@ -145,8 +152,8 @@ impl McpAuthStore {
         }
         let mut bumped = self.clone();
         bumped.version = FORMAT_VERSION;
-        let raw =
-            serde_json::to_string_pretty(&bumped).map_err(|e| format!("mcp auth: encode: {e}"))?;
+        let raw = kage_core::data::render(SCHEMA, &bumped)
+            .map_err(|e| format!("mcp auth: encode: {e}"))?;
         kage_core::fsutil::atomic_write_private(path, raw.as_bytes())
             .map_err(|err| format!("mcp auth: write {}: {err}", path.display()))
     }
@@ -175,7 +182,7 @@ impl McpAuthStore {
     }
 }
 
-/// The [`TokenSource`] backed by `mcp-auth.json`. The store is cached
+/// The [`TokenSource`] backed by the store file. The store is cached
 /// against the file's mtime and size and re-read only when either
 /// changes, so a login or rotation in another process is picked up on
 /// the next request without re-reading the file per request.
@@ -826,7 +833,7 @@ mod tests {
     #[test]
     fn an_externally_rewritten_store_is_picked_up_by_the_next_call() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         store_with(
             &path,
             &[(
@@ -861,7 +868,7 @@ mod tests {
     #[test]
     fn an_unchanged_file_identity_is_served_from_the_cache() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         store_with(
             &path,
             &[(
@@ -899,7 +906,7 @@ mod tests {
     #[test]
     fn stored_tokens_are_matched_by_canonical_url() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         store_with(
             &path,
             &[(
@@ -920,7 +927,7 @@ mod tests {
     fn a_token_near_expiry_is_refreshed_and_the_rotation_saved() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let key = format!("{}/mcp", server.base);
         store_with(&path, &[(&key, entry(&server.base, 10))]);
         let tokens = McpTokens::new(path.clone());
@@ -947,7 +954,7 @@ mod tests {
     fn a_refresh_keeps_a_concurrent_login_for_the_same_server() {
         let server = FakeServer::start_with_token_delay(Duration::from_secs(1));
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let key = format!("{}/mcp", server.base);
         store_with(&path, &[(&key, entry(&server.base, 10))]);
         let tokens = McpTokens::new(path.clone());
@@ -988,7 +995,7 @@ mod tests {
     fn a_refresh_does_not_resurrect_a_concurrent_logout() {
         let server = FakeServer::start_with_token_delay(Duration::from_secs(1));
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let key = format!("{}/mcp", server.base);
         store_with(&path, &[(&key, entry(&server.base, 10))]);
         let tokens = McpTokens::new(path.clone());
@@ -1020,7 +1027,7 @@ mod tests {
     fn a_rejected_token_is_refreshed_once() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let key = format!("{}/mcp", server.base);
         store_with(&path, &[(&key, entry(&server.base, 3600))]);
         let tokens = McpTokens::new(path);
@@ -1043,7 +1050,7 @@ mod tests {
     fn parallel_rejections_of_one_stale_token_refresh_once() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let key = format!("{}/mcp", server.base);
         store_with(&path, &[(&key, entry(&server.base, 3600))]);
         let tokens = McpTokens::new(path);
@@ -1076,7 +1083,7 @@ mod tests {
     fn a_blocked_refresh_adopts_the_rotation_of_another_process() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let key = format!("{}/mcp", server.base);
         store_with(&path, &[(&key, entry(&server.base, 10))]);
         let tokens = McpTokens::new(path.clone());
@@ -1109,7 +1116,7 @@ mod tests {
     fn a_blocked_rejection_adopts_the_rotation_of_another_process() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let key = format!("{}/mcp", server.base);
         store_with(&path, &[(&key, entry(&server.base, 3600))]);
         let tokens = McpTokens::new(path.clone());
@@ -1145,7 +1152,7 @@ mod tests {
         let slow = FakeServer::start_with_token_delay(Duration::from_secs(2));
         let fast = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let slow_key = format!("{}/mcp", slow.base);
         let fast_key = format!("{}/mcp", fast.base);
         store_with(
@@ -1203,7 +1210,7 @@ mod tests {
     fn the_file_is_private_and_logout_forgets_one_entry() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempdir().unwrap();
-        let path = dir.path().join("kage").join("mcp-auth.json");
+        let path = dir.path().join("kage").join(FILE);
         store_with(
             &path,
             &[
@@ -1231,7 +1238,7 @@ mod tests {
     fn login_with_a_pasted_redirect_stores_the_tokens() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let url = format!("{}/mcp", server.base);
         let servers = BTreeMap::from([("remote".to_owned(), http_server(&url))]);
         let (tx, rx) = mpsc::channel();
@@ -1285,7 +1292,7 @@ mod tests {
     fn a_client_id_is_reused_only_on_its_own_redirect_port() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let url = format!("{}/mcp", server.base);
         let servers = BTreeMap::from([("remote".to_owned(), http_server(&url))]);
         let (tx, rx) = mpsc::channel();
@@ -1376,7 +1383,7 @@ mod tests {
         let first = FakeServer::start();
         let second = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let servers = BTreeMap::from([
             ("a".to_owned(), http_server(&format!("{}/mcp", first.base))),
             ("b".to_owned(), http_server(&format!("{}/mcp", second.base))),
@@ -1408,7 +1415,7 @@ mod tests {
     #[test]
     fn concurrent_store_updates_keep_both_entries() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let barrier = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             for (key, base) in [
@@ -1435,7 +1442,7 @@ mod tests {
     fn login_uses_the_configured_client_and_scope() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let url = format!("{}/mcp", server.base);
         let mut spec = http_server(&url);
         spec.oauth = Some(McpOAuth {
@@ -1470,7 +1477,7 @@ mod tests {
     #[test]
     fn login_refuses_stdio_and_unknown_servers() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let servers = BTreeMap::from([("local".to_owned(), server(Some("server"), None))]);
         let (_tx, rx) = mpsc::channel();
         let err = login(
@@ -1500,7 +1507,7 @@ mod tests {
     fn a_cancelled_login_stores_nothing() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let url = format!("{}/mcp", server.base);
         let servers = BTreeMap::from([("remote".to_owned(), http_server(&url))]);
         let (_tx, rx) = mpsc::channel();
@@ -1515,7 +1522,7 @@ mod tests {
     fn a_pasted_redirect_with_the_wrong_state_fails_without_secrets() {
         let server = FakeServer::start();
         let dir = tempdir().unwrap();
-        let path = dir.path().join("mcp-auth.json");
+        let path = dir.path().join(FILE);
         let url = format!("{}/mcp", server.base);
         let servers = BTreeMap::from([("remote".to_owned(), http_server(&url))]);
         let (tx, rx) = mpsc::channel();

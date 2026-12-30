@@ -7,7 +7,7 @@
 //! definitions (`agents/*.md`, which can set tools and models) and
 //! skills and project instructions (`.kage/AGENTS.md` and
 //! `.agents/AGENTS.md`). Trust is recorded in
-//! `$XDG_STATE_HOME/kage/trust.json` as the exact values that were
+//! `$XDG_STATE_HOME/kage/kage.trust.stav` as the exact values that were
 //! approved, keyed by the canonical project directory: the gated
 //! config subset as JSON plus, for each agent, skill and instruction
 //! file, a SHA-256 of its text. The approved texts
@@ -44,7 +44,21 @@ use crate::config::files::{self, Fields};
 use crate::config::{Config, TrustConfig, TrustPart};
 use crate::error::{Error, Result};
 
+/// The name of the file that records trust.
+pub const STORE_FILE: &str = "kage.trust.stav";
+
+/// The name of the file an older kage recorded trust in.
+pub const LEGACY_STORE_FILE: &str = "trust.json";
+
 const STORE_VERSION: u32 = 3;
+
+const STORE_SCHEMA: &str = concat!(
+    include_str!("config/files/settings.stav"),
+    include_str!("trust/store.stav")
+);
+
+/// The project files an approval records by their hashes.
+const FILE_KEYS: [&str; 3] = ["agents", "skills", "instructions"];
 
 /// The most diff lines one changed file contributes to a prompt or
 /// warning.
@@ -110,8 +124,7 @@ pub struct TrustSummary {
 
 /// The trust store: per project, the approved gated config subset as
 /// JSON plus, under `agents`, `skills` and `instructions`, the SHA-256
-/// of each approved file text instead of the text. Older records held
-/// the full texts or name keys; [`load_store`] migrates them on first read.
+/// of each approved file text instead of the text.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Store {
     #[serde(default)]
@@ -993,9 +1006,14 @@ fn store_key(workdir: &Path) -> String {
         .into_owned()
 }
 
-fn store_path() -> Result<PathBuf> {
+/// The file that records which projects you trust.
+///
+/// # Errors
+///
+/// There is no home directory to hold it.
+pub fn store_path() -> Result<PathBuf> {
     Config::state_dir()
-        .map(|d| d.join("trust.json"))
+        .map(|d| d.join(STORE_FILE))
         .ok_or_else(|| std::io::Error::other("no home directory for the trust store").into())
 }
 
@@ -1351,28 +1369,85 @@ fn read_store() -> Result<Store> {
         }
         Err(e) => return Err(e.into()),
     };
-    let mut store: Store = serde_json::from_str(&text)?;
+    let mut store: Store = crate::data::read_root(STORE_SCHEMA, "Store", &text)
+        .map_err(|error| Error::ConfigWrite(format!("trust store: {error}")))?;
+    check_version(&store)?;
+    for record in store.projects.values_mut() {
+        *record = record_from_file(record);
+    }
+    Ok(store)
+}
+
+fn check_version(store: &Store) -> Result<()> {
     if store.version > STORE_VERSION {
         return Err(Error::ConfigWrite(format!(
             "trust store version {} is newer than this kage understands; upgrade kage",
             store.version
         )));
     }
+    Ok(())
+}
+
+/// Writes the trust an older kage recorded in the JSON file `old` to
+/// the current store.
+///
+/// # Errors
+///
+/// `old` cannot be read, or the store cannot be written.
+pub fn convert_store(old: &Path) -> Result<()> {
+    let _lock = store_lock()?;
+    let mut store: Store = serde_json::from_str(&std::fs::read_to_string(old)?)?;
+    check_version(&store)?;
     if store.version < STORE_VERSION {
         migrate_files(&mut store)?;
     }
-    Ok(store)
+    for record in store.projects.values_mut() {
+        let Some(fields) = record.as_object_mut() else {
+            continue;
+        };
+        let texts: Vec<_> = FILE_KEYS
+            .into_iter()
+            .filter_map(|key| fields.remove_entry(key))
+            .collect();
+        (*fields, _) = crate::config::composition::admitted_fields(fields);
+        fields.extend(texts);
+    }
+    save_store_raw(&store)
+}
+
+/// A record as the store file holds it, with the settings apart from
+/// the project files.
+fn record_to_file(record: &Value) -> Value {
+    let mut settings = record.as_object().cloned().unwrap_or_default();
+    let mut file: Fields = FILE_KEYS
+        .into_iter()
+        .filter_map(|key| settings.remove_entry(key))
+        .collect();
+    if !settings.is_empty() {
+        files::nest(&mut settings, files::Shape::File);
+        file.insert("settings".to_owned(), Value::Object(settings));
+    }
+    Value::Object(file)
+}
+
+/// The record that [`record_to_file`] wrote as `file`.
+fn record_from_file(file: &Value) -> Value {
+    let mut record = file.as_object().cloned().unwrap_or_default();
+    if let Some(Value::Object(mut settings)) = record.remove("settings") {
+        files::nest(&mut settings, files::Shape::Native);
+        record.extend(settings);
+    }
+    Value::Object(record)
 }
 
 /// Convert an older store to version 3: agent and skill entries keyed by
 /// name become relative path keys, and version 1 texts become hashes with
-/// their bytes in the blob directory. The config subset stays. A project
-/// trusted before the upgrade stays trusted, with no prompt. The conversion
-/// is idempotent, so a crash partway through is finished on the next load.
+/// their bytes in the blob directory. The config subset stays, so a project
+/// trusted before the upgrade stays trusted, with no prompt.
 ///
 /// # Errors
 ///
-/// When a blob or the store cannot be written.
+/// When a blob cannot be written.
 fn migrate_files(store: &mut Store) -> Result<()> {
     let from_v1 = store.version < 2;
     for (project, record) in &mut store.projects {
@@ -1408,7 +1483,7 @@ fn migrate_files(store: &mut Store) -> Result<()> {
         }
     }
     store.version = STORE_VERSION;
-    save_store_raw(store)
+    Ok(())
 }
 
 fn save_store_raw(store: &Store) -> Result<()> {
@@ -1416,7 +1491,15 @@ fn save_store_raw(store: &Store) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let body = serde_json::to_string_pretty(store)?;
+    let projects = store.projects.iter();
+    let file = Store {
+        version: store.version,
+        projects: projects
+            .map(|(project, record)| (project.clone(), record_to_file(record)))
+            .collect(),
+    };
+    let body =
+        crate::data::render_root(STORE_SCHEMA, "Store", &file).map_err(Error::ConfigWrite)?;
     crate::fsutil::atomic_write(&path, body.as_bytes())?;
     Ok(())
 }
@@ -1708,7 +1791,7 @@ mod tests {
             trust_project(&project, &presented)
                 .map_err(io)?
                 .expect("something to trust");
-            assert!(jail.directory().join("state/kage/trust.json").exists());
+            assert!(jail.directory().join("state/kage/kage.trust.stav").exists());
             assert!(untrusted_project(&project).is_none());
             assert_applied(&load(&project)?);
 
@@ -1812,7 +1895,7 @@ mod tests {
     }
 
     /// A version 1 store, whose records held the full agent and skill
-    /// texts, migrates on first read: each text moves to the blob
+    /// texts, is converted: each text moves to the blob
     /// directory, the record keeps its hash, and a project trusted
     /// before the upgrade stays trusted with no prompt.
     #[test]
@@ -1841,12 +1924,13 @@ mod tests {
             )
             .map_err(io)?;
 
+            convert_store(&state.join("trust.json")).map_err(io)?;
             assert!(untrusted_project(&project).is_none());
             assert!(project_part_trusted(&project, TrustPart::Agents));
             assert_applied(&load(&project)?);
 
-            let migrated = std::fs::read_to_string(state.join("trust.json")).map_err(io)?;
-            assert!(migrated.contains("\"version\": 3"), "{migrated}");
+            let migrated = std::fs::read_to_string(state.join(STORE_FILE)).map_err(io)?;
+            assert!(migrated.contains("version  = 3"), "{migrated}");
             assert!(!migrated.contains("Reviews a diff."), "{migrated}");
             assert_eq!(
                 std::fs::read_to_string(state.join("trust/blobs").join(sha256_hex(REVIEWER)))
@@ -1861,7 +1945,7 @@ mod tests {
         });
     }
 
-    /// A released version 2 store keyed by name is migrated to path
+    /// A released version 2 store keyed by name is converted to path
     /// keys, so a project trusted before the upgrade stays trusted.
     #[test]
     fn a_v2_store_migrates_and_keeps_trust() {
@@ -1885,12 +1969,13 @@ mod tests {
             )
             .map_err(io)?;
 
+            convert_store(&state.join("trust.json")).map_err(io)?;
             assert!(untrusted_project(&project).is_none());
             assert!(project_part_trusted(&project, TrustPart::Agents));
             assert_applied(&load(&project)?);
 
-            let migrated = std::fs::read_to_string(state.join("trust.json")).map_err(io)?;
-            assert!(migrated.contains("\"version\": 3"), "{migrated}");
+            let migrated = std::fs::read_to_string(state.join(STORE_FILE)).map_err(io)?;
+            assert!(migrated.contains("version  = 3"), "{migrated}");
             assert!(migrated.contains(".kage/agents/reviewer.md"), "{migrated}");
             Ok(())
         });
@@ -2072,18 +2157,11 @@ mod tests {
             let root = jail.directory().to_path_buf();
             std::fs::write(root.join("secret.txt"), "TOP-SECRET-VICTIM").map_err(io)?;
             let state = root.join("state/kage");
-            let mut store: Value = serde_json::from_str(
-                &std::fs::read_to_string(state.join("trust.json")).map_err(io)?,
-            )
-            .map_err(io)?;
-            let key = project.to_string_lossy().into_owned();
-            store["projects"][&key]["skills"][".kage/skills/helper/SKILL.md"] =
-                Value::String("../../../../secret.txt".to_owned());
-            std::fs::write(
-                state.join("trust.json"),
-                serde_json::to_string(&store).map_err(io)?,
-            )
-            .map_err(io)?;
+            let mut store = load_store().map_err(io)?;
+            let record = store.projects.values_mut().next().expect("a record");
+            record["skills"][".kage/skills/helper/SKILL.md"] = "../../../../secret.txt".into();
+            save_store_raw(&store).map_err(io)?;
+            drop(state);
 
             std::fs::write(dir.join("SKILL.md"), HELPER.replace("thing", "task")).map_err(io)?;
             let summary = untrusted_project(&project).expect("changed since trust");
@@ -2215,6 +2293,7 @@ mod tests {
             let state = jail.directory().join("state/kage");
             std::fs::create_dir_all(&state).map_err(io)?;
             std::fs::write(state.join("trust.json"), store.to_string()).map_err(io)?;
+            convert_store(&state.join("trust.json")).map_err(io)?;
 
             assert!(untrusted_project(&project).is_none());
             assert_applied(&load(&project)?);
@@ -2530,7 +2609,7 @@ mod tests {
             assert_eq!(cfg.agents.budget, 1000);
             assert_eq!(cfg.provider.default_model, "fake:small");
             assert!(filtered_project(&project).unwrap().is_some());
-            assert!(!jail.directory().join("state/kage/trust.json").exists());
+            assert!(!jail.directory().join("state/kage/kage.trust.stav").exists());
             Ok(())
         });
     }
@@ -2622,7 +2701,7 @@ mod tests {
             assert!(cfg.acp.agents.is_empty());
             assert!(cfg.host.share);
             assert!(cfg.models.is_default(), "a project never sets models");
-            assert!(!jail.directory().join("state/kage/trust.json").exists());
+            assert!(!jail.directory().join("state/kage/kage.trust.stav").exists());
             Ok(())
         });
     }

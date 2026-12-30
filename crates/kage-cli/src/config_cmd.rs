@@ -1,7 +1,7 @@
 //! `kage config`: tools for the settings files.
 //!
-//! `migrate` converts the `config.toml` of an older kage. `explain` resolves the effective configuration through the same
-//! composition resolver the layers feed, reads the provenance every
+//! `migrate` converts the files of an older kage. `explain` resolves
+//! the effective configuration through the same composition resolver the layers feed, reads the provenance every
 //! value records there, and prints the origin chain with secrets
 //! redacted.
 
@@ -14,9 +14,13 @@ use kage_core::config::composition::{
     Environment, LayerFile, Layers, Origin, Resolved, Site, admitted_fields,
 };
 use kage_core::config::files::{self, Document, Fields, UserFiles};
+use kage_core::trust;
 use serde_json::Value;
 
 use crate::ConfigAction;
+use crate::auth::{self, AuthStore};
+use crate::mcp_auth::{self, McpAuthStore};
+use crate::state::{self, State};
 
 /// Run one `kage config` action.
 pub(crate) fn run(action: ConfigAction) -> ExitCode {
@@ -26,8 +30,80 @@ pub(crate) fn run(action: ConfigAction) -> ExitCode {
     }
 }
 
-/// Convert the user's `config.toml` and the one of the project in the
-/// current directory.
+/// A file an older kage kept in JSON, and how to convert it.
+struct OldFile {
+    old: PathBuf,
+    new: PathBuf,
+    convert: fn(&Path, &Path) -> Result<(), String>,
+}
+
+/// The JSON files of an older kage that have no Stav file yet.
+fn old_files() -> Vec<OldFile> {
+    let file = |new: Result<PathBuf, String>, legacy: &str, convert| {
+        let new = new.ok()?;
+        let old = new.with_file_name(legacy);
+        (old.exists() && !new.exists()).then_some(OldFile { old, new, convert })
+    };
+    [
+        file(AuthStore::default_path(), auth::LEGACY_FILE, |old, new| {
+            legacy(old, AuthStore::from_legacy)?.save_to(new)
+        }),
+        file(
+            McpAuthStore::default_path(),
+            mcp_auth::LEGACY_FILE,
+            |old, new| legacy(old, |text| serde_json::from_str::<McpAuthStore>(text))?.save_to(new),
+        ),
+        file(State::default_path(), state::LEGACY_FILE, |old, new| {
+            let state = legacy(old, |text| serde_json::from_str::<State>(text));
+            state
+                .unwrap_or_else(|error| {
+                    eprintln!(
+                        "kage: {}: {error}; starting from empty state",
+                        old.display()
+                    );
+                    State::empty()
+                })
+                .save_to(new)
+        }),
+        file(
+            trust::store_path().map_err(|err| err.to_string()),
+            trust::LEGACY_STORE_FILE,
+            |old, _| trust::convert_store(old).map_err(|err| err.to_string()),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn legacy<T>(old: &Path, parse: fn(&str) -> serde_json::Result<T>) -> Result<T, String> {
+    let text = std::fs::read_to_string(old).map_err(|err| err.to_string())?;
+    parse(&text)
+        .map_err(|err| format!("line {}, column {}: invalid JSON", err.line(), err.column()))
+}
+
+/// Refuses to go on while your credentials, trust or state are still in
+/// the files of an older kage.
+///
+/// # Errors
+///
+/// Names those files and the command that converts them.
+pub(crate) fn check_migrated() -> Result<(), String> {
+    let old: Vec<String> = old_files()
+        .iter()
+        .map(|file| file.old.display().to_string())
+        .collect();
+    if old.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "kage no longer reads {}. Run `kage config migrate` to convert what an older kage saved",
+        old.join(", ")
+    ))
+}
+
+/// Convert the user's `config.toml`, the one of the project in the
+/// current directory, and the files an older kage saved.
 fn migrate() -> ExitCode {
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let targets = Config::default_path()
@@ -41,6 +117,14 @@ fn migrate() -> ExitCode {
             continue;
         }
         found = true;
+        if target.exists() {
+            println!(
+                "{} already exists, so {} was not converted",
+                target.display(),
+                old.display()
+            );
+            continue;
+        }
         match convert(&old, &target) {
             Ok(dropped) => {
                 println!("wrote {}", target.display());
@@ -63,8 +147,22 @@ fn migrate() -> ExitCode {
             }
         }
     }
+    for OldFile { old, new, convert } in old_files() {
+        found = true;
+        match convert(&old, &new) {
+            Ok(()) => println!(
+                "wrote {}\n  {} is no longer read, so you can delete it",
+                new.display(),
+                old.display()
+            ),
+            Err(err) => {
+                eprintln!("kage: config migrate: {}: {err}", old.display());
+                failed = true;
+            }
+        }
+    }
     if !found {
-        println!("no {} to convert", files::LEGACY_FILE);
+        println!("nothing to convert");
     }
     if failed {
         ExitCode::FAILURE
@@ -76,13 +174,6 @@ fn migrate() -> ExitCode {
 /// Write the settings of the TOML file `old` to the new Stav file
 /// `target`, and return the keys that have no setting any more.
 fn convert(old: &Path, target: &Path) -> Result<Vec<String>, String> {
-    if target.exists() {
-        return Err(format!(
-            "{} already exists. Delete it first to convert {} again",
-            target.display(),
-            old.display()
-        ));
-    }
     let failed = |path: &Path, err: &dyn std::fmt::Display| format!("{}: {err}", path.display());
     let text = std::fs::read_to_string(old).map_err(|err| failed(old, &err))?;
     let mut written: Fields = toml::from_str::<toml::Table>(&text)

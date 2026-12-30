@@ -214,7 +214,7 @@ Print the effective settings with their provenance: the layer, and within it the
 Explain only the value at this dotted path, such as `ui.mouse` or `providers.custom.local`
 .TP
 \fBkage config migrate\fR
-Convert the `config.toml` of an older kage, yours and the one of the project in the current directory, to `kage.config.stav`. The old files stay as they are
+Convert the files of an older kage to Stav: `config.toml`, yours and the one of the project in the current directory, and your saved credentials, trusted projects and state. The old files stay as they are
 .TP
 \fBkage plugin\fR
 Manage plugins: list them, install and update packages from the plugin registry (kura unless `plugins.registry` names another), grant capabilities, and turn plugins on or off
@@ -310,7 +310,7 @@ Serve kage\*(Aqs built\-in tools as an MCP server over stdio. Calls are checked 
 Comma\-separated built\-in tools to expose. Unknown names are an error
 .TP
 \fBkage mcp login\fR
-Log in to a remote MCP server with OAuth. Prints the authorization URL, opens it in a browser when one is available, and waits for the browser to return, or for the redirected URL to be pasted on a machine without one. The token is stored in `$XDG_DATA_HOME/kage/mcp\-auth.json` (mode 0600)
+Log in to a remote MCP server with OAuth. Prints the authorization URL, opens it in a browser when one is available, and waits for the browser to return, or for the redirected URL to be pasted on a machine without one. The token is stored in `$XDG_DATA_HOME/kage/kage.mcp\-auth.stav` (mode 0600)
 .TP
 \fISERVER\fR
 Server name from `mcp.servers.<name>`
@@ -354,11 +354,11 @@ Plugins, user themes, agent definitions, skills and prompt templates.
 \fI~/.local/share/kage/sessions/\fR
 Recorded sessions, one JSONL file each.
 .TP
-\fI~/.local/share/kage/auth.json\fR
+\fI~/.local/share/kage/kage.auth.stav\fR
 Saved provider credentials (mode 0600).
 .TP
 \fI~/.local/state/kage/\fR
-Session state, input history and trusted projects (trust.json, trust/blobs/).
+Session state, input history and trusted projects (kage.trust.stav, trust/blobs/).
 .TP
 \fI~/.cache/kage/models.json\fR
 Model catalog written by kage models refresh.

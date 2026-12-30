@@ -4,8 +4,8 @@
 //! picked, the last binary version seen, and the last authentication
 //! failure per provider. The file format is versioned so future entries
 //! can land without churn.
-//! Persisted at `$XDG_STATE_HOME/kage/state.json` (default
-//! `~/.local/state/kage/state.json`).
+//! Persisted at `$XDG_STATE_HOME/kage/kage.state.stav` (default
+//! `~/.local/state/kage/kage.state.stav`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,6 +16,14 @@ use kage_core::protocol::RunOutcome;
 use serde::{Deserialize, Serialize};
 
 const FORMAT_VERSION: u32 = 1;
+
+const SCHEMA: &str = include_str!("state/store.stav");
+
+/// The name of the file.
+const FILE: &str = "kage.state.stav";
+
+/// The name of the file an older kage kept the state in.
+pub(crate) const LEGACY_FILE: &str = "state.json";
 
 /// Serialised UI state.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,16 +83,16 @@ impl State {
         }
     }
 
-    /// Default on-disk path: `$XDG_STATE_HOME/kage/state.json`.
+    /// Default on-disk path: `$XDG_STATE_HOME/kage/kage.state.stav`.
     pub fn default_path() -> Result<PathBuf, String> {
-        Ok(crate::state_root()?.join("state.json"))
+        Ok(crate::state_root()?.join(FILE))
     }
 
     /// Load state from `path`. Returns an empty state when the file
     /// does not exist; surfaces every other I/O or decode error.
     pub fn load_from(path: &Path) -> Result<Self, String> {
         match fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str(&raw)
+            Ok(raw) => kage_core::data::read(SCHEMA, &raw)
                 .map_err(|e| format!("state: parse {}: {e}", path.display())),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::empty()),
             Err(err) => Err(format!("state: read {}: {err}", path.display())),
@@ -112,7 +120,8 @@ impl State {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("state: mkdir {}: {err}", parent.display()))?;
         }
-        let raw = serde_json::to_string_pretty(self).map_err(|e| format!("state: encode: {e}"))?;
+        let raw =
+            kage_core::data::render(SCHEMA, self).map_err(|e| format!("state: encode: {e}"))?;
         // Private like the sibling credential stores: the state file
         // records upstream auth-failure text verbatim.
         kage_core::fsutil::atomic_write_private(path, raw.as_bytes())
@@ -185,11 +194,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trip_through_json() {
+    fn a_saved_state_reads_back() {
         let mut state = State::empty();
         state.last_model = Some("zai-coding:glm-4.6".into());
         let dir = tempdir().unwrap();
-        let path = dir.path().join("state.json");
+        let path = dir.path().join(FILE);
         state.save_to(&path).unwrap();
         let read = State::load_from(&path).unwrap();
         assert_eq!(read, state);
@@ -202,7 +211,7 @@ mod tests {
     fn the_state_file_is_private() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempdir().unwrap();
-        let path = dir.path().join("state.json");
+        let path = dir.path().join(FILE);
         State::empty().save_to(&path).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -233,7 +242,7 @@ mod tests {
         let mut state = State::empty();
         state.last_seen_version = Some("0.2.0".into());
         let dir = tempdir().unwrap();
-        let path = dir.path().join("state.json");
+        let path = dir.path().join(FILE);
         state.save_to(&path).unwrap();
         let read = State::load_from(&path).unwrap();
         assert_eq!(read.last_seen_version.as_deref(), Some("0.2.0"));
@@ -242,8 +251,8 @@ mod tests {
     #[test]
     fn state_files_missing_last_seen_version_load_as_none() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("state.json");
-        fs::write(&path, r#"{"version":1,"last_model":"x:y"}"#).unwrap();
+        let path = dir.path().join(FILE);
+        fs::write(&path, "version = 1\nlast_model = \"x:y\"\n").unwrap();
         let state = State::load_from(&path).unwrap();
         assert!(state.last_seen_version.is_none());
         assert_eq!(state.last_model.as_deref(), Some("x:y"));
@@ -263,7 +272,7 @@ mod tests {
         assert!(state.note_run("zai-coding-plan:glm-4.6", &auth_failed("status 401")));
         assert!(!state.note_run("zai-coding-plan:glm-4.6", &auth_failed("status 401")));
         let dir = tempdir().unwrap();
-        let path = dir.path().join("state.json");
+        let path = dir.path().join(FILE);
         state.save_to(&path).unwrap();
         let read = State::load_from(&path).unwrap();
         assert_eq!(

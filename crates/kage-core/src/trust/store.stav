@@ -1,0 +1,13 @@
+
+# What the user approved for one project.
+struct Approval {
+    settings: Option<Root>
+    agents: Option<Map<Str, Str>>
+    skills: Option<Map<Str, Str>>
+    instructions: Option<Map<Str, Str>>
+}
+
+struct Store {
+    version: Int
+    projects: Map<Str, Approval> = {}
+}

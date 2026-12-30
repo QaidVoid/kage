@@ -289,7 +289,7 @@ impl ProviderRow {
     pub fn key_line(&self) -> String {
         match (self.key_source.as_deref(), self.key_env.as_deref()) {
             (Some("env"), Some(env)) => format!("key from {env}"),
-            (Some("auth"), _) => "key in auth.json".to_owned(),
+            (Some("auth"), _) => "key in kage.auth.stav".to_owned(),
             (Some("unneeded"), _) => "no key needed".to_owned(),
             (Some("missing"), Some(env)) => format!("{env} not set"),
             (Some(other), _) => format!("key source {other}"),
@@ -300,7 +300,7 @@ impl ProviderRow {
 
 /// The provider rows: the providers that are set up. Those are the custom
 /// providers and overrides the config holds, the registered providers
-/// whose key the environment or `auth.json` holds, and every provider
+/// whose key the environment or `kage.auth.stav` holds, and every provider
 /// the session's model option offers. A registered provider with no key
 /// is not set up, so it is offered to add instead.
 #[must_use]

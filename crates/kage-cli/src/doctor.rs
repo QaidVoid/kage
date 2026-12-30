@@ -380,14 +380,15 @@ fn check_config(workdir: &Path) -> Check {
 }
 
 fn check_auth() -> Check {
-    let store = match AuthStore::load() {
+    let loaded = crate::config_cmd::check_migrated().and_then(|()| AuthStore::load());
+    let store = match loaded {
         Ok(s) => s,
         Err(err) => {
             return Check {
                 name: "auth",
                 status: Status::Fail,
                 body: err,
-                hint: Some("delete the malformed auth file or rerun `kage auth login`".into()),
+                hint: None,
             };
         }
     };
@@ -1043,7 +1044,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         fs::write(&path, "{}").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         let check = auth_mode_check(&path);

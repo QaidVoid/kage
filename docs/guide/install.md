@@ -217,8 +217,8 @@ kage auth list              # every provider and where its key comes from
 kage auth logout anthropic  # remove a saved key
 ```
 
-Saved credentials live at `~/.local/share/kage/auth.json`
-(`$XDG_DATA_HOME/kage/auth.json`) with `0600` permissions. When kage
+Saved credentials live at `~/.local/share/kage/kage.auth.stav`
+(`$XDG_DATA_HOME/kage/kage.auth.stav`) with `0600` permissions. When kage
 resolves a provider key it checks the environment variable first and
 falls back to the saved key only when the variable is unset or empty.
 

@@ -206,7 +206,7 @@ match wins:
 
 1. the credential environment variable from the tables above;
 2. the key saved by `kage auth login <provider-id>`
-   (`~/.local/share/kage/auth.json`, mode `0600`).
+   (`~/.local/share/kage/kage.auth.stav`, mode `0600`).
 
 `kage auth login` with no argument opens a picker that also lists your
 custom providers and the media tools. Rows marked `*` already have a

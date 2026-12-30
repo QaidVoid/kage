@@ -13,8 +13,6 @@ use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, openat2};
 
 use super::{AuthStore, STALE, STORAGE};
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
 
 pub(super) struct Destination<'a> {
     path: &'a Path,
@@ -135,90 +133,8 @@ fn identity(file: &File) -> Result<(u64, u64), &'static str> {
         .map_err(|_| STORAGE)
 }
 
-/// Reject unknown formats and fields that a typed rewrite would lose.
-/// Legacy bare strings are upgraded by the normal credential encoder.
+/// The credentials `file` holds.
 fn decode(file: File) -> Result<AuthStore, &'static str> {
-    let StoreValue(value) = serde_json::from_reader(file).map_err(|_| STORAGE)?;
-    let object = value.as_object().ok_or(STORAGE)?;
-    let store = AuthStore::deserialize(&value).map_err(|_| STORAGE)?;
-    if !matches!(store.version, 1 | 2)
-        || object
-            .keys()
-            .any(|k| !matches!(k.as_str(), "version" | "providers"))
-    {
-        return Err(STORAGE);
-    }
-    if let Some(providers) = object.get("providers") {
-        for credential in providers.as_object().ok_or(STORAGE)?.values() {
-            if credential.is_string() {
-                continue;
-            }
-            let entry = credential.as_object().ok_or(STORAGE)?;
-            let oauth = credential["type"] == "oauth";
-            for key in entry.keys() {
-                let known = if oauth {
-                    matches!(
-                        key.as_str(),
-                        "type"
-                            | "access_token"
-                            | "refresh_token"
-                            | "expires_at"
-                            | "scope"
-                            | "account_id"
-                    )
-                } else {
-                    matches!(key.as_str(), "type" | "key")
-                };
-                if !known {
-                    return Err(STORAGE);
-                }
-            }
-        }
-    }
-    Ok(store)
-}
-
-/// Read only the JSON shapes used by the store. Materializing an ordinary
-/// Value first would silently keep only the final occurrence of a field.
-struct StoreValue(Value);
-
-impl<'de> Deserialize<'de> for StoreValue {
-    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        struct Unique;
-        impl<'de> serde::de::Visitor<'de> for Unique {
-            type Value = StoreValue;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a credential store value")
-            }
-
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                mut map: M,
-            ) -> Result<StoreValue, M::Error> {
-                let mut fields = serde_json::Map::new();
-                while let Some((name, StoreValue(value))) =
-                    map.next_entry::<String, StoreValue>()?
-                {
-                    if fields.insert(name, value).is_some() {
-                        return Err(serde::de::Error::custom("duplicate store field"));
-                    }
-                }
-                Ok(StoreValue(Value::Object(fields)))
-            }
-
-            fn visit_str<E>(self, s: &str) -> Result<StoreValue, E> {
-                Ok(StoreValue(Value::from(s)))
-            }
-
-            fn visit_u64<E>(self, n: u64) -> Result<StoreValue, E> {
-                Ok(StoreValue(Value::from(n)))
-            }
-
-            fn visit_unit<E>(self) -> Result<StoreValue, E> {
-                Ok(StoreValue(Value::Null))
-            }
-        }
-        de.deserialize_any(Unique)
-    }
+    let text = std::io::read_to_string(file).map_err(|_| STORAGE)?;
+    AuthStore::parse(&text).map_err(|_| STORAGE)
 }

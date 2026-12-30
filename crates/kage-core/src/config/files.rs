@@ -23,7 +23,7 @@ use stav::{
 };
 
 use super::Config;
-use crate::data::{Converter, json};
+use crate::data::{Converter, json, line_column};
 use crate::error::{Error, Result};
 
 /// The name of a settings file you write.
@@ -350,13 +350,6 @@ fn invalid(path: &Path, errors: &Diagnostics) -> Error {
     ))
 }
 
-fn line_column(text: &str, offset: usize) -> (usize, usize) {
-    let before = text.get(..offset).unwrap_or(text);
-    let line = before.matches('\n').count() + 1;
-    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
-    (line, column)
-}
-
 /// Reads settings files and what they import from their own directory.
 struct Disk;
 
@@ -385,7 +378,7 @@ impl Loader for Disk {
 
 /// Which spelling of the open-ended tables an object has.
 #[derive(Clone, Copy)]
-enum Shape {
+pub(crate) enum Shape {
     /// `providers.<id>` and `tools.<name>`, as [`Config`] reads them.
     Native,
     /// `providers.overrides.<id>` and `tools.other.<name>`, as a file
@@ -419,7 +412,7 @@ const OPEN_TABLES: [(&str, &str, &[&str]); 2] = [
 ];
 
 /// Rewrite the open-ended tables of `fields` to `shape`.
-fn nest(fields: &mut Fields, shape: Shape) {
+pub(crate) fn nest(fields: &mut Fields, shape: Shape) {
     for (section, field, own) in OPEN_TABLES {
         let Some(Json::Object(table)) = fields.get_mut(section) else {
             continue;

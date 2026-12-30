@@ -392,8 +392,8 @@ server or before its next run, and lists it as `needs login`.
 
 ### where tokens live
 
-Tokens are stored in `$XDG_DATA_HOME/kage/mcp-auth.json`
-(`~/.local/share/kage/mcp-auth.json` by default), next to `auth.json`,
+Tokens are stored in `$XDG_DATA_HOME/kage/kage.mcp-auth.stav`
+(`~/.local/share/kage/kage.mcp-auth.stav` by default), next to `kage.auth.stav`,
 and written with mode `0600`. Entries are keyed by the server's
 canonical URL, not its name, so a project that reuses a server name
 with another URL never receives your token. The file is read on every

@@ -1,14 +1,12 @@
 //! On-disk credential store for provider API keys and OAuth tokens.
 //!
 //! [`AuthStore`] persists per-provider credentials at
-//! `$XDG_DATA_HOME/kage/auth.json` so users don't need to re-export
+//! `$XDG_DATA_HOME/kage/kage.auth.stav` so users don't need to re-export
 //! env vars every shell. The file is created with mode `0600` on Unix
 //! so other users cannot read it.
 //!
 //! Each provider's entry is a [`Credential`] which is either an API
-//! key or an OAuth record. The deserializer accepts the legacy
-//! bare-string form so v1 files keep loading; the writer always emits
-//! the tagged form.
+//! key or an OAuth record.
 //!
 //! Environment variables still take precedence over the store: the
 //! provider registry checks `ANTHROPIC_API_KEY` etc. first, then falls
@@ -23,27 +21,25 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use chrono::{DateTime, Duration, Utc};
-use serde::de::{Error as DeError, Unexpected};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
-/// On-disk shape of the auth file. Bumped to `2` when [`Credential`]
-/// became a tagged enum; the loader still accepts v1 strings so older
-/// files keep working without an explicit migration step.
-const FORMAT_VERSION: u32 = 2;
+/// On-disk shape of the auth file.
+const FORMAT_VERSION: u32 = 3;
+
+const SCHEMA: &str = include_str!("auth/store.stav");
+
+/// The name of the store.
+const FILE: &str = "kage.auth.stav";
+
+/// The name of the store of an older kage.
+pub(crate) const LEGACY_FILE: &str = "auth.json";
 
 /// One stored credential. Either a long-lived API key or an OAuth
 /// access/refresh token pair the host periodically renews.
 ///
-/// The deserializer accepts three shapes:
-/// * a bare JSON string (the v1 form) - parsed as [`Credential::ApiKey`];
-/// * an object `{ "type": "api_key", "key": "..." }`;
-/// * an object `{ "type": "oauth", "access_token": "...", ... }`.
-///
-/// The serializer always emits the tagged-object form so files
-/// rewritten by the current binary advance to the v2 layout. `Debug`
-/// prints `***` in place of every secret.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+/// `Debug` prints `***` in place of every secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "Entry", try_from = "Entry")]
 pub enum Credential {
     /// Long-lived API key the provider exchanges for one request at a time.
     ApiKey {
@@ -143,42 +139,77 @@ impl fmt::Debug for OAuthCredential {
     }
 }
 
-/// Custom [`Deserialize`] tolerant of the legacy bare-string form.
-impl<'de> Deserialize<'de> for Credential {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        if let Some(s) = value.as_str() {
-            return Ok(Self::ApiKey { key: s.to_owned() });
+/// A [`Credential`] as the store file writes it, with one of the two
+/// fields set.
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth: Option<OAuthCredential>,
+}
+
+impl From<Credential> for Entry {
+    fn from(credential: Credential) -> Self {
+        match credential {
+            Credential::ApiKey { key } => Self {
+                key: Some(key),
+                oauth: None,
+            },
+            Credential::Oauth(oauth) => Self {
+                key: None,
+                oauth: Some(oauth),
+            },
         }
-        let map = value.as_object().ok_or_else(|| {
-            D::Error::invalid_type(
-                Unexpected::Other(&value.to_string()),
-                &"a credential string or object",
-            )
-        })?;
-        let kind = map
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| D::Error::missing_field("type"))?;
-        match kind {
-            "api_key" => {
-                let key = map
-                    .get("key")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| D::Error::missing_field("key"))?;
-                Ok(Self::ApiKey {
-                    key: key.to_owned(),
-                })
-            }
-            "oauth" => {
-                let oauth: OAuthCredential = serde_json::from_value(value)
-                    .map_err(|e| D::Error::custom(format!("oauth: {e}")))?;
-                Ok(Self::Oauth(oauth))
-            }
-            other => Err(D::Error::unknown_variant(other, &["api_key", "oauth"])),
+    }
+}
+
+impl TryFrom<Entry> for Credential {
+    type Error = &'static str;
+
+    fn try_from(entry: Entry) -> Result<Self, Self::Error> {
+        match entry {
+            Entry {
+                key: Some(key),
+                oauth: None,
+            } => Ok(Self::ApiKey { key }),
+            Entry {
+                key: None,
+                oauth: Some(oauth),
+            } => Ok(Self::Oauth(oauth)),
+            _ => Err("a provider needs either `key` or `oauth`"),
+        }
+    }
+}
+
+/// The `auth.json` of an older kage.
+#[derive(Deserialize)]
+struct LegacyStore {
+    #[serde(default)]
+    providers: BTreeMap<String, LegacyCredential>,
+}
+
+/// A credential of an `auth.json`, which held a bare key at first.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LegacyCredential {
+    Bare(String),
+    Tagged(TaggedCredential),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum TaggedCredential {
+    ApiKey { key: String },
+    Oauth(OAuthCredential),
+}
+
+impl From<LegacyCredential> for Credential {
+    fn from(legacy: LegacyCredential) -> Self {
+        match legacy {
+            LegacyCredential::Bare(key)
+            | LegacyCredential::Tagged(TaggedCredential::ApiKey { key }) => Self::ApiKey { key },
+            LegacyCredential::Tagged(TaggedCredential::Oauth(oauth)) => Self::Oauth(oauth),
         }
     }
 }
@@ -208,21 +239,36 @@ impl AuthStore {
         }
     }
 
-    /// Path on disk: `$XDG_DATA_HOME/kage/auth.json`. Returns an error
+    /// Path on disk: `$XDG_DATA_HOME/kage/kage.auth.stav`. Returns an error
     /// if the home directory cannot be resolved.
     pub fn default_path() -> Result<PathBuf, String> {
-        Ok(crate::data_root()?.join("auth.json"))
+        Ok(crate::data_root()?.join(FILE))
     }
 
     /// Load the store from `path`. Returns an empty store when the file
     /// does not exist; surfaces every other I/O or decode error.
     pub fn load_from(path: &Path) -> Result<Self, String> {
-        match fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str(&raw)
-                .map_err(|e| format!("auth: parse {}: {e}", path.display())),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::empty()),
-            Err(err) => Err(format!("auth: read {}: {err}", path.display())),
+        match kage_core::data::read_private(path).map_err(|err| format!("auth: {err}"))? {
+            Some(raw) => {
+                Self::parse(&raw).map_err(|e| format!("auth: parse {}: {e}", path.display()))
+            }
+            None => Ok(Self::empty()),
         }
+    }
+
+    /// The credentials in the `auth.json` text of an older kage.
+    pub(crate) fn from_legacy(text: &str) -> serde_json::Result<Self> {
+        let legacy: LegacyStore = serde_json::from_str(text)?;
+        let providers = legacy.providers.into_iter();
+        Ok(Self {
+            version: FORMAT_VERSION,
+            providers: providers.map(|(id, saved)| (id, saved.into())).collect(),
+        })
+    }
+
+    /// The store that `text` holds.
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        kage_core::data::read(SCHEMA, text)
     }
 
     /// Convenience wrapper around [`Self::load_from`] using
@@ -232,9 +278,7 @@ impl AuthStore {
     }
 
     /// Persist the store to `path` with mode `0600` on Unix so other
-    /// users on the host cannot read it. Always rewrites at the
-    /// current [`FORMAT_VERSION`] so loading and resaving an older
-    /// file performs the v1 -> v2 migration in place.
+    /// users on the host cannot read it.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -249,7 +293,9 @@ impl AuthStore {
     pub(crate) fn encoded(&self) -> Result<Vec<u8>, String> {
         let mut bumped = self.clone();
         bumped.version = FORMAT_VERSION;
-        serde_json::to_vec_pretty(&bumped).map_err(|e| format!("auth: encode: {e}"))
+        kage_core::data::render(SCHEMA, &bumped)
+            .map(String::into_bytes)
+            .map_err(|e| format!("auth: encode: {e}"))
     }
 
     /// Apply `change` to the store at `path` under the store's
@@ -599,10 +645,10 @@ impl ProviderKey {
         };
         let stored = store.credential(&self.id).map(|c| match c {
             Credential::Oauth(o) => match o.expires_at {
-                Some(at) => format!("auth.json ({kind}, {})", expiry_label(at, now)),
-                None => format!("auth.json ({kind})"),
+                Some(at) => format!("{FILE} ({kind}, {})", expiry_label(at, now)),
+                None => format!("{FILE} ({kind})"),
             },
-            Credential::ApiKey { .. } => "auth.json".to_owned(),
+            Credential::ApiKey { .. } => FILE.to_owned(),
         });
         match (env, stored) {
             (Some(env), Some(label)) => Some(format!("{env} + {label}")),
@@ -855,12 +901,12 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_through_json() {
+    fn a_saved_store_reads_back() {
         let mut store = AuthStore::empty();
         store.set_api_key("anthropic", "sk-ant-xxx");
         store.set_api_key("zai", "zai-key");
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         store.save_to(&path).unwrap();
         let read_back = AuthStore::load_from(&path).unwrap();
         assert_eq!(read_back, store);
@@ -885,8 +931,8 @@ mod tests {
     #[test]
     fn malformed_file_is_a_decode_error() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        fs::write(&path, b"{not json").unwrap();
+        let path = dir.path().join("kage.auth.stav");
+        kage_core::fsutil::atomic_write_private(&path, b"{not stav").unwrap();
         let err = AuthStore::load_from(&path).unwrap_err();
         assert!(err.contains("parse"));
     }
@@ -898,7 +944,7 @@ mod tests {
         let mut store = AuthStore::empty();
         store.set_api_key("anthropic", "x");
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         store.save_to(&path).unwrap();
         let perms = fs::metadata(&path).unwrap().permissions();
         assert_eq!(perms.mode() & 0o777, 0o600);
@@ -909,7 +955,7 @@ mod tests {
     fn resaving_tightens_mode_and_leaves_no_temp_file() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         let mut store = AuthStore::empty();
         store.set_api_key("anthropic", "x");
         store.save_to(&path).unwrap();
@@ -923,7 +969,7 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, ["auth.json"]);
+        assert_eq!(names, ["kage.auth.stav"]);
         let loaded = AuthStore::load_from(&path).unwrap();
         assert!(loaded.credential("openai").is_some());
     }
@@ -931,7 +977,7 @@ mod tests {
     #[test]
     fn an_update_merges_a_credential_written_after_the_reader_loaded() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         let mut initial = AuthStore::empty();
         initial.set_api_key("anthropic", "old");
         initial.save_to(&path).unwrap();
@@ -961,7 +1007,7 @@ mod tests {
     #[test]
     fn a_logout_keeps_a_refresh_written_while_it_waited() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         let mut initial = AuthStore::empty();
         initial.set_api_key("anthropic", "remove-me");
         initial.set_oauth(
@@ -997,7 +1043,7 @@ mod tests {
     #[test]
     fn a_no_op_update_creates_no_file() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         let removed = AuthStore::update_at(&path, |store| store.remove("zai")).unwrap();
         assert!(!removed);
         assert!(!path.exists());
@@ -1006,7 +1052,7 @@ mod tests {
     #[test]
     fn an_update_creates_the_store_directory() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("kage").join("auth.json");
+        let path = dir.path().join("kage").join("kage.auth.stav");
         AuthStore::update_at(&path, |store| store.set_api_key("zai", "k")).unwrap();
         assert_eq!(
             AuthStore::load_from(&path).unwrap().access_token("zai"),
@@ -1019,45 +1065,55 @@ mod tests {
     fn an_update_writes_a_private_file() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         AuthStore::update_at(&path, |store| store.set_api_key("anthropic", "x")).unwrap();
         let perms = fs::metadata(&path).unwrap().permissions();
         assert_eq!(perms.mode() & 0o777, 0o600);
     }
 
     #[test]
-    fn legacy_v1_string_entries_load_as_api_keys() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        fs::write(
-            &path,
-            r#"{"version":1,"providers":{"anthropic":"sk-ant-old","zai":"zai-old"}}"#,
+    fn an_old_store_keeps_every_credential_when_converted() {
+        let store = AuthStore::from_legacy(
+            r#"{"version":2,"providers":{"anthropic":"bare","zai":{"type":"api_key","key":"tagged"},
+            "openai":{"type":"oauth","access_token":"access","refresh_token":"refresh"}}}"#,
         )
         .unwrap();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        store.save_to(&path).unwrap();
         let store = AuthStore::load_from(&path).unwrap();
-        assert_eq!(store.access_token("anthropic"), Some("sk-ant-old"));
-        assert_eq!(store.access_token("zai"), Some("zai-old"));
-        assert!(matches!(
+        assert_eq!(
             store.credential("anthropic"),
-            Some(Credential::ApiKey { .. })
-        ));
+            Some(&Credential::api_key("bare"))
+        );
+        assert_eq!(
+            store.credential("zai"),
+            Some(&Credential::api_key("tagged"))
+        );
+        assert!(store.credential("openai").unwrap().is_oauth());
+        assert_eq!(store.access_token("openai"), Some("access"));
     }
 
+    #[cfg(unix)]
     #[test]
-    fn save_after_loading_v1_rewrites_as_v2_tagged_form() {
+    fn a_store_other_users_can_read_is_refused_without_its_secrets() {
+        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        fs::write(
-            &path,
-            r#"{"version":1,"providers":{"anthropic":"sk-ant-old"}}"#,
-        )
-        .unwrap();
-        let store = AuthStore::load_from(&path).unwrap();
+        let path = dir.path().join(FILE);
+        let mut store = AuthStore::empty();
+        store.set_api_key("anthropic", "sk-secret");
         store.save_to(&path).unwrap();
-        let raw = fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("\"version\": 2"));
-        assert!(raw.contains("\"type\": \"api_key\""));
-        assert!(raw.contains("\"key\": \"sk-ant-old\""));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let err = AuthStore::load_from(&path).unwrap_err();
+        assert!(err.contains("chmod 600"), "{err}");
+
+        let broken = fs::read_to_string(&path)
+            .unwrap()
+            .replace("sk-secret\"", "sk-secret");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&path, broken).unwrap();
+        let err = AuthStore::load_from(&path).unwrap_err();
+        assert!(err.contains("line") && !err.contains("sk-secret"), "{err}");
     }
 
     /// A `ChatGPT` login is no key for `OpenAI`'s public API, and
@@ -1074,7 +1130,7 @@ mod tests {
         };
         assert_eq!(
             row.source_with(&store, |_| false, fixed_now()).as_deref(),
-            Some("auth.json (ChatGPT login)")
+            Some("kage.auth.stav (ChatGPT login)")
         );
 
         store.set_api_key("openai", "sk-1");
@@ -1094,7 +1150,7 @@ mod tests {
         };
         store.set_oauth("anthropic", oauth.clone());
         let dir = tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         store.save_to(&path).unwrap();
         let read_back = AuthStore::load_from(&path).unwrap();
         assert_eq!(read_back, store);
@@ -1156,18 +1212,6 @@ mod tests {
             }
         }
         assert!(format!("{oauth:?}").contains("read"));
-    }
-
-    #[test]
-    fn deserialize_rejects_unknown_credential_type() {
-        let err = serde_json::from_str::<Credential>(r#"{"type":"weird"}"#).unwrap_err();
-        assert!(err.to_string().contains("weird"));
-    }
-
-    #[test]
-    fn deserialize_rejects_object_without_type() {
-        let err = serde_json::from_str::<Credential>(r#"{"key":"x"}"#).unwrap_err();
-        assert!(err.to_string().contains("type"));
     }
 
     #[test]
@@ -1335,7 +1379,7 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         let zai = out.lines().find(|l| l.starts_with("zai ")).unwrap();
         assert!(
-            zai.contains("auth.json (oauth, expires in 3 days)"),
+            zai.contains("kage.auth.stav (oauth, expires in 3 days)"),
             "{zai}"
         );
         let lab = out.lines().find(|l| l.starts_with("lab ")).unwrap();

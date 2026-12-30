@@ -1,0 +1,18 @@
+# A provider has either a key or a login.
+struct Provider {
+    key: Option<Str>
+    oauth: Option<Login>
+}
+
+struct Login {
+    access_token: Str
+    refresh_token: Option<Str>
+    expires_at: Option<Str>
+    scope: Option<Str>
+    account_id: Option<Str>
+}
+
+struct Root {
+    version: Int
+    providers: Map<Str, Provider> = {}
+}

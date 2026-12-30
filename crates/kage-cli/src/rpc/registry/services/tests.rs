@@ -30,7 +30,7 @@ fn key(scope: &Scope, purpose: Purpose) -> Credential {
 #[test]
 fn unsupported_and_replaced_peers_cannot_save() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let session = SessionId::new();
     let mut peer = Peer::new(current());
     peer.attach(session, 1).unwrap();
@@ -66,7 +66,7 @@ fn unsupported_and_replaced_peers_cannot_save() {
 #[test]
 fn credentials_are_bound_to_one_target_and_one_purpose() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     for purpose in [Purpose::Test, Purpose::Directory] {
@@ -105,7 +105,7 @@ fn credentials_are_bound_to_one_target_and_one_purpose() {
 #[test]
 fn save_checks_storage_and_concurrent_edits_without_returning_keys() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     let scope = peer.review_save("example", &path).unwrap();
@@ -185,7 +185,7 @@ fn handler_identity_expires_with_its_registration_or_attachment() {
 #[test]
 fn a_new_direct_credential_invalidates_an_alias_review() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let alias = "commandcode-claude";
     AuthStore::update_at(&path, |s| s.set_api_key("commandcode", "shared")).unwrap();
     let mut peer = Peer::new(current());
@@ -205,11 +205,11 @@ fn a_new_direct_credential_invalidates_an_alias_review() {
 fn retargeting_a_credential_link_invalidates_the_review() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let first = dir.path().join("first");
     let second = dir.path().join("second");
     for target in [&first, &second] {
-        std::fs::write(target, b"{}").unwrap();
+        std::fs::write(target, b"version = 3\n").unwrap();
     }
     symlink("first", &path).unwrap();
     let mut peer = Peer::new(current());
@@ -219,7 +219,7 @@ fn retargeting_a_credential_link_invalidates_the_review() {
     symlink("second", &path).unwrap();
     assert_eq!(peer.save(&key(&scope, Purpose::Save)), Err(STALE));
     for target in [&first, &second] {
-        assert_eq!(std::fs::read(target).unwrap(), b"{}");
+        assert_eq!(std::fs::read(target).unwrap(), b"version = 3\n");
     }
 }
 
@@ -227,7 +227,7 @@ fn retargeting_a_credential_link_invalidates_the_review() {
 fn a_stable_relative_credential_link_keeps_its_target_and_private_mode() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let target = dir.path().join("private");
     symlink("private", &path).unwrap();
     let mut peer = Peer::new(current());
@@ -253,7 +253,7 @@ fn swapping_the_storage_directory_does_not_redirect_a_save() {
     let parent = dir.path().join("data");
     let moved = dir.path().join("moved");
     std::fs::create_dir(&parent).unwrap();
-    let path = parent.join("auth.json");
+    let path = parent.join("kage.auth.stav");
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     let scope = peer.review_save("example", &path).unwrap();
@@ -261,14 +261,14 @@ fn swapping_the_storage_directory_does_not_redirect_a_save() {
     std::fs::create_dir(&parent).unwrap();
     assert_eq!(peer.save(&key(&scope, Purpose::Save)), Err(STALE));
     assert!(!path.exists());
-    assert!(!moved.join("auth.json").exists());
+    assert!(!moved.join("kage.auth.stav").exists());
 }
 
 #[test]
 fn directory_only_link_spellings_never_create_a_credential_file() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     symlink("private", &path).unwrap();
@@ -283,12 +283,15 @@ fn directory_only_link_spellings_never_create_a_credential_file() {
 #[test]
 fn unsupported_auth_documents_are_preserved_at_review_and_at_save() {
     for document in [
-        r#"{"version":3,"providers":{},"other":{"keep":true}}"#,
-        r#"{"version":2,"providers":{},"other":{"keep":true}}"#,
-        r#"{"version":2,"providers":{"unrelated":{"type":"api_key","key":"a","future":true}}}"#,
+        "version = 4
+other = true
+",
+        "version = 3
+providers.unrelated = { key = \"a\", future = true }
+",
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
+        let path = dir.path().join("kage.auth.stav");
         let mut peer = Peer::new(current());
         peer.attach(SessionId::new(), 1).unwrap();
         let scope = peer.review_save("example", &path).unwrap();
@@ -300,39 +303,24 @@ fn unsupported_auth_documents_are_preserved_at_review_and_at_save() {
 }
 
 #[test]
-fn a_reviewed_save_keeps_unrelated_legacy_and_oauth_records() {
+fn a_reviewed_save_keeps_unrelated_records() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
-    std::fs::write(&path,r#"{"version":1,"providers":{"one":"legacy","two":{"type":"oauth","access_token":"test","scope":"read"}}}"#).unwrap();
+    let path = dir.path().join("kage.auth.stav");
+    std::fs::write(
+        &path,
+        "version = 3
+providers = { one = { key = \"kept\" }, two = { oauth = { access_token = \"test\", scope = \"read\" } } }
+",
+    )
+    .unwrap();
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     let scope = peer.review_save("example", &path).unwrap();
     peer.save(&key(&scope, Purpose::Save)).unwrap();
     let store = AuthStore::load_from(&path).unwrap();
-    assert_eq!(store.version, 2);
-    assert_eq!(store.access_token("one"), Some("legacy"));
+    assert_eq!(store.access_token("one"), Some("kept"));
     assert_eq!(store.access_token("two"), Some("test"));
     assert!(store.credential("two").unwrap().is_oauth());
-}
-
-#[test]
-fn duplicate_fields_at_any_store_level_never_discard_credentials() {
-    for document in [
-        r#"{"version":2,"providers":{"other":"keep"},"providers":{}}"#,
-        r#"{"version":3,"version":2,"providers":{}}"#,
-        r#"{"providers":{"other":"keep","other":"new"}}"#,
-        r#"{"providers":{"other":{"type":"api_key","key":"keep","key":"new"}}}"#,
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        let mut peer = Peer::new(current());
-        peer.attach(SessionId::new(), 1).unwrap();
-        let scope = peer.review_save("example", &path).unwrap();
-        std::fs::write(&path, document).unwrap();
-        assert_eq!(peer.save(&key(&scope, Purpose::Save)), Err(STORAGE));
-        assert_eq!(peer.review_save("example", &path), Err(STORAGE));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), document);
-    }
 }
 
 #[test]
@@ -343,7 +331,7 @@ fn a_logical_auth_path_must_be_reachable_across_all_parent_links() {
     std::fs::create_dir(p.join("data")).unwrap();
     symlink("data", p.join("alias")).unwrap();
     let target = p.join("data/40");
-    std::fs::write(&target, "{}").unwrap();
+    std::fs::write(&target, "version = 3\n").unwrap();
     for n in 0..40 {
         symlink((n + 1).to_string(), p.join("data").join(n.to_string())).unwrap();
     }
@@ -352,18 +340,18 @@ fn a_logical_auth_path_must_be_reachable_across_all_parent_links() {
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     assert_eq!(peer.review_save("example", &logical), Err(STORAGE));
-    assert_eq!(std::fs::read_to_string(target).unwrap(), "{}");
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "version = 3\n");
 }
 
 #[test]
 fn a_lock_link_cannot_create_the_credential_store() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     let scope = peer.review_save("example", &path).unwrap();
-    symlink("auth.json", dir.path().join("auth.json.lock")).unwrap();
+    symlink("kage.auth.stav", dir.path().join("kage.auth.stav.lock")).unwrap();
     assert_eq!(peer.save(&key(&scope, Purpose::Save)), Err(STORAGE));
     assert!(!path.exists());
 }
@@ -372,8 +360,8 @@ fn a_lock_link_cannot_create_the_credential_store() {
 fn the_store_cannot_be_its_own_lock() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
-    symlink("auth.json.lock", &path).unwrap();
+    let path = dir.path().join("kage.auth.stav");
+    symlink("kage.auth.stav.lock", &path).unwrap();
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     let scope = peer.review_save("example", &path).unwrap();
@@ -384,21 +372,21 @@ fn the_store_cannot_be_its_own_lock() {
 #[test]
 fn a_fifo_is_never_a_credential_lock() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
-    let lock = dir.path().join("auth.json.lock");
-    std::fs::write(&path, b"{}").unwrap();
+    let path = dir.path().join("kage.auth.stav");
+    let lock = dir.path().join("kage.auth.stav.lock");
+    std::fs::write(&path, b"version = 3\n").unwrap();
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     let scope = peer.review_save("example", &path).unwrap();
     nix::unistd::mkfifo(&lock, nix::sys::stat::Mode::S_IRWXU).unwrap();
     assert_eq!(peer.save(&key(&scope, Purpose::Save)), Err(STORAGE));
-    assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"version = 3\n");
 }
 
 #[test]
 fn a_busy_native_lock_prevents_the_save() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     let scope = peer.review_save("example", &path).unwrap();
@@ -433,15 +421,15 @@ fn a_restrictive_umask_keeps_both_the_new_lock_and_store_usable() {
         assert!(result.status.success() && log.contains("1 passed"), "{log}");
         return;
     }
-    let path = dir.path().join("auth.json");
-    std::fs::write(&path, b"{}").unwrap();
+    let path = dir.path().join("kage.auth.stav");
+    std::fs::write(&path, b"version = 3\n").unwrap();
     let mut peer = Peer::new(current());
     peer.attach(SessionId::new(), 1).unwrap();
     umask(Mode::S_IRUSR | Mode::S_IWUSR);
     for _ in 0..2 {
         let scope = peer.review_save("example", &path).unwrap();
         peer.save(&key(&scope, Purpose::Save)).unwrap();
-        for entry in ["auth.json", "auth.json.lock"] {
+        for entry in ["kage.auth.stav", "kage.auth.stav.lock"] {
             assert_eq!(
                 std::fs::metadata(dir.path().join(entry))
                     .unwrap()
@@ -462,9 +450,9 @@ fn a_restrictive_umask_keeps_both_the_new_lock_and_store_usable() {
 fn proc_descriptor_links_never_publish_to_a_different_inode() {
     use std::os::{fd::AsRawFd, unix::fs::symlink};
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let target = dir.path().join("private");
-    std::fs::write(&target, b"{}").unwrap();
+    std::fs::write(&target, b"version = 3\n").unwrap();
     let pinned = std::fs::File::open(&target).unwrap();
     symlink(format!("/proc/self/fd/{}", pinned.as_raw_fd()), &path).unwrap();
     let mut peer = Peer::new(current());
@@ -473,16 +461,16 @@ fn proc_descriptor_links_never_publish_to_a_different_inode() {
         .review_save("example", &path)
         .and_then(|scope| peer.save(&key(&scope, Purpose::Save)));
     assert_eq!(result, Err(STORAGE));
-    assert_eq!(std::fs::read(&path).unwrap(), b"{}");
-    assert_eq!(std::fs::read(&target).unwrap(), b"{}");
-    assert!(!dir.path().join("auth.json.lock").exists());
+    assert_eq!(std::fs::read(&path).unwrap(), b"version = 3\n");
+    assert_eq!(std::fs::read(&target).unwrap(), b"version = 3\n");
+    assert!(!dir.path().join("kage.auth.stav.lock").exists());
 }
 
 #[test]
 fn descriptor_directory_links_cannot_authorize_an_absent_store() {
     use std::os::{fd::AsRawFd, unix::fs::symlink};
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("auth.json");
+    let path = dir.path().join("kage.auth.stav");
     let pinned = std::fs::File::open(dir.path()).unwrap();
     symlink(
         format!("/proc/self/fd/{}/private", pinned.as_raw_fd()),
@@ -493,5 +481,5 @@ fn descriptor_directory_links_cannot_authorize_an_absent_store() {
     peer.attach(SessionId::new(), 1).unwrap();
     assert_eq!(peer.review_save("example", &path), Err(STORAGE));
     assert!(!dir.path().join("private").exists());
-    assert!(!dir.path().join("auth.json.lock").exists());
+    assert!(!dir.path().join("kage.auth.stav.lock").exists());
 }

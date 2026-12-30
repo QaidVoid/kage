@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use kage_acp::acp::SessionConfigSelectOption;
 use kage_acp::agent::serve_agent;
+use kage_core::config::files::with_imports;
 use kage_core::config::{Config, McpServer as McpSpec};
 use kage_core::environment::Environment;
 use kage_core::permissions::PermissionAction;
@@ -294,9 +295,10 @@ impl Host {
     fn config_files(&self) -> Vec<PathBuf> {
         let mut files = Config::user_files();
         for workdir in lock(&self.workdirs).values() {
-            let project = Config::project_path(workdir);
-            if !files.contains(&project) {
-                files.push(project);
+            for file in with_imports(&Config::project_path(workdir)) {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
             }
         }
         files
@@ -328,7 +330,8 @@ impl Host {
             .collect();
         let commander = self.engine.commander();
         for (id, workdir) in sessions {
-            if !user && !changed.contains(&Config::project_path(&workdir)) {
+            let project = with_imports(&Config::project_path(&workdir));
+            if !user && !project.iter().any(|file| changed.contains(file)) {
                 continue;
             }
             if let Some(servers) = crate::mcp::configured_servers(&workdir) {

@@ -45,7 +45,9 @@ fn migrate() -> ExitCode {
             Ok(dropped) => {
                 println!("wrote {}", target.display());
                 if !dropped.is_empty() {
-                    println!("  left out, because kage has no such setting any more:");
+                    println!(
+                        "  left out, because kage has no such setting or cannot use its value:"
+                    );
                 }
                 for key in dropped {
                     println!("    {key}");
@@ -90,7 +92,8 @@ fn convert(old: &Path, target: &Path) -> Result<Vec<String>, String> {
                 .map_err(|err| failed(old, &err))
         })?;
     let trust = written.remove("trust");
-    let (mut settings, dropped) = admitted_fields(&written);
+    let (mut settings, mut dropped) = admitted_fields(&written);
+    drop_retired_grants(&mut settings, &mut dropped);
     if let Some(trust) = trust {
         settings.insert("trust".to_owned(), trust);
     }
@@ -102,6 +105,32 @@ fn convert(old: &Path, target: &Path) -> Result<Vec<String>, String> {
         return Err(failed(old, &err));
     }
     Ok(dropped)
+}
+
+/// Remove the capabilities only Lua plugins had from
+/// `plugins.capabilities`, and add their paths to `dropped`.
+fn drop_retired_grants(settings: &mut Fields, dropped: &mut Vec<String>) {
+    let Some(plugins) = settings
+        .get_mut("plugins")
+        .and_then(|plugins| plugins.get_mut("capabilities"))
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    plugins.retain(|plugin, grants| {
+        let Some(grants) = grants.as_array_mut() else {
+            return true;
+        };
+        grants.retain(|grant| {
+            let name = grant.as_str().unwrap_or_default();
+            let known = kage_plugin::check_capability(name).is_ok();
+            if !known {
+                dropped.push(format!("plugins.capabilities.{plugin}: {name}"));
+            }
+            known
+        });
+        !grants.is_empty()
+    });
 }
 
 fn explain(path: Option<&str>) -> ExitCode {

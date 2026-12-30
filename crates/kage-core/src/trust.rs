@@ -1134,7 +1134,7 @@ fn record_from_subset(subset: &Value) -> Result<Value> {
 /// SHA-256 of `value` in canonical form. Binds an approval to the
 /// exact record it was taken from, so [`trust_project`] refuses any
 /// edit, including values the prompt lines render only lossily.
-fn digest_value(value: &Value) -> String {
+pub(crate) fn digest_value(value: &Value) -> String {
     sha256_hex(&canonical_json(value))
 }
 

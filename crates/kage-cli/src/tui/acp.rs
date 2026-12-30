@@ -4288,18 +4288,18 @@ impl Pump {
 /// it changes, so the model picker lists a model the file now names.
 /// The thread ends with the App's request channel.
 fn watch_user_config(requests: mpsc::Sender<RunRequest>) {
-    let files = kage_core::config::Config::user_files();
-    if files.is_empty() {
+    let files = kage_core::config::Config::user_files;
+    if files().is_empty() {
         return;
     }
     let _ = thread::Builder::new()
         .name("kage-config-watch".to_owned())
         .spawn(move || {
             let mut stamps = crate::config_watch::Stamps::default();
-            stamps.changed(&files);
+            stamps.changed(&files());
             loop {
                 thread::sleep(crate::config_watch::POLL);
-                if !stamps.changed(&files).is_empty()
+                if !stamps.changed(&files()).is_empty()
                     && requests.send(RunRequest::RefreshProviders).is_err()
                 {
                     return;

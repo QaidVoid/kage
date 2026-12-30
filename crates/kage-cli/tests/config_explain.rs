@@ -202,6 +202,14 @@ bindings = { "ctrl+k" = "compact" }
 
 [tools.write]
 enabled = false
+timeout = 3
+
+[providers.custom.relay]
+base_url = "https://relay.invalid"
+models = [{ id = "m", name = "M", colour = "red" }]
+
+[plugins.capabilities]
+web = ["exec", "tools"]
 
 [trust.parts]
 "~/work/*" = ["skills"]
@@ -219,7 +227,14 @@ enabled = false
     let output = sandbox.run(&["config", "migrate"], &[]);
     assert!(output.status.success(), "migrate failed");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("ui.colour"), "{stdout}");
+    for left_out in [
+        "ui.colour",
+        "tools.write.timeout",
+        "providers.custom.relay.models.colour",
+        "plugins.capabilities.web: exec",
+    ] {
+        assert!(stdout.contains(left_out), "{left_out}: {stdout}");
+    }
     assert!(user.exists() && project.exists(), "an old file is gone");
     let config = Config::load(&sandbox.path("config/kage/kage.config.stav")).unwrap();
     assert_eq!(config.ui.theme, "kage-dawn");
@@ -230,6 +245,8 @@ enabled = false
     assert_eq!(config.keybindings.bindings["ctrl+k"], "compact");
     assert!(config.tools.disabled().contains("write"));
     assert_eq!(config.trust.parts.len(), 1);
+    assert_eq!(config.providers.custom["relay"].models[0].id, "m");
+    assert_eq!(config.plugins.capabilities["web"], ["tools"]);
     let config = Config::load(&sandbox.path("project/.kage/kage.config.stav")).unwrap();
     assert!(!config.ui.mouse);
 

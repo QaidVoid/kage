@@ -100,6 +100,48 @@ fn keep(
     prefix: &mut Vec<String>,
     dropped: &mut Vec<String>,
 ) -> Option<Value> {
+    let filtered = match (kind, key, value) {
+        ("tools", _, Value::Object(settings)) if key != "rename" => {
+            let fits = |field: &str, value: &Value| {
+                tool(
+                    key,
+                    &Map::from_iter([(field.to_owned(), value.clone())]).into(),
+                )
+            };
+            let kept: Fields = settings
+                .iter()
+                .filter(|(field, value)| {
+                    let fits = fits(field, value);
+                    if !fits {
+                        dropped.push(join_dotted(&[prefix, &[(*field).clone()][..]].concat()));
+                    }
+                    fits
+                })
+                .map(|(field, value)| (field.clone(), value.clone()))
+                .collect();
+            Some((kept.is_empty() && !settings.is_empty(), Value::Object(kept)))
+        }
+        ("custom" | "builtin", "models", Value::Array(models)) => {
+            let models = models
+                .iter()
+                .map(|model| match model {
+                    Value::Object(model) => {
+                        Value::Object(filter_table("model", model, prefix, dropped))
+                    }
+                    model => model.clone(),
+                })
+                .collect();
+            Some((false, Value::Array(models)))
+        }
+        _ => None,
+    };
+    if let Some((empty, kept)) = filtered {
+        if !empty && !allowed(kind, key, &kept) {
+            dropped.push(join_dotted(prefix));
+            return None;
+        }
+        return (!empty).then_some(kept);
+    }
     let kept = match (child_kind(kind, key), value.as_object()) {
         (Some(nested), Some(table)) => {
             let filtered = filter_table(nested, table, prefix, dropped);

@@ -6,6 +6,7 @@
 //! The snapshot `_kage/config/get` serves blanks secret values, so a
 //! client that sends a redacted value back keeps the value on file.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use kage_core::config::{Config, files};
@@ -23,6 +24,16 @@ const UI_KEYS: [&str; 2] = ["theme_dark", "theme_light"];
 /// Sets the entry at `keys` to `value` for the user whose settings file
 /// is at `path`, or removes it when `value` is `None`.
 pub(crate) fn set(path: &Path, keys: &[String], value: Option<&Value>) -> Result<(), RpcError> {
+    update(path, keys, |_| value.cloned())
+}
+
+/// Like [`set`], with a value made from the one there now. No other
+/// change to the settings can come between the two.
+pub(crate) fn update(
+    path: &Path,
+    keys: &[String],
+    value: impl FnOnce(Option<&Value>) -> Option<Value>,
+) -> Result<(), RpcError> {
     let invalid = |message: String| RpcError::new(-32602, message);
     let Some(section) = keys.first() else {
         return Err(invalid("name the entry to set".to_owned()));
@@ -40,15 +51,17 @@ pub(crate) fn set(path: &Path, keys: &[String], value: Option<&Value>) -> Result
     }
     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     let result = files::edit(path, |settings| {
-        let value = value
-            .map(|value| {
-                let old = settings.current(&keys);
-                unredacted(value, old.as_ref(), &keys.join("."))
-            })
+        let old = settings.current(&keys);
+        let value = value(old.as_ref())
+            .map(|value| unredacted(&value, old.as_ref(), &keys.join(".")))
             .transpose()
             .map_err(|e| kage_core::Error::ConfigWrite(e.message))?;
+        let before = settings.config()?.plugins.capabilities;
         settings.set(&keys, value.as_ref())?;
-        validate(&settings.config()?).map_err(kage_core::Error::ConfigWrite)
+        let config = settings.config()?;
+        validate(&config)
+            .and_then(|()| check_new_grants(&before, &config.plugins.capabilities))
+            .map_err(kage_core::Error::ConfigWrite)
     });
     result.map_err(|e| match e {
         kage_core::Error::Io(_) => RpcError::internal(e.to_string()),
@@ -115,10 +128,20 @@ fn validate(config: &Config) -> Result<(), String> {
             return Err(format!("acp.agents.{name} needs a command"));
         }
     }
-    for (plugin, grants) in &config.plugins.capabilities {
-        for grant in grants {
+    Ok(())
+}
+
+/// Refuses a grant in `after` that kage does not know, unless `before`
+/// has it too: a stale grant must not block other changes.
+fn check_new_grants(
+    before: &BTreeMap<String, Vec<String>>,
+    after: &BTreeMap<String, Vec<String>>,
+) -> Result<(), String> {
+    for (plugin, grants) in after {
+        let had = before.get(plugin).map_or(&[][..], Vec::as_slice);
+        for grant in grants.iter().filter(|grant| !had.contains(grant)) {
             kage_plugin::check_capability(grant)
-                .map_err(|e| format!("plugins.capabilities {plugin}: {e}"))?;
+                .map_err(|e| format!("plugins.capabilities.{plugin}: {e}"))?;
         }
     }
     Ok(())
@@ -212,5 +235,17 @@ mod tests {
         assert_eq!(err.code, -32602);
         assert!(err.message.contains("does not compile"), "{}", err.message);
         assert!(!managed_path(&fresh).exists());
+    }
+
+    #[test]
+    fn a_stale_grant_blocks_only_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "plugins.capabilities.old = [\"exec\"]\n").unwrap();
+        set(&path, &keys("ui.theme_dark"), Some(&json!("kimi-dark"))).unwrap();
+        let grants = keys("plugins.capabilities.new");
+        assert!(set(&path, &grants, Some(&json!(["exec"]))).is_err());
+        set(&path, &grants, Some(&json!(["tools"]))).unwrap();
+        assert_eq!(saved(&path).plugins.capabilities["new"], ["tools"]);
     }
 }

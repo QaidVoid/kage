@@ -204,7 +204,9 @@ fn fingerprint(workdir: &Path) -> u64 {
         walk(&dir, &mut files);
     }
     files.extend(Config::user_files());
-    files.push(Config::project_path(workdir));
+    files.extend(kage_core::config::files::with_imports(
+        &Config::project_path(workdir),
+    ));
     files.extend(Config::state_dir().map(|dir| dir.join("trust.json")));
     for file in &files {
         add(file);

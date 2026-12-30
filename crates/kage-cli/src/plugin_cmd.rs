@@ -346,17 +346,15 @@ impl Ctx {
                 ));
             }
         }
-        let mut all = self.granted(name);
-        all.extend(wanted);
-        self.write_grants(name, all)?;
+        self.change_grants(name, |all| all.extend(wanted))?;
         Ok(true)
     }
 
     /// Revokes the `capabilities` given from plugin `name`, or all.
     fn revoke(&self, name: &str, capabilities: &[String]) -> Result<bool, String> {
-        let mut all = self.granted(name);
-        all.retain(|cap| !capabilities.is_empty() && !capabilities.contains(cap));
-        self.write_grants(name, all)?;
+        self.change_grants(name, |all| {
+            all.retain(|cap| !capabilities.is_empty() && !capabilities.contains(cap));
+        })?;
         Ok(true)
     }
 
@@ -384,11 +382,13 @@ impl Ctx {
             .collect())
     }
 
-    fn write_grants(&self, name: &str, mut caps: Vec<String>) -> Result<(), String> {
-        caps.sort();
-        caps.dedup();
-        let value = (!caps.is_empty()).then(|| json!(caps));
-        self.write(&["plugins", "capabilities", name], value.as_ref())?;
+    /// Changes the capabilities plugin `name` holds.
+    fn change_grants(
+        &self,
+        name: &str,
+        change: impl FnOnce(&mut Vec<String>),
+    ) -> Result<(), String> {
+        let caps = self.change_list(&["plugins", "capabilities", name], change)?;
         if caps.is_empty() {
             println!("{name} holds no capabilities");
         } else {
@@ -413,9 +413,7 @@ impl Ctx {
             );
         }
         if grant || ask("Grant them?") {
-            let mut all = granted;
-            all.extend(missing.into_iter().cloned());
-            return self.write_grants(name, all);
+            return self.change_grants(name, |all| all.extend(missing.into_iter().cloned()));
         }
         eprintln!(
             "not granted: {name} runs without them. `kage plugin grant {name}` grants them later."
@@ -428,24 +426,23 @@ impl Ctx {
     /// keeping every other plugin as it was.
     fn set_loads(&self, name: &str, on: bool) -> Result<bool, String> {
         package::check_name(name)?;
-        let mut disabled = self.user.disabled.clone();
+        let mut unlisted = Vec::new();
         let legacy = !self.user.enabled.is_empty();
         if legacy {
             let found = package::discover(&self.plugins_dir).map_err(|e| e.to_string())?;
             for entry in found {
                 if !self.user.enabled.contains(&entry.name) {
-                    disabled.push(entry.name);
+                    unlisted.push(entry.name);
                 }
             }
         }
-        disabled.retain(|entry| entry != name);
-        if !on {
-            disabled.push(name.to_owned());
-        }
-        disabled.sort();
-        disabled.dedup();
-        let value = (!disabled.is_empty()).then(|| json!(disabled));
-        self.write(&["plugins", "disabled"], value.as_ref())?;
+        self.change_list(&["plugins", "disabled"], |disabled| {
+            disabled.append(&mut unlisted);
+            disabled.retain(|entry| entry != name);
+            if !on {
+                disabled.push(name.to_owned());
+            }
+        })?;
         if legacy {
             self.write(&["plugins", "enabled"], None)?;
             eprintln!("kage: moved the deprecated plugins enabled list to disabled");
@@ -463,6 +460,28 @@ impl Ctx {
         if !effective_plugins(&self.user).loads(name) {
             eprintln!("kage: {name} is disabled here; `kage plugin enable {name}` lets it load");
         }
+    }
+
+    /// Changes the list of names at `keys`, keeps it sorted and returns
+    /// it. An empty list is removed.
+    fn change_list(
+        &self,
+        keys: &[&str],
+        change: impl FnOnce(&mut Vec<String>),
+    ) -> Result<Vec<String>, String> {
+        let keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
+        let mut names = Vec::new();
+        crate::rpc::config_set::update(&self.config_path, &keys, |now| {
+            names = now
+                .and_then(|now| serde_json::from_value(now.clone()).ok())
+                .unwrap_or_default();
+            change(&mut names);
+            names.sort();
+            names.dedup();
+            (!names.is_empty()).then(|| json!(names))
+        })
+        .map_err(|e| e.message)?;
+        Ok(names)
     }
 
     fn write(&self, keys: &[&str], value: Option<&serde_json::Value>) -> Result<(), String> {

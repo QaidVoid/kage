@@ -108,6 +108,37 @@ fn a_removed_entry_stays_away_until_it_is_set_again() {
 }
 
 #[test]
+fn a_replaced_entry_counts_again_once_the_user_edits_it() {
+    let (_dir, path) = settings("permissions.tools.shell.default = \"ask\"\n");
+    let rule = json!({ "default": "allow" });
+    set(
+        &path,
+        &["permissions", "tools", "shell"],
+        Some(rule.clone()),
+    );
+    assert_eq!(fields(&path)["permissions"]["tools"]["shell"], rule);
+
+    std::fs::write(
+        &path,
+        "permissions.tools.shell = { default = \"ask\", deny = [\"rm *\"] }\n",
+    )
+    .unwrap();
+    assert_eq!(
+        fields(&path)["permissions"]["tools"]["shell"],
+        json!({ "default": "allow", "deny": ["rm *"] })
+    );
+}
+
+#[test]
+fn an_imported_file_is_watched_with_the_file_that_imports_it() {
+    let (dir, path) = settings("import \"./pointer.stav\" as p\nui.mouse = p.mouse\n");
+    let imported = dir.path().join("pointer.stav");
+    std::fs::write(&imported, "let mouse = false\n").unwrap();
+    assert_eq!(fields(&path)["ui"]["mouse"], false);
+    assert_eq!(with_imports(&path), [path, imported]);
+}
+
+#[test]
 fn setting_what_the_file_already_says_keeps_nothing_saved() {
     let (_dir, path) = settings("ui.theme = \"kage-dawn\"\n");
     set(&path, &["ui", "theme"], Some(json!("default")));

@@ -1,3 +1,8 @@
+struct Mask {
+    path: List<Str>
+    digest: Str
+}
+
 struct Provider { default_model: Option<Str> }
 struct Ui {
     theme: Option<Str>
@@ -193,5 +198,5 @@ struct Root {
     host: Option<Host>
     sessions: Option<Sessions>
     models: Option<Models>
-    masked: Option<List<List<Str>>>
+    masked: Option<List<Mask>>
 }

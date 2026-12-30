@@ -8,12 +8,14 @@
 //! Settings are JSON objects here, keyed as [`Config`] reads them.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use figment::Figment;
 use figment::providers::Serialized;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use stav::{
     AttrPath, Checked, Diagnostics, Edition, Evaluated, Host, ImportRoot, Limits, LoadError,
@@ -64,12 +66,35 @@ pub fn read(path: &Path) -> Result<Option<Document>> {
         return Ok(None);
     }
     let checked = check(path, Disk)?;
+    remember_imports(path, &checked);
     let (fields, evaluated) = fields(path, &checked)?;
     let mut lines = BTreeMap::new();
     if let Some(source) = entry_source(&checked, path) {
         locate(&evaluated, source, &AttrPath::root(), &mut lines);
     }
     Ok(Some(Document { fields, lines }))
+}
+
+/// What each settings file imported when it was last read.
+static IMPORTS: Mutex<BTreeMap<PathBuf, Vec<PathBuf>>> = Mutex::new(BTreeMap::new());
+
+fn remember_imports(path: &Path, checked: &Checked) {
+    let imports = checked
+        .files()
+        .filter_map(|(file, _)| checked.path(file))
+        .filter(|file| file.as_path() != path)
+        .collect();
+    crate::sync::lock(&IMPORTS).insert(path.to_owned(), imports);
+}
+
+/// The settings file at `path` and the files it imported when this
+/// process last read it, for a watcher to look at.
+#[must_use]
+pub fn with_imports(path: &Path) -> Vec<PathBuf> {
+    let imports = crate::sync::lock(&IMPORTS);
+    std::iter::once(path.to_owned())
+        .chain(imports.get(path).into_iter().flatten().cloned())
+        .collect()
 }
 
 /// The settings `text` holds. It cannot import another file.
@@ -136,9 +161,7 @@ impl UserFiles {
         check_migrated(path)?;
         let mut user = read(path)?.unwrap_or_default();
         let mut managed = read(&managed_path(path))?.unwrap_or_default();
-        for path in take_masked(&mut managed.fields) {
-            remove(&mut user.fields, &path);
-        }
+        hide(&mut user.fields, &take_masked(&mut managed.fields));
         Ok(Self { user, managed })
     }
 
@@ -164,7 +187,7 @@ impl UserFiles {
 pub struct Edits {
     user: Fields,
     managed: Fields,
-    masked: BTreeSet<Vec<String>>,
+    masked: Vec<Mask>,
 }
 
 impl Edits {
@@ -203,14 +226,14 @@ impl Edits {
             return Err(Error::ConfigWrite("no setting to change".to_owned()));
         };
         remove(&mut self.managed, &path);
-        self.masked.retain(|masked| !masked.starts_with(&path));
+        self.masked.retain(|masked| !masked.path.starts_with(&path));
         let value = value.map(without_null);
         let written = get(&self.visible_user(), &path).cloned();
         if written == value {
             return Ok(());
         }
         if written.is_some_and(|written| value.is_none() || written.is_object()) {
-            self.masked.insert(path.clone());
+            self.masked.extend(Mask::of(&self.user, &path));
         }
         let Some(value) = value else {
             return Ok(());
@@ -234,9 +257,7 @@ impl Edits {
 
     fn visible_user(&self) -> Fields {
         let mut fields = self.user.clone();
-        for path in &self.masked {
-            remove(&mut fields, path);
-        }
+        hide(&mut fields, &self.masked);
         fields
     }
 
@@ -266,9 +287,11 @@ pub fn edit<T>(path: &Path, change: impl FnOnce(&mut Edits) -> Result<T>) -> Res
     super::edit::update(&managed, |_| {
         let user = read(path)?.unwrap_or_default().fields;
         let mut fields = read(&managed)?.unwrap_or_default().fields;
+        let mut masked = take_masked(&mut fields);
+        masked.retain(|mask| mask.covers(&user));
         let mut edits = Edits {
             user,
-            masked: take_masked(&mut fields),
+            masked,
             managed: fields,
         };
         let output = change(&mut edits)?;
@@ -422,8 +445,38 @@ fn nest(fields: &mut Fields, shape: Shape) {
     }
 }
 
-/// The paths of the settings kage removed from the user's file.
-fn take_masked(fields: &mut Fields) -> BTreeSet<Vec<String>> {
+/// An entry of the user's file that kage replaced or removed. It hides
+/// the entry only as it was then, so what the user writes there later
+/// applies again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Mask {
+    path: Vec<String>,
+    digest: String,
+}
+
+impl Mask {
+    /// The mask of the entry `user` has at `path`.
+    fn of(user: &Fields, path: &[String]) -> Option<Self> {
+        Some(Self {
+            path: path.to_vec(),
+            digest: crate::trust::digest_value(get(user, path)?),
+        })
+    }
+
+    fn covers(&self, user: &Fields) -> bool {
+        Self::of(user, &self.path).is_some_and(|now| now.digest == self.digest)
+    }
+}
+
+/// Remove the entries of `user` that `masks` cover.
+fn hide(user: &mut Fields, masks: &[Mask]) {
+    let covered: Vec<&Mask> = masks.iter().filter(|mask| mask.covers(user)).collect();
+    for mask in covered {
+        remove(user, &mask.path);
+    }
+}
+
+fn take_masked(fields: &mut Fields) -> Vec<Mask> {
     fields
         .remove("masked")
         .and_then(|paths| serde_json::from_value(paths).ok())

@@ -262,14 +262,15 @@ impl Config {
         Some(base.join("kage").join(files::USER_FILE))
     }
 
-    /// The two files that hold the user's settings: the one at
-    /// [`Self::default_path`] and the managed one beside it. Empty
-    /// without a home directory.
+    /// The files that hold the user's settings: the one at
+    /// [`Self::default_path`] with what it imports, and the managed one
+    /// beside it. Empty without a home directory.
     #[must_use]
     pub fn user_files() -> Vec<PathBuf> {
         Self::default_path().map_or_else(Vec::new, |path| {
-            let managed = files::managed_path(&path);
-            vec![path, managed]
+            let mut found = files::with_imports(&path);
+            found.push(files::managed_path(&path));
+            found
         })
     }
 

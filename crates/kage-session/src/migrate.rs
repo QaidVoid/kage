@@ -11,9 +11,11 @@
 //! alone cannot make relocation safe while those builds run. Lock sidecars
 //! remain in place to preserve their identity for waiting processes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::entry::{SessionEntry, SessionId};
 use crate::layout::{AGENTS_DIR, Grouping};
@@ -21,14 +23,25 @@ use crate::layout::{AGENTS_DIR, Grouping};
 /// The lock a migration holds, so two processes never migrate at once.
 const LOCK_FILE: &str = ".layout.lock";
 
-/// The files a migration could not move for good, one path per line,
-/// which later runs leave alone: a distinct destination already taken,
-/// or a file with no session header that no writer holds. A path that is
-/// not UTF-8, or that cannot be written as one plain line, is stored as a
-/// NUL followed by the hex of its platform encoding. An interrupted
-/// hard-link move is still recovered when both names refer to one file.
-/// Remove a line to have the next run retry any other file.
-pub const SKIP_FILE: &str = ".layout-skipped";
+/// The files a migration could not move for good, which later runs leave
+/// alone: a distinct destination already taken, or a file with no
+/// session header that no writer holds. An interrupted hard-link move is
+/// still recovered when both names refer to one file. Remove an entry to
+/// have the next run retry any other file.
+pub const SKIP_FILE: &str = "layout.skipped.stav";
+
+const SKIP_SCHEMA: &str = include_str!("migrate/skipped.stav");
+
+/// The content of [`SKIP_FILE`].
+#[derive(Default, Serialize, Deserialize)]
+struct Skipped {
+    /// The paths that are text.
+    #[serde(default)]
+    paths: BTreeSet<String>,
+    /// The hex of the platform encoding of every other path.
+    #[serde(default)]
+    encoded: BTreeSet<String>,
+}
 
 /// How many agents deep [`migrate`] follows a `parent_session` chain.
 const CHAIN_DEPTH: usize = 64;
@@ -127,37 +140,13 @@ pub fn migrate(root: &Path, grouping: Grouping) -> std::io::Result<Migration> {
 
 /// The files earlier runs could not move for good.
 fn skipped(root: &Path) -> HashSet<PathBuf> {
-    std::fs::read(root.join(SKIP_FILE))
-        .unwrap_or_default()
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .filter_map(decode_path)
+    let text = std::fs::read_to_string(root.join(SKIP_FILE)).unwrap_or_default();
+    let saved: Skipped = kage_core::data::read(SKIP_SCHEMA, &text).unwrap_or_default();
+    let encoded = saved.encoded.iter().filter_map(|hex| hex::decode(hex).ok());
+    encoded
+        .map(|bytes| path_from_bytes(&bytes))
+        .chain(saved.paths.iter().map(PathBuf::from))
         .collect()
-}
-
-/// One skip-file line for `path`: plain when it is non-empty UTF-8
-/// without a line break, otherwise a NUL and the hex of its platform
-/// encoding.
-fn encode_path(path: &Path) -> String {
-    match path.to_str() {
-        Some(text)
-            if !text.is_empty() && !text.starts_with('\0') && !text.contains(['\n', '\r']) =>
-        {
-            text.to_owned()
-        }
-        _ => format!("\0{}", hex::encode(path_bytes(path))),
-    }
-}
-
-/// The path a skip-file line names, or `None` for a line this platform
-/// cannot read as one.
-fn decode_path(line: &[u8]) -> Option<PathBuf> {
-    if let Some(hex) = line.strip_prefix(b"\0") {
-        return hex::decode(hex).ok().map(|bytes| path_from_bytes(&bytes));
-    }
-    let text = std::str::from_utf8(line).ok()?;
-    let text = text.strip_suffix('\r').unwrap_or(text);
-    (!text.is_empty()).then(|| PathBuf::from(text))
 }
 
 #[cfg(unix)]
@@ -217,10 +206,16 @@ fn remember_refused(root: &Path, mut skipped: HashSet<PathBuf>, report: &Migrati
         let _ = std::fs::remove_file(root.join(SKIP_FILE));
         return;
     }
-    let mut paths: Vec<String> = skipped.iter().map(|path| encode_path(path)).collect();
-    paths.sort_unstable();
-    let lines = format!("{}\n", paths.join("\n"));
-    let _ = std::fs::write(root.join(SKIP_FILE), lines);
+    let mut saved = Skipped::default();
+    for path in &skipped {
+        match path.to_str() {
+            Some(text) => saved.paths.insert(text.to_owned()),
+            None => saved.encoded.insert(hex::encode(path_bytes(path))),
+        };
+    }
+    if let Ok(text) = kage_core::data::render(SKIP_SCHEMA, &saved) {
+        let _ = kage_core::fsutil::atomic_write(&root.join(SKIP_FILE), text.as_bytes());
+    }
 }
 
 /// Where an agent's root session is, as far as a migration run knows.
@@ -641,7 +636,7 @@ mod tests {
         let dst = crate::layout::project_dir(root, root, Grouping::Cwd).join(format!("{id}.jsonl"));
         std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
         std::fs::hard_link(&source, &dst).unwrap();
-        std::fs::write(root.join(SKIP_FILE), format!("{}\n", source.display())).unwrap();
+        std::fs::write(root.join(SKIP_FILE), format!("paths = [{source:?}]\n")).unwrap();
         let report = migrate(root, Grouping::Cwd).unwrap();
         assert_eq!(report.moved.len(), 1);
         assert!(!source.exists());

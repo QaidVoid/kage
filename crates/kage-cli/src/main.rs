@@ -76,11 +76,6 @@ mod paths;
 mod permissions;
 mod plugin_cmd;
 mod plugins;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "preflight has no active callers until cutover")
-)]
-mod project_review;
 mod providers;
 mod rpc;
 mod runtime_env;

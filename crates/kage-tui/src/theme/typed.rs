@@ -7,15 +7,12 @@ use std::path::Path;
 use kage_client::wire::{ThemesResult, UserTheme};
 use kage_core::highlight::HlSpec;
 use kage_plugin::SharedOptions;
-use kage_plugin::typed_input::{
-    CheckedInput, CommandIds, Input, InputError, Role, check_inputs, check_theme,
-};
+use kage_plugin::typed_input::{CheckedInput, InputError, check_theme};
 use serde::Deserialize;
 
 use super::groups::{compile_palette, default_groups};
 use super::{Theme, ThemeGroups, groups_for};
 
-const SCHEMA: &str = kage_plugin::typed_input::THEME_SCHEMA;
 const SUFFIX: &str = ".theme.stav";
 
 #[derive(Debug, Deserialize)]
@@ -76,24 +73,6 @@ impl CheckedTheme {
             palette,
             revision: checked.revision,
         })
-    }
-
-    /// Read `root/themes/<name>.theme.stav` with the revision that binds
-    /// the file to its directory.
-    pub(crate) fn read_revision(
-        theme_root: &Path,
-        name: &str,
-    ) -> Result<(Self, [u8; 32]), ThemeReadError> {
-        let input = Input {
-            root: theme_root,
-            role: Role::Theme(name),
-            schema: SCHEMA,
-        };
-        let checked = check_inputs(&[input], CommandIds::default())?;
-        let [checked] = checked.as_slice() else {
-            return Err(ThemeReadError::Shape);
-        };
-        Ok((Self::from_checked(name, checked)?, checked.revision))
     }
 
     /// The checked revision of the captured theme source: directory
@@ -268,36 +247,6 @@ pub fn resolve_typed(
     } else {
         pick(name)
     }
-}
-
-/// Compare a staged checked theme with a captured legacy palette during
-/// explicit migration. Match the checked revision to the expected staged
-/// document before comparing GUI tokens and terminal groups.
-/// The caller only receives a decision, never source-bearing parser errors.
-#[cfg(target_os = "linux")]
-#[must_use]
-pub fn verify_converted_theme(root: &Path, name: &str, legacy: &str, expected: [u8; 32]) -> bool {
-    #[derive(Deserialize)]
-    struct Gui {
-        base: Option<String>,
-        #[serde(default)]
-        gui: BTreeMap<String, String>,
-    }
-    let Ok(before) = toml::from_str::<Gui>(legacy) else {
-        return false;
-    };
-    let Ok((_, groups)) = super::groups::parse_theme_file(legacy) else {
-        return false;
-    };
-    let Ok((checked, revision)) = CheckedTheme::read_revision(root, name) else {
-        return false;
-    };
-    revision == expected
-        && checked.palette.base == before.base
-        && checked.palette.gui == before.gui
-        && checked
-            .terminal_groups()
-            .is_ok_and(|candidate| candidate == groups)
 }
 
 #[cfg(all(test, target_os = "linux"))]

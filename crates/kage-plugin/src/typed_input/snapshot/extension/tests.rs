@@ -311,11 +311,8 @@ fn reserved_names_ambiguous_modules_and_duplicate_commands_never_register() {
 }
 
 #[test]
-fn settings_cannot_register_handlers_and_extensions_cannot_access_host_services() {
+fn an_extension_cannot_set_settings_or_access_host_services() {
     let mut files = example(false);
-    for profile in [Profile::UserV1, Profile::ManagedV1, Profile::ProjectV1] {
-        assert!(compiler(profile, &files, "init.stav").is_err());
-    }
     for source in [
         "ui = { mouse = true }\n",
         "permissions = { extra_dirs = [] }\n",
@@ -330,31 +327,6 @@ fn settings_cannot_register_handlers_and_extensions_cannot_access_host_services(
     let error = verify(&files, BOTH).err().unwrap();
     assert_eq!(error.code, "check");
     assert!(!error.to_string().contains("PRIVATE"));
-}
-
-#[test]
-fn settings_can_only_bind_admitted_command_ids_in_their_own_role() {
-    use crate::typed_input::{check_inputs, settings};
-
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    fs::create_dir(root.join(".kage")).unwrap();
-    let binding = r#"keybindings = { bindings = { "r" = "local-review.summarize" } }"#;
-    for path in ["kage.config.stav", ".kage/kage.config.stav"] {
-        fs::write(root.join(path), binding).unwrap();
-    }
-    let ids = CommandIds {
-        user: &["local-review.summarize"],
-        project: &["native.scroll"],
-    };
-    let input = |role, schema| Input { root, role, schema };
-    check_inputs(&[input(Role::User, settings::USER)], ids).unwrap();
-    let project = check_inputs(&[input(Role::Project, settings::PROJECT)], ids);
-    assert_eq!(project.err().unwrap().code, "command-not-approved");
-    let managed = format!("schema = 1\n{binding}");
-    fs::write(root.join("kage.managed.stav"), managed).unwrap();
-    let managed = check_inputs(&[input(Role::Managed, settings::MANAGED)], ids);
-    assert_eq!(managed.err().unwrap().code, "check");
 }
 
 #[test]

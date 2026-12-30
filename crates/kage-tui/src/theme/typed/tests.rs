@@ -7,7 +7,7 @@ use kage_core::options::{OptionSource, OptionStore, OptionValue};
 use kage_plugin::ThemeResolver;
 use ratatui::style::{Color, Modifier};
 
-use super::super::{ROLE_GROUPS, Slot, Themes, set_terminal_light};
+use super::super::{Slot, Themes, set_terminal_light};
 use super::*;
 
 const EMBER: &str = r##"
@@ -20,27 +20,6 @@ groups = {
     ZAccent = { fg = "#fe8019", bg = "blue", bold = true, italic = true, underline = true, dim = true, reverse = true }
 }
 gui = { accent = "#fe8019", accent_soft = "#fe80191f" }
-"##;
-
-const ORIGINAL: &str = r##"
-base = "kimi-light"
-transparent = true
-
-[colors]
-bg = "#123456"
-warning_fg = "red"
-tool_bg = "#c8c3f1"
-muted_fg = "reset"
-success_fg = "244"
-
-[groups]
-KageWarning = { link = "ZAccent" }
-KageTool = { fg = "#abcdef" }
-ZAccent = { fg = "#fe8019", bg = "blue", bold = true, italic = true, underline = true, dim = true, reverse = true }
-
-[gui]
-accent = "#fe8019"
-accent_soft = "#fe80191f"
 "##;
 
 fn root() -> tempfile::TempDir {
@@ -80,10 +59,6 @@ fn checked_file_feeds_both_projections_after_source_changes() {
     assert_eq!(wire.gui["accent"], "#fe8019");
     assert_eq!(wire.gui["accent_soft"], "#fe80191f");
     let t = Theme::from_groups(&terminal.unwrap().into_highlights("ember"));
-    let original = Theme::from_toml(ORIGINAL).unwrap();
-    for (role, _, _) in ROLE_GROUPS {
-        assert_eq!(t.role(role), original.role(role), "{role}");
-    }
     assert!(t.transparent);
     assert_eq!(t.bg, Color::Rgb(18, 52, 86));
     assert_eq!(t.user_bg, Theme::kimi_light().user_bg);
@@ -279,7 +254,7 @@ fn system_and_file_base_fallback_follow_background_without_overriding_explicit_t
     source(dir.path(), "omitted", "");
     source(dir.path(), "auto", "base = \"default\"");
     source(dir.path(), "ember", EMBER);
-    fs::write(dir.path().join("themes/ember.toml"), ORIGINAL).unwrap();
+    fs::write(dir.path().join("themes/ember.toml"), "transparent = true").unwrap();
     let ember = CheckedTheme::read(&dir.path().join("themes"), "ember").unwrap();
     let lookup = |name: &str| match name {
         "ember" => ember.terminal_groups(),
@@ -343,163 +318,4 @@ fn checked_themes_cannot_use_expressions_or_imports() {
             "{name}"
         );
     }
-}
-
-#[test]
-fn a_converted_tree_uses_the_current_names_and_loads_completely() {
-    use kage_core::config::composition::{Environment, project::AuthorityFacts};
-    use kage_plugin::typed_input::inventory::{
-        Action, Roots,
-        conversion::{Decision, Plan, Request},
-    };
-    use kage_plugin::typed_input::settings;
-    use std::os::unix::fs::PermissionsExt;
-    let home = root();
-    let work = tempfile::tempdir().unwrap();
-    let stage = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap();
-    fs::create_dir(work.path().join(".kage")).unwrap();
-    for (dir, path, text) in [
-        (&home, "config.toml", "[ui]\nmouse=false"),
-        (&home, "themes/dusk.toml", "base='kage-dawn'"),
-        (&home, "themes/deep.dusk.toml", "base='kimi-dark'"),
-        (&work, ".kage/config.toml", "[ui]\ntheme='deep.dusk'"),
-    ] {
-        fs::write(dir.path().join(path), text).unwrap();
-    }
-    let mut plan = Plan::inspect(Roots {
-        user: Some(home.path()),
-        project: Some(work.path()),
-        ..Roots::default()
-    })
-    .unwrap();
-    for i in 0..plan.items().len() {
-        let choice = match plan.items()[i].action {
-            Action::ComparePalette | Action::Validate => Decision::Convert,
-            Action::Preserve => Decision::LeaveOriginal,
-            other => panic!("unexpected action {other:?}"),
-        };
-        plan.decide(i, choice).unwrap();
-    }
-    let request = Request {
-        parent: stage.path(),
-        environment: &Environment::default(),
-        builtin: &[],
-        overridable: &[],
-        accept_provider_denial: true,
-        authority: &|_| Ok(AuthorityFacts::default()),
-        verify_theme: super::verify_converted_theme,
-    };
-    assert_eq!(plan.stage(&request).unwrap().themes, 2);
-
-    let candidate = stage.path().join("candidate");
-    for path in [
-        "user/kage.config.stav",
-        "user/themes/dusk.theme.stav",
-        "user/themes/deep.dusk.theme.stav",
-        "project/.kage/kage.config.stav",
-    ] {
-        assert!(candidate.join(path).is_file(), "{path}");
-    }
-    for path in [
-        "user/config.stav",
-        "user/themes/dusk.stav",
-        "user/themes/deep.dusk.stav",
-        "project/.kage/config.stav",
-    ] {
-        assert!(!candidate.join(path).exists(), "{path}");
-    }
-    let user = candidate.join("user");
-    let project = candidate.join("project");
-    let loaded = settings::Roots {
-        user: Some(&user),
-        project: Some(&project),
-        managed: None,
-    }
-    .resolve(&Environment::default(), CommandIds::default(), &[], &[])
-    .unwrap();
-    assert!(!loaded.resolved.config.ui.mouse);
-    assert_eq!(loaded.resolved.config.ui.theme, "deep.dusk");
-    let names = fs::read_dir(user.join("themes"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name());
-    let listing = scan_typed(&user.join("themes"), names, |_, _| ());
-    let themes = listing.rpc.themes.iter().map(|theme| theme.name.as_str());
-    assert_eq!(themes.collect::<Vec<_>>(), ["deep.dusk", "dusk"]);
-    assert!(listing.rpc.skipped.is_empty());
-}
-
-#[test]
-fn migrating_a_palette_preserves_terminal_and_gui_data() {
-    use kage_plugin::typed_input::inventory::{
-        Action, Roots,
-        conversion::{Decision, Plan, Request},
-    };
-    use std::os::unix::fs::PermissionsExt;
-    let home = tempfile::tempdir().unwrap();
-    let stage = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap();
-    let legacy = r##"base="kage-dawn"
-transparent=true
-[colors]
-muted_fg="bright-red"
-[groups]
-KageWarning={fg="#102030",bold=true}
-KageMarkdownLink={link="KageWarning"}
-[gui]
-"ui.foreground"="#abcdef"
-"##;
-    std::fs::create_dir(home.path().join("themes")).unwrap();
-    std::fs::write(home.path().join("themes/dusk.toml"), legacy).unwrap();
-    let mut plan = Plan::inspect(Roots {
-        user: Some(home.path()),
-        ..Roots::default()
-    })
-    .unwrap();
-    for i in 0..plan.items().len() {
-        let choice = match plan.items()[i].action {
-            Action::ComparePalette => Decision::Convert,
-            Action::Preserve => Decision::LeaveOriginal,
-            _ => panic!("unexpected palette row"),
-        };
-        plan.decide(i, choice).unwrap();
-    }
-    let request = Request {
-        parent: stage.path(),
-        environment: &kage_core::config::composition::Environment::default(),
-        builtin: &[],
-        overridable: &[],
-        accept_provider_denial: true,
-        authority: &|_| panic!("unexpected project"),
-        verify_theme: super::verify_converted_theme,
-    };
-    assert_eq!(plan.stage(&request).unwrap().themes, 1);
-    let root = stage.path().join("candidate/user");
-    let path = root.join("themes/dusk.theme.stav");
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    let (checked, revision) = super::CheckedTheme::read_revision(&root, "dusk").unwrap();
-    let mut other = revision;
-    other[0] ^= 1;
-    assert!(!super::verify_converted_theme(&root, "dusk", legacy, other));
-    assert_eq!(checked.user_theme().gui["ui.foreground"], "#abcdef");
-    assert!(checked.terminal_groups().unwrap().groups["KageWarning"].bold);
-    assert!(!super::verify_converted_theme(
-        &root,
-        "dusk",
-        &legacy.replace("#abcdef", "#123456"),
-        revision
-    ));
-    assert!(!super::verify_converted_theme(
-        &root,
-        "dusk",
-        &legacy.replace("#102030", "#123456"),
-        revision
-    ));
 }

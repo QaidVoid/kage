@@ -20,13 +20,7 @@ fn compiler(profile: Profile, files: &Files, entry: &str) -> Result<(), stav::Di
 
 #[test]
 fn valid_but_outdated_interfaces_fail_closed() {
-    for profile in [
-        Profile::UserV1,
-        Profile::ProjectV1,
-        Profile::ManagedV1,
-        Profile::DescriptorV1,
-        Profile::ExtensionV1,
-    ] {
+    for profile in [Profile::DescriptorV1, Profile::ExtensionV1] {
         let text = profile.interface().unwrap();
         profile.check_interface(&text).unwrap();
         let stale = text.replace("#! unique-attributes\n", "");
@@ -110,25 +104,11 @@ fn editor_and_host_declarations_agree_on_static_signatures() {
     }
 }
 
-#[test]
-fn settings_and_package_declarations_cannot_stand_in_for_one_another() {
-    let mut files = example(false);
-    for profile in [Profile::UserV1, Profile::ManagedV1, Profile::ProjectV1] {
-        assert!(compiler(profile, &files, "init.stav").is_err());
-        assert!(compiler(profile, &files, "kage.plugin.stav").is_err());
-    }
-    files[1].1 = "ui = { mouse = true }\n".to_owned();
-    compiler(Profile::UserV1, &files, "init.stav").unwrap();
-    assert!(compiler(Profile::ExtensionV1, &files, "init.stav").is_err());
-    assert!(compiler(Profile::DescriptorV1, &files, "init.stav").is_err());
-}
-
 #[cfg(target_os = "linux")]
 mod metadata {
     use std::fs;
 
     use super::*;
-    use crate::typed_input::{CommandIds, Input, check_inputs};
 
     const OWNER: &str = "local-review";
 
@@ -300,34 +280,6 @@ tags = ["review"]
             files[0].1 = files[0].1.replace(old, new);
             assert_eq!(read(&files).err().unwrap().code(), code, "{new}");
         }
-    }
-
-    #[test]
-    fn exporting_a_command_symbol_does_not_extend_its_settings_role() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        fs::create_dir(root.join(".kage")).unwrap();
-        let binding = r#"keybindings = { bindings = { "r" = "local-review.summarize" } }"#;
-        let mut files = example(false);
-        files[1] = ("kage.config.stav", binding.to_owned());
-        compiler(Profile::UserV1, &files, "kage.config.stav").unwrap();
-        compiler(Profile::ProjectV1, &files, "kage.config.stav").unwrap();
-        assert!(compiler(Profile::ManagedV1, &files, "kage.config.stav").is_err());
-        for path in ["kage.config.stav", ".kage/kage.config.stav"] {
-            fs::write(root.join(path), binding).unwrap();
-        }
-        let ids = CommandIds {
-            user: &["local-review.summarize"],
-            project: &["native.scroll"],
-        };
-        let input = |role, schema| Input { root, role, schema };
-        check_inputs(&[input(Role::User, settings::USER)], ids).unwrap();
-        let project = check_inputs(&[input(Role::Project, settings::PROJECT)], ids);
-        assert_eq!(project.err().unwrap().code(), "command-not-approved");
-        let managed = format!("schema = 1\n{binding}");
-        fs::write(root.join("kage.managed.stav"), managed).unwrap();
-        let managed = check_inputs(&[input(Role::Managed, settings::MANAGED)], ids);
-        assert_eq!(managed.err().unwrap().code(), "check");
     }
 
     #[test]

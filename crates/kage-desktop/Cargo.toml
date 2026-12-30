@@ -51,8 +51,6 @@ serde = { version = "1", features = ["derive"] }
 web-time = "1"
 # Local wall-clock labels.
 chrono = "0.4"
-# The config.toml preview the settings forms show.
-toml = "1"
 icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 

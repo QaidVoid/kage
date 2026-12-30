@@ -6,7 +6,7 @@ use std::path::Path;
 
 use stav::{Host, ImportRoot, MemoryLoader, RootSpec, Source};
 
-use super::{InputError, Role, settings};
+use super::{InputError, Role};
 
 pub(super) const DESCRIPTOR: &str = r#"# The package name and version belong to stav.pkg.stav.
 ## Capabilities are requests, never grants.
@@ -246,16 +246,10 @@ struct Root {
 "#;
 
 /// Host-selected schema identity, independent of the Stav interface format.
-/// Settings cannot choose their own role. The descriptor names the API for
+/// The descriptor names the API for
 /// the fixed extension entry, not a runtime or a source path.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Profile {
-    /// Authored settings with checked command references.
-    UserV1,
-    /// Data-only host-managed settings.
-    ManagedV1,
-    /// Data-only project settings with restricted native actions.
-    ProjectV1,
     /// Data-only Kage metadata of a package, without its name and version.
     DescriptorV1,
     /// Command and finish event signatures for the fixed init.stav entry.
@@ -275,9 +269,6 @@ impl Profile {
     /// and read by the pinned compiler.
     pub fn interface(self) -> Result<String, InputError> {
         let (role, schema, label) = match self {
-            Self::UserV1 => (Role::User, settings::USER, "# Kage user/v1\n"),
-            Self::ManagedV1 => (Role::Managed, settings::MANAGED, "# Kage managed/v1\n"),
-            Self::ProjectV1 => (Role::Project, settings::PROJECT, "# Kage project/v1\n"),
             Self::DescriptorV1 => (Role::Descriptor, DESCRIPTOR, "# Kage descriptor/v1\n"),
             Self::ExtensionV1 => (
                 Role::Extension {
@@ -361,7 +352,7 @@ pub(super) fn host(
         });
     }
     let mut spec = RootSpec::new("Root", vec![root.join(entry)], vec![ImportRoot::new(root)]);
-    if matches!(role, Role::Managed | Role::Composition { .. }) {
+    if matches!(role, Role::Composition { .. }) {
         spec.editions = stav::Edition::FIRST..=stav::Edition::FIRST;
     }
     spec.unique_attributes = true;

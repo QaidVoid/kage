@@ -15,10 +15,6 @@ use super::{Config, CustomProviderModel, ProvidersConfig};
 use crate::options::OptionStore;
 
 mod fields;
-#[cfg(target_os = "linux")]
-pub mod migration;
-
-pub mod project;
 
 #[cfg(test)]
 mod tests;
@@ -359,18 +355,6 @@ impl Environment {
     }
 }
 
-/// Check whether sparse managed fields have a supported native shape.
-/// This does not validate policy or resolve the result against other layers.
-///
-/// # Errors
-///
-/// Rejects unsupported field names, types and structures.
-pub fn check_managed_shape(fields: &Fields) -> Result<(), Error> {
-    fields
-        .iter()
-        .try_for_each(|(key, value)| fields::check_shape(Origin::Managed, key, value))
-}
-
 /// A copy of `fields` with the keys the section and shape whitelist
 /// refuses removed, so a reader of real files composes the rest instead
 /// of failing, together with the dotted paths of everything dropped
@@ -443,52 +427,6 @@ impl Layers {
         builtin: &[&str],
         overridable: &[&str],
     ) -> Result<Resolved, Error> {
-        self.compose(project, environment, builtin, overridable)
-            .map(|(resolved, _)| resolved)
-    }
-
-    /// Resolve a checked managed update, also validating newly persisted values
-    /// that would otherwise be hidden by the selected project or environment.
-    /// Use the preceding managed fields in the same native sparse representation.
-    /// Unchanged and removed fields retain their ordinary precedence.
-    /// Returns the effective configuration and, when an override was
-    /// omitted, the additional resolution for checking dependent bindings.
-    ///
-    /// # Errors
-    ///
-    /// Rejects failures of ordinary resolution and invalid new managed values
-    /// revealed when their higher overrides are omitted from a validation pass.
-    pub fn resolve_managed_update(
-        &self,
-        previous_managed: &Fields,
-        environment: &Environment,
-        builtin: &[&str],
-        overridable: &[&str],
-    ) -> Result<(Resolved, Option<Resolved>), Error> {
-        let resolved = self.resolve(environment, builtin, overridable)?;
-        if previous_managed == &self.managed {
-            return Ok((resolved, None));
-        }
-        let mut project = self.filtered_project.clone();
-        let mut env = Environment(environment.0.clone());
-        let project_shadows =
-            reveal_managed_changes(&mut project, Some(previous_managed), &self.managed);
-        let env_shadows = reveal_managed_changes(&mut env.0, Some(previous_managed), &self.managed);
-        let revealed = if project_shadows || env_shadows {
-            Some(self.compose(&project, &env, builtin, overridable)?.0)
-        } else {
-            None
-        };
-        Ok((resolved, revealed))
-    }
-
-    fn compose(
-        &self,
-        project: &Fields,
-        environment: &Environment,
-        builtin: &[&str],
-        overridable: &[&str],
-    ) -> Result<(Resolved, Option<Config>), Error> {
         let env = &environment.0;
         let layers = [
             (Origin::User, &self.user),
@@ -564,15 +502,12 @@ impl Layers {
             }
         }
         origins.realign_model_sets(&effective.providers);
-        Ok((
-            Resolved {
-                user_model,
-                origins,
-                env_changes: !env.is_empty() && without.as_ref() != Some(&effective),
-                config: effective,
-            },
-            without,
-        ))
+        Ok(Resolved {
+            user_model,
+            origins,
+            env_changes: !env.is_empty() && without.as_ref() != Some(&effective),
+            config: effective,
+        })
     }
 }
 
@@ -600,30 +535,6 @@ fn file_site(file: Option<&LayerFile>, path: &[String]) -> Site {
         path: file.path.to_string_lossy().into_owned(),
         line,
     }
-}
-
-fn reveal_managed_changes(
-    higher: &mut Fields,
-    previous: Option<&Fields>,
-    proposed: &Fields,
-) -> bool {
-    let mut revealed = false;
-    higher.retain(|name, upper| {
-        let Some(next) = proposed.get(name) else {
-            return true;
-        };
-        let prior = previous.and_then(|fields| fields.get(name));
-        if prior == Some(next) {
-            return true;
-        }
-        if let (Value::Object(upper), Value::Object(next)) = (upper, next) {
-            revealed |= reveal_managed_changes(upper, prior.and_then(Value::as_object), next);
-            return true;
-        }
-        revealed = true;
-        false
-    });
-    revealed
 }
 
 fn plugins<'a>(fields: &'a Fields, key: &str) -> Option<&'a Vec<Value>> {

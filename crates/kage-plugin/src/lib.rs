@@ -2,7 +2,6 @@
 //! state they share with the host.
 
 pub mod api;
-pub(crate) mod capabilities;
 
 /// Checks that `name` is a capability `plugins.capabilities` may
 /// grant.

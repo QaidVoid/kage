@@ -71,12 +71,11 @@ fn typed_config_resolves_nested_modules_and_checked_command_ids() {
 }
 
 #[test]
-fn four_data_roles_are_independent_and_cannot_import_or_execute() {
+fn data_roles_are_independent_and_cannot_import_or_execute() {
     let dir = fixture();
     let root = dir.path();
     write(root, "stav.pkg.stav", PACKAGE);
     for (role, path) in [
-        (Role::Managed, "kage.managed.stav"),
         (Role::Project, ".kage/kage.config.stav"),
         (Role::Theme("blue"), "themes/blue.theme.stav"),
         (Role::Theme("deep.blue"), "themes/deep.blue.theme.stav"),
@@ -118,7 +117,6 @@ fn earlier_file_names_never_supply_a_role() {
     write(root, "stav.pkg.stav", PACKAGE);
     for role in [
         Role::User,
-        Role::Managed,
         Role::Project,
         Role::Theme("blue"),
         Role::Descriptor,

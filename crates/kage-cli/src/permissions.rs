@@ -453,16 +453,6 @@ impl PermissionGate {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn configured_verdict_fixture(
-        &self,
-        name: &str,
-        input: &serde_json::Value,
-    ) -> Option<PermissionAction> {
-        self.canonical(name)
-            .map(|name| self.configured_action(&name, input).0)
-    }
-
     /// What the configured rules say about a call of `name` on `input`.
     fn configured_action(&self, name: &str, input: &serde_json::Value) -> (PermissionAction, Rule) {
         let rules = lock(&self.rules);
@@ -639,39 +629,6 @@ impl Hooks for PermissionGate {
 }
 
 impl PermissionGate {
-    /// Process an answer against the inspection captured before the prompt.
-    /// A failed save grants only the current session. Refresh shared rules
-    /// after publication unless another decision has already changed them.
-    #[cfg(target_os = "linux")]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "managed approvals await host selection")
-    )]
-    fn check_managed_call(
-        &self,
-        id: &ToolCallId,
-        name: &str,
-        input: &serde_json::Value,
-        inspection: &kage_plugin::typed_input::settings::managed::writer::Inspection<'_>,
-    ) -> Option<ToolOutput> {
-        let rules = lock(&self.rules).clone();
-        self.check_call(id, name, input, |tool, grant| {
-            let server = self.mcp_server_of_call(tool, input);
-            match inspection.save_always(tool, server.as_deref(), grant, &rules) {
-                Ok(saved) => {
-                    let mut current = lock(&self.rules);
-                    if *current == rules {
-                        *current = saved;
-                    }
-                }
-                Err(error) => lock(&self.sink).log(
-                    LogLevel::Warn,
-                    &format!("Permission granted for this session only. Could not save: {error}"),
-                ),
-            }
-        })
-    }
-
     fn check_call(
         &self,
         id: &ToolCallId,
@@ -910,9 +867,6 @@ mod tests {
     use kage_loop::NoopHooks;
 
     use super::*;
-
-    #[cfg(target_os = "linux")]
-    mod managed;
 
     struct Ask {
         tool: String,

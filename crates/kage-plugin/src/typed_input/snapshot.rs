@@ -10,7 +10,6 @@ use super::api;
 use super::linux::{Reader, Stamp};
 #[cfg(not(target_os = "linux"))]
 use super::portable::{Reader, Stamp};
-use super::settings::{self, session_group};
 use super::syntax::{self, CHAIN, FILE_BYTES, FILES, TOTAL_BYTES};
 use super::{CheckedInput, CommandIds, Input, InputError, Role};
 
@@ -54,13 +53,6 @@ struct Snapshot<'a> {
     identity: (u64, u64),
     entry: PathBuf,
     files: BTreeMap<PathBuf, Captured>,
-    project_group: Result<bool, usize>,
-}
-
-/// Managed documents have no imports. Staged siblings use the final name
-/// so the checked revision must match a fresh read after publication.
-pub(super) fn managed_revision(identity: (u64, u64), text: &str) -> [u8; 32] {
-    source_revision(identity, [(b"kage.managed.stav".as_slice(), text)])
 }
 
 /// Frame each path and its bytes under the selected directory identity.
@@ -87,22 +79,9 @@ impl<'a> Snapshot<'a> {
         budget: &mut Budget,
         project_root: Option<(u64, u64)>,
     ) -> Result<Self, InputError> {
-        Self::capture_entry(input, number, budget, project_root, None)
-    }
-
-    fn capture_entry(
-        input: &'a Input<'a>,
-        number: usize,
-        budget: &mut Budget,
-        project_root: Option<(u64, u64)>,
-        managed_entry: Option<&Path>,
-    ) -> Result<Self, InputError> {
         let error = |code| InputError::new(code, number, 0, 0);
         let entry = match input.role {
             Role::User => PathBuf::from("kage.config.stav"),
-            Role::Managed => managed_entry
-                .unwrap_or(Path::new("kage.managed.stav"))
-                .to_owned(),
             Role::Project => PathBuf::from(".kage/kage.config.stav"),
             Role::Composition { project } => {
                 if project {
@@ -132,7 +111,6 @@ impl<'a> Snapshot<'a> {
             identity,
             entry: entry.clone(),
             files: BTreeMap::new(),
-            project_group: Ok(false),
         };
         let metadata: &[&str] = match input.role {
             Role::Descriptor => &[MANIFEST],
@@ -196,32 +174,16 @@ impl<'a> Snapshot<'a> {
         budget.bytes += text.len();
         budget.files += 1;
         let file = budget.files;
-        if role == Role::Managed && self.input.schema == settings::MANAGED {
-            syntax::version(&text, 1, None).map_err(|e| match e {
-                super::data_document::Error::Newer => at("newer-document"),
-                super::data_document::Error::Invalid(d) => {
-                    InputError::from_stav(self.number, "invalid-document", &d, |_| file)
+        let edges = syntax::imports(role, stack.is_empty(), path, &text, &mut budget.tokens)
+            .map_err(|(code, offset)| {
+                let error = InputError::new(code, self.number, file, offset);
+                if !role.package() {
+                    return error;
                 }
-                _ => at("invalid-document"),
+                let parsed = stav::parse(&text);
+                let problem = parsed.diagnostics.first().map(|d| d.message.as_str());
+                error.at_source(path, &text, offset, problem.unwrap_or(code))
             })?;
-        }
-        let edges = syntax::imports(
-            role,
-            stack.is_empty(),
-            path,
-            &text,
-            &mut budget.tokens,
-            &mut self.project_group,
-        )
-        .map_err(|(code, offset)| {
-            let error = InputError::new(code, self.number, file, offset);
-            if !role.package() {
-                return error;
-            }
-            let parsed = stav::parse(&text);
-            let problem = parsed.diagnostics.first().map(|d| d.message.as_str());
-            error.at_source(path, &text, offset, problem.unwrap_or(code))
-        })?;
         self.files.insert(
             path.to_owned(),
             Captured {
@@ -247,9 +209,6 @@ impl<'a> Snapshot<'a> {
     }
 
     fn revision(&self) -> [u8; 32] {
-        if self.input.role == Role::Managed {
-            return managed_revision(self.identity, &self.files[&self.entry].text);
-        }
         source_revision(
             self.identity,
             self.files.iter().map(|(path, captured)| {
@@ -279,23 +238,12 @@ impl<'a> Snapshot<'a> {
         &self,
         command_ids: CommandIds<'_>,
         decoded_remaining: &mut usize,
-        project_report: Option<&mut bool>,
     ) -> Result<CheckedInput, InputError> {
         let revision = self.approved_revision()?;
         if self.input.role.package() {
             self.manifest(decoded_remaining)?;
         }
-        let (value, _) = self.document(
-            self.input,
-            &self.entry,
-            command_ids,
-            decoded_remaining,
-            project_report,
-        )?;
-        if self.input.role == Role::Managed && self.input.schema == settings::MANAGED {
-            settings::managed::canonical(&self.files[&self.entry].text, &value)
-                .map_err(|_| InputError::unlocated("managed-format", self.number))?;
-        }
+        let (value, _) = self.document(self.input, &self.entry, command_ids, decoded_remaining)?;
         Ok(CheckedInput { value, revision })
     }
 
@@ -380,7 +328,6 @@ impl<'a> Snapshot<'a> {
         entry: &Path,
         command_ids: CommandIds<'_>,
         decoded_remaining: &mut usize,
-        project_report: Option<&mut bool>,
     ) -> Result<(Value, stav::Checked), InputError> {
         let schema = input.schema;
         syntax::check_schema(schema, input.role.extension())
@@ -393,18 +340,7 @@ impl<'a> Snapshot<'a> {
             .fold(MemoryLoader::new(), |loader, (path, item)| {
                 loader.with_file(root.join(path), item.text.clone())
             });
-        let (host, mut spec) = api::host(input.role, schema, loader, root, entry);
-        if let Some(report) = project_report.filter(|_| input.role == Role::Project) {
-            *report = self.project_group.map_err(|offset| {
-                InputError::new(
-                    "project-session-group",
-                    self.number,
-                    self.files[&self.entry].file,
-                    offset,
-                )
-            })?;
-            spec.opaque.push(stav::FieldName::new("Root", "sessions"));
-        }
+        let (host, spec) = api::host(input.role, schema, loader, root, entry);
         let file_number = |name: &str| {
             Path::new(name)
                 .strip_prefix(root)
@@ -418,19 +354,10 @@ impl<'a> Snapshot<'a> {
         };
         let checked = stav::check(&host, &spec).map_err(|e| diagnose("check", &e))?;
         let limits = match input.role {
-            Role::User
-            | Role::Managed
-            | Role::Project
-            | Role::Theme(_)
-            | Role::Composition { .. } => data_limits(),
+            Role::User | Role::Project | Role::Theme(_) | Role::Composition { .. } => data_limits(),
             Role::Descriptor | Role::Extension { .. } => limits(),
         };
-        let eval = if spec.opaque.is_empty() {
-            checked.eval(&limits)
-        } else {
-            session_group::safe_values(&checked, &limits)
-        }
-        .map_err(|e| diagnose("eval", &e))?;
+        let eval = checked.eval(&limits).map_err(|e| diagnose("eval", &e))?;
         let value = eval.value();
         let invalid = |code| InputError::unlocated(code, self.number);
         if matches!(input.role, Role::User | Role::Project)
@@ -472,7 +399,7 @@ pub(super) fn check_theme(input: &Input<'_>, text: String) -> Result<CheckedInpu
         return Err(InputError::new("invalid-theme", 0, 0, 0));
     }
     let entry = Path::new("themes").join(format!("{name}.theme.stav"));
-    syntax::imports(input.role, true, &entry, &text, &mut 0, &mut Ok(false))
+    syntax::imports(input.role, true, &entry, &text, &mut 0)
         .map_err(|(code, offset)| InputError::new(code, 0, 1, offset))?;
     let captured = Captured {
         text,
@@ -486,9 +413,8 @@ pub(super) fn check_theme(input: &Input<'_>, text: String) -> Result<CheckedInpu
         identity: (0, 0),
         entry: entry.clone(),
         files: BTreeMap::from([(entry, captured)]),
-        project_group: Ok(false),
     };
-    snapshot.evaluate(CommandIds::default(), &mut DATA_DECODED_BYTES.clone(), None)
+    snapshot.evaluate(CommandIds::default(), &mut DATA_DECODED_BYTES.clone())
 }
 
 pub(super) fn read_bounded(input: impl Read, limit: usize) -> Result<Vec<u8>, Failure> {
@@ -501,22 +427,6 @@ pub(super) fn read_bounded(input: impl Read, limit: usize) -> Result<Vec<u8>, Fa
         return Err("byte-limit");
     }
     Ok(body)
-}
-
-pub(super) fn check_generated(text: &str) -> Result<Value, settings::Error> {
-    let root = Path::new("input");
-    let entry = Path::new("kage.managed.stav");
-    syntax::imports(Role::Managed, true, entry, text, &mut 0, &mut Ok(false))
-        .map_err(|_| settings::Error::Managed)?;
-    let loader = MemoryLoader::new().with_file(root.join(entry), text);
-    let (host, spec) = api::host(Role::Managed, settings::MANAGED, loader, root, entry);
-    let checked = stav::check(&host, &spec).map_err(|_| settings::Error::Managed)?;
-    let eval = checked
-        .eval(&data_limits())
-        .map_err(|_| settings::Error::Managed)?;
-    let mut remaining = DATA_DECODED_BYTES;
-    check_value(eval.value(), &mut remaining).map_err(|_| settings::Error::Managed)?;
-    Ok(eval.value().clone())
 }
 
 /// Evaluator limits for descriptors and extension code.
@@ -616,33 +526,13 @@ fn check_at_barrier(
     project_root: Option<(u64, u64)>,
     after_capture: impl FnOnce(),
 ) -> Result<Vec<CheckedInput>, InputError> {
-    check_batch(inputs, command_ids, None, project_root, None, after_capture)
-}
-
-/// Only the settings schema declares an opaque session grouping. Generic
-/// project schemas keep normal checking and evaluation of every field.
-pub(super) fn check_settings(
-    inputs: &[Input<'_>],
-    command_ids: CommandIds<'_>,
-    ignored: &mut bool,
-) -> Result<Vec<CheckedInput>, InputError> {
-    check_batch(inputs, command_ids, Some(ignored), None, None, || {})
-}
-
-pub(super) fn check_managed_candidate(
-    inputs: &[Input<'_>],
-    command_ids: CommandIds<'_>,
-    entry: &Path,
-) -> Result<Vec<CheckedInput>, InputError> {
-    check_batch(inputs, command_ids, None, None, Some(entry), || {})
+    check_batch(inputs, command_ids, project_root, after_capture)
 }
 
 fn check_batch(
     inputs: &[Input<'_>],
     command_ids: CommandIds<'_>,
-    mut project_report: Option<&mut bool>,
     project_root: Option<(u64, u64)>,
-    managed_entry: Option<&Path>,
     after_capture: impl FnOnce(),
 ) -> Result<Vec<CheckedInput>, InputError> {
     if inputs.len() > ROOTS {
@@ -667,13 +557,7 @@ fn check_batch(
         ) {
             return Err(InputError::new("extension-not-approved", index, 0, 0));
         }
-        snapshots.push(Snapshot::capture_entry(
-            input,
-            index,
-            &mut budget,
-            project_root,
-            managed_entry,
-        )?);
+        snapshots.push(Snapshot::capture(input, index, &mut budget, project_root)?);
     }
     after_capture();
     let captures_package = inputs.iter().any(|input| input.role.package());
@@ -684,13 +568,7 @@ fn check_batch(
     };
     let results = snapshots
         .iter()
-        .map(|snapshot| {
-            snapshot.evaluate(
-                command_ids,
-                &mut decoded_remaining,
-                project_report.as_deref_mut(),
-            )
-        })
+        .map(|snapshot| snapshot.evaluate(command_ids, &mut decoded_remaining))
         .collect::<Result<Vec<_>, _>>()?;
     for snapshot in &snapshots {
         snapshot.verify()?;

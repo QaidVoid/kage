@@ -497,41 +497,11 @@ pub(crate) fn configured_key_env<'a>(
         .unwrap_or_else(|| auth::env_var_for(id))
 }
 
-/// Whether the catalog route can still be chosen when a same-ID custom
-/// route exists. These are selectors only: never read a credential here.
-pub(crate) fn catalog_may_supply(
-    id: &str,
-    selector: Option<&str>,
-    cfg: Option<&kage_core::config::BuiltinProviderOverride>,
-) -> bool {
-    is_compiled_provider(id)
-        && selector.is_none_or(|selector| {
-            if selector.is_empty() {
-                return false;
-            }
-            let catalog = configured_key_env(id, cfg);
-            id == "openai" || !catalog.is_empty() && catalog != selector
-        })
-}
-
 /// A provider native registration can actually compile into a slot.
+#[cfg(test)]
 pub(crate) fn is_compiled_provider(id: &str) -> bool {
     BUILTINS.iter().any(|entry| entry.id == id)
         || compat::COMPAT_PROVIDERS.iter().any(|entry| entry.id == id)
-}
-
-/// The same compiled endpoint used when no override is supplied. `OpenAI`
-/// is deliberately not reduced here: absence also selects the OAuth URL.
-pub(crate) fn compiled_default_base(id: &str) -> Option<&'static str> {
-    match id {
-        "anthropic" => Some(anthropic::DEFAULT_BASE_URL),
-        "google" => Some(gemini::DEFAULT_BASE_URL),
-        "openai" => None,
-        _ => compat::COMPAT_PROVIDERS
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| entry.base_url),
-    }
 }
 
 /// Register every custom provider declared under

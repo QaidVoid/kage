@@ -175,28 +175,6 @@ pub(crate) fn direct_endpoint(cfg: &MediaToolConfig) -> Option<(&str, Option<&st
     ))
 }
 
-/// Config-only registration outcome. Credential availability is unknown
-/// and never queried here.
-pub(crate) fn configured_registration(cfg: &MediaToolConfig, config: &Config) -> Option<bool> {
-    if !cfg.enabled || model(cfg).is_err() || timeout(cfg).is_err() {
-        return Some(false);
-    }
-    if let Some((_, selector)) = direct_endpoint(cfg) {
-        return selector.is_none().then_some(true);
-    }
-    let Some(id) = cfg.provider.as_deref().filter(|id| !id.is_empty()) else {
-        return Some(false);
-    };
-    if let Some(custom) = config.providers.custom.get(id) {
-        return if custom.kind == CustomProviderKind::OpenAi {
-            custom.key_env(id).is_empty().then_some(true)
-        } else {
-            Some(false)
-        };
-    }
-    catalog_media_base(id).err().map(|_| false)
-}
-
 /// The endpoint `cfg` names: its own `base_url`, with `headers` and the
 /// key in `api_key_env` or saved under the tool's name, or else the
 /// base URL, key and headers kage reaches `provider` with.

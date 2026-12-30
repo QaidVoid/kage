@@ -1,8 +1,6 @@
 use super::*;
 use kage_acp::acp::services::negotiate;
-use kage_core::config::composition::Environment;
 use kage_plugin::registry::PackageDeclarations;
-use kage_plugin::typed_input::settings::managed::writer::Writer;
 use serde_json::{from_value, json};
 use std::os::unix::fs::PermissionsExt;
 
@@ -139,55 +137,6 @@ fn save_checks_storage_and_concurrent_edits_without_returning_keys() {
         std::fs::read_to_string(&path).unwrap(),
         "private-malformed-file"
     );
-}
-
-#[test]
-fn edits_use_a_registered_path_on_the_inspected_settings_only() {
-    let dir = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
-        .unwrap();
-    let root = dir.path();
-    let env = Environment::default();
-    let writer = Writer {
-        root,
-        project: None,
-        environment: &env,
-        commands: kage_plugin::typed_input::CommandIds::default(),
-        builtin: &[],
-        overridable: &[],
-    };
-    let inspection = writer.inspect().unwrap();
-    let option = super::super::lookup("mouse").unwrap();
-    let mut peer = Peer::new(current());
-    peer.attach(SessionId::new(), 1).unwrap();
-    let request = |scope| Edit {
-        scope,
-        path: vec!["ui".into(), "mouse".into()],
-        value: json!(false),
-    };
-    let stale = peer.issue(Review::Option(&inspection, option)).unwrap();
-    let scope = peer.issue(Review::Option(&inspection, option)).unwrap();
-    assert_eq!(peer.edit(request(stale)), Err(STALE));
-    let mut wrong = request(scope);
-    wrong.path = vec!["ui.mouse".into()];
-    assert_eq!(peer.edit(wrong), Err(DENIED));
-    assert!(!root.join("kage.managed.stav").exists());
-    let scope = peer.issue(Review::Option(&inspection, option)).unwrap();
-    let saved = peer.edit(request(scope)).unwrap();
-    assert_eq!(
-        serde_json::to_value(saved).unwrap(),
-        json!({"optionPath":["ui","mouse"],"origin":"managed"})
-    );
-    assert!(root.join("kage.managed.stav").exists());
-    let prior = std::fs::read(root.join("kage.managed.stav")).unwrap();
-    let scope = peer.issue(Review::Option(&inspection, option)).unwrap();
-    assert!(peer.edit(request(scope)).is_err());
-    assert_eq!(
-        std::fs::read(root.join("kage.managed.stav")).unwrap(),
-        prior
-    );
-    assert!(!root.join("kage.config.stav").exists());
 }
 
 #[test]

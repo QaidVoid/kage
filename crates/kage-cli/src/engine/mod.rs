@@ -110,17 +110,6 @@ fn question_available(interactive: bool, child: bool) -> bool {
     interactive && !child
 }
 
-/// Optional tool names that the supported configured root mode registers.
-/// Child, plan, discovered tool and credential decisions stay out.
-pub(crate) fn configured_root_tool(config: &Config, tool: &str) -> Option<bool> {
-    match tool {
-        AGENT_TOOL | SWARM_TOOL => Some(delegation_available(0, config.agents.max_depth)),
-        ASK_USER_QUESTION_TOOL => Some(question_available(true, false)),
-        MAILBOX_TOOL => Some(true),
-        _ => None,
-    }
-}
-
 pub(crate) use edit_image_tool::EDIT_IMAGE_TOOL;
 
 /// Tools built per run into a copy of the session registry rather than

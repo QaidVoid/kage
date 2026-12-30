@@ -1,2 +1,0 @@
-plugins.config.my-lint = "<redacted>"
-  origin: user (<tmp>/config/kage/config.toml:1)

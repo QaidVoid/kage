@@ -392,7 +392,6 @@ fn prepare(
         &snapshot.entry,
         CommandIds::default(),
         &mut remaining,
-        None,
     )?;
     check_handler_domains(&checked, entry.file, &handlers)?;
     let mut registration = Registration {
@@ -481,7 +480,6 @@ fn metadata(
             Path::new(DESCRIPTOR),
             CommandIds::default(),
             remaining,
-            None,
         )
         .map_err(|mut error| {
             if error.code == "eval" && error.locations.iter().any(|location| location.0 == "E0801")
@@ -1192,10 +1190,7 @@ impl Registration {
                     return Err(invalid("declaration-hook"));
                 };
                 let mode = crate::hooks::point_mode(event);
-                let context_gated = matches!(
-                    crate::events::required_capability(event),
-                    Some(crate::capabilities::Capability::Context)
-                );
+                let context_gated = crate::events::carries_context(event);
                 let custom = mode.is_none();
                 let mode = mode.unwrap_or(crate::hooks::HookMode::Observe);
                 let Some(run) = self

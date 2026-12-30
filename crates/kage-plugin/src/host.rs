@@ -28,7 +28,7 @@ use stav::Value;
 use self::tools::PackageTool;
 use crate::api::{LogLevel, SharedHostLog};
 use crate::effects::{self, Arm, Effect, Emit};
-use crate::events::{SessionOpDecision, required_capability};
+use crate::events::{SessionOpDecision, carries_context};
 use crate::hooks::{self, HookEntry, HookMode, HookRegistry, SharedHookRegistry};
 use crate::registry::{ArgKind, ArgSpec, Registry, SharedRegistry, parse_args, serialize_args};
 use crate::session_effects::{self, SessionAction, SessionPerformer, requires_session_write};
@@ -740,7 +740,7 @@ impl Shared {
         if !known {
             return Err(format!("emit: a package cannot fire `{event}`"));
         }
-        if required_capability(event).is_some() {
+        if carries_context(event) {
             self.require(caller, &format!("emit `{event}`"), Capability::Context)?;
         }
         self.enqueue(Event {

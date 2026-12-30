@@ -1,2 +1,0 @@
-struct Plugins { disabled: Option<List<Str>> }
-struct Keys { bindings: Option<Map<Str, CommandId>> }

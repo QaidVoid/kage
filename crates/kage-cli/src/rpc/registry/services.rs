@@ -4,15 +4,9 @@
 
 use std::path::Path;
 
-use kage_acp::acp::OptionSetRequest;
-use kage_acp::acp::services::{
-    Credential, Edit, Handler, Negotiated, Origin, Purpose, SavedOption, Scope, Service,
-};
+use kage_acp::acp::services::{Credential, Handler, Negotiated, Purpose, Scope, Service};
 use kage_core::SessionId;
-use kage_core::config::composition::Origin as Layer;
-use kage_core::options::OptionDef;
 use kage_plugin::typed_input::extension::Registration;
-use kage_plugin::typed_input::settings::managed::writer::Inspection;
 
 use crate::auth::{AuthStore, Credential as Stored};
 
@@ -24,7 +18,6 @@ const DENIED: &str = "This action is unavailable for the selected target.";
 const STORAGE: &str = "The credential could not be stored. Check private storage and retry.";
 
 enum Review<'a> {
-    Option(&'a Inspection<'a>, &'static OptionDef),
     Handler(&'a Registration, &'a str),
     Probe(Purpose, &'a str),
     Save {
@@ -71,7 +64,6 @@ impl<'a> Peer<'a> {
         self.issued = None;
         let session = self.session.ok_or(STALE)?;
         let service = match &review {
-            Review::Option(_, _) => Service::Writer,
             Review::Handler(registration, command) => {
                 if !registration.commands.contains_key(*command) {
                     return Err(DENIED);
@@ -118,34 +110,6 @@ impl<'a> Peer<'a> {
             return Err(STALE);
         }
         self.issued.take().map(|(_, review)| review).ok_or(STALE)
-    }
-
-    fn edit(&mut self, edit: Edit) -> Result<SavedOption, &'static str> {
-        self.services.require(Service::Writer)?;
-        let Review::Option(inspection, def) = self.take(&edit.scope)? else {
-            return Err(DENIED);
-        };
-        if !def.path.split('.').eq(edit.path.iter().map(String::as_str)) {
-            return Err(DENIED);
-        }
-        let req = OptionSetRequest {
-            name: def.name.into(),
-            value: edit.value,
-        };
-        let origin = super::set_managed(inspection, &req).map_err(
-            |_| "Settings were not saved. Refresh and check the value and private storage.",
-        )?;
-        let origin = match origin {
-            Layer::Default => Origin::Default,
-            Layer::User => Origin::User,
-            Layer::Managed => Origin::Managed,
-            Layer::Project => Origin::Project,
-            Layer::Environment => Origin::Environment,
-        };
-        Ok(SavedOption {
-            option_path: edit.path,
-            origin,
-        })
     }
 
     /// Validate identity only. Dispatch still needs live generation and

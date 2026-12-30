@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use figment::Figment;
-use figment::providers::{Env, Format as _, Serialized, Toml};
+use figment::providers::{Env, Serialized};
 use serde::{Deserialize, Serialize};
 
 use crate::event::ModelCost;
@@ -328,18 +328,6 @@ impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         Ok(Figment::from(Serialized::defaults(Self::default()))
             .merge(Serialized::defaults(files::parse(text)?))
-            .extract()?)
-    }
-
-    /// The settings in the `config.toml` text of an older kage, over the
-    /// defaults. Not validated.
-    ///
-    /// # Errors
-    ///
-    /// The text is not TOML, or a value does not fit its setting.
-    pub fn parse_legacy(text: &str) -> Result<Self> {
-        Ok(Figment::from(Serialized::defaults(Self::default()))
-            .merge(Toml::string(text))
             .extract()?)
     }
 

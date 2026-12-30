@@ -36,8 +36,6 @@ use ratatui::style::Color;
 pub use depth::ColorDepth;
 pub use groups::{ROLE_GROUPS, Slot, ThemeGroups, Themes, groups_for};
 pub use terminal::{detect_terminal_background, set_terminal_light, terminal_light};
-#[cfg(target_os = "linux")]
-pub use typed::verify_converted_theme;
 pub use typed::{
     CheckedTheme, ThemeReadError, TypedThemeListing, resolve_typed, scan_typed, user_themes,
 };
@@ -383,20 +381,6 @@ impl Theme {
         Ok(())
     }
 
-    /// Build a theme from a user TOML document: start from the
-    /// bundled `base` (default `"default"`), flip `transparent`, apply
-    /// every `[colors]` override by role, then every `[groups]` spec.
-    ///
-    /// # Errors
-    ///
-    /// Returns a message when the TOML is malformed, a color does not
-    /// parse, a role name is unknown, or a `Kage*` group is unknown.
-    #[cfg(test)]
-    fn from_toml(toml: &str) -> Result<Self, String> {
-        let (base, groups) = groups::parse_theme_file(toml)?;
-        Ok(Self::from_groups(&groups.into_highlights(&base)))
-    }
-
     /// Resolve a theme name to a palette: a bundled name wins;
     /// otherwise `themes_dir/<name>.theme.stav` is loaded.
     ///
@@ -540,59 +524,12 @@ mod tests {
     }
 
     #[test]
-    fn from_toml_overrides_color_on_chosen_base() {
-        let t = Theme::from_toml(
-            r##"
-            base = "kage-dawn"
-            [colors]
-            bg = "#010203"
-            focus_color = "cyan"
-            "##,
-        )
-        .expect("valid theme");
-        assert_eq!(t.bg, Color::Rgb(1, 2, 3));
-        assert_eq!(t.focus_color, Color::Cyan);
-        assert_eq!(t.assistant_rule, Theme::kage_dawn().assistant_rule);
-    }
-
-    #[test]
-    fn from_toml_defaults_base_to_default_dark() {
-        let t = Theme::from_toml("[colors]\nbg = \"#0a0b0c\"").expect("valid");
-        assert_eq!(t.bg, Color::Rgb(10, 11, 12));
-        assert_eq!(t.muted_fg, Theme::default_dark().muted_fg);
-    }
-
-    #[test]
-    fn from_toml_carries_transparent_switch() {
-        let t = Theme::from_toml("transparent = true").expect("valid");
-        assert!(t.transparent);
-        assert!(!Theme::default_dark().transparent);
-    }
-
-    #[test]
     fn role_reads_what_set_role_writes() {
         let mut t = Theme::default();
         t.set_role("muted_fg", Color::Rgb(9, 8, 7)).unwrap();
         assert_eq!(t.role("muted_fg"), Some(Color::Rgb(9, 8, 7)));
         assert_eq!(t.role("tool_error_fg"), Some(t.tool_error_fg));
         assert_eq!(t.role("red"), None);
-    }
-
-    #[test]
-    fn from_toml_rejects_unknown_role() {
-        let err = Theme::from_toml("[colors]\nnope = \"#000000\"").unwrap_err();
-        assert!(err.contains("unknown theme color `nope`"), "{err}");
-    }
-
-    #[test]
-    fn from_toml_rejects_bad_color() {
-        let err = Theme::from_toml("[colors]\nbg = \"not-a-color\"").unwrap_err();
-        assert!(err.contains("invalid color"), "{err}");
-    }
-
-    #[test]
-    fn from_toml_rejects_unknown_top_level_key() {
-        assert!(Theme::from_toml("wat = 1").is_err());
     }
 
     #[test]

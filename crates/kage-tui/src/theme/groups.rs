@@ -300,42 +300,6 @@ impl Theme {
     }
 }
 
-/// A user theme file (`~/.config/kage/themes/<name>.toml`), read when converting one.
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ThemeFile {
-    /// Bundled palette to start from. Defaults to `"default"`.
-    #[serde(default)]
-    base: Option<String>,
-    /// Whole-UI opaque (`false`, default) vs let-terminal-through.
-    #[serde(default)]
-    transparent: Option<bool>,
-    /// `role = "#rrggbb"` overrides under `[colors]`.
-    #[serde(default)]
-    colors: BTreeMap<String, String>,
-    /// Whole group specs or links under `[groups]`, applied after
-    /// `[colors]`. Each entry replaces its group.
-    #[serde(default)]
-    groups: BTreeMap<String, HlSpec>,
-    /// Palette tokens for the desktop and web client under `[gui]`.
-    /// The TUI ignores them.
-    #[serde(default, rename = "gui")]
-    _gui: Option<toml::Table>,
-}
-
-/// Parse a user theme document into its base theme name and groups:
-/// the bundled `base` groups, then `transparent`, then `[colors]` by
-/// role, then `[groups]`.
-pub(super) fn parse_theme_file(toml: &str) -> Result<(String, ThemeGroups), String> {
-    let file: ThemeFile = toml::from_str(toml).map_err(|e| e.to_string())?;
-    compile_palette(
-        file.base.as_deref(),
-        file.transparent,
-        &file.colors,
-        file.groups,
-    )
-}
-
 /// Resolve the terminal fields of an already decoded theme.
 pub(super) fn compile_palette(
     base: Option<&str>,
@@ -469,6 +433,14 @@ mod tests {
         }
     }
 
+    fn user_theme(source: &str) -> Result<ThemeGroups, String> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("user.theme.stav"), source).unwrap();
+        super::super::CheckedTheme::read(dir.path(), "user")
+            .map_err(|error| error.to_string())?
+            .terminal_groups()
+    }
+
     #[test]
     fn alias_table_is_a_bijection_with_the_roles() {
         let roles: BTreeSet<&str> = ROLE_GROUPS.iter().map(|(r, _, _)| *r).collect();
@@ -545,8 +517,7 @@ mod tests {
 
     #[test]
     fn colors_role_uses_its_group_slot() {
-        let (base, groups) = parse_theme_file("[colors]\nselection_fg = \"#010203\"").expect("ok");
-        assert_eq!(base, "default");
+        let groups = user_theme(r##"colors = { selection_fg = "#010203" }"##).expect("ok");
         let spec = &groups.groups["KageSelection"];
         assert_eq!(spec.fg.as_deref(), Some("#010203"));
         assert!(spec.bg.is_some());
@@ -574,8 +545,7 @@ mod tests {
 
     #[test]
     fn user_theme_overrides_an_extra_group() {
-        let (_, groups) =
-            parse_theme_file("[groups]\nKageDiffAdd = { fg = \"#010203\" }").expect("ok");
+        let groups = user_theme(r##"groups = { KageDiffAdd = { fg = "#010203" } }"##).expect("ok");
         let theme = Theme::from_groups(&groups.into_highlights("default"));
         assert_eq!(
             theme.group_style("KageDiffAdd"),
@@ -629,33 +599,29 @@ mod tests {
     }
 
     #[test]
-    fn a_gui_table_is_accepted_and_ignored() {
-        let (_, groups) = parse_theme_file(
-            "[colors]\nbg = \"#010203\"\n[gui]\nbackground = \"#040506\"\nradius = 6\n",
-        )
-        .expect("ok");
-        let theme = Theme::from_groups(&groups.into_highlights("default"));
-        assert_eq!(theme.bg, Color::Rgb(1, 2, 3));
-        assert!(parse_theme_file("gui = 1").is_err());
-        assert!(parse_theme_file("[tui]\nbg = \"#000000\"").is_err());
+    fn an_unknown_role_or_a_bad_color_is_refused() {
+        let err = user_theme(r##"colors = { nope = "#000000" }"##).unwrap_err();
+        assert!(err.contains("unknown theme color `nope`"), "{err}");
+        let err = user_theme(r#"colors = { bg = "not-a-color" }"#).unwrap_err();
+        assert!(err.contains("invalid color"), "{err}");
     }
 
     #[test]
     fn unknown_kage_group_errors() {
-        let err = parse_theme_file("[groups]\nKageNope = { fg = \"red\" }").unwrap_err();
+        let err = user_theme(r#"groups = { KageNope = { fg = "red" } }"#).unwrap_err();
         assert!(err.contains("unknown highlight group `KageNope`"), "{err}");
     }
 
     #[test]
     fn invalid_group_color_or_field_errors() {
-        let err = parse_theme_file("[groups]\nKageMuted = { fg = \"reset\" }").unwrap_err();
+        let err = user_theme(r#"groups = { KageMuted = { fg = "reset" } }"#).unwrap_err();
         assert!(err.contains("group `KageMuted`"), "{err}");
-        assert!(parse_theme_file("[groups]\nKageMuted = { colour = \"red\" }").is_err());
+        assert!(user_theme(r#"groups = { KageMuted = { colour = "red" } }"#).is_err());
     }
 
     #[test]
     fn a_link_to_a_missing_group_fails_naming_the_group() {
-        let err = parse_theme_file("[groups]\nKageApproval = { link = \"KageNope\" }").unwrap_err();
+        let err = user_theme(r#"groups = { KageApproval = { link = "KageNope" } }"#).unwrap_err();
         assert!(
             err.contains("group `KageApproval`") && err.contains("`KageNope`"),
             "{err}"
@@ -664,11 +630,12 @@ mod tests {
 
     #[test]
     fn valid_links_still_parse_including_forward_references() {
-        let (_, groups) = parse_theme_file(
-            "[groups]\n\
-             KageApproval = { link = \"KageWarning\" }\n\
-             Mine = { link = \"Later\" }\n\
-             Later = { fg = \"red\" }",
+        let groups = user_theme(
+            r#"groups = {
+                KageApproval = { link = "KageWarning" }
+                Mine = { link = "Later" }
+                Later = { fg = "red" }
+            }"#,
         )
         .expect("ok");
         assert_eq!(

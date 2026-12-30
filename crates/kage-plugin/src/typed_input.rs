@@ -2,13 +2,9 @@
 
 pub mod api;
 pub mod data_document;
-mod render;
 
 /// Native palette declarations shared by the theme reader and configuration conversion.
 pub const THEME_SCHEMA: &str = include_str!("typed_input/theme.stav");
-#[cfg(target_os = "linux")]
-pub mod inventory;
-pub mod settings;
 
 /// Composition documents: the layered, data-only component selection.
 pub mod composition;
@@ -42,8 +38,6 @@ use stav::Value;
 pub enum Role<'a> {
     /// Authored configuration, with imports confined to its own modules directory.
     User,
-    /// Generated, data-only overrides.
-    Managed,
     /// Data-only settings under the selected project root.
     Project,
     /// A data-only composition document: the authored user layer, or

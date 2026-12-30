@@ -8,7 +8,6 @@
 
 use std::path::PathBuf;
 
-use crate::capabilities::Capability;
 /// Every event name with its dispatch kind and a one-line summary. The single source of truth for runtime
 /// introspection (`:events`) so the catalog cannot drift from what
 /// the host actually fires. Kinds: `notification` (return ignored),
@@ -115,30 +114,30 @@ pub const KNOWN_EVENTS: &[(&str, &str, &str)] = &[
     ("session_before_fork", "veto", "veto/patch a fork point"),
 ];
 
-/// The capability an event requires when its payload carries
+/// Whether an event requires the `context` capability: its payload carries
 /// conversation or prompt text, or when it feeds the prompt: the
 /// transforms, the system-prompt notification, every stream event a
 /// plugin could reassemble a transcript from, the tool events, whose
 /// payloads carry raw tool arguments and full tool outputs, and
 /// `resources_discover`, whose directories can shadow user skills.
 /// Everything else is base surface.
-pub(crate) fn required_capability(event: &str) -> Option<Capability> {
-    match event {
+pub(crate) fn carries_context(event: &str) -> bool {
+    matches!(
+        event,
         "transform_context"
-        | "before_provider_request"
-        | "compact_prepare"
-        | "before_agent_start"
-        | "message_start"
-        | "message_update"
-        | "message_end"
-        | "after_provider_response"
-        | "user"
-        | "tool_call"
-        | "tool_update"
-        | "tool_result"
-        | "resources_discover" => Some(Capability::Context),
-        _ => None,
-    }
+            | "before_provider_request"
+            | "compact_prepare"
+            | "before_agent_start"
+            | "message_start"
+            | "message_update"
+            | "message_end"
+            | "after_provider_response"
+            | "user"
+            | "tool_call"
+            | "tool_update"
+            | "tool_result"
+            | "resources_discover"
+    )
 }
 
 /// Resource directories packages contribute, in load order.

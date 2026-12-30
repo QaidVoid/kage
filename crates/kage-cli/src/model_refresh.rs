@@ -159,7 +159,8 @@ impl Applied {
     /// from them, so a list written in between is applied once more
     /// rather than missed.
     pub(crate) fn now() -> Self {
-        let config = Config::load_default_raw().unwrap_or_default();
+        let mut config = Config::load_default_raw().unwrap_or_default();
+        crate::packages::add_providers(&mut config);
         let mut applied = Self(HashMap::new());
         for source in Source::all(&config) {
             let current = if matches!(source, Source::Catalog) {
@@ -218,7 +219,8 @@ fn run(role: &mut Role, mut applied: Applied) {
         let fetching = loaded
             .as_ref()
             .is_some_and(|config| config.models.auto_refresh);
-        let config = loaded.unwrap_or_default();
+        let mut config = loaded.unwrap_or_default();
+        crate::packages::add_providers(&mut config);
         let interval = Duration::from_secs(
             config
                 .models

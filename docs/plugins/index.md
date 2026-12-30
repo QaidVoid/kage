@@ -407,6 +407,36 @@ A tool declares:
 | `parallel` | whether it may run beside other tools |
 | `replaces` | whether it takes the place of the kage tool with its name. Without it, a tool with a taken name is left out |
 
+## model providers
+
+A package can add a provider whose server speaks the OpenAI, Anthropic
+or Gemini format, by declaring it in `kage.plugin.stav`:
+
+```stav
+capabilities = []
+hosts = ["api.acme.example"]
+env = ["ACME_API_KEY"]
+
+providers = {
+  acme = {
+    base_url = "https://api.acme.example/v1"
+    display_name = "Acme"
+    models = [{ id = "acme-large", context = 200000, max_output = 32000 }]
+  }
+}
+```
+
+The fields are those of a [custom provider](/guide/providers#custom-providers)
+in your settings, and the models are addressed the same way, here as
+`acme/acme-large`. The package has to ask for the servers it names in
+`base_url` and `models_url`, and for the variable that holds the key,
+which is `<ID>_API_KEY` unless `api_key_env` says otherwise. kage sends
+the request and the key itself, so the package never sees either.
+`kage auth login acme` saves a key instead of the variable.
+
+A package cannot take the id of a provider kage knows. A provider of
+your own settings with the same id wins.
+
 ## capabilities
 
 A package asks for capabilities in `kage.plugin.stav`, and loads once

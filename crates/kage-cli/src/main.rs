@@ -664,6 +664,16 @@ pub(crate) struct SessionFlags {
     pub(crate) no_session: bool,
 }
 
+/// The settings a login reads the known providers from.
+fn login_config() -> kage_core::config::Config {
+    let mut config = kage_core::config::Config::load_default().unwrap_or_else(|error| {
+        eprintln!("kage: config: {error}; custom providers unavailable for login");
+        kage_core::config::Config::default()
+    });
+    packages::add_providers(&mut config);
+    config
+}
+
 /// Dispatch a parsed subcommand. Lives outside [`main`] so its body
 /// doesn't push the entry point past clippy's `too_many_lines`
 /// threshold; the print-mode path below still runs from [`main`]
@@ -692,16 +702,7 @@ pub(crate) fn run_subcommand(command: Command, standalone: bool, flags: SessionF
         Command::Fork { id, at } => run_fork(&id, &at),
         Command::Search { query } => run_search(&query),
         Command::Auth { action } => match action {
-            AuthAction::Login { provider } => {
-                let config = match kage_core::config::Config::load_default() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        eprintln!("kage: config: {e}; custom providers unavailable for login");
-                        kage_core::config::Config::default()
-                    }
-                };
-                auth::run_login(provider.as_deref(), &config)
-            }
+            AuthAction::Login { provider } => auth::run_login(provider.as_deref(), &login_config()),
             AuthAction::Logout { provider } => auth::run_logout(&provider),
             AuthAction::List => auth::run_list(),
         },
@@ -815,13 +816,14 @@ fn run_models_refresh(source: Option<&str>, stav: bool) -> ExitCode {
             code = ExitCode::from(1);
         }
     }
-    let config = match kage_core::config::Config::load_default_raw() {
+    let mut config = match kage_core::config::Config::load_default_raw() {
         Ok(config) => config,
         Err(e) => {
             eprintln!("kage: models refresh: {e}");
             return ExitCode::from(1);
         }
     };
+    packages::add_providers(&mut config);
     let store = auth::AuthStore::load().unwrap_or_else(|_| auth::AuthStore::empty());
     for (id, _) in custom_models::listed_providers(&config) {
         match custom_models::refresh(id, &config, &store) {
@@ -851,13 +853,14 @@ fn run_models_fetch(
     models_url: Option<&str>,
     save: bool,
 ) -> ExitCode {
-    let config = match kage_core::config::Config::load_default_raw() {
+    let mut config = match kage_core::config::Config::load_default_raw() {
         Ok(config) => config,
         Err(e) => {
             eprintln!("kage: models fetch: {e}");
             return ExitCode::from(1);
         }
     };
+    packages::add_providers(&mut config);
     let store = crate::auth::AuthStore::load().unwrap_or_else(|_| crate::auth::AuthStore::empty());
     let probe = kage_acp::acp::ProviderProbe {
         id: provider.to_owned(),

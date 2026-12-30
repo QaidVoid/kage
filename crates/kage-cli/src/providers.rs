@@ -194,8 +194,11 @@ pub(crate) fn build_provider_registry_with_log(
     sink: &kage_plugin::SharedHostLog,
 ) -> Result<ProviderRegistry, String> {
     static WARN_REPLACED: std::sync::Once = std::sync::Once::new();
-    let config = kage_core::config::Config::load_default().map_err(|e| e.to_string())?;
+    let mut config = kage_core::config::Config::load_default().map_err(|e| e.to_string())?;
     validate_providers(&config.providers)?;
+    for problem in crate::packages::add_providers(&mut config) {
+        kage_core::sync::lock(sink).log(kage_plugin::LogLevel::Warn, &problem);
+    }
     let mut store = auth::AuthStore::load().unwrap_or_else(|_| auth::AuthStore::empty());
     // A ChatGPT login close to expiry renews before the registry
     // builds, so requests start with a token that lasts. A failed
@@ -583,7 +586,7 @@ fn register_custom_providers(
 
 /// Whether `id` names a provider kage knows from its catalog or its
 /// OpenAI-compatible table.
-fn is_catalog_provider(id: &str) -> bool {
+pub(crate) fn is_catalog_provider(id: &str) -> bool {
     kage_provider::catalog::provider(id).is_some()
         || compat::COMPAT_PROVIDERS.iter().any(|entry| entry.id == id)
 }

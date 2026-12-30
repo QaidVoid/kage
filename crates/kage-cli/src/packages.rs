@@ -1,9 +1,10 @@
 //! Finds the packages of a project and the commands they build on.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use kage_core::config::PluginsConfig;
+use kage_core::config::{Config, PluginsConfig, ProvidersConfig};
 use kage_core::sync::lock;
 use kage_plugin::registry::{ArgKind, ArgSpec, BuiltinCommand, Registry};
 use kage_plugin::{Capability, LogLevel, PackageSource, PluginRuntime, SharedHostLog};
@@ -36,6 +37,50 @@ pub(crate) fn sources(
             }
         })
         .collect()
+}
+
+/// Add the model providers of the loaded packages to those `config`
+/// declares. A provider of the user keeps its id. Returns what is wrong
+/// with the ones left out.
+pub(crate) fn add_providers(config: &mut Config) -> Vec<String> {
+    let Ok(dir) = crate::plugins_dir() else {
+        return Vec::new();
+    };
+    let sources = sources(&dir, &config.plugins, &kage_plugin::default_host_log());
+    merge_providers(config, &sources)
+}
+
+fn merge_providers(config: &mut Config, sources: &[PackageSource]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mine: BTreeSet<String> = config.providers.custom.keys().cloned().collect();
+    for source in sources {
+        for (id, provider) in kage_plugin::host::providers(source) {
+            if mine.contains(&id) {
+                continue;
+            }
+            let alone = ProvidersConfig {
+                custom: [(id.clone(), provider.clone())].into(),
+                ..ProvidersConfig::default()
+            };
+            let taken = crate::providers::is_catalog_provider(&id)
+                || config.providers.custom.contains_key(&id);
+            let problem = if taken {
+                Some("the id is taken".to_owned())
+            } else {
+                crate::providers::validate_providers(&alone).err()
+            };
+            match problem {
+                Some(problem) => problems.push(format!(
+                    "package `{}`: provider `{id}`: {problem}",
+                    source.name
+                )),
+                None => {
+                    config.providers.custom.insert(id, provider);
+                }
+            }
+        }
+    }
+    problems
 }
 
 /// The runtime of a run without a shared host, or `None` when no
@@ -132,4 +177,51 @@ fn builtin_commands() -> Vec<BuiltinCommand> {
         walk("", spec, &mut out);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_package_provider_yields_to_mine_and_takes_no_known_id() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("acme");
+        std::fs::create_dir(&dir).unwrap();
+        let provider = "{ base_url = \"https://acme.example/v1\", api_key_env = \"\", \
+                        models = [{ id = \"m\" }] }";
+        for (file, text) in [
+            (
+                "stav.pkg.stav",
+                "name = \"acme\"\nversion = \"0.1.0\"\n".to_owned(),
+            ),
+            ("init.stav", String::new()),
+            (
+                "kage.plugin.stav",
+                format!(
+                    "descriptor_version = 1\napi = 1\ncapabilities = []\nhosts = [\"acme.example\"]\n\
+                     providers = {{ fresh = {provider}, mine = {provider}, deepseek = {provider} }}\n"
+                ),
+            ),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let source = PackageSource {
+            name: "acme".to_owned(),
+            dir,
+            grants: vec![Capability::Net("acme.example".to_owned())],
+        };
+        assert_eq!(kage_plugin::host::providers(&source).len(), 3);
+        let mut config: Config = serde_json::from_value(serde_json::json!({
+            "providers": { "custom": { "mine": { "base_url": "http://localhost:1" } } }
+        }))
+        .unwrap();
+        let problems = merge_providers(&mut config, &[source]);
+        let custom = &config.providers.custom;
+        assert_eq!(custom["fresh"].base_url, "https://acme.example/v1");
+        assert_eq!(custom["mine"].base_url, "http://localhost:1");
+        assert!(!custom.contains_key("deepseek"));
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("deepseek"), "{problems:?}");
+    }
 }

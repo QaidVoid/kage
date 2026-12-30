@@ -396,7 +396,8 @@ fn check_auth() -> Check {
     // permission or shell tables are what is broken, and through the
     // same provider-key list `auth list` and the `providers` row use,
     // so a custom env key counts everywhere or nowhere.
-    let config = Config::load_default_raw().unwrap_or_default();
+    let mut config = Config::load_default_raw().unwrap_or_default();
+    crate::packages::add_providers(&mut config);
     Check {
         name: "auth",
         status: Status::Ok,
@@ -561,7 +562,8 @@ fn probe_writable(dir: &Path) -> Result<(), String> {
 fn check_providers() -> Check {
     // Raw on purpose: the credentials row must render even when the
     // permission or shell tables are what is broken.
-    let config = Config::load_default_raw().unwrap_or_default();
+    let mut config = Config::load_default_raw().unwrap_or_default();
+    crate::packages::add_providers(&mut config);
     let store = AuthStore::load().unwrap_or_else(|_| AuthStore::empty());
     providers_check(&config, &store)
 }

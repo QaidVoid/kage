@@ -19,6 +19,7 @@ use super::{
 use crate::host::tools::{self, ToolDecl};
 use crate::package::check_name;
 use kage_core::Risk;
+use kage_core::config::CustomProviderConfig;
 
 const DESCRIPTOR_VERSION: i64 = 1;
 
@@ -509,12 +510,56 @@ fn metadata(
         .version
         .parse()
         .map_err(|_| invalid("package-version"))?;
+    let requests = requests(&descriptor)?;
     let metadata = Descriptor {
         owner: name,
         version,
-        requests: requests(&descriptor)?,
+        providers: providers(&descriptor, &requests)?,
+        requests,
     };
     Ok((metadata, descriptor.clone()))
+}
+
+/// The providers of `descriptor`, which send requests and a key only
+/// where `requests` says.
+fn providers(
+    descriptor: &Value,
+    requests: &BTreeSet<Capability>,
+) -> Result<BTreeMap<String, CustomProviderConfig>, InputError> {
+    let refused = |hint| {
+        let mut failure = invalid("declaration-provider");
+        failure.hint = Some(hint);
+        failure
+    };
+    let Some(Value::Map(entries)) = descriptor.get("providers") else {
+        return Ok(BTreeMap::new());
+    };
+    let mut providers = BTreeMap::new();
+    for (id, provider) in entries {
+        let provider: CustomProviderConfig =
+            serde_json::from_value(kage_core::data::json(provider)).map_err(|_| {
+                refused(
+                    "A provider is of kind openai, anthropic or gemini, and its models use the \
+                     names of providers.custom in the settings.",
+                )
+            })?;
+        for url in [Some(&provider.base_url), provider.models_url.as_ref()] {
+            let Some(url) = url else { continue };
+            let host = url::Url::parse(url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .ok_or_else(|| refused("The URLs of a provider are web addresses."))?;
+            if !requests.contains(&Capability::Net(host)) {
+                return Err(refused("List the servers of a provider in hosts."));
+            }
+        }
+        let key = provider.key_env(id);
+        if !key.is_empty() && !requests.contains(&Capability::Env(key)) {
+            return Err(refused("List the api_key_env of a provider in env."));
+        }
+        providers.insert(id.clone(), provider);
+    }
+    Ok(providers)
 }
 
 fn requests(descriptor: &Value) -> Result<BTreeSet<Capability>, InputError> {

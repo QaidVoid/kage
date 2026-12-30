@@ -1,9 +1,10 @@
 //! Versioned Stav interfaces. All profiles use the Stav config
 //! language. A successful editor check is not an approval or a registration.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use kage_core::config::CustomProviderConfig;
 use stav::{Host, ImportRoot, MemoryLoader, RootSpec, Source};
 
 use super::{InputError, Role};
@@ -121,6 +122,38 @@ struct ToolMeta {
     parallel: Bool = false
     replaces: Bool = false
 }
+# One model of a declared provider, as `providers.custom` in the user's
+# settings describes it.
+struct ModelCost { input: Float, output: Float, cache_read: Option<Float>, cache_write: Option<Float> }
+struct ModelMeta {
+    id: Str
+    name: Option<Str>
+    context: Option<Int>
+    max_output: Option<Int>
+    reasoning: Option<Bool>
+    efforts: Option<List<Str>>
+    input: Option<List<Str>>
+    produces: Option<List<Str>>
+    interleaved: Option<Str>
+    cost: Option<ModelCost>
+}
+# One model provider. The kind is openai, anthropic or gemini, the wire
+# format its server speaks. `hosts` has to list the servers of its URLs,
+# and `env` the variable of its key, which is `<ID>_API_KEY` when not
+# given and none when empty.
+struct ProviderMeta {
+    kind: Str = "openai"
+    base_url: Str
+    display_name: Option<Str>
+    api_key_env: Option<Str>
+    models_url: Option<Str>
+    headers: Map<Str, Str> = {}
+    models: List<ModelMeta> = []
+    tool_use: Bool = true
+    thinking: Bool = false
+    caching: Bool = false
+    input_includes_cache: Bool = false
+}
 ## `hosts` lists the servers `http` may reach, where `*` is any server,
 ## `env` the variables `read_env` may read, and `programs` what `run` may
 ## start. The user grants each entry on its own.
@@ -137,6 +170,7 @@ struct Root {
     homepage: Option<Str>
     repository: Option<Str>
     tags: List<Str> = []
+    providers: Map<Str, ProviderMeta> = {}
     commands: Map<Str, CommandMeta> = {}
     keybindings: List<KeyBinding> = []
     hooks: Map<Str, HookMeta> = {}
@@ -593,6 +627,8 @@ pub struct Descriptor {
     pub version: semver::Version,
     /// Requested capabilities. The descriptor cannot grant them.
     pub requests: BTreeSet<Capability>,
+    /// The model providers it declares, by id.
+    pub providers: BTreeMap<String, CustomProviderConfig>,
 }
 
 impl Descriptor {

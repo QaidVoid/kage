@@ -991,3 +991,33 @@ fn more(text: Str, reply: FileReply) -> List<CompleteEffect> = [
     assert_eq!(offered("see #"), [("#12".to_owned(), hash)]);
     assert_eq!(offered("see"), [("old".to_owned(), None)]);
 }
+
+#[test]
+fn a_provider_needs_a_grant_for_its_server_and_its_key() {
+    let grants = [
+        Capability::Net("api.acme.example".to_owned()),
+        Capability::Env("ACME_API_KEY".to_owned()),
+    ];
+    let acme = r#"providers = { acme = {
+        kind = "anthropic", base_url = "https://api.acme.example/v1",
+        models = [{ id = "large", context = 1000, cost = { input = 1.0, output = 2.0 } }],
+    } }"#;
+    let project = Project::new()
+        .package("full", &grants, acme, "", "")
+        .package("keyless", &grants[..1], acme, "", "");
+    let [full, keyless] = &project.sources[..] else {
+        panic!("two packages");
+    };
+    let declared = providers(full);
+    let model = &declared["acme"].models[0];
+    assert_eq!((model.id.as_str(), model.context), ("large", Some(1000)));
+    assert!(providers(keyless).is_empty());
+    let error = check(keyless).unwrap_err();
+    assert!(error.contains("api_key_env"), "{error}");
+    let ungranted = PackageSource {
+        name: full.name.clone(),
+        dir: full.dir.clone(),
+        grants: Vec::new(),
+    };
+    assert!(providers(&ungranted).is_empty());
+}

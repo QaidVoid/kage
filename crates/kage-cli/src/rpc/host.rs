@@ -512,9 +512,10 @@ impl Host {
         let _ = thread::Builder::new()
             .name("kage-fetch-models".to_owned())
             .spawn(move || {
-                let Ok(config) = Config::load_default_raw() else {
+                let Ok(mut config) = Config::load_default_raw() else {
                     return;
                 };
+                crate::packages::add_providers(&mut config);
                 if crate::custom_models::fetch_missing(&config)
                     && let Some(host) = host.upgrade()
                 {

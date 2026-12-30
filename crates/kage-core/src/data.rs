@@ -128,7 +128,8 @@ pub(crate) fn line_column(text: &str, offset: usize) -> (usize, usize) {
 }
 
 /// `value` as JSON. A field that is not set is left out.
-pub(crate) fn json(value: &Value) -> Json {
+#[must_use]
+pub fn json(value: &Value) -> Json {
     match value {
         Value::Bool(v) => (*v).into(),
         Value::Str(v) => v.as_str().into(),

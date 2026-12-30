@@ -699,10 +699,11 @@ pub fn run_list() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let config = kage_core::config::Config::load_default().unwrap_or_else(|e| {
+    let mut config = kage_core::config::Config::load_default().unwrap_or_else(|e| {
         eprintln!("kage: config: {e}; custom providers are not listed");
         kage_core::config::Config::default()
     });
+    crate::packages::add_providers(&mut config);
     let mut keys = provider_keys(&config);
     keys.extend(media_tool_keys(&config, &store));
     let _ = write_list(&mut io::stdout().lock(), &keys, &store, Utc::now());

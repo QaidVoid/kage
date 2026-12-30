@@ -1,29 +1,39 @@
-//! Declarative skill loader for `SKILL.md` files.
-//!
-//! Skills are markdown files with a YAML-subset frontmatter that get
-//! injected into the system prompt by default and can be invoked from the
-//! slash palette as `/skill:<name>`. They give users a way to
-//! extend kage with reusable instructions.
-//!
-//! Directory layout:
+//! Skills: reusable instructions that reach the model through the system
+//! prompt and that you can invoke as `/<name>`.
 //!
 //! ```text
-//! ~/.config/kage/skills/<name>/SKILL.md
-//! ./.kage/skills/<name>/SKILL.md
-//! ./.agents/skills/<name>/SKILL.md
+//! ~/.config/kage/skills/<name>/<name>.skill.stav
+//! ./.kage/skills/<name>/<name>.skill.stav
+//! ./.agents/skills/<name>/<name>.skill.stav
 //! ```
 //!
-//! The parent directory name is the canonical skill name; the
-//! frontmatter's `name` field must match it (or be omitted, in which case
-//! the parent directory name is used). This catches typos between the
-//! filename and the frontmatter.
+//! The directory name is the skill's name. The fields are `description`,
+//! `instructions` and `disable_model_invocation`.
+//!
+//! A `SKILL.md` in the same directory loads too, so skills written for
+//! other tools work. There the body holds the instructions, and the
+//! frontmatter's `name` must match the directory or be left out.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// A loaded SKILL.md file.
+/// What the name of a Stav skill file ends with.
+const STAV_SUFFIX: &str = ".skill.stav";
+
+/// The name of a Markdown skill file.
+const MARKDOWN_FILE: &str = "SKILL.md";
+
+const SCHEMA: &str = "
+struct Root {
+  description: Str = \"\"
+  instructions: Str
+  disable_model_invocation: Bool = false
+}
+";
+
+/// A loaded skill.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skill {
     /// Canonical name. Equal to the parent directory name.
@@ -31,7 +41,7 @@ pub struct Skill {
     /// Human-readable description shown in the slash palette and in the
     /// system prompt header.
     pub description: String,
-    /// Markdown body (everything after the frontmatter).
+    /// The instructions, as Markdown.
     pub body: String,
     /// Whether to hide this skill from the slash palette. The body still
     /// gets injected into the system prompt context.
@@ -71,9 +81,23 @@ pub enum SkillError {
     },
 }
 
-/// Walk a `skills/` directory and load every `<name>/SKILL.md` underneath
-/// it. Returns a list of per-skill results so callers can surface
-/// individual failures without aborting the whole load.
+/// The files of the skill directory `dir` that define its skill: a Stav
+/// file, a `SKILL.md`, or both.
+#[must_use]
+pub fn skill_files(dir: &Path) -> Vec<PathBuf> {
+    let stav = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| dir.join(format!("{name}{STAV_SUFFIX}")));
+    stav.into_iter()
+        .chain([dir.join(MARKDOWN_FILE)])
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// Walk a `skills/` directory and load the skill of every directory
+/// underneath it. Returns a list of per-skill results so callers can
+/// surface individual failures without aborting the whole load.
 ///
 /// Missing or non-directory inputs return an empty Vec without error;
 /// this lets callers blindly try both user and project paths.
@@ -84,30 +108,66 @@ pub fn load_skills_dir(dir: &Path) -> Vec<Result<Skill, SkillError>> {
     };
     let mut out = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
+        match skill_files(&entry.path()).as_slice() {
+            [] => {}
+            [file] => out.push(load_skill_file(file)),
+            [stav, markdown, ..] => {
+                out.push(load_skill_file(stav));
+                out.push(Err(SkillError::Invalid {
+                    path: markdown.clone(),
+                    message: format!("{} defines the same skill", stav.display()),
+                }));
+            }
         }
-        let skill_md = path.join("SKILL.md");
-        if !skill_md.is_file() {
-            continue;
-        }
-        out.push(load_skill_file(&skill_md));
     }
     out
 }
 
-/// Read and validate one `SKILL.md` file. The skill's canonical name is
-/// taken from the parent directory; the frontmatter `name` field, if
-/// present, must match.
+/// Whether the definition file at `path` is Stav rather than Markdown.
+pub(crate) fn is_stav(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "stav")
+}
+
+/// The name a definition file has: what comes before `suffix`, or before
+/// the Markdown extension, which matches in any case. `None` for every
+/// other file.
+pub(crate) fn stem<'a>(path: &'a Path, suffix: &str) -> Option<&'a str> {
+    let name = path.file_name()?.to_str()?;
+    if let Some(stem) = name.strip_suffix(suffix) {
+        return Some(stem);
+    }
+    let (stem, ext) = name.rsplit_once('.')?;
+    ext.eq_ignore_ascii_case("md").then_some(stem)
+}
+
+/// The definition files directly under `dir`, sorted. A Markdown file
+/// carries the Stav file of the same name, when there is one.
+pub(crate) fn definition_files(dir: &Path, suffix: &str) -> Vec<(PathBuf, Option<PathBuf>)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| stem(path, suffix).is_some() && path.is_file())
+        .collect();
+    paths.sort();
+    let twin = |path: &PathBuf| {
+        let stav = paths.iter().find(|other| {
+            *other != path && is_stav(other) && stem(other, suffix) == stem(path, suffix)
+        });
+        (path.clone(), stav.cloned())
+    };
+    paths.iter().map(twin).collect()
+}
+
+/// Read and validate one skill file. The skill's canonical name is taken
+/// from the parent directory; the frontmatter `name` field of a
+/// `SKILL.md`, if present, must match.
 pub fn load_skill_file(path: &Path) -> Result<Skill, SkillError> {
     let raw = fs::read_to_string(path).map_err(|source| SkillError::Io {
         path: path.to_path_buf(),
         source,
-    })?;
-    let (front, body) = split_frontmatter(&raw).map_err(|message| SkillError::Frontmatter {
-        path: path.to_path_buf(),
-        message,
     })?;
     let dir_name = path
         .parent()
@@ -122,21 +182,15 @@ pub fn load_skill_file(path: &Path) -> Result<Skill, SkillError> {
         path: path.to_path_buf(),
         message,
     })?;
-    if let Some(declared) = front.get("name")
-        && declared != &dir_name
-    {
-        return Err(SkillError::Invalid {
+    let file = if is_stav(path) {
+        crate::data::read(SCHEMA, &raw).map_err(|message| SkillError::Invalid {
             path: path.to_path_buf(),
-            message: format!(
-                "frontmatter name {declared:?} disagrees with directory name {dir_name:?}",
-            ),
-        });
-    }
-    let description = front
-        .get("description")
-        .map_or("", String::as_str)
-        .trim()
-        .to_owned();
+            message,
+        })?
+    } else {
+        from_markdown(path, &dir_name, &raw)?
+    };
+    let description = file.description.trim().to_owned();
     if description.len() > MAX_DESCRIPTION_LEN {
         return Err(SkillError::Invalid {
             path: path.to_path_buf(),
@@ -146,15 +200,44 @@ pub fn load_skill_file(path: &Path) -> Result<Skill, SkillError> {
             ),
         });
     }
-    let disable_model_invocation = front
-        .get("disable_model_invocation")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     Ok(Skill {
         name: dir_name,
         description,
-        body: body.trim_end().to_owned(),
-        disable_model_invocation,
+        body: file.instructions.trim_end().to_owned(),
+        disable_model_invocation: file.disable_model_invocation,
         path: path.to_path_buf(),
+    })
+}
+
+/// A skill file before its values are checked.
+#[derive(Deserialize)]
+struct SkillFile {
+    description: String,
+    instructions: String,
+    disable_model_invocation: bool,
+}
+
+fn from_markdown(path: &Path, dir_name: &str, raw: &str) -> Result<SkillFile, SkillError> {
+    let (front, body) = split_frontmatter(raw).map_err(|message| SkillError::Frontmatter {
+        path: path.to_path_buf(),
+        message,
+    })?;
+    if let Some(declared) = front.get("name")
+        && declared != dir_name
+    {
+        return Err(SkillError::Invalid {
+            path: path.to_path_buf(),
+            message: format!(
+                "frontmatter name {declared:?} disagrees with directory name {dir_name:?}",
+            ),
+        });
+    }
+    Ok(SkillFile {
+        description: front.get("description").cloned().unwrap_or_default(),
+        instructions: body.to_owned(),
+        disable_model_invocation: front
+            .get("disable_model_invocation")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true")),
     })
 }
 
@@ -543,5 +626,31 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(err.to_string().contains("description is"));
+    }
+
+    #[test]
+    fn a_stav_skill_wins_over_the_skill_md_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("review");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("review.skill.stav"),
+            "description = \"Reviews.\"\ninstructions = \"\"\"\n  Look for bugs.\n  \"\"\"\n",
+        )
+        .unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "Older text.\n").unwrap();
+
+        let loaded = load_skills_dir(dir.path());
+        let skill = loaded[0].as_ref().unwrap();
+        assert_eq!(
+            (
+                skill.name.as_str(),
+                skill.description.as_str(),
+                skill.body.as_str()
+            ),
+            ("review", "Reviews.", "Look for bugs.")
+        );
+        let error = loaded[1].as_ref().unwrap_err().to_string();
+        assert!(error.contains("SKILL.md") && error.contains("review.skill.stav"));
     }
 }

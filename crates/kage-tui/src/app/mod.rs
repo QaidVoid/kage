@@ -569,6 +569,7 @@ impl App {
         out.extend(self.plugin_command_specs.iter().copied());
         out.extend(self.mcp_command_specs.iter().copied());
         out.extend(self.skill_specs.iter().copied());
+        out.extend(self.template_specs.iter().copied());
         out
     }
 }
@@ -837,6 +838,10 @@ pub struct App {
     /// Synthetic `CommandSpec` entries for [`Self::skills`], leaked
     /// like the plugin ones so completion mixes them with builtins.
     skill_specs: Vec<&'static CommandSpec>,
+    /// Prompt templates invocable as `/name args`.
+    templates: Vec<kage_core::Template>,
+    /// Synthetic `CommandSpec` entries for [`Self::templates`].
+    template_specs: Vec<&'static CommandSpec>,
     /// Keymap table shared with the plugin runtime, which fills it
     /// from the defaults and `kage.config.stav`.
     /// Keys resolve against it after the modal layers and before the

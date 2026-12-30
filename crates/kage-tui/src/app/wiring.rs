@@ -47,6 +47,8 @@ impl App {
             mcp_command_specs: Vec::new(),
             skills: Vec::new(),
             skill_specs: Vec::new(),
+            templates: Vec::new(),
+            template_specs: Vec::new(),
             keymap: kage_plugin::SharedKeymap::default(),
             sequencer: Sequencer::new(Duration::from_secs(1)),
             plugin_status_cache: Vec::new(),
@@ -337,27 +339,29 @@ impl App {
             .skills
             .iter()
             .map(|skill| {
-                let name: &'static str = Box::leak(skill.name.clone().into_boxed_str());
-                let description: &'static str =
-                    Box::leak(skill.description.clone().into_boxed_str());
-                let args: &'static [ArgSpec] = Box::leak(
-                    vec![ArgSpec::Rest {
-                        name: "args",
-                        optional: true,
-                        hint: "words for the skill to act on",
-                    }]
-                    .into_boxed_slice(),
-                );
-                &*Box::leak(Box::new(CommandSpec {
-                    name,
-                    aliases: &[],
-                    description,
-                    category: CommandCategory::Both,
-                    args,
-                    subcommands: &[],
-                }))
+                prompt_spec(
+                    &skill.name,
+                    &skill.description,
+                    "words for the skill to act on",
+                )
             })
             .collect();
+    }
+
+    /// Register the prompt templates invocable as slash commands. A
+    /// command of any other kind with the same name wins.
+    pub fn set_templates(&mut self, templates: Vec<kage_core::Template>) {
+        self.template_specs = templates
+            .iter()
+            .map(|template| {
+                prompt_spec(
+                    &template.name,
+                    &template.description,
+                    &template.argument_hint,
+                )
+            })
+            .collect();
+        self.templates = templates;
     }
 
     /// Return the previously-leaked spec for `cmd` when an equal
@@ -771,4 +775,21 @@ impl App {
             self.notify("login cancelled");
         }
     }
+}
+
+/// A command that sends a prompt, leaked like the plugin ones.
+fn prompt_spec(name: &str, description: &str, hint: &str) -> &'static CommandSpec {
+    let leak = |text: &str| -> &'static str { Box::leak(text.to_owned().into_boxed_str()) };
+    Box::leak(Box::new(CommandSpec {
+        name: leak(name),
+        aliases: &[],
+        description: leak(description),
+        category: CommandCategory::Both,
+        args: Box::leak(Box::new([ArgSpec::Rest {
+            name: "args",
+            optional: true,
+            hint: leak(hint),
+        }])),
+        subcommands: &[],
+    }))
 }

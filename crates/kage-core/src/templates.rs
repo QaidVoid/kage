@@ -1,17 +1,17 @@
-//! Prompt-template loader and renderer.
+//! Prompt templates: text you send as `/<name>`, with your arguments
+//! filled in. They never reach the system prompt.
 //!
-//! Templates are markdown files with YAML-subset frontmatter living at
-//! `~/.config/kage/templates/<name>.md` or `./.kage/templates/<name>.md`.
-//! Unlike skills they are NOT injected into the system prompt; they are
-//! summoned as `/<name>` and their rendered body
-//! becomes the next user message.
+//! ```text
+//! ~/.config/kage/templates/<name>.template.stav
+//! ./.kage/templates/<name>.template.stav
+//! ```
 //!
-//! Frontmatter keys:
-//! * `name` (optional) - canonical name, must match the filename stem
-//! * `description` (optional) - shown in completion
-//! * `argument-hint` (optional) - free text shown next to the name
+//! The fields are `description`, `argument_hint` and `prompt`. Markdown
+//! files load too: there the body is the prompt, and the frontmatter may
+//! hold `name` (which must match the file), `description` and
+//! `argument-hint`.
 //!
-//! Body placeholders:
+//! Prompt placeholders:
 //! * `$1`, `$2`, ... positional, 1-indexed
 //! * `$@` and `$ARGUMENTS` - all args joined by single space
 //! * `${@:N:L}` - bash-style slice: starting at index `N`, up to `L` args
@@ -23,6 +23,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+/// What the name of a Stav template file ends with.
+const STAV_SUFFIX: &str = ".template.stav";
+
+const SCHEMA: &str = "
+struct Root {
+  description: Str = \"\"
+  argument_hint: Str = \"\"
+  prompt: Str
+}
+";
 
 /// A loaded prompt template.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,79 +81,84 @@ pub enum TemplateError {
     },
 }
 
-/// Walk a `templates/` directory and load every markdown file in it.
-/// The extension matches case-insensitively, so `Review.MD` loads too.
+/// The name the template file at `path` defines, or `None` when it is
+/// not a template file.
 #[must_use]
-pub fn load_templates_dir(dir: &Path) -> Vec<Result<Template, TemplateError>> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        {
-            continue;
-        }
-        if !path.is_file() {
-            continue;
-        }
-        out.push(load_template_file(&path));
-    }
-    out
+pub fn defined_name(path: &Path) -> Option<&str> {
+    crate::skills::stem(path, STAV_SUFFIX)
 }
 
-/// Read and validate one `<name>.md` template.
+/// Load every template file directly under `dir`, one result per file. A
+/// missing directory is empty. A Markdown file whose name a Stav file
+/// also defines is an error.
+#[must_use]
+pub fn load_templates_dir(dir: &Path) -> Vec<Result<Template, TemplateError>> {
+    crate::skills::definition_files(dir, STAV_SUFFIX)
+        .into_iter()
+        .map(|(path, stav)| match stav {
+            Some(stav) => Err(TemplateError::Invalid {
+                path,
+                message: format!("{} defines the same template", stav.display()),
+            }),
+            None => load_template_file(&path),
+        })
+        .collect()
+}
+
+/// A template file before its values are checked.
+#[derive(Deserialize)]
+struct TemplateFile {
+    description: String,
+    argument_hint: String,
+    prompt: String,
+}
+
+/// Read and validate one template file.
 pub fn load_template_file(path: &Path) -> Result<Template, TemplateError> {
+    let invalid = |message: String| TemplateError::Invalid {
+        path: path.to_path_buf(),
+        message,
+    };
     let raw = fs::read_to_string(path).map_err(|source| TemplateError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    let (front, body) = crate::skills::split_frontmatter_pub(&raw).map_err(|message| {
+    let name = defined_name(path).ok_or_else(|| invalid("not a template file".to_owned()))?;
+    crate::skills::validate_name_pub(name).map_err(invalid)?;
+    let file = if crate::skills::is_stav(path) {
+        crate::data::read(SCHEMA, &raw).map_err(invalid)?
+    } else {
+        from_markdown(path, name, &raw)?
+    };
+    Ok(Template {
+        name: name.to_owned(),
+        description: file.description.trim().to_owned(),
+        argument_hint: file.argument_hint.trim().to_owned(),
+        body: file.prompt,
+        path: path.to_path_buf(),
+    })
+}
+
+fn from_markdown(path: &Path, name: &str, raw: &str) -> Result<TemplateFile, TemplateError> {
+    let (front, body) = crate::skills::split_frontmatter_pub(raw).map_err(|message| {
         TemplateError::Frontmatter {
             path: path.to_path_buf(),
             message,
         }
     })?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| TemplateError::Invalid {
-            path: path.to_path_buf(),
-            message: "template filename has no stem".to_owned(),
-        })?
-        .to_owned();
-    crate::skills::validate_name_pub(&stem).map_err(|message| TemplateError::Invalid {
-        path: path.to_path_buf(),
-        message,
-    })?;
     if let Some(declared) = front.get("name")
-        && declared != &stem
+        && declared != name
     {
         return Err(TemplateError::Invalid {
             path: path.to_path_buf(),
-            message: format!("frontmatter name {declared:?} disagrees with filename stem {stem:?}"),
+            message: format!("frontmatter name {declared:?} disagrees with filename stem {name:?}"),
         });
     }
-    let description = front
-        .get("description")
-        .map_or("", String::as_str)
-        .trim()
-        .to_owned();
-    let argument_hint = front
-        .get("argument-hint")
-        .map_or("", String::as_str)
-        .trim()
-        .to_owned();
-    Ok(Template {
-        name: stem,
-        description,
-        argument_hint,
-        body: body.to_owned(),
-        path: path.to_path_buf(),
+    let text = |key: &str| front.get(key).cloned().unwrap_or_default();
+    Ok(TemplateFile {
+        description: text("description"),
+        argument_hint: text("argument-hint"),
+        prompt: body.to_owned(),
     })
 }
 

@@ -521,7 +521,7 @@ you later clone under it, not just the projects there today.
 
 A `trust.parts` entry trusts only the named parts under a directory.
 The parts are `instructions` (`.kage/AGENTS.md` and `.agents/AGENTS.md`), `agents` (the
-project agent files), `skills` (the project skills), and one per gated
+project agent files), `skills` (the project skills and templates), and one per gated
 table: `mcp`, `permissions`, `tools`, `shell` and `plugins`. Every
 other part still prompts as usual, and an unknown part name is a
 config error. A directory covered by several entries gets the union of
@@ -799,12 +799,12 @@ endpoints, and per-provider overrides (base URL, headers, key env var).
 | `~/.config/kage/kage.config.stav`        | user config                                                    |
 | `~/.config/kage/kage.managed.stav`  | the settings kage saved for you |
 | `<workdir>/.kage/kage.config.stav`       | project-local config overlay                                   |
-| `~/.config/kage/agents/`            | agent definition `.md` files ([agents](/guide/agents))         |
+| `~/.config/kage/agents/`            | `<name>.agent.stav` files ([agents](/guide/agents))            |
 | `<workdir>/.kage/agents/`           | project agent definitions, loaded once the project is trusted  |
 | `~/.config/kage/themes/`            | user themes, `<name>.theme.stav` ([themes](/guide/themes))     |
 | `~/.config/kage/plugins/`           | plugin packages and `kura.lock.stav` ([plugins](/plugins/))    |
-| `~/.config/kage/skills/`            | `SKILL.md` skill directories                                   |
-| `~/.config/kage/templates/`         | prompt template `.md` files                                    |
+| `~/.config/kage/skills/`            | one directory per skill ([skills](#skills-and-templates))      |
+| `~/.config/kage/templates/`         | `<name>.template.stav` files                                   |
 | `~/.local/share/kage/sessions/`     | append-only session JSONL files, one directory per project     |
 | `~/.local/share/kage/auth.json`     | saved provider credentials (`0600`)                            |
 | `~/.local/share/kage/mcp-auth.json` | OAuth tokens for remote MCP servers (`0600`)                   |
@@ -870,17 +870,43 @@ before starting the old binary. Do not restore over running old binaries.
 
 ## skills and templates
 
-A skill is a directory with a `SKILL.md` (YAML frontmatter `name`,
-`description`, optional `disable_model_invocation`) whose body is
-injected into the system prompt so the agent always sees it. Each
-skill is also a slash command: `/name arguments` sends the body as
-your prompt with the arguments appended, so invoking one is a normal
-message the model answers with the skill applied. Pass
-`disable_model_invocation: true` to keep the `/name` command out;
-the body still reaches the system prompt.
+A skill is a directory `skills/<name>/` with a `<name>.skill.stav`:
 
-A prompt template is a single `.md` file (frontmatter `name`,
-`description`, `argument-hint`) whose body becomes a user message
-with positional substitution. `$1`, `$2` and so on are single
-arguments, `$@` or `$ARGUMENTS` is all of them joined, and `${@:N:L}`
-is a bash-style slice. Drop files in the directories above.
+```stav
+description = "Reviews a change for bugs."
+instructions = """
+  Read every changed file in full before you judge it. Report only
+  problems you can show with an input that goes wrong.
+  """
+```
+
+The instructions are part of the system prompt, so the agent always sees
+them. Each skill is also a slash command: `/name arguments` sends the
+instructions as your prompt with the arguments appended, so invoking one
+is a normal message the model answers with the skill applied. Set
+`disable_model_invocation = true` to keep the `/name` command out. The
+instructions still reach the system prompt.
+
+A prompt template is a file `templates/<name>.template.stav`. In the TUI,
+`/name arguments` sends its prompt with the arguments filled in, and the
+model sees nothing of it until then:
+
+```stav
+description = "Explain a file"
+argument_hint = "<path>"
+prompt = "Explain what $1 does and who calls it."
+```
+
+`$1`, `$2` and so on are single arguments, `$@` or `$ARGUMENTS` is all of
+them joined, and `$$` is a plain dollar sign. `${@:N:L}` is a bash-style
+slice of the arguments.
+
+Your templates are in `~/.config/kage/templates/`, and a project's are in
+`.kage/templates/`. Project templates load once you trust the project's
+skills.
+
+Skills and templates written for other tools load as well: a `SKILL.md`
+in the skill's directory, with `name`, `description` and
+`disable_model_invocation` as YAML frontmatter, and a `<name>.md`
+template with `name`, `description` and `argument-hint`. When a Stav file
+defines the same name, kage uses it and reports the Markdown one.

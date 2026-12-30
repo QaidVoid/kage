@@ -524,9 +524,8 @@ pub(crate) fn retain_trusted(table: &mut Fields, standing: &StandingTrust) {
     });
 }
 
-/// Relative path to full text of each markdown file directly under the
-/// project agent directory. The extension matches case-insensitively,
-/// in lockstep with the loader. Every candidate is fingerprinted by
+/// Relative path to full text of each agent file directly under the
+/// project agent directories. Every candidate is fingerprinted by
 /// path: a same-named file the loader rejects still waits for trust
 /// like the earlier definition it shadows.
 fn agent_files(workdir: &Path) -> serde_json::Map<String, Value> {
@@ -544,22 +543,24 @@ fn agent_files(workdir: &Path) -> serde_json::Map<String, Value> {
     out
 }
 
-/// Every markdown file directly under a project agent directory.
+/// Every agent file directly under a project agent directory.
 fn agent_paths(workdir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for dir in crate::agents::project_dirs(workdir) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        paths.extend(entries.flatten().map(|entry| entry.path()).filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        }));
+        paths.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| crate::agents::defined_name(path).is_some()),
+        );
     }
     paths
 }
 
-/// Relative path to full SKILL.md text of each project skill. Every
+/// Relative path to full text of each project skill and template. Every
 /// candidate is fingerprinted by path, for the same reason as
 /// [`agent_files`].
 fn skill_files(workdir: &Path) -> serde_json::Map<String, Value> {
@@ -577,7 +578,8 @@ fn skill_files(workdir: &Path) -> serde_json::Map<String, Value> {
     out
 }
 
-/// Every project skill's `SKILL.md` under either skills home.
+/// Every file that defines a project skill, under either skills home, or
+/// a project prompt template.
 fn skill_paths(workdir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for dir in [
@@ -591,8 +593,15 @@ fn skill_paths(workdir: &Path) -> Vec<PathBuf> {
             entries
                 .flatten()
                 .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-                .map(|path| path.join("SKILL.md")),
+                .flat_map(|path| crate::skills::skill_files(&path)),
+        );
+    }
+    if let Ok(entries) = std::fs::read_dir(workdir.join(".kage").join(TEMPLATES)) {
+        paths.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| crate::templates::defined_name(path).is_some()),
         );
     }
     paths
@@ -861,6 +870,9 @@ fn generic_pairs(key: &str, value: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The project directory that holds prompt templates, under `.kage`.
+const TEMPLATES: &str = "templates";
+
 /// Every project file of `kind`, as its relative key and its display
 /// name, used to turn a version 1 record's name keys into path keys.
 fn project_file_keys(workdir: &Path, kind: &str) -> Vec<(String, String)> {
@@ -878,16 +890,22 @@ fn project_file_keys(workdir: &Path, kind: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The display name of a project file from its relative key: the file
-/// stem for an agent, the directory name for a skill.
+/// The display name of a project file from its relative key: the name an
+/// agent or a template file defines, or the directory of a skill.
 fn project_file_name(kind: &str, path: &str) -> String {
     let path = Path::new(path);
-    let name = match kind {
-        "agents" => path.file_stem(),
-        _ => path.parent().and_then(Path::file_name),
-    };
-    name.map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    if kind == "agents" {
+        return crate::agents::defined_name(path)
+            .unwrap_or_default()
+            .to_owned();
+    }
+    let directory = path.parent().and_then(Path::file_name).unwrap_or_default();
+    if directory == TEMPLATES
+        && let Some(name) = crate::templates::defined_name(path)
+    {
+        return name.to_owned();
+    }
+    directory.to_string_lossy().into_owned()
 }
 
 /// One prompt line per project tool setting. Names and values are
@@ -1483,6 +1501,35 @@ mod tests {
                 assert_eq!(summary.instructions, [format!("{home}/AGENTS.md")]);
                 std::fs::remove_file(path).map_err(io)?;
             }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn stav_agents_skills_and_templates_wait_for_trust() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            let project = setup(jail, "")?;
+            std::fs::remove_file(Config::project_path(&project)).map_err(io)?;
+            let kage = project.join(".kage");
+            let files = [
+                "agents/scout.agent.stav",
+                "skills/helper/helper.skill.stav",
+                "templates/explain.template.stav",
+            ];
+            for file in files {
+                let path = kage.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).map_err(io)?;
+                std::fs::write(path, "prompt = \"Go.\"\n").map_err(io)?;
+            }
+            let summary = untrusted_project(&project).expect("the files wait for trust");
+            assert_eq!(summary.agents, ["scout"]);
+            assert_eq!(summary.skills, ["helper", "explain"]);
+
+            trust_project(&project, &summary).map_err(|e| e.to_string())?;
+            assert!(untrusted_project(&project).is_none());
+            std::fs::write(kage.join(files[2]), "prompt = \"Stop.\"\n").map_err(io)?;
+            assert!(untrusted_project(&project).is_some());
             Ok(())
         });
     }

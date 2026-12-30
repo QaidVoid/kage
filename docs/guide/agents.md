@@ -289,54 +289,61 @@ or a trusted project replaces a built-in.
 
 ## writing an agent
 
-An agent definition is a markdown file with frontmatter. kage loads
-every `*.md` file directly under these directories:
+An agent definition is a file named `<name>.agent.stav`. kage loads
+every one directly under these directories:
 
 | Directory | Scope |
 | --- | --- |
 | `~/.config/kage/agents/` | your agents, in every project |
 | `<workdir>/.kage/agents/` | the project's agents, once you trust the project (see [project agents and trust](#project-agents-and-trust)) |
 
-The file stem is the agent's name. It uses lowercase letters, digits
+What comes before `.agent.stav` is the agent's name. It uses lowercase letters, digits
 and single hyphens, at most 64 characters, like a skill name. The
 built-ins load first, then your files, then the project's files, and a
 later definition replaces an earlier one of the same name.
 
-```markdown
----
-description: Reviews a diff for bugs and missing tests. Give it the change to review.
-tools: read, grep, find, ls, shell
-model: anthropic/claude-sonnet-4-6
-thinking: high
----
-You review code changes. Read the files involved, run the tests that
-cover them, and reply with a list of concrete problems, most severe
-first. Do not edit files.
+```stav
+description = "Reviews a diff for bugs and missing tests. Give it the change to review."
+tools = ["read", "grep", "find", "ls", "shell"]
+model = "anthropic/claude-sonnet-4-6"
+thinking = "high"
+prompt = """
+  You review code changes. Read the files involved, run the tests that
+  cover them, and reply with a list of concrete problems, most severe
+  first. Do not edit files.
+  """
 ```
 
-Saved as `~/.config/kage/agents/reviewer.md`, this defines the agent
-`reviewer`. The model reads every agent's name and description in the
-`agent` tool's description and picks one by it.
+Saved as `~/.config/kage/agents/reviewer.agent.stav`, this defines the
+agent `reviewer`. The model reads every agent's name and description in
+the `agent` tool's description and picks one by it.
 
 | Key | Required | Value |
 | --- | --- | --- |
 | `description` | yes | What the agent is for, at most 1024 characters. The model picks agents by it, so say when to use this one and what to give it. |
-| `tools` | no | A comma list of tool names. Without it the agent gets every tool its parent has. With it, the agent may start agents, swarms or send messages only when the list names `agent`, `swarm` or `send_message`. A listed name that matches no tool of the parent shows a warning when the agent starts. |
+| `prompt` | yes | The agent's role text. |
+| `tools` | no | A list of tool names. Without it the agent gets every tool its parent has. With it, the agent may start agents, swarms or send messages only when the list names `agent`, `swarm` or `send_message`. A listed name that matches no tool of the parent shows a warning when the agent starts. |
 | `model` | no | The model, as `provider/model`, or `inherit` (the default) for the parent's current model. A model that is not available fails the agent's run. An `agent` or `swarm` call's `model` overrides this. |
 | `thinking` | no | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, or `inherit` (the default) for the parent's current level. The level is fitted to the agent's model like the main session's. A call's `thinking` overrides this. |
-| `max_turns` | no | Turns with tool calls one run may take, a positive integer. `maxTurns` works too. Without it, `agent_max_turns` applies (see [limits](#limits)). |
-| `timeout` | no | How long one run may take: seconds (`90`), or a number with `s`, `m` or `h` (`90s`, `10m`, `1h`). Without it, `agent_timeout` applies. |
+| `max_turns` | no | Turns with tool calls one run may take, a positive integer. Without it, `agent_max_turns` applies (see [limits](#limits)). |
+| `timeout` | no | How long one run may take, as text: seconds (`"90"`), or a number with `s`, `m` or `h` (`90s`, `10m`, `1h`). Without it, `agent_timeout` applies. |
 | `isolation` | no | `none` (the default) or `worktree`, which gives the agent a checkout of its own (see [worktree agents](#worktree-agents)). |
-| `name` | no | Must equal the file stem when present. |
 
-The frontmatter takes one `key: value` per line. A value may be
-wrapped in double quotes, and lines starting with `#` are comments.
-Unknown keys are ignored, so agent files written for other tools load,
-and their extra keys do nothing.
+A misspelled key is an error, so an agent never runs with a setting that
+quietly did nothing.
 
-The body is the agent's role text. The agent's system prompt is the
-body plus an environment block with the working directory, the OS,
-the shell, the date and the model. Skills are not listed there.
+The agent's system prompt is its `prompt` plus an environment block with
+the working directory, the OS, the shell, the date and the model. Skills
+are not listed there.
+
+### agents from other tools
+
+A Markdown file `<name>.md` in the same directories loads too, so agents
+written for other tools work. Its frontmatter takes the keys above as
+`key: value` lines, with `tools` as a comma list, and the body is the
+prompt. `maxTurns` works for `max_turns`, a `name` must equal the file
+stem, and unknown keys are ignored. When a Stav file defines the same
+name in the same directory, kage uses it and reports the Markdown one.
 
 The `agent` tool itself is not a name for `tools`. An agent can start
 agents of its own whenever the depth limit allows it (see
@@ -399,7 +406,7 @@ with the risky tables of the project's `.kage/kage.config.stav` (see
 
 When the TUI starts in a project with untrusted agents, the prompt
 lists each one, such as `project agent reviewer
-(.kage/agents/reviewer.md)`, next to any risky config settings.
+(.kage/agents/reviewer.agent.stav)`, next to any risky config settings.
 Answering yes trusts all of them. Any other answer starts kage without
 the project's agents and without those settings. Print mode and
 `kage rpc` print one warning that names the skipped agents. Run

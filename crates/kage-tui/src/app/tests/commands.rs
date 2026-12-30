@@ -1153,3 +1153,20 @@ fn rewind_command_requests_the_prompt_list() {
     );
     assert_eq!(rx.try_recv(), Ok(RunRequest::ListPrompts));
 }
+
+#[test]
+fn a_template_submission_fills_in_its_arguments() {
+    let (mut app, rx, _events) = app_with_events();
+    app.set_templates(vec![kage_core::Template {
+        name: "explain".into(),
+        description: "Explain a file".into(),
+        argument_hint: "<path>".into(),
+        body: "Explain $1 for $2.".into(),
+        path: std::path::PathBuf::from("/templates/explain.template.stav"),
+    }]);
+    app.handle_submit("/explain main.rs beginners".into(), false);
+    match rx.try_recv() {
+        Ok(RunRequest::Submit { text, .. }) => assert_eq!(text, "Explain main.rs for beginners."),
+        other => panic!("expected the filled in prompt, got {other:?}"),
+    }
+}

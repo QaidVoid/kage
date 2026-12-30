@@ -1604,7 +1604,7 @@ mod sigint;
 pub(crate) use cli_loop_run::execute_print_run;
 pub(crate) use cli_query::{run_fork, run_resume, run_search};
 
-/// Discover and load every SKILL.md under the user config dir
+/// Discover and load every skill under the user config dir
 /// (`$XDG_CONFIG_HOME/kage/skills/<name>/`), the project-local
 /// `./.kage/skills/<name>/` and `./.agents/skills/<name>/`, and any
 /// directory contributed by a plugin's `resources_discover` handler.
@@ -1650,6 +1650,35 @@ pub(crate) fn load_skills_with_log(
                     &format!("skill load error: {err}"),
                 ),
             }
+        }
+    }
+    out.into_values().collect()
+}
+
+/// The prompt templates of the user config directory, then of the project
+/// once its skills are trusted. A later one replaces an earlier one of
+/// the same name, and files that fail to load are reported to `sink`.
+pub(crate) fn load_templates(
+    workdir: &std::path::Path,
+    sink: &kage_plugin::SharedHostLog,
+) -> Vec<kage_core::Template> {
+    let mut dirs: Vec<_> = config_dir().into_iter().collect();
+    if kage_core::trust::project_part_trusted(workdir, kage_core::config::TrustPart::Skills) {
+        dirs.push(workdir.join(".kage"));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for loaded in dirs
+        .iter()
+        .flat_map(|dir| kage_core::load_templates_dir(&dir.join("templates")))
+    {
+        match loaded {
+            Ok(template) => {
+                out.insert(template.name.clone(), template);
+            }
+            Err(error) => kage_core::sync::lock(sink).log(
+                kage_plugin::LogLevel::Error,
+                &format!("template load error: {error}"),
+            ),
         }
     }
     out.into_values().collect()

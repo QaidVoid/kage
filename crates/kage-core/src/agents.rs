@@ -1,19 +1,21 @@
-//! Agent definitions: markdown files with frontmatter that describe a
-//! subagent the `agent` tool can start.
+//! Agent definitions: files that describe a subagent the `agent` tool
+//! can start.
 //!
 //! ```text
-//! ~/.config/kage/agents/<name>.md
-//! ./.kage/agents/<name>.md
+//! ~/.config/kage/agents/<name>.agent.stav
+//! ./.kage/agents/<name>.agent.stav
 //! ```
 //!
-//! The file stem is the name, with the skill name rules. Frontmatter
-//! keys are `description` (required), `tools` (a comma list, absent
-//! means every tool of the parent), `model` (`provider/model`),
-//! `thinking` (a thinking level), `max_turns` (also `maxTurns`, a
-//! positive integer), `timeout` (seconds, or a number with `s`, `m`
-//! or `h`) and `isolation` (`none` or `worktree`). `model` and `thinking` also accept `inherit`, the default.
-//! Unknown keys are ignored, so agent files written for other tools
-//! load. The body is the agent's role text.
+//! The name follows the skill name rules. The fields are `description`
+//! and `prompt` (both required), `tools` (absent means every tool of the
+//! parent), `model` (`provider/model`), `thinking` (a thinking level),
+//! `max_turns`, `timeout` (seconds, or a number with `s`, `m` or `h`)
+//! and `isolation` (`none` or `worktree`). `model` and `thinking` also
+//! accept `inherit`, the default.
+//!
+//! Markdown files with the same keys as frontmatter load too, so agents
+//! written for other tools work. There the body is the prompt, `tools`
+//! is a comma list, `maxTurns` is accepted and unknown keys are ignored.
 //!
 //! The built-ins `general` and `explore` come first, then user files,
 //! then project files. A later definition replaces an earlier one of
@@ -24,10 +26,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::Deserialize;
+
 use crate::skills::{split_frontmatter_pub, validate_name_pub};
 use crate::thinking::ThinkingLevel;
 
 const MAX_DESCRIPTION_LEN: usize = 1024;
+
+/// What the name of a Stav agent file ends with.
+const STAV_SUFFIX: &str = ".agent.stav";
+
+const SCHEMA: &str = "
+struct Root {
+  description: Str
+  prompt: Str
+  tools: Option<List<Str>>
+  model: Option<Str>
+  thinking: Option<Str>
+  max_turns: Option<Int>
+  timeout: Option<Str>
+  isolation: Option<Str>
+}
+";
 
 const BUILTINS: &[(&str, &str)] = &[
     ("general", include_str!("agents/general.md")),
@@ -55,7 +75,7 @@ pub struct AgentDef {
     pub timeout: Option<Duration>,
     /// Where the agent works.
     pub isolation: Isolation,
-    /// Role text: the markdown body after the frontmatter.
+    /// Role text: the prompt of the definition.
     pub body: String,
     /// The file the definition was loaded from. `None` for built-ins.
     pub path: Option<PathBuf>,
@@ -127,32 +147,32 @@ pub fn project_dirs(workdir: &Path) -> [PathBuf; 2] {
     ]
 }
 
-/// Load every markdown file directly under `dir`, one result per file.
-/// The extension matches case-insensitively, in lockstep with the
-/// trust scan. A missing directory is empty.
+/// The name the agent file at `path` defines, or `None` when it is not
+/// an agent file.
+#[must_use]
+pub fn defined_name(path: &Path) -> Option<&str> {
+    crate::skills::stem(path, STAV_SUFFIX)
+}
+
+/// Load every agent file directly under `dir`, one result per file. A
+/// missing directory is empty. A Markdown file whose name a Stav file
+/// also defines is an error.
 #[must_use]
 pub fn load_agents_dir(dir: &Path, source: AgentSource) -> Vec<Result<AgentDef, AgentError>> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-                && path.is_file()
+    crate::skills::definition_files(dir, STAV_SUFFIX)
+        .into_iter()
+        .map(|(path, stav)| match stav {
+            Some(stav) => Err(AgentError::Invalid {
+                path,
+                message: format!("{} defines the same agent", stav.display()),
+            }),
+            None => load_agent_file(&path, source),
         })
-        .collect();
-    paths.sort();
-    paths
-        .iter()
-        .map(|path| load_agent_file(path, source))
         .collect()
 }
 
-/// Read and validate one `<name>.md` agent file. The frontmatter
-/// `name`, when present, must equal the file stem.
+/// Read and validate one agent file. The frontmatter `name` of a
+/// Markdown file, when present, must equal the file stem.
 pub fn load_agent_file(path: &Path, source: AgentSource) -> Result<AgentDef, AgentError> {
     let invalid = |message: String| AgentError::Invalid {
         path: path.to_path_buf(),
@@ -162,26 +182,41 @@ pub fn load_agent_file(path: &Path, source: AgentSource) -> Result<AgentDef, Age
         path: path.to_path_buf(),
         source,
     })?;
-    let (front, body) = split_frontmatter_pub(&raw).map_err(|message| AgentError::Frontmatter {
-        path: path.to_path_buf(),
-        message,
-    })?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| invalid("agent filename has no stem".to_owned()))?;
-    validate_name_pub(stem).map_err(invalid)?;
-    let mut def = from_frontmatter(stem, &front, body, source).map_err(invalid)?;
+    let name = defined_name(path).ok_or_else(|| invalid("not an agent file".to_owned()))?;
+    validate_name_pub(name).map_err(invalid)?;
+    let file = if crate::skills::is_stav(path) {
+        crate::data::read(SCHEMA, &raw).map_err(invalid)?
+    } else {
+        let (front, body) =
+            split_frontmatter_pub(&raw).map_err(|message| AgentError::Frontmatter {
+                path: path.to_path_buf(),
+                message,
+            })?;
+        from_frontmatter(name, &front, body).map_err(invalid)?
+    };
+    let mut def = define(name, file, source).map_err(invalid)?;
     def.path = Some(path.to_path_buf());
     Ok(def)
+}
+
+/// An agent file before its values are checked.
+#[derive(Deserialize)]
+struct AgentFile {
+    description: String,
+    prompt: String,
+    tools: Option<Vec<String>>,
+    model: Option<String>,
+    thinking: Option<String>,
+    max_turns: Option<i64>,
+    timeout: Option<String>,
+    isolation: Option<String>,
 }
 
 fn from_frontmatter(
     name: &str,
     front: &HashMap<String, String>,
     body: &str,
-    source: AgentSource,
-) -> Result<AgentDef, String> {
+) -> Result<AgentFile, String> {
     if let Some(declared) = front.get("name")
         && declared != name
     {
@@ -189,7 +224,35 @@ fn from_frontmatter(
             "frontmatter name {declared:?} disagrees with filename stem {name:?}"
         ));
     }
-    let description = front.get("description").map_or("", |d| d.trim());
+    let text = |key: &str| front.get(key).map(|value| value.trim().to_owned());
+    let max_turns = text("max_turns")
+        .or_else(|| text("maxTurns"))
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|_| format!("max_turns {value:?} is not a positive integer"))
+        })
+        .transpose()?;
+    Ok(AgentFile {
+        description: text("description").unwrap_or_default(),
+        prompt: body.to_owned(),
+        tools: front.get("tools").map(|list| {
+            list.split(',')
+                .map(str::trim)
+                .filter(|tool| !tool.is_empty())
+                .map(str::to_owned)
+                .collect()
+        }),
+        model: text("model"),
+        thinking: text("thinking"),
+        max_turns,
+        timeout: text("timeout"),
+        isolation: text("isolation"),
+    })
+}
+
+fn define(name: &str, file: AgentFile, source: AgentSource) -> Result<AgentDef, String> {
+    let description = file.description.trim();
     if description.is_empty() {
         return Err("description is required".to_owned());
     }
@@ -199,50 +262,42 @@ fn from_frontmatter(
             description.len()
         ));
     }
-    let tools = front.get("tools").map(|list| {
-        list.split(',')
-            .map(str::trim)
-            .filter(|tool| !tool.is_empty())
-            .map(str::to_owned)
-            .collect()
-    });
-    let model = match inherited(front, "model") {
-        None => None,
-        Some(model) => match crate::split_model(model) {
-            Some((provider, id)) => Some(crate::qualify_model(provider, id)),
-            None => {
-                return Err(format!(
-                    "model {model:?} is not `provider/model` or `inherit`"
-                ));
-            }
-        },
-    };
-    let thinking = match inherited(front, "thinking") {
-        None => None,
-        Some(level) => Some(ThinkingLevel::parse(level).ok_or_else(|| {
-            format!(
-                "thinking {level:?} is not one of off, minimal, low, medium, high, xhigh, max, ultra or inherit"
-            )
-        })?),
-    };
-    let max_turns = match front.get("max_turns").or_else(|| front.get("maxTurns")) {
-        None => None,
-        Some(value) => Some(
-            value
-                .trim()
-                .parse::<u32>()
+    let set = |value: Option<String>| value.filter(|value| value != "inherit");
+    let model = set(file.model)
+        .map(|model| match crate::split_model(&model) {
+            Some((provider, id)) => Ok(crate::qualify_model(provider, id)),
+            None => Err(format!(
+                "model {model:?} is not `provider/model` or `inherit`"
+            )),
+        })
+        .transpose()?;
+    let thinking = set(file.thinking)
+        .map(|level| {
+            ThinkingLevel::parse(&level).ok_or_else(|| {
+                format!(
+                    "thinking {level:?} is not one of off, minimal, low, medium, high, xhigh, max, ultra or inherit"
+                )
+            })
+        })
+        .transpose()?;
+    let max_turns = file
+        .max_turns
+        .map(|turns| {
+            u32::try_from(turns)
                 .ok()
                 .filter(|turns| *turns > 0)
-                .ok_or_else(|| format!("max_turns {value:?} is not a positive integer"))?,
-        ),
-    };
-    let timeout = match front.get("timeout") {
-        None => None,
-        Some(value) => Some(parse_timeout(value).ok_or_else(|| {
-            format!("timeout {value:?} is not seconds or a number with s, m or h")
-        })?),
-    };
-    let isolation = match front.get("isolation").map(|value| value.trim()) {
+                .ok_or_else(|| format!("max_turns \"{turns}\" is not a positive integer"))
+        })
+        .transpose()?;
+    let timeout = file
+        .timeout
+        .map(|value| {
+            parse_timeout(&value).ok_or_else(|| {
+                format!("timeout {value:?} is not seconds or a number with s, m or h")
+            })
+        })
+        .transpose()?;
+    let isolation = match file.isolation.as_deref() {
         None | Some("none") => Isolation::None,
         Some("worktree") => Isolation::Worktree,
         Some(other) => return Err(format!("isolation {other:?} is not none or worktree")),
@@ -250,13 +305,13 @@ fn from_frontmatter(
     Ok(AgentDef {
         name: name.to_owned(),
         description: description.to_owned(),
-        tools,
+        tools: file.tools,
         model,
         thinking,
         max_turns,
         timeout,
         isolation,
-        body: body.trim().to_owned(),
+        body: file.prompt.trim().to_owned(),
         path: None,
         source,
     })
@@ -276,14 +331,6 @@ fn parse_timeout(value: &str) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
-/// The value of `key`, or `None` when it is absent or `inherit`.
-fn inherited<'a>(front: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
-    front
-        .get(key)
-        .map(|value| value.trim())
-        .filter(|value| *value != "inherit")
-}
-
 /// Agent definitions by name.
 #[derive(Clone, Debug, Default)]
 pub struct AgentDefs {
@@ -297,9 +344,8 @@ impl AgentDefs {
         let mut defs = Self::default();
         for (name, raw) in BUILTINS {
             let def = split_frontmatter_pub(raw)
-                .and_then(|(front, body)| {
-                    from_frontmatter(name, &front, body, AgentSource::Builtin)
-                })
+                .and_then(|(front, body)| from_frontmatter(name, &front, body))
+                .and_then(|file| define(name, file, AgentSource::Builtin))
                 .unwrap_or_else(|e| panic!("built-in agent {name}: {e}"));
             defs.insert(def);
         }
@@ -544,5 +590,48 @@ mod tests {
         assert_eq!(explore.source, AgentSource::User);
         assert_eq!(explore.tools, None);
         assert_eq!(defs.iter().count(), 2);
+    }
+
+    #[test]
+    fn a_stav_agent_loads_like_its_markdown_twin() {
+        let dir = tempfile::tempdir().unwrap();
+        let stav = write(
+            dir.path(),
+            "reviewer.agent.stav",
+            "description = \"Reviews a diff.\"\ntools = [\"read\", \"grep\"]\n\
+             model = \"anthropic/claude-sonnet-4-6\"\nthinking = \"high\"\n\
+             max_turns = 7\ntimeout = \"10m\"\nisolation = \"worktree\"\n\
+             prompt = \"\"\"\n  You review code.\n  Be brief.\n  \"\"\"\n",
+        );
+        let markdown = write(
+            &dir.path().join(""),
+            "reviewer.md",
+            "---\ndescription: Reviews a diff.\ntools: read, grep\n\
+             model: anthropic/claude-sonnet-4-6\nthinking: high\nmaxTurns: 7\n\
+             timeout: 10m\nisolation: worktree\n---\nYou review code.\nBe brief.\n",
+        );
+        let mut from_stav = load_agent_file(&stav, AgentSource::User).unwrap();
+        from_stav.path = Some(markdown.clone());
+        assert_eq!(
+            from_stav,
+            load_agent_file(&markdown, AgentSource::User).unwrap()
+        );
+
+        let both = load_agents_dir(dir.path(), AgentSource::User);
+        let errors: Vec<_> = both.iter().filter_map(|def| def.as_ref().err()).collect();
+        assert_eq!((both.len(), errors.len()), (2, 1));
+        assert!(errors[0].to_string().contains("reviewer.agent.stav"));
+    }
+
+    #[test]
+    fn a_misspelled_stav_field_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(
+            dir.path(),
+            "reviewer.agent.stav",
+            "description = \"Reviews.\"\nprompt = \"Review.\"\nmaxTurns = 3\n",
+        );
+        let error = load_agent_file(&path, AgentSource::User).unwrap_err();
+        assert!(error.to_string().contains("maxTurns"), "{error}");
     }
 }

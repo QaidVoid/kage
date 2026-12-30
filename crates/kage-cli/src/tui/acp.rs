@@ -4807,6 +4807,7 @@ pub(crate) fn run(
         });
     }
     let skills = crate::load_skills_with_log(&workdir, None, &sink);
+    let templates = crate::load_templates(&workdir, &sink);
     Frontend {
         buffer: root,
         toasts,
@@ -4825,6 +4826,7 @@ pub(crate) fn run(
         model_choices,
         model_updates,
         skills,
+        templates,
         notices,
         session: app_session,
         recorded: !no_record,

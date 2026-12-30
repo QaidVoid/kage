@@ -120,16 +120,9 @@ impl App {
             return CommandResult::Done(None);
         }
 
-        // A skill expands to its body as the prompt, with the rest of
-        // the line appended so the skill knows what to act on.
-        if let Some(skill) = self.skills.iter().find(|skill| skill.name == head) {
+        if let Some(prompt) = self.expand_prompt_command(head, rest) {
             if let Some(refusal) = self.read_only_refusal() {
                 return refusal;
-            }
-            let mut prompt = skill.body.clone();
-            if !rest.is_empty() {
-                prompt.push_str("\n\n");
-                prompt.push_str(rest);
             }
             let queue = self.prompt_queue(&prompt, queue);
             if self.focus.is_some() && queue {
@@ -144,6 +137,21 @@ impl App {
             msg = format!("{msg} (did you mean {prefix}{suggestion}?)");
         }
         CommandResult::ValidationError(msg)
+    }
+
+    /// The prompt the skill or template `name` sends. A skill gets the
+    /// arguments appended, so it knows what to act on, and a template has
+    /// them filled in.
+    fn expand_prompt_command(&self, name: &str, args: &str) -> Option<String> {
+        if let Some(skill) = self.skills.iter().find(|skill| skill.name == name) {
+            return Some(match args {
+                "" => skill.body.clone(),
+                args => format!("{}\n\n{args}", skill.body),
+            });
+        }
+        let template = self.templates.iter().find(|item| item.name == name)?;
+        let args: Vec<&str> = args.split_whitespace().collect();
+        Some(kage_core::render_template(&template.body, &args))
     }
 
     /// The refusal for a slash command that would send a prompt while

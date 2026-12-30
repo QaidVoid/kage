@@ -111,6 +111,7 @@ pub(super) struct Frontend {
     /// Fresh model lists after the model lists were refreshed.
     pub(super) model_updates: mpsc::Receiver<Vec<PickItem>>,
     pub(super) skills: Vec<kage_core::Skill>,
+    pub(super) templates: Vec<kage_core::Template>,
     /// Lines the start card shows.
     pub(super) notices: Vec<(NoticeLevel, String)>,
     /// The session the TUI starts on.
@@ -163,6 +164,7 @@ impl Frontend {
         app.set_status_model(Arc::new(Mutex::new(self.model)));
         app.set_engine_events(self.events);
         app.set_skills(self.skills);
+        app.set_templates(self.templates);
         // `:login` runs the interactive credential flow in the real
         // terminal (the App suspends itself around the call) and then
         // refreshes providers through the worker.

@@ -1875,6 +1875,7 @@ mod tests {
         let tokens = exchange(&discovery, &client, &redirect, &code, &pkce).unwrap();
 
         let cfg = kage_core::config::McpServer {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: None,
             command: None,
             args: Vec::new(),

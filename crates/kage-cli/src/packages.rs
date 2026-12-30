@@ -1,13 +1,17 @@
 //! Finds the packages of a project and the commands they build on.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kage_core::config::{Config, PluginsConfig, ProvidersConfig, ShellConfig};
+use kage_core::config::{
+    Config, McpServer, PluginsConfig, ProvidersConfig, ShellConfig, WithheldEnv,
+};
 use kage_core::sync::lock;
 use kage_plugin::registry::{ArgKind, ArgSpec, BuiltinCommand, Registry};
-use kage_plugin::{Capability, LogLevel, PackageSource, PluginRuntime, SharedHostLog};
+use kage_plugin::{
+    Capability, Descriptor, DiscoveryEntries, LogLevel, PackageSource, PluginRuntime, SharedHostLog,
+};
 
 /// The packages under `dir` that `config` loads, with what the user
 /// granted each. A directory that cannot be read is logged to `sink`.
@@ -39,15 +43,77 @@ pub(crate) fn sources(
         .collect()
 }
 
+/// The loaded packages that have every grant, with what they declare.
+fn declared(config: &PluginsConfig) -> Vec<(PackageSource, Descriptor)> {
+    let Ok(dir) = crate::plugins_dir() else {
+        return Vec::new();
+    };
+    sources(&dir, config, &kage_plugin::default_host_log())
+        .into_iter()
+        .filter_map(|source| {
+            let descriptor = kage_plugin::host::declared(&source)?;
+            Some((source, descriptor))
+        })
+        .collect()
+}
+
+/// The directories of one kind that the loaded packages declare.
+pub(crate) fn resource_dirs(
+    config: &PluginsConfig,
+    kind: impl Fn(DiscoveryEntries) -> Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    declared(config)
+        .into_iter()
+        .flat_map(|(source, descriptor)| {
+            let dirs = kind(descriptor.resources);
+            dirs.into_iter().map(move |dir| source.dir.join(dir))
+        })
+        .collect()
+}
+
+/// The directories theme files are read from, the user's first.
+pub(crate) fn theme_dirs(config: &PluginsConfig) -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = crate::themes_dir().into_iter().collect();
+    dirs.extend(resource_dirs(config, |found| found.themes));
+    dirs
+}
+
+/// Add the MCP servers of the loaded packages to those `config`
+/// declares. Their processes start without the variables that hold
+/// secrets, except those the package was granted. A server of the user
+/// keeps its name, and the first package with a name has it.
+pub(crate) fn add_servers(config: &mut Config) {
+    let packages = declared(&config.plugins);
+    if packages
+        .iter()
+        .all(|(_, found)| found.mcp_servers.is_empty())
+    {
+        return;
+    }
+    let hidden = shell(config).scrub_env;
+    for (source, descriptor) in packages {
+        let env = source.grants.iter().filter_map(|grant| match grant {
+            Capability::Env(name) => Some(name.clone()),
+            _ => None,
+        });
+        let withheld = WithheldEnv {
+            hidden: hidden.clone(),
+            kept: env.collect(),
+        };
+        for (name, server) in descriptor.mcp_servers {
+            let withheld = withheld.clone();
+            let server = McpServer { withheld, ..server };
+            config.mcp.servers.entry(name).or_insert(server);
+        }
+    }
+}
+
 /// Add the model providers of the loaded packages to those `config`
 /// declares. A provider of the user keeps its id. Returns what is wrong
 /// with the ones left out.
 pub(crate) fn add_providers(config: &mut Config) -> Vec<String> {
-    let Ok(dir) = crate::plugins_dir() else {
-        return Vec::new();
-    };
-    let sources = sources(&dir, &config.plugins, &kage_plugin::default_host_log());
-    merge_providers(config, &sources)
+    let packages = declared(&config.plugins);
+    merge_providers(config, packages)
 }
 
 /// The shell settings of `config`, which hide the variables that hold
@@ -61,11 +127,11 @@ pub(crate) fn shell(config: &Config) -> ShellConfig {
     }
 }
 
-fn merge_providers(config: &mut Config, sources: &[PackageSource]) -> Vec<String> {
+fn merge_providers(config: &mut Config, packages: Vec<(PackageSource, Descriptor)>) -> Vec<String> {
     let mut problems = Vec::new();
     let mine: BTreeSet<String> = config.providers.custom.keys().cloned().collect();
-    for source in sources {
-        for (id, provider) in kage_plugin::host::providers(source) {
+    for (source, descriptor) in packages {
+        for (id, provider) in descriptor.providers {
             if mine.contains(&id) {
                 continue;
             }
@@ -222,12 +288,12 @@ mod tests {
             dir,
             grants: vec![Capability::Net("acme.example".to_owned())],
         };
-        assert_eq!(kage_plugin::host::providers(&source).len(), 3);
+        let found = kage_plugin::host::declared(&source).unwrap();
         let mut config: Config = serde_json::from_value(serde_json::json!({
             "providers": { "custom": { "mine": { "base_url": "http://localhost:1" } } }
         }))
         .unwrap();
-        let problems = merge_providers(&mut config, &[source]);
+        let problems = merge_providers(&mut config, vec![(source, found)]);
         let custom = &config.providers.custom;
         assert_eq!(custom["fresh"].base_url, "https://acme.example/v1");
         assert_eq!(custom["mine"].base_url, "http://localhost:1");

@@ -187,9 +187,7 @@ impl Frontend {
             }));
         }
         app.set_workdir(self.workdir.clone());
-        if let Ok(dir) = crate::themes_dir() {
-            app.set_themes_dir(dir);
-        }
+        app.set_theme_dirs(crate::packages::theme_dirs(&self.config.plugins));
         let runtime = Arc::clone(&self.runtime);
         let setter: kage_tui::OptionSetter = Box::new(move |name: &str, value: OptionValue| {
             runtime.set_option(name, value).map_err(|e| e.to_string())

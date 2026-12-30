@@ -26,7 +26,7 @@ mod kimi;
 mod terminal;
 mod typed;
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 
 use kage_core::highlight::Highlights;
@@ -318,21 +318,22 @@ impl Theme {
     }
 
     /// Every selectable theme name: the bundled set first, then the
-    /// stems of every `<stem>.theme.stav` file in `themes_dir`, sorted,
+    /// stems of every `<stem>.theme.stav` file in `theme_dirs`, sorted,
     /// with dot entries and names that shadow a bundled theme dropped.
     /// Drives `:theme list`, completion and the settings dialog. The
     /// files are not checked until one is read.
     #[must_use]
-    pub fn available_names(themes_dir: Option<&Path>) -> Vec<String> {
+    pub fn available_names(theme_dirs: &[PathBuf]) -> Vec<String> {
         let suffix = b".theme.stav";
         let mut names: Vec<String> = Self::bundled_names()
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
-        if let Some(dir) = themes_dir
-            && let Ok(entries) = std::fs::read_dir(dir)
         {
-            let mut user: Vec<String> = entries
+            let mut user: Vec<String> = theme_dirs
+                .iter()
+                .filter_map(|dir| std::fs::read_dir(dir).ok())
+                .flatten()
                 .filter_map(Result::ok)
                 .filter_map(|entry| {
                     let name = entry.file_name();
@@ -382,17 +383,17 @@ impl Theme {
     }
 
     /// Resolve a theme name to a palette: a bundled name wins;
-    /// otherwise `themes_dir/<name>.theme.stav` is loaded.
+    /// otherwise the first `<name>.theme.stav` in `theme_dirs` is loaded.
     ///
     /// # Errors
     ///
     /// Returns a message when `name` is neither bundled nor a
-    /// readable, valid `<name>.theme.stav` under `themes_dir`.
-    pub fn resolve(name: &str, themes_dir: Option<&Path>) -> Result<Self, String> {
+    /// readable, valid `<name>.theme.stav` in one of `theme_dirs`.
+    pub fn resolve(name: &str, theme_dirs: &[PathBuf]) -> Result<Self, String> {
         if Self::bundled_names().contains(&name) {
             return Ok(Self::by_name(name));
         }
-        let groups = groups_for(name, themes_dir)?;
+        let groups = groups_for(name, theme_dirs)?;
         Ok(Self::from_groups(&groups.into_highlights(name)))
     }
 
@@ -534,7 +535,7 @@ mod tests {
 
     #[test]
     fn resolve_bundled_name_skips_disk() {
-        let t = Theme::resolve("kage-dawn", None).expect("bundled");
+        let t = Theme::resolve("kage-dawn", &[]).expect("bundled");
         assert_eq!(t.name, "kage-dawn");
     }
 
@@ -544,7 +545,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("mkdir");
         let path = dir.join("solar.theme.stav");
         std::fs::write(&path, "colors = { bg = \"#102030\" }").expect("write");
-        let t = Theme::resolve("solar", Some(&dir)).expect("resolved");
+        let t = Theme::resolve("solar", std::slice::from_ref(&dir)).expect("resolved");
         assert_eq!(t.name, "solar");
         assert_eq!(t.bg, Color::Rgb(16, 32, 48));
         std::fs::remove_file(&path).ok();
@@ -553,7 +554,7 @@ mod tests {
 
     #[test]
     fn resolve_errors_on_unknown_theme() {
-        let err = Theme::resolve("ghost", None).unwrap_err();
+        let err = Theme::resolve("ghost", &[]).unwrap_err();
         assert!(err.contains("unknown theme `ghost`"), "{err}");
     }
 
@@ -565,7 +566,7 @@ mod tests {
         std::fs::write(dir.join("aurora.theme.stav"), "").expect("write");
         std::fs::write(dir.join("default.theme.stav"), "").expect("write");
         std::fs::write(dir.join("notes.txt"), "").expect("write");
-        let names = Theme::available_names(Some(&dir));
+        let names = Theme::available_names(std::slice::from_ref(&dir));
         let bundled = Theme::bundled_names().len();
         assert_eq!(&names[..bundled], Theme::bundled_names());
         assert_eq!(&names[bundled..], ["aurora", "zenburn"]);
@@ -575,7 +576,7 @@ mod tests {
 
     #[test]
     fn available_names_without_dir_is_just_bundled() {
-        assert_eq!(Theme::available_names(None), Theme::bundled_names());
+        assert_eq!(Theme::available_names(&[]), Theme::bundled_names());
     }
 
     #[test]

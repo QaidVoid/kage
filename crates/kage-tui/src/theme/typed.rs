@@ -237,7 +237,7 @@ pub fn resolve_typed(
 ) -> Result<ThemeGroups, String> {
     let pick = |name: &str| {
         if Theme::bundled_names().contains(&name) {
-            groups_for(name, None)
+            groups_for(name, &[])
         } else {
             load(name)
         }

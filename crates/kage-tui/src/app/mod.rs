@@ -641,7 +641,7 @@ struct AppResolver<'a> {
     models: &'a [PickItem],
     plugin_commands: &'a [(String, String)],
     sessions: Option<&'a SessionLister>,
-    themes_dir: Option<&'a std::path::Path>,
+    theme_dirs: &'a [std::path::PathBuf],
     permission_modes: Option<Vec<String>>,
 }
 
@@ -649,7 +649,7 @@ impl Resolver for AppResolver<'_> {
     fn dynamic_choice(&self, source: &ArgSource) -> Vec<String> {
         match source {
             ArgSource::Models => self.models.iter().map(|p| p.value.clone()).collect(),
-            ArgSource::Themes => crate::theme::Theme::available_names(self.themes_dir),
+            ArgSource::Themes => crate::theme::Theme::available_names(self.theme_dirs),
             ArgSource::PluginCommands => self
                 .plugin_commands
                 .iter()
@@ -887,10 +887,10 @@ pub struct App {
     /// The git branch of the workdir and when it was read, so the
     /// footer rereads it every few seconds rather than every frame.
     branch: Option<(Instant, Option<String>)>,
-    /// User theme directory (`~/.config/kage/themes`). Names that are
-    /// not bundled are resolved to `<name>.theme.stav` here. `None` (tests,
-    /// no home) restricts theme switching to the bundled set.
-    themes_dir: Option<std::path::PathBuf>,
+    /// Where themes that are not bundled are read from, as
+    /// `<name>.theme.stav`: the user's directory, then those of packages.
+    /// Empty restricts theme switching to the bundled set.
+    theme_dirs: Vec<std::path::PathBuf>,
     /// Cached names for the completion resolver's theme list, dropped
     /// when the theme directory or the plugin set changes.
     theme_names_cache: Option<Vec<String>>,

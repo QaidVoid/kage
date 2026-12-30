@@ -4,16 +4,21 @@
 use std::path::{Path, PathBuf};
 
 use kage_core::agents::{self, AgentDefs, AgentSource};
-use kage_core::config::TrustPart;
+use kage_core::config::{Config, TrustPart};
 
-/// Load the agent definitions for `workdir`: the built-ins, then
+/// Load the agent definitions for `workdir`: the built-ins, those of
+/// packages under names the built-ins leave free, then
 /// `<config dir>/agents`, then the project agent directories when the
 /// project's agents are trusted, by a stored record or by the user
 /// config's `trust`. A later definition replaces an earlier one of
 /// the same name. Returns the definitions and one message per file
 /// that failed to load.
 pub(crate) fn load(workdir: &Path) -> (AgentDefs, Vec<String>) {
-    let mut dirs = Vec::new();
+    let plugins = Config::load_layered(workdir).unwrap_or_default().plugins;
+    let mut dirs: Vec<_> = crate::packages::resource_dirs(&plugins, |found| found.agents)
+        .into_iter()
+        .map(|dir| (dir, AgentSource::Package))
+        .collect();
     if let Ok(dir) = crate::config_dir() {
         dirs.push((dir.join("agents"), AgentSource::User));
     }
@@ -33,6 +38,13 @@ fn merge(dirs: &[(PathBuf, AgentSource)]) -> (AgentDefs, Vec<String>) {
     for (dir, source) in dirs {
         for result in agents::load_agents_dir(dir, *source) {
             match result {
+                Ok(def) if *source == AgentSource::Package && defs.get(&def.name).is_some() => {
+                    errors.push(format!(
+                        "{}: another agent is named `{}`",
+                        dir.display(),
+                        def.name
+                    ));
+                }
                 Ok(def) => defs.insert(def),
                 Err(err) => errors.push(err.to_string()),
             }
@@ -77,6 +89,19 @@ mod tests {
         assert!(defs.get("broken").is_none());
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("broken.md"), "{errors:?}");
+    }
+
+    #[test]
+    fn a_package_agent_never_replaces_another() {
+        let package = tempfile::tempdir().unwrap();
+        for name in ["explore", "auditor"] {
+            let text = "---\ndescription: from a package\n---\n";
+            std::fs::write(package.path().join(format!("{name}.md")), text).unwrap();
+        }
+        let (defs, errors) = merge(&[(package.path().to_path_buf(), AgentSource::Package)]);
+        assert_eq!(defs.get("explore").unwrap().source, AgentSource::Builtin);
+        assert_eq!(defs.get("auditor").unwrap().source, AgentSource::Package);
+        assert!(errors[0].contains("`explore`"), "{errors:?}");
     }
 
     #[test]

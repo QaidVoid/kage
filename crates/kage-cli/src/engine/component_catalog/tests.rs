@@ -727,7 +727,7 @@ fn the_default_theme_takes_a_theme_for_each_background() {
 
         let (options, errors) = OptionStore::from_config(&config);
         assert!(errors.is_empty());
-        let themes = Themes::new(None).with_options(Arc::new(Mutex::new(options)));
+        let themes = Themes::new(Vec::new()).with_options(Arc::new(Mutex::new(options)));
         let shown = if terminal_light() { on_light } else { on_dark };
         assert_eq!(themes.groups("default"), themes.groups(shown));
     }

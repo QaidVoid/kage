@@ -4791,6 +4791,7 @@ pub(crate) fn run(
         Vec::new(),
         None,
         Vec::new(),
+        crate::packages::theme_dirs(&config.plugins),
         Arc::clone(&sink),
     );
     let ui_state = runtime.slots().ui_state();

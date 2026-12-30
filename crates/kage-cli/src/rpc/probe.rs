@@ -1204,6 +1204,7 @@ mod tests {
     #[test]
     fn an_mcp_server_that_cannot_start_says_why() {
         let spec = kage_core::config::McpServer {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: None,
             command: Some("/nonexistent/server".into()),
             args: Vec::new(),

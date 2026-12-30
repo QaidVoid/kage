@@ -1626,10 +1626,9 @@ mod sigint;
 pub(crate) use cli_loop_run::execute_print_run;
 pub(crate) use cli_query::{run_fork, run_resume, run_search};
 
-/// Discover and load every skill under the user config dir
-/// (`$XDG_CONFIG_HOME/kage/skills/<name>/`), the project-local
-/// `./.kage/skills/<name>/` and `./.agents/skills/<name>/`, and any
-/// directory contributed by a plugin's `resources_discover` handler.
+/// Discover and load every skill of packages, then those under the user
+/// config dir (`$XDG_CONFIG_HOME/kage/skills/<name>/`) and the
+/// project-local `./.kage/skills/<name>/` and `./.agents/skills/<name>/`.
 /// Later entries shadow earlier ones with the same skill name. Failing
 /// skills are logged to stderr and skipped.
 pub(crate) fn load_skills(
@@ -1647,7 +1646,10 @@ pub(crate) fn load_skills_with_log(
 ) -> Vec<kage_core::Skill> {
     let mut out: std::collections::BTreeMap<String, kage_core::Skill> =
         std::collections::BTreeMap::new();
-    let mut search: Vec<std::path::PathBuf> = Vec::new();
+    let mut search = match plugins {
+        Some(plugins) => plugins.skill_dirs(),
+        None => package_dirs(workdir, |found| found.skills),
+    };
     if let Ok(p) = config_dir() {
         search.push(p.join("skills"));
     }
@@ -1657,9 +1659,6 @@ pub(crate) fn load_skills_with_log(
     if kage_core::trust::project_part_trusted(workdir, kage_core::config::TrustPart::Skills) {
         search.push(workdir.join(".kage").join("skills"));
         search.push(workdir.join(".agents").join("skills"));
-    }
-    if let Some(plugins) = plugins {
-        search.extend(plugins.skill_dirs());
     }
     for dir in &search {
         for result in kage_core::load_skills_dir(dir) {
@@ -1677,21 +1676,32 @@ pub(crate) fn load_skills_with_log(
     out.into_values().collect()
 }
 
-/// The prompt templates of the user config directory, then of the project
+/// The directories of one kind that the packages of `workdir` declare.
+fn package_dirs(
+    workdir: &std::path::Path,
+    kind: impl Fn(kage_plugin::DiscoveryEntries) -> Vec<std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
+    let config = kage_core::config::Config::load_layered(workdir).unwrap_or_default();
+    packages::resource_dirs(&config.plugins, kind)
+}
+
+/// The prompt templates of packages, then of the user config directory,
+/// then of the project
 /// once its skills are trusted. A later one replaces an earlier one of
 /// the same name, and files that fail to load are reported to `sink`.
 pub(crate) fn load_templates(
     workdir: &std::path::Path,
     sink: &kage_plugin::SharedHostLog,
 ) -> Vec<kage_core::Template> {
-    let mut dirs: Vec<_> = config_dir().into_iter().collect();
+    let mut dirs = package_dirs(workdir, |found| found.templates);
+    dirs.extend(config_dir().map(|dir| dir.join("templates")));
     if kage_core::trust::project_part_trusted(workdir, kage_core::config::TrustPart::Skills) {
-        dirs.push(workdir.join(".kage"));
+        dirs.push(workdir.join(".kage").join("templates"));
     }
     let mut out = std::collections::BTreeMap::new();
     for loaded in dirs
         .iter()
-        .flat_map(|dir| kage_core::load_templates_dir(&dir.join("templates")))
+        .flat_map(|dir| kage_core::load_templates_dir(dir))
     {
         match loaded {
             Ok(template) => {
@@ -2088,6 +2098,45 @@ mod tests {
                     .text
                     .starts_with("ignoring untrusted")
             );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_skill_of_mine_wins_over_one_of_a_package() {
+        figment::Jail::expect_with(|jail| {
+            let root = jail.directory().to_path_buf();
+            for (key, dir) in [("HOME", "home"), ("XDG_CONFIG_HOME", "config")] {
+                jail.set_env(key, root.join(dir).to_string_lossy().as_ref());
+            }
+            let config = root.join("config").join("kage");
+            let package = config.join("plugins").join("kit");
+            for (dir, text) in [(&config, "mine"), (&package, "theirs")] {
+                let dir = dir.join("skills").join("lint");
+                std::fs::create_dir_all(&dir).unwrap();
+                let text = format!("---\ndescription: lint\n---\n{text}");
+                std::fs::write(dir.join("SKILL.md"), text).unwrap();
+            }
+            for (file, text) in [
+                ("plugins/kit/init.stav", ""),
+                (
+                    "plugins/kit/stav.pkg.stav",
+                    "name = \"kit\"\nversion = \"0.1.0\"\n",
+                ),
+                (
+                    "plugins/kit/kage.plugin.stav",
+                    "descriptor_version = 1\napi = 1\ncapabilities = [context]\n\
+                     resources = { skills = [\"skills\"] }\n",
+                ),
+                (
+                    "kage.config.stav",
+                    "plugins.capabilities.kit = [\"context\"]\n",
+                ),
+            ] {
+                std::fs::write(config.join(file), text).unwrap();
+            }
+            assert_eq!(package_dirs(&root, |found| found.skills).len(), 1);
+            assert_eq!(load_skills(&root, None)[0].body, "mine");
             Ok(())
         });
     }

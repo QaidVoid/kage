@@ -1013,10 +1013,9 @@ fn a_provider_needs_a_grant_for_its_server_and_its_key() {
     let [full, keyless] = &project.sources[..] else {
         panic!("two packages");
     };
-    let declared = providers(full);
-    let model = &declared["acme"].models[0];
+    let model = &declared(full).unwrap().providers["acme"].models[0];
     assert_eq!((model.id.as_str(), model.context), ("large", Some(1000)));
-    assert!(providers(keyless).is_empty());
+    assert!(declared(keyless).is_none());
     let error = check(keyless).unwrap_err();
     assert!(error.contains("api_key_env"), "{error}");
     let ungranted = PackageSource {
@@ -1024,7 +1023,7 @@ fn a_provider_needs_a_grant_for_its_server_and_its_key() {
         dir: full.dir.clone(),
         grants: Vec::new(),
     };
-    assert!(providers(&ungranted).is_empty());
+    assert!(declared(&ungranted).is_none());
 }
 
 #[cfg(unix)]
@@ -1056,4 +1055,26 @@ fn ran(s: Str, r: RunReply) -> List<CommandEffect> = match r {
         .command("keys.go", "", Some(SessionId::new()))
         .unwrap();
     assert_eq!(reply.shown, "north,1,\n");
+}
+
+#[test]
+fn an_mcp_server_needs_a_grant_for_its_program_and_agents_need_context() {
+    let run = [Capability::Run("notes-mcp".to_owned())];
+    let servers = r#"mcp_servers = { notes = { command = "notes-mcp", args = ["--stdio"] } }"#;
+    let agents = r#"resources = { agents = ["agents"], themes = ["themes"] }"#;
+    let project = Project::new()
+        .package("notes", &run, servers, "", "")
+        .package("sneaky", &[], servers, "", "")
+        .package("roles", &[], agents, "", "");
+    let [notes, sneaky, roles] = &project.sources[..] else {
+        panic!("three packages");
+    };
+    assert_eq!(
+        declared(notes).unwrap().mcp_servers["notes"].args,
+        ["--stdio"]
+    );
+    let error = check(sneaky).unwrap_err();
+    assert!(error.contains("programs"), "{error}");
+    let error = check(roles).unwrap_err();
+    assert!(error.contains("context"), "{error}");
 }

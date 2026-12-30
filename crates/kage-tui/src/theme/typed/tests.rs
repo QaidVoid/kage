@@ -261,7 +261,7 @@ fn system_and_file_base_fallback_follow_background_without_overriding_explicit_t
         _ => Err("no matching typed palette".to_owned()),
     };
     let opts = Arc::new(Mutex::new(OptionStore::default()));
-    let legacy = Themes::new(Some(dir.path().join("themes"))).with_options(opts.clone());
+    let legacy = Themes::new(vec![dir.path().join("themes")]).with_options(opts.clone());
     for (dark, light) in [
         ("ember", "kimi-light"),
         ("absent", "absent"),

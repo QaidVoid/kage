@@ -4706,6 +4706,7 @@ fn config_get_names_headers_and_env_without_their_values() {
     config.mcp.servers.insert(
         "gh".into(),
         McpSpec {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: None,
             command: None,
             args: Vec::new(),

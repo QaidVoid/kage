@@ -1524,8 +1524,19 @@ impl Agent for CliAcpAgent {
     }
 
     fn themes(&self, _req: ThemesRequest) -> Result<ThemesResult, RpcError> {
-        let dir = crate::themes_dir().map_err(RpcError::internal)?;
-        Ok(kage_tui::theme::user_themes(&dir))
+        let config = Config::load_default_raw().unwrap_or_default();
+        let mut found = ThemesResult::default();
+        for dir in crate::packages::theme_dirs(&config.plugins) {
+            let more = kage_tui::theme::user_themes(&dir);
+            for theme in more.themes {
+                if found.themes.iter().all(|known| known.name != theme.name) {
+                    found.themes.push(theme);
+                }
+            }
+            found.skipped.extend(more.skipped);
+        }
+        found.themes.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(found)
     }
 
     fn plugin_remove(&self, req: PluginRemoveRequest) -> Result<serde_json::Value, RpcError> {

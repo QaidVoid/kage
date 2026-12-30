@@ -1541,6 +1541,19 @@ pub struct McpServer {
     /// cold start (a first `npx` download) is slow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_timeout_secs: Option<u64>,
+    /// The variables its process starts without. Kept out of the
+    /// settings: kage sets it for the servers of packages.
+    #[serde(skip)]
+    pub withheld: WithheldEnv,
+}
+
+/// The environment variables a process does not see.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WithheldEnv {
+    /// Globs of the names that are left out.
+    pub hidden: Vec<String>,
+    /// Names that stay, whatever `hidden` matches.
+    pub kept: Vec<String>,
 }
 
 /// OAuth settings for one HTTP MCP server. Every field is optional:

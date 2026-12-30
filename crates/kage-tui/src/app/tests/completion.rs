@@ -270,11 +270,11 @@ fn theme_names_are_scanned_once_and_refreshed_when_the_dir_changes() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
-    app.set_themes_dir(dir.path().to_path_buf());
+    app.set_theme_dirs(vec![dir.path().to_path_buf()]);
     assert!(app.theme_names().iter().any(|n| n == "zzcachetheme"));
     std::fs::write(dir.path().join("zzlater.theme.stav"), "").unwrap();
     assert!(!app.theme_names().iter().any(|n| n == "zzlater"));
-    app.set_themes_dir(dir.path().to_path_buf());
+    app.set_theme_dirs(vec![dir.path().to_path_buf()]);
     assert!(app.theme_names().iter().any(|n| n == "zzlater"));
 }
 

@@ -150,6 +150,8 @@ pub struct DiscoveryEntries {
     pub templates: Vec<PathBuf>,
     /// Directories the host should walk when loading theme files.
     pub themes: Vec<PathBuf>,
+    /// Directories the host should walk when loading agent definitions.
+    pub agents: Vec<PathBuf>,
 }
 
 /// Outcome of a session-op pre-hook (`session_before_switch` or

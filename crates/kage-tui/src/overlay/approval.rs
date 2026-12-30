@@ -753,7 +753,7 @@ mod tests {
         let input = json!({"path": "a.rs", "old_str": "old", "new_str": "new"});
         let panel = ApprovalPanel::new("edit", &input, None, at);
         assert!(rows(&panel, 60, 0)[0].contains("Edit a.rs?"));
-        let groups = crate::theme::groups_for("default", None).unwrap();
+        let groups = crate::theme::groups_for("default", &[]).unwrap();
         let theme = Theme::from_groups(&groups.into_highlights("default"));
         let summary = panel.summary(&theme, 60);
         let line = |idx: usize| (summary[idx].to_string(), summary[idx].style);

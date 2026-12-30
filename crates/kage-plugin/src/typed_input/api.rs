@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use kage_core::config::CustomProviderConfig;
+use kage_core::config::{CustomProviderConfig, McpServer};
 use stav::{Host, ImportRoot, MemoryLoader, RootSpec, Source};
 
 use super::{InputError, Role};
+use crate::events::DiscoveryEntries;
 
 pub(super) const DESCRIPTOR: &str = r#"# The package name and version belong to stav.pkg.stav.
 ## Capabilities are requests, never grants.
@@ -76,13 +77,24 @@ struct EventMeta {
 struct HookGroupMeta {
     clear: Bool = true
 }
-# Declared resource directories per class. Declaring one rides the
-# `resources_discover` point, whose result can shadow the host's own
-# directories, so a declaration also needs the `context` capability.
+# Declared resource directories per class. All but themes hold text for
+# the model, so declaring one also needs the `context` capability.
 struct ResourceDirs {
     skills: List<Str> = []
     templates: List<Str> = []
+    agents: List<Str> = []
     themes: List<Str> = []
+}
+# One MCP server, with either a command to run or a url. The command has
+# to be listed in `programs`, or the server of the url in `hosts`.
+struct ServerMeta {
+    command: Option<Str>
+    args: List<Str> = []
+    env: Map<Str, Str> = {}
+    url: Option<Str>
+    headers: Map<Str, Str> = {}
+    disabled_tools: List<Str> = []
+    startup_timeout_secs: Option<Int>
 }
 # One declared settings field of the package. The kind names the value
 # kinds the field accepts: bool, int, float, string and choice. A
@@ -139,8 +151,8 @@ struct ModelMeta {
 }
 # One model provider. The kind is openai, anthropic or gemini, the wire
 # format its server speaks. `hosts` has to list the servers of its URLs,
-# and `env` the variable of its key, which is `<ID>_API_KEY` when not
-# given and none when empty.
+# and `env` the variable of its key, which is `<ID>_API_KEY`, or none
+# when api_key_env is empty. That grant also covers the saved key.
 struct ProviderMeta {
     kind: Str = "openai"
     base_url: Str
@@ -171,6 +183,7 @@ struct Root {
     repository: Option<Str>
     tags: List<Str> = []
     providers: Map<Str, ProviderMeta> = {}
+    mcp_servers: Map<Str, ServerMeta> = {}
     commands: Map<Str, CommandMeta> = {}
     keybindings: List<KeyBinding> = []
     hooks: Map<Str, HookMeta> = {}
@@ -629,6 +642,10 @@ pub struct Descriptor {
     pub requests: BTreeSet<Capability>,
     /// The model providers it declares, by id.
     pub providers: BTreeMap<String, CustomProviderConfig>,
+    /// The MCP servers it declares, by name.
+    pub mcp_servers: BTreeMap<String, McpServer>,
+    /// The directories it declares, relative to its own.
+    pub resources: DiscoveryEntries,
 }
 
 impl Descriptor {

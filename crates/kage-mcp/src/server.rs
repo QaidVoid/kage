@@ -1044,7 +1044,8 @@ impl McpServerHandle {
         env: &Environment,
     ) -> Result<Self, McpError> {
         let mut process = Command::new(command);
-        env.apply(&mut process);
+        let kept: Vec<_> = cfg.withheld.kept.iter().map(String::as_str).collect();
+        env.without(&cfg.withheld.hidden, &kept).apply(&mut process);
         process
             .args(&cfg.args)
             .envs(&cfg.env)
@@ -1484,6 +1485,7 @@ mod tests {
 
     fn empty_server() -> McpServer {
         McpServer {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: None,
             command: None,
             args: vec![],

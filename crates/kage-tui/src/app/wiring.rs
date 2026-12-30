@@ -62,7 +62,7 @@ impl App {
             input_completion: None,
             completion_workdir: None,
             branch: None,
-            themes_dir: None,
+            theme_dirs: Vec::new(),
             theme_names_cache: None,
             slots: None,
             search_line: None,
@@ -658,12 +658,12 @@ impl App {
         self.completion_workdir = Some(workdir);
     }
 
-    /// Point theme resolution at the user theme directory
-    /// (`~/.config/kage/themes`). Without this only bundled themes
-    /// resolve; with it, `<name>.toml` files there become selectable
-    /// everywhere a bundled name is.
-    pub fn set_themes_dir(&mut self, dir: std::path::PathBuf) {
-        self.themes_dir = Some(dir);
+    /// Point theme resolution at the user's theme directory
+    /// (`~/.config/kage/themes`) and those of packages. Without this only
+    /// bundled themes resolve. With it, `<name>.theme.stav` files there
+    /// become selectable everywhere a bundled name is.
+    pub fn set_theme_dirs(&mut self, dirs: Vec<std::path::PathBuf>) {
+        self.theme_dirs = dirs;
         self.theme_names_cache = None;
     }
 

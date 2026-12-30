@@ -283,7 +283,10 @@ fn explain(code: &str) -> Option<&'static str> {
         }
         "declaration-event" => "An event name is not in letters, digits, - and _.",
         "declaration-resources" => {
-            "skills, templates and themes list directories inside the package."
+            "skills, templates, agents and themes list directories inside the package."
+        }
+        "declaration-resources-capability" => {
+            "Skills, templates and agents are text for the model, so ask for the context capability."
         }
         "declaration-projection" => {
             "Each projection needs a declaration in kage.plugin.stav and a block in init.stav."

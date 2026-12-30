@@ -22,7 +22,7 @@ impl App {
             }
             "list" => {
                 let cur = crate::theme::current().name.clone();
-                let names = crate::theme::Theme::available_names(self.themes_dir.as_deref());
+                let names = crate::theme::Theme::available_names(&self.theme_dirs);
                 let names = names
                     .iter()
                     .map(|n| {
@@ -214,7 +214,7 @@ impl App {
                 models: &self.model_choices,
                 plugin_commands: &self.plugin_commands,
                 sessions: self.session_lister.as_ref(),
-                themes_dir: self.themes_dir.as_deref(),
+                theme_dirs: &self.theme_dirs,
                 permission_modes,
             };
             cl.paste_str(text, &registry, &resolver);
@@ -871,7 +871,7 @@ impl App {
 
     /// Open the `/settings` dialog over the current option values.
     pub(crate) fn open_settings(&mut self) {
-        let themes = crate::theme::Theme::available_names(self.themes_dir.as_deref());
+        let themes = crate::theme::Theme::available_names(&self.theme_dirs);
         self.settings_overlay = Some(SettingsOverlay::new(&lock(&self.options), themes));
     }
 

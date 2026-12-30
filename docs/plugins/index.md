@@ -431,12 +431,57 @@ The fields are those of a [custom provider](/guide/providers#custom-providers)
 in your settings, and the models are addressed the same way, here as
 `acme/acme-large`. The package has to ask for the servers it names in
 `base_url` and `models_url`, and for the variable that holds the key,
-which is `<ID>_API_KEY` unless `api_key_env` says otherwise. kage sends
-the request and the key itself, so the package never sees either.
-`kage auth login acme` saves a key instead of the variable.
+which is always `<ID>_API_KEY`. `api_key_env = ""` is for a server that
+needs no key. kage sends the request and the key itself, so the package
+never sees either. The grant also covers a key you saved with
+`kage auth login acme`.
 
 A package cannot take the id of a provider kage knows. A provider of
 your own settings with the same id wins.
+
+## skills, agents, templates and themes
+
+A package can bring files in the formats you use in your own config.
+Name the directories in `kage.plugin.stav`:
+
+```stav
+capabilities = [context]
+resources = {
+  skills = ["skills"]
+  templates = ["templates"]
+  agents = ["agents"]
+  themes = ["themes"]
+}
+```
+
+[Skills and prompt templates](/guide/config#skills-and-templates) become
+commands,
+[agents](/guide/agents) can be delegated to, and
+[themes](/guide/themes) can be picked. All but themes hold text for the
+model, so they need the `context` capability. A skill, template, agent or
+theme of your own keeps its name when a package has one with the same
+name, and a package never replaces an agent that comes with kage.
+
+## MCP servers
+
+A package can add [MCP servers](/guide/mcp), with either a command or a
+url:
+
+```stav
+capabilities = []
+programs = ["notes-mcp"]
+env = ["NOTES_TOKEN"]
+
+mcp_servers = {
+  notes = { command = "notes-mcp", args = ["--stdio"] }
+}
+```
+
+The command has to be in `programs`, or the server of the url in
+`hosts`. The process starts without the variables `shell.scrub_env`
+hides, except those the package was granted with `env:<name>`. A server
+of your own settings keeps its name when a package has one with the same
+name.
 
 ## capabilities
 

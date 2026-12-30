@@ -181,12 +181,14 @@ pub(crate) fn load(workdir: &Path, sink: &SharedHostLog) -> Arc<PluginRuntime> {
         .map(|dir| crate::packages::sources(&dir, &config.plugins, sink))
         .unwrap_or_default();
     let hidden_env = crate::packages::shell(&config).scrub_env;
+    let theme_dirs = crate::packages::theme_dirs(&config.plugins);
     crate::plugins::setup_user_runtime(
         config.keybindings,
         Arc::new(Mutex::new(store)),
         packages,
         Some(workdir),
         hidden_env,
+        theme_dirs,
         Arc::clone(sink),
     )
 }

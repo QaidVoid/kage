@@ -189,7 +189,7 @@ mod tests {
     fn span_hl_and_group_colors_resolve_at_paint_time() {
         use kage_core::highlight::HlSpec;
 
-        let mut hl = theme::groups_for("default", None)
+        let mut hl = theme::groups_for("default", &[])
             .unwrap()
             .into_highlights("default");
         hl.set(

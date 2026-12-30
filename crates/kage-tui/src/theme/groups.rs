@@ -15,7 +15,7 @@
 //! under `[colors]` turns into.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use kage_core::highlight::{self, COLOR_NAMES, Highlights, HlSpec};
 use kage_core::sync::lock;
@@ -139,19 +139,18 @@ impl ThemeGroups {
 }
 
 /// Base groups for a theme name: a bundled name wins, otherwise
-/// `themes_dir/<name>.theme.stav` is loaded.
+/// the first `<name>.theme.stav` in `theme_dirs` is loaded.
 ///
 /// # Errors
 ///
 /// Returns a message when `name` is neither bundled nor a readable,
-/// valid `<name>.theme.stav` under `themes_dir`.
-pub fn groups_for(name: &str, themes_dir: Option<&Path>) -> Result<ThemeGroups, String> {
+/// valid `<name>.theme.stav` in one of `theme_dirs`.
+pub fn groups_for(name: &str, theme_dirs: &[PathBuf]) -> Result<ThemeGroups, String> {
     if Theme::bundled_names().contains(&name) {
         return Ok(ThemeGroups::from_theme(&Theme::by_name(name)));
     }
-    if let Some(dir) = themes_dir
-        && dir.join(format!("{name}.theme.stav")).exists()
-    {
+    let file = format!("{name}.theme.stav");
+    if let Some(dir) = theme_dirs.iter().find(|dir| dir.join(&file).exists()) {
         return CheckedTheme::read(dir, name)
             .map_err(|error| format!("theme `{name}`: {error}"))?
             .terminal_groups();
@@ -162,8 +161,8 @@ pub fn groups_for(name: &str, themes_dir: Option<&Path>) -> Result<ThemeGroups, 
 }
 
 /// The theme registry the plugin runtime resolves the `theme` option
-/// against: the bundled themes plus `<name>.theme.stav` files in a themes
-/// directory.
+/// against: the bundled themes plus `<name>.theme.stav` files in theme
+/// directories.
 ///
 /// `default` resolves to the theme the `theme_dark` or `theme_light`
 /// option names, by the terminal background, when the registry reads
@@ -171,15 +170,19 @@ pub fn groups_for(name: &str, themes_dir: Option<&Path>) -> Result<ThemeGroups, 
 /// that theme fails to load, it is kage shadow or kage dawn.
 #[derive(Clone, Debug, Default)]
 pub struct Themes {
-    dir: Option<PathBuf>,
+    dirs: Vec<PathBuf>,
     options: Option<SharedOptions>,
 }
 
 impl Themes {
-    /// Themes from the bundled set and, when given, `dir`.
+    /// Themes from the bundled set and from `dirs`, the first of which
+    /// wins.
     #[must_use]
-    pub fn new(dir: Option<PathBuf>) -> Self {
-        Self { dir, options: None }
+    pub fn new(dirs: Vec<PathBuf>) -> Self {
+        Self {
+            dirs,
+            options: None,
+        }
     }
 
     /// Read the `theme_dark` and `theme_light` options from `options`
@@ -191,9 +194,7 @@ impl Themes {
     }
 
     fn default_groups(&self) -> ThemeGroups {
-        default_groups(self.options.as_ref(), |pick| {
-            groups_for(pick, self.dir.as_deref())
-        })
+        default_groups(self.options.as_ref(), |pick| groups_for(pick, &self.dirs))
     }
 }
 
@@ -216,14 +217,14 @@ pub(super) fn default_groups(
 
 impl kage_plugin::ThemeResolver for Themes {
     fn names(&self) -> Vec<String> {
-        Theme::available_names(self.dir.as_deref())
+        Theme::available_names(&self.dirs)
     }
 
     fn groups(&self, name: &str) -> Result<kage_plugin::ThemeBase, String> {
         let groups = if name == "default" {
             self.default_groups()
         } else {
-            groups_for(name, self.dir.as_deref())?
+            groups_for(name, &self.dirs)?
         };
         Ok(kage_plugin::ThemeBase {
             transparent: groups.transparent,
@@ -456,7 +457,7 @@ mod tests {
     #[test]
     fn bundled_themes_compile_to_their_palettes() {
         for name in Theme::bundled_names() {
-            let hl = groups_for(name, None)
+            let hl = groups_for(name, &[])
                 .expect("bundled")
                 .into_highlights(name);
             assert_same_palette(&Theme::from_groups(&hl), &Theme::by_name(name));
@@ -494,7 +495,7 @@ mod tests {
             "##,
         )
         .expect("write");
-        let groups = groups_for("dusk", Some(dir.path())).expect("loads");
+        let groups = groups_for("dusk", &[dir.path().to_path_buf()]).expect("loads");
         assert!(groups.transparent);
         assert!(groups.groups["KageWarning"].bold);
         assert_eq!(groups.groups["MyPlugin"].fg.as_deref(), Some("cyan"));
@@ -511,7 +512,7 @@ mod tests {
         assert_eq!(t.tool_error_fg, base.tool_error_fg);
         assert_eq!(t.assistant_rule, base.assistant_rule);
 
-        let resolved = Theme::resolve("dusk", Some(dir.path())).expect("resolves");
+        let resolved = Theme::resolve("dusk", &[dir.path().to_path_buf()]).expect("resolves");
         assert_same_palette(&resolved, &t);
     }
 
@@ -526,7 +527,7 @@ mod tests {
     #[test]
     fn bundled_themes_link_the_extra_groups() {
         for name in Theme::bundled_names() {
-            let groups = groups_for(name, None).expect("bundled");
+            let groups = groups_for(name, &[]).expect("bundled");
             let theme = Theme::from_groups(&groups.clone().into_highlights(name));
             for (group, link) in EXTRA_GROUPS {
                 assert_eq!(
@@ -565,7 +566,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("broken.theme.stav"), "wat = 1").expect("write");
         let options = SharedOptions::default();
-        let themes = Themes::new(Some(dir.path().to_path_buf()))
+        let themes = Themes::new(vec![dir.path().to_path_buf()])
             .with_options(std::sync::Arc::clone(&options));
         let bg = |themes: &Themes| {
             let base = themes.groups("default").expect("default always resolves");
@@ -594,7 +595,7 @@ mod tests {
         assert_eq!(bg(&themes), Theme::kage_dawn().bg);
         set("theme_light", "ghost");
         assert_eq!(bg(&themes), Theme::kage_dawn().bg);
-        assert_eq!(bg(&Themes::new(None)), Theme::kage_dawn().bg);
+        assert_eq!(bg(&Themes::new(Vec::new())), Theme::kage_dawn().bg);
         super::super::set_terminal_light(false);
     }
 

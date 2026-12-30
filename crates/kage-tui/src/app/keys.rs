@@ -699,13 +699,13 @@ impl App {
     }
 
     /// Theme names offered by completion, scanned once and reused
-    /// until [`Self::set_themes_dir`] or a plugin reload invalidates
+    /// until [`Self::set_theme_dirs`] or a plugin reload invalidates
     /// the cache.
     pub(crate) fn theme_names(&mut self) -> Vec<String> {
         if let Some(names) = &self.theme_names_cache {
             return names.clone();
         }
-        let names = crate::theme::Theme::available_names(self.themes_dir.as_deref());
+        let names = crate::theme::Theme::available_names(&self.theme_dirs);
         self.theme_names_cache = Some(names.clone());
         names
     }
@@ -858,7 +858,7 @@ impl App {
             models: &self.model_choices,
             plugin_commands: &self.plugin_commands,
             sessions: self.session_lister.as_ref(),
-            themes_dir: self.themes_dir.as_deref(),
+            theme_dirs: &self.theme_dirs,
             permission_modes: self.agent_mode_values(),
         };
         let event = self

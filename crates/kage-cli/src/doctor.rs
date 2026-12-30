@@ -159,7 +159,10 @@ fn mcp_probe_timeout(spec: &kage_core::config::McpServer) -> Duration {
 /// the permission or shell tables are the broken part.
 fn check_mcp(workdir: &Path) -> Check {
     match Config::load_layered_raw(workdir) {
-        Ok(c) => check_mcp_servers(c.mcp.servers),
+        Ok(mut config) => {
+            crate::packages::add_servers(&mut config);
+            check_mcp_servers(config.mcp.servers)
+        }
         Err(err) => Check {
             name: "mcp",
             status: Status::Warn,

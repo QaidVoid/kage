@@ -453,6 +453,7 @@ impl McpManager {
     /// [`Self::register_into`] afterwards to list its tools and catalog.
     pub fn adopt(&mut self, name: &str, conn: Arc<McpConnection>) {
         let spec = McpServer {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: None,
             command: None,
             args: Vec::new(),
@@ -1068,6 +1069,7 @@ mod tests {
         cfg.servers.insert(
             "off".to_owned(),
             McpServer {
+                withheld: kage_core::config::WithheldEnv::default(),
                 startup_timeout_secs: None,
                 command: Some("definitely-not-a-real-binary-xyz".to_owned()),
                 args: vec![],
@@ -1082,6 +1084,7 @@ mod tests {
         cfg.servers.insert(
             "broken".to_owned(),
             McpServer {
+                withheld: kage_core::config::WithheldEnv::default(),
                 startup_timeout_secs: None,
                 command: Some("definitely-not-a-real-binary-xyz".to_owned()),
                 args: vec![],
@@ -1103,6 +1106,7 @@ mod tests {
     fn a_failed_spawn_is_kept_for_gates_and_restart() {
         let mut cfg = McpConfig::default();
         let spec = McpServer {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: None,
             command: Some("definitely-not-a-real-binary-xyz".to_owned()),
             args: vec![],
@@ -1286,6 +1290,7 @@ mod tests {
         cfg.servers.insert(
             "broken".to_owned(),
             McpServer {
+                withheld: kage_core::config::WithheldEnv::default(),
                 startup_timeout_secs: None,
                 command: Some("definitely-not-a-real-binary-xyz".to_owned()),
                 args: vec![],
@@ -1528,6 +1533,7 @@ mod tests {
         let kill = Arc::new(AtomicBool::new(false));
         let conn = killable_server(Arc::clone(&kill), serde_json::json!({}));
         let spec = McpServer {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: None,
             command: Some("definitely-not-a-real-binary-xyz".to_owned()),
             args: vec![],
@@ -1616,6 +1622,7 @@ mod tests {
         cfg.servers.insert(
             "broken".to_owned(),
             McpServer {
+                withheld: kage_core::config::WithheldEnv::default(),
                 startup_timeout_secs: None,
                 command: Some("definitely-not-a-real-binary-xyz".to_owned()),
                 args: vec![],
@@ -1720,6 +1727,7 @@ mod tests {
         cfg.servers.insert(
             "remote".to_owned(),
             McpServer {
+                withheld: kage_core::config::WithheldEnv::default(),
                 startup_timeout_secs: None,
                 command: None,
                 args: vec![],

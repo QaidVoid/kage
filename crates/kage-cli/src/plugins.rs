@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher as _, RandomState};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kage_core::config::KeybindingsConfig;
@@ -32,9 +32,10 @@ pub(crate) fn setup_user_runtime(
     packages: Vec<PackageSource>,
     project: Option<&Path>,
     hidden_env: Vec<String>,
+    theme_dirs: Vec<PathBuf>,
     sink: SharedHostLog,
 ) -> Arc<PluginRuntime> {
-    let themes = kage_tui::theme::Themes::new(crate::themes_dir().ok());
+    let themes = kage_tui::theme::Themes::new(theme_dirs);
     #[expect(
         clippy::cast_possible_truncation,
         reason = "any bits of the hash pick a tip"
@@ -447,6 +448,7 @@ mod tests {
             SharedOptions::default(),
             Vec::new(),
             None,
+            Vec::new(),
             Vec::new(),
             kage_tui::hostlog::notification_host_log(toasts.clone()),
         );

@@ -98,6 +98,8 @@ pub enum Isolation {
 pub enum AgentSource {
     /// Embedded in kage.
     Builtin,
+    /// A package the user loads.
+    Package,
     /// The user config directory.
     User,
     /// The project's agent directories (`.kage/agents`, `.agents/agents`).

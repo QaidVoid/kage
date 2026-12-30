@@ -511,7 +511,10 @@ fn configured_servers() -> Result<BTreeMap<String, McpServer>, String> {
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     crate::trust::warn_if_untrusted(&workdir);
     Config::load_layered(&workdir)
-        .map(|config| config.mcp.servers)
+        .map(|mut config| {
+            crate::packages::add_servers(&mut config);
+            config.mcp.servers
+        })
         .map_err(|e| format!("config: {e}"))
 }
 
@@ -812,6 +815,7 @@ mod tests {
 
     fn server(command: Option<&str>, url: Option<&str>) -> McpServer {
         McpServer {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: None,
             command: command.map(str::to_owned),
             args: Vec::new(),

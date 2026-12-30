@@ -230,6 +230,7 @@ fn config_non_default_values_roundtrip() {
     config.mcp.servers.insert(
         "docs".to_owned(),
         kage_core::config::McpServer {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: Some(5),
             command: Some("docs-server".to_owned()),
             args: vec!["--stdio".to_owned()],

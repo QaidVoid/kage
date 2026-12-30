@@ -20,7 +20,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kage_core::SessionId;
-use kage_core::config::CustomProviderConfig;
 use kage_core::environment::Environment;
 use kage_core::options::{OPTIONS, OptionSource, lookup, option_to_json};
 use kage_core::sync::lock;
@@ -42,6 +41,7 @@ use crate::session_effects::{self, SessionAction, SessionPerformer, requires_ses
 use crate::slots::Slots;
 use crate::status::SharedStatus;
 use crate::typed_input::api::Capability;
+use crate::typed_input::api::Descriptor;
 use crate::typed_input::extension::{ConsentV1, Prepared, inspect};
 
 /// How long one handler may run on the host's thread or for a command.
@@ -1256,21 +1256,16 @@ fn log(sink: &SharedHostLog, package: &str, error: &str) {
     lock(sink).log(LogLevel::Error, &format!("package `{package}`: {error}"));
 }
 
-/// The model providers a package declares, by id. It has none until
-/// everything it asks for is granted.
+/// What a package declares in `kage.plugin.stav`. `None` until everything
+/// it asks for is granted, and when the declaration has a mistake.
 #[must_use]
-pub fn providers(source: &PackageSource) -> BTreeMap<String, CustomProviderConfig> {
-    match inspect(&source.dir, &source.name) {
-        Ok((descriptor, _))
-            if descriptor
-                .requests
-                .iter()
-                .all(|r| source.grants.contains(r)) =>
-        {
-            descriptor.providers
-        }
-        _ => BTreeMap::new(),
-    }
+pub fn declared(source: &PackageSource) -> Option<Descriptor> {
+    let (descriptor, _) = inspect(&source.dir, &source.name).ok()?;
+    let granted = descriptor
+        .requests
+        .iter()
+        .all(|r| source.grants.contains(r));
+    granted.then_some(descriptor)
 }
 
 /// Check that a package would load, without running it.

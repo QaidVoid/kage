@@ -19,7 +19,7 @@ use super::{
 use crate::host::tools::{self, ToolDecl};
 use crate::package::check_name;
 use kage_core::Risk;
-use kage_core::config::CustomProviderConfig;
+use kage_core::config::{CustomProviderConfig, McpServer};
 
 const DESCRIPTOR_VERSION: i64 = 1;
 
@@ -515,9 +515,89 @@ fn metadata(
         owner: name,
         version,
         providers: providers(&descriptor, &requests)?,
+        mcp_servers: mcp_servers(&descriptor, &requests)?,
+        resources: resources(&descriptor, &requests)?,
         requests,
     };
     Ok((metadata, descriptor.clone()))
+}
+
+fn host_of(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    url.host_str().map(str::to_owned)
+}
+
+/// The MCP servers of `descriptor`, which run and reach only what
+/// `requests` says.
+fn mcp_servers(
+    descriptor: &Value,
+    requests: &BTreeSet<Capability>,
+) -> Result<BTreeMap<String, McpServer>, InputError> {
+    let refused = |hint| {
+        let mut failure = invalid("declaration-mcp-server");
+        failure.hint = Some(hint);
+        failure
+    };
+    let Some(Value::Map(entries)) = descriptor.get("mcp_servers") else {
+        return Ok(BTreeMap::new());
+    };
+    let mut servers = BTreeMap::new();
+    for (name, server) in entries {
+        let server: McpServer = serde_json::from_value(kage_core::data::json(server))
+            .map_err(|_| refused("startup_timeout_secs is a number of seconds."))?;
+        let allowed = match (&server.command, &server.url) {
+            (Some(command), None) => requests.contains(&Capability::Run(command.clone())),
+            (None, Some(url)) => {
+                let host = host_of(url).ok_or_else(|| refused("The url is a web address."))?;
+                requests.contains(&Capability::Net(host))
+            }
+            _ => return Err(refused("An MCP server has either a command or a url.")),
+        };
+        if !allowed {
+            return Err(refused(
+                "List the command of an MCP server in programs, or the server of its url in hosts.",
+            ));
+        }
+        servers.insert(name.clone(), server);
+    }
+    Ok(servers)
+}
+
+/// The resource directories of `descriptor`. Every path stays inside the
+/// package, and all but themes need the context capability, because
+/// their text is for the model.
+fn resources(
+    descriptor: &Value,
+    requests: &BTreeSet<Capability>,
+) -> Result<crate::events::DiscoveryEntries, InputError> {
+    let mut resources = crate::events::DiscoveryEntries::default();
+    let Some(Value::Struct { fields, .. }) = descriptor.get("resources") else {
+        return Ok(resources);
+    };
+    for (key, list) in fields {
+        let paths = text_list(Some(list)).ok_or_else(|| invalid("declaration-resources"))?;
+        if key != "themes" && !paths.is_empty() && !requests.contains(&Capability::Context) {
+            return Err(invalid("declaration-resources-capability"));
+        }
+        let target = match key.as_str() {
+            "skills" => &mut resources.skills,
+            "templates" => &mut resources.templates,
+            "themes" => &mut resources.themes,
+            "agents" => &mut resources.agents,
+            _ => return Err(invalid("declaration-resources")),
+        };
+        for path in paths {
+            let path = Path::new(&path);
+            let inside = path
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+            if path.as_os_str().is_empty() || !inside {
+                return Err(invalid("declaration-resources"));
+            }
+            target.push(path.to_owned());
+        }
+    }
+    Ok(resources)
 }
 
 /// The providers of `descriptor`, which send requests and a key only
@@ -545,15 +625,18 @@ fn providers(
             })?;
         for url in [Some(&provider.base_url), provider.models_url.as_ref()] {
             let Some(url) = url else { continue };
-            let host = url::Url::parse(url)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .ok_or_else(|| refused("The URLs of a provider are web addresses."))?;
+            let host =
+                host_of(url).ok_or_else(|| refused("The URLs of a provider are web addresses."))?;
             if !requests.contains(&Capability::Net(host)) {
                 return Err(refused("List the servers of a provider in hosts."));
             }
         }
         let key = provider.key_env(id);
+        if !key.is_empty() && key != format!("{}_API_KEY", id.to_uppercase()) {
+            return Err(refused(
+                "The api_key_env of a package's provider is <ID>_API_KEY, or empty for no key.",
+            ));
+        }
         if !key.is_empty() && !requests.contains(&Capability::Env(key)) {
             return Err(refused("List the api_key_env of a provider in env."));
         }
@@ -1125,7 +1208,7 @@ impl Registration {
             }
         }
         self.join_hooks(descriptor)?;
-        self.join_resources(descriptor)?;
+        self.resources = resources(descriptor, &self.capabilities)?;
         self.join_projections(descriptor)?;
         self.join_tools(descriptor)
     }
@@ -1296,47 +1379,6 @@ impl Registration {
         // a merge registers them even when its driver skips the
         // registry-level declaration.
         self.hooks.events = self.events.clone();
-        Ok(())
-    }
-
-    /// Join the descriptor's declared resource directories: each key
-    /// names a directory class and each entry a directory path. The
-    /// declaration rides the `resources_discover` point, whose result
-    /// can shadow the host's own directories, so it needs the context
-    /// grant, and every path must be a non-empty directory path.
-    fn join_resources(&mut self, descriptor: &Value) -> Result<(), InputError> {
-        let Some(Value::Struct { fields, .. }) = descriptor.get("resources") else {
-            return Ok(());
-        };
-        if !self.capabilities.contains(&Capability::Context) {
-            let mut failure = invalid("declaration-resources-capability");
-            failure.hint = Some(
-                "declared directories shadow the discovered ones, so declare the \
-                 context capability too",
-            );
-            return Err(failure);
-        }
-        for (key, list) in fields {
-            let Some(paths) = text_list(Some(list)) else {
-                return Err(invalid("declaration-resources"));
-            };
-            for path in paths {
-                let path = Path::new(&path);
-                let inside = path
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_)));
-                if path.as_os_str().is_empty() || !inside {
-                    return Err(invalid("declaration-resources"));
-                }
-                let target = match key.as_str() {
-                    "skills" => &mut self.resources.skills,
-                    "templates" => &mut self.resources.templates,
-                    "themes" => &mut self.resources.themes,
-                    _ => return Err(invalid("declaration-resources")),
-                };
-                target.push(path.to_owned());
-            }
-        }
         Ok(())
     }
 

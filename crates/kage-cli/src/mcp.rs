@@ -158,7 +158,10 @@ fn configured_or_none(workdir: &Path, sink: &SharedHostLog) -> McpConfig {
             lock(sink).log(LogLevel::Warn, &format!("mcp: {e}; no server starts"));
             McpConfig::default()
         },
-        |config| config.mcp,
+        |mut config| {
+            crate::packages::add_servers(&mut config);
+            config.mcp
+        },
     )
 }
 
@@ -166,7 +169,9 @@ fn configured_or_none(workdir: &Path, sink: &SharedHostLog) -> McpConfig {
 /// configuration does not load, as while a file is half edited, so the
 /// running servers stay instead of all going down.
 pub(crate) fn configured_servers(workdir: &Path) -> Option<McpConfig> {
-    Some(Config::load_layered(workdir).ok()?.mcp)
+    let mut config = Config::load_layered(workdir).ok()?;
+    crate::packages::add_servers(&mut config);
+    Some(config.mcp)
 }
 
 /// Spawn every enabled MCP server and register its tools into
@@ -374,6 +379,7 @@ mod tests {
 
     fn stdio(command: &str) -> kage_core::config::McpServer {
         kage_core::config::McpServer {
+            withheld: kage_core::config::WithheldEnv::default(),
             startup_timeout_secs: None,
             command: Some(command.to_owned()),
             args: Vec::new(),

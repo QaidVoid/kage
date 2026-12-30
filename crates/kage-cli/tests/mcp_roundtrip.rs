@@ -14,6 +14,7 @@ use kage_tools::tool::ToolContext;
 /// or writes the developer's own config and sessions.
 fn kage_serve_config(home: &std::path::Path) -> McpServer {
     McpServer {
+        withheld: kage_core::config::WithheldEnv::default(),
         startup_timeout_secs: None,
         command: Some(env!("CARGO_BIN_EXE_kage").to_owned()),
         args: vec!["mcp".to_owned(), "serve".to_owned()],

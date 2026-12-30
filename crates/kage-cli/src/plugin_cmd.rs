@@ -5,10 +5,11 @@
 //! Neither grants a capability on its own: each lists what the package
 //! declares and asks, and `--grant` grants it without asking. `grant`
 //! and `revoke` edit `plugins.capabilities`, and `enable` and
-//! `disable` edit `plugins.disabled`, in the user config.
+//! `disable` edit `plugins.disabled`, in the user config. `check` tells
+//! the author of a package whether it would install.
 
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kage_core::config::{Config, PluginsConfig};
@@ -21,7 +22,11 @@ use crate::PluginAction;
 
 /// Run one `kage plugin` action.
 pub(crate) fn run(action: PluginAction) -> ExitCode {
-    match Ctx::load().and_then(|ctx| ctx.run(action)) {
+    let ran = match &action {
+        PluginAction::Check { dir, json } => check(dir, *json),
+        _ => Ctx::load().and_then(|ctx| ctx.run(action)),
+    };
+    match ran {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(err) => {
@@ -29,6 +34,24 @@ pub(crate) fn run(action: PluginAction) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Check the package at `dir` and print what a release of it holds.
+fn check(dir: &Path, json: bool) -> Result<bool, String> {
+    let found = kage_kura::check(dir).map_err(|e| e.to_string())?;
+    if json {
+        let text = serde_json::to_string_pretty(&found).map_err(|e| e.to_string())?;
+        println!("{text}");
+        return Ok(true);
+    }
+    println!("{} {} is ready to install", found.name, found.version);
+    for file in &found.files {
+        println!("  {} ({} bytes)", file.path, file.size);
+    }
+    if !found.capabilities.is_empty() {
+        println!("asks for {}", found.capabilities.join(", "));
+    }
+    Ok(true)
 }
 
 /// What every action works on.
@@ -57,6 +80,7 @@ impl Ctx {
 
     fn run(&self, action: PluginAction) -> Result<bool, String> {
         match action {
+            PluginAction::Check { dir, json } => check(&dir, json),
             PluginAction::List => self.list(),
             PluginAction::Search { query, refresh } => self.search(&query.join(" "), refresh),
             PluginAction::Info { name, refresh } => self.info(&name, refresh),

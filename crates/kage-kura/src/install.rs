@@ -12,10 +12,10 @@ use crate::transport::{Reply, Transport};
 use crate::{Error, Index, Registry, Release};
 
 /// The most files one package may install.
-const MAX_FILES: usize = 256;
+pub(crate) const MAX_FILES: usize = 256;
 
 /// The most bytes one package may install.
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The interprocess lock file in a plugins directory.
 const DIR_LOCK: &str = ".kura.lock";
@@ -184,7 +184,7 @@ fn check_backups(paths: [&Path; 2]) -> Result<(), Error> {
     Ok(())
 }
 
-fn stage(staging: &Path, files: &BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
+pub(crate) fn stage(staging: &Path, files: &BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
     use std::io::Write as _;
     for (rel, bytes) in files {
         let path = staging.join(rel);
@@ -496,7 +496,7 @@ fn check_manifest(staging: &Path, name: &str, release: &Release) -> Result<Vec<S
 
 /// A path the index may name: Stav and Markdown files, with plain
 /// segments only and none hidden.
-fn check_path(path: &str) -> Result<(), Error> {
+pub(crate) fn check_path(path: &str) -> Result<(), Error> {
     let plain = path.split('/').all(|segment| {
         !segment.starts_with('.')
             && !segment.is_empty()
@@ -504,16 +504,20 @@ fn check_path(path: &str) -> Result<(), Error> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
     });
-    let shipped = Path::new(path)
-        .extension()
-        .is_some_and(|ext| ext == "stav" || ext == "md");
-    if plain && shipped {
+    if plain && is_shipped(path) {
         Ok(())
     } else {
         Err(Error::Integrity(format!(
             "the index names a file kage does not install: {path}"
         )))
     }
+}
+
+/// Whether kage installs a file of this kind.
+pub(crate) fn is_shipped(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext == "stav" || ext == "md")
 }
 
 fn check_commit(commit: &str) -> Result<(), Error> {

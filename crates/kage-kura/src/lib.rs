@@ -14,6 +14,7 @@
 //! package declares, and the host asks the user.
 
 mod cache;
+mod check;
 pub mod index;
 mod install;
 pub mod lock;
@@ -24,6 +25,7 @@ use std::time::Duration;
 
 use cache::Cache;
 
+pub use check::{Checked, check};
 pub use index::{FileEntry, Index, Package, Release};
 pub use install::{Installed, PluginStatus, remove, status};
 pub use lock::{LOCK_FILE, Lock, Locked};

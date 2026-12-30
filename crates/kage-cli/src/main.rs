@@ -549,6 +549,16 @@ pub(crate) enum PluginAction {
         #[arg(long)]
         refresh: bool,
     },
+    /// Check a package you are writing the way an install does, without
+    /// running it. Names the files a release holds.
+    Check {
+        /// The package's directory.
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        /// Print what a registry index says about the release, as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Install a package from the registry, checking every file against
     /// the index. Lists the capabilities it asks for and offers to grant
     /// them.

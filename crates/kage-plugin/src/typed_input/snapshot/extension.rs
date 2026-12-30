@@ -11,7 +11,7 @@ use stav::{
     Value,
 };
 
-use super::api::{Capability, Descriptor};
+use super::api::{About, Capability, Descriptor};
 use super::{
     Budget, CommandIds, DESCRIPTOR, Input, InputError, PACKAGE_DECODED_BYTES, Role, Snapshot, api,
     limits,
@@ -511,7 +511,17 @@ fn metadata(
         .parse()
         .map_err(|_| invalid("package-version"))?;
     let requests = requests(&descriptor)?;
+    let field = |key| text(descriptor.get(key)).filter(|text| !text.is_empty());
+    let about = About {
+        description: field("description").map(str::to_owned),
+        authors: text_list(descriptor.get("authors")).unwrap_or_default(),
+        license: field("license").map(str::to_owned),
+        homepage: field("homepage").map(str::to_owned),
+        repository: field("repository").map(str::to_owned),
+        tags: text_list(descriptor.get("tags")).unwrap_or_default(),
+    };
     let metadata = Descriptor {
+        about,
         owner: name,
         version,
         providers: providers(&descriptor, &requests)?,

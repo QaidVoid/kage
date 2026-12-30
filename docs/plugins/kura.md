@@ -131,6 +131,17 @@ packages from your own, and an untouched package from an edited one.
 Keep it with your plugins if you sync them between machines. Edit it
 with `kage plugin`, not by hand.
 
+## checking your own package
+
+```sh
+kage plugin check my-package    # a directory, the current one unless given
+```
+
+`check` accepts what an install accepts, and lists the files a release
+holds: every Stav and Markdown file, except hidden ones and those in
+`tests/`. Nothing of the package runs. `--json` prints the version,
+capabilities and file hashes the way a registry index does.
+
 ## another registry
 
 `plugins.registry` in your user config points `kage plugin` at

@@ -649,6 +649,25 @@ pub struct Descriptor {
     pub mcp_servers: BTreeMap<String, McpServer>,
     /// The directories it declares, relative to its own.
     pub resources: DiscoveryEntries,
+    /// What it says about itself.
+    pub about: About,
+}
+
+/// What a package says about itself in its `kage.plugin.stav`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct About {
+    /// One line on what the package does.
+    pub description: Option<String>,
+    /// Who wrote the package.
+    pub authors: Vec<String>,
+    /// An SPDX license expression.
+    pub license: Option<String>,
+    /// The package's home page.
+    pub homepage: Option<String>,
+    /// Where the package is developed.
+    pub repository: Option<String>,
+    /// Keywords to find the package by.
+    pub tags: Vec<String>,
 }
 
 impl Descriptor {

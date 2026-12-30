@@ -75,6 +75,6 @@ pub use session_write::{SharedSessionEntries, SharedSwitchRequest, SwitchTarget}
 pub use sessions::{PendingSessionOp, SharedForkRequest, SharedSessionList, SharedSessionOps};
 pub use slots::{SharedUiState, SlotItem, SlotName, SlotSpec, SlotSpecs, Slots, UiState};
 pub use status::SharedStatus;
-pub use typed_input::api::{Capability, Descriptor};
+pub use typed_input::api::{About, Capability, Descriptor};
 pub use ui::{ConfirmRequest, EditorRequest, InputRequest, SelectItem, SelectRequest};
 pub use watcher::PluginWatcher;

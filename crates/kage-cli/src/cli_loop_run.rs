@@ -132,6 +132,7 @@ pub(crate) fn execute_print_run(
         title: true,
         has_title,
         agents: Some(agents),
+        checkpoints: crate::checkpoints_dir(layered.sessions),
         shell: layered.shell.program.clone(),
     });
     engine.send(Command::active(CommandKind::Prompt {

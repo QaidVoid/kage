@@ -521,6 +521,7 @@ fn test_host_with_plugins(
                 .with_mcp_servers(names.map(str::to_owned).collect());
             Ok((
                 SessionSpec {
+                    checkpoints: None,
                     id,
                     model: model.to_owned(),
                     cx: AgentContext {
@@ -10084,6 +10085,7 @@ fn withdrawing_a_pending_prompt_answers_the_requester_alone() {
 /// default.
 fn default_spec() -> SessionSpec {
     SessionSpec {
+        checkpoints: None,
         id: SessionId::new(),
         model: "mock/m".to_owned(),
         cx: AgentContext::new("mock/m", ""),

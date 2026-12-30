@@ -12,6 +12,7 @@
 mod agent_tool;
 mod agents;
 mod bus;
+pub(crate) mod checkpoints;
 #[cfg_attr(
     not(test),
     expect(
@@ -52,6 +53,8 @@ mod swarm_tool;
 pub(crate) mod test_plugins;
 mod tool_calls;
 mod worktree;
+
+use checkpoints::Turn;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -155,6 +158,8 @@ pub(crate) struct SessionSpec {
     /// Program user `!` commands and the shell tool run with, from
     /// `shell.program`. `None` uses the platform default.
     pub shell: Option<String>,
+    /// Where the files each turn changes are kept. `None` keeps none.
+    pub checkpoints: Option<PathBuf>,
     /// Generate and record a title for the session's first exchange,
     /// until one is recorded.
     pub title: bool,
@@ -633,6 +638,7 @@ struct Session {
     /// boundary after the user's steering.
     inbox: Inbox,
     queued: VecDeque<Vec<Content>>,
+    checkpoints: Option<PathBuf>,
     tools: ToolRegistry,
     plugins: Option<Arc<dyn SessionPlugins>>,
     gate: PermissionGate,
@@ -941,6 +947,7 @@ impl Dispatcher {
             has_title,
             agents,
             shell,
+            checkpoints,
         } = spec;
         let mut usage = initial_usage.unwrap_or_else(|| usage_of(&cx));
         usage.context_window = cx.context_window;
@@ -986,6 +993,7 @@ impl Dispatcher {
                 mcp_specs: None,
                 interactive,
                 shell,
+                checkpoints,
                 path,
                 workdir,
                 pending_history: Vec::new(),
@@ -1661,6 +1669,12 @@ impl Dispatcher {
         let tools = run_tools(session, id, &self.tx, question);
         let limits = run_limits(session, root);
         let worktree = session.link.as_ref().and_then(|l| l.worktree.clone());
+        let checkpoint = session
+            .checkpoints
+            .as_deref()
+            .filter(|_| session.path.is_some() && matches!(work, Work::Prompt(_)))
+            .and_then(|dir| Turn::begin(dir, &cx.workdir, &cx.env, id, session.cancel.clone()))
+            .map(Arc::new);
         let run = Run {
             session: id,
             work,
@@ -1679,6 +1693,7 @@ impl Dispatcher {
             bus: Arc::clone(&self.bus),
             limits,
             worktree,
+            checkpoint,
         };
         let state = session.state.clone();
         self.bus.publish(id, HostEvent::StateChanged { state });

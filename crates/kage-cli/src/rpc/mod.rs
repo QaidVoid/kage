@@ -81,13 +81,14 @@ use kage_acp::acp::{
     NewSessionRequest, NewSessionResponse, OptionSetRequest, OptionsResponse, PROTOCOL_VERSION,
     PluginRemoveRequest, PromptCapabilities, PromptDelivery, PromptRequest, PromptResponse,
     PromptWithdrawn, RegistryInstallRequest, RegistryInstallResult, RegistrySearchRequest,
-    RegistrySearchResult, ResumeSessionRequest, ResumeSessionResponse, RunPhase, RunUpdate,
-    SessionBackground, SessionCapabilities, SessionConfigOption, SessionExportResponse,
-    SessionForkRequest, SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse,
-    SessionOpt, SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
-    SessionUndoResponse, SessionUsageResponse, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, ShellRequest, StopReason, Supported, SwarmResumeRequest,
-    SwarmResumeResponse, ThemesRequest, ThemesResult, WithdrawRequest,
+    RegistrySearchResult, RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest,
+    ResumeSessionResponse, RunPhase, RunUpdate, SessionBackground, SessionCapabilities,
+    SessionConfigOption, SessionExportResponse, SessionForkRequest, SessionForkResponse,
+    SessionHistoryRequest, SessionHistoryResponse, SessionOpt, SessionPromptsResponse,
+    SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse,
+    SessionUsageResponse, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
+    ShellRequest, StopReason, Supported, SwarmResumeRequest, SwarmResumeResponse, ThemesRequest,
+    ThemesResult, WithdrawRequest,
 };
 use kage_acp::acp::{
     UiAttachRequest, UiCommandRequest, UiCompleteRequest, UiCompletion, UiCompletions, UiOutput,
@@ -1557,6 +1558,10 @@ impl Agent for CliAcpAgent {
 
     fn session_undo(&self, req: SessionRequest) -> Result<SessionUndoResponse, RpcError> {
         self.undo(&req.session_id)
+    }
+
+    fn session_restore(&self, req: RestoreFilesRequest) -> Result<RestoreFilesResponse, RpcError> {
+        self.restore_files(&req)
     }
 
     fn session_rewind(&self, req: SessionRewindRequest) -> Result<SessionUndoResponse, RpcError> {

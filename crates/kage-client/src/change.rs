@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::frame::{RequestId, RpcError};
 use kage_acp_wire::{
-    ContentBlock, FsResult, ModelProvider, OptionEntry, PastPrompt, SessionUpdate,
+    ChangedFiles, ContentBlock, FsResult, ModelProvider, OptionEntry, PastPrompt, SessionUpdate,
     SessionUsageResponse,
 };
 
@@ -141,6 +141,20 @@ pub enum Change {
         session_id: String,
         /// The dropped prompt, for the editor.
         prompt: Vec<ContentBlock>,
+    },
+    /// A `_kage/session/restore` answer arrived.
+    Restored {
+        /// The session whose turn was restored.
+        session_id: String,
+        /// Whether it took back a restore instead.
+        redo: bool,
+        /// What the request said to do with files that changed since.
+        asked: ChangedFiles,
+        /// The files written or removed.
+        files: Vec<String>,
+        /// The files left alone because they changed since. Without any
+        /// `files`, nothing was written because of them.
+        changed: Vec<String>,
     },
     /// A `_kage/session/history` answer arrived: one older page of the
     /// session's transcript, oldest first.
@@ -321,6 +335,7 @@ impl Change {
             | Self::Exported { session_id, .. }
             | Self::PromptWithdrawn { session_id, .. }
             | Self::Undone { session_id, .. }
+            | Self::Restored { session_id, .. }
             | Self::Prompts { session_id, .. }
             | Self::Usage { session_id, .. }
             | Self::HistoryPage { session_id, .. }

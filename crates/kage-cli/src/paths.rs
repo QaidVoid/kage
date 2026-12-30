@@ -13,6 +13,13 @@ pub(crate) fn state_root() -> Result<PathBuf, String> {
     kage_core::config::Config::state_dir().ok_or_else(|| "no home directory".to_owned())
 }
 
+/// Where the files each turn changes are kept, unless `sessions` turns
+/// that off.
+pub(crate) fn checkpoints_dir(sessions: kage_core::config::SessionsConfig) -> Option<PathBuf> {
+    let root = sessions.checkpoints.then(state_root)?;
+    Some(root.ok()?.join("checkpoints"))
+}
+
 /// Resolve `$XDG_CACHE_HOME/kage` (default `~/.cache/kage`).
 pub(crate) fn cache_root() -> Result<PathBuf, String> {
     Ok(xdg_dir("XDG_CACHE_HOME", ".cache")?.join("kage"))

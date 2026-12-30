@@ -6,8 +6,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use kage_acp::acp::{
-    ContentBlock, PastPrompt, PromptDelivery, PromptWithdrawn, SessionPromptsResponse,
-    SessionRewindRequest, SessionUndoResponse, WithdrawRequest,
+    ChangedFiles, ContentBlock, PastPrompt, PromptDelivery, PromptWithdrawn, RestoreFilesRequest,
+    RestoreFilesResponse, SessionPromptsResponse, SessionRewindRequest, SessionUndoResponse,
+    WithdrawRequest,
 };
 use kage_core::protocol::{Command, CommandKind, Delivery, Event, HostEvent, NoticeLevel};
 use kage_core::sync::lock;
@@ -16,6 +17,7 @@ use kage_jsonrpc::RpcError;
 
 use super::CliAcpAgent;
 use super::content::source_block;
+use crate::engine::checkpoints::{Changed, restore};
 
 // How long a request waits for the engine to answer its command.
 const ENGINE_ANSWER: Duration = Duration::from_secs(30);
@@ -57,6 +59,33 @@ impl CliAcpAgent {
         })?;
         Ok(SessionUndoResponse {
             prompt: blocks(&prompt),
+        })
+    }
+
+    /// Puts back the files the session's last turn changed, or takes
+    /// back the last restore.
+    pub(super) fn restore_files(
+        &self,
+        req: &RestoreFilesRequest,
+    ) -> Result<RestoreFilesResponse, RpcError> {
+        let id = self.engine_id(&req.session_id)?;
+        let workdir = self
+            .host
+            .workdir(id)
+            .ok_or_else(|| RpcError::new(-32602, format!("unknown session {id}")))?;
+        let dir = crate::state_root().map_err(RpcError::internal)?;
+        let changed = match req.changed {
+            ChangedFiles::Ask => Changed::Ask,
+            ChangedFiles::Keep => Changed::Keep,
+            ChangedFiles::Overwrite => Changed::Overwrite,
+        };
+        let env = lock(&self.env).clone();
+        let dir = dir.join("checkpoints");
+        let restored = restore(&dir, &workdir, &env, id, req.redo, changed)
+            .map_err(|error| RpcError::new(-32602, error))?;
+        Ok(RestoreFilesResponse {
+            files: restored.files,
+            changed: restored.changed,
         })
     }
 

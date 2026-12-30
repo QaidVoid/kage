@@ -196,6 +196,14 @@ pub enum RunRequest {
     /// exchange. The removed prompt comes back in
     /// [`kage_core::protocol::HostEvent::Undone`] for the editor.
     UndoSession,
+    /// Put back the files the last turn changed.
+    RestoreFiles {
+        /// Take back the last restore instead.
+        redo: bool,
+        /// What to do with files that changed since: `keep`,
+        /// `overwrite`, or empty to be told about them.
+        changed: String,
+    },
     /// Ask for every user prompt the session still holds, answered by
     /// [`kage_core::protocol::HostEvent::PromptList`], which opens the
     /// rewind picker.

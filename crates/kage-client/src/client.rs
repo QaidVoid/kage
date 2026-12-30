@@ -13,19 +13,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use kage_acp_wire::{
-    CancelNotification, ClientCapabilities, CloseSessionRequest, CompactionPhase, ConfigGetRequest,
-    ContentBlock, FsOp, FsRequest, Implementation, InitializeRequest, KageMeta,
+    CancelNotification, ChangedFiles, ClientCapabilities, CloseSessionRequest, CompactionPhase,
+    ConfigGetRequest, ContentBlock, FsOp, FsRequest, Implementation, InitializeRequest, KageMeta,
     ListSessionsRequest, LoadSessionRequest, McpRestartRequest, McpServer, MessagePhase,
     ModelsResponse, NewSessionKage, NewSessionMeta, NewSessionRequest, NoticeUpdate,
     OptionSetRequest, OptionsResponse, PROTOCOL_VERSION, PermissionOptionKind, PermissionOutcome,
     PlanReview, PromptDelivery, PromptRef, PromptRequest, PromptResponse, QuestionMeta,
-    RequestMeta, RequestPermissionRequest, RequestPermissionResult, ResumeSessionRequest,
-    SelectedOption, SessionExportResponse, SessionForkRequest, SessionForkResponse,
-    SessionHistoryRequest, SessionHistoryResponse, SessionNotification, SessionPromptsResponse,
-    SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
-    SessionUsageResponse, SetSessionConfigOptionRequest, ShellRequest, SubagentState,
-    SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiCompleteRequest, UiCompletions,
-    UiDialogRequest, UiNotice, UiSnapshot, UiUpdate,
+    RequestMeta, RequestPermissionRequest, RequestPermissionResult, RestoreFilesRequest,
+    RestoreFilesResponse, ResumeSessionRequest, SelectedOption, SessionExportResponse,
+    SessionForkRequest, SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse,
+    SessionNotification, SessionPromptsResponse, SessionRenameRequest, SessionRequest,
+    SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
+    SetSessionConfigOptionRequest, ShellRequest, SubagentState, SubagentUpdate, SwarmResumeRequest,
+    UiCommandRequest, UiCompleteRequest, UiCompletions, UiDialogRequest, UiNotice, UiSnapshot,
+    UiUpdate,
 };
 
 use crate::change::Change;
@@ -161,6 +162,11 @@ enum Pending {
     Fork {
         session_id: String,
     },
+    Restore {
+        session_id: String,
+        redo: bool,
+        asked: ChangedFiles,
+    },
     Undo {
         session_id: String,
     },
@@ -283,6 +289,7 @@ fn pending_session(pending: &Pending) -> Option<&str> {
         | Pending::SwarmResume { session_id }
         | Pending::Fork { session_id }
         | Pending::Undo { session_id }
+        | Pending::Restore { session_id, .. }
         | Pending::Prompts { session_id }
         | Pending::Usage { session_id }
         | Pending::History { session_id, .. }
@@ -1275,6 +1282,25 @@ impl Client {
         )
     }
 
+    /// Puts back the files the last turn of `session_id` changed, or
+    /// with `redo` takes back the last restore. What was written arrives
+    /// as [`Change::Restored`].
+    pub fn restore_files(&mut self, session_id: &str, redo: bool, changed: ChangedFiles) -> u64 {
+        self.request(
+            "_kage/session/restore",
+            params(&RestoreFilesRequest {
+                session_id: session_id.to_owned(),
+                redo,
+                changed,
+            }),
+            Pending::Restore {
+                session_id: session_id.to_owned(),
+                redo,
+                asked: changed,
+            },
+        )
+    }
+
     /// Asks for every prompt of `session_id` it can be rewound to. The
     /// list arrives as [`Change::Prompts`].
     pub fn session_prompts(&mut self, session_id: &str) -> u64 {
@@ -1973,6 +1999,7 @@ impl Client {
             | Pending::Rename { session_id } => vec![Change::Session { id: session_id }],
             pending @ (Pending::Started
             | Pending::Undo { .. }
+            | Pending::Restore { .. }
             | Pending::Prompts { .. }
             | Pending::Usage { .. }
             | Pending::Rewind { .. }
@@ -3163,6 +3190,20 @@ fn session_op_answer(id: u64, pending: Pending, result: Value) -> Vec<Change> {
                 }],
             }
         }
+        Pending::Restore {
+            session_id,
+            redo,
+            asked,
+        } => match answer::<RestoreFilesResponse>(id, result, "_kage/session/restore result") {
+            Err(failed) => failed,
+            Ok(restored) => vec![Change::Restored {
+                session_id,
+                redo,
+                asked,
+                files: restored.files,
+                changed: restored.changed,
+            }],
+        },
         Pending::Prompts { session_id } => {
             match answer::<SessionPromptsResponse>(id, result, "_kage/session/prompts result") {
                 Err(failed) => failed,

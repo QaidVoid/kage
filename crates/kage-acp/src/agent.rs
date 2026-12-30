@@ -43,12 +43,13 @@ use crate::acp::{
     PromptResponse, PromptWithdrawn, QuestionMeta, QuestionPrompt, RegistryInstallRequest,
     RegistryInstallResult, RegistrySearchRequest, RegistrySearchResult, RequestMeta,
     RequestPermissionRequest, RequestPermissionResponse, RequestPermissionResult,
-    ResumeSessionRequest, ResumeSessionResponse, SessionExportResponse, SessionForkRequest,
-    SessionForkResponse, SessionHistoryRequest, SessionHistoryResponse, SessionNotification,
-    SessionPromptsResponse, SessionRenameRequest, SessionRequest, SessionRewindRequest,
-    SessionUndoResponse, SessionUpdate, SessionUsageResponse, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, ShellRequest, SwarmResumeRequest, SwarmResumeResponse,
-    ThemesRequest, ThemesResult, ToolCallUpdate, WithdrawRequest,
+    RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest, ResumeSessionResponse,
+    SessionExportResponse, SessionForkRequest, SessionForkResponse, SessionHistoryRequest,
+    SessionHistoryResponse, SessionNotification, SessionPromptsResponse, SessionRenameRequest,
+    SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate, SessionUsageResponse,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, ShellRequest,
+    SwarmResumeRequest, SwarmResumeResponse, ThemesRequest, ThemesResult, ToolCallUpdate,
+    WithdrawRequest,
 };
 
 /// The client's answer to a `session/request_permission`.
@@ -666,6 +667,17 @@ pub trait Agent: Send + Sync + 'static {
     /// nothing to undo.
     fn session_undo(&self, _req: SessionRequest) -> Result<SessionUndoResponse, RpcError> {
         Err(RpcError::method_not_found("_kage/session/undo"))
+    }
+
+    /// Put back the files the session's last turn changed
+    /// (`_kage/session/restore`). The default rejects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`RpcError`] if the session is unknown, a turn runs in
+    /// its project, or there is nothing to restore.
+    fn session_restore(&self, _req: RestoreFilesRequest) -> Result<RestoreFilesResponse, RpcError> {
+        Err(RpcError::method_not_found("_kage/session/restore"))
     }
 
     /// Drop a past prompt of the conversation and what followed it
@@ -1607,6 +1619,7 @@ fn handle_kage_request<A: Agent>(
 }
 
 /// The requests that act on one session: undo, rewind, its prompts,
+/// restoring files,
 /// deleting it, a user shell command, withdrawing a pending prompt and
 /// restarting an MCP server.
 fn handle_session_request<A: Agent>(
@@ -1620,6 +1633,12 @@ fn handle_session_request<A: Agent>(
         "_kage/session/undo" => match parse::<SessionRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| {
                 a.session_undo(req).and_then(encode)
+            }),
+            Err(e) => return parse_failed(peer, &id, e),
+        },
+        "_kage/session/restore" => match parse::<RestoreFilesRequest>(params) {
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.session_restore(req).and_then(encode)
             }),
             Err(e) => return parse_failed(peer, &id, e),
         },

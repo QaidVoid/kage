@@ -24,6 +24,7 @@ use kage_tools::ToolRegistry;
 
 use super::Input;
 use super::bus::Bus;
+use super::checkpoints::Turn;
 use super::mcp::{McpDone, ToolDelta};
 use super::recorder::Recorder;
 use super::tool_calls::GatedCalls;
@@ -172,6 +173,8 @@ pub(super) struct Run {
     pub limits: Limits,
     /// A worktree agent's checkout, checkpointed when the run ends.
     pub worktree: Option<Arc<Worktree>>,
+    /// The snapshots of the files the run changes.
+    pub checkpoint: Option<Arc<Turn>>,
 }
 
 /// State a finished run returns to its session. The dispatcher publishes
@@ -210,6 +213,9 @@ impl Run {
             }))
             .unwrap_or_else(|payload| self.panicked(session, started_at, payload.as_ref()));
             drop(ended);
+            if let Some(warning) = self.checkpoint.take().and_then(|turn| turn.finish()) {
+                notice(&self.bus, session, warning);
+            }
             finished.note = worktree.map(|w| {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.checkpoint()))
                     .unwrap_or_else(|_| {
@@ -337,6 +343,9 @@ impl Run {
 
         let turn_limited = Arc::new(AtomicBool::new(false));
         let base = RunHooks {
+            session,
+            bus: Arc::clone(&self.bus),
+            checkpoint: self.checkpoint.clone(),
             gate: self.gate.clone(),
             steering: Arc::clone(&self.steering),
             inbox: Arc::clone(&self.inbox),
@@ -539,6 +548,9 @@ fn add_usage(usage: &mut Usage, turn: &TokenUsage, amount: Option<AttemptCost>) 
 /// session's steering queue, its inbox of agent reports and an agent's
 /// turn limit.
 struct RunHooks {
+    session: SessionId,
+    bus: Arc<Bus>,
+    checkpoint: Option<Arc<Turn>>,
     gate: PermissionGate,
     steering: Steering,
     inbox: Inbox,
@@ -572,7 +584,13 @@ impl Hooks for RunHooks {
         name: &str,
         input: &serde_json::Value,
     ) -> Option<ToolOutput> {
-        self.gate.before_tool_call(id, name, input)
+        let refused = self.gate.before_tool_call(id, name, input);
+        if refused.is_none()
+            && let Some(warning) = self.checkpoint.as_ref().and_then(|turn| turn.wait())
+        {
+            notice(&self.bus, self.session, warning);
+        }
+        refused
     }
 
     fn get_steering(&mut self) -> Option<Vec<Content>> {
@@ -656,6 +674,7 @@ mod tests {
                 }
             };
             let mut run = Run {
+                checkpoint: None,
                 session: SessionId::new(),
                 work: Work::Prompt(kage_provider::testing::user_msg("hi")),
                 provider: Arc::new(MockProvider::replaying(vec![
@@ -711,9 +730,8 @@ mod tests {
             assert_eq!(updates, [usage]);
             let notifications: Vec<_> = inputs.try_iter().collect();
             assert_eq!(notifications.len(), usize::from(index == 2));
-            if let Some(notification) = notifications.first() {
-                assert!(matches!(notification, Input::BudgetSpent { root: id } if *id == root));
-            }
+            let of_root = |n: &Input| matches!(n, Input::BudgetSpent { root: id } if *id == root);
+            assert!(notifications.iter().all(of_root));
         }
         assert_eq!(usage.total.input, 28);
         assert_eq!(usage.total.output, 12);
@@ -727,6 +745,7 @@ mod tests {
         let worktree = Arc::new(Worktree::panicking_checkpoint(dir.path().join("checkout")));
         let (done, inputs) = mpsc::channel();
         let run = Run {
+            checkpoint: None,
             session: SessionId::new(),
             work: Work::Prompt(kage_provider::testing::user_msg("hi")),
             provider: Arc::new(MockProvider::replaying(vec![

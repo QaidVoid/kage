@@ -67,6 +67,8 @@ The table lists every built-in command.
 | `/clone`                  | Duplicate the session to a new id and continue in the clone |
 | `/undo` | Drop the last exchange: the conversation continues from just before its last prompt, and the removed prompt goes back into the editor to edit and resend. Refused while a run is in flight |
 | `/rewind` | Open the rewind picker: one row per prompt of the conversation, oldest first, each naming how many prompts picking it drops, opened on the newest. Picking one drops that prompt and everything after it, and puts the prompt back into the editor. A dropped turn is gone from the conversation, its cost and later rewinds. Same rules as `/undo` |
+| `/restore [keep\|overwrite]` | Put back the files the last turn changed. See [restoring files](#restoring-files) |
+| `/redo [keep\|overwrite]` | Take back the last `/restore` |
 | `/keybindings` / `/keys`  | List active key mappings per mode with their owners |
 | `/attach [path]` / `/img` | Attach a png, jpeg, gif or webp image to the next prompt: a file `path`, or the OS clipboard image when no path is given. A notification warns when the model does not accept images. To include a text file, mention it as `@path` in the prompt instead |
 | `/mouse [on\|off\|toggle]` | Control terminal mouse capture                |
@@ -158,6 +160,34 @@ The dialog does not pick models or edit key bindings. Use `ctrl+p` or
 `/model` for the model and `?` or `/keybindings` for bindings. It
 does not write `default_model` either. Set that under `provider` in
 `kage.config.stav`.
+
+## restoring files
+
+`/undo` and `/rewind` change the conversation and leave your files
+alone. `/restore` puts back the files the last turn of the session
+changed, whether a file tool or a shell command changed them. Each
+further `/restore` goes back one more turn, and `/redo` takes the last
+restore back, also after later turns.
+
+When a file changed again since that turn, or another session ran in the
+project at the same time, kage names the file and writes nothing.
+`/restore keep` then leaves those files as they are and restores the
+others, and `/restore overwrite` restores all of them. A file kage has no
+copy of, such as one git ignores now, is never replaced. `/redo` takes the
+same two words. Nothing is restored while a turn runs in the project.
+
+This works for recorded sessions inside a git or jj repository. The
+copies are in a repository of kage's own under
+`~/.local/state/kage/checkpoints/`, and yours is only read. A turn stays
+restorable for 14 days. Left out are:
+
+- files that git ignores
+- files that may hold secrets, such as `.env`
+- files a git filter rewrites, as with Git LFS or git-crypt
+- new files over 2 MiB that git does not track yet
+- files outside the repository
+
+Set `sessions.checkpoints = false` to keep no copies.
 
 ## mcp prompt commands
 

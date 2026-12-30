@@ -370,6 +370,30 @@ pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "restore",
+        aliases: &[],
+        description: "put back the files the last turn changed",
+        category: CommandCategory::Both,
+        args: &[ArgSpec::Choice {
+            name: "changed",
+            values: &["keep", "overwrite"],
+            optional: true,
+        }],
+        subcommands: &[],
+    },
+    CommandSpec {
+        name: "redo",
+        aliases: &[],
+        description: "take back the last /restore",
+        category: CommandCategory::Both,
+        args: &[ArgSpec::Choice {
+            name: "changed",
+            values: &["keep", "overwrite"],
+            optional: true,
+        }],
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "agents",
         aliases: &[],
         description: "list every agent of the session, live or finished",
@@ -841,7 +865,7 @@ mod tests {
 
     #[test]
     fn builtin_registry_has_expected_command_count() {
-        assert_eq!(BUILTIN_COMMANDS.len(), 35);
+        assert_eq!(BUILTIN_COMMANDS.len(), 37);
     }
 
     #[test]

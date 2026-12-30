@@ -740,6 +740,18 @@ struct Components {
         args = []
         subcommands = []
     }
+    ## put back the files the last turn changed
+    command_restore: Command as "command:restore" = Command {
+        aliases = []
+        args = [choice(name = "changed", optional = true, values = ["keep", "overwrite"])]
+        subcommands = []
+    }
+    ## take back the last /restore
+    command_redo: Command as "command:redo" = Command {
+        aliases = []
+        args = [choice(name = "changed", optional = true, values = ["keep", "overwrite"])]
+        subcommands = []
+    }
     ## list every agent of the session, live or finished
     command_agents: Command as "command:agents" = Command {
         aliases = []

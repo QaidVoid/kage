@@ -825,6 +825,8 @@ fn required(rows: Requirements, name: &str) -> &'static [ComponentId] {
 const COMMAND_REQUIRES: Requirements = &[
     ("undo", RECORDED),
     ("rewind", RECORDED),
+    ("restore", RECORDED),
+    ("redo", RECORDED),
     ("plan", GATED),
     ("permission", GATED),
     ("login", &[ComponentId::CredentialStore]),

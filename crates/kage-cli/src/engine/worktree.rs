@@ -6,6 +6,7 @@
 //! is and how to take it.
 
 use std::fmt::{self, Display};
+use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -83,6 +84,7 @@ impl Worktree {
                 args,
                 CREATE_COMMAND_TIMEOUT,
                 Some(cancel),
+                None,
             )
         };
         let short = short(id);
@@ -465,7 +467,7 @@ fn drop_empty_branch(env: &Environment, repo: &Path, branch: &str, base: &str) {
 
 /// Why [`run`] has no output for the caller.
 #[derive(Debug)]
-enum RunError {
+pub(super) enum RunError {
     /// The command could not start, or ran and failed.
     Failed(String),
     /// The command was stopped by its timeout or a cancel.
@@ -505,18 +507,19 @@ fn run(
     args: &[&str],
     timeout: Duration,
 ) -> Result<String, RunError> {
-    run_until(env, dir, program, args, timeout, None)
+    run_until(env, dir, program, args, timeout, None, None)
 }
 
 /// Like [`run`], but setting `cancel` stops the child as a timeout
-/// does.
-fn run_until(
+/// does, and the child reads `input`, if any.
+pub(super) fn run_until(
     env: &Environment,
     dir: &Path,
     program: &str,
     args: &[&str],
     timeout: Duration,
     cancel: Option<&CancelFlag>,
+    input: Option<File>,
 ) -> Result<String, RunError> {
     let mut command = Command::new(program);
     env.apply(&mut command);
@@ -535,7 +538,7 @@ fn run_until(
         command.process_group(0);
     }
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -545,6 +548,7 @@ fn run_until(
     let stdout = child.stdout.take().and_then(Drain::start);
     let stderr = child.stderr.take().and_then(Drain::start);
     let deadline = Instant::now() + timeout;
+    let mut pause = Duration::from_millis(1);
     let status = loop {
         match reaper::try_wait(&mut child) {
             Ok(Some(status)) => break status,
@@ -565,7 +569,8 @@ fn run_until(
                 args.first().unwrap_or(&"")
             )));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(25));
     };
     let cutoff = Instant::now() + DRAIN_GRACE;
     let stdout = stdout.map(|drain| drain.take(cutoff)).unwrap_or_default();
@@ -1137,6 +1142,7 @@ mod tests {
             &["30"],
             COMMAND_TIMEOUT,
             Some(&cancel),
+            None,
         )
         .unwrap_err();
         assert!(

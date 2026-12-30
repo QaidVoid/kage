@@ -34,6 +34,7 @@ fn agents(max_depth: u8) -> AgentSetup {
 /// own.
 fn spec() -> SessionSpec {
     SessionSpec {
+        checkpoints: None,
         id: SessionId::new(),
         model: "fixture/m".to_owned(),
         cx: AgentContext::new("m", ""),

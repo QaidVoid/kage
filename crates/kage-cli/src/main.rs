@@ -101,8 +101,8 @@ use kage_loop::AgentContext;
 use kage_session::{EntryId, FORMAT_VERSION, Header, SessionId, SessionSummary, SessionWriter};
 
 pub(crate) use paths::{
-    cache_root, config_dir, data_root, models_cache_path, plugins_dir, sessions_dir, state_root,
-    themes_dir,
+    cache_root, checkpoints_dir, config_dir, data_root, models_cache_path, plugins_dir,
+    sessions_dir, state_root, themes_dir,
 };
 pub(crate) use providers::{
     NO_CREDENTIALS_MESSAGE, NO_MODEL_MESSAGE, build_provider_registry,

@@ -38,10 +38,10 @@ use std::time::Duration;
 
 use kage_client::wire::UiCompletion;
 use kage_client::wire::{
-    BlobContent, ClientCapabilities, ClientMeta, ContentBlock, EnvironmentNotification,
-    Implementation, KageClientCapabilities, NewSessionKage, NewSessionMeta, PermissionOptionKind,
-    PromptDelivery, SessionNotification, SessionOpt, SessionUpdate, SubagentState, TextContent,
-    ToolCallStatus, UnconfiguredTools,
+    BlobContent, ChangedFiles, ClientCapabilities, ClientMeta, ContentBlock,
+    EnvironmentNotification, Implementation, KageClientCapabilities, NewSessionKage,
+    NewSessionMeta, PermissionOptionKind, PromptDelivery, SessionNotification, SessionOpt,
+    SessionUpdate, SubagentState, TextContent, ToolCallStatus, UnconfiguredTools,
 };
 use kage_client::{Change, DialogAsk, Frame, PermissionDecision, RequestId, RpcError};
 use kage_core::keymap::{Keymap, MappingData};
@@ -736,6 +736,7 @@ fn needs_session(request: &RunRequest) -> bool {
                 | RunRequest::ExportSession(_)
                 | RunRequest::RunShell(_)
                 | RunRequest::UndoSession
+                | RunRequest::RestoreFiles { .. }
                 | RunRequest::ListPrompts
                 | RunRequest::SessionUsage
                 | RunRequest::Rewind { .. }
@@ -1852,6 +1853,7 @@ impl Pump {
             | RunRequest::ExportSession(_)
             | RunRequest::RunShell(_)
             | RunRequest::UndoSession
+            | RunRequest::RestoreFiles { .. }
             | RunRequest::ListPrompts
             | RunRequest::Rewind { .. }
             | RunRequest::ForkSession { .. }
@@ -2318,6 +2320,13 @@ impl Pump {
                 updates,
                 cursor,
             } => self.land_history_page(request, &session_id, &updates, cursor),
+            Change::Restored {
+                redo,
+                asked,
+                files,
+                changed,
+                ..
+            } => self.restored(redo, asked, &files, &changed),
             change @ (Change::Undone { .. }
             | Change::Prompts { .. }
             | Change::Forked { .. }
@@ -3515,6 +3524,14 @@ impl Pump {
             RunRequest::UndoSession => {
                 self.store.client().undo_session(&self.wire);
             }
+            RunRequest::RestoreFiles { redo, changed } => {
+                let changed = match changed.as_str() {
+                    "keep" => ChangedFiles::Keep,
+                    "overwrite" => ChangedFiles::Overwrite,
+                    _ => ChangedFiles::Ask,
+                };
+                self.store.client().restore_files(&self.wire, redo, changed);
+            }
             RunRequest::ListPrompts => {
                 self.store.client().session_prompts(&self.wire);
             }
@@ -4310,6 +4327,32 @@ impl Pump {
         self.publish(HostEvent::StateChanged { state });
     }
 
+    /// Says what a restore wrote and what it left alone.
+    fn restored(&mut self, redo: bool, asked: ChangedFiles, files: &[String], changed: &[String]) {
+        let command = if redo { "/redo" } else { "/restore" };
+        if asked == ChangedFiles::Ask && !changed.is_empty() {
+            self.notice(
+                NoticeLevel::Warning,
+                format!(
+                    "nothing was written, because these files may hold other changes: {}. \
+                     `{command} overwrite` replaces them and `{command} keep` leaves them out",
+                    listed(changed)
+                ),
+            );
+            return;
+        }
+        let written = if files.is_empty() {
+            "nothing".to_owned()
+        } else {
+            listed(files)
+        };
+        let mut text = format!("{command} put back {written}");
+        if !changed.is_empty() {
+            text = format!("{text}, and left {} alone", listed(changed));
+        }
+        self.notice(NoticeLevel::Info, text);
+    }
+
     /// Answers the App's undo, rewind, prompt list, fork and delete as
     /// the engine path did. A prompt list about a session the App left
     /// is dropped, but the prompt an undo or rewind removed there still
@@ -4979,6 +5022,16 @@ pub(crate) fn run(
         recorded: !no_record,
     }
     .run(|| {})
+}
+
+/// The first few of `files`, and how many more there are.
+fn listed(files: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let shown = files[..files.len().min(SHOWN)].join(", ");
+    match files.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 #[cfg(test)]

@@ -897,3 +897,29 @@ fn an_array_element_inherits_the_line_of_its_declaring_key() {
         )]
     );
 }
+
+#[test]
+fn every_setting_with_a_default_can_be_explained() {
+    let config = Config::default();
+    let sections = json!({
+        "provider": config.provider,
+        "ui": config.ui,
+        "plugins": config.plugins,
+        "keybindings": config.keybindings,
+        "loop": config.loop_settings,
+        "agents": config.agents,
+        "mcp": config.mcp,
+        "permissions": config.permissions,
+        "shell": config.shell,
+        "trust": config.trust,
+        "host": config.host,
+        "sessions": config.sessions,
+        "models": config.models,
+    });
+    let mut set = fields(sections);
+    for section in set.values_mut() {
+        let section = section.as_object_mut().unwrap();
+        section.retain(|_, value| !value.is_null());
+    }
+    assert_eq!(admitted_fields(&set).1, Vec::<String>::new());
+}

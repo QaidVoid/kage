@@ -197,6 +197,7 @@ impl Harness {
 
     fn spec(&self, id: SessionId) -> SessionSpec {
         SessionSpec {
+            checkpoints: None,
             id,
             model: "mock/m".into(),
             cx: AgentContext::new("m", "").with_workdir(std::env::temp_dir()),
@@ -2535,6 +2536,7 @@ fn first_exchange_records_a_title() {
     let id = SessionId::new();
     let (recorder, path) = recorder_in(dir.path(), id);
     h.engine.open(SessionSpec {
+        checkpoints: None,
         id,
         model: "mock/m".into(),
         cx: AgentContext::new("m", "").with_workdir(std::env::temp_dir()),
@@ -2823,6 +2825,7 @@ fn plugin_turn_end_entries_land_in_the_session_file() {
     let (_, path) = recorder_in(dir.path(), id);
     let writer = SessionWriter::open(&path).unwrap();
     h.engine.open(SessionSpec {
+        checkpoints: None,
         id,
         model: "mock/m".into(),
         cx: AgentContext::new("m", "").with_workdir(std::env::temp_dir()),

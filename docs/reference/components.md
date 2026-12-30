@@ -180,6 +180,8 @@ tool:mcp_resource = ToolToggle { enabled = true, description = none }
 | `command:compact` | `Command` | summarize older history into a single message |  |  |
 | `command:undo` | `Command` | drop the last exchange and put its prompt back in the editor | `host:persistence` |  |
 | `command:rewind` | `Command` | pick a past prompt to rewind to, dropping it and what followed | `host:persistence` |  |
+| `command:restore` | `Command` | put back the files the last turn changed | `host:persistence` |  |
+| `command:redo` | `Command` | take back the last /restore | `host:persistence` |  |
 | `command:agents` | `Command` | list every agent of the session, live or finished |  |  |
 | `command:swarm` | `Command` | turn swarm mode on or off, or hand one task to a swarm now |  |  |
 | `command:goal` | `Command` | set what done looks like; kage keeps working until it is met |  |  |
@@ -223,6 +225,16 @@ command:new = Command { aliases = [], args = [], subcommands = [] }
 command:compact = Command { aliases = [], args = [], subcommands = [] }
 command:undo = Command { aliases = [], args = [], subcommands = [] }
 command:rewind = Command { aliases = [], args = [], subcommands = [] }
+command:restore = Command {
+    aliases = []
+    args = [choice(name = "changed", optional = true, values = ["keep", "overwrite"])]
+    subcommands = []
+}
+command:redo = Command {
+    aliases = []
+    args = [choice(name = "changed", optional = true, values = ["keep", "overwrite"])]
+    subcommands = []
+}
 command:agents = Command { aliases = [], args = [], subcommands = [] }
 command:swarm = Command {
     aliases = []

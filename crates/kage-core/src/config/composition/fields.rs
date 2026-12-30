@@ -251,6 +251,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         ("ui", "mouse")
         | ("host", "share" | "web")
         | ("models", "auto_refresh")
+        | ("sessions", "checkpoints")
         | ("mcp", "allow_sampling")
         | ("server", "disabled")
         | ("custom", "tool_use" | "thinking" | "caching" | "input_includes_cache")

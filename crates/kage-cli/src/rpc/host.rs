@@ -937,6 +937,7 @@ fn session_spec(
         title: true,
         has_title: false,
         agents: Some(agents),
+        checkpoints: crate::checkpoints_dir(config.sessions),
         shell: config.shell.program.clone(),
     };
     Ok((spec, runtime))
@@ -1132,6 +1133,7 @@ mod tests {
         let spec: SpecBuilder = Box::new(|_, id, cwd, _, _, _, _| {
             Ok((
                 SessionSpec {
+                    checkpoints: None,
                     id,
                     model: "mock/m".to_owned(),
                     cx: AgentContext::new("mock/m", "").with_workdir(cwd),

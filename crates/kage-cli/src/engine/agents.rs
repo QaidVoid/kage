@@ -1345,6 +1345,7 @@ fn child_spec(
         has_title: false,
         agents: Some(setup.clone()),
         shell: parent.shell.clone(),
+        checkpoints: None,
     };
     (spec, missing)
 }

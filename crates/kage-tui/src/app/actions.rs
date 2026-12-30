@@ -275,6 +275,13 @@ impl App {
                 let _ = self.send_request(RunRequest::UndoSession);
                 None
             }
+            "restore" | "redo" => {
+                let _ = self.send_request(RunRequest::RestoreFiles {
+                    redo: name == "redo",
+                    changed: rest.trim().to_owned(),
+                });
+                None
+            }
             "rewind" => {
                 self.begin_rewind();
                 None

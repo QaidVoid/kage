@@ -97,6 +97,7 @@ fn test_host(scripts: Vec<Script>, workdir: &Path) -> Arc<Host> {
               _client_system: Option<&str>| {
             Ok((
                 SessionSpec {
+                    checkpoints: None,
                     id,
                     model: model.to_owned(),
                     cx: AgentContext::new(model, "").with_workdir(&spec_workdir),

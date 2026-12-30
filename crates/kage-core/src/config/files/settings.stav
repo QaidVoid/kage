@@ -174,7 +174,7 @@ struct Host {
     port: Option<Int>
     bind: Option<Str>
 }
-struct Sessions { group: Option<Str> }
+struct Sessions { group: Option<Str>, checkpoints: Option<Bool> }
 struct Models { auto_refresh: Option<Bool>, refresh_interval_hours: Option<Int> }
 struct Keys {
     leader: Option<Str>

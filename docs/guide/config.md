@@ -842,6 +842,9 @@ sessions = {
     # the repository the working directory sits in, so subdirectories and
     # worktrees share one; or "cwd", the working directory itself.
     group = "repo"
+    # Whether the files each turn changes are kept, so /restore can put
+    # them back. See the restore section of the commands guide.
+    checkpoints = true
 }
 ```
 

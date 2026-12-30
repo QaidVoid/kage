@@ -1090,6 +1090,44 @@ pub struct SessionUndoResponse {
     pub prompt: Vec<ContentBlock>,
 }
 
+/// `_kage/session/restore` request params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreFilesRequest {
+    /// The session whose last turn to restore.
+    pub session_id: String,
+    /// Take back the last restore instead.
+    #[serde(default)]
+    pub redo: bool,
+    /// What to do with files that changed since.
+    #[serde(default)]
+    pub changed: ChangedFiles,
+}
+
+/// What a restore does with a file that changed since the turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangedFiles {
+    /// Write nothing at all, and answer with the files.
+    #[default]
+    Ask,
+    /// Leave it as it is and restore the others.
+    Keep,
+    /// Restore it too.
+    Overwrite,
+}
+
+/// `_kage/session/restore` result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreFilesResponse {
+    /// The files that were written or removed, relative to the project.
+    pub files: Vec<String>,
+    /// The files left alone because they changed since. With
+    /// [`ChangedFiles::Ask`] nothing was written when there are any.
+    pub changed: Vec<String>,
+}
+
 /// `_kage/session/prompts` result.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

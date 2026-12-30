@@ -1206,11 +1206,23 @@ impl TrustPart {
 
 /// How recorded sessions are filed under the sessions directory
 /// (`sessions`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionsConfig {
     /// What each session's project directory is named for.
     pub group: SessionGrouping,
+    /// Whether the files each turn changes are kept, so `/restore` can
+    /// put them back.
+    pub checkpoints: bool,
+}
+
+impl Default for SessionsConfig {
+    fn default() -> Self {
+        Self {
+            group: SessionGrouping::default(),
+            checkpoints: true,
+        }
+    }
 }
 
 impl SessionsConfig {

@@ -240,7 +240,7 @@ fn policy_grid_names_three_columns_of_two_with_the_reference_words() {
     assert!(policy_grid("unknown").is_empty());
     assert_eq!(
         POLICY_NOTE,
-        "Rules in config.toml still apply on top, and a configured deny refuses in every mode."
+        "Rules in kage.config.stav still apply on top, and a configured deny refuses in every mode."
     );
 }
 

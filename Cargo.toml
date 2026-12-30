@@ -90,7 +90,6 @@ tempfile = "3.27.0"
 terminal-colorsaurus = "1.0.3"
 thiserror = "2.0.21"
 toml = "1.1.6"
-toml_edit = "0.25.15"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 ulid = { version = "3.0.0", features = ["serde"] }
 ureq = { version = "3.4.2", features = ["json"] }

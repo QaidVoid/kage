@@ -1,0 +1,197 @@
+struct Provider { default_model: Option<Str> }
+struct Ui {
+    theme: Option<Str>
+    theme_dark: Option<Str>
+    theme_light: Option<Str>
+    mouse: Option<Bool>
+    editor: Option<Str>
+    input_min_lines: Option<Int>
+    input_max_lines: Option<Int>
+    thinking_level: Option<Str>
+    transcript_on_exit: Option<Str>
+    toast_position: Option<Str>
+}
+struct Loop {
+    compaction_threshold: Option<Float>
+    compaction_reserve_tokens: Option<Int>
+    max_provider_retries: Option<Int>
+}
+struct Agents {
+    max_depth: Option<Int>
+    max_running: Option<Int>
+    swarm_max_items: Option<Int>
+    swarm_timeout_ms: Option<Int>
+    model: Option<Str>
+    thinking: Option<Str>
+    max_turns: Option<Int>
+    timeout: Option<Int>
+    budget: Option<Int>
+}
+struct Plugins {
+    dir: Option<Str>
+    disabled: Option<List<Str>>
+    enabled: Option<List<Str>>
+    registry: Option<Str>
+    capabilities: Option<Map<Str, List<Str>>>
+}
+struct Agent {
+    command: Option<Str>
+    args: Option<List<Str>>
+    env: Option<Map<Str, Str>>
+}
+struct Acp { agents: Option<Map<Str, Agent>> }
+struct OAuth { client_id: Option<Str>, scope: Option<Str> }
+struct Server {
+    command: Option<Str>
+    args: Option<List<Str>>
+    env: Option<Map<Str, Str>>
+    url: Option<Str>
+    headers: Option<Map<Str, Str>>
+    disabled: Option<Bool>
+    disabled_tools: Option<List<Str>>
+    oauth: Option<OAuth>
+    startup_timeout_secs: Option<Int>
+}
+struct Mcp { servers: Option<Map<Str, Server>>, allow_sampling: Option<Bool> }
+struct Cost { input: Float, output: Float, cache_read: Option<Float>, cache_write: Option<Float> }
+struct Model {
+    id: Str
+    name: Option<Str>
+    context: Option<Int>
+    max_output: Option<Int>
+    reasoning: Option<Bool>
+    efforts: Option<List<Str>>
+    input: Option<List<Str>>
+    produces: Option<List<Str>>
+    interleaved: Option<Str>
+    cost: Option<Cost>
+}
+struct Custom {
+    kind: Option<Str>
+    base_url: Option<Str>
+    display_name: Option<Str>
+    api_key_env: Option<Str>
+    models_url: Option<Str>
+    headers: Option<Map<Str, Str>>
+    models: Option<List<Model>>
+    tool_use: Option<Bool>
+    thinking: Option<Bool>
+    caching: Option<Bool>
+    input_includes_cache: Option<Bool>
+}
+struct Builtin {
+    base_url: Option<Str>
+    api_key_env: Option<Str>
+    headers: Option<Map<Str, Str>>
+    models: Option<List<Model>>
+    image_generation: Option<Bool>
+}
+struct Providers {
+    custom: Option<Map<Str, Custom>>
+    overrides: Option<Map<Str, Builtin>>
+}
+struct Rule {
+    default: Option<Str>
+    allow: Option<List<Str>>
+    deny: Option<List<Str>>
+}
+struct Permissions {
+    tools: Option<Map<Str, Rule>>
+    mcp: Option<Map<Str, Str>>
+    extra_dirs: Option<List<Str>>
+}
+struct Shell { program: Option<Str>, scrub_env: Option<List<Str>> }
+struct Toggle { enabled: Option<Bool>, description: Option<Str> }
+struct FileTool { enabled: Option<Bool>, description: Option<Str>, max_bytes: Option<Int> }
+struct Listing { enabled: Option<Bool>, description: Option<Str>, max_entries: Option<Int> }
+struct Grep {
+    enabled: Option<Bool>
+    description: Option<Str>
+    max_matches: Option<Int>
+    max_line_chars: Option<Int>
+}
+struct ShellTool {
+    enabled: Option<Bool>
+    description: Option<Str>
+    timeout_ms: Option<Int>
+    max_output_bytes: Option<Int>
+}
+struct Fetch {
+    enabled: Option<Bool>
+    description: Option<Str>
+    max_bytes: Option<Int>
+    max_bytes_limit: Option<Int>
+    timeout_ms: Option<Int>
+    max_redirects: Option<Int>
+}
+struct Search {
+    enabled: Option<Bool>
+    description: Option<Str>
+    engine: Option<Str>
+    url: Option<Str>
+    api_key_env: Option<Str>
+    timeout_ms: Option<Int>
+    count: Option<Int>
+    max_count: Option<Int>
+}
+struct Media {
+    enabled: Option<Bool>
+    description: Option<Str>
+    provider: Option<Str>
+    base_url: Option<Str>
+    api_key_env: Option<Str>
+    headers: Option<Map<Str, Str>>
+    model: Option<Str>
+    timeout_secs: Option<Int>
+    voice: Option<Str>
+}
+struct Tools {
+    rename: Option<Map<Str, Str>>
+    read: Option<FileTool>
+    edit: Option<FileTool>
+    grep: Option<Grep>
+    find: Option<Listing>
+    ls: Option<Listing>
+    shell: Option<ShellTool>
+    web_fetch: Option<Fetch>
+    web_search: Option<Search>
+    other: Option<Map<Str, Toggle>>
+    generate_image: Option<Media>
+    edit_image: Option<Media>
+    generate_music: Option<Media>
+    generate_speech: Option<Media>
+}
+struct Trust { paths: Option<List<Str>>, parts: Option<Map<Str, List<Str>>> }
+struct Host {
+    share: Option<Bool>
+    idle_timeout_secs: Option<Int>
+    web: Option<Bool>
+    port: Option<Int>
+    bind: Option<Str>
+}
+struct Sessions { group: Option<Str> }
+struct Models { auto_refresh: Option<Bool>, refresh_interval_hours: Option<Int> }
+struct Keys {
+    leader: Option<Str>
+    timeoutlen: Option<Int>
+    bindings: Option<Map<Str, Str>>
+}
+struct Root {
+    provider: Option<Provider>
+    ui: Option<Ui>
+    plugins: Option<Plugins>
+    keybindings: Option<Keys>
+    loop: Option<Loop>
+    agents: Option<Agents>
+    acp: Option<Acp>
+    mcp: Option<Mcp>
+    providers: Option<Providers>
+    permissions: Option<Permissions>
+    shell: Option<Shell>
+    tools: Option<Tools>
+    trust: Option<Trust>
+    host: Option<Host>
+    sessions: Option<Sessions>
+    models: Option<Models>
+    masked: Option<List<List<Str>>>
+}

@@ -183,7 +183,7 @@ fn the_panel_labels_the_grant_the_gate_named() {
         "{rows}"
     );
     assert!(
-        rows.contains("3. Yes, and always allow all github tools (saved to config.toml)"),
+        rows.contains("3. Yes, and always allow all github tools (saved to kage.config.stav)"),
         "{rows}"
     );
 }

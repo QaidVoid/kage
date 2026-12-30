@@ -8,7 +8,7 @@ use figment::Figment;
 use figment::providers::{Format, Serialized, Toml};
 
 use super::{Config, Environment, Error, Fields, Layers, fields, project, retain_disabled};
-use crate::trust::{StandingTrust, project_table_from, retain_trusted, standing_for};
+use crate::trust::{StandingTrust, retain_trusted, standing_for, without_unsafe};
 
 /// Redacted effective differences for one environment. Each list contains
 /// fixed section names only. Even the fully approved comparison grants nothing.
@@ -45,7 +45,8 @@ pub fn compare(
     authority: &project::ProjectFacts<'_>,
 ) -> Result<Differences, Error> {
     let project_text = project_input.map_or("", |(_, text)| text);
-    let (mut old, _) = project_table_from(project_text).ok_or(Error::Invalid)?;
+    let mut old: Fields = toml::from_str(project_text).map_err(|_| Error::Invalid)?;
+    without_unsafe(&mut old);
     let mut proposed = candidate.filtered_project.clone();
     if !candidate.managed.is_empty() || !project::filter(&mut proposed)?.is_empty() {
         return Err(Error::Project);
@@ -60,11 +61,10 @@ pub fn compare(
         .compose(&Fields::new(), env, builtin, overridable)?
         .0
         .config;
-    let diff = |legacy: &toml::Table, project: &Fields| {
-        let text = toml::to_string(legacy).map_err(|_| Error::Invalid)?;
+    let diff = |legacy: &Fields, project: &Fields| {
         let mut before: Config = base
             .clone()
-            .merge(Toml::string(&text))
+            .merge(Serialized::defaults(legacy))
             .merge(Serialized::defaults(&env.0))
             .extract()
             .map_err(|_| Error::Invalid)?;
@@ -121,7 +121,7 @@ pub fn compare(
     retain_trusted(&mut old, &StandingTrust::default());
     proposed.retain(|k, v| fields::safe_project(k, v));
     Ok(Differences {
-        user: diff(&toml::Table::new(), &Fields::new())?,
+        user: diff(&Fields::new(), &Fields::new())?,
         safe: diff(&old, &proposed)?,
         standing,
         approved,

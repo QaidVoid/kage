@@ -9,7 +9,7 @@ use kage_core::config::TrustPart;
 /// Load the agent definitions for `workdir`: the built-ins, then
 /// `<config dir>/agents`, then the project agent directories when the
 /// project's agents are trusted, by a stored record or by the user
-/// config's `[trust]`. A later definition replaces an earlier one of
+/// config's `trust`. A later definition replaces an earlier one of
 /// the same name. Returns the definitions and one message per file
 /// that failed to load.
 pub(crate) fn load(workdir: &Path) -> (AgentDefs, Vec<String>) {

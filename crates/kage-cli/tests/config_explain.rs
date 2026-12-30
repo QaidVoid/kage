@@ -1,5 +1,5 @@
-//! `kage config explain` goldens: provenance, redaction, and the
-//! command's absence from ordinary help and the generated man page.
+//! `kage config`: the conversion of old settings, and goldens of what
+//! `explain` says about provenance and redaction.
 //!
 //! Every case spawns the real binary with a cleared environment and
 //! HOME/XDG roots pinned to a temporary directory, then compares the
@@ -11,6 +11,8 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
+
+use kage_core::config::Config;
 use tempfile::TempDir;
 
 /// The fixtures directory of this test, relative to the crate root.
@@ -34,14 +36,14 @@ impl Sandbox {
 
     /// Write the user config the sandbox's `XDG_CONFIG_HOME` names.
     fn write_user(&self, text: &str) {
-        let path = self.dir.path().join("config/kage/config.toml");
+        let path = self.dir.path().join("config/kage/kage.config.stav");
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(path, text).expect("write user config");
     }
 
     /// Write the project config of the sandbox's project directory.
     fn write_project(&self, text: &str) {
-        let path = self.dir.path().join("project/.kage/config.toml");
+        let path = self.dir.path().join("project/.kage/kage.config.stav");
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(path, text).expect("write project config");
     }
@@ -97,30 +99,14 @@ fn golden(dir: &TempDir, name: &str, actual: &str) {
     );
 }
 
-/// The text between one `.SH` header and the next.
-fn roff_section<'a>(page: &'a str, header: &str) -> &'a str {
-    let start = page
-        .find(&format!(".SH {header}"))
-        .unwrap_or_else(|| panic!("no .SH {header} section"));
-    let end = page[start + 1..]
-        .find("\n.SH")
-        .map_or(page.len(), |at| start + 1 + at);
-    &page[start..end]
-}
-
 #[test]
 fn a_secret_in_provider_headers_is_redacted_with_its_provenance() {
     let sandbox = Sandbox::new();
     sandbox.write_user(
-        r#"[providers.custom.local]
-base_url = "https://lab.invalid/v1"
-kind = "openai"
-
-[[providers.custom.local.models]]
-id = "small"
-
-[providers.custom.local.headers]
-Authorization = "Bearer sk-sentinel-secret-123"
+        r#"providers.custom.local.base_url = "https://lab.invalid/v1"
+providers.custom.local.kind = "openai"
+providers.custom.local.models = [{ id = "small" }]
+providers.custom.local.headers.Authorization = "Bearer sk-sentinel-secret-123"
 "#,
     );
     let output = sandbox.run(
@@ -140,8 +126,8 @@ Authorization = "Bearer sk-sentinel-secret-123"
 #[test]
 fn a_project_value_shadows_the_user_value_and_names_both_lines() {
     let sandbox = Sandbox::new();
-    sandbox.write_user("[ui]\ntheme = \"dawn\"\n");
-    sandbox.write_project("[ui]\ntheme = \"dusk\"\n");
+    sandbox.write_user("ui.theme = \"dawn\"\n");
+    sandbox.write_project("ui.theme = \"dusk\"\n");
     let output = sandbox.run(&["config", "explain", "ui.theme"], &[]);
     assert!(output.status.success(), "explain failed");
     golden(
@@ -152,26 +138,9 @@ fn a_project_value_shadows_the_user_value_and_names_both_lines() {
 }
 
 #[test]
-fn a_package_settings_value_is_redacted_with_its_chain() {
-    let sandbox = Sandbox::new();
-    sandbox.write_user(
-        "[plugins.config.my-lint]\napi_key = \"pk-sentinel-plugin-456\"\nstrict = true\n",
-    );
-    let output = sandbox.run(&["config", "explain", "plugins.config"], &[]);
-    assert!(output.status.success(), "explain failed");
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        !stdout.contains("pk-sentinel-plugin-456"),
-        "the sentinel plugin setting leaked: {stdout}"
-    );
-    assert!(stdout.contains("<redacted>"), "no redaction: {stdout}");
-    golden(&sandbox.dir, "package-settings-value.txt", &stdout);
-}
-
-#[test]
 fn an_environment_variable_shadows_the_file_and_names_both() {
     let sandbox = Sandbox::new();
-    sandbox.write_user("[ui]\nmouse = false\n");
+    sandbox.write_user("ui.mouse = false\n");
     let output = sandbox.run(
         &["config", "explain", "ui.mouse"],
         &[("KAGE_UI__MOUSE", "true")],
@@ -187,7 +156,7 @@ fn an_environment_variable_shadows_the_file_and_names_both() {
 #[test]
 fn the_whole_tree_is_sorted_and_stable() {
     let sandbox = Sandbox::new();
-    sandbox.write_user("[ui]\nmouse = false\n\n[plugins]\ndisabled = [\"old-lint\"]\n");
+    sandbox.write_user("ui.mouse = false\nplugins.disabled = [\"old-lint\"]\n");
     let output = sandbox.run(&["config", "explain"], &[]);
     assert!(output.status.success(), "explain failed");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -204,54 +173,9 @@ fn the_whole_tree_is_sorted_and_stable() {
 }
 
 #[test]
-fn help_and_the_man_page_do_not_list_the_command() {
-    let sandbox = Sandbox::new();
-    let help = sandbox.run(&["--help"], &[]);
-    assert!(help.status.success(), "help failed");
-    let text = String::from_utf8_lossy(&help.stdout).into_owned();
-    let commands = text
-        .split_once("Commands:")
-        .map(|(_, commands)| commands)
-        .expect("a Commands section");
-    assert!(
-        !commands.lines().any(|line| {
-            let name = line.trim_start();
-            name == "config" || name.starts_with("config ")
-        }),
-        "help lists the hidden command: {commands}"
-    );
-    let man = sandbox.run(
-        &[
-            "gen-manpage",
-            "--out",
-            &sandbox.path("kage.1").to_string_lossy(),
-        ],
-        &[],
-    );
-    assert!(man.status.success(), "gen-manpage failed");
-    let page = std::fs::read_to_string(sandbox.path("kage.1")).expect("read man page");
-    let commands = roff_section(&page, "COMMANDS");
-    assert!(
-        commands.contains("kage plugin list"),
-        "empty COMMANDS: {commands}"
-    );
-    assert!(
-        !commands.contains("kage config"),
-        "the man page lists the hidden command: {commands}"
-    );
-    let invocation = sandbox.run(&["config", "--help"], &[]);
-    assert!(
-        invocation.status.success(),
-        "the hidden command is not invocable"
-    );
-    let text = String::from_utf8_lossy(&invocation.stdout);
-    assert!(text.contains("explain"), "no explain subcommand: {text}");
-}
-
-#[test]
 fn an_unknown_path_is_refused() {
     let sandbox = Sandbox::new();
-    sandbox.write_user("[ui]\nmouse = false\n");
+    sandbox.write_user("ui.mouse = false\n");
     let output = sandbox.run(&["config", "explain", "bogus.path"], &[]);
     assert_eq!(output.status.code(), Some(1), "not a refusal exit");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -259,16 +183,56 @@ fn an_unknown_path_is_refused() {
 }
 
 #[test]
-fn refused_keys_are_reported_on_stderr_and_explain_still_succeeds() {
+fn migrate_converts_the_old_files_and_names_what_it_left_out() {
     let sandbox = Sandbox::new();
-    sandbox.write_user("[ui]\nmouse = false\nprivate = 1\n");
-    let output = sandbox.run(&["config", "explain", "ui.mouse"], &[]);
-    assert!(output.status.success(), "explain failed");
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let user = sandbox.path("config/kage/config.toml");
+    let project = sandbox.path("project/.kage/config.toml");
+    for (path, text) in [
+        (
+            &user,
+            r#"[ui]
+theme = "kage-dawn"
+colour = "red"
+
+[providers.openai]
+base_url = "https://relay.invalid"
+
+[keybindings]
+bindings = { "ctrl+k" = "compact" }
+
+[tools.write]
+enabled = false
+
+[trust.parts]
+"~/work/*" = ["skills"]
+"#,
+        ),
+        (&project, "[ui]\nmouse = false\n"),
+    ] {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write the old config");
+    }
+    let refused = sandbox.run(&["config", "explain"], &[]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("kage config migrate"), "{stderr}");
+
+    let output = sandbox.run(&["config", "migrate"], &[]);
+    assert!(output.status.success(), "migrate failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("ui.colour"), "{stdout}");
+    assert!(user.exists() && project.exists(), "an old file is gone");
+    let config = Config::load(&sandbox.path("config/kage/kage.config.stav")).unwrap();
+    assert_eq!(config.ui.theme, "kage-dawn");
     assert_eq!(
-        stderr,
-        "kage: config explain: dropped keys the settings do not carry: ui.private\n"
+        config.providers.overrides["openai"].base_url.as_deref(),
+        Some("https://relay.invalid")
     );
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(stdout.contains("ui.mouse = false"), "{stdout}");
+    assert_eq!(config.keybindings.bindings["ctrl+k"], "compact");
+    assert!(config.tools.disabled().contains("write"));
+    assert_eq!(config.trust.parts.len(), 1);
+    let config = Config::load(&sandbox.path("project/.kage/kage.config.stav")).unwrap();
+    assert!(!config.ui.mouse);
+
+    let again = sandbox.run(&["config", "migrate"], &[]);
+    assert!(!again.status.success(), "a second run overwrote the files");
 }

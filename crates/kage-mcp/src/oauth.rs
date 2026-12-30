@@ -100,7 +100,7 @@ pub enum OAuthError {
     /// No client id is configured and the server cannot register one.
     #[error(
         "authorization server `{0}` offers no dynamic client registration. \
-         Set `client_id` under `[mcp.servers.<name>.oauth]`"
+         Set `client_id` under `mcp.servers.<name>.oauth`"
     )]
     NoRegistration(String),
     /// A registration or token request was refused.

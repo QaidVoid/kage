@@ -2,9 +2,9 @@
 //!
 //! - [`run_serve`] is the `kage mcp serve` server: builds a registry of
 //!   the requested built-in tools and hands stdin/stdout to
-//!   [`kage_mcp::serve()`], gated by the layered `[permissions]`.
+//!   [`kage_mcp::serve()`], gated by the layered `permissions`.
 //! - [`spawn_and_register`] is the client side every run path calls:
-//!   it spawns the configured `[mcp.servers.*]` (merged with any a
+//!   it spawns the configured `mcp.servers.*` (merged with any a
 //!   plugin declared via `kage.mcp.add_server`) and registers their
 //!   tools into the loop's [`ToolRegistry`], keeping the returned
 //!   [`McpManager`] alive for the session.
@@ -30,7 +30,7 @@ use kage_plugin::{LogLevel, SharedHostLog, default_host_log};
 use kage_tools::ToolRegistry;
 
 /// Serve the built-in `tools` as an MCP server until stdin closes.
-/// Calls are checked against the layered `[permissions]`; an `ask`
+/// Calls are checked against the layered `permissions`; an `ask`
 /// verdict is refused because there is no one to ask.
 pub(crate) fn run_serve(tools: &[String]) -> ExitCode {
     kage_core::reaper::start();
@@ -77,7 +77,7 @@ pub(crate) fn run_serve(tools: &[String]) -> ExitCode {
     }
 }
 
-/// The built-in registry, as `[tools]` and `[shell]` configure it,
+/// The built-in registry, as `tools` and `shell` configure it,
 /// reduced to `tools`.
 ///
 /// # Errors
@@ -95,7 +95,7 @@ fn serve_registry(
         // The table is keyed by the real name, which a rename hides.
         let real = registry.real_name(off);
         return Err(format!(
-            "tool `{off}` in --tools is disabled ([tools.{real}] enabled = false)"
+            "tool `{off}` in --tools is disabled (tools.{real} enabled = false)"
         ));
     }
     // The known set is the full registry, captured before the
@@ -113,7 +113,7 @@ fn serve_registry(
     Ok(registry)
 }
 
-/// The serve gate's answer for one call: `[permissions.tools.<name>]`
+/// The serve gate's answer for one call: `permissions.tools.<name>`
 /// decides, and `ask` is refused since `kage mcp serve` cannot prompt.
 /// So is a `write` or `edit` outside `workdir`, which asks in a session,
 /// unless the tool's entry writes out `default = "allow"`.
@@ -135,21 +135,21 @@ fn serve_verdict(
         {
             Some(format!(
                 "`{name}` outside the working directory asks and `kage mcp serve` cannot \
-                 prompt; denied (add the directory to [permissions] extra_dirs to allow it)"
+                 prompt; denied (add the directory to permissions.extra_dirs to allow it)"
             ))
         }
         PermissionAction::Allow => None,
         PermissionAction::Ask => Some(format!(
-            "`{name}`: permission is `ask` ([permissions.tools.{name}]) and \
+            "`{name}`: permission is `ask` (permissions.tools.{name}) and \
              `kage mcp serve` cannot prompt; denied"
         )),
         PermissionAction::Deny => Some(format!(
-            "`{name}`: permission denied by [permissions.tools.{name}]"
+            "`{name}`: permission denied by permissions.tools.{name}"
         )),
     }
 }
 
-/// The MCP servers `[mcp.servers.*]` configures for `workdir`. A
+/// The MCP servers `mcp.servers.*` configures for `workdir`. A
 /// malformed config warns through `sink` and starts none rather than
 /// failing the run.
 fn configured_or_none(workdir: &Path, sink: &SharedHostLog) -> McpConfig {
@@ -399,7 +399,7 @@ mod tests {
                 root.join("config").to_string_lossy().as_ref(),
             );
             std::fs::create_dir_all(root.join("config/kage")).unwrap();
-            std::fs::write(root.join("config/kage/config.toml"), "[invalid").unwrap();
+            std::fs::write(root.join("config/kage/kage.config.stav"), "[invalid").unwrap();
             let toasts = kage_tui::toast::shared_toasts();
             let sink = kage_tui::hostlog::notification_host_log(toasts.clone());
             let mut config = super::configured_or_none(&root, &sink);
@@ -453,9 +453,11 @@ mod tests {
 
     #[test]
     fn serve_registry_refuses_a_disabled_tool_and_applies_limits() {
-        let config: ToolsConfig =
-            toml::from_str("[grep]\nenabled = false\n[read]\ndescription = \"Read it.\"\n")
-                .unwrap();
+        let config = kage_core::config::Config::parse(
+            "tools.grep.enabled = false\ntools.read.description = \"Read it.\"\n",
+        )
+        .unwrap()
+        .tools;
         let err = serve_registry(&names(&["read", "grep"]), &ShellConfig::default(), &config)
             .unwrap_err();
         assert!(
@@ -551,10 +553,7 @@ mod tests {
         let ask = serve_verdict(&permissions, workdir, "shell", &input).unwrap();
         assert!(ask.contains("cannot prompt"), "{ask}");
         let deny = serve_verdict(&permissions, workdir, "write", &input).unwrap();
-        assert!(
-            deny.contains("denied by [permissions.tools.write]"),
-            "{deny}"
-        );
+        assert!(deny.contains("denied by permissions.tools.write"), "{deny}");
     }
 
     #[test]

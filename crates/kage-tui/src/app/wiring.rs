@@ -406,7 +406,7 @@ impl App {
 
     /// Rebuild [`Self::mcp_command_specs`]: one `server:prompt` command
     /// per prompt of a live server, whose argument hint lists the
-    /// prompt's arguments and whose description ends in `[mcp]`. The
+    /// prompt's arguments and whose description ends in `mcp`. The
     /// argument is required when the prompt has a required one.
     /// Names a builtin or plugin command takes are skipped, so the
     /// `:` line shows only the command that runs.
@@ -447,8 +447,8 @@ impl App {
                 };
                 let description = match prompt.description.as_deref().and_then(|d| d.lines().next())
                 {
-                    Some(text) => format!("{text}  [mcp]"),
-                    None => "[mcp]".to_owned(),
+                    Some(text) => format!("{text}  mcp"),
+                    None => "mcp".to_owned(),
                 };
                 commands.push(PluginCommand {
                     name,

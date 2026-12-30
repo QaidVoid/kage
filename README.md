@@ -8,7 +8,7 @@
 # kage
 
 A coding agent for your terminal, your editor and your browser.
-Written in Rust, configured in one TOML file, and small enough to
+Written in Rust, configured in one typed [Stav](https://github.com/QaidVoid/stav) file, and small enough to
 read.
 
 ## What it does
@@ -24,18 +24,18 @@ read.
   parallel, or many at once with one `swarm` call. Each one shows up
   as a live card, a pinned row above the prompt, and a full view you
   can open, steer or stop.
-- **Configured in one file.** `~/.config/kage/config.toml` sets the
+- **Configured in one file.** `~/.config/kage/kage.config.stav` sets the
   theme, key bindings, models, tools, agent limits and permissions, and
-  `/settings` edits the common options in place.
+  `/settings` changes the common options without editing your file.
 - **Extended in a typed language.** [Plugins](docs/plugins/index.md) are
   checked [Stav](https://github.com/QaidVoid/stav) packages that add
   commands, keys and hooks. They return effects, and kage performs only
   what you granted.
 - **Many providers, one model picker.** Anthropic, OpenAI, Gemini,
   DeepSeek, Z.ai, OpenRouter and other OpenAI-compatible APIs, plus
-  your own endpoints in `config.toml`. A bundled model catalog knows
+  your own endpoints in `kage.config.stav`. A bundled model catalog knows
   each model's context window, inputs and thinking levels, and kage
-  keeps it current on its own (`[models] auto_refresh`).
+  keeps it current on its own (`models.auto_refresh`).
 - **MCP.** Tools, resources (`@server:uri` mentions), prompts as
   `/server:prompt` commands, and OAuth login for remote servers.
 - **Editors over ACP.** `kage rpc` speaks the Agent Client Protocol,
@@ -91,17 +91,14 @@ Keys come from environment variables such as `ANTHROPIC_API_KEY`, or
 from `kage auth login`. Inside the TUI, `/` opens the command palette,
 `ctrl+p` switches models and `?` lists every key.
 
-A taste of `config.toml`:
+A taste of `kage.config.stav`:
 
-```toml
-[ui]
-theme = "kage-dawn"
+```stav
+ui.theme = "kage-dawn"
 
-[keybindings]
-bindings = { "<F2>" = "action:OpenModelPicker" }
+keybindings.bindings = { "<F2>" = "action:OpenModelPicker" }
 
-[permissions.tools.shell]
-deny = ["rm -rf *"]
+permissions.tools.shell.deny = ["rm -rf *"]
 ```
 
 ## Docs

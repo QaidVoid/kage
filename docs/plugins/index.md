@@ -17,7 +17,7 @@ directory, packages with an `init.lua` entry, and your own
 ## a first package
 
 A package is a directory in the plugins directory, which is
-`~/.config/kage/plugins/` unless `[plugins] dir` names another. The
+`~/.config/kage/plugins/` unless `plugins.dir` names another. The
 directory has the same name as the package:
 
 ```sh
@@ -111,7 +111,7 @@ says why, and `kage doctor` reports it too.
 | `on_finish` | `Int -> List<StatusEffect>` | when a run ends, with the number of runs so far |
 
 When two packages bind the same key, the later one in name order wins.
-Your own `[keybindings]` win over the
+Your own `keybindings` win over the
 keys of every package.
 
 `/greeter.hello` always runs the command of this package. The short
@@ -267,7 +267,7 @@ kage plugin grant greeter                 # everything it declares
 kage plugin revoke greeter session_write  # take one back
 ```
 
-The grants live under `[plugins.capabilities]` in your config.
+The grants live under `plugins.capabilities` in your config.
 
 ## installing packages
 

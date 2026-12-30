@@ -1,8 +1,8 @@
-//! Tool permission rules (`[permissions]`): allow / ask / deny.
+//! Tool permission rules (`permissions`): allow / ask / deny.
 //!
 //! Built-in tools are allowed unless configured otherwise, which
 //! preserves the historical auto-approve behavior.
-//! A `[permissions.tools.<name>]` entry opts one tool into rules;
+//! A `permissions.tools.<name>` entry opts one tool into rules;
 //! within an entry the `deny` patterns are checked first, then the
 //! `allow` patterns, and the `default` action applies when neither
 //! matches. Patterns are globs matched against the tool's "command
@@ -10,8 +10,8 @@
 //! compact JSON encoding of the whole input.
 //!
 //! MCP tools (`<server>__<tool>`) are the exception to the allow
-//! default: a call to one without a `[permissions.tools.<name>]` entry
-//! resolves through `[permissions.mcp]`, where unlisted servers ask.
+//! default: a call to one without a `permissions.tools.<name>` entry
+//! resolves through `permissions.mcp`, where unlisted servers ask.
 
 use std::collections::BTreeMap;
 
@@ -32,7 +32,7 @@ pub enum PermissionAction {
     Deny,
 }
 
-/// Rules for a single tool (`[permissions.tools.<name>]`).
+/// Rules for a single tool (`permissions.tools.<name>`).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolPermissionRules {
@@ -47,7 +47,7 @@ pub struct ToolPermissionRules {
     pub deny: Vec<String>,
 }
 
-/// The `[permissions]` table.
+/// The `permissions` table.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PermissionsConfig {
@@ -57,7 +57,7 @@ pub struct PermissionsConfig {
     /// worth the confusion yet.
     pub tools: BTreeMap<String, ToolPermissionRules>,
     /// Action for tools of an MCP server, keyed by server name, when
-    /// the tool has no `[permissions.tools.<name>]` entry. The key
+    /// the tool has no `permissions.tools.<name>` entry. The key
     /// `*` covers every server; an explicit server entry wins over
     /// the wildcard. Servers matching neither ask.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -93,7 +93,7 @@ impl PermissionsConfig {
     }
 
     /// The action for a tool of MCP server `server` that has no
-    /// per-tool entry: the `[permissions.mcp]` entry for the server,
+    /// per-tool entry: the `permissions.mcp` entry for the server,
     /// else the `*` wildcard, else `ask`.
     #[must_use]
     pub fn mcp_action(&self, server: &str) -> PermissionAction {
@@ -115,30 +115,30 @@ impl PermissionsConfig {
         for dir in &self.extra_dirs {
             if !crate::fsutil::expand_tilde(std::path::Path::new(dir)).is_absolute() {
                 return Err(config_error(format!(
-                    "[permissions] extra_dirs entry `{dir}` must be an absolute or `~` path"
+                    "permissions.extra_dirs entry `{dir}` must be an absolute or `~` path"
                 )));
             }
         }
         if self.mcp.contains_key("") {
             return Err(config_error(
-                "[permissions.mcp] keys must be non-empty server names".to_owned(),
+                "permissions.mcp keys must be non-empty server names".to_owned(),
             ));
         }
         for (tool, rules) in &self.tools {
             if tool.is_empty() {
                 return Err(config_error(
-                    "[permissions.tools] keys must be non-empty tool names".to_owned(),
+                    "permissions.tools keys must be non-empty tool names".to_owned(),
                 ));
             }
             for pattern in rules.allow.iter().chain(&rules.deny) {
                 if pattern.is_empty() {
                     return Err(config_error(format!(
-                        "[permissions.tools.{tool}] patterns must be non-empty"
+                        "permissions.tools.{tool} patterns must be non-empty"
                     )));
                 }
                 if let Err(e) = globset::Glob::new(pattern) {
                     return Err(config_error(format!(
-                        "[permissions.tools.{tool}] pattern `{pattern}` does not compile: {e}"
+                        "permissions.tools.{tool} pattern `{pattern}` does not compile: {e}"
                     )));
                 }
             }
@@ -344,13 +344,24 @@ mod tests {
         assert_eq!(cfg.check("write", "{}"), PermissionAction::Allow);
     }
 
+    /// The permissions `text` sets, written without their section.
+    fn permissions(text: &str) -> crate::error::Result<PermissionsConfig> {
+        let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        let settings: Vec<String> = lines.map(|line| format!("permissions.{line}")).collect();
+        Ok(crate::config::Config::parse(&settings.join(
+            "
+",
+        ))?
+        .permissions)
+    }
+
     #[test]
     fn extra_dirs_must_be_absolute_or_home_paths() {
-        let relative: PermissionsConfig = toml::from_str("extra_dirs = [\"notes\"]").unwrap();
+        let relative: PermissionsConfig = permissions("extra_dirs = [\"notes\"]").unwrap();
         assert!(relative.validate().is_err());
         let absolute = std::env::temp_dir();
-        let fine: PermissionsConfig = toml::from_str(&format!(
-            "extra_dirs = [\"~/notes\", '{}']",
+        let fine: PermissionsConfig = permissions(&format!(
+            "extra_dirs = [\"~/notes\", \"{}\"]",
             absolute.display()
         ))
         .unwrap();
@@ -360,23 +371,18 @@ mod tests {
 
     #[test]
     fn allows_by_default_needs_a_written_default() {
-        let deny_only: PermissionsConfig =
-            toml::from_str("[tools.write]\ndeny = [\"*.lock*\"]").unwrap();
+        let deny_only: PermissionsConfig = permissions("tools.write.deny = [\"*.lock*\"]").unwrap();
         assert_eq!(deny_only.check("write", "a.txt"), PermissionAction::Allow);
         assert!(!deny_only.allows_by_default("write"));
         let written: PermissionsConfig =
-            toml::from_str("[tools.write]\ndefault = \"allow\"\ndeny = [\"*.lock*\"]").unwrap();
+            permissions("tools.write.default = \"allow\"\ntools.write.deny = [\"*.lock*\"]")
+                .unwrap();
         assert!(written.allows_by_default("write"));
         let pattern: PermissionsConfig =
-            toml::from_str("[tools.write]\ndefault = \"ask\"\nallow = [\"*notes*\"]").unwrap();
+            permissions("tools.write.default = \"ask\"\ntools.write.allow = [\"*notes*\"]")
+                .unwrap();
         assert!(!pattern.allows_by_default("write"));
         assert!(!PermissionsConfig::default().allows_by_default("write"));
-    }
-
-    #[test]
-    fn the_retired_confine_paths_key_is_ignored() {
-        let cfg: PermissionsConfig = toml::from_str("confine_paths = false").unwrap();
-        assert!(cfg.is_default());
     }
 
     #[test]
@@ -462,16 +468,13 @@ mod tests {
     }
 
     #[test]
-    fn toml_roundtrip() {
-        // Parsed standalone, so the `[permissions]` wrapper header is
-        // absent: these tables are the module's own root.
+    fn rules_parse_per_tool() {
         let src = r#"
-            [tools.shell]
-            default = "ask"
-            allow = ["git *"]
-            deny = ["rm -rf *"]
+            tools.shell.default = "ask"
+            tools.shell.allow = ["git *"]
+            tools.shell.deny = ["rm -rf *"]
         "#;
-        let cfg: PermissionsConfig = toml::from_str(src).unwrap();
+        let cfg: PermissionsConfig = permissions(src).unwrap();
         assert_eq!(cfg.check("shell", "rm -rf /"), PermissionAction::Deny);
         assert_eq!(cfg.check("shell", "git status"), PermissionAction::Allow);
         assert_eq!(cfg.check("shell", "ls"), PermissionAction::Ask);
@@ -491,13 +494,12 @@ mod tests {
     }
 
     #[test]
-    fn mcp_table_parses_from_toml() {
+    fn mcp_table_parses() {
         let src = r#"
-            [mcp]
-            github = "allow"
-            shell = "deny"
+            mcp.github = "allow"
+            mcp.shell = "deny"
         "#;
-        let cfg: PermissionsConfig = toml::from_str(src).unwrap();
+        let cfg: PermissionsConfig = permissions(src).unwrap();
         assert_eq!(cfg.mcp_action("github"), PermissionAction::Allow);
         assert_eq!(cfg.mcp_action("shell"), PermissionAction::Deny);
         assert_eq!(cfg.mcp_action("fs"), PermissionAction::Ask);
@@ -506,21 +508,20 @@ mod tests {
     #[test]
     fn mcp_wildcard_covers_unlisted_servers() {
         let src = r#"
-            [mcp]
-            "*" = "allow"
-            shell = "deny"
+            mcp."*" = "allow"
+            mcp.shell = "deny"
         "#;
-        let cfg: PermissionsConfig = toml::from_str(src).unwrap();
+        let cfg: PermissionsConfig = permissions(src).unwrap();
         assert_eq!(cfg.mcp_action("github"), PermissionAction::Allow);
         assert_eq!(cfg.mcp_action("fs"), PermissionAction::Allow);
         assert_eq!(cfg.mcp_action("shell"), PermissionAction::Deny);
-        let cfg: PermissionsConfig = toml::from_str("[mcp]\nshell = \"deny\"\n").unwrap();
+        let cfg: PermissionsConfig = permissions("mcp.shell = \"deny\"\n").unwrap();
         assert_eq!(cfg.mcp_action("github"), PermissionAction::Ask);
     }
 
     #[test]
     fn mcp_wildcard_parses_when_only_key() {
-        let cfg: PermissionsConfig = toml::from_str("[mcp]\n\"*\" = \"allow\"\n").unwrap();
+        let cfg: PermissionsConfig = permissions("mcp.\"*\" = \"allow\"\n").unwrap();
         assert_eq!(cfg.mcp_action("anything"), PermissionAction::Allow);
         assert!(!cfg.is_default());
     }

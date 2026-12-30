@@ -5,7 +5,7 @@ kage talks to LLM providers through ids addressed as
 `kage -m deepseek/deepseek-v4-pro`. The older `provider-id:model-id`
 form still works anywhere a model is named. Every provider kage knows is either
 built in, part of the OpenAI-compatible catalog, or declared by you
-under `[providers.custom.*]`.
+under `providers.custom.*`.
 
 ## built-in providers
 
@@ -32,12 +32,11 @@ models are offered instead.
 A model draws by calling OpenAI's hosted image tool, which runs at
 OpenAI and is billed on its own. kage offers it only when asked:
 
-```toml
-[providers.openai]
-image_generation = true
+```stav
+providers.overrides.openai.image_generation = true
 ```
 `acp` is not an HTTP provider and cannot be overridden here. Its agents
-are configured under `[acp.*]`.
+are configured under `acp.*`.
 
 The Gemini provider's id is `google`; `gemini` names only the wire
 protocol a custom provider selects with `kind = "gemini"` below.
@@ -104,9 +103,8 @@ pay-as-you-go API with its own key.
 If only one endpoint is reachable from your network, point the other
 plan at it with a `base_url` override (see below), for example:
 
-```toml
-[providers.zhipuai-coding-plan]
-base_url = "https://api.z.ai/api/coding/paas/v4"
+```stav
+providers.overrides."zhipuai-coding-plan".base_url = "https://api.z.ai/api/coding/paas/v4"
 ```
 
 kage shapes requests to `zai`, both coding plans and any custom
@@ -148,12 +146,10 @@ already route through zero-retention upstreams without asking. To
 guarantee it, opt into their zero data retention flag on both
 flavors:
 
-```toml
-[providers.commandcode.headers]
-x-cmd-zdr = "1"
+```stav
+providers.overrides.commandcode.headers."x-cmd-zdr" = "1"
 
-[providers.commandcode-claude.headers]
-x-cmd-zdr = "1"
+providers.overrides."commandcode-claude".headers."x-cmd-zdr" = "1"
 ```
 
 ZDR requests route only to ZDR-capable upstreams, fail with a 422
@@ -222,32 +218,35 @@ terminal, and the model list refreshes in place when a key is saved.
 
 ## overriding a provider
 
-`[providers.<provider-id>]` replaces the base URL or the key variable
+`providers.overrides.<provider-id>` replaces the base URL or the key variable
 of a built-in or catalog provider, or adds headers to every request.
 `acp` cannot be overridden:
 
-```toml
-[providers.deepseek]
-base_url = "https://relay.internal/v1"
-api_key_env = "DEEPSEEK_RELAY_KEY"
+```stav
+providers.overrides.deepseek = {
+    base_url = "https://relay.internal/v1"
+    api_key_env = "DEEPSEEK_RELAY_KEY"
+}
 
-[providers.deepseek.headers]
-X-Team = "infra"
+providers.overrides.deepseek.headers."X-Team" = "infra"
 ```
 
 Fields left out keep the provider's default.
 
 ### model metadata overrides
 
-Add `[[providers.<provider-id>.models]]` entries to override model metadata
+Add `providers.overrides.<provider-id>.models` entries to override model metadata
 from a built-in provider, the catalog, or the ChatGPT plan's model list:
 
-```toml
-[[providers.deepseek.models]]
-id = "deepseek-v4-pro"
-context = 262144
-max_output = 32768
-interleaved = "reasoning_content"
+```stav
+providers.overrides.deepseek.models = [
+    {
+        id = "deepseek-v4-pro"
+        context = 262144
+        max_output = 32768
+        interleaved = "reasoning_content"
+    }
+]
 ```
 
 Each entry matches a model by `id` and patches only the fields it sets.
@@ -268,59 +267,61 @@ they belong only in the user config, not project config.
 ## request headers
 
 `headers` adds HTTP headers to every request a provider sends. It
-works on built-in and catalog providers under `[providers.<id>]` and
-on custom providers under `[providers.custom.<id>]`, and the headers
+works on built-in and catalog providers under `providers.overrides.<id>` and
+on custom providers under `providers.custom.<id>`, and the headers
 go out after kage's own. A header of the same name replaces kage's own.
 The exception is `anthropic-beta`, where kage joins the beta it needs
 with yours, so both are sent:
 
-```toml
-[providers.zhipuai-coding-plan.headers]
-X-Team = "infra"
+```stav
+providers.overrides."zhipuai-coding-plan".headers."X-Team" = "infra"
 
-[providers.custom.relay.headers]
-Authorization = "Basic c2VydmljZTpwdW5jdWF0aW9u"
+providers.custom.relay.headers.Authorization = "Basic c2VydmljZTpwdW5jdWF0aW9u"
 ```
 
 The inline form works too:
-`headers = { X-Team = "infra" }` inside the provider's table.
+`headers = { "X-Team" = "infra" }` inside the provider's table.
 
 ## custom providers
 
-`[providers.custom.<id>]` registers a provider kage does not know. The
+`providers.custom.<id>` registers a provider kage does not know. The
 id must be lowercase letters, digits, and dashes. It becomes the
 `<provider-id>` half of `provider-id/model-id`:
 
-```toml
-[providers.custom.llama-local]
-kind = "openai"                      # openai (default), anthropic, or gemini
-base_url = "http://localhost:8080/v1"
-display_name = "Llama (local)"       # shown in the picker, defaults to the id
-api_key_env = ""                     # no key needed. Omit to use LLAMA_LOCAL_API_KEY
+```stav
+providers.custom."llama-local" = {
+    kind = "openai"                      # openai (default), anthropic, or gemini
+    base_url = "http://localhost:8080/v1"
+    display_name = "Llama (local)"       # shown in the picker, defaults to the id
+    api_key_env = ""                     # no key needed. Omit to use LLAMA_LOCAL_API_KEY
+}
 
-# one [[...models]] table per model
-[[providers.custom.llama-local.models]]
-id = "llama-3-70b"
-name = "Llama 3 70B"
-context = 131072                     # optional, in tokens
-max_output = 8192                    # optional, in tokens
-efforts = ["low", "medium", "high"]  # optional, see the model keys below
-input = ["text", "image"]            # optional: text, image, pdf, audio, video
-produces = ["text"]                  # optional: what it outputs, text when unset
-# optional, USD per million tokens. cache_read and cache_write are optional
-cost = { input = 0.27, output = 1.10, cache_read = 0.07, cache_write = 0.0 }
+# one entry per model
+providers.custom."llama-local".models = [
+    {
+        id = "llama-3-70b"
+        name = "Llama 3 70B"
+        context = 131072                     # optional, in tokens
+        max_output = 8192                    # optional, in tokens
+        efforts = ["low", "medium", "high"]  # optional, see the model keys below
+        input = ["text", "image"]            # optional: text, image, pdf, audio, video
+        produces = ["text"]                  # optional: what it outputs, text when unset
+        # optional, USD per million tokens. cache_read and cache_write are optional
+        cost = { input = 0.27, output = 1.10, cache_read = 0.07, cache_write = 0.0 }
+    }
+]
 
-[providers.custom.relay]
-kind = "anthropic"
-base_url = "https://relay.internal"
-api_key_env = "RELAY_API_KEY"
+providers.custom.relay = {
+    kind = "anthropic"
+    base_url = "https://relay.internal"
+    api_key_env = "RELAY_API_KEY"
+}
 
-[providers.custom.relay.headers]
-Authorization = "Basic c2VydmljZTpwdW5jdWF0aW9u"
+providers.custom.relay.headers.Authorization = "Basic c2VydmljZTpwdW5jdWF0aW9u"
 
-[[providers.custom.relay.models]]
-id = "sonnet-relay"
-name = "Sonnet via relay"
+providers.custom.relay.models = [
+    { id = "sonnet-relay", name = "Sonnet via relay" }
+]
 ```
 
 Models are addressed as `llama-local/llama-3-70b` and
@@ -346,7 +347,7 @@ id, and the picker offers only the models the custom provider declares.
 Cost tracking follows the same rule: prices come from the custom
 models' `cost` keys, never from the catalog, even for a model id the
 catalog prices.
-Built-in ids are refused; override those with `[providers.<id>]`.
+Built-in ids are refused; override those with `providers.overrides.<id>`.
 
 The provider keys `tool_use`, `thinking` and `caching` are accepted
 but change nothing: kage always sends tool definitions, and thinking
@@ -400,15 +401,16 @@ An endpoint that publishes its models with their limits, inputs and
 thinking levels, such as a models.dev-style directory document, does
 not need them copied into the config. Name it with `models_url`:
 
-```toml
-[providers.custom.lab]
-base_url = "https://lab.example/v1"
-models_url = "https://lab.example/models.json"
+```stav
+providers.custom.lab = {
+    base_url = "https://lab.example/v1"
+    models_url = "https://lab.example/models.json"
+}
 
 # optional: fix what the list gets wrong, field by field
-[[providers.custom.lab.models]]
-id = "lab-large"
-context = 200000
+providers.custom.lab.models = [
+    { id = "lab-large", context = 200000 }
+]
 ```
 
 kage keeps that list in `~/.cache/kage/providers/<id>.json` and
@@ -452,13 +454,14 @@ of an hour, with no restart: the TUI's model picker, and the model
 choices a desktop or editor session is sent next. `kage models refresh` fetches them all at once whenever you
 ask.
 
-```toml
-[models]
-auto_refresh = true          # false: no automatic network refresh
-refresh_interval_hours = 24  # how often to check, at least 1
+```stav
+models = {
+    auto_refresh = true          # false: no automatic network refresh
+    refresh_interval_hours = 24  # how often to check, at least 1
+}
 ```
 
-Only the user config sets `[models]`. With `auto_refresh = false`,
+Only the user config sets `models`. With `auto_refresh = false`,
 automatic filesystem, credential and cache reloads still apply locally
 cached state, but do not fetch model lists. Explicit authentication and
 provider settings actions can fetch a missing list; `kage models refresh`
@@ -512,7 +515,7 @@ A session's thinking level is one of `off`, `minimal`, `low`,
 `medium`, `high`, `xhigh`, `max` and `ultra`, or automatic. Automatic is the default:
 it sends `high`, or the nearest level the model accepts when it has no
 `high` (the higher one on a tie). A level you choose with
-`alt+t`, the settings dialog or `[ui] thinking_level` is fitted the
+`alt+t`, the settings dialog or `ui.thinking_level` is fitted the
 same way, and only an explicit `off` turns thinking off. On a model
 that cannot switch thinking off, `off` becomes its lowest level.
 `alt+t` only visits levels the model accepts. The start card shows an
@@ -573,7 +576,7 @@ completed run. kage never
 reconstructs executable tool calls from text in the thinking channel.
 
 If such a response reports a normal end or tool use, kage retries through
-`[loop] max_provider_retries`, which defaults to four retries. Rejected
+`loop.max_provider_retries`, which defaults to four retries. Rejected
 attempts do not enter conversation history. If retries are disabled or
 exhausted, the run fails visibly. An unusable response stopped by an output
 limit, a stop sequence, or an unknown reason fails without an identical
@@ -644,8 +647,8 @@ zai-coding-plan        openai            yes       yes
 ...
 ```
 
-`OVERRIDE` says whether `[providers.<id>]` may target the id, and
-`CUSTOM` whether `[providers.custom.<id>]` may take it. An id that is
+`OVERRIDE` says whether `providers.overrides.<id>` may target the id, and
+`CUSTOM` whether `providers.custom.<id>` may take it. An id that is
 not listed takes only a custom table. Custom providers from your config
 are not listed, since the command reports what this kage ships.
 
@@ -663,22 +666,22 @@ them, `openai-responses` for the Responses API, or `acp`.
 
 ## validation
 
-A `[providers]` section that kage would silently ignore is refused at
+A `providers` section that kage would silently ignore is refused at
 startup with exit status 1:
 
 - A custom id must be non-empty lowercase letters, digits, or dashes.
 - A custom id must not be a built-in id (`acp`, `anthropic`,
   `google`, `openai`). Override those providers
-  with `[providers.<id>]` instead, and do the same for a catalog
+  with `providers.overrides.<id>` instead, and do the same for a catalog
   provider rather than reusing its id.
 - A custom provider must declare at least one model.
-- A `[providers.<id>]` override must name a provider that can be
+- A `providers.overrides.<id>` override must name a provider that can be
   overridden (any built-in HTTP provider or catalog entry, not `acp`).
 
 As with all config, environment variables override file values with
 `KAGE_` plus `__` for nesting:
 `KAGE_PROVIDERS__CUSTOM__MYLAMA__BASE_URL=http://10.0.0.2:8080/v1`
-retargets `[providers.custom.mylama]`. Env var names cannot contain
+retargets `providers.custom.mylama`. Env var names cannot contain
 dashes, so this form only reaches ids without one (`MYLAMA` maps to
 `mylama`, never to `llama-local`). An env var whose nested name does
 not match a declared id fails the whole config load, and kage stops

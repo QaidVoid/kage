@@ -300,7 +300,7 @@ pub fn policy_grid(mode: &str) -> Vec<(&'static str, &'static str, ColorToken)> 
 
 /// The note under the policy grid, shared by every mode.
 pub const POLICY_NOTE: &str =
-    "Rules in config.toml still apply on top, and a configured deny refuses in every mode.";
+    "Rules in kage.config.stav still apply on top, and a configured deny refuses in every mode.";
 
 /// The note under the thinking level, shared by every model list.
 pub const CACHE_NOTE: &str =

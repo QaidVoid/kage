@@ -177,7 +177,7 @@ pub(crate) fn save(
     Ok(Some(count))
 }
 
-/// A fetched model as a `[[providers.custom.<id>.models]]` entry. Only
+/// A fetched model as a `providers.custom.<id>.models` entry. Only
 /// values the config's own types re-parse make it in: an endpoint
 /// naming an unknown kind would fail the next load.
 pub(crate) fn row(model: &ProbeModel) -> Value {

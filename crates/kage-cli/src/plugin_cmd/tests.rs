@@ -102,7 +102,7 @@ fn update_rechecks_the_selected_package_after_fetching_the_index() {
             let (resume, paused) = bounded(0);
             let ctx = Ctx {
                 plugins_dir: dir.to_owned(),
-                config_path: dir.join("config.toml"),
+                config_path: dir.join("kage.config.stav"),
                 user: super::PluginsConfig::default(),
                 registry: Registry::with_transport(
                     SOURCE,
@@ -196,7 +196,7 @@ fn repeated_package_names_request_one_update() {
     install(dir, SOURCE, "web", 1);
     let ctx = Ctx {
         plugins_dir: dir.to_owned(),
-        config_path: dir.join("config.toml"),
+        config_path: dir.join("kage.config.stav"),
         user: super::PluginsConfig::default(),
         registry: Registry::with_transport(
             SOURCE,

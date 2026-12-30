@@ -1,10 +1,10 @@
 //! The keymap of a runtime: the built-in keys, then the keys of the
-//! packages, then the `[keybindings]` of `config.toml` over both.
+//! packages, then the `keybindings` of `kage.config.stav` over both.
 
 use std::sync::{Arc, Mutex};
 
 use kage_core::config::KeybindingsConfig;
-use kage_core::keymap::{Keymap, Mapping, Mode, OWNER_DEFAULTS, OWNER_TOML, Rhs, parse_keys};
+use kage_core::keymap::{Keymap, Mapping, Mode, OWNER_CONFIG, OWNER_DEFAULTS, Rhs, parse_keys};
 
 use crate::registry::defaults::EMBEDDED_DEFAULTS;
 use crate::registry::{Client, Registry, RhsTarget};
@@ -91,8 +91,7 @@ fn apply_packages(map: &mut Keymap, registry: &Registry, config: &KeybindingsCon
 /// The built-in keys, the package keys of `registry`, and every
 /// `bindings` entry of `config` mapped in the global mode, as a command
 /// line or an `action:<Name>`. Also returns one message per entry that
-/// could not be applied, including keys written directly under the
-/// table.
+/// could not be applied.
 pub(crate) fn build(
     config: &KeybindingsConfig,
     leader: &str,
@@ -100,16 +99,7 @@ pub(crate) fn build(
 ) -> (Keymap, Vec<String>) {
     let mut map = default_keymap();
     apply_packages(&mut map, registry, config, leader);
-    let mut errors: Vec<String> = config
-        .unknown
-        .keys()
-        .map(|key| {
-            format!(
-                "keybindings: unknown key `{key}`; mappings go in the `bindings` table, \
-                 as in `bindings = {{ \"{key}\" = \"...\" }}`"
-            )
-        })
-        .collect();
+    let mut errors = Vec::new();
     for (lhs, value) in &config.bindings {
         let rhs = match value.strip_prefix("action:") {
             Some(name) => Rhs::action(name, None),
@@ -124,7 +114,7 @@ pub(crate) fn build(
                         rhs,
                         desc: None,
                         group: None,
-                        owner: OWNER_TOML.to_owned(),
+                        owner: OWNER_CONFIG.to_owned(),
                     },
                 );
             }

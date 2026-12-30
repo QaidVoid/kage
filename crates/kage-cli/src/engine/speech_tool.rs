@@ -1,5 +1,5 @@
 //! The `generate_speech` tool: one text read aloud, from the speech
-//! endpoint `[tools.generate_speech]` names.
+//! endpoint `tools.generate_speech` names.
 //!
 //! The tool is registered only when that table resolves to an endpoint
 //! and a model, so a config without one advertises the same tools as
@@ -49,13 +49,13 @@ pub(crate) struct GenerateSpeechTool {
 }
 
 impl GenerateSpeechTool {
-    /// The tool `config`'s `[tools.generate_speech]` describes, with keys
+    /// The tool `config`'s `tools.generate_speech` describes, with keys
     /// looked up in the environment and then in `store`.
     ///
     /// # Errors
     ///
     /// Why the table does not describe a usable tool, ready to follow
-    /// `[tools.generate_speech]` in a message.
+    /// `tools.generate_speech` in a message.
     pub(super) fn from_config(config: &Config, store: &AuthStore) -> Result<Self, String> {
         let cfg = &config.tools.generate_speech;
         let endpoint = media_tool::endpoint(GENERATE_SPEECH_TOOL, &cfg.endpoint, config, store)?;

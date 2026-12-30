@@ -591,8 +591,8 @@ impl App {
         use kage_core::protocol::McpServerStatus;
         if self.mcp_servers.is_empty() {
             self.push_info(
-                "no MCP servers configured. Add one under [mcp.servers.<name>] in \
-                 config.toml; it starts when you save the file.",
+                "no MCP servers configured. Add one under mcp.servers.<name> in \
+                 kage.config.stav; it starts when you save the file.",
             );
             return;
         }
@@ -1185,8 +1185,8 @@ mod tests {
     #[test]
     fn enter_persists_the_edited_options() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "# mine\n[ui]\nmouse = true\n").unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "ui.mouse = true\n").unwrap();
         let (mut app, rx) = settings_app("thinking_level");
         press(&mut app, KeyCode::Left);
         press(&mut app, KeyCode::Down);
@@ -1204,10 +1204,6 @@ mod tests {
         let cfg = kage_core::config::Config::load(&path).unwrap();
         assert_eq!(cfg.ui.thinking_level.as_deref(), Some("ultra"));
         assert!((cfg.loop_settings.compaction_threshold - 0.5).abs() < f32::EPSILON);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "# mine\n[ui]\nmouse = true\nthinking_level = \"ultra\"\n\n[loop]\ncompaction_threshold = 0.5\n"
-        );
         assert_eq!(
             lock(&app.options).get("compaction_threshold"),
             Some(&OptionValue::Float(0.5))

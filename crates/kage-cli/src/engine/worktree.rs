@@ -889,7 +889,7 @@ mod tests {
             return;
         }
         let repo = tempfile::tempdir().unwrap();
-        let config = repo.path().join("jjconfig.toml");
+        let config = repo.path().join("jjkage.config.stav");
         std::fs::write(&config, "[snapshot]\nauto-track = \"none()\"\n").unwrap();
         let env = Environment::captured(vec![
             ("HOME".into(), repo.path().as_os_str().to_os_string()),
@@ -1002,7 +1002,7 @@ mod tests {
             return;
         }
         let repo = tempfile::tempdir().unwrap();
-        let config = repo.path().join("jjconfig.toml");
+        let config = repo.path().join("jjkage.config.stav");
         std::fs::write(
             &config,
             "[snapshot]\nauto-track = \"none()\"\nmax-new-file-size = 1\n",

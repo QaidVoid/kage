@@ -1126,8 +1126,12 @@ mod tests {
 
     #[test]
     fn a_saved_entry_fills_the_probe() {
-        let config: Config = kage_core::config_edit::parse(
-            "[providers.custom.lab]\nkind = \"anthropic\"\nbase_url = \"http://lab:1/\"\napi_key_env = \"\"\nheaders = { X-Team = \"red\" }\n[[providers.custom.lab.models]]\nid = \"m\"\nname = \"M\"\n",
+        let config = Config::parse(
+            "providers.custom.lab.kind = \"anthropic\"\n\
+                 providers.custom.lab.base_url = \"http://lab:1/\"\n\
+                 providers.custom.lab.api_key_env = \"\"\n\
+                 providers.custom.lab.headers.\"X-Team\" = \"red\"\n\
+                 providers.custom.lab.models = [{ id = \"m\", name = \"M\" }]\n",
         )
         .unwrap();
         let probe = ProviderProbe {
@@ -1144,8 +1148,13 @@ mod tests {
 
     #[test]
     fn each_provider_says_where_its_key_is() {
-        let config: Config = kage_core::config_edit::parse(
-            "[providers.custom.local]\nbase_url = \"http://l\"\napi_key_env = \"\"\n[[providers.custom.local.models]]\nid = \"m\"\nname = \"M\"\n\n[providers.custom.lab]\nbase_url = \"http://lab\"\napi_key_env = \"KAGE_TEST_UNSET_LAB_KEY\"\n[[providers.custom.lab.models]]\nid = \"m\"\nname = \"M\"\n",
+        let config = Config::parse(
+            "providers.custom.local.base_url = \"http://l\"\n\
+                 providers.custom.local.api_key_env = \"\"\n\
+                 providers.custom.local.models = [{ id = \"m\", name = \"M\" }]\n\
+                 providers.custom.lab.base_url = \"http://lab\"\n\
+                 providers.custom.lab.api_key_env = \"KAGE_TEST_UNSET_LAB_KEY\"\n\
+                 providers.custom.lab.models = [{ id = \"m\", name = \"M\" }]\n",
         )
         .unwrap();
         let mut store = AuthStore::empty();

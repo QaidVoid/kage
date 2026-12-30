@@ -85,8 +85,8 @@ impl Env {
         let config = self.dir.path().join("config/kage");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(
-            config.join("config.toml"),
-            format!("{text}\n[models]\nauto_refresh = false\n"),
+            config.join("kage.config.stav"),
+            format!("{text}\nmodels.auto_refresh = false\n"),
         )
         .unwrap();
     }
@@ -328,7 +328,7 @@ impl Env {
 
     /// Writes the user config of a host with its web endpoint on `port`.
     fn enable_web(&self, port: u16) {
-        self.write_config(&format!("[host]\nweb = true\nport = {port}\n"));
+        self.write_config(&format!("host.web = true\nhost.port = {port}\n"));
     }
 
     fn connect(&self) -> UnixStream {
@@ -778,7 +778,7 @@ fn a_session_starts_its_servers_in_the_environment_of_its_client() {
 
 #[test]
 fn host_management_survives_broken_user_and_project_configs() {
-    for relative in ["config/kage/config.toml", ".kage/config.toml"] {
+    for relative in ["config/kage/kage.config.stav", ".kage/kage.config.stav"] {
         let env = Env::new();
         let mut host = env.host(60);
         env.ready(host.id());
@@ -873,7 +873,7 @@ fn a_host_started_by_a_client_logs_to_the_state_directory() {
 #[test]
 fn a_user_config_can_turn_sharing_off() {
     let env = Env::new();
-    env.write_config("[host]\nshare = false\n");
+    env.write_config("host.share = false\n");
     let mut rpc = env.rpc(&[]);
     rpc.request("initialize", json!({"protocolVersion": 1}));
     assert!(env.record().is_none());
@@ -883,7 +883,7 @@ fn a_user_config_can_turn_sharing_off() {
 #[test]
 fn the_idle_timeout_comes_from_the_user_config() {
     let env = Env::new();
-    env.write_config("[host]\nidle_timeout_secs = 1\n");
+    env.write_config("host.idle_timeout_secs = 1\n");
     let mut host = env.host_with(&[]);
     env.ready(host.id());
     assert!(exit_within(&mut host, WAIT).success());
@@ -1024,9 +1024,10 @@ fn a_standalone_tui_runs_a_private_host_in_its_process() {
     let env = Env::new();
     let provider = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     env.write_config(&format!(
-        "[provider]\ndefault_model = \"fake:small\"\n\n\
-         [providers.custom.fake]\nbase_url = \"http://{}/v1\"\napi_key_env = \"\"\n\n\
-         [[providers.custom.fake.models]]\nid = \"small\"\nname = \"Small\"\n",
+        "provider.default_model = \"fake:small\"\n\
+                 providers.custom.fake.base_url = \"http://{}/v1\"\n\
+                 providers.custom.fake.api_key_env = \"\"\n\
+                 providers.custom.fake.models = [{{ id = \"small\", name = \"Small\" }}]\n",
         provider.local_addr().unwrap()
     ));
     let (tui, mut keys, mut screen) = env.tui(&[]);
@@ -1103,7 +1104,7 @@ fn a_host_that_served_sessions_sheds_to_near_its_idle_size() {
     let env = Env::new();
     // A mapping, so every project builds a runtime that has to prune
     // once its sessions are gone.
-    env.write_config("[keybindings.bindings]\n\"<C-g>\" = \"action:quit\"\n");
+    env.write_config("keybindings.bindings.\"<C-g>\" = \"action:quit\"\n");
     let mut host = env.host(600);
     env.ready(host.id());
     for _ in 0..3 {
@@ -1261,7 +1262,7 @@ fn a_taken_web_port_leaves_the_host_serving_local_clients() {
 fn a_host_without_web_config_keeps_the_port_closed() {
     let env = Env::new();
     let port = free_port();
-    env.write_config(&format!("[host]\nweb = false\nport = {port}\n"));
+    env.write_config(&format!("host.web = false\nhost.port = {port}\n"));
     let mut host = env.host(60);
     env.ready(host.id());
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
@@ -1276,13 +1277,14 @@ fn a_running_host_follows_provider_config_edits() {
     let provider = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let config = |models: &str| {
         format!(
-            "[provider]\ndefault_model = \"fake/small\"\n\n\
-             [providers.custom.fake]\nbase_url = \"http://{}/v1\"\napi_key_env = \"\"\n\n{models}",
+            "provider.default_model = \"fake/small\"\n\
+             providers.custom.fake.base_url = \"http://{}/v1\"\n\
+             providers.custom.fake.api_key_env = \"\"\n{models}",
             provider.local_addr().unwrap()
         )
     };
-    let small = "[[providers.custom.fake.models]]\nid = \"small\"\nname = \"Small\"\n";
-    let big = "[[providers.custom.fake.models]]\nid = \"big\"\nname = \"Big\"\n";
+    let small = "providers.custom.fake.models = [{ id = \"small\", name = \"Small\" }]\n";
+    let big = "providers.custom.fake.models = [{ id = \"big\", name = \"Big\" }]\n";
     env.write_config(&config(small));
     let mut rpc = env.rpc(&[]);
     rpc.request("initialize", json!({"protocolVersion": 1}));
@@ -1317,11 +1319,13 @@ fn a_model_pick_ahead_of_the_models_url_cache_is_accepted_then_listed() {
     let env = Env::new();
     let provider = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let config = format!(
-        "[provider]\ndefault_model = \"fake/small\"\n\n\
-         [providers.custom.fake]\nbase_url = \"http://{}/v1\"\napi_key_env = \"\"\n\n\
-         [[providers.custom.fake.models]]\nid = \"small\"\nname = \"Small\"\n\n\
-         [providers.custom.pg-google]\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key_env = \"\"\n\
-         models_url = \"http://127.0.0.1:9/v1/models?type=kimi\"\n",
+        "provider.default_model = \"fake/small\"\n\
+                 providers.custom.fake.base_url = \"http://{}/v1\"\n\
+                 providers.custom.fake.api_key_env = \"\"\n\
+                 providers.custom.fake.models = [{{ id = \"small\", name = \"Small\" }}]\n\
+                 providers.custom.\"pg-google\".base_url = \"http://127.0.0.1:9/v1\"\n\
+                 providers.custom.\"pg-google\".api_key_env = \"\"\n\
+                 providers.custom.\"pg-google\".models_url = \"http://127.0.0.1:9/v1/models?type=kimi\"\n",
         provider.local_addr().unwrap()
     );
     env.write_config(&config);
@@ -1408,14 +1412,16 @@ fn a_provider_key_the_host_lacks_is_refused_on_a_model_pick() {
     let provider = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let config = |extra: &str| {
         format!(
-            "[provider]\ndefault_model = \"fake/small\"\n\n\
-             [providers.custom.fake]\nbase_url = \"http://{}/v1\"\napi_key_env = \"\"\n\n\
-             [[providers.custom.fake.models]]\nid = \"small\"\nname = \"Small\"\n\n{extra}",
+            "provider.default_model = \"fake/small\"\n\
+             providers.custom.fake.base_url = \"http://{}/v1\"\n\
+             providers.custom.fake.api_key_env = \"\"\n\
+             providers.custom.fake.models = [{{ id = \"small\", name = \"Small\" }}]\n{extra}",
             provider.local_addr().unwrap()
         )
     };
-    let pg = "[providers.custom.pg-google]\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key_env = \"PG_GOOGLE_KEY\"\n\n\
-              [[providers.custom.pg-google.models]]\nid = \"gemini-4-neon-high\"\nname = \"Gemini 4 Neon High\"\n";
+    let pg = "providers.custom.\"pg-google\".base_url = \"http://127.0.0.1:9/v1\"\n\
+                 providers.custom.\"pg-google\".api_key_env = \"PG_GOOGLE_KEY\"\n\
+                 providers.custom.\"pg-google\".models = [{ id = \"gemini-4-neon-high\", name = \"Gemini 4 Neon High\" }]\n";
     env.write_config(&config(""));
     let mut host = env.host(60);
     env.ready(host.id());
@@ -1457,13 +1463,13 @@ fn a_provider_key_the_host_lacks_is_refused_on_a_model_pick() {
     assert!(terminate(&mut host).success());
 }
 
-/// Turning `[host] web` on in the user configuration opens the port of
+/// Turning `host.web` on in the user configuration opens the port of
 /// a running host, and turning it off closes it, with no restart.
 #[test]
 fn a_running_host_follows_web_config_edits() {
     let env = Env::new();
     let port = free_port();
-    env.write_config(&format!("[host]\nweb = false\nport = {port}\n"));
+    env.write_config(&format!("host.web = false\nhost.port = {port}\n"));
     let mut host = env.host(60);
     env.ready(host.id());
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
@@ -1481,7 +1487,7 @@ fn a_running_host_follows_web_config_edits() {
     };
     env.enable_web(port);
     until(true);
-    env.write_config(&format!("[host]\nweb = false\nport = {port}\n# off\n"));
+    env.write_config(&format!("host.web = false\nhost.port = {port}\n"));
     until(false);
     assert!(terminate(&mut host).success());
 }
@@ -1639,10 +1645,10 @@ fn reload_replaces_the_configured_default_but_preserves_a_private_model_override
         let env = Env::new();
         let config = |default: &str| {
             env.write_config(&format!(
-                "[provider]\ndefault_model = \"local/{default}\"\n\
-                 [providers.custom.local]\nbase_url = \"http://127.0.0.1:1/v1\"\napi_key_env = \"\"\n\
-                 [[providers.custom.local.models]]\nid = \"small\"\n\
-                 [[providers.custom.local.models]]\nid = \"big\"\n"
+                "provider.default_model = \"local/{default}\"\n\
+                 providers.custom.local.base_url = \"http://127.0.0.1:1/v1\"\n\
+                 providers.custom.local.api_key_env = \"\"\n\
+                 providers.custom.local.models = [{{ id = \"small\" }}, {{ id = \"big\" }}]\n"
             ));
         };
         config("small");
@@ -1680,7 +1686,10 @@ fn automatic_config_reload_and_local_reload_never_fetch_when_refresh_is_disabled
     let mut rpc = env.rpc(&[]);
     rpc.request("initialize", json!({"protocolVersion": 1}));
     env.write_config(&format!(
-        "[providers.custom.no-fetch]\nbase_url = \"http://{0}/v1\"\napi_key_env = \"\"\nmodels_url = \"http://{0}/models\"\n\n[[providers.custom.no-fetch.models]]\nid = \"small\"\n",
+        "providers.custom.\"no-fetch\".base_url = \"http://{0}/v1\"\n\
+                 providers.custom.\"no-fetch\".api_key_env = \"\"\n\
+                 providers.custom.\"no-fetch\".models_url = \"http://{0}/models\"\n\
+                 providers.custom.\"no-fetch\".models = [{{ id = \"small\" }}]\n",
         endpoint.local_addr().unwrap()
     ));
     let deadline = Instant::now() + WAIT;
@@ -1809,9 +1818,10 @@ fn terminal_media_saves_and_clone_adoption_match_on_shared_and_private_hosts() {
     for standalone in [false, true] {
         let env = Env::new();
         env.write_config(
-            "[provider]\ndefault_model = \"fake/small\"\n\n\
-             [providers.custom.fake]\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key_env = \"\"\n\n\
-             [[providers.custom.fake.models]]\nid = \"small\"\n",
+            "provider.default_model = \"fake/small\"\n\
+                 providers.custom.fake.base_url = \"http://127.0.0.1:9/v1\"\n\
+                 providers.custom.fake.api_key_env = \"\"\n\
+                 providers.custom.fake.models = [{ id = \"small\" }]\n",
         );
         let sessions = env.dir.path().join("data/kage/sessions");
         let (id, source) = seed_terminal_media(&env);
@@ -1930,7 +1940,7 @@ fn write_greeter(env: &Env, text: &str) {
 #[test]
 fn a_package_serves_its_commands_and_follows_edits() {
     let env = Env::new();
-    env.write_config("[plugins.capabilities]\ngreeter = [\"session_status\"]\n");
+    env.write_config("plugins.capabilities.greeter = [\"session_status\"]\n");
     write_greeter(&env, "hello");
     let mut rpc = env.rpc(&[]);
     rpc.request("initialize", json!({"protocolVersion": 1}));

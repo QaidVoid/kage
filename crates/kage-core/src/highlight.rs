@@ -353,24 +353,4 @@ mod tests {
         assert_eq!(hl.get("KageMuted"), Some(&fg("#565f89")));
         assert_eq!(hl.resolve("Mine"), fg("#565f89"));
     }
-
-    #[test]
-    fn spec_deserializes_from_toml() {
-        let groups: BTreeMap<String, HlSpec> = toml::from_str(
-            r##"
-            KageUser = { fg = "#ffffff", bold = true }
-            KageHint = { link = "KageMuted" }
-            "##,
-        )
-        .unwrap();
-        assert_eq!(
-            groups["KageUser"],
-            HlSpec {
-                bold: true,
-                ..fg("#ffffff")
-            }
-        );
-        assert_eq!(groups["KageHint"], link("KageMuted"));
-        assert!(toml::from_str::<HlSpec>("colour = \"red\"").is_err());
-    }
 }

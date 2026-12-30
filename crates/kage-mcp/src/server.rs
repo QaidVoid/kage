@@ -1,7 +1,7 @@
 //! Spawn and handshake one external MCP server over stdio or HTTP.
 //!
 //! [`McpServerHandle::spawn`] connects the server described by a
-//! `[mcp.servers.<name>]` config block, wires its transport into the
+//! `mcp.servers.<name>` config block, wires its transport into the
 //! shared [`kage_jsonrpc`] peer, performs the MCP `initialize`
 //! handshake, and then keeps the connection live for tool discovery
 //! and calls. Dropping a stdio handle kills the child so a crashed kage

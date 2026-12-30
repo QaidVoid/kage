@@ -51,7 +51,7 @@ fn every_registered_option_round_trips_without_persisting_any_other_fields() {
         assert_eq!(options.get(def.name), Some(&def.default_value()));
         assert_eq!(
             read.resolved
-                .origin(&def.toml.split('.').collect::<Vec<_>>()),
+                .origin(&def.path.split('.').collect::<Vec<_>>()),
             Origin::Managed
         );
     }

@@ -206,7 +206,7 @@ fn with_inputs(item: kage_tui::PickItem, input: kage_core::Modalities) -> kage_t
     }
 }
 
-/// The `acp:<name>` rows for the agents `[acp.agents.*]` configures,
+/// The `acp:<name>` rows for the agents `acp.agents.*` configures,
 /// appended after the provider models the way the desktop's "External
 /// ACP agents" section does. Picking one opens a persistent external
 /// session, not an engine session on the one-shot `acp` provider.

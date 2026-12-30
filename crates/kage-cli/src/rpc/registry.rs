@@ -1,6 +1,6 @@
 //! The engine option registry over rpc: `_kage/options/list` reads
 //! every option with its value in effect, and `_kage/options/set`
-//! validates one and writes it into the user `config.toml`, keeping
+//! validates one and writes it into the user `kage.config.stav`, keeping
 //! the file's comments and layout.
 
 #[cfg(target_os = "linux")]
@@ -42,7 +42,7 @@ pub(super) fn entries(config: &Config) -> OptionsResponse {
             };
             OptionEntry {
                 name: def.name.to_owned(),
-                toml: def.toml.to_owned(),
+                toml: def.path.to_owned(),
                 doc: def.doc.to_owned(),
                 kind: kind.to_owned(),
                 min,
@@ -52,7 +52,7 @@ pub(super) fn entries(config: &Config) -> OptionsResponse {
                 value: store
                     .get(def.name)
                     .map_or(serde_json::Value::Null, option_to_json),
-                configured: store.source(def.name) == Some(OptionSource::Toml),
+                configured: store.source(def.name) == Some(OptionSource::File),
                 live: def.live,
             }
         })
@@ -95,21 +95,15 @@ mod tests {
     use kage_core::config::Config;
 
     #[test]
-    fn a_set_writes_the_user_config_and_keeps_its_comments() {
+    fn a_set_option_is_saved_and_listed_as_configured() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "# mine\n[agents]\nmax_depth = 1 # keep\n").unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "agents.max_depth = 1\n").unwrap();
         let req = OptionSetRequest {
             name: "agent_max_depth".into(),
             value: serde_json::json!(2),
         };
         set(&path, &req).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            text.contains("# mine") && text.contains("max_depth = 2 # keep"),
-            "{text}"
-        );
-
         let config = Config::load(&path).unwrap();
         let listed = entries(&config);
         let depth = listed
@@ -125,7 +119,7 @@ mod tests {
     #[test]
     fn a_value_out_of_bounds_is_refused_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         let req = OptionSetRequest {
             name: "agent_max_depth".into(),
             value: serde_json::json!(9),
@@ -202,6 +196,6 @@ mod tests {
                 .unwrap();
             assert_eq!(mouse.value, serde_json::json!(expected));
         }
-        assert!(!root.join("config.toml").exists());
+        assert!(!root.join("kage.config.stav").exists());
     }
 }

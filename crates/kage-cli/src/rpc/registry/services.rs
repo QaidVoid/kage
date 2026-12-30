@@ -125,7 +125,7 @@ impl<'a> Peer<'a> {
         let Review::Option(inspection, def) = self.take(&edit.scope)? else {
             return Err(DENIED);
         };
-        if !def.toml.split('.').eq(edit.path.iter().map(String::as_str)) {
+        if !def.path.split('.').eq(edit.path.iter().map(String::as_str)) {
             return Err(DENIED);
         }
         let req = OptionSetRequest {

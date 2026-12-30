@@ -87,7 +87,7 @@ editor (`$VISUAL` or `$EDITOR`) for longer prompts.
 not send `shift+tab` can use `/plan`): the agent investigates and
 presents a plan, and nothing changes until you approve it.
 
-Prefer vim? Set `editor = "vim"` under `[ui]` in config.toml (or
+Prefer vim? Set `editor = "vim"` under `ui` in kage.config.stav (or
 toggle it in `/settings`) to get normal/insert/visual modes with
 motions, operators, and registers. In vim mode, `esc` enters Normal
 mode, `:` opens the command line there, and `?` opens the keyboard
@@ -128,7 +128,7 @@ replaces the input box:
 
  > 1. Yes
    2. Yes, and allow shell for the rest of this session
-   3. Yes, and always allow shell (saved to config.toml)
+   3. Yes, and always allow shell (saved to kage.config.stav)
    4. No
    5. No, and tell kage what to do instead
 ------------------------------------------------------------------
@@ -219,7 +219,7 @@ or to `none` to print only the session lines (see
 Every session is recorded to
 `~/.local/share/kage/sessions/<project>/<id>.jsonl` unless you pass
 `--no-session`. `<project>` is named for the repository the session
-started in, such as `kage-personal-1a2b3c4d5e` (see `[sessions]` in
+started in, such as `kage-personal-1a2b3c4d5e` (see `sessions` in
 the [configuration](/guide/config)). Resume one in the TUI by id (or a
 unique prefix), or the most recent one started in the current directory
 with `--last`:
@@ -263,4 +263,4 @@ kage -p "summarize this Cargo.toml" --model anthropic/claude-sonnet-4-6
 - [Keybindings](/guide/keybindings): the full key map
 - [Commands](/guide/commands): everything the `/` prompt accepts
 - [Agents](/guide/agents): delegate tasks to agents and write your own
-- [Configuration](/guide/config): every key of `config.toml`
+- [Configuration](/guide/config): every key of `kage.config.stav`

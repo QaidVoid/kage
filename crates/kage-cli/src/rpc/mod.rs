@@ -309,9 +309,6 @@ pub(crate) fn redact_secrets(config: &mut Config) {
     for agent in config.acp.agents.values_mut() {
         blank(&mut agent.env);
     }
-    for settings in config.plugins.config.values_mut() {
-        *settings = serde_json::Value::String(REDACTED.to_owned());
-    }
 }
 
 /// Entry point for the `Rpc` subcommand.
@@ -608,7 +605,7 @@ struct CliAcpAgent {
     deferred: Deferred,
     shown: ShownBySession,
     subagents: Arc<AtomicBool>,
-    /// Whether the client asked for tools without a `[permissions]`
+    /// Whether the client asked for tools without a `permissions`
     /// rule to run, as in the TUI, instead of asking first.
     unconfigured_run: AtomicBool,
     /// Whether the client is a kage client, which shows runs it did not
@@ -1428,7 +1425,7 @@ impl Agent for CliAcpAgent {
     }
 
     /// Writes the entry into the user config and answers with the
-    /// snapshot after it. An edited `[providers]` section is reloaded
+    /// snapshot after it. An edited `providers` section is reloaded
     /// at once; MCP servers, permissions and plugins apply to sessions
     /// opened after the write.
     fn config_set(&self, req: ConfigSetRequest) -> Result<ConfigGetResult, RpcError> {
@@ -1936,7 +1933,7 @@ impl Agent for CliAcpAgent {
     }
 }
 
-/// Probes the `[mcp.servers.<name>]` entry saved in the user config at
+/// Probes the `mcp.servers.<name>` entry saved in the user config at
 /// `path`: the request names the server and nothing else, so only what
 /// is on file is ever spawned. A name with no saved entry is invalid
 /// params.
@@ -1948,7 +1945,7 @@ fn test_saved_mcp(path: &Path, name: &str) -> Result<ConfigTestResult, RpcError>
     Ok(probe::probe_mcp(name, &spec))
 }
 
-/// Probes the `[acp.agents.<name>]` entry saved in the user config at
+/// Probes the `acp.agents.<name>` entry saved in the user config at
 /// `path`, command and environment included, the same way: an unsaved
 /// name is refused instead of running a request-supplied command line.
 fn test_saved_acp(path: &Path, name: &str) -> Result<ConfigTestResult, RpcError> {
@@ -1963,7 +1960,16 @@ fn test_saved_acp(path: &Path, name: &str) -> Result<ConfigTestResult, RpcError>
 /// The JSON value the user config at `path` holds at `keys`, or `None`
 /// when the file or the entry is not there.
 fn saved_entry(path: &Path, keys: &[&str]) -> Result<Option<serde_json::Value>, RpcError> {
-    kage_core::config_edit::current(path, keys).map_err(|e| RpcError::internal(e.to_string()))
+    let settings = kage_core::config::files::UserFiles::read(path)
+        .map_err(|e| RpcError::internal(e.to_string()))?
+        .settings();
+    let Some((first, rest)) = keys.split_first() else {
+        return Ok(None);
+    };
+    let entry = settings
+        .get(*first)
+        .and_then(|first| rest.iter().try_fold(first, |entry, key| entry.get(*key)));
+    Ok(entry.cloned())
 }
 
 /// A completed turn that hit the output-token cap surfaces as `MaxTokens`

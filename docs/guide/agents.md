@@ -23,8 +23,8 @@ agent definition, a short description you see, and the whole task:
 `agent` defaults to `general` when the call leaves it out. A call may
 also set `model` (`provider/model`) and `thinking` (a level name) for
 this one child. They override the definition's `model` and `thinking`;
-left out, the definition decides, then `[agents] model` and
-`[agents] thinking` (see [limits](#limits)), and otherwise the parent's
+left out, the definition decides, then `agents.model` and
+`agents.thinking` (see [limits](#limits)), and otherwise the parent's
 current model and level apply. The call
 waits until the agent's run ends, then returns the text of the agent's
 last reply, wrapped in an element that names the agent, its session
@@ -394,7 +394,7 @@ where it is.
 
 A project agent can pick its tools and its model, so project agents
 only load once you trust the project. They share one trust decision
-with the risky tables of the project's `.kage/config.toml` (see
+with the risky tables of the project's `.kage/kage.config.stav` (see
 [project config and trust](/guide/config#project-config-and-trust)).
 
 When the TUI starts in a project with untrusted agents, the prompt
@@ -429,7 +429,7 @@ covers every agent of the session.
 
 ## limits
 
-| Option | TOML key | Range | Default | What it limits |
+| Option | Setting | Range | Default | What it limits |
 | --- | --- | --- | --- | --- |
 | `agent_max_depth` | `agents.max_depth` | 0 to 3 | `1` | How deep agents nest. `0` removes the `agent` tool, and `1` lets only the main session start agents. |
 | `agent_max_running` | `agents.max_running` | 1 to 16 | `4` | How many agents run at once. Further agents wait in a queue and start in order as others finish. |
@@ -441,12 +441,13 @@ covers every agent of the session.
 | `agent_timeout` | `agents.timeout` | 0 to 86,400 | `0` | Seconds one agent run may take. `0` means no limit. |
 | `agent_budget` | `agents.budget` | 0 to 1,000,000,000 | `0` | Tokens (input plus output) all agents of a session may use between two of your prompts. `0` means no limit. |
 
-Set them in `config.toml`:
+Set them in `kage.config.stav`:
 
-```toml
-[agents]
-max_depth = 2
-max_running = 8
+```stav
+agents = {
+    max_depth = 2
+    max_running = 8
+}
 ```
 
 They apply when kage starts, in the TUI, print mode and `kage rpc`
@@ -681,7 +682,7 @@ and its result, which names the agent's session id.
 ## print mode
 
 `kage -p` runs agents like the TUI does, with the limits from the
-`[agents]` table. Print mode cannot ask, so an agent's approval
+`agents` table. Print mode cannot ask, so an agent's approval
 request is refused the same way the main session's is. Text output
 shows only the main session's replies and tool calls. Notices from
 any session go to stderr. An `agent` call prints

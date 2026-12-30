@@ -47,7 +47,7 @@ pub(crate) fn sessions_dir() -> Result<PathBuf, String> {
     Ok(data_root()?.join("sessions"))
 }
 
-/// What session project directories are named for: `[sessions] group`
+/// What session project directories are named for: `sessions.group`
 /// from the user config, read on each call. A shared host outlives the
 /// clients it serves, so a host reading it once would record new sessions
 /// where a client started after a change does not look. The rest of the
@@ -71,7 +71,7 @@ pub(crate) fn config_dir() -> Result<PathBuf, String> {
     Ok(xdg_dir("XDG_CONFIG_HOME", ".config")?.join("kage"))
 }
 
-/// Resolve the plugin directory: `[plugins] dir` from the user config
+/// Resolve the plugin directory: `plugins.dir` from the user config
 /// when set (path semantics in [`resolve_plugin_dir`]), else the XDG
 /// default `$XDG_CONFIG_HOME/kage/plugins` (default `~/.config/kage/plugins`).
 pub(crate) fn plugins_dir() -> Result<PathBuf, String> {
@@ -83,7 +83,7 @@ pub(crate) fn plugins_dir() -> Result<PathBuf, String> {
     Ok(config_dir()?.join("plugins"))
 }
 
-/// Apply `[plugins] dir` path semantics: absolute paths as-is, `~`
+/// Apply `plugins.dir` path semantics: absolute paths as-is, `~`
 /// expanded to the home directory, `~user` left unexpanded (it
 /// resolves as a relative path against the kage config directory),
 /// and relative paths resolved against the kage config directory

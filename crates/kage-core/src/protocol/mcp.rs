@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// One configured MCP server and the catalog it advertises.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct McpServerInfo {
-    /// Configured server name, the `<name>` of `[mcp.servers.<name>]`.
+    /// Configured server name, the `<name>` of `mcp.servers.<name>`.
     pub name: String,
     /// Whether the server is usable.
     #[serde(flatten)]

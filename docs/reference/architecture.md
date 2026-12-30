@@ -55,7 +55,7 @@ settings lock. A missing schema, invalid contents, or a newer schema or
 edition prevents replacement.
 
 `kage-plugin` reads every Stav document through one checked reader.
-Themes and packages are live. kage still starts from `config.toml`, and
+Themes and packages are live. kage still starts from `kage.config.stav`, and
 does not read the settings and composition files below yet. Each role
 has one fixed name, and no other name is tried:
 
@@ -367,7 +367,7 @@ the editor, the TUI and print mode share one implementation.
 The TUI is an ACP client. A reader thread, a writer thread and a pump
 thread run the connection, and the pump turns the agent's frames into
 the events the App draws. By default the agent is the user's shared
-host. `--standalone`, `[host] share = false`, a configuration override
+host. `--standalone`, `host.share = false`, a configuration override
 from the environment, a host of another version, a host that cannot be
 started and platforms without the socket use a private host served
 inside the process over an in-memory pipe.
@@ -464,7 +464,7 @@ every `kage rpc` of one user shares one engine. See
   and no ask open) for the idle timeout. On idle it unlinks the socket
   first, then accepts what queued in the meantime, and binds again if
   anything did, so a client never connects to a host that is leaving.
-- **Web endpoint.** With `[host] web = true` the host binds the same
+- **Web endpoint.** With `host.web = true` the host binds the same
   TCP listener `kage serve` runs, on its own thread, with the same
   token, routing table and web directory defaults, and shares the
   local socket's connection budget, so a web client counts toward the
@@ -482,7 +482,7 @@ every `kage rpc` of one user shares one engine. See
   the peer's writes time out after 30 seconds. A message the host
   sends that is over 8 MiB closes the connection.
 - **External sessions.** A `session/new` naming an agent configured in
-  the user's `[acp.agents]` starts it as a child process (`rpc/external.rs`).
+  the user's `acp.agents` starts it as a child process (`rpc/external.rs`).
   The host owns the process in one of 8 slots (`external/lifecycle.rs`),
   reserved with its cleanup thread before the process spawns, so closing
   or dropping a session never waits for cleanup. Updates from the agent
@@ -588,7 +588,7 @@ session loads a package yet (see
 [host-written Stav documents](#host-written-stav-documents)).
 
 The keymap starts with the built-in keys from one table in
-`kage-plugin`, and `[keybindings]` from `config.toml` maps over them.
+`kage-plugin`, and `keybindings` from `kage.config.stav` maps over them.
 The options start from the merged configuration, and the theme they
 name gives the base highlight groups. The slots hold the built-in
 layout of the header, the working row, the input rule, the footer and

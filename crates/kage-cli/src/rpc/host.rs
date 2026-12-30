@@ -141,7 +141,7 @@ pub(crate) struct Host {
     /// leave the older build in effect.
     reloading: Mutex<()>,
     /// Advertised name to real name for the tools each open session
-    /// renamed, by `[tools.rename]` in its project or by its plugins,
+    /// renamed, by `tools.rename` in its project or by its plugins,
     /// for the bridges' card titles and kind hints.
     pub(super) aliases: SessionAliases,
     /// Live engine state one subscriber folds envelopes into: the turn
@@ -292,7 +292,7 @@ impl Host {
     /// The user configuration and the project configuration of every
     /// open session's directory.
     fn config_files(&self) -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = Config::default_path().into_iter().collect();
+        let mut files = Config::user_files();
         for workdir in lock(&self.workdirs).values() {
             let project = Config::project_path(workdir);
             if !files.contains(&project) {
@@ -307,7 +307,9 @@ impl Host {
     /// open session whose configuration changed brings its MCP servers
     /// in line.
     fn config_changed(self: &Arc<Self>, changed: &[PathBuf]) {
-        let user = Config::default_path().is_some_and(|path| changed.contains(&path));
+        let user = Config::user_files()
+            .iter()
+            .any(|path| changed.contains(path));
         if user {
             match self.reload_providers() {
                 Ok(()) => {
@@ -1019,14 +1021,16 @@ mod tests {
         }
         let config_dir = crate::config_dir().unwrap();
         std::fs::create_dir_all(&config_dir).unwrap();
-        let config_path = config_dir.join("config.toml");
+        let config_path = config_dir.join("kage.config.stav");
         let config = |key: &str| {
             std::fs::write(
                 &config_path,
                 format!(
-                    "[loop]\nmax_provider_retries = 100\n[keybindings.bindings]\n'<C-g>' = 'action:{key}'\n\
-                     [providers.custom.deepseek]\nbase_url = 'http://127.0.0.1:1/v1'\napi_key_env = ''\n\
-                     [[providers.custom.deepseek.models]]\nid = 'local'\n"
+                    "loop.max_provider_retries = 100\n\
+                 keybindings.bindings.\"<C-g>\" = \"action:{key}\"\n\
+                 providers.custom.deepseek.base_url = \"http://127.0.0.1:1/v1\"\n\
+                 providers.custom.deepseek.api_key_env = \"\"\n\
+                 providers.custom.deepseek.models = [{{ id = \"local\" }}]\n"
                 ),
             )
             .unwrap();
@@ -1086,7 +1090,7 @@ mod tests {
         drop(host);
         let config_dir = crate::config_dir().unwrap();
         std::fs::create_dir_all(&config_dir).unwrap();
-        std::fs::write(config_dir.join("config.toml"), "[broken").unwrap();
+        std::fs::write(config_dir.join("kage.config.stav"), "[broken").unwrap();
         std::fs::create_dir_all(config_dir.join("plugins/greet")).unwrap();
         let projects = Projects::with_log(log.sink());
         let project = projects.get(&std::env::current_dir().unwrap()).unwrap();

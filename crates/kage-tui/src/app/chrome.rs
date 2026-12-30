@@ -264,7 +264,7 @@ impl App {
     }
 
     /// The key that runs `action` in the current editing state, as
-    /// `ctrl+p`. A mapping from `init.lua` or `config.toml` wins over
+    /// `ctrl+p`. A mapping from `kage.config.stav` wins over
     /// the defaults. Cached per keymap generation and editing state.
     pub(crate) fn key_label(&mut self, action: &'static str) -> Option<String> {
         let keymap = lock(&self.keymap);

@@ -1,4 +1,4 @@
-//! Tool permission gate (`[permissions]`).
+//! Tool permission gate (`permissions`).
 //!
 //! [`PermissionGate`] implements [`kage_loop::Hooks::before_tool_call`].
 //! A configured tool resolves through [`PermissionsConfig::check`]; an MCP
@@ -25,7 +25,7 @@
 //! A `write` or `edit` outside the session's working directory asks
 //! where the rules would allow it by default. Allow mode, a session or
 //! "always" approval, or a `default = "allow"` written in the tool's
-//! `[permissions.tools.<name>]` entry lets it through.
+//! `permissions.tools.<name>` entry lets it through.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -42,7 +42,7 @@ use kage_core::{CancelFlag, Risk, ToolCallId, ToolOutput};
 use kage_loop::Hooks;
 use kage_plugin::{LogLevel, SharedHostLog, default_host_log};
 
-/// The `[permissions.mcp]` key that applies to every server, which a
+/// The `permissions.mcp` key that applies to every server, which a
 /// resource listing naming no server is judged by.
 pub(crate) const ANY_SERVER: &str = "*";
 
@@ -133,7 +133,7 @@ pub(crate) type Asker =
 pub(crate) struct PermissionGate {
     rules: Arc<Mutex<PermissionsConfig>>,
     ask: Option<Asker>,
-    /// Action for tools with no `[permissions.tools.<name>]` entry
+    /// Action for tools with no `permissions.tools.<name>` entry
     /// that do not belong to a known MCP server.
     fallback: PermissionAction,
     /// Alias name to canonical name, copied from the tool registry at
@@ -196,7 +196,7 @@ impl Clone for PermissionGate {
 }
 
 impl PermissionGate {
-    /// Build a gate from the loaded `[permissions]` rules. No ask
+    /// Build a gate from the loaded `permissions` rules. No ask
     /// channel (print mode): an `ask` verdict denies with a
     /// non-interactive explanation. Attach the host's cancel flag
     /// with [`Self::with_cancel`] and the TUI channel with
@@ -289,7 +289,7 @@ impl PermissionGate {
     }
 
     /// Treat tools named `<server>__<tool>` for any of `servers` as MCP
-    /// tools, resolved through `[permissions.mcp]`.
+    /// tools, resolved through `permissions.mcp`.
     #[must_use]
     pub(crate) fn with_mcp_servers(mut self, servers: Vec<String>) -> Self {
         self.set_mcp_servers(servers);
@@ -305,7 +305,7 @@ impl PermissionGate {
     /// Judge aliased calls under the tool's real name.
     ///
     /// Without this, a call the model made as `bash` misses the
-    /// `[permissions.tools.shell]` entry entirely and falls through to
+    /// `permissions.tools.shell` entry entirely and falls through to
     /// the allow-by-default fallback, so a `deny` rule the user wrote
     /// would not apply. Supply the registry's alias map (see
     /// `ToolRegistry::canonical_name`); an empty map, the default, just
@@ -363,7 +363,7 @@ impl PermissionGate {
     }
 
     /// The verdict for the resource tool, which a per-tool entry and
-    /// the server's `[permissions.mcp]` action both govern. A deny
+    /// the server's `permissions.mcp` action both govern. A deny
     /// from either refuses, an allow from either runs the call, and
     /// otherwise it asks. The server allow has to survive a tool entry
     /// that only asks, or an always-allow on one server would never
@@ -586,9 +586,8 @@ impl PermissionGate {
     }
 }
 
-/// Set `[permissions.tools.<tool>] default = "allow"` in the user
-/// config at `path`, leaving every other line of the file as written.
-/// A missing file is created with just that key.
+/// Save `permissions.tools.<tool>.default = "allow"` for the user whose
+/// settings file is at `path`.
 ///
 /// # Errors
 ///
@@ -604,13 +603,13 @@ fn save_allow_always(path: &Path, tool: &str) -> Result<(), String> {
     .map_err(|e| format!("save: {e}"))
 }
 
-/// Set `[permissions.mcp.<server>] = "allow"` in the user config at
-/// `path`, leaving every other line of the file as written.
+/// Save `permissions.mcp.<server> = "allow"` for the user whose
+/// settings file is at `path`.
 ///
 /// # Errors
 ///
 /// An empty server name is refused because the loaded config rejects
-/// empty `[permissions.mcp]` keys. Any other failure is a string
+/// empty `permissions.mcp` keys. Any other failure is a string
 /// describing the save failure, for the caller's warning.
 fn save_mcp_allow_always(path: &Path, server: &str) -> Result<(), String> {
     if server.is_empty() {
@@ -763,12 +762,12 @@ impl PermissionGate {
             )),
             (PermissionAction::Deny, Rule::Mcp(server)) => Some(error_output(
                 name,
-                &format!("permission denied by [permissions.mcp] {server}"),
+                &format!("permission denied by permissions.mcp {server}"),
             )),
             (PermissionAction::Deny, Rule::Tool | Rule::Plan | Rule::Review | Rule::Outside) => {
                 Some(error_output(
                     name,
-                    &format!("permission denied by [permissions.tools.{name}]"),
+                    &format!("permission denied by permissions.tools.{name}"),
                 ))
             }
             (PermissionAction::Ask, _) => self.ask_user(
@@ -790,9 +789,9 @@ impl PermissionGate {
 enum Rule {
     /// The session mode override.
     Mode,
-    /// A `[permissions.tools.<name>]` entry or the gate's fallback.
+    /// A `permissions.tools.<name>` entry or the gate's fallback.
     Tool,
-    /// The `[permissions.mcp]` action for this server.
+    /// The `permissions.mcp` action for this server.
     Mcp(String),
     /// Plan mode, which asks before any command.
     Plan,
@@ -879,8 +878,8 @@ fn non_interactive_output(tool: &str, rule: &Rule) -> ToolOutput {
             };
             format!(
                 "permission is `ask` (MCP tools ask by default) and this mode is non-interactive; \
-                 allow the server with `{key} = \"allow\"` under [permissions.mcp], \
-                 allow the tool with `default = \"allow\"` under [permissions.tools.{tool}], \
+                 allow the server with `permissions.mcp.{key} = \"allow\"`, \
+                 allow the tool with `permissions.tools.{tool}.default = \"allow\"`, \
                  or run the interactive TUI"
             )
         }
@@ -890,12 +889,12 @@ fn non_interactive_output(tool: &str, rule: &Rule) -> ToolOutput {
         ),
         Rule::Outside => format!(
             "`{tool}` outside the working directory asks and this mode is non-interactive; \
-             add the directory to [permissions] extra_dirs, allow the tool with \
-             `default = \"allow\"` under [permissions.tools.{tool}], run with --yolo, or run \
+             add the directory to permissions.extra_dirs, allow the tool with \
+             `permissions.tools.{tool}.default = \"allow\"`, run with --yolo, or run \
              the interactive TUI"
         ),
         Rule::Mode | Rule::Tool => format!(
-            "permission is `ask` ([permissions.tools.{tool}]) and this mode is non-interactive; \
+            "permission is `ask` (permissions.tools.{tool}) and this mode is non-interactive; \
              add an allow rule or run the interactive TUI"
         ),
     };
@@ -987,7 +986,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             out.text,
-            "`shell`: permission denied by [permissions.tools.shell]"
+            "`shell`: permission denied by permissions.tools.shell"
         );
     }
 
@@ -1031,7 +1030,7 @@ mod tests {
         let (ask_tx, ask_rx) = channel_asker();
         let gate = PermissionGate::new(PermissionsConfig::default())
             .with_asker(ask_tx)
-            .with_persist_path(dir.path().join("config.toml"));
+            .with_persist_path(dir.path().join("kage.config.stav"));
         gate.set_plan(true);
         let probe = gate.clone();
         let handle = std::thread::spawn(move || {
@@ -1046,7 +1045,7 @@ mod tests {
         ask.reply.send(PermissionDecision::AllowAlways).unwrap();
         assert!(handle.join().unwrap().is_none());
         assert!(!probe.session_allows(EXIT_PLAN_TOOL, &serde_json::json!({})));
-        assert!(!dir.path().join("config.toml").exists());
+        assert!(!dir.path().join("kage.config.stav").exists());
     }
 
     #[test]
@@ -1094,7 +1093,7 @@ mod tests {
         assert!(out.is_error);
         assert_eq!(
             out.text,
-            "`shell`: permission denied by [permissions.tools.shell]"
+            "`shell`: permission denied by permissions.tools.shell"
         );
         assert_eq!(clone.mode(), Some(PermissionAction::Allow));
     }
@@ -1119,7 +1118,7 @@ mod tests {
         assert!(out.is_error);
         assert_eq!(
             out.text,
-            "`shell`: permission denied by [permissions.tools.shell]"
+            "`shell`: permission denied by permissions.tools.shell"
         );
     }
 
@@ -1131,11 +1130,7 @@ mod tests {
             .unwrap();
         assert!(out.is_error);
         assert!(out.text.contains("non-interactive"), "{}", out.text);
-        assert!(
-            out.text.contains("[permissions.tools.shell]"),
-            "{}",
-            out.text
-        );
+        assert!(out.text.contains("permissions.tools.shell"), "{}", out.text);
     }
 
     #[test]
@@ -1340,7 +1335,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let blocked = dir.path().join("permission-persist-marker");
         std::fs::write(&blocked, "not a directory").unwrap();
-        let path = blocked.join("config.toml");
+        let path = blocked.join("kage.config.stav");
         let recording = RecordingSink::default();
         let sink: SharedHostLog = Arc::new(Mutex::new(Box::new(recording.clone())));
         let gate = PermissionGate::new(rules_for(PermissionAction::Ask))
@@ -1437,7 +1432,7 @@ mod tests {
     #[test]
     fn ask_with_channel_allow_always_flips_shared_rules_and_persists() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         let (ask_tx, ask_rx) = channel_asker();
         let gate = PermissionGate::new(rules_for(PermissionAction::Ask))
             .with_asker(ask_tx)
@@ -1496,7 +1491,7 @@ mod tests {
     #[test]
     fn allow_session_stops_asking_under_ask_mode_and_persists_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         let gate =
             PermissionGate::new(rules_for(PermissionAction::Ask)).with_persist_path(path.clone());
         assert!(answer_ask(&gate, PermissionDecision::AllowSession));
@@ -1515,7 +1510,7 @@ mod tests {
     #[test]
     fn allow_always_stops_asking_under_ask_mode_and_persists() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         let gate =
             PermissionGate::new(rules_for(PermissionAction::Ask)).with_persist_path(path.clone());
         assert!(answer_ask(&gate, PermissionDecision::AllowAlways));
@@ -1534,7 +1529,7 @@ mod tests {
     #[test]
     fn allow_always_on_an_unconfigured_edit_stops_asking_under_ask_mode() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         let edit = |file: &str| serde_json::json!({"path": file, "old_str": "a", "new_str": "b"});
         let gate =
             PermissionGate::new(PermissionsConfig::default()).with_persist_path(path.clone());
@@ -1569,22 +1564,22 @@ mod tests {
     }
 
     #[test]
-    fn allow_always_adds_only_its_rule_to_a_hand_written_config() {
+    fn allow_always_leaves_a_hand_written_config_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let original = "# mine\n\n[ui]\ntheme = \"default\"  # by hand\n\n\
-                        [providers.custom.fake]\nbase_url = \"http://127.0.0.1:1/v1\"\n\
-                        api_key_env = \"\"\n\n[[providers.custom.fake.models]]\n\
-                        id = \"small\"\nname = \"Small\"\n\n\
-                        [mcp.servers.files]\ncommand = \"mcp-files\"\n";
+        let path = dir.path().join("kage.config.stav");
+        let original = "ui.theme = \"default\"\n\
+                 providers.custom.fake.base_url = \"http://127.0.0.1:1/v1\"\n\
+                 providers.custom.fake.api_key_env = \"\"\n\
+                 providers.custom.fake.models = [{ id = \"small\", name = \"Small\" }]\n\
+                 mcp.servers.files.command = \"mcp-files\"\n";
         std::fs::write(&path, original).unwrap();
         let gate =
             PermissionGate::new(PermissionsConfig::default()).with_persist_path(path.clone());
         gate.persist_allow_always("write", &PermissionGrant::Tool);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            format!("{original}\n[permissions.tools.write]\ndefault = \"allow\"\n")
-        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let config = Config::load_raw(&path).unwrap();
+        assert!(config.permissions.allows_by_default("write"));
+        assert!(config.mcp.servers.contains_key("files"));
     }
 
     #[test]
@@ -1599,7 +1594,8 @@ mod tests {
                 deny: Vec::new(),
             },
         );
-        let gate = PermissionGate::new(rules).with_persist_path(dir.path().join("config.toml"));
+        let gate =
+            PermissionGate::new(rules).with_persist_path(dir.path().join("kage.config.stav"));
         assert!(answer_ask(&gate, PermissionDecision::AllowSession));
         gate.persist_allow_always("write", &PermissionGrant::Tool);
         gate.reset_session();
@@ -1770,7 +1766,7 @@ mod tests {
         assert_eq!(canonical.text, aliased.text);
         assert_eq!(
             aliased.text,
-            "`shell`: permission denied by [permissions.tools.shell]"
+            "`shell`: permission denied by permissions.tools.shell"
         );
     }
 
@@ -1798,11 +1794,7 @@ mod tests {
                 .before_tool_call(&kage_core::ToolCallId::new("call"), "write", &input)
                 .expect("the path deny must still match");
             assert!(out.is_error);
-            assert!(
-                out.text.contains("[permissions.tools.write]"),
-                "{}",
-                out.text
-            );
+            assert!(out.text.contains("permissions.tools.write"), "{}", out.text);
         }
     }
 
@@ -1834,7 +1826,7 @@ mod tests {
     #[test]
     fn an_aliased_ask_persists_the_real_tool_name() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         let mut rules = PermissionsConfig::default();
         rules.tools.insert(
             "shell".to_owned(),
@@ -1939,7 +1931,7 @@ mod tests {
             .insert("github".to_owned(), PermissionAction::Deny);
         let mut gate = bash_gate(rules).with_mcp_servers(vec!["github".to_owned()]);
         let out = call(&mut gate, "github__create_issue").expect("denied");
-        assert!(out.text.contains("[permissions.mcp]"), "{}", out.text);
+        assert!(out.text.contains("permissions.mcp"), "{}", out.text);
     }
 
     #[test]
@@ -1968,7 +1960,7 @@ mod tests {
         let out = call(&mut gate, "github__create_issue").unwrap();
         assert_eq!(
             out.text,
-            "`github__create_issue`: permission denied by [permissions.mcp] github"
+            "`github__create_issue`: permission denied by permissions.mcp github"
         );
     }
 
@@ -1982,7 +1974,7 @@ mod tests {
         let out = call_resource(&mut gate, "github").expect("the server deny applies");
         assert_eq!(
             out.text,
-            "`mcp_resource`: permission denied by [permissions.mcp] github"
+            "`mcp_resource`: permission denied by permissions.mcp github"
         );
         let mut rules = PermissionsConfig::default();
         rules
@@ -2013,8 +2005,7 @@ mod tests {
         let mut gate = github_gate(PermissionsConfig::default());
         let out = call_resource(&mut gate, "github").expect("unlisted MCP servers ask");
         assert!(
-            out.text
-                .contains(r#"`github = "allow"` under [permissions.mcp]"#),
+            out.text.contains(r#"`permissions.mcp.github = "allow"`"#),
             "{}",
             out.text
         );
@@ -2033,8 +2024,7 @@ mod tests {
             )
             .expect("an unlisted MCP server asks");
         assert!(
-            out.text
-                .contains(r#"`"*" = "allow"` under [permissions.mcp]"#),
+            out.text.contains(r#"`permissions.mcp."*" = "allow"`"#),
             "{}",
             out.text
         );
@@ -2095,7 +2085,7 @@ mod tests {
     #[test]
     fn allow_always_on_mcp_resource_persists_the_server() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         let (ask_tx, ask_rx) = channel_asker();
         let gate = github_gate(PermissionsConfig::default())
             .with_asker(ask_tx)
@@ -2120,7 +2110,7 @@ mod tests {
     #[test]
     fn allow_always_for_an_unnamed_mcp_server_writes_no_rule() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         let (ask_tx, ask_rx) = channel_asker();
         let gate = github_gate(PermissionsConfig::default())
             .with_asker(ask_tx)
@@ -2157,19 +2147,15 @@ mod tests {
         let out = call_resource(&mut gate, "github").expect("the server deny still applies");
         assert_eq!(
             out.text,
-            "`mcp_resource`: permission denied by [permissions.mcp] github"
+            "`mcp_resource`: permission denied by permissions.mcp github"
         );
     }
 
     #[test]
     fn allow_always_under_a_resource_tool_entry_stops_asking_for_that_server() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(
-            &path,
-            "[permissions.tools.mcp_resource]\ndefault = \"ask\"\n",
-        )
-        .unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "permissions.tools.mcp_resource.default = \"ask\"\n").unwrap();
         let rules = Config::load(&path).unwrap().permissions;
         let (ask_tx, ask_rx) = channel_asker();
         let gate = github_gate(rules)
@@ -2197,10 +2183,10 @@ mod tests {
     #[test]
     fn allow_always_under_an_mcp_tool_entry_persists_that_entry() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         std::fs::write(
             &path,
-            "[permissions.tools.github__create_issue]\ndefault = \"ask\"\n",
+            "permissions.tools.github__create_issue.default = \"ask\"\n",
         )
         .unwrap();
         let rules = Config::load(&path).unwrap().permissions;
@@ -2362,14 +2348,12 @@ mod tests {
         let mut gate = github_gate(PermissionsConfig::default());
         let out = call(&mut gate, "github__create_issue").unwrap();
         assert!(
-            out.text
-                .contains(r#"`github = "allow"` under [permissions.mcp]"#),
+            out.text.contains(r#"`permissions.mcp.github = "allow"`"#),
             "{}",
             out.text
         );
         assert!(
-            out.text
-                .contains("[permissions.tools.github__create_issue]"),
+            out.text.contains("permissions.tools.github__create_issue"),
             "{}",
             out.text
         );
@@ -2433,7 +2417,7 @@ mod tests {
     #[test]
     fn allow_always_answer_on_mcp_persists_the_server() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         let (ask_tx, ask_rx) = channel_asker();
         let gate = github_gate(PermissionsConfig::default())
             .with_asker(ask_tx)

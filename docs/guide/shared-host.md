@@ -17,7 +17,7 @@ The first `kage rpc` finds no host and starts `kage host run --detached`
 in the background. Later ones connect to it. When several start at
 once, one host wins and the rest connect to it.
 
-The host exits 10 minutes (`[host] idle_timeout_secs`) after its last
+The host exits 10 minutes (`host.idle_timeout_secs`) after its last
 client leaves, once no turn is running and no permission or question
 is waiting. A running turn keeps it alive, so work started in an
 editor finishes even if the editor closes. A permission or question
@@ -71,25 +71,26 @@ other.
 
 ## configuration
 
-The user config's `[host]` table sets:
+The user config's `host` table sets:
 
-```toml
-[host]
-share = true             # false: every kage rpc runs a private engine
-idle_timeout_secs = 600  # how long an unused host stays up
-web = false              # true: the host also serves the web endpoint
-port = 7433              # the web endpoint's TCP port, when web = true
-bind = "127.0.0.1"       # the web endpoint's address, when web = true
+```stav
+host = {
+    share = true             # false: every kage rpc runs a private engine
+    idle_timeout_secs = 600  # how long an unused host stays up
+    web = false              # true: the host also serves the web endpoint
+    port = 7433              # the web endpoint's TCP port, when web = true
+    bind = "127.0.0.1"       # the web endpoint's address, when web = true
+}
 ```
 
-A project's `.kage/config.toml` never sets it. A running host follows
+A project's `.kage/kage.config.stav` never sets it. A running host follows
 edits to `web`, `port` and `bind`: saving the file starts, stops or
 moves the web endpoint, and connections it already accepted stay until
 they end. `share` and `idle_timeout_secs` apply to hosts started after.
 
 ## the web endpoint
 
-With `[host] web = true`, the host also serves what `kage serve`
+With `host.web = true`, the host also serves what `kage serve`
 serves: the WebSocket endpoint at `/acp` and the web client's assets,
 with the same token. It is off by default, and the default bind is
 loopback. Setting `bind` to another address serves the endpoint to
@@ -100,7 +101,7 @@ If the endpoint cannot start, because the port is taken or the bind
 address is not usable, the host logs the reason and runs on without it,
 so local clients are not affected. `kage host status` shows
 `web      not running: <reason>`, and `web_error` in `host.json` records
-the reason. Set `[host] port` to a free port and save the user config to
+the reason. Set `host.port` to a free port and save the user config to
 try again. If the original port becomes free, saving the same settings
 also retries. The host does not keep retrying an unchanged file.
 
@@ -154,7 +155,7 @@ instance lock.
 
 - it gets `--standalone`, or `KAGE_STANDALONE` is set to anything but
   empty, `0`, `false`, `no` or `off`;
-- the user config sets `[host] share = false`;
+- the user config sets `host.share = false`;
 - it gets `-m`, `--system`, `--system-file` or `--yolo`, which change
   the engine for one client only;
 - its environment carries `KAGE_*` variables that change the
@@ -172,7 +173,7 @@ instance lock.
 - the host cannot start. The reason is in `host.log`.
 
 The TUI uses the shared host too, and a private host inside its own
-process with `--standalone`, `[host] share = false`, a host of
+process with `--standalone`, `host.share = false`, a host of
 another kage version, one that cannot start, or where the shared host
 cannot run. When the host is unavailable, for example because a sandbox
 hides its socket, the TUI says so in a notice at startup. Other
@@ -223,7 +224,7 @@ client:
   environment variables of the client that started the host. Save keys
   with `kage auth login` so every client finds them;
 - tool renames, from the user config only. A project
-  `.kage/config.toml` still applies to sessions opened in that
+  `.kage/kage.config.stav` still applies to sessions opened in that
   project, as before.
 
 The TUI model picker uses the host's advertised models, and an explicit

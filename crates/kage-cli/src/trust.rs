@@ -5,6 +5,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use kage_core::config::{Config, files};
 use kage_core::trust::{self, StandingTrust, TrustChange, TrustSummary};
 
 /// The change lines of a summary that differs from the approved
@@ -24,22 +25,22 @@ fn changes_text(changes: &[TrustChange]) -> String {
     out
 }
 
-/// The line `kage trust` prints for a project a `[trust] paths` entry
+/// The line `kage trust` prints for a project a `trust.paths` entry
 /// already fully trusts: which entry matched. Nothing is written.
 fn paths_trust_message(workdir: &Path, standing: &StandingTrust) -> String {
     format!(
-        "kage: {} is already trusted by [trust] paths ({})",
+        "kage: {} is already trusted by trust.paths ({})",
         workdir.display(),
         standing.entries.join(", ")
     )
 }
 
-/// The line `kage trust` prints when `[trust] parts` entries cover
+/// The line `kage trust` prints when `trust.parts` entries cover
 /// some parts of the project: which parts and which entries matched.
 /// The parts still waiting for trust follow in the normal flow.
 fn parts_trust_message(standing: &StandingTrust) -> String {
     format!(
-        "kage: [trust] parts already cover {} here ({})",
+        "kage: trust.parts already cover {} here ({})",
         standing.part_list(),
         standing.entries.join(", ")
     )
@@ -50,13 +51,13 @@ fn parts_trust_message(standing: &StandingTrust) -> String {
 fn revoke_from_config_message(workdir: &Path, standing: &StandingTrust) -> String {
     if standing.full {
         format!(
-            "kage: {} is trusted by [trust] paths ({}); edit your user config to change it",
+            "kage: {} is trusted by trust.paths ({}); edit your user config to change it",
             workdir.display(),
             standing.entries.join(", ")
         )
     } else {
         format!(
-            "kage: [trust] parts cover {} here ({}); edit your user config to change it",
+            "kage: trust.parts cover {} here ({}); edit your user config to change it",
             standing.part_list(),
             standing.entries.join(", ")
         )
@@ -68,6 +69,9 @@ fn revoke_from_config_message(workdir: &Path, standing: &StandingTrust) -> Strin
 /// trust, and anything else runs with those settings and files ignored.
 /// Without a terminal on stdin this only prints the warning.
 pub(crate) fn confirm_project_trust(workdir: &Path) {
+    if let Some(note) = unconverted(workdir) {
+        eprintln!("kage: {note}");
+    }
     let Some(summary) = trust::untrusted_project(workdir) else {
         return;
     };
@@ -113,8 +117,19 @@ pub(crate) fn warn_if_untrusted(workdir: &Path) {
     warn_if_untrusted_with_log(workdir, &kage_plugin::default_host_log());
 }
 
+/// Says that the project at `workdir` still keeps its settings in a
+/// `config.toml`, which kage ignores.
+pub(crate) fn unconverted(workdir: &Path) -> Option<String> {
+    files::check_migrated(&Config::project_path(workdir))
+        .err()
+        .map(|err| err.to_string())
+}
+
 /// Report ignored project settings through `sink`.
 pub(crate) fn warn_if_untrusted_with_log(workdir: &Path, sink: &kage_plugin::SharedHostLog) {
+    if let Some(note) = unconverted(workdir) {
+        kage_core::sync::lock(sink).log(kage_plugin::LogLevel::Warn, &note);
+    }
     if let Some(summary) = trust::untrusted_project(workdir) {
         kage_core::sync::lock(sink).log(
             kage_plugin::LogLevel::Warn,
@@ -133,7 +148,7 @@ fn warning(workdir: &Path, summary: &TrustSummary) -> String {
     let mut parts = Vec::new();
     if !settings.is_empty() {
         parts.push(format!(
-            ".kage/config.toml settings ({})",
+            ".kage/kage.config.stav settings ({})",
             settings.join(", ")
         ));
     }
@@ -266,7 +281,7 @@ mod tests {
         let standing = standing(true, &[], &["~/dev", "~/other"]);
         assert_eq!(
             paths_trust_message(dir, &standing),
-            "kage: /dev/project is already trusted by [trust] paths (~/dev, ~/other)"
+            "kage: /dev/project is already trusted by trust.paths (~/dev, ~/other)"
         );
     }
 
@@ -282,7 +297,7 @@ mod tests {
         );
         assert_eq!(
             parts_trust_message(&standing),
-            "kage: [trust] parts already cover instructions, skills here (~/work/client)"
+            "kage: trust.parts already cover instructions, skills here (~/work/client)"
         );
     }
 
@@ -292,13 +307,13 @@ mod tests {
         let full = standing(true, &[], &["~/dev"]);
         assert_eq!(
             revoke_from_config_message(dir, &full),
-            "kage: /dev/project is trusted by [trust] paths (~/dev); \
+            "kage: /dev/project is trusted by trust.paths (~/dev); \
              edit your user config to change it"
         );
         let parts = standing(false, &[kage_core::config::TrustPart::Instructions], &["/"]);
         assert_eq!(
             revoke_from_config_message(dir, &parts),
-            "kage: [trust] parts cover instructions here (/); \
+            "kage: trust.parts cover instructions here (/); \
              edit your user config to change it"
         );
     }
@@ -311,7 +326,7 @@ mod tests {
                 dir,
                 &summary(&["mcp", "agents"], &["reviewer", "auditor"], &[])
             ),
-            "kage: ignoring untrusted .kage/config.toml settings (mcp) and project agents \
+            "kage: ignoring untrusted .kage/kage.config.stav settings (mcp) and project agents \
              (reviewer, auditor) in /p. Run `kage trust` in that directory to allow them."
         );
         assert_eq!(
@@ -342,7 +357,7 @@ mod tests {
         let warning = warning(Path::new("/p"), &summary);
         assert!(warning.contains("project instructions `.agents/AGENTS.md` content changed"));
         assert!(warning.contains("    -old\n    +new"));
-        assert!(!warning.contains("config.toml"));
+        assert!(!warning.contains("kage.config.stav"));
     }
 
     /// A summary whose project was trusted before and has changed,
@@ -377,7 +392,7 @@ mod tests {
         let dir = Path::new("/p");
         assert_eq!(
             warning(dir, &changed_summary()),
-            "kage: ignoring untrusted .kage/config.toml settings (mcp) and project skills \
+            "kage: ignoring untrusted .kage/kage.config.stav settings (mcp) and project skills \
              (helper) in /p, changed since you trusted it:\n  \
              - mcp.servers.evil.command changed: \"sh\" -> \"curl\"\n  \
              - project skill `helper` content changed\n    --- approved\n    +++ current\n    \

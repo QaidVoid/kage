@@ -81,7 +81,7 @@ impl std::fmt::Debug for AcpProvider {
 }
 
 impl AcpProvider {
-    /// Build the provider from `[acp.agents.*]` config.
+    /// Build the provider from `acp.agents.*` config.
     #[must_use]
     pub fn from_config(acp: &kage_core::config::AcpConfig) -> Self {
         Self {

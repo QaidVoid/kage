@@ -27,10 +27,12 @@ impl Env {
         std::fs::create_dir_all(&config).unwrap();
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join(AGENT);
         std::fs::write(
-            config.join("config.toml"),
+            config.join("kage.config.stav"),
             format!(
-                "[acp.agents.fake]\ncommand = \"python3\"\nargs = [{}]\n\n\
-                 [acp.agents.fake.env]\nHISTORY_FILE = {}\nKAGE_EXTERNAL_OVERRIDE = \"configured\"\n",
+                "acp.agents.fake.command = \"python3\"\n\
+                 acp.agents.fake.args = [{}]\n\
+                 acp.agents.fake.env.HISTORY_FILE = {}\n\
+                 acp.agents.fake.env.KAGE_EXTERNAL_OVERRIDE = \"configured\"\n",
                 serde_json::to_string(script.to_str().unwrap()).unwrap(),
                 serde_json::to_string(dir.path().join("history.json").to_str().unwrap()).unwrap(),
             ),

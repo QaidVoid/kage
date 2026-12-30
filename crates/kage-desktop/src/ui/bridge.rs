@@ -166,7 +166,7 @@ pub struct PluginRow {
     pub name: String,
     /// Whether it loads, when the config or installed list says.
     pub enabled: Option<bool>,
-    /// The capabilities config.toml grants it.
+    /// The capabilities kage.config.stav grants it.
     pub grants: Vec<String>,
 }
 
@@ -301,7 +301,7 @@ pub struct AppState {
     pub permission_mode: RwSignal<Option<String>>,
     /// The configured tool rules, by tool name.
     pub tool_rules: RwSignal<Vec<ToolRuleRow>>,
-    /// The installed plugins and the grants config.toml gives them.
+    /// The installed plugins and the grants kage.config.stav gives them.
     pub plugins: RwSignal<Vec<PluginRow>>,
     /// Counts the engine events applied to the store and the preference
     /// changes. A view that reads store data with no signal of its own

@@ -1,2 +1,2 @@
 providers.custom.local.headers.Authorization = "<redacted>"
-  origin: user (<tmp>/config/kage/config.toml:9)
+  origin: user (<tmp>/config/kage/kage.config.stav:4)

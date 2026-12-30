@@ -1,5 +1,5 @@
 //! The `generate_music` tool: one song from a prompt and optional
-//! lyrics, from the music endpoint `[tools.generate_music]` names.
+//! lyrics, from the music endpoint `tools.generate_music` names.
 //!
 //! The tool is registered only when that table resolves to an endpoint
 //! and a model, so a config without one advertises the same tools as
@@ -55,13 +55,13 @@ pub(crate) struct GenerateMusicTool {
 }
 
 impl GenerateMusicTool {
-    /// The tool `config`'s `[tools.generate_music]` describes, with keys
+    /// The tool `config`'s `tools.generate_music` describes, with keys
     /// looked up in the environment and then in `store`.
     ///
     /// # Errors
     ///
     /// Why the table does not describe a usable tool, ready to follow
-    /// `[tools.generate_music]` in a message.
+    /// `tools.generate_music` in a message.
     pub(super) fn from_config(config: &Config, store: &AuthStore) -> Result<Self, String> {
         let cfg = &config.tools.generate_music;
         Ok(Self {

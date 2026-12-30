@@ -165,7 +165,7 @@ kage completions zsh > ~/.zfunc/_kage
 
 ## first-run setup
 
-`kage init` writes a starter `~/.config/kage/config.toml` and offers to
+`kage init` writes a starter `~/.config/kage/kage.config.stav` and offers to
 save a provider credential interactively. `--force` overwrites an existing
 config, and `--non-interactive` skips the prompts:
 

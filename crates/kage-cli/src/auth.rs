@@ -457,9 +457,9 @@ pub fn env_var_for(provider: &str) -> &'static str {
     }
 }
 
-/// `kage auth login [provider]`: sign in and persist the credential.
+/// `kage auth login provider`: sign in and persist the credential.
 /// `provider` may name a builtin or catalog id, or a custom provider
-/// declared under `[providers.custom.*]` in `config`. The `OpenAI`
+/// declared under `providers.custom.*` in `config`. The `OpenAI`
 /// family offers the choice of a `ChatGPT` sign-in (the browser OAuth
 /// flow, stored as an OAuth credential) or a plain API key; every
 /// other provider prompts for a key.
@@ -614,8 +614,8 @@ impl ProviderKey {
 }
 
 /// Every provider `config` can use, sorted by id: the known providers,
-/// with any `[providers.<id>] api_key_env` override applied, and the
-/// custom providers under `[providers.custom.*]`.
+/// with any `providers.overrides.<id>.api_key_env` override applied, and the
+/// custom providers under `providers.custom.*`.
 pub(crate) fn provider_keys(config: &kage_core::config::Config) -> Vec<ProviderKey> {
     let mut keys: Vec<ProviderKey> = KNOWN_PROVIDERS
         .iter()
@@ -730,7 +730,7 @@ fn write_list<W: Write>(
 
 /// `true` when `target` names what `kage auth login` can store a
 /// credential for: a builtin or catalog id, a custom provider declared
-/// under `[providers.custom.*]`, or a media tool endpoint.
+/// under `providers.custom.*`, or a media tool endpoint.
 fn login_target_is_known(
     target: &str,
     custom: &BTreeMap<String, kage_core::config::CustomProviderConfig>,
@@ -1219,10 +1219,10 @@ mod tests {
 
     fn keyless_config(id: &str) -> kage_core::config::Config {
         let body = format!(
-            "[providers.custom.{id}]\nbase_url = \"http://127.0.0.1:1/v1\"\napi_key_env = \"\"\n\
-             [[providers.custom.{id}.models]]\nid = \"small\"\nname = \"Small\"\n"
+            "providers.custom.\"{id}\" = {{ base_url = \"http://127.0.0.1:1/v1\", api_key_env = \"\", \
+                 models = [{{ id = \"small\", name = \"Small\" }}] }}"
         );
-        toml::from_str(&body).unwrap()
+        kage_core::config::Config::parse(&body).unwrap()
     }
 
     #[test]
@@ -1242,11 +1242,12 @@ mod tests {
     /// here.
     #[test]
     fn provider_keys_resolve_every_credential_shape() {
-        let config: kage_core::config::Config = toml::from_str(
-            "[providers.custom.lab]\nbase_url = \"http://lab:1/v1\"\napi_key_env = \"MY_KEY\"\n\
-             [[providers.custom.lab.models]]\nid = \"m\"\nname = \"M\"\n\n\
-             [providers.custom.synth]\nbase_url = \"http://s:1/v1\"\n\
-             [[providers.custom.synth.models]]\nid = \"m\"\nname = \"M\"\n",
+        let config = kage_core::config::Config::parse(
+            "providers.custom.lab.base_url = \"http://lab:1/v1\"\n\
+                 providers.custom.lab.api_key_env = \"MY_KEY\"\n\
+                 providers.custom.lab.models = [{ id = \"m\", name = \"M\" }]\n\
+                 providers.custom.synth.base_url = \"http://s:1/v1\"\n\
+                 providers.custom.synth.models = [{ id = \"m\", name = \"M\" }]\n",
         )
         .unwrap();
         let keys = provider_keys(&config);
@@ -1262,11 +1263,14 @@ mod tests {
 
     #[test]
     fn list_shows_media_tools_that_call_their_own_endpoint() {
-        let config: kage_core::config::Config = toml::from_str(
-            "[tools.generate_image]\nprovider = \"openai\"\nmodel = \"m\"\n\
-             [tools.generate_speech]\nbase_url = \"http://tts:1/v1\"\n\
-             api_key_env = \"TTS_KEY\"\nmodel = \"tts\"\n\
-             [tools.edit_image]\nbase_url = \"http://img:1/v1\"\nmodel = \"m\"\n",
+        let config = kage_core::config::Config::parse(
+            "tools.generate_image.provider = \"openai\"\n\
+                 tools.generate_image.model = \"m\"\n\
+                 tools.generate_speech.base_url = \"http://tts:1/v1\"\n\
+                 tools.generate_speech.api_key_env = \"TTS_KEY\"\n\
+                 tools.generate_speech.model = \"tts\"\n\
+                 tools.edit_image.base_url = \"http://img:1/v1\"\n\
+                 tools.edit_image.model = \"m\"\n",
         )
         .unwrap();
         let keys = media_tool_keys(&config, &AuthStore::empty());
@@ -1302,10 +1306,10 @@ mod tests {
     fn list_labels_oauth_rows_with_their_expiry() {
         let env_config = |id: &str, env: &str| {
             let body = format!(
-                "[providers.custom.{id}]\nbase_url = \"http://127.0.0.1:1/v1\"\napi_key_env = \"{env}\"\n\
-                 [[providers.custom.{id}.models]]\nid = \"small\"\nname = \"Small\"\n"
+                "providers.custom.\"{id}\" = {{ base_url = \"http://127.0.0.1:1/v1\", api_key_env = \"{env}\", \
+                 models = [{{ id = \"small\", name = \"Small\" }}] }}"
             );
-            toml::from_str(&body).unwrap()
+            kage_core::config::Config::parse(&body).unwrap()
         };
         let mut store = AuthStore::empty();
         store.set_oauth(

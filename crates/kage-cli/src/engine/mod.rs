@@ -124,7 +124,7 @@ pub(crate) fn configured_root_tool(config: &Config, tool: &str) -> Option<bool> 
 pub(crate) use edit_image_tool::EDIT_IMAGE_TOOL;
 
 /// Tools built per run into a copy of the session registry rather than
-/// into it, so a `[tools.<name>]` table for one is not a typo.
+/// into it, so a `tools.<name>` table for one is not a typo.
 const PER_RUN_TOOLS: [&str; 5] = [
     AGENT_TOOL,
     SWARM_TOOL,
@@ -164,7 +164,7 @@ pub(crate) struct SessionSpec {
     /// verdicts are refused.
     pub interactive: bool,
     /// Program user `!` commands and the shell tool run with, from
-    /// `[shell] program`. `None` uses the platform default.
+    /// `shell.program`. `None` uses the platform default.
     pub shell: Option<String>,
     /// Generate and record a title for the session's first exchange,
     /// until one is recorded.
@@ -223,7 +223,7 @@ pub(crate) enum Background {
 }
 
 impl AgentSetup {
-    /// `defs` with the limits of `config`'s `[agents]` table, where an
+    /// `defs` with the limits of `config`'s `agents` table, where an
     /// out-of-range value falls back to its default.
     pub(crate) fn from_config(defs: AgentDefs, config: &Config, background: Background) -> Self {
         let (options, _) = OptionStore::from_config(config);
@@ -665,7 +665,7 @@ struct Session {
     pending_entries: Vec<kage_session::SessionEntry>,
     /// The user shell commands still running, by command line.
     shells: Vec<String>,
-    /// Program shell commands run with (`[shell] program`).
+    /// Program shell commands run with (`shell.program`).
     shell: Option<String>,
     title: bool,
     title_pending: bool,
@@ -1019,8 +1019,8 @@ impl Dispatcher {
         }
     }
 
-    /// Report `[tools.<name>]` tables that name no tool this session can
-    /// hold: a typo, the wrong case, or a `[tools.rename]` target would
+    /// Report `tools.<name>` tables that name no tool this session can
+    /// hold: a typo, the wrong case, or a `tools.rename` target would
     /// otherwise sit in the config doing nothing, and a disable meant for
     /// safety would silently not apply.
     ///
@@ -2499,7 +2499,7 @@ fn unresolvable_model_message(
     }
 }
 
-/// Warn once a session's registry is built about `[tools.<name>]`
+/// Warn once a session's registry is built about `tools.<name>`
 /// tables that name no tool: a typo or the wrong case would otherwise
 /// sit in the config doing nothing, and a disable meant for safety would
 /// silently not apply.
@@ -2509,7 +2509,7 @@ fn warn_unmatched(bus: &Bus, id: SessionId, names: BTreeSet<String>) {
             bus,
             id,
             NoticeLevel::Warning,
-            format!("[tools.{name}] matches no tool; ignoring it (check the name and its case)"),
+            format!("tools.{name} matches no tool; ignoring it (check the name and its case)"),
         );
     }
 }

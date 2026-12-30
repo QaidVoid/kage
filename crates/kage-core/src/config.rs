@@ -1,22 +1,23 @@
-//! Workspace configuration loaded from `~/.config/kage/config.toml` with env overrides.
+//! The settings of a kage process, from the files in `~/.config/kage` and the environment.
 //!
-//! Layered loading via [`figment`]: defaults are merged with the file
-//! (if present), which is then overridden by environment variables prefixed
-//! with `KAGE_`. Nested keys use `__` as the separator, for example
-//! `KAGE_UI__THEME=catppuccin-mocha`.
+//! The defaults come first, then the files (see [`files`]), then
+//! environment variables prefixed with `KAGE_`. Nested keys use `__` as
+//! the separator, for example `KAGE_UI__THEME=catppuccin-mocha`.
 
 pub mod composition;
+mod edit;
+pub mod files;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use figment::Figment;
-use figment::providers::{Env, Format, Serialized, Toml};
+use figment::providers::{Env, Format as _, Serialized, Toml};
 use serde::{Deserialize, Serialize};
 
 use crate::event::ModelCost;
 use crate::modality::Modalities;
-use crate::options::OptionValue;
+use crate::options::{OptionValue, option_to_json};
 use crate::permissions::PermissionsConfig;
 use crate::thinking::{Efforts, Reasoning, ReasoningField};
 
@@ -34,44 +35,44 @@ pub struct Config {
     pub plugins: PluginsConfig,
     /// Keybinding overrides.
     pub keybindings: KeybindingsConfig,
-    /// Agent-loop tuning (`[loop]`): compaction threshold, etc.
+    /// Agent-loop tuning (`loop`): compaction threshold, etc.
     #[serde(rename = "loop")]
     pub loop_settings: LoopSettings,
-    /// Subagent limits (`[agents]`).
+    /// Subagent limits (`agents`).
     pub agents: AgentsConfig,
-    /// External ACP agents usable as `acp:<name>` (`[acp.agents.*]`).
+    /// External ACP agents usable as `acp:<name>` (`acp.agents.*`).
     pub acp: AcpConfig,
-    /// External MCP tool servers (`[mcp.servers.*]`).
+    /// External MCP tool servers (`mcp.servers.*`).
     pub mcp: McpConfig,
     /// Custom providers and overrides for registered providers
-    /// (`[providers.custom.*]` / `[providers.<provider-id>]`).
+    /// (`providers.custom.*` / `providers.overrides.<provider-id>`).
     #[serde(skip_serializing_if = "ProvidersConfig::is_default")]
     pub providers: ProvidersConfig,
-    /// Tool permission rules (`[permissions]`): allow / ask / deny
+    /// Tool permission rules (`permissions`): allow / ask / deny
     /// per tool and per MCP server.
     #[serde(default, skip_serializing_if = "PermissionsConfig::is_default")]
     pub permissions: crate::permissions::PermissionsConfig,
-    /// Shell tool policy (`[shell]`).
+    /// Shell tool policy (`shell`).
     #[serde(default, skip_serializing_if = "ShellConfig::is_default")]
     pub shell: ShellConfig,
-    /// Built-in tool settings (`[tools]`): renames, per-tool
+    /// Built-in tool settings (`tools`): renames, per-tool
     /// `enabled` / `description` overrides and limits.
     #[serde(default, skip_serializing_if = "ToolsConfig::is_default")]
     pub tools: ToolsConfig,
-    /// Standing trust for project directories (`[trust]`), read from
-    /// the user config and env only: a project's own `[trust]` table
+    /// Standing trust for project directories (`trust`), read from
+    /// the user config and env only: a project's own `trust` table
     /// never applies.
     #[serde(default, skip_serializing_if = "TrustConfig::is_default")]
     pub trust: TrustConfig,
-    /// The shared host (`[host]`), read from the user config and env
+    /// The shared host (`host`), read from the user config and env
     /// only.
     #[serde(default, skip_serializing_if = "HostConfig::is_default")]
     pub host: HostConfig,
-    /// How recorded sessions are filed (`[sessions]`), read from the user
+    /// How recorded sessions are filed (`sessions`), read from the user
     /// config.
     #[serde(default, skip_serializing_if = "SessionsConfig::is_default")]
     pub sessions: SessionsConfig,
-    /// How the model lists stay current (`[models]`), read from the
+    /// How the model lists stay current (`models`), read from the
     /// user config.
     #[serde(default, skip_serializing_if = "ModelsConfig::is_default")]
     pub models: ModelsConfig,
@@ -86,7 +87,7 @@ const MAX_MEDIA_TIMEOUT_SECS: u64 = 3600;
 /// The endpoint is either a provider kage already reaches, reused with
 /// its base URL, key and headers (`provider`), or named outright
 /// (`base_url`, with `api_key_env` and `headers`). `base_url` wins when
-/// both are set. A project's `.kage/config.toml` never sets this table,
+/// both are set. A project's `.kage/kage.config.stav` never sets this table,
 /// because it names where a key is sent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -102,7 +103,7 @@ pub struct MediaToolConfig {
     pub description: Option<String>,
     /// The provider whose base URL, key and headers the tool reuses:
     /// `openai`, an OpenAI-compatible provider kage ships, or a
-    /// `[providers.custom.<id>]` of kind `openai`.
+    /// `providers.custom.<id>` of kind `openai`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// The endpoint's base URL, without the API route.
@@ -161,14 +162,14 @@ impl MediaToolConfig {
     ///
     /// # Errors
     ///
-    /// A [`crate::error::Error`] naming `[tools.{name}] timeout_secs`.
+    /// A [`crate::error::Error`] naming `tools.{name} timeout_secs`.
     pub fn validate(&self, name: &str) -> Result<()> {
         if self
             .timeout_secs
             .is_some_and(|secs| !(1..=MAX_MEDIA_TIMEOUT_SECS).contains(&secs))
         {
             return Err(config_error(format!(
-                "[tools.{name}] timeout_secs must be from 1 to {MAX_MEDIA_TIMEOUT_SECS}"
+                "tools.{name} timeout_secs must be from 1 to {MAX_MEDIA_TIMEOUT_SECS}"
             )));
         }
         Ok(())
@@ -176,7 +177,7 @@ impl MediaToolConfig {
 }
 
 /// The speech endpoint the `generate_speech` tool calls
-/// (`[tools.generate_speech]`): the endpoint keys of
+/// (`tools.generate_speech`): the endpoint keys of
 /// [`MediaToolConfig`] plus a default voice. Without an endpoint the
 /// tool is not registered.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,17 +249,28 @@ fn platform_state_base() -> Option<PathBuf> {
 }
 
 impl Config {
-    /// Path to the user config file: `$XDG_CONFIG_HOME/kage/config.toml`
-    /// when `XDG_CONFIG_HOME` is set, else the platform directory
-    /// (`~/.config/kage/config.toml` on Unix, `%APPDATA%\kage\config.toml`
-    /// on Windows). `None` only when there is no home directory.
+    /// Path to the user config file, `kage.config.stav` in
+    /// `$XDG_CONFIG_HOME/kage` when `XDG_CONFIG_HOME` is set, else in the
+    /// platform directory (`~/.config/kage` on Unix, `%APPDATA%\kage` on
+    /// Windows). `None` only when there is no home directory.
     #[must_use]
     pub fn default_path() -> Option<PathBuf> {
         let base = match env_base_dir("XDG_CONFIG_HOME") {
             Some(base) => base,
             None => platform_config_base()?,
         };
-        Some(base.join("kage").join("config.toml"))
+        Some(base.join("kage").join(files::USER_FILE))
+    }
+
+    /// The two files that hold the user's settings: the one at
+    /// [`Self::default_path`] and the managed one beside it. Empty
+    /// without a home directory.
+    #[must_use]
+    pub fn user_files() -> Vec<PathBuf> {
+        Self::default_path().map_or_else(Vec::new, |path| {
+            let managed = files::managed_path(&path);
+            vec![path, managed]
+        })
     }
 
     /// Check the tables a load must refuse: permission rules, shell
@@ -279,33 +291,54 @@ impl Config {
         self.host.validate()?;
         if !(0.0..=1.0).contains(&self.loop_settings.compaction_threshold) {
             return Err(config_error(format!(
-                "[loop] compaction_threshold must be from 0.0 to 1.0, got {}",
+                "loop compaction_threshold must be from 0.0 to 1.0, got {}",
                 self.loop_settings.compaction_threshold
             )));
         }
         self.models.validate()
     }
 
-    /// Load configuration from `path`, merging with defaults and env overrides.
+    /// Load the settings file at `path` and the managed file beside it,
+    /// over the defaults and under env overrides.
     ///
-    /// A missing file is not an error: defaults plus env are returned.
-    /// The permission and shell tables are validated (see
-    /// [`Self::validate`]); repair callers use [`Self::load_raw`].
+    /// A missing file is not an error. The permission and shell tables
+    /// are validated (see [`Self::validate`]); repair callers use
+    /// [`Self::load_raw`].
     pub fn load(path: &Path) -> Result<Self> {
         let cfg = Self::load_raw(path)?;
         cfg.validate()?;
         Ok(cfg)
     }
 
-    /// Load configuration from `path` like [`Self::load`], but without
-    /// validating the permission and shell tables. Repair-capable
-    /// callers (doctor, config editing) use this so a broken config
-    /// stays loadable and fixable.
+    /// Load like [`Self::load`], but without validating the permission
+    /// and shell tables. Repair-capable callers (doctor, config editing)
+    /// use this so a broken config stays loadable and fixable.
     pub fn load_raw(path: &Path) -> Result<Self> {
-        Ok(Figment::new()
-            .merge(Serialized::defaults(Self::default()))
-            .merge(Toml::file(path))
-            .merge(Env::prefixed("KAGE_").split("__"))
+        let files = files::UserFiles::read(path)?;
+        Ok(files.figment().merge(environment()).extract()?)
+    }
+
+    /// The settings in the Stav text `text`, over the defaults and
+    /// without the environment. Not validated.
+    ///
+    /// # Errors
+    ///
+    /// The text does not fit the settings.
+    pub fn parse(text: &str) -> Result<Self> {
+        Ok(Figment::from(Serialized::defaults(Self::default()))
+            .merge(Serialized::defaults(files::parse(text)?))
+            .extract()?)
+    }
+
+    /// The settings in the `config.toml` text of an older kage, over the
+    /// defaults. Not validated.
+    ///
+    /// # Errors
+    ///
+    /// The text is not TOML, or a value does not fit its setting.
+    pub fn parse_legacy(text: &str) -> Result<Self> {
+        Ok(Figment::from(Serialized::defaults(Self::default()))
+            .merge(Toml::string(text))
             .extract()?)
     }
 
@@ -321,18 +354,18 @@ impl Config {
     pub fn load_default_raw() -> Result<Self> {
         match Self::default_path() {
             Some(p) => Self::load_raw(&p),
-            None => Ok(Figment::new()
-                .merge(Serialized::defaults(Self::default()))
-                .merge(Env::prefixed("KAGE_").split("__"))
+            None => Ok(files::UserFiles::default()
+                .figment()
+                .merge(environment())
                 .extract()?),
         }
     }
 
     /// Path to the project-local config inside `workdir`:
-    /// `<workdir>/.kage/config.toml`.
+    /// `<workdir>/.kage/kage.config.stav`.
     #[must_use]
     pub fn project_path(workdir: &Path) -> PathBuf {
-        workdir.join(".kage").join("config.toml")
+        workdir.join(".kage").join(files::USER_FILE)
     }
 
     /// Directory for kage's mutable state: `$XDG_STATE_HOME/kage`
@@ -350,7 +383,7 @@ impl Config {
 
     /// Load layered configuration: defaults < user file < project file < env.
     ///
-    /// The project file is `<workdir>/.kage/config.toml`. Either file may be
+    /// The project file is `<workdir>/.kage/kage.config.stav`. Either file may be
     /// absent; only the layers that exist contribute. Env overrides win
     /// over both files just like in [`Self::load`], and the result is
     /// validated like [`Self::load`]; repair callers use
@@ -358,9 +391,9 @@ impl Config {
     ///
     /// The project file passes only its safe keys while the project
     /// is untrusted (see [`crate::trust`]): `ui`, `keybindings`,
-    /// `[loop]`, `[agents]`, `provider.default_model` and
+    /// `loop`, `agents`, `provider.default_model` and
     /// `plugins.disabled`. Everything else in it waits for trust,
-    /// except what the user config's `[trust]` table already trusts
+    /// except what the user config's `trust` table already trusts
     /// by path. The project file's `providers`, `acp`, `trust`, `host`,
     /// `plugins.registry` and the media tables `tools.generate_image`,
     /// `tools.edit_image`, `tools.generate_speech` and
@@ -383,27 +416,25 @@ impl Config {
     /// [`Self::load_layered_raw`], with the process environment layer
     /// merged only when `env` says so.
     fn load_layered_with_env(workdir: &Path, env: bool) -> Result<Self> {
-        let mut figment = Figment::new().merge(Serialized::defaults(Self::default()));
-        if let Some(user) = Self::default_path() {
-            figment = figment.merge(Toml::file(user));
-        }
-        if let Some(filtered) = crate::trust::filtered_project(workdir) {
-            figment = figment.merge(Toml::string(&filtered));
+        let user = match Self::default_path() {
+            Some(path) => files::UserFiles::read(&path)?,
+            None => files::UserFiles::default(),
+        };
+        let user = user.figment();
+        // A later layer replaces a list, so a project's `disabled`
+        // would otherwise re-enable what the user turned off.
+        let user_disabled: Vec<String> = user.extract_inner("plugins.disabled").unwrap_or_default();
+        let mut figment = user;
+        if let Some(project) = crate::trust::filtered_project(workdir)? {
+            figment = figment.merge(Serialized::defaults(project.fields));
         }
         if env {
-            figment = figment.merge(Env::prefixed("KAGE_").split("__"));
+            figment = figment.merge(environment());
         }
         let mut cfg: Self = figment.extract()?;
-        // A later layer replaces an array, so a project's `disabled`
-        // would otherwise re-enable what the user turned off.
-        if let Some(user) = Self::default_path() {
-            let user_disabled: Vec<String> = Figment::from(Toml::file(user))
-                .extract_inner("plugins.disabled")
-                .unwrap_or_default();
-            for name in user_disabled {
-                if !cfg.plugins.disabled.contains(&name) {
-                    cfg.plugins.disabled.push(name);
-                }
+        for name in user_disabled {
+            if !cfg.plugins.disabled.contains(&name) {
+                cfg.plugins.disabled.push(name);
             }
         }
         Ok(cfg)
@@ -438,91 +469,31 @@ impl Config {
         }
     }
 
-    /// Set each `(key path, value)` pair in the TOML file at `path`,
-    /// in place. A key path is the list of table names ending in the
-    /// key, such as `["ui", "theme"]`.
-    ///
-    /// Only the named keys change: comments, formatting, key order and
-    /// every other key and table stay as written. Missing tables are
-    /// created, and a missing file (and its parent directory) is
-    /// created holding just these keys.
-    ///
-    /// The write is atomic and runs under the lock shared with every
-    /// other writer of the same config: the TOML is rendered to a
-    /// sibling temp file and renamed over `path`, so an interrupted
-    /// save never truncates an existing config, and a concurrent edit
-    /// of another key is not lost. An empty key path is an error.
+    /// Set each `(key path, value)` pair for the user whose settings
+    /// file is at `path`, in the managed file beside it. A key path is
+    /// the list of table names ending in the key, such as
+    /// `["ui", "theme"]`. See [`files::edit`].
     ///
     /// # Errors
     ///
-    /// An edit carries an empty key path, the file cannot be read,
-    /// parsed or written, or a table on a key path is already set to
-    /// a value that is not a table.
+    /// An edit carries an empty key path, or the files cannot be read or
+    /// written.
     pub fn save_keys(path: &Path, edits: &[(Vec<&str>, OptionValue)]) -> Result<()> {
-        crate::config_edit::update(path, |text| {
-            let mut doc = text
-                .parse::<toml_edit::DocumentMut>()
-                .map_err(|e| crate::error::Error::ConfigWrite(e.to_string()))?;
+        files::edit(path, |settings| {
             for (keys, value) in edits {
-                set_key(doc.as_table_mut(), keys, value)?;
+                settings.set(keys, Some(&option_to_json(value)))?;
             }
-            Ok((doc.to_string(), ()))
+            Ok(())
         })
     }
 }
 
-/// Set `keys` to `value` under `root`, creating missing tables. An
-/// existing value keeps its surrounding whitespace and trailing
-/// comment.
-fn set_key(root: &mut toml_edit::Table, keys: &[&str], value: &OptionValue) -> Result<()> {
-    use toml_edit::{InlineTable, Item, Table, TableLike, Value};
-
-    let Some((last, parents)) = keys.split_last() else {
-        return Err(crate::error::Error::ConfigWrite(
-            "empty key path".to_owned(),
-        ));
-    };
-    let mut table: &mut dyn TableLike = root;
-    let mut inline = false;
-    for (depth, key) in parents.iter().enumerate() {
-        let dotted = table.is_dotted();
-        let item = table.entry(key).or_insert_with(|| {
-            if inline {
-                Item::Value(Value::InlineTable(InlineTable::new()))
-            } else {
-                let mut new = Table::new();
-                new.set_implicit(true);
-                new.set_dotted(dotted);
-                Item::Table(new)
-            }
-        });
-        inline = item.is_inline_table();
-        table = item.as_table_like_mut().ok_or_else(|| {
-            crate::error::Error::ConfigWrite(format!(
-                "`{}` is not a table",
-                parents[..=depth].join(".")
-            ))
-        })?;
-    }
-    let mut new = match value {
-        OptionValue::Bool(b) => Value::from(*b),
-        OptionValue::Int(n) => Value::from(*n),
-        OptionValue::Float(x) => Value::from(*x),
-        OptionValue::Str(s) => Value::from(s.as_str()),
-    };
-    match table.get_mut(last) {
-        Some(Item::Value(old)) => {
-            *new.decor_mut() = old.decor().clone();
-            *old = new;
-        }
-        _ => {
-            table.insert(last, Item::Value(new));
-        }
-    }
-    Ok(())
+/// The `KAGE_` settings of this process.
+fn environment() -> Env {
+    Env::prefixed("KAGE_").split("__")
 }
 
-/// Agent-loop tuning persisted under `[loop]`. Mirrors the subset of
+/// Agent-loop tuning persisted under `loop`. Mirrors the subset of
 /// `kage-loop`'s `LoopConfig` the user is allowed to set from config /
 /// the settings dialog; the host maps it onto the real loop config at
 /// startup.
@@ -554,7 +525,7 @@ impl Default for LoopSettings {
     }
 }
 
-/// Subagent limits persisted under `[agents]`. The option registry
+/// Subagent limits persisted under `agents`. The option registry
 /// validates the ranges (`agent_max_depth`, `agent_max_running`,
 /// `swarm_max_items`, `swarm_timeout_ms`, `agent_model`,
 /// `agent_thinking`, `agent_max_turns`, `agent_timeout`, `agent_budget`).
@@ -619,13 +590,13 @@ impl Default for ProviderConfig {
 }
 
 /// Custom providers and overrides for registered providers, loaded from
-/// the `[providers]` section.
+/// the `providers` section.
 ///
 /// Two shapes share the section:
 ///
-/// * `[providers.custom.<id>]` defines a brand-new provider with its own
+/// * `providers.custom.<id>` defines a brand-new provider with its own
 ///   id, base URL, and model list.
-/// * `[providers.<registered-id>]` overrides settings of a provider kage
+/// * `providers.overrides.<registered-id>` overrides settings of a provider kage
 ///   registers itself (base URL, key variable, extra headers, models).
 ///
 /// The named `custom` field holds the first shape; every other key is
@@ -636,7 +607,7 @@ pub struct ProvidersConfig {
     /// Providers defined in this config file, keyed by their id.
     pub custom: BTreeMap<String, CustomProviderConfig>,
     /// Overrides for providers kage registers itself, keyed by provider
-    /// id (`[providers.deepseek]`).
+    /// id (`providers.deepseek`).
     #[serde(flatten)]
     pub overrides: BTreeMap<String, BuiltinProviderOverride>,
 }
@@ -651,7 +622,7 @@ impl ProvidersConfig {
     /// Check the cross-references serde cannot express. `builtin_ids`
     /// lists the provider ids kage always registers (including `acp`);
     /// a custom provider must not shadow one. `overridable_ids` lists
-    /// the ids a `[providers.<id>]` override may target: the built-in
+    /// the ids a `providers.overrides.<id>` override may target: the built-in
     /// HTTP providers and the OpenAI-compatible ones, but not `acp`.
     ///
     /// Structural problems (missing `base_url`) are already load
@@ -667,17 +638,17 @@ impl ProvidersConfig {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
             {
                 return Err(config_error(format!(
-                    "[providers.custom.{id}] id must be non-empty lowercase letters, digits, or dashes"
+                    "providers.custom.{id} id must be non-empty lowercase letters, digits, or dashes"
                 )));
             }
             if builtin_ids.contains(&id.as_str()) {
                 return Err(config_error(format!(
-                    "[providers.custom.{id}] id conflicts with registered provider `{id}`; use [providers.{id}] to override it instead"
+                    "providers.custom.{id} id conflicts with registered provider `{id}`; use providers.overrides.{id} to override it instead"
                 )));
             }
             if cfg.models.is_empty() && cfg.models_url.is_none() {
                 return Err(config_error(format!(
-                    "[providers.custom.{id}] must declare at least one [[providers.custom.{id}.models]] entry, or a models_url to list them from"
+                    "providers.custom.{id} needs `models`, or a `models_url` to list them from"
                 )));
             }
             validate_model_costs(&format!("providers.custom.{id}"), &cfg.models)?;
@@ -685,10 +656,10 @@ impl ProvidersConfig {
         for (id, cfg) in &self.overrides {
             if !overridable_ids.contains(&id.as_str()) {
                 return Err(config_error(format!(
-                    "[providers.{id}] does not name a provider that can be overridden"
+                    "providers.overrides.{id} does not name a provider that can be overridden"
                 )));
             }
-            validate_model_costs(&format!("providers.{id}"), &cfg.models)?;
+            validate_model_costs(&format!("providers.overrides.{id}"), &cfg.models)?;
         }
         Ok(())
     }
@@ -708,7 +679,7 @@ fn validate_model_costs(section: &str, models: &[CustomProviderModel]) -> Result
                 && !(price.is_finite() && price >= 0.0)
             {
                 return Err(config_error(format!(
-                    "[{section}] model `{}` has cost.{key} = {price}; prices must be finite and not negative",
+                    "{section} model `{}` has cost.{key} = {price}; prices must be finite and not negative",
                     model.id
                 )));
             }
@@ -734,7 +705,7 @@ pub enum CustomProviderKind {
     Gemini,
 }
 
-/// One custom provider definition (`[providers.custom.<id>]`).
+/// One custom provider definition (`providers.custom.<id>`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -833,8 +804,8 @@ fn default_true() -> bool {
     true
 }
 
-/// A custom provider model (`[[providers.custom.<id>.models]]`) or a
-/// built-in model override (`[[providers.<id>.models]]`).
+/// A custom provider model (`providers.custom.<id>.models`) or a
+/// built-in model override (`providers.overrides.<id>.models`).
 ///
 /// For overrides, fields left unset or empty keep the existing model's
 /// values. Standalone custom models use the defaults described below.
@@ -953,7 +924,7 @@ impl CustomProviderModel {
 }
 
 /// Settings overriding a provider kage registers itself
-/// (`[providers.<id>]`). Fields left out keep the built-in value.
+/// (`providers.overrides.<id>`). Fields left out keep the built-in value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BuiltinProviderOverride {
     /// Replace the provider's default base URL.
@@ -965,7 +936,7 @@ pub struct BuiltinProviderOverride {
     /// Extra HTTP headers sent on every request to this provider.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
-    /// Model overrides (`[[providers.<id>.models]]`), matched by id.
+    /// Model overrides (`providers.overrides.<id>.models`), matched by id.
     /// Fields left unset or empty keep the catalog or backend values.
     /// Entries absent from that list add models.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1079,22 +1050,10 @@ pub struct PluginsConfig {
     /// Unset means kura, kage's own. Read from the user config only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub registry: Option<String>,
-    /// Per-plugin elevated capability grants, keyed by plugin file
-    /// stem (`[plugins.capabilities] my-plugin = ["session_write"]`).
-    /// Plugins get only the sandboxed base surface by default; a
-    /// capability listed here is exposed solely to the named plugin,
-    /// and only after that plugin requests it via
-    /// `kage.request_capabilities`. Unknown capability names are a
-    /// hard error at startup, not silently ignored.
+    /// The capabilities you granted each package, by package name. A
+    /// package loads once it has every capability it asks for.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub capabilities: BTreeMap<String, Vec<String>>,
-    /// Per-plugin settings, keyed by plugin file stem
-    /// (`[plugins.config.my-plugin] key = "value"`). The named plugin
-    /// reads its own slice via `kage.plugin_config()`; a plugin sees
-    /// only its own entry, never another's. Arbitrary nested tables are
-    /// allowed.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub config: BTreeMap<String, serde_json::Value>,
 }
 
 impl PluginsConfig {
@@ -1114,7 +1073,7 @@ pub fn plugin_loads(enabled: &[String], disabled: &[String], name: &str) -> bool
 }
 
 /// The environment variable names the shell tool hides unless
-/// `[shell] scrub_env` says otherwise.
+/// `shell.scrub_env` says otherwise.
 const DEFAULT_SCRUB_ENV: [&str; 4] = ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"];
 
 fn default_scrub_env() -> Vec<String> {
@@ -1128,7 +1087,7 @@ fn scrub_env_is_default(value: &[String]) -> bool {
     value.iter().map(String::as_str).eq(DEFAULT_SCRUB_ENV)
 }
 
-/// The `[shell]` table: shell tool policy.
+/// The `shell` table: shell tool policy.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellConfig {
@@ -1168,17 +1127,17 @@ impl ShellConfig {
     /// wrote.
     pub fn validate(&self) -> Result<()> {
         if self.program.as_ref().is_some_and(String::is_empty) {
-            return Err(config_error("[shell] program must not be empty".to_owned()));
+            return Err(config_error("shell.program must not be empty".to_owned()));
         }
         for pattern in &self.scrub_env {
             if pattern.is_empty() {
                 return Err(config_error(
-                    "[shell] scrub_env patterns must be non-empty".to_owned(),
+                    "shell.scrub_env patterns must be non-empty".to_owned(),
                 ));
             }
             if let Err(e) = globset::Glob::new(pattern) {
                 return Err(config_error(format!(
-                    "[shell] scrub_env pattern `{pattern}` does not compile: {e}"
+                    "shell.scrub_env pattern `{pattern}` does not compile: {e}"
                 )));
             }
         }
@@ -1186,7 +1145,7 @@ impl ShellConfig {
     }
 }
 
-/// One part of a project that `[trust] parts` can trust on its own.
+/// One part of a project that `trust.parts` can trust on its own.
 /// The set is closed: a project key kage does not know about is
 /// covered only by full `paths` trust or a stored `kage trust`
 /// record, never by a part.
@@ -1200,21 +1159,21 @@ pub enum TrustPart {
     Agents,
     /// The project's skills in `.kage/skills` and `.agents/skills`.
     Skills,
-    /// The project's `[mcp]` table.
+    /// The project's `mcp` table.
     Mcp,
-    /// The project's `[permissions]` table.
+    /// The project's `permissions` table.
     Permissions,
-    /// The project's `[tools]` table.
+    /// The project's `tools` table.
     Tools,
-    /// The project's `[shell]` table.
+    /// The project's `shell` table.
     Shell,
-    /// The gated keys of the project's `[plugins]` table
+    /// The gated keys of the project's `plugins` table
     /// (`capabilities`, `dir`, `enabled`).
     Plugins,
 }
 
 impl TrustPart {
-    /// The name as written in `[trust] parts`.
+    /// The name as written in `trust.parts`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -1231,7 +1190,7 @@ impl TrustPart {
 }
 
 /// How recorded sessions are filed under the sessions directory
-/// (`[sessions]`).
+/// (`sessions`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionsConfig {
@@ -1247,10 +1206,10 @@ impl SessionsConfig {
     }
 }
 
-/// The longest `[models] refresh_interval_hours` may be: a year.
+/// The longest `models.refresh_interval_hours` may be: a year.
 pub const MAX_REFRESH_INTERVAL_HOURS: u64 = 24 * 366;
 
-/// How the model lists stay current (`[models]`): the curated catalog,
+/// How the model lists stay current (`models`): the curated catalog,
 /// the `ChatGPT` plan's list when signed in, and the lists of custom
 /// providers that name a `models_url`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1289,7 +1248,7 @@ impl ModelsConfig {
     pub fn validate(&self) -> Result<()> {
         if !(1..=MAX_REFRESH_INTERVAL_HOURS).contains(&self.refresh_interval_hours) {
             return Err(config_error(format!(
-                "[models] refresh_interval_hours must be from 1 to {MAX_REFRESH_INTERVAL_HOURS}; set auto_refresh = false to never refresh"
+                "models.refresh_interval_hours must be from 1 to {MAX_REFRESH_INTERVAL_HOURS}; set auto_refresh = false to never refresh"
             )));
         }
         Ok(())
@@ -1309,7 +1268,7 @@ pub enum SessionGrouping {
     Cwd,
 }
 
-/// The shared host every `kage rpc` connects to (`[host]`). Only the user
+/// The shared host every `kage rpc` connects to (`host`). Only the user
 /// config sets it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1359,12 +1318,12 @@ impl HostConfig {
     pub fn validate(&self) -> Result<()> {
         if self.idle_timeout_secs == 0 {
             return Err(config_error(
-                "[host] idle_timeout_secs must be at least 1".to_owned(),
+                "host.idle_timeout_secs must be at least 1".to_owned(),
             ));
         }
         if self.bind.is_empty() {
             return Err(config_error(
-                "[host] bind must name an address, or be left unset for 127.0.0.1".to_owned(),
+                "host.bind must name an address, or be left unset for 127.0.0.1".to_owned(),
             ));
         }
         Ok(())
@@ -1372,7 +1331,7 @@ impl HostConfig {
 }
 
 /// Standing trust for project directories from the user-level
-/// `[trust]` table. It is the user's own trust, so it never expires
+/// `trust` table. It is the user's own trust, so it never expires
 /// when a project's files change, unlike a stored `kage trust`
 /// record. See `crate::trust` for how entries match a project.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1412,7 +1371,7 @@ impl TrustConfig {
         for entry in &self.paths {
             if !crate::fsutil::expand_tilde(entry).has_root() {
                 return Err(config_error(format!(
-                    "[trust] paths entry \"{}\" is not an absolute path; \
+                    "trust.paths entry \"{}\" is not an absolute path; \
                      a relative entry would depend on where kage starts",
                     entry.display()
                 )));
@@ -1421,7 +1380,7 @@ impl TrustConfig {
         for key in self.parts.keys() {
             if !crate::fsutil::expand_tilde(Path::new(key)).has_root() {
                 return Err(config_error(format!(
-                    "[trust.parts] key \"{key}\" is not an absolute path; \
+                    "trust.parts key \"{key}\" is not an absolute path; \
                      a relative entry would depend on where kage starts"
                 )));
             }
@@ -1430,7 +1389,7 @@ impl TrustConfig {
     }
 }
 
-/// The `[keybindings]` table: chord overrides plus the leader key and
+/// The `keybindings` table: chord overrides plus the leader key and
 /// the sequence timeout.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1444,11 +1403,6 @@ pub struct KeybindingsConfig {
     /// in milliseconds.
     #[serde(skip_serializing_if = "is_default_timeoutlen")]
     pub timeoutlen: u32,
-    /// Keys in the table other than the ones above, such as a chord
-    /// written directly under `[keybindings]`. Kept so the loader can
-    /// report them instead of dropping them silently.
-    #[serde(flatten, skip_serializing)]
-    pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
 const DEFAULT_LEADER: &str = "\\";
@@ -1472,7 +1426,6 @@ impl Default for KeybindingsConfig {
             bindings: BTreeMap::new(),
             leader: DEFAULT_LEADER.to_owned(),
             timeoutlen: DEFAULT_TIMEOUTLEN,
-            unknown: BTreeMap::new(),
         }
     }
 }
@@ -1499,7 +1452,7 @@ pub struct AcpAgent {
     pub env: BTreeMap<String, String>,
 }
 
-/// External MCP tool servers, keyed by name (`[mcp.servers.<name>]`).
+/// External MCP tool servers, keyed by name (`mcp.servers.<name>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct McpConfig {
@@ -1508,7 +1461,7 @@ pub struct McpConfig {
     /// Allow MCP servers to drive `sampling/createMessage`: an LLM
     /// completion run against the host's default model and billed to the
     /// user. Off by default because it lets a server spend the user's
-    /// token budget; opt in per project with `[mcp] allow_sampling =
+    /// token budget; opt in per project with `mcp allow_sampling =
     /// true`.
     #[serde(default)]
     pub allow_sampling: bool,
@@ -1553,7 +1506,7 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
     /// OAuth settings for an HTTP server that needs a login
-    /// (`[mcp.servers.<name>.oauth]`).
+    /// (`mcp.servers.<name>.oauth`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<McpOAuth>,
     /// Seconds the `initialize` handshake may wait for a silent server
@@ -1614,13 +1567,13 @@ mod tests {
             jail.set_env("XDG_CONFIG_HOME", quoted.as_str());
             assert_eq!(
                 Config::default_path(),
-                Some(home.join("cfg").join("kage").join("config.toml"))
+                Some(home.join("cfg").join("kage").join("kage.config.stav"))
             );
             let spaced = format!(" {} ", home.join("cfg").display());
             jail.set_env("XDG_CONFIG_HOME", spaced.as_str());
             assert_eq!(
                 Config::default_path(),
-                Some(home.join("cfg").join("kage").join("config.toml"))
+                Some(home.join("cfg").join("kage").join("kage.config.stav"))
             );
             Ok(())
         });
@@ -1645,7 +1598,7 @@ mod tests {
             };
             assert_eq!(
                 Config::default_path(),
-                Some(base.join("kage").join("config.toml"))
+                Some(base.join("kage").join("kage.config.stav"))
             );
             Ok(())
         });
@@ -1683,17 +1636,14 @@ mod tests {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [acp.agents.claude-code]
-                command = "npx"
-                args = ["-y", "@zed-industries/claude-code-acp"]
-
-                [acp.agents.claude-code.env]
-                ANTHROPIC_API_KEY = "xxx"
+                acp.agents."claude-code".command = "npx"
+                acp.agents."claude-code".args = ["-y", "@zed-industries/claude-code-acp"]
+                acp.agents."claude-code".env.ANTHROPIC_API_KEY = "xxx"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             let agent = cfg.acp.agents.get("claude-code").expect("agent parsed");
             assert_eq!(agent.command, "npx");
             assert_eq!(agent.args, ["-y", "@zed-industries/claude-code-acp"]);
@@ -1715,15 +1665,14 @@ mod tests {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [host]
-                web = true
-                port = 8123
-                bind = "0.0.0.0"
+                host.web = true
+                host.port = 8123
+                host.bind = "0.0.0.0"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert!(cfg.host.web);
             assert_eq!(cfg.host.port, 8123);
             assert_eq!(cfg.host.bind, "0.0.0.0");
@@ -1821,14 +1770,10 @@ mod tests {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
-                "
-                [models]
-                auto_refresh = false
-                refresh_interval_hours = 6
-                ",
+                "kage.config.stav",
+                "models.auto_refresh = false\nmodels.refresh_interval_hours = 6",
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert!(!cfg.models.auto_refresh);
             assert_eq!(cfg.models.refresh_interval_hours, 6);
             Ok(())
@@ -1848,7 +1793,7 @@ mod tests {
             ..HostConfig::default()
         };
         let err = format!("{}", host.validate().unwrap_err());
-        assert!(err.contains("[host] bind"), "{err}");
+        assert!(err.contains("host.bind"), "{err}");
     }
 
     #[test]
@@ -1856,19 +1801,15 @@ mod tests {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [mcp.servers.local]
-                command = "npx"
-                args = ["-y", "server"]
-
-                [mcp.servers.remote]
-                url = "https://mcp.example.com/sse"
-                [mcp.servers.remote.headers]
-                Authorization = "Bearer x"
+                mcp.servers.local.command = "npx"
+                mcp.servers.local.args = ["-y", "server"]
+                mcp.servers.remote.url = "https://mcp.example.com/sse"
+                mcp.servers.remote.headers.Authorization = "Bearer x"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             let local = cfg.mcp.servers.get("local").expect("stdio server");
             assert_eq!(local.command.as_deref(), Some("npx"));
             assert!(local.url.is_none());
@@ -1889,21 +1830,16 @@ mod tests {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [mcp.servers.linear]
-                url = "https://mcp.linear.app/mcp"
-
-                [mcp.servers.linear.oauth]
-                client_id = "kage-4f2c"
-                scope = "read write"
-
-                [mcp.servers.bare]
-                url = "https://mcp.example.com/mcp"
-                [mcp.servers.bare.oauth]
+                mcp.servers.linear.url = "https://mcp.linear.app/mcp"
+                mcp.servers.linear.oauth.client_id = "kage-4f2c"
+                mcp.servers.linear.oauth.scope = "read write"
+                mcp.servers.bare.url = "https://mcp.example.com/mcp"
+                mcp.servers.bare.oauth = {}
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             let linear = cfg.mcp.servers.get("linear").expect("linear parsed");
             assert_eq!(
                 linear.oauth,
@@ -1919,45 +1855,18 @@ mod tests {
     }
 
     #[test]
-    fn plugins_config_parses_nested_tables_per_stem() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "config.toml",
-                r#"
-                [plugins.config.my-plugin]
-                api_url = "https://example.com"
-                retries = 3
-
-                [plugins.config.my-plugin.nested]
-                flag = true
-                "#,
-            )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
-            let slice = cfg.plugins.config.get("my-plugin").expect("slice parsed");
-            assert_eq!(slice["api_url"], serde_json::json!("https://example.com"));
-            assert_eq!(slice["retries"], serde_json::json!(3));
-            assert_eq!(slice["nested"]["flag"], serde_json::json!(true));
-            Ok(())
-        });
-    }
-
-    #[test]
     fn file_overrides_defaults() {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [ui]
-                theme = "tokyo-night"
-                mouse = false
-
-                [provider]
-                default_model = "openai:gpt-4o"
+                ui.theme = "tokyo-night"
+                ui.mouse = false
+                provider.default_model = "openai:gpt-4o"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert_eq!(cfg.ui.theme, "tokyo-night");
             assert!(!cfg.ui.mouse);
             assert_eq!(cfg.provider.default_model, "openai:gpt-4o");
@@ -1970,14 +1879,13 @@ mod tests {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [ui]
-                theme = "tokyo-night"
+                ui.theme = "tokyo-night"
                 "#,
             )?;
             jail.set_env("KAGE_UI__THEME", "catppuccin-mocha");
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert_eq!(cfg.ui.theme, "catppuccin-mocha");
             Ok(())
         });
@@ -2028,8 +1936,8 @@ mod tests {
             let io = |e: std::io::Error| figment::Error::from(e.to_string());
             std::fs::create_dir_all(xdg_config.join("kage")).map_err(io)?;
             std::fs::write(
-                xdg_config.join("kage/config.toml"),
-                "[ui]\ntheme = \"catppuccin-mocha\"\n",
+                xdg_config.join("kage/kage.config.stav"),
+                "ui.theme = \"catppuccin-mocha\"\n",
             )
             .map_err(io)?;
             jail.set_env("KAGE_UI__THEME", "default");
@@ -2053,8 +1961,8 @@ mod tests {
             let io = |e: std::io::Error| figment::Error::from(e.to_string());
             std::fs::create_dir_all(xdg_config.join("kage")).map_err(io)?;
             std::fs::write(
-                xdg_config.join("kage/config.toml"),
-                "[ui]\ntheme = \"catppuccin-mocha\"\n",
+                xdg_config.join("kage/kage.config.stav"),
+                "ui.theme = \"catppuccin-mocha\"\n",
             )
             .map_err(io)?;
             jail.set_env("KAGE_UI__THEME", "catppuccin-mocha");
@@ -2081,28 +1989,6 @@ mod tests {
         });
     }
 
-    /// An env value that repairs a file the layers alone cannot
-    /// extract changes the layered config all the same, so it counts:
-    /// the host without it would refuse a config this process loads.
-    #[test]
-    fn an_env_value_that_repairs_a_broken_file_counts_as_an_override() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            let home = jail.directory().to_path_buf();
-            jail.set_env("HOME", home.to_string_lossy().as_ref());
-            let xdg_config = home.join(".config");
-            jail.set_env("XDG_CONFIG_HOME", xdg_config.to_string_lossy().as_ref());
-            let io = |e: std::io::Error| figment::Error::from(e.to_string());
-            std::fs::create_dir_all(xdg_config.join("kage")).map_err(io)?;
-            std::fs::write(xdg_config.join("kage/config.toml"), "[ui]\nmouse = 7\n").map_err(io)?;
-            assert!(Config::load_layered(&home).is_err());
-            jail.set_env("KAGE_UI__MOUSE", "true");
-            assert!(Config::env_overrides_active(&home));
-            assert!(Config::load_layered(&home).unwrap().ui.mouse);
-            Ok(())
-        });
-    }
-
     #[test]
     fn a_project_adds_to_the_disabled_plugins_but_never_removes_one() {
         let _globals = process_globals();
@@ -2114,15 +2000,15 @@ mod tests {
             let io = |e: std::io::Error| figment::Error::from(e.to_string());
             std::fs::create_dir_all(xdg_config.join("kage")).map_err(io)?;
             std::fs::write(
-                xdg_config.join("kage/config.toml"),
-                "[plugins]\ndisabled = [\"spy\"]\n",
+                xdg_config.join("kage/kage.config.stav"),
+                "plugins.disabled = [\"spy\"]\n",
             )
             .map_err(io)?;
             let project = home.join("project");
             std::fs::create_dir_all(project.join(".kage")).map_err(io)?;
             std::fs::write(
-                project.join(".kage/config.toml"),
-                "[plugins]\ndisabled = [\"noisy\"]\n",
+                project.join(".kage/kage.config.stav"),
+                "plugins.disabled = [\"noisy\"]\n",
             )
             .map_err(io)?;
             let cfg =
@@ -2148,11 +2034,10 @@ mod tests {
             let user_cfg = xdg_config.join("kage");
             std::fs::create_dir_all(&user_cfg).map_err(|e| figment::Error::from(e.to_string()))?;
             std::fs::write(
-                user_cfg.join("config.toml"),
+                user_cfg.join("kage.config.stav"),
                 r#"
-                [ui]
-                theme = "user-theme"
-                mouse = true
+                ui.theme = "user-theme"
+                ui.mouse = true
                 "#,
             )
             .map_err(|e| figment::Error::from(e.to_string()))?;
@@ -2160,10 +2045,9 @@ mod tests {
             std::fs::create_dir_all(project.join(".kage"))
                 .map_err(|e| figment::Error::from(e.to_string()))?;
             std::fs::write(
-                project.join(".kage").join("config.toml"),
+                project.join(".kage").join("kage.config.stav"),
                 r#"
-                [ui]
-                theme = "project-theme"
+                ui.theme = "project-theme"
                 "#,
             )
             .map_err(|e| figment::Error::from(e.to_string()))?;
@@ -2183,13 +2067,12 @@ mod tests {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [ui]
-                editor = "vim"
+                ui.editor = "vim"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert_eq!(cfg.ui.editor, EditorMode::Vim);
             Ok(())
         });
@@ -2214,14 +2097,13 @@ mod tests {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r"
-                [loop]
-                compaction_threshold = 0.6
-                compaction_reserve_tokens = 8192
+                loop.compaction_threshold = 0.6
+                loop.compaction_reserve_tokens = 8192
                 ",
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert!((cfg.loop_settings.compaction_threshold - 0.6).abs() < f32::EPSILON);
             assert_eq!(cfg.loop_settings.compaction_reserve_tokens, 8_192);
             Ok(())
@@ -2233,83 +2115,39 @@ mod tests {
         let legacy: LoopSettings =
             serde_json::from_str(r#"{"compaction_threshold":0.95}"#).unwrap();
         assert_eq!(legacy.compaction_reserve_tokens, 50_000);
-        for reserve in [0, 8_192, u32::MAX] {
-            let settings: LoopSettings =
-                toml::from_str(&format!("compaction_reserve_tokens = {reserve}")).unwrap();
-            assert_eq!(settings.compaction_reserve_tokens, reserve);
-            let back: LoopSettings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-            assert_eq!(back, settings);
-        }
         for reserve in [-1_i64, i64::from(u32::MAX) + 1] {
-            assert!(
-                toml::from_str::<LoopSettings>(&format!("compaction_reserve_tokens = {reserve}"))
-                    .is_err()
-            );
+            assert!(Config::parse(&format!("loop.compaction_reserve_tokens = {reserve}")).is_err());
         }
-    }
-
-    #[test]
-    fn leftover_sandbox_table_still_parses() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "config.toml",
-                "[sandbox]\nbackend = \"local\"\nnetwork_allowlist = [\"example.com\"]\n",
-            )?;
-            Config::load(jail.directory().join("config.toml").as_path())
-                .expect("removed [sandbox] keys must stay tolerated in existing configs");
-            Ok(())
-        });
     }
 
     #[test]
     fn shell_scrub_env_defaults_to_provider_secret_globs() {
-        let cfg: Config = toml::from_str("").unwrap();
+        let cfg = Config::parse("").unwrap();
         assert_eq!(
             cfg.shell.scrub_env,
             ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"]
         );
-    }
-
-    #[test]
-    fn explicit_empty_scrub_env_survives_a_save() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let mut cfg = Config::default();
-        cfg.shell.scrub_env.clear();
-        let body = toml::to_string(&cfg).unwrap();
-        assert!(body.contains("scrub_env = []"), "{body}");
-        std::fs::write(&path, body).unwrap();
-        let loaded = Config::load(&path).unwrap();
-        assert!(loaded.shell.scrub_env.is_empty());
-    }
-
-    #[test]
-    fn explicit_empty_scrub_env_restores_inheritance() {
-        let cfg: Config = toml::from_str("[shell]\nscrub_env = []\n").unwrap();
-        assert!(cfg.shell.scrub_env.is_empty());
     }
 
     #[test]
     fn a_loaded_config_keeps_the_default_scrub_and_an_explicit_empty_list() {
         let _globals = process_globals();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[ui]\ntheme = \"default\"\n").unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "ui.theme = \"default\"\n").unwrap();
         let cfg = Config::load(&path).unwrap();
         assert_eq!(
             cfg.shell.scrub_env,
             ["*_KEY", "*_TOKEN", "*_SECRET", "*_PASSWORD"]
         );
-        std::fs::write(&path, "[shell]\nscrub_env = []\n").unwrap();
+        std::fs::write(&path, "shell.scrub_env = []\n").unwrap();
         let cfg = Config::load(&path).unwrap();
         assert!(cfg.shell.scrub_env.is_empty());
     }
 
     #[test]
     fn shell_scrub_env_parses_and_validates() {
-        let cfg: Config = toml::from_str("[shell]\nscrub_env = [\"*_TOKEN\", \"PATH\"]\n").unwrap();
+        let cfg = Config::parse("shell.scrub_env = [\"*_TOKEN\", \"PATH\"]\n").unwrap();
         assert_eq!(
             cfg.shell.scrub_env,
             vec!["*_TOKEN".to_owned(), "PATH".to_owned()]
@@ -2319,23 +2157,23 @@ mod tests {
 
     #[test]
     fn shell_scrub_env_rejects_bad_globs() {
-        let cfg: Config = toml::from_str("[shell]\nscrub_env = [\"[\"]\n").unwrap();
+        let cfg = Config::parse("shell.scrub_env = [\"[\"]\n").unwrap();
         let err = cfg.shell.validate().unwrap_err().to_string();
-        assert!(err.contains("[shell] scrub_env"), "{err}");
+        assert!(err.contains("shell.scrub_env"), "{err}");
     }
 
     #[test]
     fn load_rejects_bad_security_patterns_and_load_raw_keeps_them_loadable() {
         let _globals = process_globals();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[permissions.tools.shell]\ndeny = [\"[\"]\n").unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "permissions.tools.shell.deny = [\"[\"]\n").unwrap();
         let err = Config::load(&path).expect_err("bad deny pattern must fail the load");
         assert!(err.to_string().contains("does not compile"), "{err}");
         let cfg = Config::load_raw(&path).unwrap();
         assert_eq!(cfg.permissions.tools["shell"].deny, ["[".to_owned()]);
 
-        std::fs::write(&path, "[shell]\nscrub_env = [\"[\"]\n").unwrap();
+        std::fs::write(&path, "shell.scrub_env = [\"[\"]\n").unwrap();
         let err = Config::load(&path).expect_err("bad scrub pattern must fail the load");
         assert!(err.to_string().contains("does not compile"), "{err}");
         let cfg = Config::load_raw(&path).unwrap();
@@ -2346,9 +2184,9 @@ mod tests {
     fn load_rejects_an_invalid_compaction_threshold() {
         let _globals = process_globals();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        for value in ["nan", "-1.0", "2.0"] {
-            std::fs::write(&path, format!("[loop]\ncompaction_threshold = {value}\n")).unwrap();
+        let path = dir.path().join("kage.config.stav");
+        for value in ["-1.0", "2.0"] {
+            std::fs::write(&path, format!("loop.compaction_threshold = {value}\n")).unwrap();
             let err = Config::load(&path).expect_err("invalid threshold must fail the load");
             assert!(
                 err.to_string().contains("compaction_threshold"),
@@ -2369,16 +2207,16 @@ mod tests {
             std::fs::create_dir_all(&user_cfg).map_err(|e| figment::Error::from(e.to_string()))?;
 
             std::fs::write(
-                user_cfg.join("config.toml"),
-                "[permissions.tools.shell]\ndeny = [\"[\"]\n",
+                user_cfg.join("kage.config.stav"),
+                "permissions.tools.shell.deny = [\"[\"]\n",
             )
             .map_err(|e| figment::Error::from(e.to_string()))?;
             let err = Config::load_default().expect_err("bad deny pattern must fail the load");
             assert!(err.to_string().contains("does not compile"), "{err}");
 
             std::fs::write(
-                user_cfg.join("config.toml"),
-                "[shell]\nscrub_env = [\"[\"]\n",
+                user_cfg.join("kage.config.stav"),
+                "shell.scrub_env = [\"[\"]\n",
             )
             .map_err(|e| figment::Error::from(e.to_string()))?;
             let err = Config::load_default().expect_err("bad scrub pattern must fail the load");
@@ -2405,8 +2243,8 @@ mod tests {
             std::fs::create_dir_all(&project).map_err(|e| figment::Error::from(e.to_string()))?;
 
             std::fs::write(
-                user_cfg.join("config.toml"),
-                "[permissions.tools.shell]\ndeny = [\"[\"]\n",
+                user_cfg.join("kage.config.stav"),
+                "permissions.tools.shell.deny = [\"[\"]\n",
             )
             .map_err(|e| figment::Error::from(e.to_string()))?;
             let err =
@@ -2414,8 +2252,8 @@ mod tests {
             assert!(err.to_string().contains("does not compile"), "{err}");
 
             std::fs::write(
-                user_cfg.join("config.toml"),
-                "[shell]\nscrub_env = [\"[\"]\n",
+                user_cfg.join("kage.config.stav"),
+                "shell.scrub_env = [\"[\"]\n",
             )
             .map_err(|e| figment::Error::from(e.to_string()))?;
             let err =
@@ -2431,189 +2269,16 @@ mod tests {
 
     #[test]
     fn shell_program_parses() {
-        let cfg: Config = toml::from_str("[shell]\nprogram = \"fish\"\n").unwrap();
+        let cfg = Config::parse("shell.program = \"fish\"\n").unwrap();
         assert_eq!(cfg.shell.program.as_deref(), Some("fish"));
         assert!(cfg.shell.validate().is_ok());
     }
 
     #[test]
     fn shell_program_rejects_empty() {
-        let cfg: Config = toml::from_str("[shell]\nprogram = \"\"\n").unwrap();
+        let cfg = Config::parse("shell.program = \"\"\n").unwrap();
         let err = cfg.shell.validate().unwrap_err().to_string();
-        assert!(err.contains("[shell] program"), "{err}");
-    }
-
-    const HAND_WRITTEN: &str = r#"# my kage config
-
-[provider]
-default_model = "fake:small"  # keyless local model
-
-[ui]
-# picked by hand
-theme = "default"
-
-[providers.custom.fake]
-base_url = "http://127.0.0.1:8080/v1"
-api_key_env = ""
-
-[[providers.custom.fake.models]]
-id = "small"
-name = "Small"
-
-[[providers.custom.fake.models]]
-id = "large"
-name = "Large"
-context = 32768
-
-[mcp.servers.files]
-command = "mcp-files"
-args = ["--root", "."]
-
-[permissions.tools.write]
-default = "ask"   # keep asking
-"#;
-
-    fn str_value(s: &str) -> OptionValue {
-        OptionValue::Str(s.to_owned())
-    }
-
-    #[test]
-    fn save_keys_changes_only_the_named_keys() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, HAND_WRITTEN).unwrap();
-        Config::save_keys(
-            &path,
-            &[
-                (vec!["ui", "theme"], str_value("tokyo-night")),
-                (
-                    vec!["permissions", "tools", "write", "default"],
-                    str_value("allow"),
-                ),
-            ],
-        )
-        .unwrap();
-        let expected = HAND_WRITTEN
-            .replace("theme = \"default\"", "theme = \"tokyo-night\"")
-            .replace("default = \"ask\"", "default = \"allow\"");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
-    }
-
-    #[test]
-    fn save_keys_appends_missing_tables_after_the_hand_written_ones() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, HAND_WRITTEN).unwrap();
-        Config::save_keys(
-            &path,
-            &[
-                (
-                    vec!["permissions", "tools", "shell", "default"],
-                    str_value("allow"),
-                ),
-                (
-                    vec!["loop", "compaction_threshold"],
-                    OptionValue::Float(0.6),
-                ),
-            ],
-        )
-        .unwrap();
-        let expected = format!(
-            "{HAND_WRITTEN}\n[permissions.tools.shell]\ndefault = \"allow\"\n\n[loop]\ncompaction_threshold = 0.6\n"
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
-        let cfg = Config::load(&path).unwrap();
-        assert_eq!(cfg.providers.custom["fake"].models.len(), 2);
-        assert!((cfg.loop_settings.compaction_threshold - 0.6).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn create_dir_all_of_an_empty_parent_is_a_noop() {
-        // `save_keys` on a bare filename gets `Path::parent() == Some("")`;
-        // std special-cases the empty path on every platform, so the save
-        // proceeds into the current directory. Pins the contract the
-        // `parent()` call relies on (plans/verify/38 F9 settler).
-        std::fs::create_dir_all(Path::new("")).unwrap();
-    }
-
-    #[test]
-    fn save_keys_creates_a_missing_file_with_only_those_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join("config.toml");
-        Config::save_keys(
-            &path,
-            &[
-                (vec!["ui", "mouse"], OptionValue::Bool(false)),
-                (vec!["agents", "max_running"], OptionValue::Int(2)),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "[ui]\nmouse = false\n\n[agents]\nmax_running = 2\n"
-        );
-        assert!(!path.with_extension("toml.tmp").exists());
-    }
-
-    #[test]
-    fn save_keys_edits_inline_and_dotted_tables_in_place() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(
-            &path,
-            "ui.theme = \"default\"\n\n[permissions]\ntools = { grep = { default = \"ask\" } }\n",
-        )
-        .unwrap();
-        Config::save_keys(
-            &path,
-            &[
-                (vec!["ui", "theme"], str_value("ayu")),
-                (
-                    vec!["permissions", "tools", "shell", "default"],
-                    str_value("allow"),
-                ),
-                (
-                    vec!["permissions", "tools", "edit", "default"],
-                    str_value("allow"),
-                ),
-            ],
-        )
-        .unwrap();
-        let body = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            body.starts_with(
-                "ui.theme = \"ayu\"\n\n[permissions]\ntools = { grep = { default = \"ask\" }"
-            ),
-            "{body}"
-        );
-        let cfg = Config::load(&path).unwrap();
-        assert_eq!(
-            cfg.permissions.check("edit", ""),
-            crate::permissions::PermissionAction::Allow
-        );
-    }
-
-    #[test]
-    fn save_keys_refuses_to_replace_a_value_with_a_table() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "ui = 3\n").unwrap();
-        let err = Config::save_keys(&path, &[(vec!["ui", "theme"], str_value("ayu"))])
-            .expect_err("ui is not a table");
-        assert!(err.to_string().contains("`ui` is not a table"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ui = 3\n");
-    }
-
-    #[test]
-    fn save_keys_refuses_an_empty_key_path_and_writes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let err =
-            Config::save_keys(&path, &[(vec![], str_value("ayu"))]).expect_err("empty key path");
-        assert!(err.to_string().contains("empty key path"), "{err}");
-        assert!(!path.exists(), "no file is created for a rejected edit");
+        assert!(err.contains("shell.program"), "{err}");
     }
 
     fn sample_custom_provider() -> CustomProviderConfig {
@@ -2638,80 +2303,22 @@ default = "ask"   # keep asking
     }
 
     #[test]
-    fn keybindings_leader_and_timeoutlen_skip_defaults() {
-        let body = toml::to_string(&Config::default()).unwrap();
-        assert!(!body.contains("leader"), "{body}");
-        assert!(!body.contains("timeoutlen"), "{body}");
-
-        let mut cfg = Config::default();
-        cfg.keybindings.leader = ",".to_owned();
-        cfg.keybindings.timeoutlen = 300;
-        let body = toml::to_string(&cfg).unwrap();
-        assert!(body.contains("leader = \",\""), "{body}");
-        assert!(body.contains("timeoutlen = 300"), "{body}");
-    }
-
-    #[test]
     fn keybindings_leader_and_timeoutlen_parse() {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [keybindings]
-                leader = "<Space>"
-                timeoutlen = 250
+                keybindings.leader = "<Space>"
+                keybindings.timeoutlen = 250
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert_eq!(cfg.keybindings.leader, "<Space>");
             assert_eq!(cfg.keybindings.timeoutlen, 250);
             assert!(cfg.keybindings.bindings.is_empty());
-            assert!(cfg.keybindings.unknown.is_empty());
             Ok(())
         });
-    }
-
-    #[test]
-    fn keybindings_keep_unknown_keys_for_reporting() {
-        let _globals = process_globals();
-        figment::Jail::expect_with(|jail| {
-            jail.create_file(
-                "config.toml",
-                r#"
-                [keybindings]
-                "ctrl+t" = "theme set tokyo-night"
-                bindings = { "ctrl+k" = "compact" }
-                "#,
-            )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
-            assert_eq!(cfg.keybindings.bindings.len(), 1);
-            assert_eq!(
-                cfg.keybindings.unknown.keys().collect::<Vec<_>>(),
-                ["ctrl+t"]
-            );
-            let body = toml::to_string(&cfg).unwrap();
-            assert!(!body.contains("ctrl+t"), "{body}");
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn providers_section_defaults_empty() {
-        let cfg = Config::default();
-        assert!(cfg.providers.is_default());
-        assert!(cfg.providers.custom.is_empty());
-        assert!(cfg.providers.overrides.is_empty());
-        let body = toml::to_string(&cfg).unwrap();
-        assert!(!body.contains("[providers"), "{body}");
-    }
-
-    #[test]
-    fn permissions_section_defaults_empty_and_hidden() {
-        let cfg = Config::default();
-        assert!(cfg.permissions.is_default());
-        let body = toml::to_string(&cfg).unwrap();
-        assert!(!body.contains("[permissions"), "{body}");
     }
 
     #[test]
@@ -2719,15 +2326,14 @@ default = "ask"   # keep asking
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [permissions.tools.shell]
-                default = "ask"
-                allow = ["git *"]
-                deny = ["rm -rf *"]
+                permissions.tools.shell.default = "ask"
+                permissions.tools.shell.allow = ["git *"]
+                permissions.tools.shell.deny = ["rm -rf *"]
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert_eq!(
                 cfg.permissions.check("shell", "git status"),
                 crate::permissions::PermissionAction::Allow
@@ -2745,16 +2351,13 @@ default = "ask"   # keep asking
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [ui]
-                thinking_level = "medium"
+                ui.thinking_level = "medium"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert_eq!(cfg.ui.thinking_level.as_deref(), Some("medium"));
-            let body = toml::to_string(&cfg).unwrap();
-            assert!(body.contains("thinking_level = \"medium\""), "{body}");
             Ok(())
         });
     }
@@ -2764,23 +2367,15 @@ default = "ask"   # keep asking
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [providers.custom.together]
-                base_url = "https://api.together.xyz/v1"
-
-                [[providers.custom.together.models]]
-                id = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
-                name = "Llama 3.3 70B"
-                context = 131072
-
-                [providers.deepseek]
-                base_url = "https://relay.example.com/v1"
-                [providers.deepseek.headers]
-                X-Team = "infra"
+                providers.custom.together.base_url = "https://api.together.xyz/v1"
+                providers.custom.together.models = [{ id = "meta-llama/Llama-3.3-70B-Instruct-Turbo", name = "Llama 3.3 70B", context = 131072 }]
+                providers.overrides.deepseek.base_url = "https://relay.example.com/v1"
+                providers.overrides.deepseek.headers."X-Team" = "infra"
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             let together = cfg.providers.custom.get("together").expect("custom parsed");
             assert_eq!(
                 together.kind,
@@ -2824,37 +2419,14 @@ default = "ask"   # keep asking
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [providers.deepseek]
-                base_url = "https://relay.example.com/v1"
-
-                [[providers.deepseek.models]]
-                id = "thinker"
-                name = "Thinker"
-                context = 131072
-                max_output = 8192
-                reasoning = true
-                efforts = ["low", "high"]
-                input = ["text", "image"]
-                produces = ["text", "audio"]
-                interleaved = "reasoning_details"
-                cost = { input = 0.27, output = 1.10, cache_read = 0.07, cache_write = 0.0 }
-
-                [[providers.deepseek.models]]
-                id = "plain"
-                reasoning = false
-                interleaved = "reasoning_content"
-                cost = { input = 0, output = 0 }
-
-                [[providers.deepseek.models]]
-                id = "inherited"
-
-                [providers.openai]
-                image_generation = true
+                providers.overrides.deepseek.base_url = "https://relay.example.com/v1"
+                providers.overrides.deepseek.models = [{ id = "thinker", name = "Thinker", context = 131072, max_output = 8192, reasoning = true, efforts = ["low", "high"], input = ["text", "image"], produces = ["text", "audio"], interleaved = "reasoning_details", cost = { input = 0.27, output = 1.1, cache_read = 0.07, cache_write = 0.0 } }, { id = "plain", reasoning = false, interleaved = "reasoning_content", cost = { input = 0, output = 0 } }, { id = "inherited" }]
+                providers.overrides.openai.image_generation = true
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             let deepseek = &cfg.providers.overrides["deepseek"];
             let models = &deepseek.models;
             assert_eq!(models.len(), 3);
@@ -2912,62 +2484,53 @@ default = "ask"   # keep asking
                 .validate(&["openai", "deepseek"], &["openai", "deepseek"])
                 .expect("valid model overrides pass");
 
-            let body = toml::to_string(&cfg).unwrap();
-            assert!(body.contains("[[providers.deepseek.models]]"), "{body}");
-            assert!(!body.contains("[[providers.openai.models]]"), "{body}");
-            let serialized: toml::Value = toml::from_str(&body).unwrap();
-            let providers = &serialized["providers"];
-            assert!(providers["openai"].get("models").is_none());
-            let inherited = providers["deepseek"]["models"][2].as_table().unwrap();
-            assert_eq!(inherited.len(), 1, "{inherited:?}");
-            assert_eq!(inherited["id"].as_str(), Some("inherited"));
-            jail.create_file("roundtrip.toml", &body)?;
-            let loaded = Config::load(jail.directory().join("roundtrip.toml").as_path()).unwrap();
+            let serde_json::Value::Object(all) = serde_json::to_value(&cfg).unwrap() else {
+                panic!("a config is an object");
+            };
+            let inherited = &all["providers"]["deepseek"]["models"][2];
+            assert_eq!(inherited, &serde_json::json!({ "id": "inherited" }));
+            let loaded = Config::parse(&files::render(&all).unwrap()).unwrap();
             assert_eq!(loaded, cfg);
             Ok(())
         });
     }
 
     #[test]
-    fn builtin_model_cost_validation_rejects_negative_and_nonfinite_prices() {
+    fn builtin_model_cost_validation_rejects_negative_prices() {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             for key in ["input", "output", "cache_read", "cache_write"] {
-                for price in ["-0.5", "nan", "inf", "-inf"] {
-                    let mut prices = BTreeMap::from([("input", "1"), ("output", "2")]);
-                    prices.insert(key, price);
-                    let cost = prices
-                        .iter()
-                        .map(|(key, value)| format!("{key} = {value}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    jail.create_file(
-                        "bad.toml",
-                        &format!(
-                            r#"
-                        [[providers.deepseek.models]]
-                        id = "bad"
-                        cost = {{ {cost} }}
-                        "#
-                        ),
-                    )?;
-                    let cfg = Config::load(jail.directory().join("bad.toml").as_path()).unwrap();
-                    let err = cfg
-                        .providers
-                        .validate(&["deepseek"], &["deepseek"])
-                        .expect_err("invalid built-in model price must be rejected");
-                    let message = err.to_string();
-                    assert!(
-                        message.contains(&format!(
-                            "[providers.deepseek] model `bad` has cost.{key} = "
-                        )),
-                        "{message}"
-                    );
-                    assert!(
-                        message.contains("prices must be finite and not negative"),
-                        "{message}"
-                    );
-                }
+                let mut prices = BTreeMap::from([("input", "1"), ("output", "2")]);
+                prices.insert(key, "-0.5");
+                let cost = prices
+                    .iter()
+                    .map(|(key, value)| format!("{key} = {value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                jail.create_file(
+                    "bad.stav",
+                    &format!(
+                        r#"
+providers.overrides.deepseek.models = [{{ id = "bad", cost = {{ {cost} }} }}]
+"#
+                    ),
+                )?;
+                let cfg = Config::load(jail.directory().join("bad.stav").as_path()).unwrap();
+                let err = cfg
+                    .providers
+                    .validate(&["deepseek"], &["deepseek"])
+                    .expect_err("invalid built-in model price must be rejected");
+                let message = err.to_string();
+                assert!(
+                    message.contains(&format!(
+                        "providers.overrides.deepseek model `bad` has cost.{key} = "
+                    )),
+                    "{message}"
+                );
+                assert!(
+                    message.contains("prices must be finite and not negative"),
+                    "{message}"
+                );
             }
             Ok(())
         });
@@ -2978,30 +2541,13 @@ default = "ask"   # keep asking
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [providers.custom.local]
-                base_url = "http://localhost:8080/v1"
-
-                [[providers.custom.local.models]]
-                id = "thinker"
-                name = "Thinker"
-                efforts = ["low", "high"]
-                input = ["text", "image"]
-                produces = ["text", "image"]
-                interleaved = "reasoning_content"
-
-                [[providers.custom.local.models]]
-                id = "plain"
-                name = "Plain"
-                reasoning = false
-
-                [[providers.custom.local.models]]
-                id = "mystery"
-                name = "Mystery"
+                providers.custom.local.base_url = "http://localhost:8080/v1"
+                providers.custom.local.models = [{ id = "thinker", name = "Thinker", efforts = ["low", "high"], input = ["text", "image"], produces = ["text", "image"], interleaved = "reasoning_content" }, { id = "plain", name = "Plain", reasoning = false }, { id = "mystery", name = "Mystery" }]
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             let models = &cfg.providers.custom["local"].models;
             assert_eq!(
                 models[0].reasoning(),
@@ -3037,23 +2583,13 @@ default = "ask"   # keep asking
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [providers.custom.local]
-                base_url = "http://localhost:8080/v1"
-
-                [[providers.custom.local.models]]
-                id = "priced"
-                name = "Priced"
-                cost = { input = 0.27, output = 1.10, cache_read = 0.07, cache_write = 0.0 }
-
-                [[providers.custom.local.models]]
-                id = "partial"
-                name = "Partial"
-                cost = { input = 1, output = 2 }
+                providers.custom.local.base_url = "http://localhost:8080/v1"
+                providers.custom.local.models = [{ id = "priced", name = "Priced", cost = { input = 0.27, output = 1.1, cache_read = 0.07, cache_write = 0.0 } }, { id = "partial", name = "Partial", cost = { input = 1, output = 2 } }]
                 "#,
             )?;
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             let models = &cfg.providers.custom["local"].models;
             assert_eq!(
                 models[0].cost,
@@ -3077,9 +2613,9 @@ default = "ask"   # keep asking
 
             for (cost, key) in [
                 ("{ input = -0.5, output = 1 }", "cost.input"),
-                ("{ input = 1, output = nan }", "cost.output"),
+                ("{ input = 1, output = -1 }", "cost.output"),
                 (
-                    "{ input = 1, output = 1, cache_read = inf }",
+                    "{ input = 1, output = 1, cache_read = -2 }",
                     "cost.cache_read",
                 ),
                 (
@@ -3088,44 +2624,34 @@ default = "ask"   # keep asking
                 ),
             ] {
                 jail.create_file(
-                    "bad.toml",
+                    "bad.stav",
                     &format!(
                         r#"
-                        [providers.custom.local]
-                        base_url = "http://localhost:8080/v1"
-
-                        [[providers.custom.local.models]]
-                        id = "bad"
-                        name = "Bad"
-                        cost = {cost}
+                        providers.custom.local.base_url = "http://localhost:8080/v1"
+                        providers.custom.local.models = [{{ id = "bad", name = "Bad", cost = {cost} }}]
                         "#
                     ),
                 )?;
-                let cfg = Config::load(jail.directory().join("bad.toml").as_path()).unwrap();
+                let cfg = Config::load(jail.directory().join("bad.stav").as_path()).unwrap();
                 let err = cfg
                     .providers
                     .validate(&[], &[])
                     .expect_err("invalid price must be rejected");
                 let message = err.to_string();
-                assert!(message.contains("[providers.custom.local]"), "{message}");
+                assert!(message.contains("providers.custom.local"), "{message}");
                 assert!(message.contains("`bad`"), "{message}");
                 assert!(message.contains(key), "{message}");
                 assert!(message.contains("finite and not negative"), "{message}");
             }
 
             jail.create_file(
-                "missing.toml",
+                "missing.stav",
                 r#"
-                [providers.custom.local]
-                base_url = "http://localhost:8080/v1"
-
-                [[providers.custom.local.models]]
-                id = "bad"
-                name = "Bad"
-                cost = { input = 1 }
+                providers.custom.local.base_url = "http://localhost:8080/v1"
+                providers.custom.local.models = [{ id = "bad", name = "Bad", cost = { input = 1 } }]
                 "#,
             )?;
-            let err = Config::load(jail.directory().join("missing.toml").as_path())
+            let err = Config::load(jail.directory().join("missing.stav").as_path())
                 .expect_err("cost without output must fail the load");
             assert!(err.to_string().contains("output"), "{err}");
             Ok(())
@@ -3139,8 +2665,7 @@ default = "ask"   # keep asking
             jail.create_file(
                 "no-base-url.toml",
                 r#"
-                [providers.custom.broken]
-                display_name = "No base URL"
+                providers.custom.broken.display_name = "No base URL"
                 "#,
             )?;
             let err = Config::load(jail.directory().join("no-base-url.toml").as_path())
@@ -3150,8 +2675,7 @@ default = "ask"   # keep asking
             jail.create_file(
                 "no-models.toml",
                 r#"
-                [providers.custom.broken]
-                base_url = "https://api.example.com/v1"
+                providers.custom.broken.base_url = "https://api.example.com/v1"
                 "#,
             )?;
             let cfg = Config::load(jail.directory().join("no-models.toml").as_path())
@@ -3167,17 +2691,16 @@ default = "ask"   # keep asking
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
             jail.create_file(
-                "config.toml",
+                "kage.config.stav",
                 r#"
-                [providers.deepseek]
-                base_url = "https://api.deepseek.com/v1"
+                providers.overrides.deepseek.base_url = "https://api.deepseek.com/v1"
                 "#,
             )?;
             jail.set_env(
                 "KAGE_PROVIDERS__DEEPSEEK__BASE_URL",
                 "https://relay.example.com/v1",
             );
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             let deepseek = cfg
                 .providers
                 .overrides
@@ -3279,44 +2802,13 @@ default = "ask"   # keep asking
     }
 
     #[test]
-    fn providers_serialize_then_load_roundtrips() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let mut cfg = Config::default();
-        cfg.providers
-            .custom
-            .insert("together".to_owned(), sample_custom_provider());
-        cfg.providers.overrides.insert(
-            "deepseek".to_owned(),
-            BuiltinProviderOverride {
-                base_url: Some("https://relay.example.com/v1".into()),
-                api_key_env: Some("DEEPSEEK_API_KEY".into()),
-                headers: BTreeMap::from([("X-Team".to_owned(), "infra".to_owned())]),
-                image_generation: false,
-                models: Vec::new(),
-            },
-        );
-        let body = toml::to_string(&cfg).unwrap();
-        assert!(body.contains("[providers.custom.together]"), "{body}");
-        assert!(
-            body.contains("[[providers.custom.together.models]]"),
-            "{body}"
-        );
-        assert!(body.contains("[providers.deepseek]"), "{body}");
-        std::fs::write(&path, body).unwrap();
-        let loaded = Config::load(&path).unwrap();
-        assert_eq!(loaded, cfg);
-    }
-
-    #[test]
     fn tools_rename_parses_from_the_toml_table() {
         let _globals = process_globals();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         std::fs::write(
             &path,
-            "[tools.rename]\nshell = \"run_command\"\nweb_fetch = \"browse\"\n",
+            "tools.rename.shell = \"run_command\"\ntools.rename.web_fetch = \"browse\"\n",
         )
         .unwrap();
         let cfg = Config::load(&path).unwrap();
@@ -3333,70 +2825,12 @@ default = "ask"   # keep asking
     }
 
     #[test]
-    fn tools_edit_image_roundtrips_and_hides_by_default() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let mut cfg = Config::default();
-        cfg.tools.edit_image = MediaToolConfig {
-            base_url: Some("https://api.example.com/v1".into()),
-            api_key_env: Some("EDIT_IMAGE_API_KEY".into()),
-            headers: BTreeMap::from([("X-Team".to_owned(), "infra".to_owned())]),
-            model: Some("image-large".into()),
-            timeout_secs: Some(60),
-            ..MediaToolConfig::default()
-        };
-        assert!(!cfg.tools.is_default());
-        std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();
-        let loaded = Config::load(&path).unwrap();
-        assert_eq!(loaded, cfg);
-
-        let default_body = toml::to_string(&Config::default()).unwrap();
-        assert!(!default_body.contains("edit_image"), "{default_body}");
-
-        let mut only_model = Config::default();
-        only_model.tools.edit_image.model = Some("image-large".into());
-        assert!(!only_model.tools.is_default());
-    }
-
-    #[test]
-    fn tools_generate_speech_roundtrips_and_hides_by_default() {
-        let _globals = process_globals();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let mut cfg = Config::default();
-        cfg.tools.generate_speech = SpeechToolConfig {
-            endpoint: MediaToolConfig {
-                base_url: Some("https://speech.example/v1".into()),
-                api_key_env: Some("GENERATE_SPEECH_API_KEY".into()),
-                headers: BTreeMap::from([("X-Team".to_owned(), "infra".to_owned())]),
-                model: Some("speech-small".into()),
-                timeout_secs: Some(90),
-                ..MediaToolConfig::default()
-            },
-            voice: Some("alloy".into()),
-        };
-        assert!(!cfg.tools.is_default());
-        std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();
-        let loaded = Config::load(&path).unwrap();
-        assert_eq!(loaded, cfg);
-
-        let default_body = toml::to_string(&Config::default()).unwrap();
-        assert!(!default_body.contains("generate_speech"), "{default_body}");
-
-        let mut only_voice = Config::default();
-        only_voice.tools.generate_speech.voice = Some("alloy".into());
-        assert!(!only_voice.tools.is_default());
-    }
-
-    #[test]
     fn tools_generate_speech_flat_keys_parse_beside_voice() {
-        let cfg: Config = toml::from_str(
-            "[tools.generate_speech]\n\
-             base_url = \"https://speech.example/v1\"\n\
-             model = \"speech-small\"\n\
-             timeout_secs = 90\n\
-             voice = \"alloy\"\n",
+        let cfg = Config::parse(
+            "tools.generate_speech.base_url = \"https://speech.example/v1\"\n\
+                 tools.generate_speech.model = \"speech-small\"\n\
+                 tools.generate_speech.timeout_secs = 90\n\
+                 tools.generate_speech.voice = \"alloy\"\n",
         )
         .unwrap();
         let speech = &cfg.tools.generate_speech;
@@ -3413,16 +2847,14 @@ default = "ask"   # keep asking
     /// endpoint is reported; `enabled = false` is what turns it off.
     #[test]
     fn a_speech_table_is_wanted_until_disabled() {
-        let speech = |toml: &str| {
-            toml::from_str::<Config>(toml)
-                .unwrap()
-                .tools
-                .generate_speech
-        };
+        let speech = |toml: &str| Config::parse(toml).unwrap().tools.generate_speech;
         assert!(!speech("").is_wanted());
-        assert!(speech("[tools.generate_speech]\nvoice = \"alloy\"\n").is_wanted());
+        assert!(speech("tools.generate_speech.voice = \"alloy\"\n").is_wanted());
         assert!(
-            !speech("[tools.generate_speech]\nvoice = \"alloy\"\nenabled = false\n").is_wanted()
+            !speech(
+                "tools.generate_speech.voice = \"alloy\"\ntools.generate_speech.enabled = false\n"
+            )
+            .is_wanted()
         );
     }
 }

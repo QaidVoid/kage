@@ -832,7 +832,7 @@ mod tests {
             "[plan mode on] Plan before anything.",
         );
         let line = |entry: &SessionEntry| format!("{}\n", serde_json::to_string(entry).unwrap());
-        let shell_run = "[shell] ran `ls` in the session working directory; exit code 0:\nfile";
+        let shell_run = "shell ran `ls` in the session working directory; exit code 0:\nfile";
         append_raw(&path, &line(&message(Role::User, text(shell_run))));
         append_raw(
             &path,

@@ -64,7 +64,7 @@ pub(crate) fn normalize_edited_text(text: &str) -> String {
 impl super::App {
     /// Whether `key` is the external-editor chord and no modal layer
     /// would otherwise own the keyboard. A mapping on the chord from
-    /// `config.toml` or a plugin wins, mirroring the
+    /// `kage.config.stav` or a plugin wins, mirroring the
     /// `Ctrl+C`/`Ctrl+Q` hatches. A read-only view has no visible
     /// draft, so it never opens the editor.
     pub(crate) fn external_edit_key(&self, key: ratatui::crossterm::event::KeyEvent) -> bool {

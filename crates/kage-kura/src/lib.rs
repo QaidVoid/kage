@@ -29,7 +29,7 @@ pub use install::{Installed, PluginStatus, remove, status};
 pub use lock::{LOCK_FILE, Lock, Locked};
 pub use transport::{Http, Reply, Transport};
 
-/// The registry kage reads unless `[plugins] registry` names another.
+/// The registry kage reads unless `plugins.registry` names another.
 pub const DEFAULT_REGISTRY: &str = "https://kura.kage.qaidvoid.dev/";
 
 /// The largest index read.

@@ -1,11 +1,11 @@
 //! `kage plugin`: the plugins directory and the plugin registry.
 //!
 //! `install` and `update` fetch packages from the registry
-//! `[plugins] registry` names (kura unless set) through [`kage_kura`].
+//! `plugins.registry` names (kura unless set) through [`kage_kura`].
 //! Neither grants a capability on its own: each lists what the package
 //! declares and asks, and `--grant` grants it without asking. `grant`
-//! and `revoke` edit `[plugins.capabilities]`, and `enable` and
-//! `disable` edit `[plugins] disabled`, in the user config.
+//! and `revoke` edit `plugins.capabilities`, and `enable` and
+//! `disable` edit `plugins.disabled`, in the user config.
 
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::PathBuf;
@@ -360,7 +360,7 @@ impl Ctx {
         Ok(true)
     }
 
-    /// What `[plugins.capabilities]` grants plugin `name` now.
+    /// What `plugins.capabilities` grants plugin `name` now.
     fn granted(&self, name: &str) -> Vec<String> {
         self.user
             .capabilities
@@ -423,7 +423,7 @@ impl Ctx {
         Ok(())
     }
 
-    /// Turns plugin `name` on or off in `[plugins] disabled`. A config
+    /// Turns plugin `name` on or off in `plugins.disabled`. A config
     /// still on the deprecated `enabled` allowlist is moved over first,
     /// keeping every other plugin as it was.
     fn set_loads(&self, name: &str, on: bool) -> Result<bool, String> {
@@ -448,7 +448,7 @@ impl Ctx {
         self.write(&["plugins", "disabled"], value.as_ref())?;
         if legacy {
             self.write(&["plugins", "enabled"], None)?;
-            eprintln!("kage: moved the deprecated [plugins] enabled list to disabled");
+            eprintln!("kage: moved the deprecated plugins enabled list to disabled");
         }
         println!("{name} {}", if on { "enabled" } else { "disabled" });
         if on {
@@ -471,7 +471,7 @@ impl Ctx {
     }
 }
 
-/// The registry `[plugins] registry` in the user config names, kura
+/// The registry `plugins.registry` in the user config names, kura
 /// unless set, with its index cached under the cache root.
 pub(crate) fn registry(user: &PluginsConfig) -> Registry {
     let url = user

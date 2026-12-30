@@ -76,7 +76,7 @@ struct ShellInput {
 /// Run a shell command.
 #[derive(Debug)]
 pub struct ShellTool {
-    /// Program commands run with, from `[shell] program`.
+    /// Program commands run with, from `shell.program`.
     shell: String,
     description: String,
     env_scrub: Arc<[String]>,
@@ -138,7 +138,7 @@ fn shell_args(program: &str) -> &'static [&'static str] {
 }
 
 impl ShellTool {
-    /// A `shell` tool with the limits `[tools.shell]` sets, running
+    /// A `shell` tool with the limits `tools.shell` sets, running
     /// commands with [`DEFAULT_SHELL`] until [`Self::with_shell`].
     #[must_use]
     pub fn new(cfg: &kage_core::config::ShellToolConfig) -> Self {

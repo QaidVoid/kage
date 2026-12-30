@@ -13,7 +13,7 @@ pub(super) struct PluginTools {
     names: Vec<String>,
     displaced: HashMap<String, Arc<dyn Tool>>,
     renames: Vec<(String, String)>,
-    /// `[tools.<name>] description` values an override displaced, so a
+    /// `tools.<name>.description` values an override displaced, so a
     /// reload that stops overriding the tool puts them back.
     cleared: HashMap<String, String>,
 }
@@ -26,7 +26,7 @@ pub(super) enum ToolProblem {
     Taken(String),
     /// The tool to replace does not exist, so the plugin's tool is new.
     NothingToReplace(String),
-    /// `[tools.<name>] enabled = false` keeps the tool out.
+    /// `tools.<name>.enabled = false` keeps the tool out.
     Disabled(String),
 }
 
@@ -45,7 +45,7 @@ impl std::fmt::Display for ToolProblem {
             ),
             Self::Disabled(name) => write!(
                 f,
-                "A package replaces the tool `{name}`, but [tools.{name}] enabled = false keeps it \
+                "A package replaces the tool `{name}`, but tools.{name} enabled = false keeps it \
                  out."
             ),
         }
@@ -93,7 +93,7 @@ impl PluginTools {
             }
             self.add(tools, tool);
             // The plugin's description matches the code now running, so
-            // it replaces a `[tools.<name>] description` written for the
+            // it replaces a `tools.<name>.description` written for the
             // tool this override displaced. The displaced value is kept
             // so a reload without the override puts it back.
             if let Some(description) = tools.clear_description(&name) {
@@ -208,7 +208,7 @@ mod tests {
         assert!(tools.get("renamed").is_none());
     }
 
-    /// A tool disabled by `[tools.<name>]` is reported as disabled, not
+    /// A tool disabled by `tools.<name>` is reported as disabled, not
     /// as a name nothing ever registered.
     #[test]
     fn an_override_of_a_disabled_tool_is_reported_as_disabled() {

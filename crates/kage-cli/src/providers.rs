@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::{auth, chatgpt, state};
 
 /// A provider kage knows by id, and which config tables may name it.
-/// `kage providers` lists these, and `[providers]` validation reads
+/// `kage providers` lists these, and `providers` validation reads
 /// the same list, so what kage reports is what it accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct KnownProvider {
@@ -20,10 +20,10 @@ pub(crate) struct KnownProvider {
     /// custom provider's `kind` names them, `openai-responses`, or
     /// `acp`.
     pub(crate) api: &'static str,
-    /// Whether a `[providers.<id>]` override may target it.
+    /// Whether a `providers.overrides.<id>` override may target it.
     #[serde(rename = "override")]
     pub(crate) overridable: bool,
-    /// Whether a `[providers.custom.<id>]` may take the id, replacing
+    /// Whether a `providers.custom.<id>` may take the id, replacing
     /// the provider. Builtins refuse it.
     pub(crate) custom: bool,
 }
@@ -42,7 +42,7 @@ struct Builtin {
 
 /// Every builtin, the one list both [`known_providers`] and
 /// [`register_providers`] read. `acp` cannot be overridden: its
-/// configuration lives under `[acp.*]`.
+/// configuration lives under `acp.*`.
 const BUILTINS: &[Builtin] = &[
     Builtin {
         id: "acp",
@@ -143,7 +143,7 @@ fn write_list<W: Write>(out: &mut W, providers: &[KnownProvider], json: bool) ->
     Ok(())
 }
 
-/// Checks the `[providers]` cross-references serde cannot: custom ids
+/// Checks the `providers` cross-references serde cannot: custom ids
 /// that shadow a registered provider, overrides of unknown ones and bad
 /// model prices.
 ///
@@ -167,13 +167,13 @@ pub(crate) fn validate_providers(
 
 /// Build a registry holding every configured provider: builtins and
 /// catalog entries whose API key is reachable through either an env var
-/// (priority) or the saved auth store, with `[providers.<id>]`
+/// (priority) or the saved auth store, with `providers.overrides.<id>`
 /// overrides for transport and model metadata, plus every custom
-/// provider declared under `[providers.custom.*]`.
+/// provider declared under `providers.custom.*`.
 ///
 /// # Errors
 ///
-/// The user config does not load or fails `[providers]` validation.
+/// The user config does not load or fails `providers` validation.
 /// Callers stop rather than run against a subset of the declared
 /// providers.
 ///
@@ -210,7 +210,7 @@ pub(crate) fn build_provider_registry_with_log(
             kage_core::sync::lock(sink).log(
                 kage_plugin::LogLevel::Warn,
                 &format!(
-                    "[providers.custom.{id}] replaces the catalog provider `{id}` and its models"
+                    "providers.custom.{id} replaces the catalog provider `{id}` and its models"
                 ),
             );
         }
@@ -288,7 +288,7 @@ fn register_google(
 }
 
 /// Register the `acp` provider: `kage -m acp:<name>` drives an external
-/// ACP agent declared in `[acp.agents.*]`. It needs no key and always
+/// ACP agent declared in `acp.agents.*`. It needs no key and always
 /// registers. Every tool the agent asks permission for is denied.
 fn register_acp(
     config: &kage_core::config::Config,
@@ -535,7 +535,7 @@ pub(crate) fn compiled_default_base(id: &str) -> Option<&'static str> {
 }
 
 /// Register every custom provider declared under
-/// `[providers.custom.<id>]`. A provider with an explicitly empty
+/// `providers.custom.<id>`. A provider with an explicitly empty
 /// `api_key_env` needs no key at all (local gateways); any other
 /// missing key skips registration. A custom provider that reuses a
 /// catalog provider id replaces it. Returns the ids replaced that way.
@@ -624,7 +624,7 @@ fn is_catalog_provider(id: &str) -> bool {
 /// login never stands in for an `OpenAI` API key). Returns the API key
 /// string for [`auth::Credential::ApiKey`] entries and the access token
 /// for [`auth::Credential::Oauth`] entries. `env_var` defaults to
-/// [`auth::env_var_for`]'s name for the provider; `[providers.<id>]`
+/// [`auth::env_var_for`]'s name for the provider; `providers.overrides.<id>`
 /// `api_key_env` overrides can redirect the lookup.
 pub(crate) fn lookup_key_with_env(
     provider: &str,
@@ -659,7 +659,7 @@ pub(crate) const NO_CREDENTIALS_MESSAGE: &str = "kage: no provider credentials f
 
 /// Printed when no model was requested and none could be picked.
 pub(crate) const NO_MODEL_MESSAGE: &str =
-    "kage: no model configured. Set [provider] default_model or pass -m provider/model";
+    "kage: no model configured. Set provider.default_model or pass -m provider/model";
 
 /// Whether any provider other than the always-registered `acp` provider
 /// is available, meaning some credential or custom provider is wired up.
@@ -667,7 +667,7 @@ pub(crate) fn has_usable_provider(registry: &ProviderRegistry) -> bool {
     registry.ids().any(|id| id != "acp")
 }
 
-/// Pick a sensible default model. A configured `[provider] default_model`
+/// Pick a sensible default model. A configured `provider.default_model`
 /// that still resolves (its provider has credentials) wins; otherwise the
 /// last model the user successfully ran (when it still resolves), then
 /// [`fallback_model`]. Returns an empty string when nothing is wired up.
@@ -736,32 +736,25 @@ fn fallback_model(registry: &ProviderRegistry) -> String {
     String::new()
 }
 
-/// The `[provider] default_model` the user set explicitly, through
+/// The `provider.default_model` the user set explicitly, through
 /// `KAGE_PROVIDER__DEFAULT_MODEL` or the user config file. `None` when
 /// it was left at its default or the config does not load.
 pub(crate) fn configured_default_model() -> Option<String> {
     let explicit = std::env::var_os("KAGE_PROVIDER__DEFAULT_MODEL").is_some()
         || kage_core::config::Config::default_path()
-            .is_some_and(|path| config_sets_default_model(&path));
+            .and_then(|path| kage_core::config::files::UserFiles::read(&path).ok())
+            .is_some_and(|files| {
+                files
+                    .settings()
+                    .get("provider")
+                    .is_some_and(|provider| provider.get("default_model").is_some())
+            });
     if !explicit {
         return None;
     }
     kage_core::config::Config::load_default()
         .ok()
         .map(|config| kage_core::canonical_model(&config.provider.default_model))
-}
-
-/// Whether the TOML file at `path` sets `[provider] default_model`.
-fn config_sets_default_model(path: &std::path::Path) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .is_some_and(|table| {
-            table
-                .get("provider")
-                .and_then(toml::Value::as_table)
-                .is_some_and(|provider| provider.contains_key("default_model"))
-        })
 }
 
 #[cfg(test)]
@@ -826,9 +819,9 @@ mod tests {
         assert!(events.iter().all(Result::is_ok), "{events:?}");
     }
 
-    /// Whether `[providers]` validation accepts `toml`.
+    /// Whether `providers` validation accepts `toml`.
     fn accepts(toml: &str) -> bool {
-        let config: kage_core::config::Config = toml::from_str(toml).unwrap();
+        let config = kage_core::config::Config::parse(toml).unwrap();
         validate_providers(&config.providers).is_ok()
     }
 
@@ -836,8 +829,8 @@ mod tests {
     /// its id, so only the id decides whether it is accepted.
     fn custom_table(id: &str) -> String {
         format!(
-            "[providers.custom.{id}]\nbase_url = \"http://127.0.0.1:1/v1\"\n\n\
-             [[providers.custom.{id}.models]]\nid = \"m\"\nname = \"m\"\n"
+            "providers.custom.\"{id}\" = {{ base_url = \"http://127.0.0.1:1/v1\", \
+             models = [{{ id = \"m\", name = \"m\" }}] }}"
         )
     }
 
@@ -847,7 +840,7 @@ mod tests {
     #[test]
     fn an_unlisted_id_takes_only_a_custom_table() {
         assert!(known_providers().iter().all(|p| p.id != "unlisted-gw"));
-        assert!(!accepts("[providers.unlisted-gw]\n"));
+        assert!(!accepts("providers.overrides.\"unlisted-gw\" = {}\n"));
         assert!(accepts(&custom_table("unlisted-gw")));
     }
 
@@ -922,13 +915,10 @@ mod tests {
     #[test]
     fn a_chatgpt_login_routes_openai_through_the_backend() {
         let (addr, server) = capture_one();
-        let config: kage_core::config::Config = toml::from_str(&format!(
+        let config = kage_core::config::Config::parse(&format!(
             r#"
-            [providers.openai]
-            base_url = "http://{addr}/backend-api/codex"
-            [[providers.openai.models]]
-            id = "gpt-5.2"
-            context = 123456
+            providers.overrides.openai.base_url = "http://{addr}/backend-api/codex"
+            providers.overrides.openai.models = [{{ id = "gpt-5.2", context = 123456 }}]
             "#
         ))
         .unwrap();
@@ -968,13 +958,11 @@ mod tests {
     #[test]
     fn configured_backend_header_replaces_the_chatgpt_one_case_insensitively() {
         let (addr, server) = capture_one();
-        let config: kage_core::config::Config = toml::from_str(&format!(
+        let config = kage_core::config::Config::parse(&format!(
             r#"
-            [providers.openai]
-            base_url = "http://{addr}/backend-api/codex"
-            headers = {{ "OpenAI-Beta" = "custom" }}
-            [[providers.openai.models]]
-            id = "gpt-5.2"
+            providers.overrides.openai.base_url = "http://{addr}/backend-api/codex"
+            providers.overrides.openai.headers."OpenAI-Beta" = "custom"
+            providers.overrides.openai.models = [{{ id = "gpt-5.2" }}]
             "#
         ))
         .unwrap();
@@ -998,10 +986,9 @@ mod tests {
     #[test]
     fn an_exported_key_wins_over_a_chatgpt_login() {
         let (addr, server) = capture_one();
-        let config: kage_core::config::Config = toml::from_str(&format!(
+        let config = kage_core::config::Config::parse(&format!(
             r#"
-            [providers.openai]
-            base_url = "http://{addr}/v1"
+            providers.overrides.openai.base_url = "http://{addr}/v1"
             "#
         ))
         .unwrap();
@@ -1047,13 +1034,7 @@ mod tests {
         };
         let overrides: kage_core::config::BuiltinProviderOverride = toml::from_str(
             r#"
-            [[models]]
-            id = "plan-model"
-            max_output = 30000
-            [[models]]
-            id = "not-in-the-catalog"
-            context = 64000
-            efforts = ["low", "high"]
+            models = [{ id = "plan-model", max_output = 30000 }, { id = "not-in-the-catalog", context = 64000, efforts = ["low", "high"] }]
             "#,
         )
         .unwrap();
@@ -1111,16 +1092,7 @@ mod tests {
         };
         let overrides: kage_core::config::BuiltinProviderOverride = toml::from_str(
             r#"
-            [[models]]
-            id = "m"
-            name = "Overridden"
-            context = 300000
-            max_output = 40000
-            efforts = ["low", "high"]
-            input = ["text", "image"]
-            produces = ["text", "audio"]
-            interleaved = "reasoning_details"
-            cost = { input = 1.5, output = 3.0 }
+            models = [{ id = "m", name = "Overridden", context = 300000, max_output = 40000, efforts = ["low", "high"], input = ["text", "image"], produces = ["text", "audio"], interleaved = "reasoning_details", cost = { input = 1.5, output = 3.0 } }]
             "#,
         )
         .unwrap();
@@ -1143,7 +1115,7 @@ mod tests {
         assert_eq!(model.cost, overrides.models[0].cost);
 
         let disabled: kage_core::config::BuiltinProviderOverride =
-            toml::from_str("[[models]]\nid = \"m\"\nreasoning = false\n").unwrap();
+            toml::from_str("models = [{ id = \"m\", reasoning = false }]\n").unwrap();
         let models = models_with_overrides("openai", models, Some(&disabled));
         assert_eq!(models[0].reasoning, Reasoning::None);
     }
@@ -1155,14 +1127,11 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = serve_one(listener, b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: [DONE]\n\n");
-        let config: kage_core::config::Config = toml::from_str(&format!(
+        let config = kage_core::config::Config::parse(&format!(
             r#"
-            [providers.deepseek]
-            base_url = "http://{addr}/v1"
-            api_key_env = ""
-            [[providers.deepseek.models]]
-            id = "deepseek-v4-pro"
-            interleaved = "reasoning_details"
+            providers.overrides.deepseek.base_url = "http://{addr}/v1"
+            providers.overrides.deepseek.api_key_env = ""
+            providers.overrides.deepseek.models = [{{ id = "deepseek-v4-pro", interleaved = "reasoning_details" }}]
             "#,
         ))
         .unwrap();
@@ -1240,16 +1209,15 @@ mod tests {
         ] {
             let catalog = kage_provider::catalog::provider(id).unwrap();
             let original = catalog.models.first().unwrap();
-            let config: kage_core::config::Config = toml::from_str(&format!(
+            let config = kage_core::config::Config::parse(&format!(
                 r#"
-                [providers.{id}]
-                api_key_env = ""
-                [[providers.{id}.models]]
-                id = "{model}"
-                context = 123456
-                [[providers.{id}.models]]
-                id = "new-upstream-model"
-                context = 64000
+                providers.overrides."{id}" = {{
+                    api_key_env = ""
+                    models = [
+                        {{ id = "{model}", context = 123456 }}
+                        {{ id = "new-upstream-model", context = 64000 }}
+                    ]
+                }}
                 "#,
                 model = original.id,
             ))
@@ -1320,23 +1288,16 @@ mod tests {
 
     #[test]
     fn custom_anthropic_and_gemini_providers_register_under_their_own_ids() {
-        let config: kage_core::config::Config = toml::from_str(
+        let config = kage_core::config::Config::parse(
             r#"
-            [providers.custom.zhipu-anthropic]
-            kind = "anthropic"
-            base_url = "http://127.0.0.1:1/anthropic"
-            api_key_env = ""
-            [[providers.custom.zhipu-anthropic.models]]
-            id = "glm-5.3"
-            name = "GLM-5.3"
-
-            [providers.custom.my-gemini]
-            kind = "gemini"
-            base_url = "http://127.0.0.1:1/gemini"
-            api_key_env = ""
-            [[providers.custom.my-gemini.models]]
-            id = "g-1"
-            name = "G 1"
+            providers.custom."zhipu-anthropic".kind = "anthropic"
+            providers.custom."zhipu-anthropic".base_url = "http://127.0.0.1:1/anthropic"
+            providers.custom."zhipu-anthropic".api_key_env = ""
+            providers.custom."zhipu-anthropic".models = [{ id = "glm-5.3", name = "GLM-5.3" }]
+            providers.custom."my-gemini".kind = "gemini"
+            providers.custom."my-gemini".base_url = "http://127.0.0.1:1/gemini"
+            providers.custom."my-gemini".api_key_env = ""
+            providers.custom."my-gemini".models = [{ id = "g-1", name = "G 1" }]
             "#,
         )
         .unwrap();
@@ -1379,12 +1340,11 @@ mod tests {
             .unwrap();
             String::from_utf8(raw).unwrap()
         });
-        let config: kage_core::config::Config = toml::from_str(&format!(
+        let config = kage_core::config::Config::parse(&format!(
             r#"
-            [providers.zhipuai-coding-plan]
-            base_url = "http://{addr}/api/coding/paas/v4"
-            api_key_env = ""
-            headers = {{ X-Team = "kage-test" }}
+            providers.overrides."zhipuai-coding-plan".base_url = "http://{addr}/api/coding/paas/v4"
+            providers.overrides."zhipuai-coding-plan".api_key_env = ""
+            providers.overrides."zhipuai-coding-plan".headers."X-Team" = "kage-test"
             "#
         ))
         .unwrap();
@@ -1479,11 +1439,10 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = serve_one(listener, b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: [DONE]\n\n");
-        let config: kage_core::config::Config = toml::from_str(&format!(
+        let config = kage_core::config::Config::parse(&format!(
             r#"
-            [providers.commandcode]
-            base_url = "http://{addr}/provider/v1"
-            api_key_env = ""
+            providers.overrides.commandcode.base_url = "http://{addr}/provider/v1"
+            providers.overrides.commandcode.api_key_env = ""
             "#
         ))
         .unwrap();
@@ -1511,11 +1470,10 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = serve_one(listener, CLAUDE_SSE);
-        let config: kage_core::config::Config = toml::from_str(&format!(
+        let config = kage_core::config::Config::parse(&format!(
             r#"
-            [providers.commandcode-claude]
-            base_url = "http://{addr}/provider"
-            api_key_env = ""
+            providers.overrides."commandcode-claude".base_url = "http://{addr}/provider"
+            providers.overrides."commandcode-claude".api_key_env = ""
             "#
         ))
         .unwrap();
@@ -1551,11 +1509,10 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = serve_one(listener, CLAUDE_SSE);
-        let config: kage_core::config::Config = toml::from_str(&format!(
+        let config = kage_core::config::Config::parse(&format!(
             r#"
-            [providers.kenari-claude]
-            base_url = "http://{addr}"
-            api_key_env = ""
+            providers.overrides."kenari-claude".base_url = "http://{addr}"
+            providers.overrides."kenari-claude".api_key_env = ""
             "#
         ))
         .unwrap();
@@ -1620,16 +1577,12 @@ mod tests {
 
     #[test]
     fn custom_provider_reusing_a_catalog_id_offers_its_own_models() {
-        let config: kage_core::config::Config = toml::from_str(
+        let config = kage_core::config::Config::parse(
             r#"
-            [providers.custom.deepseek]
-            base_url = "http://127.0.0.1:1/v1"
-            api_key_env = ""
-            display_name = "My DeepSeek"
-            [[providers.custom.deepseek.models]]
-            id = "ds-local"
-            name = "DS Local"
-            context = 4096
+            providers.custom.deepseek.base_url = "http://127.0.0.1:1/v1"
+            providers.custom.deepseek.api_key_env = ""
+            providers.custom.deepseek.display_name = "My DeepSeek"
+            providers.custom.deepseek.models = [{ id = "ds-local", name = "DS Local", context = 4096 }]
             "#,
         )
         .unwrap();
@@ -1664,18 +1617,11 @@ mod tests {
         let priced = kage_provider::catalog::provider("deepseek")
             .and_then(|p| p.models.iter().find(|m| m.cost.is_some()))
             .expect("catalog prices a deepseek model");
-        let config: kage_core::config::Config = toml::from_str(&format!(
+        let config = kage_core::config::Config::parse(&format!(
             r#"
-            [providers.custom.deepseek]
-            base_url = "http://127.0.0.1:1/v1"
-            api_key_env = ""
-            [[providers.custom.deepseek.models]]
-            id = "{id}"
-            name = "Unpriced"
-            [[providers.custom.deepseek.models]]
-            id = "ds-priced"
-            name = "Priced"
-            cost = {{ input = 0.27, output = 1.10, cache_read = 0.07 }}
+            providers.custom.deepseek.base_url = "http://127.0.0.1:1/v1"
+            providers.custom.deepseek.api_key_env = ""
+            providers.custom.deepseek.models = [{{ id = "{id}", name = "Unpriced" }}, {{ id = "ds-priced", name = "Priced", cost = {{ input = 0.27, output = 1.1, cache_read = 0.07 }} }}]
             "#,
             id = priced.id,
         ))
@@ -1796,16 +1742,5 @@ mod tests {
         let mut registry = compat_registry(&["deepseek", "groq", "xai"]);
         registry.register(stub("google", &[]));
         assert!(fallback_model(&registry).starts_with("google/"));
-    }
-
-    #[test]
-    fn detects_explicit_default_model_key() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "[provider]\ndefault_model = \"openai/gpt-4o\"\n").unwrap();
-        assert!(config_sets_default_model(&path));
-        std::fs::write(&path, "[ui]\ntheme = \"dark\"\n[provider]\n").unwrap();
-        assert!(!config_sets_default_model(&path));
-        assert!(!config_sets_default_model(&dir.path().join("missing.toml")));
     }
 }

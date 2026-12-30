@@ -63,7 +63,7 @@ fn ctrl_q_yields_only_to_a_user_owned_mapping() {
     lock(&shared).set(
         kage_core::keymap::Mode::Global,
         lhs,
-        mapping(kage_core::keymap::OWNER_TOML),
+        mapping(kage_core::keymap::OWNER_CONFIG),
     );
     assert_eq!(app.handle_key(ctrl('q')), None);
 }
@@ -109,7 +109,7 @@ fn keybindings_command_lists_the_table_per_mode_with_owners() {
         "ctrl+t",
         ":theme set kage-dawn",
         "action:BeginCommand",
-        "config.toml",
+        "kage.config.stav",
         "b: vim normal mode, conversation pane",
         "action:Scroll(10)",
         "action:OpenModelPicker",

@@ -135,7 +135,7 @@ fn filter_table(
         .collect()
 }
 
-/// The dotted form of a key path, as [`super::toml_lines`] spells it.
+/// The dotted form of a key path, as [`crate::config::files`] spells it.
 fn join_dotted(prefix: &[String]) -> String {
     prefix.join(".")
 }
@@ -146,6 +146,7 @@ fn child_kind(kind: &str, key: &str) -> Option<&'static str> {
     match (kind, key) {
         ("permissions", "tools") => Some("rules"),
         ("permissions", "mcp")
+        | ("keybindings", "bindings")
         | ("tools", "rename")
         | ("agent" | "server", "env")
         | ("server" | "builtin" | "custom" | "media" | "speech", "headers") => Some("strings"),
@@ -158,7 +159,7 @@ fn child_kind(kind: &str, key: &str) -> Option<&'static str> {
         ("providers", "custom") => Some("custom_map"),
         ("custom_map", _) => Some("custom"),
         ("providers", _) => Some("builtin"),
-        ("plugins", "config") => Some("settings"),
+        ("plugins", "capabilities") => Some("grants"),
         ("trust", "parts") => Some("parts"),
         ("model", "cost") => Some("cost"),
         _ => None,
@@ -230,6 +231,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         ("loop", "compaction_threshold")
         | ("cost", "input" | "output" | "cache_read" | "cache_write") => value.is_number(),
         ("plugins", "enabled" | "disabled")
+        | ("grants", _)
         | ("shell", "scrub_env")
         | ("trust", "paths")
         | ("permissions", "extra_dirs")
@@ -237,11 +239,11 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("agent" | "server", "args")
         | ("server", "disabled_tools")
         | ("model", "efforts" | "input" | "produces") => strings(value),
-        ("plugins", "config") => table("settings", value),
-        ("settings", _) => true,
+        ("plugins", "capabilities") => table("grants", value),
         ("permissions", "tools") => table("rules", value),
         ("rules", _) => table("rule", value),
         ("permissions", "mcp")
+        | ("keybindings", "bindings")
         | ("tools", "rename")
         | ("agent" | "server", "env")
         | ("server" | "builtin" | "custom" | "media" | "speech", "headers") => {

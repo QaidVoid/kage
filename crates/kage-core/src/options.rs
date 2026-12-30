@@ -58,8 +58,8 @@ pub enum OptionKind {
 pub struct OptionDef {
     /// Name in the option table.
     pub name: &'static str,
-    /// Dotted path of the matching `config.toml` key.
-    pub toml: &'static str,
+    /// Dotted path of the matching `kage.config.stav` key.
+    pub path: &'static str,
     /// Type, bounds and default.
     pub kind: OptionKind,
     /// One-line description.
@@ -85,14 +85,14 @@ const AGENT_THINKING_LEVELS: &[&str] = &[
 pub const OPTIONS: &[OptionDef] = &[
     OptionDef {
         name: "theme",
-        toml: "ui.theme",
+        path: "ui.theme",
         kind: OptionKind::Str { default: "default" },
         doc: "Color theme, bundled or from the themes directory; `default` follows the terminal background.",
         live: true,
     },
     OptionDef {
         name: "theme_dark",
-        toml: "ui.theme_dark",
+        path: "ui.theme_dark",
         kind: OptionKind::Str {
             default: "kage-shadow",
         },
@@ -101,7 +101,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "theme_light",
-        toml: "ui.theme_light",
+        path: "ui.theme_light",
         kind: OptionKind::Str {
             default: "kage-dawn",
         },
@@ -110,14 +110,14 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "mouse",
-        toml: "ui.mouse",
+        path: "ui.mouse",
         kind: OptionKind::Bool { default: true },
         doc: "Capture mouse events.",
         live: true,
     },
     OptionDef {
         name: "editor",
-        toml: "ui.editor",
+        path: "ui.editor",
         kind: OptionKind::Choice {
             values: &["vim", "modeless"],
             default: "modeless",
@@ -127,7 +127,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "input_min_lines",
-        toml: "ui.input_min_lines",
+        path: "ui.input_min_lines",
         kind: OptionKind::Int {
             min: 1,
             max: 64,
@@ -138,7 +138,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "input_max_lines",
-        toml: "ui.input_max_lines",
+        path: "ui.input_max_lines",
         kind: OptionKind::Int {
             min: 1,
             max: 64,
@@ -149,7 +149,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "transcript_on_exit",
-        toml: "ui.transcript_on_exit",
+        path: "ui.transcript_on_exit",
         kind: OptionKind::Choice {
             values: &["full", "last", "none"],
             default: "full",
@@ -159,7 +159,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "toast_position",
-        toml: "ui.toast_position",
+        path: "ui.toast_position",
         kind: OptionKind::Choice {
             values: &["top-left", "top-right", "bottom-left", "bottom-right"],
             default: "bottom-right",
@@ -169,7 +169,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "thinking_level",
-        toml: "ui.thinking_level",
+        path: "ui.thinking_level",
         kind: OptionKind::Choice {
             values: THINKING_LEVELS,
             default: "",
@@ -179,14 +179,14 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "compaction_threshold",
-        toml: "loop.compaction_threshold",
+        path: "loop.compaction_threshold",
         kind: OptionKind::Fraction { default: 0.8 },
         doc: "Fraction of the context window that triggers automatic compaction. The reply reserve can trigger it earlier. 0 disables all automatic compaction, including the reserve trigger.",
         live: false,
     },
     OptionDef {
         name: "compaction_reserve_tokens",
-        toml: "loop.compaction_reserve_tokens",
+        path: "loop.compaction_reserve_tokens",
         kind: OptionKind::Int {
             min: 0,
             max: u32::MAX as i64,
@@ -197,7 +197,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "max_provider_retries",
-        toml: "loop.max_provider_retries",
+        path: "loop.max_provider_retries",
         kind: OptionKind::Int {
             min: 0,
             max: 10,
@@ -208,14 +208,14 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "leader",
-        toml: "keybindings.leader",
+        path: "keybindings.leader",
         kind: OptionKind::Key { default: "\\" },
         doc: "The key `<leader>` expands to when a mapping is set.",
         live: true,
     },
     OptionDef {
         name: "timeoutlen",
-        toml: "keybindings.timeoutlen",
+        path: "keybindings.timeoutlen",
         kind: OptionKind::Int {
             min: 0,
             max: 5000,
@@ -226,7 +226,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "agent_max_depth",
-        toml: "agents.max_depth",
+        path: "agents.max_depth",
         kind: OptionKind::Int {
             min: 0,
             max: 3,
@@ -237,7 +237,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "agent_max_running",
-        toml: "agents.max_running",
+        path: "agents.max_running",
         kind: OptionKind::Int {
             min: 1,
             max: 16,
@@ -248,7 +248,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "swarm_max_items",
-        toml: "agents.swarm_max_items",
+        path: "agents.swarm_max_items",
         kind: OptionKind::Int {
             min: 2,
             max: 128,
@@ -259,7 +259,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "swarm_timeout_ms",
-        toml: "agents.swarm_timeout_ms",
+        path: "agents.swarm_timeout_ms",
         kind: OptionKind::Int {
             min: 1000,
             max: 86_400_000,
@@ -270,14 +270,14 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "agent_model",
-        toml: "agents.model",
+        path: "agents.model",
         kind: OptionKind::Str { default: "inherit" },
         doc: "Model agents run, as provider/model, when neither the call nor the agent's definition names one. `inherit` uses the parent's current model.",
         live: false,
     },
     OptionDef {
         name: "agent_thinking",
-        toml: "agents.thinking",
+        path: "agents.thinking",
         kind: OptionKind::Choice {
             values: AGENT_THINKING_LEVELS,
             default: "inherit",
@@ -287,7 +287,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "agent_max_turns",
-        toml: "agents.max_turns",
+        path: "agents.max_turns",
         kind: OptionKind::Int {
             min: 0,
             max: 10_000,
@@ -298,7 +298,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "agent_timeout",
-        toml: "agents.timeout",
+        path: "agents.timeout",
         kind: OptionKind::Int {
             min: 0,
             max: 86_400,
@@ -309,7 +309,7 @@ pub const OPTIONS: &[OptionDef] = &[
     },
     OptionDef {
         name: "agent_budget",
-        toml: "agents.budget",
+        path: "agents.budget",
         kind: OptionKind::Int {
             min: 0,
             max: 1_000_000_000,
@@ -493,8 +493,8 @@ pub fn option_from_json(value: &serde_json::Value) -> Option<OptionValue> {
 pub enum OptionSource {
     /// The registry default.
     Default,
-    /// `config.toml` or a `KAGE_` environment variable.
-    Toml,
+    /// `kage.config.stav` or a `KAGE_` environment variable.
+    File,
     /// The TUI: a command or the settings dialog.
     Runtime,
     /// The typed settings surface: a checked composition, package
@@ -508,7 +508,7 @@ impl OptionSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
-            Self::Toml => "toml",
+            Self::File => "file",
             Self::Runtime => "runtime",
             Self::Typed => "typed",
         }
@@ -551,7 +551,7 @@ impl Default for OptionStore {
 
 impl OptionStore {
     /// Seed a store from a loaded config. Values that differ from the
-    /// default get source [`OptionSource::Toml`]. An invalid value
+    /// default get source [`OptionSource::File`]. An invalid value
     /// keeps the default and is returned as an error. Nothing is
     /// queued.
     #[must_use]
@@ -566,7 +566,7 @@ impl OptionStore {
                 continue;
             }
             match def.validate(value) {
-                Ok(value) => *slot = (value, OptionSource::Toml),
+                Ok(value) => *slot = (value, OptionSource::File),
                 Err(err) => errors.push(err),
             }
         }
@@ -674,7 +674,7 @@ pub fn save_options(
 ) -> crate::Result<()> {
     let edits: Vec<(Vec<&str>, OptionValue)> = edits
         .iter()
-        .map(|(def, value)| (def.toml.split('.').collect(), value.clone()))
+        .map(|(def, value)| (def.path.split('.').collect(), value.clone()))
         .collect();
     Config::save_keys(path, &edits)
 }
@@ -768,8 +768,8 @@ mod tests {
         let _globals = process_globals();
         let mut out = None;
         figment::Jail::expect_with(|jail| {
-            jail.create_file("config.toml", toml)?;
-            out = Some(Config::load(jail.directory().join("config.toml").as_path()).unwrap());
+            jail.create_file("kage.config.stav", toml)?;
+            out = Some(Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap());
             Ok(())
         });
         out.unwrap()
@@ -793,25 +793,25 @@ mod tests {
     }
 
     #[test]
-    fn toml_paths_exist_in_serialized_config() {
+    fn paths_exist_in_serialized_config() {
         let mut cfg = Config::default();
         cfg.ui.thinking_level = Some("high".to_owned());
         cfg.ui.theme_dark = Some("kimi-dark".to_owned());
         cfg.ui.theme_light = Some("kimi-light".to_owned());
         cfg.keybindings.leader = ",".to_owned();
         cfg.keybindings.timeoutlen = 300;
-        let value = toml::Value::try_from(&cfg).unwrap();
+        let value = serde_json::to_value(&cfg).unwrap();
         for def in OPTIONS {
             let found = def
-                .toml
+                .path
                 .split('.')
                 .try_fold(&value, |node, part| node.get(part));
-            assert!(found.is_some(), "`{}` is not in Config", def.toml);
+            assert!(found.is_some(), "`{}` is not in Config", def.path);
         }
     }
 
     #[test]
-    fn toml_values_seed_the_store_with_source_toml() {
+    fn file_values_seed_the_store() {
         for (name, literal, expected) in [
             (
                 "theme",
@@ -862,18 +862,17 @@ mod tests {
             ("agent_budget", "2000000", OptionValue::Int(2_000_000)),
         ] {
             let def = find(name).unwrap();
-            let (table, key) = def.toml.rsplit_once('.').unwrap();
-            let cfg = load(&format!("[{table}]\n{key} = {literal}\n"));
+            let cfg = load(&format!("{} = {literal}\n", def.path));
             let (store, errors) = OptionStore::from_config(&cfg);
             assert!(errors.is_empty(), "{errors:?}");
             assert_eq!(store.get(name), Some(&expected), "{name}");
-            assert_eq!(store.source(name), Some(OptionSource::Toml), "{name}");
+            assert_eq!(store.source(name), Some(OptionSource::File), "{name}");
         }
     }
 
     #[test]
     fn unset_theme_variants_read_the_kage_palettes() {
-        let (mut store, errors) = OptionStore::from_config(&load("[ui]\ntheme = \"kage-dawn\"\n"));
+        let (mut store, errors) = OptionStore::from_config(&load("ui.theme = \"kage-dawn\"\n"));
         assert!(errors.is_empty(), "{errors:?}");
         for (name, theme) in [("theme_dark", "kage-shadow"), ("theme_light", "kage-dawn")] {
             assert_eq!(store.get(name), Some(&OptionValue::Str(theme.into())));
@@ -887,25 +886,25 @@ mod tests {
     }
 
     #[test]
-    fn env_override_wins_over_toml() {
+    fn env_override_wins_over_the_file() {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {
-            jail.create_file("config.toml", "[ui]\ntheme = \"tokyo-night\"\n")?;
+            jail.create_file("kage.config.stav", "ui.theme = \"tokyo-night\"\n")?;
             jail.set_env("KAGE_UI__THEME", "catppuccin-mocha");
-            let cfg = Config::load(jail.directory().join("config.toml").as_path()).unwrap();
+            let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             let (store, _) = OptionStore::from_config(&cfg);
             assert_eq!(
                 store.get("theme"),
                 Some(&OptionValue::Str("catppuccin-mocha".into()))
             );
-            assert_eq!(store.source("theme"), Some(OptionSource::Toml));
+            assert_eq!(store.source("theme"), Some(OptionSource::File));
             Ok(())
         });
     }
 
     #[test]
-    fn invalid_toml_value_keeps_default_and_reports() {
-        let cfg = load("[ui]\ninput_max_lines = 100\nthinking_level = \"huge\"\n");
+    fn invalid_file_value_keeps_default_and_reports() {
+        let cfg = load("ui.input_max_lines = 100\nui.thinking_level = \"huge\"\n");
         let (store, errors) = OptionStore::from_config(&cfg);
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(store.get("input_max_lines"), Some(&OptionValue::Int(8)));
@@ -1078,7 +1077,7 @@ mod tests {
     #[test]
     fn compaction_reserve_validates_u32_bounds_and_is_not_live() {
         let def = find("compaction_reserve_tokens").unwrap();
-        assert_eq!(def.toml, "loop.compaction_reserve_tokens");
+        assert_eq!(def.path, "loop.compaction_reserve_tokens");
         assert!(!def.live);
         let mut store = OptionStore::default();
         assert_eq!(store.get(def.name), Some(&OptionValue::Int(50_000)));
@@ -1088,11 +1087,11 @@ mod tests {
                 .unwrap();
             assert_eq!(change.new, OptionValue::Int(reserve));
             assert_eq!(store.get(def.name), Some(&OptionValue::Int(reserve)));
-            let cfg = load(&format!("[loop]\ncompaction_reserve_tokens = {reserve}\n"));
+            let cfg = load(&format!("loop.compaction_reserve_tokens = {reserve}\n"));
             let (store, errors) = OptionStore::from_config(&cfg);
             assert!(errors.is_empty(), "{errors:?}");
             assert_eq!(store.get(def.name), Some(&OptionValue::Int(reserve)));
-            assert_eq!(store.source(def.name), Some(OptionSource::Toml));
+            assert_eq!(store.source(def.name), Some(OptionSource::File));
         }
         for reserve in [-1, i64::from(u32::MAX) + 1] {
             assert!(
@@ -1134,7 +1133,7 @@ mod tests {
                 );
             }
         }
-        let cfg = load("[agents]\nmax_depth = 5\nmax_running = 0\n");
+        let cfg = load("agents.max_depth = 5\nagents.max_running = 0\n");
         let (store, errors) = OptionStore::from_config(&cfg);
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(store.get("agent_max_depth"), Some(&OptionValue::Int(1)));
@@ -1175,7 +1174,7 @@ mod tests {
 
     #[test]
     fn toast_position_defaults_to_bottom_right() {
-        let cfg = load("[ui]\n");
+        let cfg = load("ui = {}\n");
         assert_eq!(cfg.ui.toast_position, "bottom-right");
         let (store, errors) = OptionStore::from_config(&cfg);
         assert!(errors.is_empty(), "{errors:?}");
@@ -1189,19 +1188,19 @@ mod tests {
     #[test]
     fn toast_position_accepts_all_four_corners_from_config_and_live_sets() {
         let def = find("toast_position").unwrap();
-        assert_eq!(def.toml, "ui.toast_position");
+        assert_eq!(def.path, "ui.toast_position");
         assert!(def.live);
         let mut runtime = OptionStore::default();
         for corner in ["top-left", "top-right", "bottom-left", "bottom-right"] {
             let value = OptionValue::Str(corner.into());
-            let cfg = load(&format!("[ui]\ntoast_position = \"{corner}\"\n"));
+            let cfg = load(&format!("ui.toast_position = \"{corner}\"\n"));
             let (mut store, errors) = OptionStore::from_config(&cfg);
             assert!(errors.is_empty(), "{errors:?}");
             assert_eq!(store.get(def.name), Some(&value));
             let source = if corner == "bottom-right" {
                 OptionSource::Default
             } else {
-                OptionSource::Toml
+                OptionSource::File
             };
             assert_eq!(store.source(def.name), Some(source));
             assert!(store.take_changes().is_empty());
@@ -1218,7 +1217,7 @@ mod tests {
     #[test]
     fn invalid_toast_position_reports_and_keeps_default_source() {
         for invalid in ["center", "TOP-RIGHT", ""] {
-            let cfg = load(&format!("[ui]\ntoast_position = \"{invalid}\"\n"));
+            let cfg = load(&format!("ui.toast_position = \"{invalid}\"\n"));
             assert_eq!(cfg.ui.toast_position, invalid);
             let (mut store, errors) = OptionStore::from_config(&cfg);
             assert_eq!(errors.len(), 1, "{errors:?}");
@@ -1335,10 +1334,11 @@ mod tests {
     }
 
     #[test]
-    fn save_options_writes_each_option_at_its_toml_path() {
+    fn saved_options_load_again() {
+        let _globals = process_globals();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "# mine\n[ui]\nmouse = true\n").unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(&path, "ui.mouse = true\n").unwrap();
         save_options(
             &path,
             &[
@@ -1351,18 +1351,14 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "# mine\n[ui]\nmouse = false\ntoast_position = \"top-left\"\n\n[agents]\nmax_depth = 2\n"
-        );
-        let cfg = load(&std::fs::read_to_string(&path).unwrap());
+        let cfg = Config::load_raw(&path).unwrap();
         let (store, errors) = OptionStore::from_config(&cfg);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(
             store.get("toast_position"),
             Some(&OptionValue::Str("top-left".into()))
         );
-        assert_eq!(store.source("toast_position"), Some(OptionSource::Toml));
+        assert_eq!(store.source("toast_position"), Some(OptionSource::File));
     }
 
     #[test]

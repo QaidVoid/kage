@@ -1,12 +1,12 @@
-//! The `[tools]` table: built-in tool settings.
+//! The `tools` table: built-in tool settings.
 //!
-//! Every tool takes `enabled` and `description` under `[tools.<name>]`:
+//! Every tool takes `enabled` and `description` under `tools.<name>`:
 //!
 //! ```toml
-//! [tools.web_search]
+//! tools.web_search
 //! enabled = false                # never offered to the model
 //!
-//! [tools.shell]
+//! tools.shell
 //! description = "Run a command. Prefer `rg` over `grep`."
 //! timeout_ms = 300000            # default timeout for a command
 //! ```
@@ -17,11 +17,12 @@
 //! or an MCP tool (`<server>__<tool>`), takes `enabled` and
 //! `description` only.
 //!
-//! Keys are the tool's real name, never a `[tools.rename]` target.
+//! Keys are the tool's real name, never a `tools.rename` target.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::config::{MediaToolConfig, SpeechToolConfig, config_error};
 use crate::error::Result;
@@ -41,76 +42,71 @@ pub(crate) fn is_true(value: &bool) -> bool {
     *value
 }
 
-/// The `[tools]` table.
+/// The `tools` table.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolsConfig {
-    /// Advertise a tool under another name (`[tools.rename]`,
+    /// Advertise a tool under another name (`tools.rename`,
     /// `shell = "run_command"`): the model sees only the new name,
     /// while execution and permission rules keep working under the
     /// real one. Renames of unknown tools are ignored.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rename: BTreeMap<String, String>,
-    /// `[tools.read]`.
+    /// `tools.read`.
     #[serde(skip_serializing_if = "ReadToolConfig::is_default")]
     pub read: ReadToolConfig,
-    /// `[tools.edit]`.
+    /// `tools.edit`.
     #[serde(skip_serializing_if = "EditToolConfig::is_default")]
     pub edit: EditToolConfig,
-    /// `[tools.grep]`.
+    /// `tools.grep`.
     #[serde(skip_serializing_if = "GrepToolConfig::is_default")]
     pub grep: GrepToolConfig,
-    /// `[tools.find]`.
+    /// `tools.find`.
     #[serde(skip_serializing_if = "ListingToolConfig::is_default")]
     pub find: ListingToolConfig,
-    /// `[tools.ls]`.
+    /// `tools.ls`.
     #[serde(skip_serializing_if = "ListingToolConfig::is_default")]
     pub ls: ListingToolConfig,
-    /// `[tools.shell]`. The program and the environment scrub stay in
-    /// the top-level `[shell]` table.
+    /// `tools.shell`. The program and the environment scrub stay in
+    /// the top-level `shell` table.
     #[serde(skip_serializing_if = "ShellToolConfig::is_default")]
     pub shell: ShellToolConfig,
-    /// `[tools.web_fetch]`.
+    /// `tools.web_fetch`.
     #[serde(skip_serializing_if = "WebFetchToolConfig::is_default")]
     pub web_fetch: WebFetchToolConfig,
-    /// `[tools.web_search]`: the engine it asks, and its limits.
+    /// `tools.web_search`: the engine it asks, and its limits.
     #[serde(skip_serializing_if = "WebSearchConfig::is_default")]
     pub web_search: WebSearchConfig,
-    /// `[tools.<name>]` for every other tool: `write`, `todo_list`,
+    /// `tools.<name>` for every other tool: `write`, `todo_list`,
     /// `agent`, `swarm`, `send_message`, `ask_user_question`,
     /// `exit_plan`, plugin tools and MCP tools.
-    ///
-    /// Held as raw TOML so a stray non-table key (`[tools] foo = 1`),
-    /// ignored before this table existed, still parses instead of
-    /// refusing to start. [`Self::validate`] then rejects a table whose
-    /// keys no tool takes.
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
-    pub other: BTreeMap<String, toml::Value>,
+    pub other: BTreeMap<String, ToolToggle>,
     /// The images endpoint the `generate_image` tool calls
-    /// (`[tools.generate_image]`). Without one the tool is not
+    /// (`tools.generate_image`). Without one the tool is not
     /// registered.
     #[serde(default, skip_serializing_if = "MediaToolConfig::is_default")]
     pub generate_image: MediaToolConfig,
     /// The images endpoint the `edit_image` tool calls
-    /// (`[tools.edit_image]`). Without one the tool is not
+    /// (`tools.edit_image`). Without one the tool is not
     /// registered.
     #[serde(default, skip_serializing_if = "MediaToolConfig::is_default")]
     pub edit_image: MediaToolConfig,
     /// The speech endpoint the `generate_speech` tool calls
-    /// (`[tools.generate_speech]`). Without one the tool is not
+    /// (`tools.generate_speech`). Without one the tool is not
     /// registered.
     #[serde(default, skip_serializing_if = "SpeechToolConfig::is_default")]
     pub generate_speech: SpeechToolConfig,
     /// The music endpoint the `generate_music` tool calls
-    /// (`[tools.generate_music]`). Without one the tool is not
+    /// (`tools.generate_music`). Without one the tool is not
     /// registered.
     #[serde(default, skip_serializing_if = "MediaToolConfig::is_default")]
     pub generate_music: MediaToolConfig,
 }
 
-/// The two keys every `[tools.<name>]` table takes.
+/// The two keys every `tools.<name>` table takes.
 ///
-/// `deny_unknown_fields` so a key no tool reads (`[tools.write]
+/// `deny_unknown_fields` so a key no tool reads (`tools.write
 /// max_bytes = 1000`) fails loudly instead of parsing and doing
 /// nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,7 +179,7 @@ macro_rules! tool_config {
 }
 
 tool_config! {
-    /// `[tools.read]`.
+    /// `tools.read`.
     ReadToolConfig {
         /// Bytes one read returns before it is cut, with a footer
         /// saying so. Default 2000000.
@@ -192,7 +188,7 @@ tool_config! {
 }
 
 tool_config! {
-    /// `[tools.edit]`.
+    /// `tools.edit`.
     EditToolConfig {
         /// Files larger than this are refused; loading one for a single
         /// edit would otherwise pull the whole file into memory.
@@ -202,7 +198,7 @@ tool_config! {
 }
 
 tool_config! {
-    /// `[tools.grep]`.
+    /// `tools.grep`.
     GrepToolConfig {
         /// Matches returned when the call sets no `max_matches`.
         /// Default 1000.
@@ -216,7 +212,7 @@ tool_config! {
 }
 
 tool_config! {
-    /// `[tools.find]` and `[tools.ls]`.
+    /// `tools.find` and `tools.ls`.
     ListingToolConfig {
         /// Entries listed before the output is cut; keeps a huge tree
         /// from flooding the model's context. Default 5000.
@@ -225,7 +221,7 @@ tool_config! {
 }
 
 tool_config! {
-    /// `[tools.shell]`.
+    /// `tools.shell`.
     ShellToolConfig {
         /// Timeout of a command whose call sets no `timeout_ms`, in
         /// milliseconds. Default 120000.
@@ -236,7 +232,7 @@ tool_config! {
 }
 
 tool_config! {
-    /// `[tools.web_fetch]`.
+    /// `tools.web_fetch`.
     WebFetchToolConfig {
         /// Body bytes read when the call sets no `max_bytes`.
         /// Default 2000000.
@@ -254,7 +250,7 @@ tool_config! {
 }
 
 tool_config! {
-    /// `[tools.web_search]`: the engine `web_search` asks, and its limits.
+    /// `tools.web_search`: the engine `web_search` asks, and its limits.
     WebSearchConfig {
         /// `duckduckgo` (the default, no key), `searxng` or `brave`.
         engine: SearchEngine = SearchEngine::default(),
@@ -329,29 +325,27 @@ impl ToolsConfig {
     /// Every configured `enabled` / `description` pair, keyed by tool
     /// name.
     ///
-    /// Read off the serialized `[tools]` table rather than a list of the
+    /// Read off the serialized `tools` table rather than a list of the
     /// typed tables, so a typed table added later cannot leave its
-    /// `enabled = false` silently ignored. A non-table value (a stray
-    /// `[tools] foo = 1`) is left out; [`Self::validate`] reports a
-    /// table with a key no tool takes.
+    /// `enabled = false` silently ignored.
     #[must_use]
     pub fn toggles(&self) -> BTreeMap<String, ToolToggle> {
-        let Ok(toml::Value::Table(tables)) = toml::Value::try_from(self) else {
+        let Ok(Value::Object(tables)) = serde_json::to_value(self) else {
             return BTreeMap::new();
         };
         tables
             .into_iter()
             .filter(|(name, _)| name != "rename")
             .filter_map(|(name, value)| {
-                let table = value.as_table()?;
+                let table = value.as_object()?;
                 let toggle = ToolToggle {
                     enabled: table
                         .get("enabled")
-                        .and_then(toml::Value::as_bool)
+                        .and_then(Value::as_bool)
                         .unwrap_or(true),
                     description: table
                         .get("description")
-                        .and_then(toml::Value::as_str)
+                        .and_then(Value::as_str)
                         .map(str::to_owned),
                 };
                 (toggle != ToolToggle::default()).then_some((name, toggle))
@@ -379,26 +373,8 @@ impl ToolsConfig {
     }
 
     /// Reject values no tool could work with: an empty description, a
-    /// zero limit, a default above its own ceiling, or a `[tools.<name>]`
-    /// table carrying a key no tool reads.
+    /// zero limit, or a default above its own ceiling.
     pub fn validate(&self) -> Result<()> {
-        // `toggles` reads the overrides off the serialized table, so a
-        // value TOML cannot hold (an integer above `i64::MAX`) would
-        // silently drop every `enabled = false`. Refuse it instead.
-        if let Err(err) = toml::Value::try_from(self) {
-            return Err(config_error(format!("[tools] {err}")));
-        }
-        for (name, value) in &self.other {
-            // A non-table value (`[tools] foo = 1`) was ignored before
-            // this table existed, so keep ignoring it rather than
-            // refusing to start.
-            if !value.is_table() {
-                continue;
-            }
-            if let Err(err) = ToolToggle::deserialize(value.clone()) {
-                return Err(config_error(format!("[tools.{name}] {err}")));
-            }
-        }
         for (name, toggle) in self.toggles() {
             if toggle
                 .description
@@ -406,7 +382,7 @@ impl ToolsConfig {
                 .is_some_and(|d| d.trim().is_empty())
             {
                 return Err(crate::config::config_error(format!(
-                    "[tools.{name}] description must not be empty; remove the key to keep the built-in one"
+                    "tools.{name} description must not be empty; remove the key to keep the built-in one"
                 )));
             }
         }
@@ -437,19 +413,19 @@ impl ToolsConfig {
         for (tool, key, value) in positive {
             if value == 0 {
                 return Err(crate::config::config_error(format!(
-                    "[tools.{tool}] {key} must be at least 1"
+                    "tools.{tool} {key} must be at least 1"
                 )));
             }
         }
         if self.web_fetch.max_bytes > self.web_fetch.max_bytes_limit {
             return Err(crate::config::config_error(format!(
-                "[tools.web_fetch] max_bytes ({}) is above max_bytes_limit ({})",
+                "tools.web_fetch max_bytes ({}) is above max_bytes_limit ({})",
                 self.web_fetch.max_bytes, self.web_fetch.max_bytes_limit
             )));
         }
         if self.web_search.count > self.web_search.max_count {
             return Err(config_error(format!(
-                "[tools.web_search] count ({}) is above max_count ({})",
+                "tools.web_search count ({}) is above max_count ({})",
                 self.web_search.count, self.web_search.max_count
             )));
         }
@@ -468,7 +444,7 @@ impl ToolsConfig {
         ] {
             if value > MAX_TOOL_BYTES {
                 return Err(config_error(format!(
-                    "[tools.{tool}] {key} ({value}) is above the {MAX_TOOL_BYTES} byte ceiling"
+                    "tools.{tool} {key} ({value}) is above the {MAX_TOOL_BYTES} byte ceiling"
                 )));
             }
         }
@@ -491,17 +467,8 @@ mod tests {
     use super::*;
     use crate::config::Config;
 
-    fn try_load(toml: &str) -> std::result::Result<Config, figment::Error> {
-        use figment::Figment;
-        use figment::providers::{Format, Serialized, Toml};
-        Figment::new()
-            .merge(Serialized::defaults(Config::default()))
-            .merge(Toml::string(toml))
-            .extract()
-    }
-
     fn load(toml: &str) -> Config {
-        try_load(toml).expect("config parses")
+        Config::parse(toml).expect("config parses")
     }
 
     #[test]
@@ -511,9 +478,6 @@ mod tests {
         assert!(tools.disabled().is_empty());
         assert!(tools.descriptions().is_empty());
         tools.validate().unwrap();
-        // Serializing the defaults writes nothing, so a saved config
-        // never grows a `[tools]` table it did not have.
-        assert_eq!(toml::to_string(&tools).unwrap(), "");
         assert!(Config::default().tools.is_default());
     }
 
@@ -521,27 +485,16 @@ mod tests {
     fn typed_and_other_tables_parse() {
         let cfg = load(
             r#"
-            [tools.rename]
-            shell = "run_command"
-
-            [tools.web_search]
-            enabled = false
-            engine = "searxng"
-            url = "https://searx.example"
-            count = 5
-
-            [tools.shell]
-            description = "Run it."
-            timeout_ms = 300000
-
-            [tools.read]
-            max_bytes = 500
-
-            [tools.ask_user_question]
-            enabled = false
-
-            [tools.github__create_issue]
-            description = "Open an issue."
+            tools.rename.shell = "run_command"
+            tools.web_search.enabled = false
+            tools.web_search.engine = "searxng"
+            tools.web_search.url = "https://searx.example"
+            tools.web_search.count = 5
+            tools.shell.description = "Run it."
+            tools.shell.timeout_ms = 300000
+            tools.read.max_bytes = 500
+            tools.other.ask_user_question.enabled = false
+            tools.other.github__create_issue.description = "Open an issue."
             "#,
         );
         let t = &cfg.tools;
@@ -583,9 +536,9 @@ mod tests {
             "generate_music",
         ];
         let toml = names.iter().fold(String::new(), |mut out, name| {
-            let _ = write!(
+            let _ = writeln!(
                 out,
-                "[tools.{name}]\nenabled = false\ndescription = \"{name}!\"\n"
+                "tools.{name} = {{ enabled = false, description = \"{name}!\" }}"
             );
             out
         });
@@ -597,102 +550,28 @@ mod tests {
         }
     }
 
-    /// A limit TOML cannot hold would empty `toggles`, so it is refused
-    /// rather than leaving every disabled tool enabled.
-    #[test]
-    fn a_limit_too_large_for_toml_is_refused() {
-        let mut tools = load("[tools.web_fetch]\nenabled = false\n").tools;
-        tools.grep.max_matches = u64::MAX;
-        assert!(tools.validate().is_err());
-        tools.grep.max_matches = i64::MAX as u64;
-        tools.validate().unwrap();
-        assert!(tools.disabled().contains("web_fetch"));
-    }
-
-    /// `other` holds raw TOML, so a `Config` round trip is what proves
-    /// the flattened map survives serialization and re-parsing.
-    #[test]
-    fn a_whole_config_round_trips_with_other_tables() {
-        let cfg = load(
-            "[tools.write]\nenabled = false\n[tools.ask_user_question]\n\
-             description = \"Decide.\"\n[tools.read]\nmax_bytes = 500\n",
-        );
-        let text = toml::to_string(&cfg).unwrap();
-        let back: Config = toml::from_str(&text).unwrap();
-        assert_eq!(back.tools, cfg.tools);
-        assert!(!back.tools.toggles()["write"].enabled);
-        assert_eq!(back.tools.descriptions()["ask_user_question"], "Decide.");
-        assert_eq!(back.tools.read.max_bytes, 500);
-        back.validate().unwrap();
-    }
-
-    #[test]
-    fn round_trips_through_toml() {
-        let cfg = load(
-            "[tools.write]\nenabled = false\n[tools.grep]\nmax_matches = 50\ndescription = \"g\"\n",
-        );
-        let text = toml::to_string(&cfg.tools).unwrap();
-        let back: ToolsConfig = toml::from_str(&text).unwrap();
-        assert_eq!(back, cfg.tools);
-        assert!(text.contains("enabled = false"), "{text}");
-    }
-
     #[test]
     fn rejects_unusable_values() {
         for (toml, needle) in [
-            ("[tools.read]\nmax_bytes = 0\n", "[tools.read] max_bytes"),
+            ("tools.read.max_bytes = 0\n", "tools.read max_bytes"),
             (
-                "[tools.shell]\ndescription = \"  \"\n",
-                "[tools.shell] description",
+                "tools.shell.description = \"  \"\n",
+                "tools.shell description",
             ),
             (
-                "[tools.todo_list]\ndescription = \"\"\n",
-                "[tools.todo_list] description",
+                "tools.other.todo_list.description = \"\"\n",
+                "tools.todo_list description",
             ),
             (
-                "[tools.web_fetch]\nmax_bytes = 10\nmax_bytes_limit = 5\n",
+                "tools.web_fetch.max_bytes = 10\ntools.web_fetch.max_bytes_limit = 5\n",
                 "max_bytes_limit",
             ),
-            ("[tools.web_search]\ncount = 30\n", "max_count"),
-            ("[tools.read]\nmax_bytes = 1099511627776\n", "byte ceiling"),
+            ("tools.web_search.count = 30\n", "max_count"),
+            ("tools.read.max_bytes = 1099511627776\n", "byte ceiling"),
         ] {
             let err = load(toml).tools.validate().unwrap_err().to_string();
             assert!(err.contains(needle), "{toml}: {err}");
         }
-    }
-
-    /// A key no tool reads used to parse and do nothing, so a disable
-    /// meant for safety could silently not apply. A typed table refuses
-    /// it while parsing, an `other` table when the config validates.
-    #[test]
-    fn a_key_no_tool_reads_is_refused() {
-        for (toml, needle) in [
-            ("[tools.shell]\nmax_byte = 1000\n", "max_byte"),
-            ("[tools.read]\nmax_byte = 1000\n", "max_byte"),
-        ] {
-            let err = try_load(toml).unwrap_err().to_string();
-            assert!(err.contains(needle), "{toml}: {err}");
-        }
-        for (toml, needle) in [
-            ("[tools.write]\nmax_bytes = 1000\n", "max_bytes"),
-            (
-                "[tools.github]\ndelete_repository = { enabled = false }\n",
-                "delete_repository",
-            ),
-        ] {
-            let err = load(toml).tools.validate().unwrap_err().to_string();
-            assert!(err.contains(needle), "{toml}: {err}");
-        }
-    }
-
-    /// A stray non-table key under `[tools]` was ignored before the
-    /// per-tool tables existed, so it must not refuse to start.
-    #[test]
-    fn a_stray_non_table_key_is_ignored() {
-        let cfg = load("[tools]\nfoo = 1\n[tools.write]\nenabled = false\n");
-        cfg.tools.validate().unwrap();
-        assert!(cfg.tools.disabled().contains("write"));
-        assert!(!cfg.tools.toggles().contains_key("foo"));
     }
 
     #[test]

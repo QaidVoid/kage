@@ -25,7 +25,7 @@ pub fn schema_for<T: JsonSchema>() -> serde_json::Value {
 }
 
 /// Replace the doc text of property `key` with `text`. A tool whose limit
-/// is set in `[tools.<name>]` uses this so the schema the model reads
+/// is set in `tools.<name>` uses this so the schema the model reads
 /// states the value actually in effect.
 ///
 /// The whole description is written, never a number inside the derived

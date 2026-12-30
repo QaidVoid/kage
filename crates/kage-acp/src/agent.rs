@@ -836,7 +836,7 @@ pub trait Agent: Send + Sync + 'static {
     }
 
     /// Saves or removes a provider's API key in the credential store
-    /// (`_kage/auth/set`), never in `config.toml`. The default rejects.
+    /// (`_kage/auth/set`), never in `kage.config.stav`. The default rejects.
     ///
     /// # Errors
     ///

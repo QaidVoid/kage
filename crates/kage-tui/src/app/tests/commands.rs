@@ -990,7 +990,10 @@ fn answers_to_commands_land_in_the_conversation() {
     let registry = builtin_registry();
     for (line, want) in [
         ("theme current", "theme: "),
-        ("mcp", "Add one under [mcp.servers.<name>] in config.toml"),
+        (
+            "mcp",
+            "Add one under mcp.servers.<name> in kage.config.stav",
+        ),
         ("agents", "no agents in this session yet"),
     ] {
         let result = app.run_command_validated(line, &registry);

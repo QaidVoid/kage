@@ -70,7 +70,7 @@ web asks for:
 Grant them? [y/N]
 ```
 
-Yes writes them to `[plugins.capabilities]`. `--grant` grants without
+Yes writes them to `plugins.capabilities`. `--grant` grants without
 asking, and without a terminal nothing is granted. A package can never
 hold more than it declares, whatever the config grants.
 
@@ -119,7 +119,7 @@ kage plugin enable web
 kage plugin remove web          # delete it (a linked package loses only the link)
 ```
 
-`disable` and `enable` edit `[plugins] disabled` in your config. They
+`disable` and `enable` edit `plugins.disabled` in your config. They
 work for any package, installed from kura or not.
 
 ## kura.lock
@@ -133,13 +133,12 @@ with `kage plugin`, not by hand.
 
 ## another registry
 
-`[plugins] registry` in your user config points `kage plugin` at
+`plugins.registry` in your user config points `kage plugin` at
 another index, for a mirror or a private registry built with kura's
 tooling:
 
-```toml
-[plugins]
-registry = "https://plugins.example.org/"
+```stav
+plugins.registry = "https://plugins.example.org/"
 ```
 
-A project's `.kage/config.toml` cannot set it.
+A project's `.kage/kage.config.stav` cannot set it.

@@ -268,7 +268,7 @@ start for that session, next to your configured servers:
 An editor server replaces a configured server of the same name, and
 stderr says so. Editor servers count as your own configuration, so no
 trust prompt applies. Their tools ask before running like every MCP
-tool, unless `[permissions.mcp]` allows the server. An editor server
+tool, unless `permissions.mcp` allows the server. An editor server
 that fails to start is reported on stderr, without the `kage mcp
 login` hint, because `kage mcp login` only knows configured servers.
 
@@ -364,8 +364,8 @@ Either way, `session/cancel` on your session stops the turn and every
 agent under it except background agents. Without subagents, the
 session's `usage_update` cost includes what its agents spent. Every tool without a config rule asks over ACP, so Zed
 asks before each agent starts and before each of its tool calls,
-unless your `[permissions]` allow them. Limits come from the
-`[agents]` table of your config files.
+unless your `permissions` allow them. Limits come from the
+`agents` table of your config files.
 
 ## hand-driven smoke test
 

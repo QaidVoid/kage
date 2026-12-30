@@ -5,7 +5,7 @@ press `?` on an empty prompt (or run `/help`) for the same reference
 as an overlay.
 
 The TUI supports two editor modes: **modeless** (the default) and
-**vim** (`[ui] editor = "vim"` in `config.toml`, or the `editor` row
+**vim** (`ui.editor = "vim"` in `kage.config.stav`, or the `editor` row
 of `/settings`). Both share the same buffer navigation keys. See
 [remapping keys](#remapping-keys) for binding keys of your own.
 
@@ -186,7 +186,7 @@ arguments. Your draft is kept and comes back once no approval is left.
 | --------------------- | ----------------------------------------------- |
 | `1` / `y`             | Yes, run this call                              |
 | `2` / `s`             | Yes, and allow the tool for the rest of the session |
-| `3` / `a`             | Yes, and always allow the tool (saved to `config.toml`) |
+| `3` / `a`             | Yes, and always allow the tool (saved to `kage.config.stav`) |
 | `4` / `n` / `esc`     | No                                              |
 | `5` / `t`             | No, and tell kage what to do instead            |
 | `up` / `down`         | Move the selection                              |
@@ -443,8 +443,8 @@ operators are available for editing the prompt text.
 ## remapping keys
 
 Most keys above are mappings in one keymap table, which kage fills
-from its built-in defaults at startup. The `[keybindings]` table in
-`config.toml` adds your mappings to it.
+from its built-in defaults at startup. The `keybindings` table in
+`kage.config.stav` adds your mappings to it.
 
 Each mapping belongs to one mode:
 
@@ -475,24 +475,25 @@ and `down`, `ctrl+o` in insert mode, `ctrl+g` and the modeless `/`, `!`
 and `?` prefixes. A mapping on one of these keys shadows it, but cannot
 remove it.
 
-### `[keybindings]` in config.toml
+### `keybindings` in kage.config.stav
 
-```toml
-[keybindings]
-# the key <leader> expands to: one key, default a backslash.
-leader = "<C-r>"
-# ms a mapping that is also the start of a longer one waits for
-# more keys (0 to 5000). Default 1000.
-timeoutlen = 600
-bindings = { "f6" = "theme set kage-dawn", "ctrl+l" = "action:OpenModelPicker", "<leader>s" = "settings", "<leader>q" = "quit" }
+```stav
+keybindings = {
+    # the key <leader> expands to: one key, default a backslash.
+    leader = "<C-r>"
+    # ms a mapping that is also the start of a longer one waits for
+    # more keys (0 to 5000). Default 1000.
+    timeoutlen = 600
+    bindings = { "f6" = "theme set kage-dawn", "ctrl+l" = "action:OpenModelPicker", "<leader>s" = "settings", "<leader>q" = "quit" }
+}
 ```
 
 With this table, `ctrl+r` then `s` opens the settings dialog and
 `ctrl+r` then `q` quits.
 
 Mappings go in the `bindings` table, written inline as above or as a
-`[keybindings.bindings]` table. A key written directly under
-`[keybindings]`, as older versions of this page showed, is reported as
+`keybindings.bindings` table. A key written directly under
+`keybindings`, as older versions of this page showed, is reported as
 an error at startup instead of being dropped.
 
 Every binding maps in mode `g`, which covers every editing state and
@@ -573,11 +574,11 @@ These action names work after `action:`:
 | misc       | `RecallPrompt`         | pull the newest pending prompt back into the editor to edit (does nothing while idle; `up` does this by default) |
 
 The `Scroll` action that the default scroll keys run needs a line
-count, so `[keybindings]` cannot name it.
+count, so `keybindings` cannot name it.
 
 `CycleThinkingLevel` steps the thinking level (also `alt+t`),
 visiting only the levels the model accepts. The level a new TUI
-session starts on comes from `[ui] thinking_level` (one of `off`,
+session starts on comes from `ui.thinking_level` (one of `off`,
 `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`). Left unset, it is
 automatic: high, or the nearest level the model accepts. The cycle
 still overrides it per session. See
@@ -587,7 +588,7 @@ still overrides it per session. See
 
 `ctrl+q` quits and `ctrl+c` escalates (see
 [esc and ctrl+c](#esc-and-ctrl-c)) from anywhere, even a stuck
-overlay. They yield **only** to a mapping from `config.toml` on the
+overlay. They yield **only** to a mapping from `kage.config.stav` on the
 same key. Then your mapping wins, and quit stays reachable through
 whatever key you mapped `quit` to.
 
@@ -595,6 +596,6 @@ whatever key you mapped `quit` to.
 
 Run `:keybindings` (alias `:keys`) to list the table per mode, with
 each mapping's action or command and its owner (`defaults` or
-`config.toml`), followed by the editor grammar
+`kage.config.stav`), followed by the editor grammar
 keys and the two hatches. The `?` reference is built from the same
 table: it shows every mapping with a description.

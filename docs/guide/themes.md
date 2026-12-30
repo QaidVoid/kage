@@ -29,11 +29,12 @@ any bundled or user theme name and fall back to `kage-shadow` and
 `kage-dawn` when unset. The desktop and web client use the same pair
 for their System choice.
 
-```toml
-[ui]
-theme = "default"
-theme_dark = "kimi-dark"
-theme_light = "kimi-light"
+```stav
+ui = {
+    theme = "default"
+    theme_dark = "kimi-dark"
+    theme_light = "kimi-light"
+}
 ```
 
 The `/settings` dialog cycles through both. A change applies at once
@@ -50,15 +51,14 @@ shows the kage palette instead. `/settings` rejects such a name.
 ```
 
 `/theme set` applies at once. It does **not** persist on its own. Set
-the default in `config.toml`
+the default in `kage.config.stav`
 
-```toml
-[ui]
-theme = "my-theme"
+```stav
+ui.theme = "my-theme"
 ```
 
 or use the `/settings` dialog, which writes only that key back to
-`config.toml`.
+`kage.config.stav`.
 The configured theme is resolved at startup. An unknown name leaves
 the default palette in place and reports the error inline rather than
 failing silently.

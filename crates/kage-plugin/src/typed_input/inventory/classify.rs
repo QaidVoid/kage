@@ -198,7 +198,9 @@ fn disposition(snapshot: &Snapshot, role: Root, path: &Path, entry: &Entry) -> A
                 return Action::Repair;
             };
             match entry.kind {
-                Kind::Config if kage_core::config_edit::parse(text).is_ok() => Action::Validate,
+                Kind::Config if kage_core::config::Config::parse_legacy(text).is_ok() => {
+                    Action::Validate
+                }
                 Kind::Manifest => manifest(path, text, table.get_ref()),
                 Kind::Theme if role == Root::Project => Action::UserOnly,
                 Kind::Theme

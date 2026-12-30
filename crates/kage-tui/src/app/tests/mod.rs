@@ -95,7 +95,7 @@ fn app_with_defaults(buffer: SharedBuffer, tx: Sender<RunRequest>) -> App {
 }
 
 /// An App whose keymap holds the defaults and `bindings` as
-/// `[keybindings] bindings`.
+/// `keybindings.bindings`.
 fn app_with_config(bindings: &[(&str, &str)]) -> (App, mpsc::Receiver<RunRequest>, SharedBuffer) {
     let keybindings = KeybindingsConfig {
         bindings: bindings
@@ -133,7 +133,7 @@ fn app_with_keys(
                         rhs: rhs.clone(),
                         desc: None,
                         group: None,
-                        owner: kage_core::keymap::OWNER_TOML.to_owned(),
+                        owner: kage_core::keymap::OWNER_CONFIG.to_owned(),
                     },
                 );
             }

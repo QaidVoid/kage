@@ -360,7 +360,7 @@ pub const COMPACTION_SUMMARY_PREFIX: &str = "The conversation history before thi
 /// [`COMPACTION_SUMMARY_PREFIX`].
 pub const COMPACTION_SUMMARY_SUFFIX: &str = "\n</summary>";
 
-const SHELL_PREFIX: &str = "[shell] ran `";
+const SHELL_PREFIX: &str = "shell ran `";
 const SHELL_MIDDLE: &str = "` in the session working directory; exit code ";
 
 /// A user `!` command and its output, shared with the model as the text

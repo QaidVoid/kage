@@ -186,7 +186,7 @@ fn settings_command_opens_overlay_and_esc_closes_it() {
 #[test]
 fn settings_thinking_level_persists_and_sets_the_live_level() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
+    let path = dir.path().join("kage.config.stav");
     let buffer = shared_buffer();
     let (tx, rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
@@ -205,7 +205,7 @@ fn settings_thinking_level_persists_and_sets_the_live_level() {
 #[test]
 fn settings_leader_key_persists_and_reloads() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
+    let path = dir.path().join("kage.config.stav");
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
@@ -222,7 +222,7 @@ fn settings_leader_key_persists_and_reloads() {
 #[test]
 fn settings_thinking_level_ignores_unknown_values() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
+    let path = dir.path().join("kage.config.stav");
     let buffer = shared_buffer();
     let (tx, rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);

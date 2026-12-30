@@ -30,7 +30,7 @@ use crate::sessions::{PendingSessionOp, SharedForkRequest, SharedSessionList, Sh
 use crate::slots::Slots;
 use crate::status::SharedStatus;
 
-/// The state plugins and the host share. See the module docs.
+/// The state plugins and the host.share. See the module docs.
 pub struct PluginRuntime {
     sink: SharedHostLog,
     options: Options,
@@ -100,7 +100,7 @@ impl PluginRuntimeBuilder {
         self
     }
 
-    /// Map the configured `[keybindings]` over the built-in keys.
+    /// Map the configured `keybindings` over the built-in keys.
     #[must_use]
     pub fn keybindings(mut self, keybindings: KeybindingsConfig) -> Self {
         self.keybindings = keybindings;
@@ -239,13 +239,13 @@ impl PluginRuntime {
         Arc::clone(&self.options.highlights)
     }
 
-    /// The keymap: the built-in keys with `[keybindings]` over them.
+    /// The keymap: the built-in keys with `keybindings` over them.
     #[must_use]
     pub fn keymap(&self) -> SharedKeymap {
         Arc::clone(&self.keymap)
     }
 
-    /// One message per `[keybindings]` entry that could not be applied.
+    /// One message per `keybindings` entry that could not be applied.
     #[must_use]
     pub fn keymap_errors(&self) -> &[String] {
         &self.keymap_errors

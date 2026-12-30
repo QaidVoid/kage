@@ -5,7 +5,7 @@
 //! loopback, link-local, or otherwise non-routable range. The same check
 //! runs on every DNS resolution the HTTP agent performs, so a redirect or a
 //! rebinding DNS answer cannot reach such an address either. Each fetch is
-//! bounded by `[tools.web_fetch] timeout_ms` and at most
+//! bounded by `tools.web_fetch.timeout_ms` and at most
 //! `max_redirects` redirects. A body that is not valid UTF-8 is refused
 //! as binary, the same policy the `read` tool applies to files.
 
@@ -56,7 +56,7 @@ impl Default for WebFetchTool {
 }
 
 impl WebFetchTool {
-    /// A `web_fetch` tool with the limits `[tools.web_fetch]` sets.
+    /// A `web_fetch` tool with the limits `tools.web_fetch` sets.
     #[must_use]
     pub fn new(cfg: &kage_core::config::WebFetchToolConfig) -> Self {
         let max_bytes_limit = cfg.max_bytes_limit.min(MAX_TOOL_BYTES);
@@ -282,7 +282,7 @@ fn fetch(
 
 #[cfg(test)]
 mod tests {
-    /// The default `[tools.web_fetch]` limits.
+    /// The default `tools.web_fetch` limits.
     const DEFAULT_MAX_BYTES: u64 = 2_000_000;
     const ABSOLUTE_MAX_BYTES: u64 = 5_000_000;
     const MAX_REDIRECTS: u32 = 5;

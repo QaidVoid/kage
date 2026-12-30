@@ -78,7 +78,7 @@ pub fn max_output_tokens_for(registry: &ProviderRegistry, qualified_model: &str)
 ///
 /// `model` is the qualified `provider/model` id; `workdir` is the
 /// agent's effective working directory (the host's cwd). `shell` is the
-/// program shell commands actually run with (`[shell] program`); when
+/// program shell commands actually run with (`shell.program`); when
 /// `None`, the user's `$SHELL` is reported.
 #[must_use]
 pub fn build_system_prompt(
@@ -142,7 +142,7 @@ pub(crate) fn update_model(system_prompt: &mut String, model: &str) {
 ///
 /// `<config dir>/AGENTS.md` always applies. The project files apply
 /// only once the project's instructions are trusted, by a stored
-/// record or by the user config's `[trust]`: a cloned repo's
+/// record or by the user config's `trust`: a cloned repo's
 /// instructions are third-party input, so they wait for `kage trust`
 /// exactly like the project's agent files. `.kage/AGENTS.md` is
 /// kage's own project home; `.agents/AGENTS.md` is the cross-tool
@@ -353,10 +353,10 @@ mod tests {
             assert!(untrusted.contains("User rules."));
             assert!(!untrusted.contains("project_instructions"));
 
-            let config = user_dir.join("config.toml");
+            let config = user_dir.join("kage.config.stav");
             let standing = |part| {
                 format!(
-                    "[trust.parts]\n{:?} = [\"{part}\"]\n",
+                    "trust.parts.{:?} = [\"{part}\"]\n",
                     work.display().to_string()
                 )
             };

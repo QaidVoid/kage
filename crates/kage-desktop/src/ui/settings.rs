@@ -1657,7 +1657,7 @@ fn preference_row(name: &str, hint: &str, control: impl IntoElement) -> Element<
 }
 
 /// A [`preference_row`] whose name can carry a trailing badge, as the
-/// reference marks options set in `config.toml`.
+/// reference marks options set in `kage.config.stav`.
 fn preference_row_badged(
     name: &str,
     badge: Option<&str>,
@@ -1924,7 +1924,7 @@ fn agents(
                 }
                 page.child(
                     note(
-                        "These live in the user config.toml. A project config that sets the same key still wins. Changes apply to sessions started afterwards.",
+                        "These live in the user kage.config.stav. A project config that sets the same key still wins. Changes apply to sessions started afterwards.",
                     )
                     .padding_edges(Edges {
                         top: 12.0,
@@ -2495,7 +2495,7 @@ impl ProviderPanel {
     }
 
     /// Opens the form on a custom provider the config does not hold yet,
-    /// named `id` and filled from `entry`, the `[providers.custom.<id>]`
+    /// named `id` and filled from `entry`, the `providers.custom.<id>`
     /// table it starts from. Saving keeps what the form does not show of
     /// `entry`, such as its display name and model prices.
     fn open_new(&self, id: &str, entry: serde_json::Map<String, serde_json::Value>) {
@@ -2850,7 +2850,7 @@ impl ProviderPanel {
                             .child(this.groups())
                             .child(this.empty_note())
                             .child(this.acp_section())
-                            .child(note("Providers kage registers itself become usable with a key; edits to them are saved as overrides. Custom providers are saved whole under [providers.custom] in config.toml. Keys stay with the engine."))
+                            .child(note("Providers kage registers itself become usable with a key; edits to them are saved as overrides. Custom providers are saved whole under providers.custom in kage.config.stav. Keys stay with the engine."))
                     }
                 },
             ))
@@ -3004,7 +3004,7 @@ impl ProviderPanel {
                             }))
                             .child(show(
                                 move || custom,
-                                || small_badge("config.toml".to_owned(), Tone::plain()),
+                                || small_badge("kage.config.stav".to_owned(), Tone::plain()),
                             )),
                     )
                     .child(show(
@@ -3262,7 +3262,7 @@ impl ProviderPanel {
                         move || {
                             settings_row(
                                 "Name",
-                                "The id in config.toml and model names.",
+                                "The id in kage.config.stav and model names.",
                                 framed(text_input(id.clone())),
                             )
                         }
@@ -4350,7 +4350,7 @@ impl McpPanel {
                 settings_box()
                     .child(settings_row(
                         "Name",
-                        "The key under [mcp.servers]; tools show as name__tool.",
+                        "The key under mcp.servers; tools show as name__tool.",
                         framed(text_input(self.name.clone()).placeholder("server-name")),
                     ))
                     .child(settings_row(
@@ -4604,7 +4604,7 @@ fn permissions(
             )
         }))
         .child(note(
-            "Rules are saved to config.toml under [permissions] and apply to sessions opened after. Deny beats allow, and the mode decides what no rule matches.",
+            "Rules are saved to kage.config.stav under permissions and apply to sessions opened after. Deny beats allow, and the mode decides what no rule matches.",
         ))
         .into_any()
 }
@@ -4620,7 +4620,7 @@ fn rules_table(
     let list = rules.read(|rules| rules.clone());
     // MCP rules sit beside the tool rules in the same snapshot; the bridge's
     // tool rows carry only tools, so the config is read here for the
-    // [permissions.mcp] entries.
+    // permissions.mcp entries.
     let entries: Vec<(String, String)> = {
         let config = store.borrow();
         config
@@ -5156,7 +5156,7 @@ fn server_rule_row(store: &Rc<StoreCell>, server: String, action: String) -> Any
         .into_any()
 }
 
-/// Writes `rule` back under [permissions.tools.<tool>].
+/// Writes `rule` back under permissions.tools.<tool>.
 fn write_rule(store: &Rc<StoreCell>, tool: &str, rule: &ToolRuleRow) {
     let data = super::settings_data::ToolRules {
         default: rule.default.clone(),
@@ -5431,7 +5431,7 @@ fn plugins(
                                 height: 8.0,
                             })
                             .child(
-                                label("Capabilities granted in config.toml. A plugin still asks for each one before it gets it.")
+                                label("Capabilities granted in kage.config.stav. A plugin still asks for each one before it gets it.")
                                     .text_size(12.0)
                                     .text_color(KAGE_MUTED),
                             )

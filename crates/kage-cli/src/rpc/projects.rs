@@ -203,7 +203,7 @@ fn fingerprint(workdir: &Path) -> u64 {
     if let Ok(dir) = crate::plugins_dir() {
         walk(&dir, &mut files);
     }
-    files.extend(Config::default_path());
+    files.extend(Config::user_files());
     files.push(Config::project_path(workdir));
     files.extend(Config::state_dir().map(|dir| dir.join("trust.json")));
     for file in &files {
@@ -213,10 +213,9 @@ fn fingerprint(workdir: &Path) -> u64 {
 }
 
 /// Whether anything would load into the runtime of the project at
-/// `workdir`: an entry under the plugins directory, or a `[keybindings]`
-/// table that maps a chord or carries keys the loader reports. When none does,
-/// nothing a session consumes would register in one, so no runtime is
-/// built. `[keybindings]` `leader` and `timeoutlen` alone do not count:
+/// `workdir`: an entry under the plugins directory, or a `keybindings`
+/// table that maps a chord. When none does, nothing a session consumes would register in one, so no runtime is
+/// built. `keybindings` `leader` and `timeoutlen` alone do not count:
 /// they only shape mappings.
 pub(super) fn has_plugin_content(workdir: &Path) -> bool {
     let keybindings = Config::load_layered(workdir)
@@ -235,9 +234,7 @@ fn has_plugin_content_in(plugins_dir: Option<&Path>, keybindings: &KeybindingsCo
                 .any(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         })
     };
-    !keybindings.bindings.is_empty()
-        || !keybindings.unknown.is_empty()
-        || plugins_dir.is_some_and(occupied)
+    !keybindings.bindings.is_empty() || plugins_dir.is_some_and(occupied)
 }
 
 /// Collect every file under `dir`, at most a few thousand, in a stable
@@ -265,7 +262,7 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
 mod tests {
     use super::*;
 
-    /// A `[keybindings]` mapping loads a runtime, but a lone leader does
+    /// A `keybindings` mapping loads a runtime, but a lone leader does
     /// not, and a stray dotfile does not make a directory occupied.
     #[test]
     fn keybindings_count_and_dotfiles_do_not() {
@@ -276,12 +273,6 @@ mod tests {
         assert!(!has_plugin_content_in(None, &keys));
         keys.bindings.insert("<leader>x".into(), "quit".into());
         assert!(has_plugin_content_in(None, &keys));
-        let stray = KeybindingsConfig {
-            unknown: [("<leader>y".to_owned(), serde_json::json!("quit"))].into(),
-            ..KeybindingsConfig::default()
-        };
-        assert!(has_plugin_content_in(None, &stray));
-
         let none = KeybindingsConfig::default();
         std::fs::write(empty.path().join(".DS_Store"), "").unwrap();
         assert!(!has_plugin_content_in(Some(empty.path()), &none));

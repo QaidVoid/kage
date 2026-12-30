@@ -2,7 +2,7 @@
 //! the `ChatGPT` plan's list with a login, and the lists of custom
 //! providers that name a `models_url`.
 //!
-//! A host fetches each list once `[models] refresh_interval_hours` have
+//! A host fetches each list once `models.refresh_interval_hours` have
 //! passed since its cache was written or last found current, by this
 //! process or another. Every long-lived process, hosts and TUIs alike,
 //! applies a list whose cache changed, whoever wrote it.
@@ -23,7 +23,7 @@ use crate::serve::Log;
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 
 /// How often a process looks for lists another process refreshed, and
-/// the longest it sleeps, so a changed `[models]` section or a newly
+/// the longest it sleeps, so a changed `models` section or a newly
 /// configured provider applies within it.
 const WAKE: Duration = Duration::from_secs(15 * 60);
 

@@ -247,7 +247,7 @@ impl NativeTools {
     }
 
     /// The tools a run of `session` adds to the session's own, before
-    /// `[tools]` turns any of them off.
+    /// `tools` turns any of them off.
     pub(super) fn per_run(
         session: &Session,
         id: SessionId,
@@ -364,38 +364,38 @@ static BUILTIN_AGENTS: LazyLock<AgentDefs> = LazyLock::new(AgentDefs::builtin);
 pub(crate) enum Settings<'a> {
     /// The component takes no settings.
     None,
-    /// `[permissions]`.
+    /// `permissions`.
     Permissions(&'a PermissionsConfig),
-    /// `[tools.read]`.
+    /// `tools.read`.
     Read(&'a ReadToolConfig),
-    /// `[tools.edit]`.
+    /// `tools.edit`.
     Edit(&'a EditToolConfig),
-    /// `[tools.grep]`.
+    /// `tools.grep`.
     Grep(&'a GrepToolConfig),
-    /// `[tools.find]` or `[tools.ls]`.
+    /// `tools.find` or `tools.ls`.
     Listing(&'a ListingToolConfig),
     /// The two tables the `shell` tool reads.
     Shell {
-        /// `[tools.shell]`.
+        /// `tools.shell`.
         tool: &'a ShellToolConfig,
-        /// `[shell]`: the program and the environment scrub.
+        /// `shell`: the program and the environment scrub.
         process: &'a ShellConfig,
     },
-    /// `[tools.web_fetch]`.
+    /// `tools.web_fetch`.
     WebFetch(&'a WebFetchToolConfig),
-    /// `[tools.web_search]`.
+    /// `tools.web_search`.
     WebSearch(&'a WebSearchConfig),
     /// The endpoint table of an image or music tool.
     Media(&'a MediaToolConfig),
-    /// `[tools.generate_speech]`.
+    /// `tools.generate_speech`.
     Speech(&'a SpeechToolConfig),
-    /// `[tools.<name>]` of a tool without settings of its own.
+    /// `tools.<name>` of a tool without settings of its own.
     Toggle(ToolToggle),
     /// The settings of a tool that starts agents.
     Delegation {
-        /// `[tools.<name>]`.
+        /// `tools.<name>`.
         toggle: ToolToggle,
-        /// `[agents]`, shared by the delegation tools.
+        /// `agents`, shared by the delegation tools.
         limits: &'a AgentsConfig,
     },
     /// The arguments and subcommands a slash command accepts.
@@ -411,15 +411,15 @@ pub(crate) enum Settings<'a> {
         /// `ui.theme_light`, for a light terminal.
         light: Option<&'a str>,
     },
-    /// `[providers.<id>]`, when the config has it.
+    /// `providers.overrides.<id>`, when the config has it.
     Provider(Option<&'a BuiltinProviderOverride>),
-    /// `[acp]`, which the `acp` provider reads instead.
+    /// `acp`, which the `acp` provider reads instead.
     Acp(&'a AcpConfig),
     /// What a built-in agent runs with.
     Agent {
         /// The embedded definition, which wins where it sets a value.
         definition: &'static AgentDef,
-        /// `[agents]`, for the values the definition leaves open.
+        /// `agents`, for the values the definition leaves open.
         defaults: &'a AgentsConfig,
     },
 }

@@ -549,8 +549,8 @@ impl Rhs {
 
 /// Owner of the mappings built into kage.
 pub const OWNER_DEFAULTS: &str = "defaults";
-/// Owner of the mappings from `[keybindings] bindings` in `config.toml`.
-pub const OWNER_TOML: &str = "config.toml";
+/// Owner of the mappings from `keybindings.bindings` in `kage.config.stav`.
+pub const OWNER_CONFIG: &str = "kage.config.stav";
 
 /// One mapping in the table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -561,15 +561,15 @@ pub struct Mapping {
     pub desc: Option<String>,
     /// Help section.
     pub group: Option<String>,
-    /// Who set it: `defaults`, a package name or `config.toml`.
+    /// Who set it: `defaults`, a package name or `kage.config.stav`.
     pub owner: String,
 }
 
 impl Mapping {
-    /// Whether the user set it, in `config.toml`.
+    /// Whether the user set it, in `kage.config.stav`.
     #[must_use]
     pub fn user_owned(&self) -> bool {
-        self.owner == OWNER_TOML
+        self.owner == OWNER_CONFIG
     }
 }
 
@@ -861,7 +861,7 @@ mod tests {
         table.set(
             Mode::Normal,
             parse_keys("<C-x><lt> g", " ").unwrap(),
-            mapping(Rhs::action("Cancel", None).unwrap(), OWNER_TOML),
+            mapping(Rhs::action("Cancel", None).unwrap(), OWNER_CONFIG),
         );
         table.set(
             Mode::Insert,
@@ -871,7 +871,7 @@ mod tests {
         table.set(
             Mode::Global,
             parse_keys("<F5>", " ").unwrap(),
-            mapping(Rhs::Command("clear".into()), OWNER_TOML),
+            mapping(Rhs::Command("clear".into()), OWNER_CONFIG),
         );
         table.set(
             Mode::Visual,

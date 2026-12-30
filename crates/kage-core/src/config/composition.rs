@@ -53,7 +53,7 @@ pub struct LayerFile {
     /// The file the layer was read from.
     pub path: PathBuf,
     /// The 1-based line of every dotted key path, table headers
-    /// included, as [`toml_lines`] collects them from the same file.
+    /// included, as [`super::files::read`] collects them from the same file.
     pub lines: BTreeMap<String, u32>,
 }
 
@@ -84,61 +84,6 @@ pub enum Site {
 #[must_use]
 pub fn env_variable_name(path: &[&str]) -> String {
     format!("KAGE_{}", path.join("__").to_ascii_uppercase())
-}
-
-/// The 1-based line of every dotted key path in a TOML document, table
-/// headers and array-of-tables headers included, so a checked value can
-/// be traced to the position that declares it. `None` when the text is
-/// not valid TOML. Elements of plain arrays have no key of their own;
-/// [`file_site`] traces them to the line of the nearest declared
-/// ancestor.
-#[must_use]
-pub fn toml_lines(text: &str) -> Option<BTreeMap<String, u32>> {
-    let document = toml_edit::Document::<String>::parse(text.to_owned()).ok()?;
-    let mut lines = BTreeMap::new();
-    collect_lines(document.as_table(), text, &mut Vec::new(), &mut lines);
-    Some(lines)
-}
-
-fn collect_lines(
-    table: &dyn toml_edit::TableLike,
-    text: &str,
-    prefix: &mut Vec<String>,
-    lines: &mut BTreeMap<String, u32>,
-) {
-    for (name, item) in table.iter() {
-        if let Some(span) = table.key(name).and_then(toml_edit::Key::span) {
-            lines.insert(join_path(prefix, name), line_of(text, span.start));
-        }
-        if let Some(nested) = item.as_table_like() {
-            prefix.push(name.to_owned());
-            collect_lines(nested, text, prefix, lines);
-            prefix.pop();
-        } else if let Some(items) = item.as_array_of_tables() {
-            prefix.push(name.to_owned());
-            for (index, entry) in items.iter().enumerate() {
-                prefix.push(index.to_string());
-                collect_lines(entry, text, prefix, lines);
-                prefix.pop();
-            }
-            prefix.pop();
-        }
-    }
-}
-
-fn join_path(prefix: &[String], name: &str) -> String {
-    let mut dotted = prefix.join(".");
-    if !dotted.is_empty() {
-        dotted.push('.');
-    }
-    dotted.push_str(name);
-    dotted
-}
-
-fn line_of(text: &str, offset: usize) -> u32 {
-    1 + text.as_bytes()[..offset]
-        .iter()
-        .fold(0u32, |lines, byte| lines + u32::from(*byte == b'\n'))
 }
 
 /// The source of a setting, even when it explicitly selects the default.
@@ -206,10 +151,10 @@ pub enum Error {
     #[error("Check limits, options and policy in the merged settings and KAGE_ overrides.")]
     Validation,
     /// An MCP server specified both transports or neither.
-    #[error("In [mcp.servers], set exactly one of command (stdio) or url (HTTP) for each server.")]
+    #[error("In mcp.servers, set exactly one of command (stdio) or url (HTTP) for each server.")]
     McpTransport,
     /// An ACP agent has no usable command.
-    #[error("In [acp.agents], set a nonblank command for each agent.")]
+    #[error("In acp.agents, set a nonblank command for each agent.")]
     AcpCommand,
     /// The provider registry rejected the configuration.
     #[error("Check provider IDs, overrides, model sources and nonnegative model costs.")]

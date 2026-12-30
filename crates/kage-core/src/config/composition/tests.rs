@@ -1,4 +1,4 @@
-use figment::providers::{Format, Toml};
+use figment::Figment;
 use serde_json::json;
 
 use super::*;
@@ -9,6 +9,14 @@ fn fields(value: Value) -> Fields {
     serde_json::from_value(value).unwrap()
 }
 
+/// Read `text` as a settings file.
+fn written(text: &str) -> crate::config::files::Document {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kage.config.stav");
+    std::fs::write(&path, text).unwrap();
+    crate::config::files::read(&path).unwrap().unwrap()
+}
+
 fn resolve(layers: &Layers, env: Value) -> Result<Resolved, Error> {
     layers.resolve(&Environment(fields(env)), &["native", "acp"], &["native"])
 }
@@ -16,72 +24,50 @@ fn resolve(layers: &Layers, env: Value) -> Result<Resolved, Error> {
 #[test]
 fn supported_settings_match_the_complete_native_snapshot() {
     let text = r#"
-        [provider]
-        default_model = "native/large"
-        [ui]
-        editor = "vim"
-        theme_light = "dawn"
-        mouse = false
-        [plugins]
-        dir = "extensions"
-        registry = "https://registry.invalid"
-        disabled = ["quiet"]
-        enabled = ["visible"]
-        [keybindings]
-        timeoutlen = 800
-        leader = ","
-        [loop]
-        compaction_threshold = 0.75
-        [agents]
-        max_running = 3
-        [acp.agents."agent.with.dot"]
-        command = "example"
-        args = ["--flag"]
-        env = {"child.var" = "value"}
-        [mcp.servers."s.one"]
-        url = "https://server.invalid"
-        headers = { "x.y" = "test" }
-        disabled_tools = ["not.this"]
-        oauth = { client_id = "id", scope = "local" }
-        [providers.native]
-        base_url = "https://provider.invalid"
-        [[providers.custom.local.models]]
-        id = "small.v2"
-        input = ["text", "image"]
-        efforts = ["high"]
-        cost = { input = 1.5, output = 2.5 }
-        [providers.custom.local]
-        base_url = "https://local.invalid"
-        [permissions.tools."s.one__tool.name"]
-        deny = ["blocked*"]
-        default = "ask"
-        [permissions.mcp]
-        "*" = "deny"
-        [shell]
-        scrub_env = ["SYNTHETIC"]
-        [tools.read]
-        max_bytes = 1024
-        [tools."s.one__tool.name"]
-        enabled = false
-        [tools.generate_speech]
-        voice = "local"
-        timeout_secs = 5
-        [trust]
-        paths = ["/fixture"]
-        parts = {"/fixture.with.dot" = ["instructions"]}
-        [host]
-        share = false
-        [sessions]
-        group = "cwd"
-        [models]
-        auto_refresh = false
+        provider.default_model = "native/large"
+        ui.editor = "vim"
+        ui.theme_light = "dawn"
+        ui.mouse = false
+        plugins.dir = "extensions"
+        plugins.registry = "https://registry.invalid"
+        plugins.disabled = ["quiet"]
+        plugins.enabled = ["visible"]
+        keybindings.timeoutlen = 800
+        keybindings.leader = ","
+        loop.compaction_threshold = 0.75
+        agents.max_running = 3
+        acp.agents."agent.with.dot".command = "example"
+        acp.agents."agent.with.dot".args = ["--flag"]
+        acp.agents."agent.with.dot".env."child.var" = "value"
+        mcp.servers."s.one".url = "https://server.invalid"
+        mcp.servers."s.one".headers."x.y" = "test"
+        mcp.servers."s.one".disabled_tools = ["not.this"]
+        mcp.servers."s.one".oauth.client_id = "id"
+        mcp.servers."s.one".oauth.scope = "local"
+        providers.overrides.native.base_url = "https://provider.invalid"
+        providers.custom.local.models = [{ id = "small.v2", input = ["text", "image"], efforts = ["high"], cost = { input = 1.5, output = 2.5 } }]
+        providers.custom.local.base_url = "https://local.invalid"
+        permissions.tools."s.one__tool.name".deny = ["blocked*"]
+        permissions.tools."s.one__tool.name".default = "ask"
+        permissions.mcp."*" = "deny"
+        shell.scrub_env = ["SYNTHETIC"]
+        tools.read.max_bytes = 1024
+        tools.other."s.one__tool.name".enabled = false
+        tools.generate_speech.voice = "local"
+        tools.generate_speech.timeout_secs = 5
+        trust.paths = ["/fixture"]
+        trust.parts."/fixture.with.dot" = ["instructions"]
+        host.share = false
+        sessions.group = "cwd"
+        models.auto_refresh = false
     "#;
+    let document = written(text);
     let golden: Config = Figment::from(Serialized::defaults(Config::default()))
-        .merge(Toml::string(text))
+        .merge(Serialized::defaults(&document.fields))
         .extract()
         .unwrap();
     let layers = Layers {
-        user: toml::from_str(text).unwrap(),
+        user: document.fields,
         ..Layers::default()
     };
     let resolved = resolve(&layers, json!({})).unwrap();
@@ -253,9 +239,7 @@ fn unsupported_inputs_are_refused_even_when_shadowed_without_echoing_secrets() {
         json!({"trust":{"parts":{"/fixture":["plugins"]}}}),
         json!({"permissions":{"tools":{"shell":{"dney":["private"]}}}}),
         json!({"permissions":{"tools":{"shell":[]}}}),
-        json!({"plugins":{"capabilities":{"private":[]}}}),
         json!({"plugins":{"enabled":null}}),
-        json!({"keybindings":{"bindings":{"x":"private"}}}),
         json!({"providers":{"native":{"models":[{"id":"m","cost":{"input":1,"output":2,"private":0}}]}}}),
         json!({"tools":{"generate_image":{"voice":"private"}}}),
         json!({"tools":{"read":{"max_bites":1}}}),
@@ -677,6 +661,243 @@ fn endpoint_comparison_validates_with_and_without_real_environment() {
     });
 }
 
+#[test]
+fn environment_variable_names_follow_the_field_path() {
+    assert_eq!(env_variable_name(&["ui", "mouse"]), "KAGE_UI__MOUSE");
+    assert_eq!(
+        env_variable_name(&["providers", "custom", "local"]),
+        "KAGE_PROVIDERS__CUSTOM__LOCAL"
+    );
+    assert_eq!(
+        env_variable_name(&["mcp", "servers", "s.one", "url"]),
+        "KAGE_MCP__SERVERS__S.ONE__URL"
+    );
+}
+
+/// The winner comes first and the displaced writes follow oldest to
+/// newest, so an explain reading can show the chain in write order.
+#[test]
+fn shadowed_chains_keep_every_displaced_layer_in_write_order() {
+    let layers = Layers {
+        user: fields(json!({"ui":{"theme":"first"}})),
+        managed: fields(json!({"ui":{"theme":"second"}})),
+        filtered_project: fields(json!({"ui":{"theme":"third"}})),
+        ..Layers::default()
+    };
+    let resolved = resolve(&layers, json!({"ui":{"theme":"fourth"}})).expect("supported layers");
+    assert_eq!(
+        resolved.chain(&["ui", "theme"]),
+        vec![
+            (
+                Origin::Environment,
+                Site::Variable {
+                    name: "KAGE_UI__THEME".to_owned()
+                }
+            ),
+            (Origin::User, Site::Default),
+            (Origin::Managed, Site::Default),
+            (Origin::Project, Site::Default),
+        ]
+    );
+    assert_eq!(
+        resolved.chain(&["ui", "unset"]),
+        vec![(Origin::Default, Site::Default)]
+    );
+}
+
+/// No live layer binds a mode, so no golden can show a mode-set value;
+/// this pins that the model carries such an attribution instead: a
+/// further write from any later layer appends its own site to the
+/// chain without losing the entries before it.
+#[test]
+fn a_further_write_appends_its_site_instead_of_replacing_the_chain() {
+    let user_file = LayerFile {
+        path: PathBuf::from("/fixture/config/kage/kage.config.stav"),
+        lines: BTreeMap::from([("ui".to_owned(), 3), ("ui.theme".to_owned(), 3)]),
+    };
+    let project_file = LayerFile {
+        path: PathBuf::from("/fixture/project/.kage/kage.config.stav"),
+        lines: BTreeMap::from([("ui.theme".to_owned(), 7)]),
+    };
+    let mut origins = Origins::default();
+    let user_sites = |path: &[String]| file_site(Some(&user_file), path);
+    origins.record(
+        Origin::User,
+        &fields(json!({"ui":{"theme":"a"}})),
+        &user_sites,
+    );
+    let project_sites = |path: &[String]| file_site(Some(&project_file), path);
+    origins.children.get_mut("ui").unwrap().update(
+        Origin::Project,
+        &json!({"theme":"b"}),
+        &mut vec!["ui".to_owned()],
+        &project_sites,
+    );
+    origins
+        .children
+        .get_mut("ui")
+        .and_then(|ui| ui.children.get_mut("theme"))
+        .expect("the theme node")
+        .displace(
+            Origin::Environment,
+            Site::Variable {
+                name: "KAGE_UI__THEME".to_owned(),
+            },
+        );
+    let resolved = Resolved {
+        config: Config::default(),
+        user_model: None,
+        origins,
+        env_changes: true,
+    };
+    assert_eq!(
+        resolved.chain(&["ui", "theme"]),
+        vec![
+            (
+                Origin::Environment,
+                Site::Variable {
+                    name: "KAGE_UI__THEME".to_owned()
+                }
+            ),
+            (
+                Origin::User,
+                Site::File {
+                    path: "/fixture/config/kage/kage.config.stav".to_owned(),
+                    line: Some(3)
+                }
+            ),
+            (
+                Origin::Project,
+                Site::File {
+                    path: "/fixture/project/.kage/kage.config.stav".to_owned(),
+                    line: Some(7)
+                }
+            ),
+        ]
+    );
+}
+
+/// Every layer stamps its own site: the file and line for the file
+/// layers, the derived variable name for the environment, and the
+/// built-in default where nothing wrote the value.
+#[test]
+fn sites_stamp_each_layer_with_its_own_file_line_or_variable() {
+    let user_text = "ui.theme = \"user\"\n";
+    let project_text = "ui.theme = \"project\"\n";
+    let layers = Layers {
+        user: written(user_text).fields,
+        filtered_project: written(project_text).fields,
+        user_file: Some(LayerFile {
+            path: PathBuf::from("/fixture/config/kage/kage.config.stav"),
+            lines: written(user_text).lines,
+        }),
+        project_file: Some(LayerFile {
+            path: PathBuf::from("/fixture/project/.kage/kage.config.stav"),
+            lines: written(project_text).lines,
+        }),
+        ..Layers::default()
+    };
+    let resolved = resolve(&layers, json!({"ui":{"mouse":true}})).expect("supported layers");
+    assert_eq!(
+        resolved.chain(&["ui", "theme"]),
+        vec![
+            (
+                Origin::Project,
+                Site::File {
+                    path: "/fixture/project/.kage/kage.config.stav".to_owned(),
+                    line: Some(1)
+                }
+            ),
+            (
+                Origin::User,
+                Site::File {
+                    path: "/fixture/config/kage/kage.config.stav".to_owned(),
+                    line: Some(1)
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        resolved.chain(&["ui", "mouse"]),
+        vec![(
+            Origin::Environment,
+            Site::Variable {
+                name: "KAGE_UI__MOUSE".to_owned()
+            }
+        )]
+    );
+}
+
+/// A value a layer check refuses stays out of the layer instead of
+/// failing the whole resolve, so a file with an unknown key still
+/// explains the keys around it.
+#[test]
+fn admitted_layers_drop_refused_keys_without_dropping_their_neighbours() {
+    let user = fields(json!({
+        "ui":{"theme":"dark", "private":42},
+        "mcp":{"servers":{
+            "good":{"command":"run", "private":1},
+            "bad":{"nope":true}
+        }},
+        "plugins":{"capabilities":{"my-lint":["context"]}}
+    }));
+    let layers = Layers {
+        user: fields::admitted(&user).0,
+        ..Layers::default()
+    };
+    let resolved = resolve(&layers, json!({})).expect("refused keys are dropped first");
+    assert_eq!(resolved.origin(&["ui", "theme"]), Origin::User);
+    assert_eq!(resolved.origin(&["ui", "private"]), Origin::Default);
+    assert_eq!(
+        resolved.origin(&["mcp", "servers", "good", "command"]),
+        Origin::User
+    );
+    assert_eq!(
+        resolved.origin(&["mcp", "servers", "good", "private"]),
+        Origin::Default
+    );
+    assert_eq!(resolved.origin(&["mcp", "servers", "bad"]), Origin::Default);
+    assert_eq!(
+        resolved.origin(&["plugins", "capabilities", "my-lint"]),
+        Origin::User
+    );
+    assert_eq!(
+        fields::admitted(&user).1,
+        vec![
+            "mcp.servers.bad.nope",
+            "mcp.servers.good.private",
+            "ui.private"
+        ]
+    );
+}
+
+/// An element of a plain array has no key of its own, so its site
+/// carries the line of the nearest declared ancestor key.
+#[test]
+fn an_array_element_inherits_the_line_of_its_declaring_key() {
+    let text = "ui.mouse = false\nplugins.disabled = [\"old-lint\"]\n";
+    let document = written(text);
+    let layers = Layers {
+        user: document.fields,
+        user_file: Some(LayerFile {
+            path: PathBuf::from("/fixture/config/kage/kage.config.stav"),
+            lines: document.lines,
+        }),
+        ..Layers::default()
+    };
+    let resolved = resolve(&layers, json!({})).expect("supported layers");
+    assert_eq!(
+        resolved.chain(&["plugins", "disabled", "0"]),
+        vec![(
+            Origin::User,
+            Site::File {
+                path: "/fixture/config/kage/kage.config.stav".to_owned(),
+                line: Some(2)
+            }
+        )]
+    );
+}
+
 fn fixture_facts(request: project::FactRequest<'_>) -> project::AuthorityFacts {
     let mut facts = project::AuthorityFacts::default();
     for part in [
@@ -800,257 +1021,4 @@ fn native_facts_are_mandatory_for_prior_fresh_and_partial_admission() {
         review(&layers, &partial, None, Decision::Decline),
         Err(Error::ProjectAuthority)
     ));
-}
-
-#[test]
-fn environment_variable_names_follow_the_field_path() {
-    assert_eq!(env_variable_name(&["ui", "mouse"]), "KAGE_UI__MOUSE");
-    assert_eq!(
-        env_variable_name(&["providers", "custom", "local"]),
-        "KAGE_PROVIDERS__CUSTOM__LOCAL"
-    );
-    assert_eq!(
-        env_variable_name(&["mcp", "servers", "s.one", "url"]),
-        "KAGE_MCP__SERVERS__S.ONE__URL"
-    );
-}
-
-#[test]
-fn toml_lines_map_dotted_paths_to_one_based_lines() {
-    let text = "[ui]\ntheme = \"dark\"\n\n[plugins]\ndisabled = [\"one\"]\n";
-    let lines = toml_lines(text).expect("valid TOML");
-    assert_eq!(lines.get("ui"), Some(&1));
-    assert_eq!(lines.get("ui.theme"), Some(&2));
-    assert_eq!(lines.get("plugins"), Some(&4));
-    assert_eq!(lines.get("plugins.disabled"), Some(&5));
-    let dotted = toml_lines("ui.mouse = false\n").expect("valid TOML");
-    assert_eq!(dotted.get("ui"), Some(&1));
-    assert_eq!(dotted.get("ui.mouse"), Some(&1));
-    let tables = toml_lines("[[providers.custom.local.models]]\nid = \"m\"\n").expect("valid TOML");
-    assert_eq!(tables.get("providers.custom.local.models.0.id"), Some(&2));
-    assert!(toml_lines("[broken").is_none());
-}
-
-/// The winner comes first and the displaced writes follow oldest to
-/// newest, so an explain reading can show the chain in write order.
-#[test]
-fn shadowed_chains_keep_every_displaced_layer_in_write_order() {
-    let layers = Layers {
-        user: fields(json!({"ui":{"theme":"first"}})),
-        managed: fields(json!({"ui":{"theme":"second"}})),
-        filtered_project: fields(json!({"ui":{"theme":"third"}})),
-        ..Layers::default()
-    };
-    let resolved = resolve(&layers, json!({"ui":{"theme":"fourth"}})).expect("supported layers");
-    assert_eq!(
-        resolved.chain(&["ui", "theme"]),
-        vec![
-            (
-                Origin::Environment,
-                Site::Variable {
-                    name: "KAGE_UI__THEME".to_owned()
-                }
-            ),
-            (Origin::User, Site::Default),
-            (Origin::Managed, Site::Default),
-            (Origin::Project, Site::Default),
-        ]
-    );
-    assert_eq!(
-        resolved.chain(&["ui", "unset"]),
-        vec![(Origin::Default, Site::Default)]
-    );
-}
-
-/// No live layer binds a mode, so no golden can show a mode-set value;
-/// this pins that the model carries such an attribution instead: a
-/// further write from any later layer appends its own site to the
-/// chain without losing the entries before it.
-#[test]
-fn a_further_write_appends_its_site_instead_of_replacing_the_chain() {
-    let user_file = LayerFile {
-        path: PathBuf::from("/fixture/config/kage/config.toml"),
-        lines: BTreeMap::from([("ui".to_owned(), 3), ("ui.theme".to_owned(), 3)]),
-    };
-    let project_file = LayerFile {
-        path: PathBuf::from("/fixture/project/.kage/config.toml"),
-        lines: BTreeMap::from([("ui.theme".to_owned(), 7)]),
-    };
-    let mut origins = Origins::default();
-    let user_sites = |path: &[String]| file_site(Some(&user_file), path);
-    origins.record(
-        Origin::User,
-        &fields(json!({"ui":{"theme":"a"}})),
-        &user_sites,
-    );
-    let project_sites = |path: &[String]| file_site(Some(&project_file), path);
-    origins.children.get_mut("ui").unwrap().update(
-        Origin::Project,
-        &json!({"theme":"b"}),
-        &mut vec!["ui".to_owned()],
-        &project_sites,
-    );
-    origins
-        .children
-        .get_mut("ui")
-        .and_then(|ui| ui.children.get_mut("theme"))
-        .expect("the theme node")
-        .displace(
-            Origin::Environment,
-            Site::Variable {
-                name: "KAGE_UI__THEME".to_owned(),
-            },
-        );
-    let resolved = Resolved {
-        config: Config::default(),
-        user_model: None,
-        origins,
-        env_changes: true,
-    };
-    assert_eq!(
-        resolved.chain(&["ui", "theme"]),
-        vec![
-            (
-                Origin::Environment,
-                Site::Variable {
-                    name: "KAGE_UI__THEME".to_owned()
-                }
-            ),
-            (
-                Origin::User,
-                Site::File {
-                    path: "/fixture/config/kage/config.toml".to_owned(),
-                    line: Some(3)
-                }
-            ),
-            (
-                Origin::Project,
-                Site::File {
-                    path: "/fixture/project/.kage/config.toml".to_owned(),
-                    line: Some(7)
-                }
-            ),
-        ]
-    );
-}
-
-/// Every layer stamps its own site: the file and line for the file
-/// layers, the derived variable name for the environment, and the
-/// built-in default where nothing wrote the value.
-#[test]
-fn sites_stamp_each_layer_with_its_own_file_line_or_variable() {
-    let user_text = "[ui]\ntheme = \"user\"\n";
-    let project_text = "[ui]\ntheme = \"project\"\n";
-    let layers = Layers {
-        user: toml::from_str(user_text).unwrap(),
-        filtered_project: toml::from_str(project_text).unwrap(),
-        user_file: Some(LayerFile {
-            path: PathBuf::from("/fixture/config/kage/config.toml"),
-            lines: toml_lines(user_text).unwrap(),
-        }),
-        project_file: Some(LayerFile {
-            path: PathBuf::from("/fixture/project/.kage/config.toml"),
-            lines: toml_lines(project_text).unwrap(),
-        }),
-        ..Layers::default()
-    };
-    let resolved = resolve(&layers, json!({"ui":{"mouse":true}})).expect("supported layers");
-    assert_eq!(
-        resolved.chain(&["ui", "theme"]),
-        vec![
-            (
-                Origin::Project,
-                Site::File {
-                    path: "/fixture/project/.kage/config.toml".to_owned(),
-                    line: Some(2)
-                }
-            ),
-            (
-                Origin::User,
-                Site::File {
-                    path: "/fixture/config/kage/config.toml".to_owned(),
-                    line: Some(2)
-                }
-            ),
-        ]
-    );
-    assert_eq!(
-        resolved.chain(&["ui", "mouse"]),
-        vec![(
-            Origin::Environment,
-            Site::Variable {
-                name: "KAGE_UI__MOUSE".to_owned()
-            }
-        )]
-    );
-}
-
-/// A value a layer check refuses stays out of the layer instead of
-/// failing the whole resolve, so a file with an unknown key still
-/// explains the keys around it.
-#[test]
-fn admitted_layers_drop_refused_keys_without_dropping_their_neighbours() {
-    let user = fields(json!({
-        "ui":{"theme":"dark", "private":42},
-        "mcp":{"servers":{
-            "good":{"command":"run", "private":1},
-            "bad":{"nope":true}
-        }},
-        "plugins":{"config":{"my-lint":{"strict":true}}}
-    }));
-    let layers = Layers {
-        user: fields::admitted(&user).0,
-        ..Layers::default()
-    };
-    let resolved = resolve(&layers, json!({})).expect("refused keys are dropped first");
-    assert_eq!(resolved.origin(&["ui", "theme"]), Origin::User);
-    assert_eq!(resolved.origin(&["ui", "private"]), Origin::Default);
-    assert_eq!(
-        resolved.origin(&["mcp", "servers", "good", "command"]),
-        Origin::User
-    );
-    assert_eq!(
-        resolved.origin(&["mcp", "servers", "good", "private"]),
-        Origin::Default
-    );
-    assert_eq!(resolved.origin(&["mcp", "servers", "bad"]), Origin::Default);
-    assert_eq!(
-        resolved.origin(&["plugins", "config", "my-lint", "strict"]),
-        Origin::User
-    );
-    assert_eq!(
-        fields::admitted(&user).1,
-        vec![
-            "mcp.servers.bad.nope",
-            "mcp.servers.good.private",
-            "ui.private"
-        ]
-    );
-}
-
-/// An element of a plain array has no key of its own, so its site
-/// carries the line of the nearest declared ancestor key.
-#[test]
-fn an_array_element_inherits_the_line_of_its_declaring_key() {
-    let text = "[ui]\nmouse = false\n\n[plugins]\ndisabled = [\"old-lint\"]\n";
-    let lines = toml_lines(text).expect("valid toml");
-    let layers = Layers {
-        user: toml::from_str(text).unwrap(),
-        user_file: Some(LayerFile {
-            path: PathBuf::from("/fixture/config/kage/config.toml"),
-            lines,
-        }),
-        ..Layers::default()
-    };
-    let resolved = resolve(&layers, json!({})).expect("supported layers");
-    assert_eq!(
-        resolved.chain(&["plugins", "disabled", "0"]),
-        vec![(
-            Origin::User,
-            Site::File {
-                path: "/fixture/config/kage/config.toml".to_owned(),
-                line: Some(5)
-            }
-        )]
-    );
 }

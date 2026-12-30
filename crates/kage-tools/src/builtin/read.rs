@@ -49,7 +49,7 @@ impl Default for ReadTool {
 }
 
 impl ReadTool {
-    /// A `read` tool with the limits `[tools.read]` sets.
+    /// A `read` tool with the limits `tools.read` sets.
     #[must_use]
     pub fn new(cfg: &ReadToolConfig) -> Self {
         Self {
@@ -242,7 +242,7 @@ fn slice_file(
             }
             break;
         }
-        // `saturating_add` so a `[tools.read] max_bytes` at the very top
+        // `saturating_add` so a `tools.read.max_bytes` at the very top
         // of `usize` cannot overflow into a zero budget and empty reads.
         let gather = gather_line(&mut reader, path, &mut raw, budget.saturating_add(1))?;
         if gather == Gather::Eof {
@@ -433,7 +433,7 @@ fn gather_line<R: BufRead>(
 
 #[cfg(test)]
 mod tests {
-    /// The default `[tools.read] max_bytes`.
+    /// The default `tools.read.max_bytes`.
     const MAX_BYTES: usize = 2_000_000;
     use std::fs;
 
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(body.len(), MAX_BYTES);
     }
 
-    /// `[tools.read] max_bytes` replaces the default cap, and the
+    /// `tools.read.max_bytes` replaces the default cap, and the
     /// description states the value in effect.
     #[test]
     fn a_configured_max_bytes_is_the_cap() {
@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(body.len(), 100);
     }
 
-    /// `[tools.read] max_bytes` is reachable through an environment
+    /// `tools.read.max_bytes` is reachable through an environment
     /// variable, and `validate` has a ceiling, but a tool built past it
     /// must still read rather than overflow the `budget + 1` that
     /// gathers a line.

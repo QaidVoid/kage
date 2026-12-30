@@ -1,10 +1,9 @@
-//! `kage config`: diagnostics over the composed settings.
+//! `kage config`: tools for the settings files.
 //!
-//! `explain` resolves the effective configuration through the same
+//! `migrate` converts the `config.toml` of an older kage. `explain` resolves the effective configuration through the same
 //! composition resolver the layers feed, reads the provenance every
 //! value records there, and prints the origin chain with secrets
-//! redacted. The group is hidden until it is documented for regular
-//! use.
+//! redacted.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -12,8 +11,9 @@ use std::process::ExitCode;
 
 use kage_core::config::Config;
 use kage_core::config::composition::{
-    Environment, Fields, LayerFile, Layers, Origin, Resolved, Site, admitted_fields, toml_lines,
+    Environment, LayerFile, Layers, Origin, Resolved, Site, admitted_fields,
 };
+use kage_core::config::files::{self, Document, Fields, UserFiles};
 use serde_json::Value;
 
 use crate::ConfigAction;
@@ -22,7 +22,86 @@ use crate::ConfigAction;
 pub(crate) fn run(action: ConfigAction) -> ExitCode {
     match action {
         ConfigAction::Explain { path } => explain(path.as_deref()),
+        ConfigAction::Migrate => migrate(),
     }
+}
+
+/// Convert the user's `config.toml` and the one of the project in the
+/// current directory.
+fn migrate() -> ExitCode {
+    let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let targets = Config::default_path()
+        .into_iter()
+        .chain([Config::project_path(&workdir)]);
+    let mut found = false;
+    let mut failed = false;
+    for target in targets {
+        let old = target.with_file_name(files::LEGACY_FILE);
+        if !old.exists() {
+            continue;
+        }
+        found = true;
+        match convert(&old, &target) {
+            Ok(dropped) => {
+                println!("wrote {}", target.display());
+                if !dropped.is_empty() {
+                    println!("  left out, because kage has no such setting any more:");
+                }
+                for key in dropped {
+                    println!("    {key}");
+                }
+                println!(
+                    "  {} is no longer read, so you can delete it",
+                    old.display()
+                );
+            }
+            Err(err) => {
+                eprintln!("kage: config migrate: {err}");
+                failed = true;
+            }
+        }
+    }
+    if !found {
+        println!("no {} to convert", files::LEGACY_FILE);
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Write the settings of the TOML file `old` to the new Stav file
+/// `target`, and return the keys that have no setting any more.
+fn convert(old: &Path, target: &Path) -> Result<Vec<String>, String> {
+    if target.exists() {
+        return Err(format!(
+            "{} already exists. Delete it first to convert {} again",
+            target.display(),
+            old.display()
+        ));
+    }
+    let failed = |path: &Path, err: &dyn std::fmt::Display| format!("{}: {err}", path.display());
+    let text = std::fs::read_to_string(old).map_err(|err| failed(old, &err))?;
+    let mut written: Fields = toml::from_str::<toml::Table>(&text)
+        .map_err(|err| failed(old, &err.message()))
+        .and_then(|table| {
+            serde_json::from_value(serde_json::to_value(table).map_err(|err| failed(old, &err))?)
+                .map_err(|err| failed(old, &err))
+        })?;
+    let trust = written.remove("trust");
+    let (mut settings, dropped) = admitted_fields(&written);
+    if let Some(trust) = trust {
+        settings.insert("trust".to_owned(), trust);
+    }
+    let body = files::render(&settings).map_err(|err| failed(old, &err))?;
+    kage_core::fsutil::atomic_write_private(target, body.as_bytes())
+        .map_err(|err| failed(target, &err))?;
+    if let Err(err) = files::read(target) {
+        let _ = std::fs::remove_file(target);
+        return Err(failed(old, &err));
+    }
+    Ok(dropped)
 }
 
 fn explain(path: Option<&str>) -> ExitCode {
@@ -41,19 +120,23 @@ fn explain_values(path: Option<&str>) -> Result<(), String> {
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut layers = Layers::default();
     let mut dropped = Vec::new();
-    if let Some(user_path) = Config::default_path()
-        && let Some((fields, file)) = file_layer(&user_path)?
-    {
-        let (fields, keys) = admitted_fields(&fields);
+    let mut admit = |document: Document, path: PathBuf| -> (Fields, Option<LayerFile>) {
+        let (fields, keys) = admitted_fields(&document.fields);
         dropped.extend(keys);
-        layers.user = fields;
-        layers.user_file = Some(file);
+        let lines = document.lines;
+        (fields, Some(LayerFile { path, lines }))
+    };
+    if let Some(path) = Config::default_path() {
+        let user = UserFiles::read(&path).map_err(|err| err.to_string())?;
+        let managed = files::managed_path(&path);
+        (layers.user, layers.user_file) = admit(user.user, path);
+        (layers.managed, layers.managed_file) = admit(user.managed, managed);
     }
-    if let Some((fields, file)) = project_layer(&workdir)? {
-        let (fields, keys) = admitted_fields(&fields);
-        dropped.extend(keys);
-        layers.filtered_project = fields;
-        layers.project_file = Some(file);
+    if let Some(project) =
+        kage_core::trust::filtered_project(&workdir).map_err(|err| err.to_string())?
+    {
+        let path = Config::project_path(&workdir);
+        (layers.filtered_project, layers.project_file) = admit(project, path);
     }
     if !dropped.is_empty() {
         eprintln!(
@@ -105,47 +188,6 @@ fn explain_values(path: Option<&str>) -> Result<(), String> {
         return Err(format!("cannot write the explanation: {err}"));
     }
     Ok(())
-}
-
-/// The checked fields of one file-backed layer and the provenance of
-/// its keys. A missing file contributes nothing; a file that does not
-/// parse is an error.
-fn file_layer(path: &Path) -> Result<Option<(Fields, LayerFile)>, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("cannot read {}: {err}", path.display())),
-    };
-    let lines = toml_lines(&text).ok_or_else(|| format!("cannot parse {}", path.display()))?;
-    let fields: Fields =
-        toml::from_str(&text).map_err(|err| format!("cannot parse {}: {err}", path.display()))?;
-    Ok(Some((
-        fields,
-        LayerFile {
-            path: path.to_path_buf(),
-            lines,
-        },
-    )))
-}
-
-/// The project layer the loader applies: the trust-filtered fields,
-/// with the lines of the file as written. The filter reads the file
-/// itself, and the line map comes from a second read, so a file
-/// rewritten between the two reads can pair values and lines from
-/// different snapshots; this is a diagnostic, not a load. A project
-/// file that cannot be read contributes nothing, exactly as the
-/// loader's filter treats it.
-fn project_layer(workdir: &Path) -> Result<Option<(Fields, LayerFile)>, String> {
-    let path = Config::project_path(workdir);
-    let Some(filtered) = kage_core::trust::filtered_project(workdir) else {
-        return Ok(None);
-    };
-    let text = std::fs::read_to_string(&path)
-        .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
-    let lines = toml_lines(&text).ok_or_else(|| format!("cannot parse {}", path.display()))?;
-    let fields: Fields = toml::from_str(&filtered)
-        .map_err(|err| format!("cannot parse {}: {err}", path.display()))?;
-    Ok(Some((fields, LayerFile { path, lines })))
 }
 
 /// Print every leaf of `value`, keys sorted, one record each.

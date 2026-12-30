@@ -4288,13 +4288,13 @@ impl Pump {
 /// it changes, so the model picker lists a model the file now names.
 /// The thread ends with the App's request channel.
 fn watch_user_config(requests: mpsc::Sender<RunRequest>) {
-    let Some(file) = kage_core::config::Config::default_path() else {
+    let files = kage_core::config::Config::user_files();
+    if files.is_empty() {
         return;
-    };
+    }
     let _ = thread::Builder::new()
         .name("kage-config-watch".to_owned())
         .spawn(move || {
-            let files = [file];
             let mut stamps = crate::config_watch::Stamps::default();
             stamps.changed(&files);
             loop {
@@ -4532,7 +4532,7 @@ fn plugin_dialog(ask: &DialogAsk, reply: mpsc::Sender<Option<Value>>) -> Option<
 }
 
 /// Which agent the TUI drives: the shared host of this user, or a
-/// private host in this process when `--standalone`, `[host] share =
+/// private host in this process when `--standalone`, `host.share =
 /// false`, a client configuration override, `KAGE_HTTP_DUMP`, a host
 /// of another version, a host that cannot be started, or a platform
 /// without the socket rules the shared one out.

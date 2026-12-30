@@ -1,5 +1,5 @@
 //! The `edit_image` tool: one workspace image edited from a prompt, from
-//! the images endpoint `[tools.edit_image]` names.
+//! the images endpoint `tools.edit_image` names.
 //!
 //! The tool is registered only when that table resolves to an endpoint
 //! and a model, so a config without one advertises the same tools as
@@ -62,13 +62,13 @@ pub(crate) struct EditImageTool {
 }
 
 impl EditImageTool {
-    /// The tool `config`'s `[tools.edit_image]` describes, with keys
+    /// The tool `config`'s `tools.edit_image` describes, with keys
     /// looked up in the environment and then in `store`.
     ///
     /// # Errors
     ///
     /// Why the table does not describe a usable tool, ready to follow
-    /// `[tools.edit_image]` in a message.
+    /// `tools.edit_image` in a message.
     pub(super) fn from_config(config: &Config, store: &AuthStore) -> Result<Self, String> {
         let cfg = &config.tools.edit_image;
         let endpoint = media_tool::endpoint(EDIT_IMAGE_TOOL, cfg, config, store)?;
@@ -857,10 +857,12 @@ mod tests {
         let err = from(unset_env()).unwrap_err();
         assert!(err.contains("kage auth login edit_image"), "{err}");
 
-        let custom: Config = toml::from_str(
-            "[providers.custom.relay]\nkind = \"anthropic\"\nbase_url = \"https://relay.example\"\n\
-             [[providers.custom.relay.models]]\nid = \"m\"\nname = \"M\"\n\n\
-             [tools.edit_image]\nprovider = \"relay\"\nmodel = \"image\"\n",
+        let custom = Config::parse(
+            "providers.custom.relay.kind = \"anthropic\"\n\
+                 providers.custom.relay.base_url = \"https://relay.example\"\n\
+                 providers.custom.relay.models = [{ id = \"m\", name = \"M\" }]\n\
+                 tools.edit_image.provider = \"relay\"\n\
+                 tools.edit_image.model = \"image\"\n",
         )
         .unwrap();
         let err = EditImageTool::from_config(&custom, &store).unwrap_err();

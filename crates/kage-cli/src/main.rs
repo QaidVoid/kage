@@ -144,7 +144,7 @@ struct Cli {
     print: Option<String>,
 
     /// Provider-qualified model id (`provider/model`). Defaults to
-    /// `[provider] default_model` when its provider has credentials,
+    /// `provider.default_model` when its provider has credentials,
     /// then the last model you used, then the first available
     /// provider's preferred model.
     #[arg(short = 'm', long = "model", value_parser = model_arg)]
@@ -167,7 +167,7 @@ struct Cli {
     yolo: bool,
 
     /// Run a private host inside this process instead of sharing the
-    /// per-user host. A private host also runs when `[host] share =
+    /// per-user host. A private host also runs when `host.share =
     /// false`, or where the shared host cannot run on this platform.
     #[arg(long)]
     standalone: bool,
@@ -238,12 +238,12 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: AuthAction,
     },
-    /// First-run setup wizard. Creates `~/.config/kage/config.toml`,
+    /// First-run setup wizard. Creates `~/.config/kage/kage.config.stav`,
     /// scaffolds the data directories, and offers to save a provider
     /// API key. Idempotent: rerunning without `--force` keeps any
     /// existing config in place.
     Init {
-        /// Overwrite an existing `~/.config/kage/config.toml` instead of
+        /// Overwrite an existing `~/.config/kage/kage.config.stav` instead of
         /// keeping it.
         #[arg(long = "force")]
         force: bool,
@@ -259,7 +259,7 @@ pub(crate) enum Command {
     Doctor,
     /// List the provider ids this kage knows: the builtins and the
     /// catalog, with the wire protocol each speaks and whether
-    /// `[providers.<id>]` may override it or `[providers.custom.<id>]`
+    /// `providers.overrides.<id>` may override it or `providers.custom.<id>`
     /// may take its id. Custom providers from the config are not
     /// listed.
     Providers {
@@ -342,13 +342,13 @@ pub(crate) enum Command {
         #[arg(long = "fetch-web")]
         fetch_web: bool,
     },
-    /// Trust the current directory's `.kage/config.toml`. Until a
+    /// Trust the current directory's `.kage/kage.config.stav`. Until a
     /// project is trusted, only its `ui`, `keybindings`, `loop`,
     /// `agents`, `provider.default_model` and `plugins.disabled`
     /// keys apply; every other key is ignored.
     /// Trust covers the ignored values as they are now, so editing
     /// one of them asks again. Editing a safe key never asks.
-    /// The `[trust]` table of the user config trusts whole
+    /// The `trust` table of the user config trusts whole
     /// directories up front, so projects under them never prompt.
     Trust {
         /// Forget the trust recorded for this directory.
@@ -364,18 +364,15 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: ModelsAction,
     },
-    /// Inspect the composed configuration: the effective settings and
-    /// the layer, file line or environment variable each value came
-    /// from. Hidden while this diagnostic is not yet documented for
-    /// regular use.
-    #[command(hide = true)]
+    /// Explain where the settings in effect come from, or convert the
+    /// `config.toml` of an older kage.
     Config {
         /// Config sub-action.
         #[command(subcommand)]
         action: ConfigAction,
     },
     /// Manage plugins: list them, install and update packages from the
-    /// plugin registry (kura unless `[plugins] registry` names
+    /// plugin registry (kura unless `plugins.registry` names
     /// another), grant capabilities, and turn plugins on or off.
     Plugin {
         /// Plugin sub-action.
@@ -438,7 +435,7 @@ pub(crate) enum HostAction {
     /// host is already running.
     Run {
         /// Seconds without clients or work before the host exits.
-        /// Defaults to `[host] idle_timeout_secs`, 600 unless configured.
+        /// Defaults to `host.idle_timeout_secs`, 600 unless configured.
         #[arg(long = "idle-secs", value_parser = clap::value_parser!(u64).range(1..))]
         idle_secs: Option<u64>,
         /// Leave the starting process's session. Clients that start the
@@ -464,7 +461,7 @@ pub(crate) enum ModelsAction {
     /// the plan's models into `chatgpt-models.json` beside it. It can
     /// add models and update their metadata, never provider endpoints
     /// or credentials. A running kage also refreshes them on its own
-    /// unless `[models] auto_refresh = false`.
+    /// unless `models.auto_refresh = false`.
     Refresh {
         /// Read the catalog from here instead of the published feed. A
         /// `file://` URL reads a local file, which is how an offline run
@@ -482,7 +479,7 @@ pub(crate) enum ModelsAction {
     /// provider to test its saved settings; the flags fill what the
     /// config leaves out, or probe an endpoint that is not configured.
     Fetch {
-        /// Provider id: a `[providers.<id>]` entry, an override, or a
+        /// Provider id: a `providers.overrides.<id>` entry, an override, or a
         /// builtin such as `openai` or `anthropic`.
         provider: String,
         /// Endpoint base URL, when the provider has none saved.
@@ -505,13 +502,12 @@ pub(crate) enum ModelsAction {
         /// and port.
         #[arg(long)]
         models_url: Option<String>,
-        /// Save the fetched models into the saved
-        /// `[providers.custom.<provider>]` entry: ids it does not list
-        /// yet are appended as fresh `[[...models]]` tables, listed
-        /// ones and their comments stay untouched. Needs the entry to
-        /// exist; registered providers keep their models in the
-        /// catalog instead. A provider with a saved `models_url` keeps
-        /// its list in the cache, so `--save` writes that instead.
+        /// Save the fetched models for the custom provider `PROVIDER`:
+        /// the ids it does not list yet are added, and the listed ones
+        /// keep their settings. The provider must be configured already.
+        /// Registered providers keep their models in the catalog
+        /// instead. A provider with a saved `models_url` keeps its list
+        /// in the cache, so `--save` writes that instead.
         #[arg(long)]
         save: bool,
     },
@@ -529,6 +525,10 @@ pub(crate) enum ConfigAction {
         /// `ui.mouse` or `providers.custom.local`.
         path: Option<String>,
     },
+    /// Convert the `config.toml` of an older kage, yours and the one of
+    /// the project in the current directory, to `kage.config.stav`. The
+    /// old files stay as they are.
+    Migrate,
 }
 
 #[derive(Subcommand, Debug)]
@@ -585,7 +585,7 @@ pub(crate) enum PluginAction {
         /// Plugin name.
         name: String,
     },
-    /// Grant a plugin capabilities in `[plugins.capabilities]`. Without
+    /// Grant a plugin capabilities in `plugins.capabilities`. Without
     /// names, grants everything a package's plugin.toml declares.
     Grant {
         /// Plugin name.
@@ -606,7 +606,7 @@ pub(crate) enum PluginAction {
         name: String,
     },
     /// Keep a plugin from loading without removing it, through
-    /// `[plugins] disabled`.
+    /// `plugins.disabled`.
     Disable {
         /// Plugin name.
         name: String,
@@ -616,7 +616,7 @@ pub(crate) enum PluginAction {
 #[derive(Subcommand, Debug)]
 pub(crate) enum McpAction {
     /// Serve kage's built-in tools as an MCP server over stdio. Calls
-    /// are checked against `[permissions]`, and a tool whose verdict is
+    /// are checked against `permissions`, and a tool whose verdict is
     /// `ask` is refused because there is no one to ask.
     Serve {
         /// Comma-separated built-in tools to expose. Unknown names are
@@ -630,12 +630,12 @@ pub(crate) enum McpAction {
     /// be pasted on a machine without one. The token is stored in
     /// `$XDG_DATA_HOME/kage/mcp-auth.json` (mode 0600).
     Login {
-        /// Server name from `[mcp.servers.<name>]`.
+        /// Server name from `mcp.servers.<name>`.
         server: String,
     },
     /// Forget the stored OAuth token of a remote MCP server.
     Logout {
-        /// Server name from `[mcp.servers.<name>]`.
+        /// Server name from `mcp.servers.<name>`.
         server: String,
     },
 }
@@ -937,7 +937,7 @@ fn run_models_fetch(
             }
             Ok((added, listed)) => {
                 println!(
-                    "saved {added} new models to [providers.custom.{provider}] ({listed} already listed)"
+                    "saved {added} new models to providers.custom.{provider} ({listed} already listed)"
                 );
             }
             Err(e) => {
@@ -950,10 +950,8 @@ fn run_models_fetch(
 }
 
 /// Merges the fetched models into the saved custom provider's entry:
-/// new ids are appended, listed ones stay exactly as written. The
-/// config's own editor merges the `models` array positionally, so the
-/// comments inside listed tables survive. Returns the ids added and
-/// the count already listed.
+/// new ids are appended and listed ones keep their settings. Returns
+/// how many were added and how many were already listed.
 fn save_fetched_models(
     path: &Path,
     provider: &str,
@@ -961,10 +959,10 @@ fn save_fetched_models(
 ) -> Result<(usize, usize), String> {
     use serde_json::Value;
     let keys = ["providers", "custom", provider];
-    kage_core::config_edit::update(path, |text| {
-        let mut entry = kage_core::config_edit::current_text(text, &keys)?.ok_or_else(|| {
+    kage_core::config::files::edit(path, |settings| {
+        let mut entry = settings.current(&keys).ok_or_else(|| {
             kage_core::Error::ConfigWrite(format!(
-                "--save edits [providers.custom.{provider}], and the config lists no such \
+                "--save edits providers.custom.{provider}, and the config lists no such \
                  custom provider; registered providers keep their models in the catalog"
             ))
         })?;
@@ -984,13 +982,13 @@ fn save_fetched_models(
             .collect();
         let added = fresh.len();
         if added == 0 {
-            return Ok((text.to_owned(), (0, listed.len())));
+            return Ok((0, listed.len()));
         }
         let mut merged = listed;
         merged.extend(fresh);
         entry["models"] = Value::Array(merged);
-        let edited = kage_core::config_edit::edited_text(text, &keys, Some(&entry))?;
-        Ok((edited, (added, held.len())))
+        settings.set(&keys, Some(&entry))?;
+        Ok((added, held.len()))
     })
     .map_err(|e| match e {
         kage_core::Error::ConfigWrite(message) => message,
@@ -1073,12 +1071,12 @@ pub(crate) fn run_gen_manpage(out: &std::path::Path, check: bool) -> ExitCode {
 /// Paths listed in the manpage's FILES section, with what each holds.
 const MANPAGE_FILES: &[(&str, &str)] = &[
     (
-        "~/.config/kage/config.toml",
+        "~/.config/kage/kage.config.stav",
         "User config, written by kage init.",
     ),
     (
-        "<workdir>/.kage/config.toml",
-        "Project config, merged over the user config. Only the safe keys (ui, keybindings, loop, agents, provider.default_model, plugins.disabled) apply before kage trust and the rest after it, except providers, acp, plugins.registry and the media tables under [tools], which a project never sets.",
+        "<workdir>/.kage/kage.config.stav",
+        "Project config, merged over the user config. Only the safe keys (ui, keybindings, loop, agents, provider.default_model, plugins.disabled) apply before kage trust and the rest after it, except providers, acp, plugins.registry and the media tables under tools, which a project never sets.",
     ),
     (
         "~/.config/kage/{plugins,themes,agents,skills,templates}/",
@@ -1423,7 +1421,7 @@ fn run_host(action: &HostAction) -> ExitCode {
     }
 }
 
-/// The `[host]` table of the user config. A config that does not load
+/// The `host` table of the user config. A config that does not load
 /// gives the defaults, with a warning, since the user's settings are then
 /// ignored.
 pub(crate) fn user_host_config() -> kage_core::config::HostConfig {
@@ -1433,7 +1431,7 @@ pub(crate) fn user_host_config() -> kage_core::config::HostConfig {
     match kage_core::config::Config::load(&path) {
         Ok(config) => config.host,
         Err(e) => {
-            eprintln!("kage: {e}; using the default [host] settings");
+            eprintln!("kage: {e}; using the default host settings");
             kage_core::config::HostConfig::default()
         }
     }
@@ -1470,7 +1468,7 @@ fn open_session_writer(
     }
 }
 
-/// The configured shell program for `workdir` (`[shell] program`),
+/// The configured shell program for `workdir` (`shell.program`),
 /// when the layered config loads.
 fn configured_shell(workdir: &std::path::Path) -> Option<String> {
     kage_core::config::Config::load_layered(workdir)
@@ -1569,7 +1567,7 @@ fn run_print_mode(cli: Cli) -> ExitCode {
 /// `cx` sized for `model` of `registry` (its context window and output
 /// ceiling) and seeded with the thinking level a print run starts with:
 /// the level a resumed session recorded when `recorded` names one, else
-/// the `[ui] thinking_level` default of `config`. An unset level stays
+/// the `ui.thinking_level` default of `config`. An unset level stays
 /// automatic.
 pub(crate) fn print_context(
     mut cx: AgentContext,
@@ -1838,14 +1836,14 @@ fn model_arg(value: &str) -> Result<String, String> {
     Ok(kage_core::canonical_model(value))
 }
 
-/// The config and the tool registry a host runs with: `[tools]` and
-/// `[shell]` applied and MCP servers registered. The engine session the
-/// run opens reports `[tools.<name>]` tables that name no tool, once the
+/// The config and the tool registry a host runs with: `tools` and
+/// `shell` applied and MCP servers registered. The engine session the
+/// run opens reports `tools.<name>` tables that name no tool, once the
 /// media tools are in too.
 ///
 /// A config that does not load exits rather than falling back to the
-/// defaults: a broken `[tools.*]` key would otherwise silently drop
-/// `[permissions]` and `[shell]` too.
+/// defaults: a broken `tools.*` key would otherwise silently drop
+/// `permissions` and `shell` too.
 fn run_tools(
     workdir: &Path,
 ) -> Result<
@@ -2013,8 +2011,8 @@ mod tests {
             let project = root.join("project");
             std::fs::create_dir_all(project.join(".kage")).unwrap();
             std::fs::write(
-                project.join(".kage/config.toml"),
-                "[permissions]\nconfine_paths = false\n",
+                project.join(".kage/kage.config.stav"),
+                "permissions.extra_dirs = [\"/srv\"]\n",
             )
             .unwrap();
             let toasts = kage_tui::toast::shared_toasts();
@@ -2090,21 +2088,15 @@ mod tests {
     }
 
     #[test]
-    fn save_fetched_models_appends_new_ids_and_keeps_comments() {
+    fn save_fetched_models_appends_new_ids_and_drops_unknown_values() {
         let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         std::fs::write(
             &path,
             r#"
-[providers.custom.lab]
-base_url = "https://lab.example.com/v1"
-kind = "anthropic"
-
-[[providers.custom.lab.models]]
-id = "held"
-name = "Held"
-# a kept note
-efforts = ["max"]
+providers.custom.lab.base_url = "https://lab.example.com/v1"
+providers.custom.lab.kind = "anthropic"
+providers.custom.lab.models = [{ id = "held", name = "Held", efforts = ["max"] }]
 "#,
         )
         .unwrap();
@@ -2126,37 +2118,35 @@ efforts = ["max"]
         ];
         let (added, listed) = save_fetched_models(&path, "lab", &fetched).unwrap();
         assert_eq!((added, listed), (1, 1));
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("# a kept note"), "{text}");
-        assert!(text.contains("id = \"held\""), "{text}");
-        assert!(text.contains("id = \"fresh\""), "{text}");
-        let row = &text[text.find("id = \"fresh\"").unwrap()..];
-        let at = |needle: &str| row.find(needle).unwrap();
-        assert!(at("name = \"Fresh\"") < at("context = 1024"), "{row}");
-        assert!(at("context = 1024") < at("max_output = 64"), "{row}");
-        assert!(at("max_output = 64") < at("input = ["), "{row}");
-        assert!(at("input = [") < at("efforts = ["), "{row}");
-        assert!(at("efforts = [") < at("reasoning = true"), "{row}");
-        assert!(text.contains("input = [\"text\", \"image\"]"), "{text}");
-        assert!(text.contains("produces = [\"text\", \"image\"]"), "{text}");
-        assert!(text.contains("efforts = [\"low\", \"xhigh\"]"), "{text}");
-        assert!(!text.contains("hologram"), "{text}");
-        assert!(!text.contains("madeup"), "{text}");
+        let config = kage_core::config::Config::load_raw(&path).unwrap();
+        let models = serde_json::to_value(&config.providers.custom["lab"].models).unwrap();
+        assert_eq!(
+            models,
+            serde_json::json!([
+                { "id": "held", "name": "Held", "efforts": ["max"] },
+                {
+                    "id": "fresh",
+                    "name": "Fresh",
+                    "context": 1024,
+                    "max_output": 64,
+                    "reasoning": true,
+                    "input": ["text", "image"],
+                    "produces": ["text", "image"],
+                    "efforts": ["low", "xhigh"],
+                },
+            ])
+        );
     }
 
     #[test]
     fn save_fetched_models_writes_nothing_when_all_ids_are_listed() {
         let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         std::fs::write(
             &path,
             r#"
-[providers.custom.lab]
-base_url = "https://lab.example.com/v1"
-
-[[providers.custom.lab.models]]
-id = "held"
-name = "Held"
+providers.custom.lab.base_url = "https://lab.example.com/v1"
+providers.custom.lab.models = [{ id = "held", name = "Held" }]
 "#,
         )
         .unwrap();
@@ -2173,13 +2163,13 @@ name = "Held"
     #[test]
     fn save_fetched_models_refuses_a_provider_the_config_lacks() {
         let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         std::fs::write(
             &path,
-            "[providers.custom.other]\nbase_url = \"https://x\"\nmodels = []\n",
+            "providers.custom.other.base_url = \"https://x\"\nproviders.custom.other.models = []\n",
         )
         .unwrap();
         let err = save_fetched_models(&path, "lab", &[]).unwrap_err();
-        assert!(err.contains("[providers.custom.lab]"), "{err}");
+        assert!(err.contains("providers.custom.lab"), "{err}");
     }
 }

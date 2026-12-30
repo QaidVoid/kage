@@ -15,7 +15,7 @@ With \fB\-p\fR, kage runs one prompt through the agent loop, streams the reply t
 Run a single prompt through the agent loop and stream the response to stdout
 .TP
 \fB\-m\fR, \fB\-\-model\fR \fI<MODEL>\fR
-Provider\-qualified model id (`provider/model`). Defaults to `[provider] default_model` when its provider has credentials, then the last model you used, then the first available provider\*(Aqs preferred model
+Provider\-qualified model id (`provider/model`). Defaults to `provider.default_model` when its provider has credentials, then the last model you used, then the first available provider\*(Aqs preferred model
 .TP
 \fB\-\-system\fR \fI<SYSTEM>\fR [default: You are kage, a helpful coding agent.]
 System prompt to prepend
@@ -27,7 +27,7 @@ Disable session recording. By default every run writes a JSONL session file unde
 Start the session in allow mode: every tool call runs without asking, MCP servers included. A configured deny still denies. Same effect as `/permission allow`, applied at startup
 .TP
 \fB\-\-standalone\fR
-Run a private host inside this process instead of sharing the per\-user host. A private host also runs when `[host] share = false`, or where the shared host cannot run on this platform
+Run a private host inside this process instead of sharing the per\-user host. A private host also runs when `host.share = false`, or where the shared host cannot run on this platform
 .TP
 \fB\-\-json\fR
 Emit one JSON object per event on stdout instead of plain text. Only meaningful with `\-p/\-\-print`. Each line carries the event\*(Aqs `type` (such as `text_delta`, `tool_call_start`, `message_appended`, or `run_ended`) plus the `session` it belongs to and a per\-session `seq` number, so external tools can parse the agent\*(Aqs output without screen\-scraping
@@ -100,10 +100,10 @@ Provider id
 Show which known and custom providers have credentials available
 .TP
 \fBkage init\fR
-First\-run setup wizard. Creates `~/.config/kage/config.toml`, scaffolds the data directories, and offers to save a provider API key. Idempotent: rerunning without `\-\-force` keeps any existing config in place
+First\-run setup wizard. Creates `~/.config/kage/kage.config.stav`, scaffolds the data directories, and offers to save a provider API key. Idempotent: rerunning without `\-\-force` keeps any existing config in place
 .TP
 \fB\-\-force\fR
-Overwrite an existing `~/.config/kage/config.toml` instead of keeping it
+Overwrite an existing `~/.config/kage/kage.config.stav` instead of keeping it
 .TP
 \fB\-\-non\-interactive\fR
 Skip every prompt. Useful for scripted bootstrap; will still write a fresh config when one is missing but never asks for an API key
@@ -112,7 +112,7 @@ Skip every prompt. Useful for scripted bootstrap; will still write a fresh confi
 Diagnose the kage install: parses config, lists available providers, validates plugins, probes each MCP server. Exit code is `0` when no check fails, `1` otherwise
 .TP
 \fBkage providers\fR
-List the provider ids this kage knows: the builtins and the catalog, with the wire protocol each speaks and whether `[providers.<id>]` may override it or `[providers.custom.<id>]` may take its id. Custom providers from the config are not listed
+List the provider ids this kage knows: the builtins and the catalog, with the wire protocol each speaks and whether `providers.overrides.<id>` may override it or `providers.custom.<id>` may take its id. Custom providers from the config are not listed
 .TP
 \fB\-\-json\fR
 Print one JSON object, `{"providers": [...]}`, whose entries carry `id`, `api`, `override` and `custom`
@@ -166,7 +166,7 @@ Directory with the web client bundle to serve at `/` (built from `crates/kage\-d
 Download the web client bundle matching this kage into the web directory, replacing what is there, then serve
 .TP
 \fBkage trust\fR
-Trust the current directory\*(Aqs `.kage/config.toml`. Until a project is trusted, only its `ui`, `keybindings`, `loop`, `agents`, `provider.default_model` and `plugins.disabled` keys apply; every other key is ignored. Trust covers the ignored values as they are now, so editing one of them asks again. Editing a safe key never asks. The `[trust]` table of the user config trusts whole directories up front, so projects under them never prompt
+Trust the current directory\*(Aqs `.kage/kage.config.stav`. Until a project is trusted, only its `ui`, `keybindings`, `loop`, `agents`, `provider.default_model` and `plugins.disabled` keys apply; every other key is ignored. Trust covers the ignored values as they are now, so editing one of them asks again. Editing a safe key never asks. The `trust` table of the user config trusts whole directories up front, so projects under them never prompt
 .TP
 \fB\-\-revoke\fR
 Forget the trust recorded for this directory
@@ -175,7 +175,7 @@ Forget the trust recorded for this directory
 Manage the model catalog. kage ships a snapshot of the curated catalog; `kage models refresh` fetches a newer one into the model cache, which later runs use in place of the snapshot\*(Aqs model entries
 .TP
 \fBkage models refresh\fR
-Download the curated model catalog into `$XDG_CACHE_HOME/kage/models.json`, and with a `ChatGPT` sign\-in the plan\*(Aqs models into `chatgpt\-models.json` beside it. It can add models and update their metadata, never provider endpoints or credentials. A running kage also refreshes them on its own unless `[models] auto_refresh = false`
+Download the curated model catalog into `$XDG_CACHE_HOME/kage/models.json`, and with a `ChatGPT` sign\-in the plan\*(Aqs models into `chatgpt\-models.json` beside it. It can add models and update their metadata, never provider endpoints or credentials. A running kage also refreshes them on its own unless `models.auto_refresh = false`
 .TP
 \fB\-\-source\fR\fI <SOURCE>\fR
 Read the catalog from here instead of the published feed. A `file://` URL reads a local file, which is how an offline run or a test pins a catalog. The `KAGE_CATALOG_URL` environment variable sets the same thing
@@ -184,7 +184,7 @@ Read the catalog from here instead of the published feed. A `file://` URL reads 
 List the models a provider endpoint serves. Names a saved provider to test its saved settings; the flags fill what the config leaves out, or probe an endpoint that is not configured
 .TP
 \fIPROVIDER\fR
-Provider id: a `[providers.<id>]` entry, an override, or a builtin such as `openai` or `anthropic`
+Provider id: a `providers.overrides.<id>` entry, an override, or a builtin such as `openai` or `anthropic`
 .TP
 \fB\-\-base\-url\fR\fI <BASE_URL>\fR
 Endpoint base URL, when the provider has none saved
@@ -202,10 +202,22 @@ Environment variable that holds the API key
 The URL the model list is read from, when the endpoint\*(Aqs own will not do \- a models.dev\-style directory document, say. Overrides the provider\*(Aqs saved models URL. A key and headers are only sent when it shares the base URL\*(Aqs host and port
 .TP
 \fB\-\-save\fR
-Save the fetched models into the saved `[providers.custom.<provider>]` entry: ids it does not list yet are appended as fresh `[[...models]]` tables, listed ones and their comments stay untouched. Needs the entry to exist; registered providers keep their models in the catalog instead. A provider with a saved `models_url` keeps its list in the cache, so `\-\-save` writes that instead
+Save the fetched models for the custom provider `PROVIDER`: the ids it does not list yet are added, and the listed ones keep their settings. The provider must be configured already. Registered providers keep their models in the catalog instead. A provider with a saved `models_url` keeps its list in the cache, so `\-\-save` writes that instead
+.TP
+\fBkage config\fR
+Explain where the settings in effect come from, or convert the `config.toml` of an older kage
+.TP
+\fBkage config explain\fR
+Print the effective settings with their provenance: the layer, and within it the file and line or the environment variable, each value came from, plus the values it displaced. Secrets are redacted. With a dotted path, only that subtree
+.TP
+\fIPATH\fR
+Explain only the value at this dotted path, such as `ui.mouse` or `providers.custom.local`
+.TP
+\fBkage config migrate\fR
+Convert the `config.toml` of an older kage, yours and the one of the project in the current directory, to `kage.config.stav`. The old files stay as they are
 .TP
 \fBkage plugin\fR
-Manage plugins: list them, install and update packages from the plugin registry (kura unless `[plugins] registry` names another), grant capabilities, and turn plugins on or off
+Manage plugins: list them, install and update packages from the plugin registry (kura unless `plugins.registry` names another), grant capabilities, and turn plugins on or off
 .TP
 \fBkage plugin list\fR
 List installed plugins: kind, version, where each came from, and whether it is disabled, edited or has an update
@@ -259,7 +271,7 @@ Remove a plugin, script or package. A linked package loses only its link
 Plugin name
 .TP
 \fBkage plugin grant\fR
-Grant a plugin capabilities in `[plugins.capabilities]`. Without names, grants everything a package\*(Aqs plugin.toml declares
+Grant a plugin capabilities in `plugins.capabilities`. Without names, grants everything a package\*(Aqs plugin.toml declares
 .TP
 \fINAME\fR
 Plugin name
@@ -283,7 +295,7 @@ Let a disabled plugin load again
 Plugin name
 .TP
 \fBkage plugin disable\fR
-Keep a plugin from loading without removing it, through `[plugins] disabled`
+Keep a plugin from loading without removing it, through `plugins.disabled`
 .TP
 \fINAME\fR
 Plugin name
@@ -292,7 +304,7 @@ Plugin name
 Model Context Protocol: expose kage\*(Aqs built\-in tools to another agent over stdio (newline\-delimited JSON\-RPC) with `kage mcp serve`, or log in to remote MCP servers that need OAuth
 .TP
 \fBkage mcp serve\fR
-Serve kage\*(Aqs built\-in tools as an MCP server over stdio. Calls are checked against `[permissions]`, and a tool whose verdict is `ask` is refused because there is no one to ask
+Serve kage\*(Aqs built\-in tools as an MCP server over stdio. Calls are checked against `permissions`, and a tool whose verdict is `ask` is refused because there is no one to ask
 .TP
 \fB\-\-tools\fR\fI <TOOLS>\fR
 Comma\-separated built\-in tools to expose. Unknown names are an error
@@ -301,13 +313,13 @@ Comma\-separated built\-in tools to expose. Unknown names are an error
 Log in to a remote MCP server with OAuth. Prints the authorization URL, opens it in a browser when one is available, and waits for the browser to return, or for the redirected URL to be pasted on a machine without one. The token is stored in `$XDG_DATA_HOME/kage/mcp\-auth.json` (mode 0600)
 .TP
 \fISERVER\fR
-Server name from `[mcp.servers.<name>]`
+Server name from `mcp.servers.<name>`
 .TP
 \fBkage mcp logout\fR
 Forget the stored OAuth token of a remote MCP server
 .TP
 \fISERVER\fR
-Server name from `[mcp.servers.<name>]`
+Server name from `mcp.servers.<name>`
 .TP
 \fBkage host\fR
 The shared host: one kage engine per user that local clients connect to. Clients start it when they need it, and it exits once it has had no clients and no work for a while
@@ -316,7 +328,7 @@ The shared host: one kage engine per user that local clients connect to. Clients
 Run the shared host in the foreground. Exits at once when another host is already running
 .TP
 \fB\-\-idle\-secs\fR\fI <IDLE_SECS>\fR
-Seconds without clients or work before the host exits. Defaults to `[host] idle_timeout_secs`, 600 unless configured
+Seconds without clients or work before the host exits. Defaults to `host.idle_timeout_secs`, 600 unless configured
 .TP
 \fBkage host status\fR
 Show whether the shared host runs, with its process id, version, start time and log file. Exits 1 when no host runs
@@ -330,11 +342,11 @@ Print the shared host\*(Aqs log
 Run \fBkage \fR\fIcommand\fR\fB \-\-help\fR for the options of a command.
 .SH FILES
 .TP
-\fI~/.config/kage/config.toml\fR
+\fI~/.config/kage/kage.config.stav\fR
 User config, written by kage init.
 .TP
-\fI<workdir>/.kage/config.toml\fR
-Project config, merged over the user config. Only the safe keys (ui, keybindings, loop, agents, provider.default_model, plugins.disabled) apply before kage trust and the rest after it, except providers, acp, plugins.registry and the media tables under [tools], which a project never sets.
+\fI<workdir>/.kage/kage.config.stav\fR
+Project config, merged over the user config. Only the safe keys (ui, keybindings, loop, agents, provider.default_model, plugins.disabled) apply before kage trust and the rest after it, except providers, acp, plugins.registry and the media tables under tools, which a project never sets.
 .TP
 \fI~/.config/kage/{plugins,themes,agents,skills,templates}/\fR
 Plugins, user themes, agent definitions, skills and prompt templates.

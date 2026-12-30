@@ -187,7 +187,7 @@ fn edits_use_a_registered_path_on_the_inspected_settings_only() {
         std::fs::read(root.join("kage.managed.stav")).unwrap(),
         prior
     );
-    assert!(!root.join("config.toml").exists());
+    assert!(!root.join("kage.config.stav").exists());
 }
 
 #[test]

@@ -178,7 +178,7 @@ impl super::Dispatcher {
 /// workdir, streaming its tail to `cx`'s progress sink, and capture stdout
 /// and stderr together, truncated so a chatty command cannot flood the
 /// context. The command runs in `shell`, falling back to the platform
-/// default when the session has no `[shell] program`. Returns the exit
+/// default when the session has no `shell.program`. Returns the exit
 /// code (`None` when a signal ended the command or it failed to spawn)
 /// and the output.
 ///

@@ -2,7 +2,7 @@
 //! URLs and snippets.
 //!
 //! DuckDuckGo's HTML endpoint answers by default and needs no key.
-//! `[tools.web_search]` can name a SearXNG instance's JSON API instead,
+//! `tools.web_search` can name a SearXNG instance's JSON API instead,
 //! or the Brave Search API with a key, for a search that does not
 //! depend on scraping a page.
 
@@ -19,7 +19,7 @@ use crate::tool::run_cancellable;
 use crate::{Tool, ToolContext, ToolError, schema_for, ssrf};
 
 /// The most results Brave's `count` parameter accepts. Its API documents
-/// 20 as the ceiling, and `[tools.web_search] max_count` does not bound
+/// 20 as the ceiling, and `tools.web_search.max_count` does not bound
 /// it, so a call is clamped here whatever the config says.
 const BRAVE_MAX_COUNT: usize = 20;
 
@@ -63,7 +63,7 @@ impl WebSearchTool {
         Self { config }
     }
 
-    /// The most results a call may ask for: `[tools.web_search]
+    /// The most results a call may ask for: `tools.web_search
     /// max_count`, but never above what the engine accepts. Brave
     /// documents `count` as max 20, so a larger `max_count` would send a
     /// value its API does not promise to honour.
@@ -133,9 +133,7 @@ impl Tool for WebSearchTool {
             SearchEngine::Duckduckgo => duckduckgo(&query, timeout, &cancel),
             SearchEngine::Searxng => {
                 let base = base.as_deref().ok_or_else(|| {
-                    ToolError::Other(
-                        "[tools.web_search] engine = \"searxng\" needs a url".to_owned(),
-                    )
+                    ToolError::Other("tools.web_search engine = \"searxng\" needs a url".to_owned())
                 })?;
                 searxng(base, &query, timeout, &cancel)
             }
@@ -266,7 +264,7 @@ fn duckduckgo(
     if results.is_empty() && page.contains("anomaly") {
         return Err(ToolError::Other(
             "DuckDuckGo refused the search as automated; try again later, or set a SearXNG \
-             instance or a Brave Search key under [tools.web_search]"
+             instance or a Brave Search key under tools.web_search"
                 .to_owned(),
         ));
     }
@@ -371,14 +369,14 @@ fn decode(text: &str) -> String {
 /// a plain join would turn `https://host/searxng` into
 /// `https://host/search`.
 fn searxng_url(base: &str, query: &str) -> Result<url::Url, String> {
-    let mut base = url::Url::parse(base).map_err(|e| format!("[tools.web_search] url: {e}"))?;
+    let mut base = url::Url::parse(base).map_err(|e| format!("tools.web_search url: {e}"))?;
     let path = base.path();
     if !path.is_empty() && !path.ends_with('/') {
         base.set_path(&format!("{path}/"));
     }
     let mut endpoint = base
         .join("search")
-        .map_err(|e| format!("[tools.web_search] url: {e}"))?;
+        .map_err(|e| format!("tools.web_search url: {e}"))?;
     endpoint
         .query_pairs_mut()
         .append_pair("q", query)

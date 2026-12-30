@@ -114,7 +114,7 @@ pub fn builtin_registry() -> ToolRegistry {
     configured_registry(&ToolsConfig::default(), &ShellConfig::default())
 }
 
-/// The built-in tools as `[tools]` and `[shell]` configure them: each
+/// The built-in tools as `tools` and `shell` configure them: each
 /// tool's limits, the `web_search` engine, the shell program and
 /// environment scrub, the renames, and the `enabled` / `description`
 /// overrides. The overrides stay on the registry, so tools registered
@@ -197,9 +197,9 @@ mod tests {
         assert!(out.text.contains("[x] shared"), "{}", out.text);
     }
 
-    fn configured(toml: &str) -> ToolRegistry {
-        let tools: ToolsConfig = toml::from_str(toml).expect("tools table parses");
-        configured_registry(&tools, &ShellConfig::default())
+    fn configured(settings: &str) -> ToolRegistry {
+        let config = kage_core::config::Config::parse(settings).expect("the settings parse");
+        configured_registry(&config.tools, &ShellConfig::default())
     }
 
     fn captured_env(values: &[(&str, &str)]) -> kage_core::environment::Environment {
@@ -361,10 +361,10 @@ mod tests {
     #[test]
     fn a_configured_limit_reaches_the_schema_doc() {
         let r = configured(
-            "[web_fetch]\nmax_bytes = 1000\nmax_bytes_limit = 4000\n\
-             [shell]\ntimeout_ms = 5000\n\
-             [web_search]\ncount = 3\nmax_count = 7\n\
-             [grep]\nmax_matches = 42\n",
+            "tools.web_fetch = { max_bytes = 1000, max_bytes_limit = 4000 }\n\
+             tools.shell.timeout_ms = 5000\n\
+             tools.web_search = { count = 3, max_count = 7 }\n\
+             tools.grep.max_matches = 42\n",
         );
         for (tool, key, needle) in [
             ("web_fetch", "max_bytes", "hard-capped at 4,000"),
@@ -386,7 +386,9 @@ mod tests {
     #[test]
     fn disabled_builtins_are_not_registered() {
         let r = configured(
-            "[web_search]\nenabled = false\n[web_fetch]\nenabled = false\n[todo_list]\nenabled = false\n",
+            "tools.web_search.enabled = false\n\
+             tools.web_fetch.enabled = false\n\
+             tools.other.todo_list.enabled = false\n",
         );
         for name in ["web_search", "web_fetch", "todo_list"] {
             assert!(r.get(name).is_none(), "{name} is still registered");
@@ -398,25 +400,14 @@ mod tests {
     fn descriptions_and_limits_reach_the_model() {
         let r = configured(
             r#"
-            [rename]
-            shell = "run"
-            [shell]
-            description = "Run one command."
-            timeout_ms = 300000
-            [read]
-            max_bytes = 500000
-            [grep]
-            max_matches = 50
-            [find]
-            max_entries = 10
-            [web_fetch]
-            max_bytes = 1000000
-            max_bytes_limit = 3000000
-            [web_search]
-            count = 3
-            max_count = 5
-            [write]
-            description = "Write a file."
+            tools.rename.shell = "run"
+            tools.shell = { description = "Run one command.", timeout_ms = 300000 }
+            tools.read.max_bytes = 500000
+            tools.grep.max_matches = 50
+            tools.find.max_entries = 10
+            tools.web_fetch = { max_bytes = 1000000, max_bytes_limit = 3000000 }
+            tools.web_search = { count = 3, max_count = 5 }
+            tools.other.write.description = "Write a file."
             "#,
         );
         let shell = spec(&r, "run");

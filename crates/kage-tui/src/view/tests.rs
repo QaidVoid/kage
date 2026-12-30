@@ -673,7 +673,7 @@ fn no_rendered_row_carries_a_bracket_tag() {
     for tag in [
         "[thinking]",
         "[error]",
-        "[shell]",
+        "shell",
         "[truncated]",
         "(exit code 0)",
     ] {

@@ -18,7 +18,7 @@ use kage_plugin::{
 };
 use serde_json::json;
 
-/// Build a runtime over the `[keybindings]` table and `options`, the
+/// Build a runtime over the `keybindings` table and `options`, the
 /// store seeded from the same config, and load `packages` into it.
 /// `sink` receives plugin output and each keybinding that does not
 /// apply, so nothing is written to stderr while the TUI owns the screen. Themes resolve against the bundled set

@@ -9,7 +9,7 @@ use kage_mcp::{McpManager, McpServerHandle, tools_from_connection};
 use kage_tools::ToolRegistry;
 use kage_tools::tool::ToolContext;
 
-/// `[mcp.servers.kage]` pointed at this test binary's `kage mcp serve`,
+/// `mcp.servers.kage` pointed at this test binary's `kage mcp serve`,
 /// with every kage directory under `home`, so the subprocess never reads
 /// or writes the developer's own config and sessions.
 fn kage_serve_config(home: &std::path::Path) -> McpServer {

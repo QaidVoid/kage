@@ -40,7 +40,7 @@ impl Default for FindTool {
 }
 
 impl FindTool {
-    /// A `find` tool with the limit `[tools.find]` sets.
+    /// A `find` tool with the limit `tools.find` sets.
     #[must_use]
     pub fn new(cfg: &kage_core::config::ListingToolConfig) -> Self {
         Self {
@@ -173,7 +173,7 @@ impl Tool for FindTool {
 
 #[cfg(test)]
 mod tests {
-    /// The default `[tools.find] max_entries`.
+    /// The default `tools.find.max_entries`.
     const MAX_ENTRIES: usize = 5_000;
     use std::fs;
 

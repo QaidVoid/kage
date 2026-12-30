@@ -367,7 +367,7 @@ pub struct InputState {
     /// across the input text. It tells "v in input pane" (inline
     /// selection) from "v in buffer pane" (the cell-overlay selection).
     visual_anchor: Option<usize>,
-    /// When true the editor is non-modal (`[ui] editor = "modeless"`):
+    /// When true the editor is non-modal (`ui.editor = "modeless"`):
     /// it never leaves an insert-like state, `Esc` interrupts the turn
     /// (idle, a second `esc` opens the rewind picker), and `PageUp` /
     /// `PageDown` scroll the buffer. Set by the host

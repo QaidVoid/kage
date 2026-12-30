@@ -247,7 +247,7 @@ command:permission = Command {
 }
 command:login = Command {
     aliases = []
-    args = [rest(name = "provider", optional = true, hint = "[provider]")]
+    args = [rest(name = "provider", optional = true, hint = "provider")]
     subcommands = []
 }
 command:mcp = Command {

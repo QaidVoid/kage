@@ -1,7 +1,7 @@
 //! `kage init`: first-run setup wizard.
 //!
 //! Detects existing config and credentials, optionally writes a
-//! starter `~/.config/kage/config.toml`, and offers to save a provider API
+//! starter `~/.config/kage/kage.config.stav`, and offers to save a provider API
 //! key so the user can run `kage` without exporting env vars.
 //!
 //! Idempotent: rerunning is safe. Without `--force` an existing config
@@ -13,63 +13,52 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use kage_core::config::Config;
+use kage_core::config::{Config, files};
 
 use crate::auth::{self, AuthStore, KNOWN_PROVIDERS};
 
-/// Default starter `config.toml` body. Written verbatim when the
-/// wizard is asked to create a fresh config; mirrors the Rust
-/// [`Config::default`] so the `[provider] default_model =
-/// "anthropic:claude-sonnet-4-6"` line stays in sync as a documented
-/// starting point even though `figment` would synthesize it from the
-/// struct default.
-const STARTER_CONFIG: &str = r#"# kage configuration. See `kage doctor` for diagnostics.
+/// The settings file the wizard writes. It sets what a new user most
+/// often changes, at the defaults of [`Config`].
+const STARTER_CONFIG: &str = r#"# Your kage settings. `kage doctor` checks them.
+# What you change in the settings dialog goes to kage.managed.stav.
 
-[provider]
-# Default `provider/model` to start each session with. Override per
-# session with `kage -m <provider/model> ...` or with the in-TUI
-# model picker (ctrl+p).
-default_model = "anthropic:claude-sonnet-4-6"
+# The `provider/model` each session starts with. Override it for one
+# session with `kage -m <provider/model>` or in the model picker (ctrl+p).
+provider.default_model = "anthropic/claude-sonnet-4-6"
 
-[ui]
-# Bundled themes: "default" (kage-shadow or kage-dawn, following the
-# terminal background), "kage-shadow", "kage-dawn", "kimi-dark",
-# "kimi-light".
-theme = "default"
-# The themes "default" picks on a dark and on a light background.
-# theme_dark = "kimi-dark"
-# theme_light = "kimi-light"
-# Capture mouse events (drag-to-select, click-to-focus). Set to false
-# if you prefer your terminal's native selection.
-mouse = true
-# Prompt editing style: "modeless" (always editable, readline keys)
-# or "vim" (modal: normal, insert and visual modes). Also in the
-# /settings dialog, which applies it at once.
-editor = "modeless"
+ui = {
+    # Bundled themes: "default" (kage-shadow or kage-dawn, following the
+    # terminal background), "kage-shadow", "kage-dawn", "kimi-dark" and
+    # "kimi-light".
+    theme = "default"
+    # The themes "default" picks on a dark and on a light background.
+    # theme_dark = "kimi-dark"
+    # theme_light = "kimi-light"
 
-[plugins]
-# Defaults: `~/.config/kage/plugins/`. Set `dir` to an absolute path
-# to point elsewhere. Every plugin in the dir loads except the ones
-# `disabled` names, such as `disabled = ["foo"]`.
-disabled = []
+    # Drag to select and click to focus. Set it to false if you prefer
+    # the selection of your terminal.
+    mouse = true
 
-[shell]
-# Program the shell tool and user `!` commands run with: `bash` (the
-# default on Linux and macOS), `pwsh` (the default on Windows), `fish`,
-# `zsh`, or an absolute path. Known Windows shells get their own command
-# flag; every other program is driven with `-c`.
-# program = "fish"
-# Glob patterns of environment variables to hide from shell commands
-# (case-sensitive, matched against the whole name). By default the
-# "*_KEY", "*_TOKEN", "*_SECRET" and "*_PASSWORD" families are hidden,
-# so provider keys stay out of every command. Set an explicit empty
-# list to inherit the whole environment instead.
-# scrub_env = []
+    # "modeless" (always editable, readline keys) or "vim".
+    editor = "modeless"
+}
 
-[keybindings]
-# `bindings` maps a key to a command line, or to `action:<Name>` for a
-# built-in action. See the keybindings guide.
-bindings = {}
+# Every plugin in `~/.config/kage/plugins/` loads except the ones named
+# here, such as `disabled = ["foo"]`.
+plugins.disabled = []
+
+# The program shell commands run with: `bash` (the default on Linux and
+# macOS), `pwsh` (the default on Windows), `fish`, `zsh`, or an absolute
+# path.
+# shell.program = "fish"
+
+# Patterns of environment variables to hide from shell commands. By
+# default "*_KEY", "*_TOKEN", "*_SECRET" and "*_PASSWORD" are hidden, so
+# provider keys stay out of every command. An empty list hides nothing.
+# shell.scrub_env = []
+
+# A key runs a command line, or a built-in action with "action:<Name>".
+# keybindings.bindings."ctrl+t" = "theme"
 "#;
 
 /// Run the `kage init` wizard. `force` overwrites any existing
@@ -142,6 +131,9 @@ fn handle_config<W: Write>(out: &mut W, force: bool) -> Result<(), String> {
         return Err("cannot resolve home directory".into());
     };
     let exists = path.exists();
+    if !force {
+        files::check_migrated(&path).map_err(|e| e.to_string())?;
+    }
     if exists && !force {
         let _ = writeln!(out, "  config:  {} (kept)", path.display());
         return Ok(());
@@ -158,7 +150,7 @@ fn handle_config<W: Write>(out: &mut W, force: bool) -> Result<(), String> {
 fn write_config(path: &Path) -> Result<(), String> {
     // Atomic, like every other config writer: an interrupted or
     // full-disk `--force` must not truncate an existing config.
-    kage_core::config_edit::update(path, |_| Ok((STARTER_CONFIG.to_owned(), ())))
+    kage_core::fsutil::atomic_write_private(path, STARTER_CONFIG.as_bytes())
         .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
@@ -291,24 +283,19 @@ mod tests {
     #[test]
     fn starter_config_round_trips_through_config_loader() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         write_config(&path).unwrap();
         // The shipped starter file must round-trip through Config::load
         // so users editing it as a starting point get the documented
         // defaults rather than a parse error or unexpected drift.
         let cfg = Config::load(&path).expect("starter config parses");
-        assert_eq!(cfg.provider.default_model, "anthropic:claude-sonnet-4-6");
-        assert_eq!(cfg.ui.theme, "default");
-        assert!(cfg.ui.mouse);
-        assert_eq!(cfg.ui.editor, kage_core::config::EditorMode::Modeless);
-        assert!(cfg.plugins.disabled.is_empty());
-        assert!(cfg.keybindings.bindings.is_empty());
+        assert_eq!(cfg, Config::default());
     }
 
     #[test]
     fn write_config_creates_file_with_starter_body() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("kage.config.stav");
         write_config(&path).unwrap();
         let body = fs::read_to_string(&path).unwrap();
         assert_eq!(body, STARTER_CONFIG);
@@ -318,9 +305,10 @@ mod tests {
     /// is a credential, so the wizard reports it and never prompts.
     #[test]
     fn a_custom_env_key_counts_as_a_credential_and_is_named() {
-        let config: Config = toml::from_str(
-            "[providers.custom.lab]\nbase_url = \"http://lab:1/v1\"\napi_key_env = \"MY_KEY\"\n\
-             [[providers.custom.lab.models]]\nid = \"m\"\nname = \"M\"\n",
+        let config = Config::parse(
+            "providers.custom.lab.base_url = \"http://lab:1/v1\"\n\
+                 providers.custom.lab.api_key_env = \"MY_KEY\"\n\
+                 providers.custom.lab.models = [{ id = \"m\", name = \"M\" }]\n",
         )
         .unwrap();
         let state = credential_state(&AuthStore::empty(), &auth::provider_keys(&config), |env| {

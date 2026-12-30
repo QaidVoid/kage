@@ -469,8 +469,8 @@ fn configured_startup_places_cards_in_each_conversation_corner() {
         ("bottom-right", ToastPosition::BottomRight),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("config.toml");
-        std::fs::write(&path, format!("[ui]\ntoast_position = \"{name}\"\n")).unwrap();
+        let path = directory.path().join("kage.config.stav");
+        std::fs::write(&path, format!("ui.toast_position = \"{name}\"\n")).unwrap();
         let config = kage_core::config::Config::load(&path).unwrap();
         let (store, errors) = kage_core::options::OptionStore::from_config(&config);
         assert!(errors.is_empty(), "{errors:?}");

@@ -149,7 +149,7 @@ fn mcp_probe_timeout(spec: &kage_core::config::McpServer) -> Duration {
     startup + 2 * REQUEST_TIMEOUT + Duration::from_secs(1)
 }
 
-/// Spawn each enabled `[mcp.servers.*]`, handshake, and list its
+/// Spawn each enabled `mcp.servers.*`, handshake, and list its
 /// tools, reporting one aggregate row. A server that fails to spawn,
 /// errors during discovery, or does not answer within
 /// [`mcp_probe_timeout`] makes the check FAIL with the offender
@@ -289,6 +289,14 @@ fn check_config(workdir: &Path) -> Check {
 
     match Config::load_layered(workdir) {
         Ok(_) => {
+            if let Some(body) = crate::trust::unconverted(workdir) {
+                return Check {
+                    name: "config",
+                    status: Status::Warn,
+                    body,
+                    hint: None,
+                };
+            }
             if let Some(summary) = kage_core::trust::untrusted_project(workdir) {
                 let mut body = format!(
                     "ignoring untrusted {} settings in {}",
@@ -327,12 +335,12 @@ fn check_config(workdir: &Path) -> Check {
             let standing = kage_core::trust::standing_trust(workdir);
             if standing.full {
                 parts.push(format!(
-                    "trusted by [trust] paths ({})",
+                    "trusted by trust.paths ({})",
                     standing.entries.join(", ")
                 ));
             } else if !standing.parts.is_empty() {
                 parts.push(format!(
-                    "[trust] parts trusted: {} ({})",
+                    "trust.parts trusted: {} ({})",
                     standing.part_list(),
                     standing.entries.join(", ")
                 ));
@@ -572,7 +580,7 @@ fn providers_check(config: &Config, store: &AuthStore) -> Check {
             body: "no provider credentials available".into(),
             hint: Some(
                 "run `kage auth login <provider>`, export an *_API_KEY env var, \
-                 or add a [providers.custom.<id>] endpoint"
+                 or add a providers.custom.<id> endpoint"
                     .into(),
             ),
         }
@@ -609,7 +617,7 @@ fn check_model() -> Check {
 
 /// The `model` row against an explicit registry, naming which of the
 /// three sources [`crate::default_model`] took the model from.
-/// `configured` is `[provider] default_model` and `last` the model of
+/// `configured` is `provider.default_model` and `last` the model of
 /// the previous run.
 fn model_check(
     registry: &kage_provider::ProviderRegistry,
@@ -633,14 +641,14 @@ fn model_check(
             status: Status::Fail,
             body: "no model would be picked, so `kage` would refuse to start".into(),
             hint: Some(format!(
-                "set [provider] default_model or pass -m provider/model. \
+                "set provider.default_model or pass -m provider/model. \
                  Usable providers: {}",
                 usable_provider_ids(registry)
             )),
         };
     }
     let source = match (configured, last) {
-        (Some(configured), _) if configured == model => "from [provider] default_model",
+        (Some(configured), _) if configured == model => "from provider.default_model",
         (_, Some(last)) if last == model => "from the last run",
         _ => "from provider preference",
     };
@@ -718,8 +726,8 @@ fn check_plugins(workdir: &Path) -> Check {
     if plugins.enabled.is_empty() {
         check(Status::Ok, body, None)
     } else {
-        let hint = "[plugins] enabled is deprecated: list the plugins to leave out in \
-                    [plugins] disabled";
+        let hint = "plugins enabled is deprecated: list the plugins to leave out in \
+                    plugins.disabled";
         check(Status::Warn, body, Some(hint))
     }
 }
@@ -765,10 +773,10 @@ mod tests {
     fn config_check_reports_ok_with_default_inputs() {
         let dir = tempfile::tempdir().unwrap();
         let check = run_check_config(dir.path());
-        // A workdir with no `.kage/config.toml` should fall through
+        // A workdir with no `.kage/kage.config.stav` should fall through
         // to figment defaults; that's an OK row.
         assert_eq!(check.status, Status::Ok);
-        assert!(check.body.contains("default") || check.body.contains("config.toml"));
+        assert!(check.body.contains("default") || check.body.contains("kage.config.stav"));
     }
 
     #[test]
@@ -777,14 +785,14 @@ mod tests {
         fs::create_dir_all(dir.path().join(".kage")).unwrap();
         // Wrong type for a string field forces a parse error.
         fs::write(
-            dir.path().join(".kage").join("config.toml"),
-            "[ui]\ntheme = 42\n",
+            dir.path().join(".kage").join("kage.config.stav"),
+            "ui.theme = 42\n",
         )
         .unwrap();
         let check = run_check_config(dir.path());
         assert_eq!(check.status, Status::Fail);
         let hint = check.hint.unwrap();
-        let project = dir.path().join(".kage").join("config.toml");
+        let project = dir.path().join(".kage").join("kage.config.stav");
         assert!(hint.contains(&project.display().to_string()), "{hint}");
         assert!(!hint.contains("--force"), "{hint}");
     }
@@ -796,16 +804,14 @@ mod tests {
         assert!(check.body.contains("no mcp servers"));
     }
 
-    fn servers(toml: &str) -> std::collections::BTreeMap<String, kage_core::config::McpServer> {
-        toml::from_str::<kage_core::config::McpConfig>(toml)
-            .unwrap()
-            .servers
+    fn servers(text: &str) -> std::collections::BTreeMap<String, kage_core::config::McpServer> {
+        Config::parse(text).unwrap().mcp.servers
     }
 
     #[test]
     fn mcp_check_lists_disabled_without_spawning() {
         let check = check_mcp_servers(servers(
-            "[servers.off]\ncommand = \"no-such-binary-xyz\"\ndisabled = true\n",
+            "mcp.servers.off = { command = \"no-such-binary-xyz\", disabled = true }",
         ));
         assert_eq!(check.status, Status::Ok, "{}", check.body);
         assert!(check.body.contains("disabled: off"), "{}", check.body);
@@ -814,7 +820,7 @@ mod tests {
     #[test]
     fn mcp_check_fails_on_unspawnable_server() {
         let check = check_mcp_servers(servers(
-            "[servers.broken]\ncommand = \"definitely-not-a-real-binary-xyz\"\n",
+            "mcp.servers.broken.command = \"definitely-not-a-real-binary-xyz\"\n",
         ));
         assert_eq!(check.status, Status::Fail, "{}", check.body);
         assert!(check.body.contains("broken"), "{}", check.body);
@@ -825,11 +831,11 @@ mod tests {
     fn mcp_check_still_probes_when_the_shell_policy_fails_validation() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join(".kage")).unwrap();
-        // `[shell]` is not a trust-gated table, so this untrusted
+        // `shell` is not a trust-gated table, so this untrusted
         // project config loads raw but refuses the validating loader.
         fs::write(
-            dir.path().join(".kage/config.toml"),
-            "[shell]\nscrub_env = [\"[\"]\n",
+            dir.path().join(".kage/kage.config.stav"),
+            "shell.scrub_env = [\"[\"]\n",
         )
         .unwrap();
         let check = check_mcp(dir.path());
@@ -853,8 +859,9 @@ mod tests {
             pidfile.display(),
             r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"hang","version":"0"}}}"#
         );
-        let toml = format!("[servers.hang]\ncommand = \"sh\"\nargs = [\"-c\", {script:?}]\n");
-        let check = check_mcp_servers(servers(&toml));
+        let hang = serde_json::json!({ "command": "sh", "args": ["-c", script] });
+        let hang = serde_json::from_value(hang).unwrap();
+        let check = check_mcp_servers([("hang".to_owned(), hang)].into());
         assert_eq!(check.status, Status::Fail, "{}", check.body);
         assert!(check.body.contains("hang"), "{}", check.body);
         let pid = fs::read_to_string(&pidfile).unwrap().trim().to_owned();
@@ -873,9 +880,10 @@ mod tests {
 
     #[test]
     fn providers_check_counts_a_keyless_custom_provider() {
-        let config: Config = toml::from_str(
-            "[providers.custom.fake]\nbase_url = \"http://127.0.0.1:1/v1\"\napi_key_env = \"\"\n\
-             [[providers.custom.fake.models]]\nid = \"small\"\nname = \"Small\"\n",
+        let config = Config::parse(
+            "providers.custom.fake.base_url = \"http://127.0.0.1:1/v1\"\n\
+                 providers.custom.fake.api_key_env = \"\"\n\
+                 providers.custom.fake.models = [{ id = \"small\", name = \"Small\" }]\n",
         )
         .unwrap();
         let check = providers_check(&config, &AuthStore::empty());
@@ -934,7 +942,7 @@ mod tests {
         assert_eq!(check.status, Status::Fail, "{}", check.body);
         assert!(check.body.contains("refuse to start"), "{}", check.body);
         let hint = check.hint.unwrap();
-        assert!(hint.contains("[provider] default_model"), "{hint}");
+        assert!(hint.contains("provider.default_model"), "{hint}");
         assert!(
             hint.contains("no-such-catalog-provider"),
             "the hint must name what is usable: {hint}"
@@ -953,7 +961,7 @@ mod tests {
         let registry = registry_with("groq", &["qwen3"]);
         let configured = model_check(&registry, Some("groq/qwen3"), None);
         assert!(
-            configured.body.contains("from [provider] default_model"),
+            configured.body.contains("from provider.default_model"),
             "{}",
             configured.body
         );
@@ -1052,9 +1060,10 @@ mod tests {
 
     #[test]
     fn the_auth_row_counts_the_credentials_auth_list_shows() {
-        let config: Config = toml::from_str(
-            "[providers.custom.lab]\nbase_url = \"http://lab:1/v1\"\napi_key_env = \"MY_KEY\"\n\
-             [[providers.custom.lab.models]]\nid = \"m\"\nname = \"M\"\n",
+        let config = Config::parse(
+            "providers.custom.lab.base_url = \"http://lab:1/v1\"\n\
+                 providers.custom.lab.api_key_env = \"MY_KEY\"\n\
+                 providers.custom.lab.models = [{ id = \"m\", name = \"M\" }]\n",
         )
         .unwrap();
         let keys = auth::provider_keys(&config);

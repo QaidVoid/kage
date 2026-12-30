@@ -21,109 +21,71 @@ static FIXTURE: ActionDef = ActionDef {
 
 /// Settings that differ from the defaults wherever a component reads the
 /// configuration.
-const CONFIGURED: &str = r##"
-[permissions]
-extra_dirs = ["~/notes"]
-[permissions.tools.shell]
-default = "ask"
-allow = ["git *"]
-deny = ["rm *", "echo \"#{x}\" \\ *"]
-[permissions.mcp]
-"*" = "deny"
-srv = "allow"
-
-[shell]
-program = "fish"
-scrub_env = ["SECRET_*"]
-
-[agents]
-max_depth = 3
-max_running = 5
-swarm_max_items = 6
-swarm_timeout_ms = 7000
-model = "openai/m"
-thinking = "xhigh"
-max_turns = 8
-timeout = 9
-budget = 10
-
-[tools.read]
-enabled = false
-description = "caf\u00e9\n\ttab"
-max_bytes = 11
-[tools.write]
-enabled = false
-description = "write fixture"
-[tools.edit]
-description = "edit fixture"
-max_bytes = 12
-[tools.grep]
-max_matches = 13
-max_line_chars = 14
-[tools.find]
-max_entries = 15
-[tools.ls]
-max_entries = 16
-[tools.shell]
-timeout_ms = 17
-max_output_bytes = 18
-[tools.web_fetch]
-max_bytes = 19
-max_bytes_limit = 20
-timeout_ms = 21
-max_redirects = 22
-[tools.web_search]
-engine = "searxng"
-url = "http://127.0.0.1:1"
-api_key_env = "FIXTURE_KEY"
-timeout_ms = 23
-count = 24
-max_count = 25
-[tools.agent]
-description = "agent fixture"
-[tools.generate_image]
-provider = "openai"
-base_url = "http://127.0.0.1:2"
-api_key_env = "FIXTURE_KEY"
-headers = { "x-fixture" = "1" }
-model = "fixture"
-timeout_secs = 26
-[tools.generate_speech]
-model = "speech"
-timeout_secs = 27
-voice = "fixture"
-
-[ui]
-theme_dark = "kimi-dark"
-theme_light = "kimi-light"
-
-[providers.openai]
-base_url = "http://127.0.0.1:3"
-api_key_env = "FIXTURE_KEY"
-headers = { "x-fixture" = "2" }
-image_generation = true
-[[providers.openai.models]]
-id = "full"
-name = "Full"
-context = 28
-max_output = 29
-reasoning = true
-efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
-input = ["text", "image", "pdf", "audio", "video"]
-produces = ["text"]
-interleaved = "reasoning_details"
-cost = { input = 3.0, output = 0.25, cache_read = 0.0000001 }
-[[providers.openai.models]]
-id = "bare"
-
-[acp.agents.fixture]
-command = "fixture"
-args = ["--flag"]
-env = { FIXTURE = "1" }
-"##;
+const CONFIGURED: &str = r#"
+permissions.extra_dirs = ["~/notes"]
+permissions.tools.shell.default = "ask"
+permissions.tools.shell.allow = ["git *"]
+permissions.tools.shell.deny = ["rm *", "echo \"\#{x}\" \\ *"]
+permissions.mcp."*" = "deny"
+permissions.mcp.srv = "allow"
+shell.program = "fish"
+shell.scrub_env = ["SECRET_*"]
+agents.max_depth = 3
+agents.max_running = 5
+agents.swarm_max_items = 6
+agents.swarm_timeout_ms = 7000
+agents.model = "openai/m"
+agents.thinking = "xhigh"
+agents.max_turns = 8
+agents.timeout = 9
+agents.budget = 10
+tools.read.enabled = false
+tools.read.description = "caf\u{e9}\n\ttab"
+tools.read.max_bytes = 11
+tools.other.write.enabled = false
+tools.other.write.description = "write fixture"
+tools.edit.description = "edit fixture"
+tools.edit.max_bytes = 12
+tools.grep.max_matches = 13
+tools.grep.max_line_chars = 14
+tools.find.max_entries = 15
+tools.ls.max_entries = 16
+tools.shell.timeout_ms = 17
+tools.shell.max_output_bytes = 18
+tools.web_fetch.max_bytes = 19
+tools.web_fetch.max_bytes_limit = 20
+tools.web_fetch.timeout_ms = 21
+tools.web_fetch.max_redirects = 22
+tools.web_search.engine = "searxng"
+tools.web_search.url = "http://127.0.0.1:1"
+tools.web_search.api_key_env = "FIXTURE_KEY"
+tools.web_search.timeout_ms = 23
+tools.web_search.count = 24
+tools.web_search.max_count = 25
+tools.other.agent.description = "agent fixture"
+tools.generate_image.provider = "openai"
+tools.generate_image.base_url = "http://127.0.0.1:2"
+tools.generate_image.api_key_env = "FIXTURE_KEY"
+tools.generate_image.headers."x-fixture" = "1"
+tools.generate_image.model = "fixture"
+tools.generate_image.timeout_secs = 26
+tools.generate_speech.model = "speech"
+tools.generate_speech.timeout_secs = 27
+tools.generate_speech.voice = "fixture"
+ui.theme_dark = "kimi-dark"
+ui.theme_light = "kimi-light"
+providers.overrides.openai.base_url = "http://127.0.0.1:3"
+providers.overrides.openai.api_key_env = "FIXTURE_KEY"
+providers.overrides.openai.headers."x-fixture" = "2"
+providers.overrides.openai.image_generation = true
+providers.overrides.openai.models = [{ id = "full", name = "Full", context = 28, max_output = 29, reasoning = true, efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"], input = ["text", "image", "pdf", "audio", "video"], produces = ["text"], interleaved = "reasoning_details", cost = { input = 3.0, output = 0.25, cache_read = 1e-07 } }, { id = "bare" }]
+acp.agents.fixture.command = "fixture"
+acp.agents.fixture.args = ["--flag"]
+acp.agents.fixture.env.FIXTURE = "1"
+"#;
 
 fn configured() -> Config {
-    toml::from_str(CONFIGURED).unwrap()
+    Config::parse(CONFIGURED).unwrap()
 }
 
 fn reference<'a>(config: &Config, types: &'a [TypeDecl]) -> Result<Reference<'a>, ReferenceError> {
@@ -368,14 +330,12 @@ provider_acp = Acp { agents = { x = AcpAgent { command = "c" } } }
 host_approval = Permissions { tools = { shell = ToolRules {} }, mcp = {}, extra_dirs = [] }
 "#;
     let tables = r#"
-[providers.openai]
-models = [{ id = "m" }]
-[providers.groq]
-[acp.agents.x]
-command = "c"
-[permissions.tools.shell]
+providers.overrides.openai.models = [{ id = "m" }]
+providers.overrides.groq = {}
+acp.agents.x.command = "c"
+permissions.tools.shell = {}
 "#;
-    let config: Config = toml::from_str(tables).unwrap();
+    let config = Config::parse(tables).unwrap();
     let evaluated =
         evaluate(&builtin_prelude(), source).unwrap_or_else(|errors| panic!("{errors}"));
     let ids = [
@@ -443,7 +403,7 @@ fn agent_limits_accept_exactly_what_their_options_accept() {
         "agent_budget",
     ] {
         let option = options::find(name).unwrap();
-        let field = option.toml.strip_prefix("agents.").unwrap();
+        let field = option.path.strip_prefix("agents.").unwrap();
         let OptionKind::Int { min, max, .. } = option.kind else {
             panic!("{name} is no whole number");
         };

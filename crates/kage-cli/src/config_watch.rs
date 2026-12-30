@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn stamps_report_each_change_once() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.toml");
+        let file = dir.path().join("kage.config.stav");
         let paths = [file.clone()];
         let mut stamps = Stamps::default();
         assert_eq!(stamps.changed(&paths), paths, "first sighting");

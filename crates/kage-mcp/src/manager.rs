@@ -1,6 +1,6 @@
 //! Own every configured MCP server and keep its tools registered.
 //!
-//! [`McpManager::spawn_all`] launches each enabled `[mcp.servers.*]`
+//! [`McpManager::spawn_all`] launches each enabled `mcp.servers.*`
 //! entry, [`McpManager::register_into`] discovers and registers their
 //! tools, and [`McpManager::refresh_into`] re-lists any server that
 //! pushed a `notifications/tools/list_changed`, swapping its adapters

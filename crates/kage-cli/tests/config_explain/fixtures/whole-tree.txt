@@ -27,7 +27,7 @@ mcp.allow_sampling = false
 plugins.dir = null
   origin: default (default)
 plugins.disabled.0 = "old-lint"
-  origin: user (<tmp>/config/kage/config.toml:5)
+  origin: user (<tmp>/config/kage/kage.config.stav:2)
 provider.default_model = "anthropic/claude-sonnet-4-6"
   origin: default (default)
 ui.editor = "modeless"
@@ -37,7 +37,7 @@ ui.input_max_lines = 8
 ui.input_min_lines = 1
   origin: default (default)
 ui.mouse = false
-  origin: user (<tmp>/config/kage/config.toml:2)
+  origin: user (<tmp>/config/kage/kage.config.stav:1)
 ui.theme = "default"
   origin: default (default)
 ui.toast_position = "bottom-right"

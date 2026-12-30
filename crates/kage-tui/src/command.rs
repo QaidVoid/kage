@@ -441,7 +441,7 @@ pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
         args: &[ArgSpec::Rest {
             name: "provider",
             optional: true,
-            hint: "[provider]",
+            hint: "provider",
         }],
         subcommands: &[],
     },

@@ -49,8 +49,9 @@ pub(super) fn prepare(snapshot: &Snapshot) -> Result<Documents<'_>, Error> {
         }
     }
     if let Some((project, _)) = &docs.project {
-        let parse =
-            |text: &str| kage_core::config_edit::parse(text).map_err(|_| Error::Unsupported);
+        let parse = |text: &str| {
+            kage_core::config::Config::parse_legacy(text).map_err(|_| Error::Unsupported)
+        };
         let project = parse(project)?;
         let required = &project.plugins.enabled;
         let dirs = &project.permissions.extra_dirs;

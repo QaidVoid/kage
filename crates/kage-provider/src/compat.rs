@@ -61,7 +61,7 @@ impl CompatProvider {
 
     /// Build the live provider for this entry with `api_key`, pointed
     /// at `base_url` instead of the catalog default. Used by the
-    /// `[providers.<id>]` `base_url` override.
+    /// `providers.overrides.<id>` `base_url` override.
     #[must_use]
     pub fn build_with_base_url(
         &self,

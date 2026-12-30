@@ -781,7 +781,7 @@ struct Components {
     ## add or update a provider credential (leaves the TUI briefly)
     command_login: Command as "command:login" = Command {
         aliases = []
-        args = [rest(name = "provider", optional = true, hint = "[provider]")]
+        args = [rest(name = "provider", optional = true, hint = "provider")]
         subcommands = []
     }
     ## list MCP servers, restart one or log in to one

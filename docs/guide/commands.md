@@ -101,8 +101,8 @@ disappears when all retained issues are reviewed. It shares an existing footer
 row without taking space from the conversation. Cards yield to open menus,
 dialogs, and completion lists.
 
-The default position is bottom-right. Set `[ui] toast_position` in
-`config.toml` to `"bottom-right"`, `"bottom-left"`, `"top-right"`, or
+The default position is bottom-right. Set `ui.toast_position` in
+`kage.config.stav` to `"bottom-right"`, `"bottom-left"`, `"top-right"`, or
 `"top-left"`. You can also change it live in `/settings`.
 
 `/notifications` opens the full wrapped messages, newest first, including
@@ -149,21 +149,21 @@ value. The selected option's description shows below the list, and
   and step a number. Typing digits edits a number. On the `leader`
   row, press the key you want.
 - Every edit applies live as you make it.
-- `enter` or `ctrl+s` saves the edits to your user `config.toml`,
+- `enter` or `ctrl+s` saves the edits to your user `kage.config.stav`,
   changing only those keys. Comments and every other line stay as
   written.
 - `esc` or `ctrl+c` restores the values the dialog opened with.
 
 The dialog does not pick models or edit key bindings. Use `ctrl+p` or
 `/model` for the model and `?` or `/keybindings` for bindings. It
-does not write `default_model` either. Set that under `[provider]` in
-`config.toml`.
+does not write `default_model` either. Set that under `provider` in
+`kage.config.stav`.
 
 ## mcp prompt commands
 
 Each prompt of a connected MCP server is a command named
 `/<server>:<prompt>`, such as `/everything:complex_prompt`. Completion
-tags it `[mcp]` and shows its arguments as the hint, `<name>` for a
+tags it `mcp` and shows its arguments as the hint, `<name>` for a
 required one and `[name]` for an optional one. Arguments are
 whitespace separated in declared order, and the last one takes the
 rest of the line. The prompt's messages become your prompt. A prompt

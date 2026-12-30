@@ -25,9 +25,9 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 similar.workspace = true
+stav.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-toml_edit.workspace = true
 ulid.workspace = true
 
 [target.'cfg(unix)'.dependencies]

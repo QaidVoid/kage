@@ -26,7 +26,7 @@ pub struct ToolRegistry {
     /// model sees only the advertised name, while lookups under either
     /// name run the same tool.
     renamed: BTreeMap<String, String>,
-    /// `[tools.<name>]` overrides: which tools stay out, and which get
+    /// `tools.<name>` overrides: which tools stay out, and which get
     /// another description. They apply to every tool, whenever it is
     /// registered, so a tool added later (MCP, plugin, delegation)
     /// follows them too.
@@ -52,7 +52,7 @@ pub struct ToolOverrides {
 }
 
 impl ToolOverrides {
-    /// The overrides `[tools]` configures.
+    /// The overrides `tools` configures.
     #[must_use]
     pub fn from_config(cfg: &kage_core::config::ToolsConfig) -> Self {
         Self {
@@ -120,8 +120,8 @@ impl ToolRegistry {
 
     /// Whether the overrides keep `name` out of this registry.
     ///
-    /// `name` may be an advertised name: `[tools.rename] shell =
-    /// "run_command"` with `[tools.shell] enabled = false` must report
+    /// `name` may be an advertised name: `tools.rename shell =
+    /// "run_command"` with `tools.shell.enabled = false` must report
     /// `run_command` as disabled, not unknown.
     #[must_use]
     pub fn is_disabled(&self, name: &str) -> bool {
@@ -156,7 +156,7 @@ impl ToolRegistry {
     /// registering anything.
     ///
     /// The delegation, question and plan tools are built per run into a
-    /// copy of this registry, so `[tools.agent] enabled = false` is
+    /// copy of this registry, so `tools.agent.enabled = false` is
     /// honoured without the name ever reaching [`Self::register`] here.
     /// Seeding them keeps [`Self::unmatched_overrides`] from calling
     /// those tables typos.
@@ -165,9 +165,9 @@ impl ToolRegistry {
             .extend(names.iter().map(|name| (*name).to_owned()));
     }
 
-    /// `[tools.<name>]` overrides naming a tool this registry never saw:
-    /// a typo (`[tools.web-search]`), the wrong case (`[tools.Shell]`),
-    /// or a `[tools.rename]` target (`[tools.run_command]`), all of
+    /// `tools.<name>` overrides naming a tool this registry never saw:
+    /// a typo (`tools.web-search`), the wrong case (`tools.Shell`),
+    /// or a `tools.rename` target (`tools.run_command`), all of
     /// which would otherwise sit in the config doing nothing. Disabled
     /// tools are not reported, since dropping them is the point.
     ///
@@ -190,7 +190,7 @@ impl ToolRegistry {
     /// Drop the configured description for `name`, returning it so the
     /// caller can put it back. A plugin that replaces a tool with
     /// A plugin override calls this: its description is the one that
-    /// matches the code now running, not the `[tools.<name>]` override
+    /// matches the code now running, not the `tools.<name>` override
     /// written for the tool it replaced.
     pub fn clear_description(&mut self, name: &str) -> Option<String> {
         let real = self.real_name(name).to_owned();
@@ -254,7 +254,7 @@ impl ToolRegistry {
         }
     }
 
-    /// Apply `[tools.rename]` entries: advertise the key under the
+    /// Apply `tools.rename` entries: advertise the key under the
     /// value.
     #[must_use]
     pub fn with_renames(mut self, renames: &BTreeMap<String, String>) -> Self {
@@ -541,7 +541,7 @@ mod tests {
         assert!(r.was_registered("run_command"));
     }
 
-    /// A `[tools.<name>]` table naming no tool is reported, while one
+    /// A `tools.<name>` table naming no tool is reported, while one
     /// that disables a real tool is not, and an MCP name is left alone
     /// because its server may simply be down.
     #[test]
@@ -559,8 +559,8 @@ mod tests {
         );
     }
 
-    /// Keys are real names, so a `[tools.rename]` target is a mistake:
-    /// `[tools.run_command] enabled = false` must be reported rather than
+    /// Keys are real names, so a `tools.rename` target is a mistake:
+    /// `tools.run_command.enabled = false` must be reported rather than
     /// silently doing nothing.
     #[test]
     fn a_rename_target_is_reported_as_no_tool() {
@@ -600,7 +600,7 @@ mod tests {
     }
 
     /// A plugin that overrides a tool owns its
-    /// description from then on: a `[tools.<name>] description` written
+    /// description from then on: a `tools.<name>.description` written
     /// for the tool it displaced must not mask it. The cleared one comes
     /// back when the plugin stops overriding the tool.
     #[test]

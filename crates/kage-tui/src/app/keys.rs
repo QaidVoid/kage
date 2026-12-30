@@ -62,7 +62,7 @@ impl App {
         }
     }
 
-    /// Whether `init.lua` or `config.toml` mapped `key` alone in the
+    /// Whether `kage.config.stav` mapped `key` alone in the
     /// current editing state. The global hatches and the external
     /// editor key yield to such a mapping.
     pub(crate) fn user_mapped(&self, key: &ratatui::crossterm::event::KeyEvent) -> bool {
@@ -93,7 +93,7 @@ impl App {
     /// ctrl+c escalates from every mode (insert, modeless, any open
     /// overlay while a run is in flight). Idle, ctrl+c reaches an
     /// open overlay, which closes. Both yield to a mapping from
-    /// `init.lua` or `config.toml` on the chord, so `quit` and
+    /// `kage.config.stav` on the chord, so `quit` and
     /// `:cancel` stay reachable through whatever the user mapped
     /// instead.
     fn global_quit_hatch(&mut self, key: &ratatui::crossterm::event::KeyEvent) -> Hatch {

@@ -9,28 +9,28 @@ driven.
 
 ## configure an agent
 
-Declare agents under `[acp.agents.<name>]` in
-`~/.config/kage/config.toml`. Each entry is the launch command:
+Declare agents under `acp.agents.<name>` in
+`~/.config/kage/kage.config.stav`. Each entry is the launch command:
 
-```toml
-[acp.agents.upstream]
-command = "kage"
-args = ["rpc", "-m", "anthropic/claude-sonnet-4-6"]
+```stav
+acp.agents.upstream = {
+    command = "kage"
+    args = ["rpc", "-m", "anthropic/claude-sonnet-4-6"]
+}
 
-[acp.agents.upstream.env]
-ANTHROPIC_API_KEY = "sk-..."
+acp.agents.upstream.env.ANTHROPIC_API_KEY = "sk-..."
 ```
 
 Any ACP-speaking program works the same way, so Command Code's agent
 can be driven from kage too:
 
-```toml
-[acp.agents.commandcode]
-command = "cmd"
-args = ["acp"]
+```stav
+acp.agents.commandcode = {
+    command = "cmd"
+    args = ["acp"]
+}
 
-[acp.agents.commandcode.env]
-CMD_API_KEY = "..."
+acp.agents.commandcode.env.CMD_API_KEY = "..."
 ```
 
 Then select it as the model:
@@ -47,7 +47,7 @@ agent's command yourself, as with an MCP server.
 
 ## external sessions
 
-An agent configured under `[acp.agents.<name>]` can also run as a
+An agent configured under `acp.agents.<name>` can also run as a
 persistent session. The agent keeps its own conversation, tools and
 subagents, and kage shows what it does and routes the controls it
 supports. Kage runs none of the agent's tools itself, so the agent works
@@ -61,7 +61,7 @@ desktop offers them when you pick `acp:<name>` on the new session
 screen. Another ACP client sends `session/new` with
 `_meta.kage.externalAgent` set to the configured name. The request never
 carries a command: the launch settings come from your user config, and a
-project's `[acp]` table is ignored.
+project's `acp` table is ignored.
 
 - **One process per session.** Every client attached to the session
   shares it, and the process ends when the last client leaves or the

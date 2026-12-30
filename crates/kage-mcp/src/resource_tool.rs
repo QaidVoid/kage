@@ -13,7 +13,7 @@
 //! mention's, and a URI with a template placeholder is refused.
 //!
 //! The tool is not named `<server>__<tool>`, so the permission gate
-//! resolves its `server` argument through `[permissions.mcp]` instead
+//! resolves its `server` argument through `permissions.mcp` instead
 //! of treating it like a built-in. It reports [`Risk::Exec`] like every
 //! other MCP call, because a server is opaque.
 

@@ -1541,7 +1541,7 @@ impl Store {
     }
 
     /// Asks for the configuration snapshot once per connection, after the
-    /// handshake, so settings kept in config.toml such as the System theme
+    /// handshake, so settings kept in kage.config.stav such as the System theme
     /// picks apply from the start. A recording is never asked.
     pub fn ask_config_at_boot(&mut self) {
         if self.replay || self.boot_config_asked || self.state().capabilities.is_none() {
@@ -1763,7 +1763,7 @@ impl Store {
     }
 
     /// The theme the config names for a System choice on a dark or a
-    /// light desktop (`[ui] theme_dark` / `theme_light`), when it names
+    /// light desktop (`ui.theme_dark` / `theme_light`), when it names
     /// one.
     #[must_use]
     pub fn system_theme(&self, dark: bool) -> Option<&str> {

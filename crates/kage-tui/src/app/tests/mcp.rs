@@ -143,11 +143,11 @@ fn slash_draft_lists_mcp_prompts_with_their_hint_and_tag() {
         [
             (
                 "everything:simple_prompt".to_owned(),
-                "A prompt without arguments  [mcp]".to_owned()
+                "A prompt without arguments  mcp".to_owned()
             ),
             (
                 "everything:complex_prompt".to_owned(),
-                "<temperature> [style] \u{b7} A prompt with arguments  [mcp]".to_owned()
+                "<temperature> [style] \u{b7} A prompt with arguments  mcp".to_owned()
             ),
         ]
     );

@@ -29,7 +29,7 @@ conversation once, so the model knows which mode it is in.
 
 Asking before commands lets you approve a read-only command such as
 `git log` while refusing anything else. A `deny` rule in
-`[permissions]` and `/permission deny` still deny. A tool of unknown
+`permissions` and `/permission deny` still deny. A tool of unknown
 risk asks.
 
 ## reviewing the plan
@@ -56,12 +56,11 @@ it without adding the note again. `/new` starts with plan mode off.
 
 ## its key and color
 
-`shift+tab` runs the `TogglePlanMode` action, so `[keybindings]` in
-`config.toml` can bind it to another key as well:
+`shift+tab` runs the `TogglePlanMode` action, so `keybindings` in
+`kage.config.stav` can bind it to another key as well:
 
-```toml
-[keybindings]
-bindings = { "<F7>" = "action:TogglePlanMode" }
+```stav
+keybindings.bindings = { "<F7>" = "action:TogglePlanMode" }
 ```
 
 The `plan` chip in the footer takes its color from the `KagePlan`

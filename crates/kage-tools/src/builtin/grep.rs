@@ -51,7 +51,7 @@ impl Default for GrepTool {
 }
 
 impl GrepTool {
-    /// A `grep` tool with the limits `[tools.grep]` sets.
+    /// A `grep` tool with the limits `tools.grep` sets.
     #[must_use]
     pub fn new(cfg: &kage_core::config::GrepToolConfig) -> Self {
         Self {

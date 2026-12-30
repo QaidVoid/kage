@@ -687,12 +687,10 @@ impl WebEndpoint {
     }
 
     fn files() -> Vec<PathBuf> {
-        kage_core::config::Config::default_path()
-            .into_iter()
-            .collect()
+        kage_core::config::Config::user_files()
     }
 
-    /// Rereads `[host]` once a [`crate::config_watch::POLL`] when the
+    /// Rereads `host` once a [`crate::config_watch::POLL`] when the
     /// user configuration changed, and moves the endpoint to it. Returns
     /// whether the endpoint changed, so the record follows. A
     /// configuration that does not load leaves the endpoint as it is.
@@ -755,7 +753,7 @@ impl WebEndpoint {
         let replacement = bound
             .map_err(|e| {
                 format!(
-                    "cannot bind {}:{}: {e}; set [host] port to a free port",
+                    "cannot bind {}:{}: {e}; set host port to a free port",
                     host_cfg.bind, host_cfg.port
                 )
             })

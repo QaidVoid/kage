@@ -126,13 +126,13 @@ impl Env {
         let config = dir.path().join("config/kage");
         std::fs::create_dir_all(&config).unwrap();
         std::fs::write(
-            config.join("config.toml"),
+            config.join("kage.config.stav"),
             format!(
-                "[provider]\ndefault_model = \"fake/small\"\n\n\
-                 [providers.custom.fake]\nbase_url = \"http://{}/v1\"\n\
-                 api_key_env = \"\"\n\n\
-                 [[providers.custom.fake.models]]\nid = \"small\"\nname = \"Small\"\n\n\
-                 [models]\nauto_refresh = false\n",
+                "provider.default_model = \"fake/small\"\n\
+                 providers.custom.fake.base_url = \"http://{}/v1\"\n\
+                 providers.custom.fake.api_key_env = \"\"\n\
+                 providers.custom.fake.models = [{{ id = \"small\", name = \"Small\" }}]\n\
+                 models.auto_refresh = false\n",
                 provider.addr
             ),
         )
@@ -141,9 +141,9 @@ impl Env {
     }
 
     fn with_thinking(self, level: &str) -> Self {
-        let path = self.dir.path().join("config/kage/config.toml");
+        let path = self.dir.path().join("config/kage/kage.config.stav");
         let mut text = std::fs::read_to_string(&path).unwrap();
-        let _ = writeln!(text, "\n[ui]\nthinking_level = \"{level}\"");
+        let _ = writeln!(text, "ui.thinking_level = \"{level}\"");
         std::fs::write(&path, text).unwrap();
         self
     }
@@ -334,9 +334,9 @@ fn print_resume_without_session_leaves_the_recording_unchanged() {
 fn a_print_run_lets_packages_finish_before_it_exits() {
     let env = Env::new(vec![text_turn("done"), text_turn("titled")]);
     let config = env.dir.path().join("config/kage");
-    let mut text = std::fs::read_to_string(config.join("config.toml")).unwrap();
-    text.push_str("\n[plugins.capabilities]\nmark = [\"hook_events\", \"session_write\"]\n");
-    std::fs::write(config.join("config.toml"), text).unwrap();
+    let mut text = std::fs::read_to_string(config.join("kage.config.stav")).unwrap();
+    text.push_str("plugins.capabilities.mark = [\"hook_events\", \"session_write\"]\n");
+    std::fs::write(config.join("kage.config.stav"), text).unwrap();
     let dir = config.join("plugins/mark");
     std::fs::create_dir_all(dir.join("modules")).unwrap();
     for (file, source) in [

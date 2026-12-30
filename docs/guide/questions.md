@@ -25,7 +25,7 @@ answer: the TUI, the desktop and browser clients, and editors over
 ACP. Agents report to the session that started them instead, and
 print mode has nobody to ask. The tool never asks for approval first,
 since answering is your say. A `deny` rule for `ask_user_question` in
-`[permissions]` still refuses it. It works in plan mode too.
+`permissions` still refuses it. It works in plan mode too.
 
 ## in the TUI
 

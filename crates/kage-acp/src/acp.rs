@@ -64,7 +64,7 @@ pub use kage_acp_wire::schema::{
 };
 
 /// `_kage/config/get` result: the read-only sections a settings page
-/// renders. Serving them never writes `config.toml`.
+/// renders. Serving them never writes `kage.config.stav`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigGetResult {
@@ -122,7 +122,7 @@ pub enum KeySource {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPlugin {
-    /// The file stem or package directory, which `config.toml` names
+    /// The file stem or package directory, which `kage.config.stav` names
     /// the plugin by.
     pub name: String,
     /// A package's version, from its manifest.
@@ -131,7 +131,7 @@ pub struct InstalledPlugin {
     /// Whether it was installed from a registry.
     #[serde(default)]
     pub from_registry: bool,
-    /// Whether `[plugins] disabled` (and the deprecated `enabled`
+    /// Whether `plugins.disabled` (and the deprecated `enabled`
     /// allowlist) let it load.
     pub enabled: bool,
 }

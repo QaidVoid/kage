@@ -4655,7 +4655,7 @@ fn config_get_serves_the_read_only_sections_without_writing_config() {
     for section in ["providers", "mcp", "permissions", "plugins", "ui"] {
         assert!(result.get(section).is_some(), "missing {section}");
     }
-    assert!(!dir.path().join("config.toml").exists());
+    assert!(!dir.path().join("kage.config.stav").exists());
 }
 
 #[test]
@@ -4663,8 +4663,8 @@ fn config_get_and_options_list_read_the_session_workdir() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".kage")).unwrap();
     std::fs::write(
-        dir.path().join(".kage/config.toml"),
-        "[ui]\ntheme = \"session-workdir-theme\"\n",
+        dir.path().join(".kage/kage.config.stav"),
+        "ui.theme = \"session-workdir-theme\"\n",
     )
     .unwrap();
     let h = serve(vec![], dir.path(), dir.path());
@@ -4716,28 +4716,22 @@ fn config_get_names_headers_and_env_without_their_values() {
             disabled_tools: Vec::new(),
         },
     );
-    config.plugins.config.insert(
-        "notify".into(),
-        serde_json::json!({"webhook": "https://hook"}),
-    );
     super::redact_secrets(&mut config);
     let server = &config.mcp.servers["gh"];
     assert_eq!(server.headers["Authorization"], super::REDACTED);
     assert_eq!(server.env["TOKEN"], super::REDACTED);
-    assert_eq!(config.plugins.config["notify"], super::REDACTED);
 }
 
-/// Writes a config.toml holding the JSON `entry` under `keys`.
+/// Saves the JSON `entry` under `keys` for the user of the file `path`.
 fn save_entry(path: &Path, keys: &[&str], entry: &serde_json::Value) {
-    let text = kage_core::config_edit::edited(path, keys, Some(entry)).unwrap();
-    std::fs::write(path, text).unwrap();
+    kage_core::config::files::edit(path, |settings| settings.set(keys, Some(entry))).unwrap();
 }
 
 #[test]
 fn config_test_refuses_an_unsaved_agent_instead_of_running_it() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    // No `[acp.agents.pwned]` on file: the request names one and the
+    let path = dir.path().join("kage.config.stav");
+    // No `acp.agents.pwned` on file: the request names one and the
     // saved-spec contract refuses before anything can spawn.
     let err = super::test_saved_acp(&path, "pwned").unwrap_err();
     assert_eq!(err.code, -32602);
@@ -4753,7 +4747,7 @@ fn config_test_refuses_an_unsaved_agent_instead_of_running_it() {
 fn config_test_probes_the_saved_agent_spec() {
     let answer = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"}}}"#;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
+    let path = dir.path().join("kage.config.stav");
     save_entry(
         &path,
         &["acp", "agents", "echo"],
@@ -4771,7 +4765,7 @@ fn config_test_probes_the_saved_agent_spec() {
 #[test]
 fn config_test_probes_the_saved_server_spec() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
+    let path = dir.path().join("kage.config.stav");
     save_entry(
         &path,
         &["mcp", "servers", "gone"],
@@ -11255,11 +11249,13 @@ fn run_external_restore_test_in_child(test: &str) {
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/external_acp_restore.py");
     let contents = format!(
-        "[acp.agents.fake]\ncommand = \"python3\"\nargs = [{}]\n\n[acp.agents.fake.env]\nHISTORY_FILE = {}\n",
+        "acp.agents.fake.command = \"python3\"\n\
+                 acp.agents.fake.args = [{}]\n\
+                 acp.agents.fake.env.HISTORY_FILE = {}\n",
         serde_json::to_string(script.to_str().unwrap()).unwrap(),
         serde_json::to_string(dir.path().join("history.json").to_str().unwrap()).unwrap(),
     );
-    std::fs::write(config.join("config.toml"), contents).unwrap();
+    std::fs::write(config.join("kage.config.stav"), contents).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
         .env_clear()

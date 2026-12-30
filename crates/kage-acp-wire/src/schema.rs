@@ -93,7 +93,7 @@ pub struct KageClientCapabilities {
         deserialize_with = "crate::services::read_offer"
     )]
     pub display: Option<crate::display::Offer>,
-    /// How tools without a `[permissions]` rule are judged. Unset means
+    /// How tools without a `permissions` rule are judged. Unset means
     /// [`UnconfiguredTools::Ask`], the editor default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unconfigured_tools: Option<UnconfiguredTools>,
@@ -113,7 +113,7 @@ pub struct KageClientCapabilities {
     pub history_window: Option<u32>,
 }
 
-/// How a session judges a tool with no `[permissions]` rule.
+/// How a session judges a tool with no `permissions` rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnconfiguredTools {
@@ -1175,7 +1175,7 @@ pub struct SessionRequest {
 pub struct OptionEntry {
     /// The option name.
     pub name: String,
-    /// The dotted `config.toml` key it writes.
+    /// The dotted `kage.config.stav` key it writes.
     pub toml: String,
     /// One-line description.
     pub doc: String,
@@ -1315,7 +1315,7 @@ pub struct McpProbe {
     /// The server's name. A redacted value in `server` keeps the one
     /// saved under this name.
     pub name: String,
-    /// The `[mcp.servers.<name>]` table in the snapshot's shape.
+    /// The `mcp.servers.<name>` table in the snapshot's shape.
     pub server: serde_json::Value,
 }
 

@@ -334,7 +334,7 @@ mod tests {
             serde_json::from_value::<kage_core::config::CustomProviderKind>(
                 serde_json::Value::String(kind.clone()),
             )
-            .unwrap_or_else(|e| panic!("kind {kind} is not a `[providers.custom]` kind: {e}"));
+            .unwrap_or_else(|e| panic!("kind {kind} is not a `providers.custom` kind: {e}"));
         }
     }
 

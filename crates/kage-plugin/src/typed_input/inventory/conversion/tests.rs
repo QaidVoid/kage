@@ -117,7 +117,7 @@ enabled = false
         .unwrap();
     assert_eq!(
         checked.resolved.config,
-        kage_core::config_edit::parse(original).unwrap()
+        kage_core::config::Config::parse_legacy(original).unwrap()
     );
     assert_eq!(checked.resolved.origin(&["ui", "mouse"]), Origin::User);
     assert_eq!(checked.resolved.origin(&["ui", "theme"]), Origin::Default);

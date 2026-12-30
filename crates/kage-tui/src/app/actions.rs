@@ -374,7 +374,7 @@ impl App {
         }
     }
 
-    /// Handle `:login [provider]`: queue the login flow for the run
+    /// Handle `:login provider`: queue the login flow for the run
     /// loop, which owns the terminal the flow suspends.
     pub(crate) fn run_login_command(&mut self, rest: &str) {
         let arg = rest.trim();
@@ -1016,9 +1016,7 @@ impl App {
             lines.push(format!("  {row}"));
         }
         lines.push(String::new());
-        lines.push(
-            "hatches (above every layer; they yield only to init.lua or config.toml):".to_owned(),
-        );
+        lines.push("hatches (above every layer; they yield only to kage.config.stav):".to_owned());
         lines.push("  ctrl+q         quit".to_owned());
         lines.push("  ctrl+c         interrupt the run, else twice to quit".to_owned());
 

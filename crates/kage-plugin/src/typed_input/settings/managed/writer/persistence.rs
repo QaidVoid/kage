@@ -24,7 +24,7 @@ impl Inspection<'_> {
         for fields in [&mut layers.user, &mut layers.managed] {
             fields.retain(|section, _| {
                 OPTIONS.iter().any(|def| {
-                    def.toml
+                    def.path
                         .split_once('.')
                         .is_some_and(|(table, _)| table == section)
                 })
@@ -55,7 +55,7 @@ impl Inspection<'_> {
         let mut values = Vec::with_capacity(edits.len());
         for edit in edits {
             let (def, value) = edit.parts();
-            paths.push(def.toml.split('.').collect::<Vec<_>>());
+            paths.push(def.path.split('.').collect::<Vec<_>>());
             values.push(option_to_json(value));
         }
         let authorized: Vec<_> = paths.iter().map(Vec::as_slice).collect();

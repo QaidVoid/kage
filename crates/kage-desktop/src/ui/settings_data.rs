@@ -87,7 +87,7 @@ pub struct Providers {
     pub overrides: BTreeMap<String, ProviderOverride>,
 }
 
-/// One `[providers.custom.<id>]` entry.
+/// One `providers.custom.<id>` entry.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct CustomProvider {
@@ -150,7 +150,7 @@ pub struct SnapshotMcp {
     pub servers: BTreeMap<String, McpServer>,
 }
 
-/// One `[mcp.servers.<name>]` entry.
+/// One `mcp.servers.<name>` entry.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct McpServer {
@@ -226,7 +226,7 @@ pub struct Acp {
     pub agents: BTreeMap<String, AcpAgent>,
 }
 
-/// One `[acp.agents.<name>]` entry.
+/// One `acp.agents.<name>` entry.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct AcpAgent {
@@ -238,7 +238,7 @@ pub struct AcpAgent {
     pub env: BTreeMap<String, String>,
 }
 
-/// The capabilities `[plugins.capabilities]` may grant, as kage-plugin
+/// The capabilities `plugins.capabilities` may grant, as kage-plugin
 /// names them.
 pub const CAPABILITIES: [&str; 8] = [
     "session_write",
@@ -389,7 +389,7 @@ pub fn provider_rows(
 }
 
 /// The models a provider form's lines describe, one `id | name | context`
-/// per line, as `[[providers.custom.<id>.models]]` entries.
+/// per line, as `providers.custom.<id>.models` entries.
 ///
 /// A line whose id `start` already lists keeps that entry's other
 /// fields, such as prices and limits the form does not show.
@@ -464,7 +464,7 @@ pub fn drop_snapshot_defaults(entry: &mut serde_json::Map<String, serde_json::Va
     }
 }
 
-/// The id and `[providers.custom.<id>]` table that importing `provider`
+/// The id and `providers.custom.<id>` table that importing `provider`
 /// from a directory starts a form from, carrying the models in `picked`
 /// with their prices and limits.
 #[must_use]
@@ -501,7 +501,7 @@ pub fn directory_entry(
     (id, entry)
 }
 
-/// One `[[providers.custom.<id>.models]]` entry for a directory's `model`.
+/// One `providers.custom.<id>.models` entry for a directory's `model`.
 fn directory_model(model: &kage_client::wire::DirectoryModel) -> serde_json::Value {
     let mut entry = serde_json::Map::new();
     entry.insert("id".into(), serde_json::json!(model.id));

@@ -37,7 +37,7 @@ impl Default for LsTool {
 }
 
 impl LsTool {
-    /// A `ls` tool with the limit `[tools.ls]` sets.
+    /// A `ls` tool with the limit `tools.ls` sets.
     #[must_use]
     pub fn new(cfg: &kage_core::config::ListingToolConfig) -> Self {
         Self {
@@ -148,7 +148,7 @@ fn entry_prefix(file_type: Option<std::fs::FileType>) -> char {
 
 #[cfg(test)]
 mod tests {
-    /// The default `[tools.ls] max_entries`.
+    /// The default `tools.ls.max_entries`.
     const MAX_ENTRIES: usize = 5_000;
     use std::fs;
 

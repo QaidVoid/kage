@@ -37,7 +37,7 @@ Settings opens from the gear at the bottom of the sidebar. Its pages:
 | Page | What it holds |
 | --- | --- |
 | General | Theme, input, chat and session preferences, below |
-| Agent & Sessions | Thinking default, compaction and the subagent and swarm limits, written to the user `config.toml` |
+| Agent & Sessions | Thinking default, compaction and the subagent and swarm limits, written to the user `kage.config.stav` |
 | Model Providers | The providers that are set up and the ACP agents, and adding one: a known provider given its key, an import from models.dev or an `api.json` directory, a local server, a custom endpoint or an ACP agent |
 | MCP Servers | The configured MCP servers with their live status, and editing them |
 | Permissions | The permission mode and the allow, ask and deny rules |
@@ -71,7 +71,7 @@ The General page holds the client's own preferences.
 The theme cards pick a bundled or user theme, or System, which
 follows the desktop's light or dark mode. **System on a dark desktop**
 and **System on a light desktop** pick the pair System draws; they set
-`[ui] theme_dark` and `theme_light`, which the TUI reads too. See
+`ui.theme_dark` and `theme_light`, which the TUI reads too. See
 [themes](/guide/themes) for writing a theme the client draws.
 
 ### input

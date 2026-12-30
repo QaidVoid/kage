@@ -258,7 +258,7 @@ pub enum RunRequest {
     /// Run a `!`-prefixed shell-escape line. The engine executes the
     /// command in the session working directory, streams its output
     /// into a `kage:shell` block, stops it on a cancel, and adds a
-    /// recorded `[shell]` user message to the history so the model
+    /// recorded `shell` user message to the history so the model
     /// sees the result on the next turn.
     RunShell(String),
     /// Rebuild the provider registry from the auth store, env vars,
@@ -271,7 +271,7 @@ pub enum RunRequest {
     /// command. `Some(action)` forces every tool call through that
     /// action for the rest of the session; `None` (values `default`
     /// or `allow`) clears the override so the configured
-    /// `[permissions]` rules decide again. The worker applies it to
+    /// `permissions` rules decide again. The worker applies it to
     /// the gate, updates the modeline state, and fires
     /// `permission_mode_select`.
     SetPermissionMode(Option<kage_core::permissions::PermissionAction>),
@@ -838,7 +838,7 @@ pub struct App {
     /// like the plugin ones so completion mixes them with builtins.
     skill_specs: Vec<&'static CommandSpec>,
     /// Keymap table shared with the plugin runtime, which fills it
-    /// from the defaults and `config.toml`.
+    /// from the defaults and `kage.config.stav`.
     /// Keys resolve against it after the modal layers and before the
     /// editor grammar.
     keymap: kage_plugin::SharedKeymap,

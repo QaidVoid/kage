@@ -94,7 +94,7 @@ impl Default for EditTool {
 }
 
 impl EditTool {
-    /// An `edit` tool with the limit `[tools.edit]` sets.
+    /// An `edit` tool with the limit `tools.edit` sets.
     #[must_use]
     pub fn new(cfg: &kage_core::config::EditToolConfig) -> Self {
         Self {

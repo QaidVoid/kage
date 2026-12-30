@@ -380,18 +380,20 @@ fn is_session_changed(envelope: &Envelope) -> bool {
     )
 }
 
-/// Opening a session reports a `[tools.<name>]` table that names no tool
+/// Opening a session reports a `tools.<name>` table that names no tool
 /// once, and stays quiet about the per-run tools, which never reach the
 /// session registry.
 #[test]
 fn a_tool_table_naming_no_tool_is_reported_once() {
     let h = harness(MockProvider::replaying(text_turn("reply")));
-    let config: kage_core::config::ToolsConfig = toml::from_str(
-        "[web-search]\nenabled = false\n[mcp_resource]\nenabled = false\n\
-         [agent]\nenabled = false\n\
-         [ask_user_question]\ndescription = \"Ask.\"\n",
+    let config = kage_core::config::Config::parse(
+        "tools.other.\"web-search\".enabled = false\n\
+         tools.other.mcp_resource.enabled = false\n\
+         tools.other.agent.enabled = false\n\
+         tools.other.ask_user_question.description = \"Ask.\"\n",
     )
-    .unwrap();
+    .unwrap()
+    .tools;
     let id = SessionId::new();
     h.engine.open(SessionSpec {
         tools: kage_tools::configured_registry(&config, &kage_core::config::ShellConfig::default()),
@@ -407,7 +409,7 @@ fn a_tool_table_naming_no_tool_is_reported_once() {
         .collect();
     assert_eq!(unmatched.len(), 1, "{unmatched:?}");
     assert!(
-        unmatched[0].starts_with("[tools.web-search]"),
+        unmatched[0].starts_with("tools.web-search"),
         "{unmatched:?}"
     );
 }
@@ -2225,7 +2227,7 @@ fn shell_output_reaches_the_next_request() {
     assert!(
         texts
             .iter()
-            .any(|t| t.contains("[shell] ran `echo from-shell`"))
+            .any(|t| t.contains("shell ran `echo from-shell`"))
     );
 }
 
@@ -2336,7 +2338,7 @@ fn a_prompt_waits_for_the_shell_command_before_it() {
         .iter()
         .map(|m| crate::cli_loop_run::first_user_text(m))
         .collect();
-    assert!(texts[0].starts_with("[shell] ran `sleep 0.2; echo late`"));
+    assert!(texts[0].starts_with("shell ran `sleep 0.2; echo late`"));
     assert_eq!(texts[1], "go");
 }
 
@@ -5152,7 +5154,7 @@ fn an_mcp_refresh_reapplies_the_permission_gate() {
     let id = SessionId::new();
     let mut tools = h.tools.clone();
     let mcp = mcp_manager(&mut tools);
-    let gate = PermissionGate::new(toml::from_str("[mcp]\nsrv = \"deny\"\n").unwrap());
+    let gate = PermissionGate::new(toml::from_str("mcp.srv = \"deny\"\n").unwrap());
     h.engine.open(SessionSpec {
         recorder: None,
         tools,
@@ -5171,7 +5173,7 @@ fn an_mcp_refresh_reapplies_the_permission_gate() {
     assert!(
         output
             .text
-            .contains("permission denied by [permissions.mcp] srv"),
+            .contains("permission denied by permissions.mcp srv"),
         "{}",
         output.text
     );
@@ -8736,7 +8738,7 @@ fn a_plugin_renamed_tool_is_judged_under_its_real_name() {
     assert!(
         output
             .text
-            .contains("permission denied by [permissions.tools.gate]"),
+            .contains("permission denied by permissions.tools.gate"),
         "{}",
         output.text
     );

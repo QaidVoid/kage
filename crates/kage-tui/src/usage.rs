@@ -69,7 +69,7 @@ pub struct SessionUsage {
     /// Modalities the model accepts. Empty when unknown.
     pub input: Modalities,
     /// Session permission mode override. `None` hides the pill (the
-    /// configured `[permissions]` rules decide); the renderer draws
+    /// configured `permissions` rules decide); the renderer draws
     /// `perm:ask` / `perm:deny` for the matching override.
     pub permission_mode: Option<kage_core::permissions::PermissionAction>,
     /// Whether the session's swarm mode is on.

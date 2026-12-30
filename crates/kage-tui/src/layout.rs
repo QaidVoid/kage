@@ -46,7 +46,7 @@ pub const INPUT_CONTENT_MAX_LINES: u16 = 8;
 pub const INPUT_CONTENT_MAX_CEILING: u16 = 64;
 
 /// Live, host-configurable `(content_min, content_max)` bounds. The
-/// host sets this once at startup from `[ui]` config; the renderer
+/// host sets this once at startup from `ui` config; the renderer
 /// reads it. Defaults match the `*_LINES` constants so behavior is
 /// unchanged until a user opts in. Mirrors the `theme` global.
 static INPUT_BOUNDS: RwLock<(u16, u16)> =

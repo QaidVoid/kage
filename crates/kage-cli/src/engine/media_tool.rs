@@ -96,7 +96,7 @@ pub(super) fn register_media_tools(
             Err(reason) => {
                 lock(sink).log(
                     LogLevel::Warn,
-                    &format!("[tools.generate_image] {reason}; {GENERATE_IMAGE_TOOL} is off"),
+                    &format!("tools.generate_image {reason}; {GENERATE_IMAGE_TOOL} is off"),
                 );
             }
         }
@@ -107,7 +107,7 @@ pub(super) fn register_media_tools(
             Err(reason) => {
                 lock(sink).log(
                     LogLevel::Warn,
-                    &format!("[tools.edit_image] {reason}; {EDIT_IMAGE_TOOL} is off"),
+                    &format!("tools.edit_image {reason}; {EDIT_IMAGE_TOOL} is off"),
                 );
             }
         }
@@ -118,7 +118,7 @@ pub(super) fn register_media_tools(
             Err(reason) => {
                 lock(sink).log(
                     LogLevel::Warn,
-                    &format!("[tools.generate_speech] {reason}; {GENERATE_SPEECH_TOOL} is off"),
+                    &format!("tools.generate_speech {reason}; {GENERATE_SPEECH_TOOL} is off"),
                 );
             }
         }
@@ -129,7 +129,7 @@ pub(super) fn register_media_tools(
             Err(reason) => {
                 lock(sink).log(
                     LogLevel::Warn,
-                    &format!("[tools.generate_music] {reason}; {GENERATE_MUSIC_TOOL} is off"),
+                    &format!("tools.generate_music {reason}; {GENERATE_MUSIC_TOOL} is off"),
                 );
             }
         }
@@ -313,7 +313,7 @@ fn catalog_media_base(id: &str) -> Result<&'static str, String> {
         None => Err(format!(
             "provider `{id}` cannot serve this tool: it calls an OpenAI API, which kage reaches \
              through `openai`, an OpenAI-compatible \
-             provider, or a [providers.custom.<id>] of kind openai"
+             provider, or a providers.custom.<id> of kind openai"
         )),
     }
 }
@@ -627,11 +627,11 @@ mod tests {
 
     #[test]
     fn invalid_media_tables_report_through_the_ui_sink() {
-        let config: Config = toml::from_str(
-            "[tools.generate_image]\nmodel = \"\"\n\
-             [tools.edit_image]\nmodel = \"\"\n\
-             [tools.generate_speech]\nmodel = \"\"\n\
-             [tools.generate_music]\nmodel = \"\"\n",
+        let config = Config::parse(
+            "tools.generate_image.model = \"\"\n\
+                 tools.edit_image.model = \"\"\n\
+                 tools.generate_speech.model = \"\"\n\
+                 tools.generate_music.model = \"\"\n",
         )
         .unwrap();
         let toasts = kage_tui::toast::shared_toasts();
@@ -643,7 +643,7 @@ mod tests {
             assert!(tools.get(name).is_none());
             assert!(notifications.history.iter().any(|notification| {
                 notification.kind == kage_tui::toast::ToastKind::Warning
-                    && notification.text.starts_with(&format!("[tools.{name}]"))
+                    && notification.text.starts_with(&format!("tools.{name}"))
             }));
         }
     }
@@ -658,23 +658,18 @@ mod tests {
     }
 
     /// `enabled` and `description` work on a media table like any other
-    /// `[tools.<name>]` table, and a disabled one is not a typo.
+    /// `tools.<name>` table, and a disabled one is not a typo.
     #[test]
     fn media_tables_take_enabled_and_description() {
-        let config: Config = toml::from_str(
+        let config = Config::parse(
             r#"
-            [tools.generate_image]
-            base_url = "https://image.example/v1"
-            model = "image"
-            enabled = false
-
-            [tools.generate_speech]
-            enabled = false
-
-            [tools.generate_music]
-            base_url = "https://music.example/v1"
-            model = "music"
-            description = "Write a song."
+            tools.generate_image.base_url = "https://image.example/v1"
+            tools.generate_image.model = "image"
+            tools.generate_image.enabled = false
+            tools.generate_speech.enabled = false
+            tools.generate_music.base_url = "https://music.example/v1"
+            tools.generate_music.model = "music"
+            tools.generate_music.description = "Write a song."
             "#,
         )
         .unwrap();

@@ -66,8 +66,8 @@ fn measure_refresh() -> (Duration, u64) {
     let config = dir.path().join("config/kage");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
-        config.join("config.toml"),
-        "[models]\nauto_refresh = false\n",
+        config.join("kage.config.stav"),
+        "models.auto_refresh = false\n",
     )
     .unwrap();
     let source = format!("file://{}", fixture_path().display());

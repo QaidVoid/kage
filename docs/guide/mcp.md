@@ -15,31 +15,29 @@ later request.
 
 ## using external mcp servers
 
-Declare servers in `config.toml` under `[mcp.servers.<name>]`. Each
+Declare servers in `kage.config.stav` under `mcp.servers.<name>`. Each
 server uses exactly one of two transports, chosen by which key is set.
 
 A **stdio** server sets `command`. kage spawns the child and speaks
 newline-delimited JSON-RPC over its stdin and stdout:
 
-```toml
-[mcp.servers.filesystem]
-command = "npx"
-args = ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+```stav
+mcp.servers.filesystem = {
+    command = "npx"
+    args = ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+}
 
-[mcp.servers.filesystem.env]
-SOME_TOKEN = "..."
+mcp.servers.filesystem.env.SOME_TOKEN = "..."
 ```
 
 A **Streamable HTTP** server sets `url`. kage POSTs each JSON-RPC
 message to that endpoint and sends `headers` on every request, which
 is where a static `Authorization` header goes:
 
-```toml
-[mcp.servers.github]
-url = "https://example.com/mcp"
+```stav
+mcp.servers.github.url = "https://example.com/mcp"
 
-[mcp.servers.github.headers]
-Authorization = "Bearer ..."
+mcp.servers.github.headers.Authorization = "Bearer ..."
 ```
 
 A server that uses OAuth needs no header. See
@@ -52,10 +50,11 @@ it.
 To hide some of a server's tools from the model, list them by the
 server's own names in `disabled_tools`:
 
-```toml
-[mcp.servers.github]
-url = "https://api.githubcopilot.com/mcp/"
-disabled_tools = ["delete_repository", "merge_pull_request"]
+```stav
+mcp.servers.github = {
+    url = "https://api.githubcopilot.com/mcp/"
+    disabled_tools = ["delete_repository", "merge_pull_request"]
+}
 ```
 
 Startup has its own deadline, separate from the request timeouts
@@ -65,11 +64,11 @@ integer, default 10) raises how long kage waits for a server's
 cold start is slow, such as a first `npx` download.
 
 Servers in your user config start right away. Servers in a
-project's `.kage/config.toml` start only once you trust that project:
+project's `.kage/kage.config.stav` start only once you trust that project:
 the TUI asks at startup, and print mode, `kage rpc` and
 `kage mcp serve` ignore them with a warning until you run `kage trust`
 in the project directory. The same applies to a project's
-`[mcp] allow_sampling`, its `oauth` tables and `[permissions.mcp]`. See
+`mcp.allow_sampling`, its `oauth` tables and `permissions.mcp`. See
 [project config and trust](/guide/config#project-config-and-trust).
 
 Each enabled server is connected, handshaked, and its tools,
@@ -95,9 +94,8 @@ A server may ask the host to run an LLM completion
 (`sampling/createMessage`). This is off by default because it spends
 your token budget on the server's behalf. Opt in with:
 
-```toml
-[mcp]
-allow_sampling = true
+```stav
+mcp.allow_sampling = true
 ```
 
 The request runs against your default model. When a config reload
@@ -246,7 +244,7 @@ servers that have resources.
 
 The tool goes away when no connected server offers resources. It is
 not an MCP tool name, so the gate reads its `server` argument and
-applies that server's action from `[permissions.mcp]`; an unlisted
+applies that server's action from `permissions.mcp`; an unlisted
 server asks, and print mode refuses it. See
 [permissions](/guide/permissions#mcp-tools).
 
@@ -255,7 +253,7 @@ server asks, and print mode refuses it. See
 A server's prompts show up in the TUI as slash commands,
 `/<server>:<prompt>`. The argument hint lists required arguments as
 `<name>` and optional ones as `[name]`, and the description ends in
-`[mcp]`:
+`mcp`:
 
 ```text
 /everything:simple_prompt      A prompt without arguments  [mcp]
@@ -306,10 +304,10 @@ the first line of its error.
 - `enter` on any other row restarts the server.
 
 With no servers configured, `/mcp` says so instead:
-`no MCP servers configured. Add one under [mcp.servers.<name>] in
-config.toml; it starts when you save the file.`
+`no MCP servers configured. Add one under mcp.servers.<name> in
+kage.config.stav; it starts when you save the file.`
 
-Saving `config.toml`, or a project's `.kage/config.toml`, brings the
+Saving `kage.config.stav`, or a project's `.kage/kage.config.stav`, brings the
 open sessions' servers in line with it: a new server starts, a removed
 or disabled one stops, and a changed one starts again from its new
 entry. Servers an editor passed are left alone. Like a
@@ -334,13 +332,13 @@ the authorization server from the MCP server's `401` answer and its
 metadata, registers itself as a client when the server allows it, and
 logs in with PKCE. Configure only what the server needs:
 
-```toml
-[mcp.servers.linear]
-url = "https://mcp.linear.app/mcp"
+```stav
+mcp.servers.linear.url = "https://mcp.linear.app/mcp"
 
-[mcp.servers.linear.oauth]
-client_id = "kage-4f2c"   # optional: a pre-registered client, skips registration
-scope = "read write"      # optional: overrides the scope the server advertises
+mcp.servers.linear.oauth = {
+    client_id = "kage-4f2c"   # optional: a pre-registered client, skips registration
+    scope = "read write"      # optional: overrides the scope the server advertises
+}
 ```
 
 Both keys are optional. Without `client_id`, a login reuses the client
@@ -427,29 +425,28 @@ so the call is refused with a message naming the fix.
 This holds for every configured server, however it came up: at
 startup, after a restart, after a login, or passed by an editor.
 
-Allow or deny a whole server under `[permissions.mcp]`:
+Allow or deny a whole server under `permissions.mcp`:
 
-```toml
-[permissions.mcp]
-github = "allow"
-filesystem = "deny"
+```stav
+permissions.mcp = {
+    github = "allow"
+    filesystem = "deny"
+}
 ```
 
-Servers not listed there ask. A `[permissions.tools.<name>]` entry for
+Servers not listed there ask. A `permissions.tools.<name>` entry for
 one tool wins over the server's action, so you can allow a server and
 still gate one of its tools:
 
-```toml
-[permissions.mcp]
-github = "allow"
+```stav
+permissions.mcp.github = "allow"
 
-[permissions.tools.github__create_issue]
-default = "ask"
+permissions.tools.github__create_issue.default = "ask"
 ```
 
 Choosing "Yes, and always allow" in the TUI approval panel writes
 such a per-tool entry. If you run MCP servers from `kage -p` scripts, add
-`[permissions.mcp]` entries for them, or their tools will be refused.
+`permissions.mcp` entries for them, or their tools will be refused.
 See [permissions](/guide/permissions) for the full reference.
 
 Mentions and prompt commands need no approval. You typed them, and
@@ -486,12 +483,12 @@ of built-in names (`read`, `write`, `edit`, `shell`, `ls`, `find`,
 kage mcp serve --tools read,grep,find,ls,edit
 ```
 
-Every call is also checked against the `[permissions]` rules of the
+Every call is also checked against the `permissions` rules of the
 working directory. A project's rules count only when the project is
 trusted. A `deny` verdict refuses the call, and so does
 `ask`, because there is no one to ask. A `write` or `edit` outside the
 working directory, which asks in a session, is refused too, unless a
-`[permissions.tools.<name>]` entry allows it.
+`permissions.tools.<name>` entry allows it.
 
 Point any MCP client's server command at `kage mcp serve`. Tool
 failures and refusals come back as a normal result with

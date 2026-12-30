@@ -526,11 +526,11 @@ impl ApprovalPanel {
         let (session_label, always_label) = match &self.grant {
             PermissionGrant::Server(server) => (
                 format!("Yes, and allow all {server} tools for the rest of this session"),
-                format!("Yes, and always allow all {server} tools (saved to config.toml)"),
+                format!("Yes, and always allow all {server} tools (saved to kage.config.stav)"),
             ),
             PermissionGrant::Tool => (
                 format!("Yes, and allow {tool} for the rest of this session"),
-                format!("Yes, and always allow {tool} (saved to config.toml)"),
+                format!("Yes, and always allow {tool} (saved to kage.config.stav)"),
             ),
         };
         let labels = if self.is_plan() {
@@ -664,7 +664,7 @@ mod tests {
         );
         assert_eq!(
             rows[5],
-            "   3. Yes, and always allow shell (saved to config.toml)"
+            "   3. Yes, and always allow shell (saved to kage.config.stav)"
         );
         assert_eq!(rows[7], "   5. No, and tell kage what to do instead");
         assert!(rows[8].chars().all(|c| c == '\u{2500}'), "{rows:#?}");
@@ -683,7 +683,7 @@ mod tests {
         );
         assert_eq!(
             rows[5],
-            "   3. Yes, and always allow all github tools (saved to config.toml)"
+            "   3. Yes, and always allow all github tools (saved to kage.config.stav)"
         );
     }
 
@@ -699,7 +699,7 @@ mod tests {
         );
         assert_eq!(
             rows[5],
-            "   3. Yes, and always allow github__create_issue (saved to config.toml)"
+            "   3. Yes, and always allow github__create_issue (saved to kage.config.stav)"
         );
     }
 
@@ -720,7 +720,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("3. Yes, and always allow all github tools (saved to config.toml)"),
+            text.contains("3. Yes, and always allow all github tools (saved to kage.config.stav)"),
             "{text}"
         );
     }

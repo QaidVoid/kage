@@ -709,7 +709,7 @@ disabled = ["foo"]
 [plugins.capabilities]
 foo = ["net"]
 "#;
-    let legacy = kage_core::config_edit::parse(text).unwrap();
+    let legacy = kage_core::config::Config::parse_legacy(text).unwrap();
     assert!(!legacy.plugins.loads("foo"));
     assert_eq!(legacy.plugins.capabilities["foo"], ["net"]);
     write(p, "config.toml", text);

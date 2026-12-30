@@ -26,7 +26,7 @@ use crate::permissions::{Asker, PermissionGate, PermissionPrompt};
 use crate::providers::is_compiled_provider;
 
 fn agents(max_depth: u8) -> AgentSetup {
-    let config: Config = toml::from_str(&format!("[agents]\nmax_depth = {max_depth}\n")).unwrap();
+    let config = Config::parse(&format!("agents.max_depth = {max_depth}\n")).unwrap();
     AgentSetup::from_config(AgentDefs::builtin(), &config, Background::Wake)
 }
 
@@ -121,13 +121,13 @@ struct Groups {
 impl Groups {
     fn new() -> Self {
         let tables = MEDIA_TOOLS.iter().fold(String::new(), |mut out, name| {
-            let _ = write!(
+            let _ = writeln!(
                 out,
-                "[tools.{name}]\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"fixture\"\n"
+                "tools.{name} = {{ base_url = \"http://127.0.0.1:9/v1\", model = \"fixture\" }}"
             );
             out
         });
-        let config: Config = toml::from_str(&tables).unwrap();
+        let config = Config::parse(&tables).unwrap();
         let log = kage_plugin::default_host_log();
 
         let mut servers = McpManager::default();
@@ -190,9 +190,9 @@ struct Gated {
 }
 
 impl Gated {
-    /// `rules` is the TOML of a config with `[permissions]` tables.
+    /// `rules` is the TOML of a config with `permissions` tables.
     fn new(rules: &str, mode: Option<PermissionAction>) -> Self {
-        let config: Config = toml::from_str(rules).unwrap();
+        let config = Config::parse(rules).unwrap();
         let (tx, prompts) = mpsc::channel();
         let asker: Asker = Arc::new(move |prompt: PermissionPrompt| {
             let (reply, answer) = crossbeam_channel::bounded(1);
@@ -561,8 +561,8 @@ fn overrides_and_renames_do_not_change_the_native_selection() {
 
 #[test]
 fn a_configured_rename_does_not_lend_an_identity() {
-    let tables = "[tools.read]\nenabled = false\n[tools.rename]\ngrep = \"read\"\n";
-    let config: Config = toml::from_str(tables).unwrap();
+    let tables = "tools.read.enabled = false\ntools.rename.grep = \"read\"\n";
+    let config = Config::parse(tables).unwrap();
     let live = configured_registry(&config.tools, &config.shell);
     assert_eq!(live.get("read").unwrap().name(), "grep");
 
@@ -653,7 +653,7 @@ fn mode_notes_admit_the_limits_of_plan_mode() {
 #[test]
 fn mode_notes_admit_configured_denies_and_session_approvals() {
     let catalog = Catalog::builtin();
-    let rules = "[permissions.tools.grep]\ndefault = \"deny\"\n";
+    let rules = "permissions.tools.grep.default = \"deny\"\n";
     for name in ["default", "ask", "allow", "deny"] {
         let (mode, action) = permission_mode(&catalog, name);
         assert_eq!(mode.requires, [ComponentId::Approval], "{name}");
@@ -756,9 +756,8 @@ fn every_theme_entry_leads_to_its_own_palette() {
 
 #[test]
 fn providers_read_the_table_that_configures_them() {
-    let tables = "[providers.openai]\nbase_url = \"http://127.0.0.1:1\"\n\
-                  [providers.groq]\nbase_url = \"http://127.0.0.1:2\"\n";
-    let config: Config = toml::from_str(tables).unwrap();
+    let tables = "providers.overrides.openai.base_url = \"http://127.0.0.1:1\"\nproviders.overrides.groq.base_url = \"http://127.0.0.1:2\"\n";
+    let config = Config::parse(tables).unwrap();
     let mut configured = Vec::new();
     for component in Catalog::builtin().components() {
         let ComponentId::Provider(provider) = component.id else {
@@ -788,7 +787,7 @@ fn providers_read_the_table_that_configures_them() {
 
 #[test]
 fn agents_run_with_their_definition_and_the_agent_defaults() {
-    let config: Config = toml::from_str("[agents]\nmax_turns = 7\n").unwrap();
+    let config = Config::parse("agents.max_turns = 7\n").unwrap();
     let native = AgentDefs::builtin();
     for component in Catalog::builtin().components() {
         let ComponentId::Agent(agent) = component.id else {
@@ -829,7 +828,7 @@ fn actions_take_the_argument_their_mappings_accept() {
 #[test]
 fn the_recovery_shell_is_not_the_shell_tool() {
     let catalog = Catalog::builtin();
-    let config: Config = toml::from_str("[tools.shell]\nenabled = false\n").unwrap();
+    let config = Config::parse("tools.shell.enabled = false\n").unwrap();
     let recovery = catalog.get(ComponentId::RecoveryShell).unwrap();
     let shell = catalog.get(ComponentId::Tool(ToolId::Shell)).unwrap();
     assert!(recovery.protected && !shell.protected);
@@ -843,14 +842,16 @@ fn the_recovery_shell_is_not_the_shell_tool() {
 fn each_tool_reads_its_own_settings() {
     let catalog = Catalog::builtin();
     let tools = native_tools();
-    let mut tables = String::from("[agents]\nmax_depth = 3\n[shell]\nprogram = \"fish\"\n");
+    let mut tables = String::from("agents.max_depth = 3\nshell.program = \"fish\"\n");
     for name in tools.names() {
-        let _ = write!(
+        let own = Config::parse(&format!("tools.{name}.enabled = false")).is_ok();
+        let table = if own { "" } else { "other." };
+        let _ = writeln!(
             tables,
-            "[tools.{name}]\nenabled = false\ndescription = \"{name} fixture\"\n"
+            "tools.{table}{name} = {{ enabled = false, description = \"{name} fixture\" }}"
         );
     }
-    let config: Config = toml::from_str(&tables).unwrap();
+    let config = Config::parse(&tables).unwrap();
     for component in catalog.components() {
         let ComponentId::Tool(id) = component.id else {
             assert_eq!(toggle(component.settings(&config)), None);
@@ -873,7 +874,7 @@ fn each_tool_reads_its_own_settings() {
 
 #[test]
 fn approval_reads_the_permission_rules() {
-    let config: Config = toml::from_str("[permissions.mcp]\nsrv = \"deny\"\n").unwrap();
+    let config = Config::parse("permissions.mcp.srv = \"deny\"\n").unwrap();
     let catalog = Catalog::builtin();
     let approval = catalog.get(ComponentId::Approval).unwrap();
     let Settings::Permissions(rules) = approval.settings(&config) else {

@@ -3029,6 +3029,7 @@ fn fresh_plugin_ui(
         option_sources: snapshot.option_sources,
         commands: snapshot.commands,
         status: snapshot.status,
+        slots: snapshot.slots,
         block_kinds: snapshot.block_kinds,
         autocomplete: snapshot.autocomplete,
         terminal_hooks: snapshot.terminal_hooks,
@@ -3062,6 +3063,9 @@ fn apply_update_fields(ui: &mut PluginUi, update: &UiUpdate) {
     }
     if let Some(status) = &update.status {
         ui.status.clone_from(status);
+    }
+    if let Some(slots) = &update.slots {
+        ui.slots.clone_from(slots);
     }
     if let Some(block_kinds) = &update.block_kinds {
         ui.block_kinds.clone_from(block_kinds);

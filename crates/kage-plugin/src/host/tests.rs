@@ -20,6 +20,7 @@ struct Loaded {
     host: PackageHost,
     log: RecordingSink,
     status: SharedStatus,
+    slots: Slots,
     options: Options,
     mcp_restarts: SharedMcpRestart,
 }
@@ -85,10 +86,12 @@ impl Project {
             sink,
         };
         let mcp_restarts = crate::mcp::shared_mcp_restart();
+        let slots = Slots::default();
         let tables = Tables {
             registry: crate::registry::shared_registry(),
             hooks: crate::hooks::shared_hook_registry(),
             status: Arc::clone(&status),
+            slots: slots.clone(),
             options: options.clone(),
             mcp_restarts: Arc::clone(&mcp_restarts),
         };
@@ -97,6 +100,7 @@ impl Project {
             host,
             log,
             status,
+            slots,
             options,
             mcp_restarts,
         }
@@ -107,6 +111,16 @@ impl Loaded {
     fn clean(self) -> Self {
         assert_eq!(self.host.errors(), [] as [&str; 0]);
         self
+    }
+
+    /// Run a command for a client that dismisses every dialog.
+    fn command(
+        &self,
+        name: &str,
+        typed: &str,
+        session: Option<SessionId>,
+    ) -> Result<CommandReply, String> {
+        self.host.command(name, typed, session, &|_, _| Ok(None))
     }
 
     fn badge(&self, package: &str) -> Option<String> {
@@ -170,11 +184,11 @@ fn a_command_shows_and_inserts_text_for_its_client() {
         )
         .load()
         .clean();
-    let reply = loaded.host.command("hi", " there ", None).unwrap();
+    let reply = loaded.command("hi", " there ", None).unwrap();
     assert_eq!(reply.shown, "one there\ntwo");
     assert_eq!(reply.inserted, "draft");
-    assert!(loaded.host.command("demo.hi", "", None).is_ok());
-    assert!(loaded.host.command("nope", "", None).is_err());
+    assert!(loaded.command("demo.hi", "", None).is_ok());
+    assert!(loaded.command("nope", "", None).is_err());
 }
 
 #[test]
@@ -193,12 +207,74 @@ fn typed_words_reach_a_command_by_argument_name() {
         )
         .load()
         .clean();
-    let run = |typed| loaded.host.command("demo.go", typed, None);
+    let run = |typed| loaded.command("demo.go", typed, None);
     let shown = run("fast --loud two words").unwrap().shown;
     assert!(shown.contains("how=fast"), "{shown}");
     assert!(shown.contains("note=two words"), "{shown}");
     assert!(run("sideways").is_err(), "a choice takes its values only");
     assert!(run("").is_err(), "a required argument is missing");
+}
+
+#[test]
+fn a_command_continues_with_the_answers_to_its_dialogs() {
+    let project = Project::new().package(
+        "demo",
+        &[],
+        "commands = { go = {} }",
+        r##"
+fn go(input: Str) -> List<CommandEffect> = [
+  ask(pick("Fruit", [{ label = "Apple", value = "a" }, { label = "Pear" }]), next = picked),
+  show("last"),
+]
+fn picked(state: Str, answer: Option<Str>) -> List<CommandEffect> = match answer {
+  none => [show("nothing")]
+  fruit => [ask(confirm("Eat", "Eat #{fruit}?"), state = fruit, next = eaten)]
+}
+fn eaten(fruit: Str, answer: Option<Str>) -> List<CommandEffect> = [show("#{fruit} #{answer ?? "kept"}")]"##,
+        "command go { run = m.go }",
+    );
+    let loaded = project.load().clean();
+    let run = |answers: [Option<Json>; 2]| {
+        let asked = Mutex::new(Vec::new());
+        let show = |kind: &'static str, payload: Json| {
+            let mut asked = lock(&asked);
+            asked.push((kind, payload));
+            Ok(answers[asked.len() - 1].clone())
+        };
+        let reply = loaded.host.command("demo.go", "", None, &show).unwrap();
+        (reply.shown, asked.into_inner().unwrap())
+    };
+
+    let (shown, asked) = run([Some("a".into()), Some(true.into())]);
+    assert_eq!(shown, "a yes\nlast");
+    let select = crate::ui::SelectRequest::from_payload(&asked[0].1).unwrap();
+    assert_eq!((asked[0].0, select.items.len()), ("ui.select", 2));
+    assert_eq!(select.items[1].value, "Pear");
+    let confirm = crate::ui::ConfirmRequest::from_payload(&asked[1].1).unwrap();
+    assert_eq!(
+        (asked[1].0, confirm.message.as_str()),
+        ("ui.confirm", "Eat a?")
+    );
+
+    assert_eq!(
+        run([Some("a".into()), Some(false.into())]).0,
+        "a kept\nlast"
+    );
+    assert_eq!(run([None, None]).0, "nothing\nlast");
+}
+
+#[test]
+fn a_command_that_asks_forever_ends() {
+    let project = Project::new().package(
+        "demo",
+        &[],
+        "commands = { go = {} }",
+        r#"fn go(input: Str) -> List<CommandEffect> = [ask(prompt("Name"), next = again)]
+fn again(state: Str, answer: Option<Str>) -> List<CommandEffect> = [ask(prompt("Name"), next = again)]"#,
+        "command go { run = m.go }",
+    );
+    let error = project.load().clean().command("demo.go", "", None);
+    assert!(error.unwrap_err().contains("dialogs"));
 }
 
 #[test]
@@ -224,7 +300,7 @@ fn a_package_without_its_grants_is_left_out_and_named() {
     assert_eq!(errors.len(), 1);
     assert!(errors[0].contains("bold") && errors[0].contains("session_status"));
     assert_eq!(loaded.host.handler_count("agent_end"), 0);
-    assert!(loaded.host.command("meek.hi", "", None).is_ok());
+    assert!(loaded.command("meek.hi", "", None).is_ok());
 }
 
 #[test]
@@ -239,7 +315,7 @@ fn an_effect_without_its_capability_is_refused() {
         )
         .load()
         .clean();
-    let error = loaded.host.command("demo.hi", "", None).unwrap_err();
+    let error = loaded.command("demo.hi", "", None).unwrap_err();
     assert!(error.contains("session_status"), "{error}");
     assert_eq!(loaded.badge("demo"), None);
 }
@@ -291,7 +367,7 @@ fn an_emitted_event_reaches_another_package() {
         )
         .load()
         .clean();
-    loaded.host.command("mouth.say", "boo", None).unwrap();
+    loaded.command("mouth.say", "boo", None).unwrap();
     loaded.host.settle(WAIT);
     assert_eq!(loaded.badge("ears").as_deref(), Some("boo"));
 }
@@ -310,7 +386,7 @@ fn on(p: Str) -> List<ObserveEffect> = [emit("echo:again")]"#,
         )
         .load()
         .clean();
-    loaded.host.command("echo.go", "", None).unwrap();
+    loaded.command("echo.go", "", None).unwrap();
     loaded.host.settle(WAIT);
     let logs = loaded.log.snapshot().logs;
     assert_eq!(logs.len(), 1);
@@ -400,7 +476,7 @@ fn stop(p: Str) -> List<TimerEffect> = [cancel("beat"), badge("off")]"#,
         )
         .load()
         .clean();
-    loaded.host.command("tick.start", "", None).unwrap();
+    loaded.command("tick.start", "", None).unwrap();
     loaded.until_badge("tick", "on");
     loaded.until_badge("tick", "off");
     let beats = loaded.log.snapshot().notifications.len();
@@ -423,7 +499,7 @@ fn got(p: Str) -> List<TimerEffect> = [badge(p)]"#,
         )
         .load()
         .clean();
-    let error = loaded.host.command("peek.go", "", None).unwrap_err();
+    let error = loaded.command("peek.go", "", None).unwrap_err();
     assert!(error.contains("no session"), "{error}");
     let (seen, actions) = mpsc::channel();
     loaded.host.attach_sessions(Box::new(Sessions {
@@ -431,7 +507,7 @@ fn got(p: Str) -> List<TimerEffect> = [badge(p)]"#,
         answer: "42".to_owned(),
     }));
     let session = SessionId::new();
-    loaded.host.command("peek.go", "", Some(session)).unwrap();
+    loaded.command("peek.go", "", Some(session)).unwrap();
     assert_eq!(actions.recv().unwrap().0, session);
     loaded.until_badge("peek", "42");
 }
@@ -618,7 +694,7 @@ fn got(p: Str) -> List<TimerEffect> = [note(p)]"#,
         )
         .load()
         .clean();
-    loaded.host.command("opts.go", "12", None).unwrap();
+    loaded.command("opts.go", "12", None).unwrap();
     loaded.host.settle(WAIT);
     let event: Json = serde_json::from_str(&loaded.badge("opts").unwrap()).unwrap();
     assert_eq!(event["name"], "input_max_lines");
@@ -627,7 +703,7 @@ fn got(p: Str) -> List<TimerEffect> = [note(p)]"#,
     let read: Json = serde_json::from_str(read).unwrap();
     assert_eq!(read["input_max_lines"], 12);
 
-    let error = loaded.host.command("opts.go", "many", None).unwrap_err();
+    let error = loaded.command("opts.go", "many", None).unwrap_err();
     assert!(error.contains("an integer from"), "{error}");
 }
 
@@ -644,7 +720,7 @@ fn on(p: Str) -> List<ObserveEffect> = [note(p), set_option("mouse", if p.contai
         )
         .load()
         .clean();
-    loaded.host.command("flip.go", "", None).unwrap();
+    loaded.command("flip.go", "", None).unwrap();
     loaded.host.settle(WAIT);
     assert_eq!(loaded.log.snapshot().notifications.len(), EMIT_DEPTH);
 }
@@ -664,17 +740,63 @@ fn got(p: Str) -> List<TimerEffect> = [note(p)]"#,
         )
         .load()
         .clean();
-    loaded.host.command("paint.style", "", None).unwrap();
+    loaded.command("paint.style", "", None).unwrap();
     loaded.host.settle(WAIT);
     assert!(loaded.log.snapshot().notifications[0].contains(r#""fg":"red""#));
-    loaded.host.command("paint.dawn", "", None).unwrap();
+    loaded.command("paint.dawn", "", None).unwrap();
     assert_eq!(
         lock(&loaded.options.store).get("theme"),
         Some(&OptionValue::Str("kage-dawn".to_owned()))
     );
     let followed = lock(&loaded.options.highlights).resolve("PaintNote");
     assert_eq!(followed.fg.as_deref(), Some("blue"));
-    assert!(loaded.host.command("paint.bad", "", None).is_err());
+    assert!(loaded.command("paint.bad", "", None).is_err());
+}
+
+#[test]
+fn a_package_lays_out_a_slot_and_restores_it() {
+    use crate::slots::{SlotItem, SlotName, default_spec};
+
+    let project = Project::new().package(
+        "bars",
+        &[Capability::SessionStatus],
+        "commands = { show = {}, clear = {}, wrong = {} }",
+        r#"
+fn show(input: Str) -> List<CommandEffect> = [
+  set_slot("footer", [
+    { left = [segment("model")], right = [span("hi", hl = "KageMuted", bold = true)], sep = " | " },
+    { left = [span("second")] },
+  ]),
+  set_slot("start", [{ left = [segment("brand"), span("welcome")] }]),
+]
+fn clear(input: Str) -> List<CommandEffect> = [clear_slot("footer")]
+fn wrong(input: Str) -> List<CommandEffect> = [set_slot("header", [{ left = [segment("clock")] }])]"#,
+        "command show { run = m.show }\ncommand clear { run = m.clear }\ncommand wrong { run = m.wrong }",
+    );
+    let loaded = project.load().clean();
+    loaded.command("bars.show", "", None).unwrap();
+    let specs = loaded.slots.specs();
+    let footer = specs.get(SlotName::Footer);
+    assert_eq!(footer.rows.len(), 2);
+    assert_eq!(footer.rows[0].left, [SlotItem::Builtin("model")]);
+    assert_eq!(footer.rows[0].sep, " | ");
+    let SlotItem::Text(span) = &footer.rows[0].right[0] else {
+        panic!("not a span: {footer:?}");
+    };
+    assert_eq!((span.text.as_str(), span.bold), ("hi", true));
+    assert_eq!(specs.get(SlotName::Start).lines.len(), 2);
+
+    let sent = serde_json::to_value(&*footer).unwrap();
+    assert_eq!(
+        serde_json::from_value::<crate::SlotSpec>(sent).unwrap(),
+        *footer
+    );
+
+    loaded.command("bars.clear", "", None).unwrap();
+    let specs = loaded.slots.specs();
+    assert_eq!(specs.get(SlotName::Footer), default_spec(SlotName::Footer));
+    let error = loaded.command("bars.wrong", "", None).unwrap_err();
+    assert!(error.contains("no component `clock`"), "{error}");
 }
 
 #[test]
@@ -687,9 +809,9 @@ fn restarting_an_mcp_server_needs_exec_and_waits_for_its_session() {
         .load()
         .clean();
     let session = Some(SessionId::new());
-    let error = loaded.host.command("plain.go", "db", session).unwrap_err();
+    let error = loaded.command("plain.go", "db", session).unwrap_err();
     assert!(error.contains("`exec`"), "{error}");
-    loaded.host.command("ops.go", "db", session).unwrap();
+    loaded.command("ops.go", "db", session).unwrap();
     let queued = std::mem::take(&mut *lock(&loaded.mcp_restarts));
     assert_eq!(queued, [(session, "db".to_owned())]);
 }

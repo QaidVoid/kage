@@ -44,7 +44,7 @@ use kage_client::wire::{
 };
 use kage_client::{Change, DialogAsk, Frame, PermissionDecision, RequestId, RpcError};
 use kage_core::keymap::{Keymap, MappingData};
-use kage_core::options::OptionValue;
+use kage_core::options::{OptionSource, OptionValue, option_from_json};
 use kage_core::protocol::{
     Delivery, Envelope, HostEvent, ImageAction, NoticeLevel, PermissionGrant, Question,
     QuestionOption, RunOutcome, SessionId, SessionState, SwarmMember,
@@ -863,11 +863,12 @@ fn session_meta(
     let store = lock(options);
     // A fresh store pre-seeds every option with its default, so only
     // a value the user or the config actually set is sent: the host
-    // keeps its own defaults otherwise.
+    // keeps its own defaults otherwise, and it already has what its
+    // packages set.
     let set = |name: &str| {
         store
             .source(name)
-            .is_some_and(|source| source != kage_core::options::OptionSource::Default)
+            .is_some_and(|source| !matches!(source, OptionSource::Default | OptionSource::Package))
     };
     let threshold = set("compaction_threshold")
         .then(|| store.get("compaction_threshold"))
@@ -1060,6 +1061,46 @@ struct ChildTrack {
 /// engine vocabulary: changes into
 /// [`HostEvent`]s, its own prompts into user bubbles, and everything
 /// the App asks into client calls. One connection, one pump.
+/// What the host's packages set, as the App's runtime takes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PackageUi {
+    options: Vec<(String, OptionValue)>,
+    styles: BTreeMap<String, kage_core::highlight::HlSpec>,
+    slots: kage_plugin::slots::PackageSlots,
+}
+
+impl PackageUi {
+    /// Reads `ui`, leaving out what this build does not know.
+    fn read(ui: &kage_client::PluginUi) -> Self {
+        let package = OptionSource::Package.as_str();
+        let options = ui
+            .options
+            .iter()
+            .filter(|(name, _)| ui.option_sources.get(*name).is_some_and(|s| s == package))
+            .filter_map(|(name, value)| Some((name.clone(), option_from_json(value)?)))
+            .collect();
+        let styles = ui
+            .highlights
+            .get("overrides")
+            .and_then(|styles| serde_json::from_value(styles.clone()).ok())
+            .unwrap_or_default();
+        let slots = ui
+            .slots
+            .iter()
+            .filter_map(|(slot, spec)| {
+                let slot = kage_plugin::SlotName::parse(slot)?;
+                let spec: kage_plugin::SlotSpec = serde_json::from_value(spec.clone()).ok()?;
+                Some((slot, Arc::new(spec)))
+            })
+            .collect();
+        Self {
+            options,
+            styles,
+            slots,
+        }
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "the flags answer unrelated questions: a session setting, \
@@ -1073,6 +1114,11 @@ struct Pump {
     requests: crossbeam_channel::Receiver<RunRequest>,
     /// What the App's slots draw from.
     ui_state: kage_plugin::SharedUiState,
+    /// The runtime the App draws with, which adopts what the host's
+    /// packages set.
+    runtime: Arc<kage_plugin::PluginRuntime>,
+    /// What the runtime adopted last.
+    adopted: PackageUi,
     dialog_tx: mpsc::Sender<PluginDialog>,
     /// Dialogs the App is showing, by wire request id, with the
     /// channel its answer lands on.
@@ -3015,6 +3061,23 @@ impl Pump {
         if let Some(status) = status {
             self.feed.send_status(status);
         }
+        self.adopt_packages();
+    }
+
+    /// Hands what the host's packages set to the App's runtime when it
+    /// changed. An update for another reason must not undo a theme the
+    /// user picked since.
+    fn adopt_packages(&mut self) {
+        let Some(ui) = &self.store.state().plugin_ui else {
+            return;
+        };
+        let set = PackageUi::read(ui);
+        if self.adopted == set {
+            return;
+        }
+        self.adopted = set.clone();
+        self.runtime.adopt(set.options, set.styles, set.slots);
+        self.feed.wake();
     }
 
     /// Shows the dialogs the agent asked of this client. One this
@@ -4714,6 +4777,8 @@ pub(crate) fn run(
         events: events_tx.clone(),
         requests: requests_rx,
         ui_state,
+        runtime: Arc::clone(&runtime),
+        adopted: PackageUi::default(),
         dialog_tx,
         dialogs: Vec::new(),
         feed: Arc::clone(&feed),
@@ -5375,6 +5440,8 @@ mod tests {
             events,
             requests: requests_rx,
             ui_state: kage_plugin::SharedUiState::default(),
+            runtime: Arc::default(),
+            adopted: PackageUi::default(),
             dialog_tx,
             dialogs: Vec::new(),
             feed: Arc::clone(&feed),
@@ -8043,21 +8110,21 @@ mod tests {
                 // Off the default of 0.8: a value the default already
                 // holds never changes its source.
                 OptionValue::Float(0.6),
-                kage_core::options::OptionSource::Runtime,
+                OptionSource::Runtime,
             )
             .unwrap();
         lock(&options)
             .set(
                 "max_provider_retries",
                 OptionValue::Int(2),
-                kage_core::options::OptionSource::Runtime,
+                OptionSource::Runtime,
             )
             .unwrap();
         lock(&options)
             .set(
                 "thinking_level",
                 OptionValue::Str("high".to_owned()),
-                kage_core::options::OptionSource::Runtime,
+                OptionSource::Runtime,
             )
             .unwrap();
         let registry = ProviderRegistry::default();
@@ -8124,7 +8191,7 @@ mod tests {
             .set(
                 "compaction_reserve_tokens",
                 OptionValue::Int(0),
-                kage_core::options::OptionSource::Runtime,
+                OptionSource::Runtime,
             )
             .unwrap();
         let next = session_meta(&options, &registry, "test:model", "", false, false);
@@ -8148,7 +8215,7 @@ mod tests {
             .set(
                 "compaction_threshold",
                 OptionValue::Float(0.6),
-                kage_core::options::OptionSource::Runtime,
+                OptionSource::Runtime,
             )
             .unwrap();
         let meta = session_meta(&clean, &registry, "test:model", "", false, false);
@@ -8436,6 +8503,64 @@ mod tests {
             ),
             Err(_) => assert_eq!(path, None),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_package_sets_on_the_host_reaches_the_screen_once() {
+        use kage_plugin::{SlotItem, SlotName};
+
+        let (mut pump, _app, _dialogs, _feed, dir) = test_pump();
+        let attach_id = pump.store.client().ui_attach("/w", None);
+        let slots = serde_json::json!({
+            "header": { "left": [{ "segment": "model" }] },
+            "sidebar": {},
+        });
+        let snapshot = serde_json::json!({
+            "generation": 0,
+            "keymap": [],
+            "commands": [],
+            "status": {},
+            "blockKinds": [],
+            "autocomplete": false,
+            "terminalHooks": false,
+            "highlights": { "overrides": { "Mine": { "fg": "red" } } },
+            "options": { "mouse": false, "editor": "modal" },
+            "optionSources": { "mouse": "package", "editor": "file" },
+            "slots": slots,
+        });
+        let id = RequestId::Number(attach_id);
+        pump.absorb(Frame::Success {
+            id,
+            result: snapshot,
+        });
+
+        let runtime = Arc::clone(&pump.runtime);
+        let option = |name| lock(&runtime.options()).get(name).cloned();
+        assert_eq!(option("mouse"), Some(OptionValue::Bool(false)));
+        assert_ne!(option("editor"), Some(OptionValue::Str("modal".to_owned())));
+        let mine = lock(&runtime.highlights()).resolve("Mine");
+        assert_eq!(mine.fg.as_deref(), Some("red"));
+        let header = runtime.slots().specs().get(SlotName::Header);
+        assert_eq!(header.left, [SlotItem::Builtin("model")]);
+
+        runtime
+            .set_option("mouse", OptionValue::Bool(true))
+            .unwrap();
+        pump.absorb(Frame::Notification {
+            method: "_kage/ui/update".into(),
+            params: serde_json::json!({
+                "cwd": "/w",
+                "attachId": attach_id,
+                "generation": 1,
+                "status": { "demo": "busy" },
+            }),
+        });
+        assert_eq!(
+            option("mouse"),
+            Some(OptionValue::Bool(true)),
+            "an unrelated update must not undo what the user set"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -7,10 +7,12 @@
 //! Render and input paths read this state under short locks and never
 //! wait on a handler.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use kage_core::SessionId;
 use kage_core::config::KeybindingsConfig;
+use kage_core::highlight::HlSpec;
 use kage_core::options::{OptionSource, OptionValue};
 use kage_core::sync::lock;
 
@@ -27,7 +29,7 @@ use crate::options::{Options, SharedOptions};
 use crate::registry::{Registry, SharedRegistry};
 use crate::session_write::{SharedSessionEntries, SharedSwitchRequest, SwitchTarget};
 use crate::sessions::{PendingSessionOp, SharedForkRequest, SharedSessionList, SharedSessionOps};
-use crate::slots::Slots;
+use crate::slots::{PackageSlots, Slots};
 use crate::status::SharedStatus;
 
 /// The state plugins and the host.share. See the module docs.
@@ -158,6 +160,7 @@ impl PluginRuntimeBuilder {
                 registry: Arc::clone(&registry),
                 hooks,
                 status: Arc::clone(&status),
+                slots: self.slots.clone(),
                 options: options.clone(),
                 mcp_restarts: Arc::clone(&mcp_restart),
             };
@@ -221,6 +224,30 @@ impl PluginRuntime {
     #[must_use]
     pub fn options(&self) -> SharedOptions {
         Arc::clone(&self.options.store)
+    }
+
+    /// Take over what the packages of another runtime set: `options` with
+    /// their values, the highlight styles over the theme, and the slots.
+    /// A client calls this with what its host reports. An option or a
+    /// style this runtime refuses is logged and left out.
+    pub fn adopt(
+        &self,
+        options: Vec<(String, OptionValue)>,
+        styles: BTreeMap<String, HlSpec>,
+        slots: PackageSlots,
+    ) {
+        for (name, value) in options {
+            if let Err(error) = self.options.set(&name, value, OptionSource::Package) {
+                let error = format!("option `{name}` of a package: {error}");
+                lock(&self.sink).log(crate::api::LogLevel::Warn, &error);
+            }
+        }
+        let mut highlights = lock(&self.options.highlights);
+        if *highlights.overrides() != styles {
+            highlights.set_overrides(styles);
+        }
+        drop(highlights);
+        self.slots.adopt(slots);
     }
 
     /// Set option `name` from the host UI, with source `runtime`, and

@@ -591,7 +591,10 @@ fn slot_item(item: &SlotItem) -> Literal {
                 hl,
                 fg,
                 bg,
-                attrs,
+                bold,
+                dim,
+                italic,
+                underline,
             } = span;
             let payload = record(
                 "SlotItem",
@@ -600,10 +603,10 @@ fn slot_item(item: &SlotItem) -> Literal {
                     ("hl", optional(hl.as_deref())),
                     ("fg", optional(fg.as_deref())),
                     ("bg", optional(bg.as_deref())),
-                    ("bold", Literal::Bool(attrs.bold())),
-                    ("dim", Literal::Bool(attrs.dim())),
-                    ("italic", Literal::Bool(attrs.italic())),
-                    ("underline", Literal::Bool(attrs.underline())),
+                    ("bold", Literal::Bool(*bold)),
+                    ("dim", Literal::Bool(*dim)),
+                    ("italic", Literal::Bool(*italic)),
+                    ("underline", Literal::Bool(*underline)),
                 ],
             );
             Literal::Variant("span", payload)

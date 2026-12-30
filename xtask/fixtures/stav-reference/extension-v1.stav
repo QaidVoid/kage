@@ -8,7 +8,19 @@
 # a hook handler may instead take the tagged `HookInput`.
 ## A command may insert text into the prompt draft, show text to the
 ## client that ran it, and use every effect below.
-type CommandEffect = insert(text: Str) | show(text: Str) | badge(text: Str) | note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str)
+type CommandEffect = insert(text: Str) | show(text: Str) | ask(dialog: Dialog, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CommandEffect>>) | badge(text: Str) | note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str)
+## `ask` opens a dialog on the client that ran the command and hands
+## `state` and the answer to `next`, whose effects follow. The answer is
+## the `value` of the picked choice, `yes` for a confirmed question, or
+## the entered text. It is none when the user dismissed the dialog,
+## declined the question or uses a client without dialogs.
+type Dialog = pick(title: Str, choices: List<Choice>) | confirm(title: Str, message: Str) | prompt(title: Str, placeholder: Str = "") | edit(title: Str, text: Str = "")
+## One row of a `pick` dialog. An empty `value` stands for the label.
+struct Choice {
+    label: Str
+    value: Str = ""
+    detail: Str = ""
+}
 ## `on_finish` receives how many runs ended so far.
 type StatusEffect = badge(text: Str)
 ## `note` notifies the user. `badge` shows text in the status bar, and
@@ -22,9 +34,9 @@ type StatusEffect = badge(text: Str)
 ## now, after `delay_ms`, or every `every_ms`, which is at least 50. A
 ## pending run of the same timer is replaced, and `cancel` drops it. A
 ## timer whose handler fails does not run again.
-type ObserveEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str)
+type ObserveEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str)
 ## A timer handler receives the payload it was armed with.
-type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str)
+type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str)
 ## The session effects act on the session the handler was called for.
 ## `fork(at)` forks it at the entry whose id starts with `at`, or at the
 ## latest entry when `at` is empty. `fork_to(at)` also moves the session
@@ -52,6 +64,21 @@ type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern
 ## of a group with its links followed.
 ## `restart_mcp(server)` restarts an MCP server of the session before
 ## its next run, and needs the `exec` capability.
+## `set_slot(slot, rows)` lays out a region of the terminal UI, and
+## `clear_slot(slot)` restores it. The slots are `header`, `activity`,
+## `input_pill`, `footer` and `start`. `footer` takes up to four rows,
+## and `start` shows every `left` item of its rows on a line of its own.
+## The other slots take one row. The last package that sets a slot wins.
+## Both need the `session_status` capability.
+## A `segment` is one of kage's own components, such as `model`, and a
+## `span` is text of the package. Its colors are highlight groups, theme
+## roles or color names.
+type SlotItem = segment(name: Str) | span(text: Str, hl: Str = "", fg: Str = "", bg: Str = "", bold: Bool = false, dim: Bool = false, italic: Bool = false, underline: Bool = false)
+struct SlotRow {
+    left: List<SlotItem> = []
+    right: List<SlotItem> = []
+    sep: Str = " "
+}
 ## A hook handler takes the event's plain payload text in `run`, or
 ## its tagged input in `run_event`; exactly one of the two is set.
 ## A real host dispatch carries the event's own payload under the

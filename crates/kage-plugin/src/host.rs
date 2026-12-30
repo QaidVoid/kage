@@ -28,7 +28,7 @@ use stav::Value;
 
 use self::tools::PackageTool;
 use crate::api::{LogLevel, SharedHostLog};
-use crate::effects::{self, Arm, Effect, Emit, Read};
+use crate::effects::{self, Arm, Ask, Effect, Emit, Read};
 use crate::error::PluginError;
 use crate::events::{SessionOpDecision, carries_context};
 use crate::hooks::{self, HookEntry, HookMode, HookRegistry, SharedHookRegistry};
@@ -36,6 +36,7 @@ use crate::mcp::SharedMcpRestart;
 use crate::options::{self, Options};
 use crate::registry::{ArgKind, ArgSpec, Registry, SharedRegistry, parse_args, serialize_args};
 use crate::session_effects::{self, SessionAction, SessionPerformer, requires_session_write};
+use crate::slots::Slots;
 use crate::status::SharedStatus;
 use crate::typed_input::api::Capability;
 use crate::typed_input::extension::{ConsentV1, Prepared, inspect};
@@ -53,6 +54,15 @@ const QUEUE: usize = 1024;
 
 /// How deep handlers may fire events from events.
 const EMIT_DEPTH: usize = 16;
+
+/// How many dialogs one command may open.
+const DIALOGS: usize = 100;
+
+/// Shows a dialog to the client that ran a command. It takes the kind
+/// and the payload that [`ui`](crate::ui) reads, and answers with the
+/// dialog's value, or `None` when the user dismissed it. An error ends
+/// the command.
+pub type ShowDialog<'a> = &'a dyn Fn(&'static str, Json) -> Result<Option<Json>, String>;
 
 /// A package to load.
 #[derive(Clone, Debug)]
@@ -79,6 +89,7 @@ pub(crate) struct Tables {
     pub(crate) registry: SharedRegistry,
     pub(crate) hooks: SharedHookRegistry,
     pub(crate) status: SharedStatus,
+    pub(crate) slots: Slots,
     pub(crate) options: Options,
     pub(crate) mcp_restarts: SharedMcpRestart,
 }
@@ -96,6 +107,7 @@ struct Shared {
     registry: SharedRegistry,
     hooks: SharedHookRegistry,
     status: SharedStatus,
+    slots: Slots,
     options: Options,
     mcp_restarts: SharedMcpRestart,
     sink: SharedHostLog,
@@ -211,6 +223,7 @@ impl PackageHost {
             registry,
             hooks,
             status,
+            slots,
             options,
             mcp_restarts,
         } = tables;
@@ -265,6 +278,7 @@ impl PackageHost {
             registry,
             hooks,
             status,
+            slots,
             options,
             mcp_restarts,
             sink,
@@ -418,7 +432,8 @@ impl PackageHost {
     }
 
     /// Run the command `name` with the text typed after it, for the
-    /// client of `session`.
+    /// client of `session`. Dialogs it opens go through `show`, and the
+    /// call waits for their answers.
     ///
     /// # Errors
     ///
@@ -429,6 +444,7 @@ impl PackageHost {
         name: &str,
         typed: &str,
         session: Option<SessionId>,
+        show: ShowDialog<'_>,
     ) -> Result<CommandReply, String> {
         let shared = &self.shared;
         let entry = lock(&shared.registry)
@@ -450,20 +466,28 @@ impl PackageHost {
             })
             .ok_or_else(|| format!("`{name}` has no handler"))?;
         let input = command_input(&entry.args, &entry.id, typed)?;
-        let effects = shared.effects(
-            package,
-            &address,
-            Value::Str(input),
-            Instant::now() + HANDLER_BUDGET,
-        )?;
+        let deadline = Instant::now() + HANDLER_BUDGET;
+        let mut effects =
+            VecDeque::from(shared.effects(package, &address, Value::Str(input), deadline)?);
         let caller = Caller {
             package,
             session,
             depth: 0,
         };
         let mut reply = CommandReply::default();
-        for effect in effects {
-            shared.perform(caller, effect, Some(&mut reply))?;
+        let mut dialogs = 0;
+        while let Some(effect) = effects.pop_front() {
+            let Effect::Ask(ask) = effect else {
+                shared.perform(caller, effect, Some(&mut reply))?;
+                continue;
+            };
+            dialogs += 1;
+            if dialogs > DIALOGS {
+                return Err(format!("the command opened more than {DIALOGS} dialogs"));
+            }
+            for effect in shared.ask(package, ask, show)?.into_iter().rev() {
+                effects.push_front(effect);
+            }
         }
         Ok(reply)
     }
@@ -677,6 +701,18 @@ impl Shared {
         effects::decode(&self.packages[package].call(address, input, deadline)?)
     }
 
+    /// Show a dialog and hand the answer to the function that continues.
+    fn ask(&self, package: usize, ask: Ask, show: ShowDialog<'_>) -> Result<Vec<Effect>, String> {
+        let answer = match show(ask.kind, ask.payload)? {
+            Some(Json::String(text)) => Value::Str(text),
+            Some(Json::Bool(true)) => Value::Str("yes".to_owned()),
+            _ => Value::None,
+        };
+        let inputs = vec![Value::Str(ask.state), answer];
+        let deadline = Instant::now() + HANDLER_BUDGET;
+        effects::decode(&self.packages[package].call_with(&ask.next, inputs, deadline)?)
+    }
+
     fn perform(
         &self,
         caller: Caller,
@@ -699,6 +735,7 @@ impl Shared {
                     reply.shown.push_str(&text);
                 }
             }
+            Effect::Ask(_) => return Err("ask: only a command can open a dialog".to_owned()),
             Effect::Badge(text) => {
                 self.require(caller, "badge", Capability::SessionStatus)?;
                 let mut status = lock(&self.status);
@@ -719,6 +756,10 @@ impl Shared {
             Effect::Highlight { group, spec } => lock(&self.options.highlights)
                 .set(&group, spec)
                 .map_err(|error| format!("highlight: {error}"))?,
+            Effect::Slot { slot, spec } => {
+                self.require(caller, "a slot", Capability::SessionStatus)?;
+                self.slots.set_package(slot, spec);
+            }
             Effect::Read { key, what } => self.arm(caller, Arm::now(key, self.read(&what)))?,
             Effect::RestartMcp(server) => {
                 self.require(caller, "restart_mcp", Capability::Exec)?;

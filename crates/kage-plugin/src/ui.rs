@@ -3,13 +3,12 @@
 
 use crate::error::PluginError;
 
-/// One row the host should render in the picker for a `ui.select`.
+/// One row of the picker for a `ui.select`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectItem {
     /// Text shown in the picker list.
     pub label: String,
-    /// Value the coroutine is resumed with when this row is chosen.
-    /// Defaults to the label when the plugin did not set one.
+    /// The answer when this row is chosen, which defaults to the label.
     pub value: serde_json::Value,
     /// Optional dimmed secondary text.
     pub detail: Option<String>,
@@ -26,7 +25,7 @@ pub struct SelectRequest {
 }
 
 impl SelectRequest {
-    /// Parse the payload of a `kind == "ui.select"` suspend request.
+    /// Parse the payload of a `kind == "ui.select"` request.
     ///
     /// Accepts each item as either a JSON string (label and value
     /// both that string) or an object `{ label, value?, detail? }`
@@ -59,8 +58,8 @@ impl SelectRequest {
     }
 }
 
-/// A parsed `ui.confirm` request: the title and body the host shows
-/// in a yes/no overlay. The coroutine is resumed with a JSON boolean.
+/// A parsed `ui.confirm` request: the title and body of a yes or no
+/// question. The answer is a JSON boolean.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfirmRequest {
     /// Overlay title.
@@ -70,7 +69,7 @@ pub struct ConfirmRequest {
 }
 
 impl ConfirmRequest {
-    /// Parse the payload of a `kind == "ui.confirm"` suspend request.
+    /// Parse the payload of a `kind == "ui.confirm"` request.
     /// Both `title` and `message` are required strings; anything else
     /// is a plugin contract violation and surfaces as
     /// [`PluginError::Dialog`].
@@ -94,8 +93,8 @@ impl ConfirmRequest {
 }
 
 /// A parsed `ui.input` request: the prompt title and an optional
-/// dimmed placeholder. The coroutine is resumed with the entered
-/// string, or `nil` if the user cancelled.
+/// dimmed placeholder. The answer is the entered string, or null when
+/// the user cancelled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputRequest {
     /// Prompt title.
@@ -106,7 +105,7 @@ pub struct InputRequest {
 }
 
 impl InputRequest {
-    /// Parse the payload of a `kind == "ui.input"` suspend request.
+    /// Parse the payload of a `kind == "ui.input"` request.
     /// `title` is a required string; `placeholder` is optional (absent
     /// or JSON null means none) but must be a string when present.
     pub fn from_payload(payload: &serde_json::Value) -> Result<Self, PluginError> {
@@ -134,8 +133,8 @@ impl InputRequest {
 }
 
 /// A parsed `ui.editor` request: the editor title and an optional
-/// prefilled body. The coroutine is resumed with the final text, or
-/// `nil` if the user cancelled.
+/// prefilled body. The answer is the final text, or null when the user
+/// cancelled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorRequest {
     /// Editor title.
@@ -145,7 +144,7 @@ pub struct EditorRequest {
 }
 
 impl EditorRequest {
-    /// Parse the payload of a `kind == "ui.editor"` suspend request.
+    /// Parse the payload of a `kind == "ui.editor"` request.
     /// `title` is a required string; `prefill` is optional (absent or
     /// JSON null means none) but must be a string when present.
     pub fn from_payload(payload: &serde_json::Value) -> Result<Self, PluginError> {

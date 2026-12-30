@@ -8,7 +8,7 @@
 
 use super::*;
 
-use kage_plugin::{ChromeLine, SlotItem, SlotName, SlotSpec};
+use kage_plugin::{SlotItem, SlotName, SlotSpec};
 
 use super::modeline::{mode_label, spinner_frame};
 use crate::usage::format_tokens;
@@ -682,17 +682,11 @@ fn push_item(item: &SlotItem, src: &Sources<'_>, styles: &Styles, out: &mut Vec<
     match item {
         SlotItem::Builtin(name) => push_builtin(name, src, styles, out),
         SlotItem::Text(span) => {
-            let line = ChromeLine {
-                spans: vec![span.clone()],
-            };
-            push_line(&line, styles.base, out);
+            out.push(Span::styled(
+                span.text.clone(),
+                super::modeline::chrome_style(span, styles.base),
+            ));
         }
-    }
-}
-
-fn push_line(line: &ChromeLine, base: Style, out: &mut Vec<Span<'static>>) {
-    for painted in chrome_lines_to_ratatui(std::slice::from_ref(line), base) {
-        out.extend(painted.spans);
     }
 }
 

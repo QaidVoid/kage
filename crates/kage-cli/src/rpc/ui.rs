@@ -15,12 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use kage_acp::acp::{UiCommand, UiCommandArg, UiSnapshot, UiUpdate};
+use kage_acp::acp::{UiCommand, UiCommandArg, UiDialogRequest, UiSnapshot, UiUpdate};
 use kage_acp::agent::AgentPeer;
 use kage_core::options::{OPTIONS, option_to_json};
 use kage_core::sync::lock;
 use kage_plugin::PluginRuntime;
 use kage_plugin::registry::{ArgKind, ArgSpec};
+use kage_plugin::slots::PackageSlots;
 
 use super::host::Host;
 
@@ -31,12 +32,13 @@ const WATCH: Duration = Duration::from_millis(200);
 const RELOAD_EVERY: u32 = 5;
 
 /// What moves whenever the snapshot would change, cheap to read.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 pub(super) struct Marker {
     keymap: u64,
     highlights: u64,
     options: u64,
     status: BTreeMap<String, String>,
+    slots: PackageSlots,
 }
 
 /// The marker of `runtime` as it stands now. Each table is locked on its
@@ -51,6 +53,7 @@ pub(super) fn marker(runtime: &PluginRuntime) -> Marker {
         highlights,
         options,
         status,
+        slots: runtime.slots().packages(),
     }
 }
 
@@ -138,6 +141,7 @@ fn changes(cwd: &str, attach_id: u64, sent: &UiSnapshot, fresh: &UiSnapshot) -> 
         option_sources: changed(&sent.option_sources, &fresh.option_sources),
         commands: changed(&sent.commands, &fresh.commands),
         status: changed(&sent.status, &fresh.status),
+        slots: changed(&sent.slots, &fresh.slots),
         block_kinds: changed(&sent.block_kinds, &fresh.block_kinds),
         autocomplete: changed(&sent.autocomplete, &fresh.autocomplete),
         terminal_hooks: changed(&sent.terminal_hooks, &fresh.terminal_hooks),
@@ -149,6 +153,41 @@ fn changes(cwd: &str, attach_id: u64, sent: &UiSnapshot, fresh: &UiSnapshot) -> 
         ..UiUpdate::default()
     };
     (update != unchanged).then_some(update)
+}
+
+/// Ask the client at `peer` to show a dialog and wait for the answer. A
+/// client that cannot show it dismisses it.
+///
+/// # Errors
+///
+/// Returns an error when the client is gone.
+pub(super) fn show_dialog(
+    peer: &AgentPeer,
+    kind: &str,
+    payload: serde_json::Value,
+) -> Result<Option<serde_json::Value>, String> {
+    let request = UiDialogRequest {
+        kind: kind.to_owned(),
+        payload,
+    };
+    let params = serde_json::to_value(&request).map_err(|error| error.to_string())?;
+    match peer.request("_kage/ui/dialog", params) {
+        Ok(answer) => Ok((!answer.is_null()).then_some(answer)),
+        Err(error) if error.is_connection_closed() => Err("the client went away".to_owned()),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The slots packages lay out, as clients read them.
+fn slots(runtime: &PluginRuntime) -> BTreeMap<String, serde_json::Value> {
+    let packages = runtime.slots().packages();
+    packages
+        .iter()
+        .filter_map(|(slot, spec)| {
+            let spec = serde_json::to_value(&**spec).ok()?;
+            Some((slot.name().to_owned(), spec))
+        })
+        .collect()
 }
 
 /// What `runtime` declares for a client to draw, as it stands now.
@@ -185,6 +224,7 @@ pub(super) fn snapshot(runtime: &PluginRuntime) -> UiSnapshot {
         options,
         option_sources,
         status: lock(&runtime.shared_status()).clone(),
+        slots: slots(runtime),
         commands: commands(runtime),
         ..UiSnapshot::default()
     }

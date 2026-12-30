@@ -8,9 +8,12 @@
 use std::time::{Duration, Instant};
 
 use kage_core::highlight::HlSpec;
+use serde_json::{Value as Json, json};
 use stav::Value;
 
+use crate::chrome::ChromeSpan;
 use crate::session_effects::SessionAction;
+use crate::slots::{self, SlotItem, SlotName, SlotSpec};
 
 /// The longest text a handler may return in one field.
 pub const TEXT_BYTES: usize = 1024 * 1024;
@@ -19,13 +22,15 @@ pub const TEXT_BYTES: usize = 1024 * 1024;
 const MIN_INTERVAL: Duration = Duration::from_millis(50);
 
 /// One effect a handler returned.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     /// Insert text into the prompt draft of the client that ran the
     /// command.
     Insert(String),
     /// Show text to the client that ran the command.
     Show(String),
+    /// Open a dialog on the client that ran the command.
+    Ask(Ask),
     /// Show text in the status bar. Empty text removes it.
     Badge(String),
     /// Notify the user.
@@ -60,6 +65,13 @@ pub enum Effect {
         /// What to read.
         what: Read,
     },
+    /// Lay out a slot, or restore it with `None`.
+    Slot {
+        /// The slot.
+        slot: SlotName,
+        /// What it shows.
+        spec: Option<SlotSpec>,
+    },
     /// Restart an MCP server of the session before its next run.
     RestartMcp(String),
 }
@@ -73,6 +85,19 @@ pub enum Read {
     Themes,
     /// The style of a highlight group, with its links followed.
     Highlight(String),
+}
+
+/// A dialog a command opens and how it continues.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ask {
+    /// `ui.select`, `ui.confirm`, `ui.input` or `ui.editor`.
+    pub kind: &'static str,
+    /// The fields of the dialog, as [`ui`](crate::ui) reads them.
+    pub payload: Json,
+    /// Text the package keeps for itself.
+    pub state: String,
+    /// The function that takes `state` and the answer.
+    pub next: String,
 }
 
 /// An event a package fires.
@@ -136,6 +161,15 @@ fn effect(value: &Value) -> Result<Effect, String> {
     Ok(match name.as_str() {
         "insert" => Effect::Insert(fields.text("text")?),
         "show" => Effect::Show(fields.text("text")?),
+        "ask" => {
+            let (kind, payload) = dialog(fields.get("dialog")?)?;
+            Effect::Ask(Ask {
+                kind,
+                payload,
+                state: fields.text("state")?,
+                next: fields.line("next")?,
+            })
+        }
         "badge" => Effect::Badge(fields.line("text")?),
         "note" => Effect::Note(fields.text("text")?),
         "emit" => Effect::Emit(Emit {
@@ -161,9 +195,154 @@ fn effect(value: &Value) -> Result<Effect, String> {
         "read_options" => fields.read(Read::Options)?,
         "read_themes" => fields.read(Read::Themes)?,
         "read_highlight" => fields.read(Read::Highlight(fields.line("group")?))?,
+        "set_slot" => {
+            let slot = fields.slot()?;
+            let spec = Some(slot_spec(slot, fields.list("rows")?)?);
+            Effect::Slot { slot, spec }
+        }
+        "clear_slot" => Effect::Slot {
+            slot: fields.slot()?,
+            spec: None,
+        },
         "restart_mcp" => Effect::RestartMcp(fields.line("server")?),
         _ => Effect::Session(fields.session()?),
     })
+}
+
+/// How many rows the footer shows at most.
+const FOOTER_ROWS: usize = 4;
+
+/// The spec of `slot` that shows `rows`.
+fn slot_spec(slot: SlotName, rows: &[Value]) -> Result<SlotSpec, String> {
+    let mut rows = rows.iter().map(slot_row).collect::<Result<Vec<_>, _>>()?;
+    let limit = match slot {
+        SlotName::Start => {
+            if rows.iter().any(|row| !row.right.is_empty()) {
+                return Err("set_slot: `start` has no right side".to_owned());
+            }
+            return Ok(SlotSpec {
+                lines: rows.into_iter().flat_map(|row| row.left).collect(),
+                ..SlotSpec::default()
+            });
+        }
+        SlotName::Footer => FOOTER_ROWS,
+        _ => 1,
+    };
+    if rows.len() > limit {
+        let slot = slot.name();
+        return Err(format!("set_slot: `{slot}` shows at most {limit} rows"));
+    }
+    Ok(match slot {
+        SlotName::Footer => SlotSpec {
+            rows,
+            ..SlotSpec::default()
+        },
+        _ => rows.pop().unwrap_or_default(),
+    })
+}
+
+fn slot_row(value: &Value) -> Result<SlotSpec, String> {
+    let Value::Struct { fields, .. } = value else {
+        return Err("set_slot: not a row".to_owned());
+    };
+    let fields = Fields {
+        effect: "set_slot",
+        fields,
+    };
+    let items = |side| {
+        let items = fields.list(side)?.iter().map(slot_item);
+        items.collect::<Result<Vec<_>, _>>()
+    };
+    Ok(SlotSpec {
+        left: items("left")?,
+        right: items("right")?,
+        sep: fields.line("sep")?,
+        ..SlotSpec::default()
+    })
+}
+
+fn slot_item(value: &Value) -> Result<SlotItem, String> {
+    let Value::Variant { name, fields, .. } = value else {
+        return Err("set_slot: not an item".to_owned());
+    };
+    let fields = Fields {
+        effect: name,
+        fields: fields.as_deref().unwrap_or_default(),
+    };
+    if name == "segment" {
+        let name = fields.line("name")?;
+        return slots::builtin(&name)
+            .map(SlotItem::Builtin)
+            .ok_or_else(|| format!("segment: kage has no component `{name}`"));
+    }
+    Ok(SlotItem::Text(ChromeSpan {
+        text: fields.line("text")?,
+        hl: fields.filled("hl")?,
+        fg: fields.filled("fg")?,
+        bg: fields.filled("bg")?,
+        bold: fields.flag("bold")?,
+        dim: fields.flag("dim")?,
+        italic: fields.flag("italic")?,
+        underline: fields.flag("underline")?,
+    }))
+}
+
+/// The kind and the payload of the dialog a package describes.
+fn dialog(value: &Value) -> Result<(&'static str, Json), String> {
+    let Value::Variant { name, fields, .. } = value else {
+        return Err("ask: not a dialog".to_owned());
+    };
+    let fields = Fields {
+        effect: name,
+        fields: fields.as_deref().unwrap_or_default(),
+    };
+    let title = fields.line("title")?;
+    Ok(match name.as_str() {
+        "pick" => {
+            let choices = fields.list("choices")?;
+            if choices.is_empty() {
+                return Err("pick: there is nothing to choose from".to_owned());
+            }
+            let items = choices.iter().map(choice).collect::<Result<Vec<_>, _>>()?;
+            ("ui.select", json!({ "title": title, "items": items }))
+        }
+        "confirm" => {
+            let message = fields.text("message")?;
+            ("ui.confirm", json!({ "title": title, "message": message }))
+        }
+        "prompt" => {
+            let placeholder = fields.filled("placeholder")?;
+            (
+                "ui.input",
+                json!({ "title": title, "placeholder": placeholder }),
+            )
+        }
+        "edit" => {
+            let prefill = Some(fields.text("text")?).filter(|text| !text.is_empty());
+            ("ui.editor", json!({ "title": title, "prefill": prefill }))
+        }
+        other => return Err(format!("unknown dialog `{other}`")),
+    })
+}
+
+fn choice(value: &Value) -> Result<Json, String> {
+    let Value::Struct { fields, .. } = value else {
+        return Err("pick: not a choice".to_owned());
+    };
+    let fields = Fields {
+        effect: "pick",
+        fields,
+    };
+    let label = fields.line("label")?;
+    let value = match fields.text("value")? {
+        value if value.is_empty() => label.clone(),
+        value => value,
+    };
+    let mut item = json!({ "label": label, "value": value });
+    if let Some(detail) = fields.filled("detail")? {
+        item["detail"] = json!(detail);
+    }
+    Ok(item)
 }
 
 struct Fields<'a> {
@@ -201,18 +380,38 @@ impl Fields<'_> {
         Ok(Effect::Read { key, what })
     }
 
+    /// One line of text, or `None` when it is empty.
+    fn filled(&self, name: &str) -> Result<Option<String>, String> {
+        self.line(name)
+            .map(|text| (!text.is_empty()).then_some(text))
+    }
+
+    fn flag(&self, name: &str) -> Result<bool, String> {
+        Ok(matches!(self.get(name)?, Value::Bool(true)))
+    }
+
+    fn list(&self, name: &str) -> Result<&[Value], String> {
+        match self.get(name)? {
+            Value::List(items) => Ok(items),
+            _ => Err(format!("{}: `{name}` is not a list", self.effect)),
+        }
+    }
+
+    fn slot(&self) -> Result<SlotName, String> {
+        let name = self.line("slot")?;
+        SlotName::parse(&name).ok_or_else(|| format!("{}: no slot `{name}`", self.effect))
+    }
+
     fn style(&self) -> Result<HlSpec, String> {
-        let name = |field| self.line(field).map(|s| (!s.is_empty()).then_some(s));
-        let flag = |field| Ok::<_, String>(matches!(self.get(field)?, Value::Bool(true)));
         Ok(HlSpec {
-            fg: name("fg")?,
-            bg: name("bg")?,
-            bold: flag("bold")?,
-            italic: flag("italic")?,
-            underline: flag("underline")?,
-            dim: flag("dim")?,
-            reverse: flag("reverse")?,
-            link: name("link")?,
+            fg: self.filled("fg")?,
+            bg: self.filled("bg")?,
+            bold: self.flag("bold")?,
+            italic: self.flag("italic")?,
+            underline: self.flag("underline")?,
+            dim: self.flag("dim")?,
+            reverse: self.flag("reverse")?,
+            link: self.filled("link")?,
         })
     }
 
@@ -259,7 +458,7 @@ impl Fields<'_> {
             },
             "send" => SessionAction::Send {
                 text: self.text("text")?,
-                trigger_turn: matches!(self.get("trigger_turn")?, Value::Bool(true)),
+                trigger_turn: self.flag("trigger_turn")?,
             },
             "compact" => SessionAction::Compact,
             "read_sessions" => SessionAction::ReadSessions {

@@ -6,12 +6,14 @@
 //! row, stackable into several rows) and `start` (the start card above
 //! the input while the conversation is empty). An item is a built-in
 //! component the host paints from its own state on every frame, or a
-//! fixed span.
+//! fixed span. A package can replace the spec of a slot.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use kage_core::protocol::{SessionState, Usage};
 use kage_core::sync::lock;
+use serde::{Deserialize, Serialize};
 
 use crate::chrome::ChromeSpan;
 
@@ -19,7 +21,7 @@ use crate::chrome::ChromeSpan;
 const DEFAULT_WIDTH: u16 = 80;
 
 /// A named chrome region.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SlotName {
     /// The top row, collapsed while it paints nothing.
     Header,
@@ -101,19 +103,37 @@ pub const BUILTIN_COMPONENTS: &[&str] = &[
     "notices",
 ];
 
+/// The name of a built-in component, one of [`BUILTIN_COMPONENTS`].
+pub type BuiltinName = &'static str;
+
+/// The built-in component called `name`.
+#[must_use]
+pub fn builtin(name: &str) -> Option<BuiltinName> {
+    BUILTIN_COMPONENTS.iter().copied().find(|b| *b == name)
+}
+
 /// One entry of a [`SlotSpec`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SlotItem {
-    /// A built-in component, one of [`BUILTIN_COMPONENTS`].
-    Builtin(&'static str),
+    /// A built-in component.
+    #[serde(rename = "segment")]
+    Builtin(#[serde(deserialize_with = "read_builtin")] BuiltinName),
     /// A fixed span.
+    #[serde(rename = "span")]
     Text(ChromeSpan),
+}
+
+fn read_builtin<'de, D: serde::Deserializer<'de>>(source: D) -> Result<BuiltinName, D::Error> {
+    let name = String::deserialize(source)?;
+    builtin(&name)
+        .ok_or_else(|| serde::de::Error::custom(format!("no built-in component `{name}`")))
 }
 
 /// The layout of one slot. Row slots use `left`, `right` and `sep`;
 /// `start` uses `lines`; `footer` may set `rows` to stack several
 /// row specs.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SlotSpec {
     /// Items painted from the left edge.
     pub left: Vec<SlotItem>,
@@ -293,11 +313,15 @@ pub fn default_specs(tip: usize) -> SlotSpecs {
     slots
 }
 
+/// The specs packages set, by slot.
+pub type PackageSlots = BTreeMap<SlotName, Arc<SlotSpec>>;
+
 /// The slot specs in force and the UI state the host reports. Clones
 /// share both.
 #[derive(Clone, Debug, Default)]
 pub struct Slots {
-    specs: Arc<Mutex<SlotSpecs>>,
+    base: SlotSpecs,
+    packages: Arc<Mutex<PackageSlots>>,
     ui: SharedUiState,
 }
 
@@ -305,7 +329,32 @@ impl Slots {
     /// Every slot's spec, for one frame.
     #[must_use]
     pub fn specs(&self) -> SlotSpecs {
-        lock(&self.specs).clone()
+        let mut specs = self.base.clone();
+        for (slot, spec) in &*lock(&self.packages) {
+            specs.set_spec(*slot, Some(Arc::clone(spec)));
+        }
+        specs
+    }
+
+    /// The specs packages set.
+    #[must_use]
+    pub fn packages(&self) -> PackageSlots {
+        lock(&self.packages).clone()
+    }
+
+    /// Set what a package paints in `slot`, or restore the slot's own
+    /// spec with `None`.
+    pub fn set_package(&self, slot: SlotName, spec: Option<SlotSpec>) {
+        let mut packages = lock(&self.packages);
+        match spec {
+            Some(spec) => packages.insert(slot, Arc::new(spec)),
+            None => packages.remove(&slot),
+        };
+    }
+
+    /// Replace every spec packages set.
+    pub fn adopt(&self, packages: PackageSlots) {
+        *lock(&self.packages) = packages;
     }
 
     /// The UI state the host reports.
@@ -327,8 +376,8 @@ impl Slots {
 impl From<SlotSpecs> for Slots {
     fn from(specs: SlotSpecs) -> Self {
         Self {
-            specs: Arc::new(Mutex::new(specs)),
-            ui: SharedUiState::default(),
+            base: specs,
+            ..Self::default()
         }
     }
 }

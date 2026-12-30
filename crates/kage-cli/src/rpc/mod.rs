@@ -1642,18 +1642,21 @@ impl Agent for CliAcpAgent {
         let Some(packages) = packages else {
             return Err(RpcError::new(-32602, "no packages are loaded"));
         };
-        Ok(match packages.command(&req.name, &req.args, session) {
-            Ok(reply) => UiOutput {
-                text: reply.shown,
-                insert: reply.inserted,
-                is_error: false,
+        let show = |kind: &'static str, payload| ui::show_dialog(&self.peer, kind, payload);
+        Ok(
+            match packages.command(&req.name, &req.args, session, &show) {
+                Ok(reply) => UiOutput {
+                    text: reply.shown,
+                    insert: reply.inserted,
+                    is_error: false,
+                },
+                Err(text) => UiOutput {
+                    text,
+                    is_error: true,
+                    ..UiOutput::default()
+                },
             },
-            Err(text) => UiOutput {
-                text,
-                is_error: true,
-                ..UiOutput::default()
-            },
-        })
+        )
     }
 
     fn mcp_restart(&self, req: McpRestartRequest) -> Result<serde_json::Value, RpcError> {

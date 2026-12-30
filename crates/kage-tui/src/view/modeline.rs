@@ -4,57 +4,33 @@ use super::*;
 
 use crate::theme::Slot;
 
-/// Map plugin-supplied [`kage_plugin::ChromeLine`]s onto ratatui
-/// lines against the active theme. `base` carries the row's default
-/// fg/bg. A span's `hl` group patches it first, then its `fg` / `bg`
-/// override it when the string resolves (see
-/// [`crate::theme::Theme::span_color`]), and the attribute bits map to
-/// terminal modifiers. An unresolvable color is dropped so the span
-/// inherits rather than failing the whole row.
-pub(crate) fn chrome_lines_to_ratatui(
-    lines: &[kage_plugin::ChromeLine],
-    base: Style,
-) -> Vec<Line<'static>> {
+/// The style of a [`kage_plugin::ChromeSpan`] against the active theme.
+/// `base` carries the row's default colors. The span's `hl` group
+/// patches it first, then its `fg` and `bg` override it when they
+/// resolve (see [`crate::theme::Theme::span_color`]). A color that does
+/// not resolve is dropped, so the span inherits.
+pub(super) fn chrome_style(span: &kage_plugin::ChromeSpan, base: Style) -> Style {
     let theme = crate::theme::current();
-    lines
-        .iter()
-        .map(|cl| {
-            let spans: Vec<Span<'static>> = cl
-                .spans
-                .iter()
-                .map(|sp| {
-                    let mut style = base;
-                    if let Some(group) = sp.hl.as_deref() {
-                        style = style.patch(theme.group_style(group));
-                    }
-                    let color = |name: Option<&str>, slot| {
-                        name.and_then(|name| theme.span_color(name, slot))
-                    };
-                    if let Some(c) = color(sp.fg.as_deref(), Slot::Fg) {
-                        style = style.fg(c);
-                    }
-                    if let Some(c) = color(sp.bg.as_deref(), Slot::Bg) {
-                        style = style.bg(c);
-                    }
-                    let a = sp.attrs;
-                    if a.bold() {
-                        style = style.add_modifier(Modifier::BOLD);
-                    }
-                    if a.dim() {
-                        style = style.add_modifier(Modifier::DIM);
-                    }
-                    if a.italic() {
-                        style = style.add_modifier(Modifier::ITALIC);
-                    }
-                    if a.underline() {
-                        style = style.add_modifier(Modifier::UNDERLINED);
-                    }
-                    Span::styled(sp.text.clone(), style)
-                })
-                .collect();
-            Line::from(spans)
-        })
-        .collect()
+    let mut style = base;
+    if let Some(group) = &span.hl {
+        style = style.patch(theme.group_style(group));
+    }
+    let color = |name: &Option<String>, slot| theme.span_color(name.as_deref()?, slot);
+    if let Some(fg) = color(&span.fg, Slot::Fg) {
+        style = style.fg(fg);
+    }
+    if let Some(bg) = color(&span.bg, Slot::Bg) {
+        style = style.bg(bg);
+    }
+    [
+        (span.bold, Modifier::BOLD),
+        (span.dim, Modifier::DIM),
+        (span.italic, Modifier::ITALIC),
+        (span.underline, Modifier::UNDERLINED),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .fold(style, |style, (_, modifier)| style.add_modifier(modifier))
 }
 
 /// Lowercase label for a permission override pill.
@@ -184,18 +160,16 @@ pub(crate) fn input_cursor_position(
 
 #[cfg(test)]
 mod tests {
-    use kage_plugin::{ChromeLine, ChromeSpan};
+    use kage_plugin::ChromeSpan;
 
     use super::*;
     use crate::theme::{self, Theme};
 
-    fn span(fg: &str) -> ChromeLine {
-        ChromeLine {
-            spans: vec![ChromeSpan {
-                text: "x".into(),
-                fg: Some(fg.into()),
-                ..ChromeSpan::default()
-            }],
+    fn span(fg: &str) -> ChromeSpan {
+        ChromeSpan {
+            text: "x".into(),
+            fg: Some(fg.into()),
+            ..ChromeSpan::default()
         }
     }
 
@@ -205,20 +179,15 @@ mod tests {
             muted_fg: Color::Rgb(1, 2, 3),
             ..Theme::default()
         });
-        let lines = chrome_lines_to_ratatui(
-            &[span("muted_fg"), span("red"), span("nope")],
-            Style::default(),
-        );
+        let colors = ["muted_fg", "red", "nope"]
+            .map(|color| chrome_style(&span(color), Style::default()).fg);
         theme::reset_current_for_tests();
-        assert_eq!(lines[0].spans[0].style.fg, Some(Color::Rgb(1, 2, 3)));
-        assert_eq!(lines[1].spans[0].style.fg, Some(Color::Red));
-        assert_eq!(lines[2].spans[0].style.fg, None);
+        assert_eq!(colors, [Some(Color::Rgb(1, 2, 3)), Some(Color::Red), None]);
     }
 
     #[test]
     fn span_hl_and_group_colors_resolve_at_paint_time() {
         use kage_core::highlight::HlSpec;
-        use kage_plugin::ChromeAttrs;
 
         let mut hl = theme::groups_for("default", None)
             .unwrap()
@@ -236,12 +205,10 @@ mod tests {
         theme::set_current(Theme::from_groups(&hl));
         let muted = theme::current().muted_fg;
         let bubble = theme::current().user_bg;
-        let mut bold = ChromeAttrs::empty();
-        bold.insert(ChromeAttrs::BOLD);
         let spans = [
             ChromeSpan {
                 hl: Some("KageMuted".into()),
-                attrs: bold,
+                bold: true,
                 ..ChromeSpan::default()
             },
             ChromeSpan {
@@ -255,14 +222,8 @@ mod tests {
                 ..ChromeSpan::default()
             },
         ];
-        let lines = chrome_lines_to_ratatui(
-            &[ChromeLine {
-                spans: spans.to_vec(),
-            }],
-            Style::default().fg(Color::White),
-        );
+        let [a, b, c] = spans.map(|span| chrome_style(&span, Style::default().fg(Color::White)));
         theme::reset_current_for_tests();
-        let [a, b, c] = [0, 1, 2].map(|i| lines[0].spans[i].style);
         assert_eq!(a.fg, Some(muted));
         assert!(a.add_modifier.contains(Modifier::BOLD));
         assert_eq!(b.fg, Some(muted));

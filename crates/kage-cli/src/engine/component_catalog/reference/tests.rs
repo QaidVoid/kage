@@ -192,10 +192,10 @@ fn items_json(items: &[SlotItem]) -> serde_json::Value {
             "hl": span.hl,
             "fg": span.fg,
             "bg": span.bg,
-            "bold": span.attrs.bold(),
-            "dim": span.attrs.dim(),
-            "italic": span.attrs.italic(),
-            "underline": span.attrs.underline(),
+            "bold": span.bold,
+            "dim": span.dim,
+            "italic": span.italic,
+            "underline": span.underline,
         } }),
     };
     items.iter().map(item).collect()

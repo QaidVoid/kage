@@ -762,13 +762,19 @@ pub struct UiSnapshot {
     pub highlights: serde_json::Value,
     /// Every engine and UI option by name, with its current value.
     pub options: BTreeMap<String, serde_json::Value>,
-    /// Where each option's value came from: `default`, `toml` or
-    /// `runtime`.
+    /// Where each option's value came from: `default`, `file`,
+    /// `runtime` or `package`.
     pub option_sources: BTreeMap<String, String>,
     /// The commands plugins registered or override.
     pub commands: Vec<UiCommand>,
     /// Status line entries plugins set, by key.
     pub status: BTreeMap<String, String>,
+    /// The regions of the terminal UI plugins lay out, by slot name:
+    /// `{ left?, right?, sep?, lines?, rows? }`, where an item is
+    /// `{ segment: name }` or `{ span: { text, hl?, fg?, bg?, bold, dim,
+    /// italic, underline } }`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slots: BTreeMap<String, serde_json::Value>,
     /// The block kinds plugins render.
     pub block_kinds: Vec<String>,
     /// Whether a plugin completes input, so a client asks before showing
@@ -853,6 +859,9 @@ pub struct UiUpdate {
     /// The whole status, when it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<BTreeMap<String, String>>,
+    /// The slots plugins lay out, when one changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<BTreeMap<String, serde_json::Value>>,
     /// The rendered block kinds, when they changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_kinds: Option<Vec<String>>,

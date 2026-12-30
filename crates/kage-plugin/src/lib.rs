@@ -58,7 +58,7 @@ pub mod ui;
 pub mod watcher;
 
 pub use api::{HostLog, LogLevel, SharedHostLog, StderrHostLog, default_host_log};
-pub use chrome::{ChromeAttrs, ChromeLine, ChromeSpan};
+pub use chrome::ChromeSpan;
 pub use error::PluginError;
 pub use events::{DiscoveryEntries, KNOWN_EVENTS, SessionOpDecision};
 pub use highlight::{SharedHighlights, SharedThemeResolver, ThemeBase, ThemeResolver};

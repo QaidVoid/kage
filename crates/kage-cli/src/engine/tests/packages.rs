@@ -79,7 +79,7 @@ fn run(runtime: &PluginRuntime, line: &str, id: SessionId) -> Result<(), String>
     runtime
         .packages()
         .unwrap()
-        .command(name, args, Some(id))
+        .command(name, args, Some(id), &|_, _| Ok(None))
         .map(drop)
 }
 

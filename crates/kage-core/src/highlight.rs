@@ -151,6 +151,18 @@ impl Highlights {
         Ok(())
     }
 
+    /// The styles set over the theme, by group.
+    #[must_use]
+    pub fn overrides(&self) -> &BTreeMap<String, HlSpec> {
+        &self.overrides
+    }
+
+    /// Replace every style set over the theme.
+    pub fn set_overrides(&mut self, overrides: BTreeMap<String, HlSpec>) {
+        self.overrides = overrides;
+        self.generation += 1;
+    }
+
     /// The spec for `name` as set, without following links. An override
     /// shadows the base group.
     #[must_use]

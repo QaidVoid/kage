@@ -128,6 +128,7 @@ you typed.
 | --- | --- | --- |
 | `show(text)` | shows text to the client that ran the command | |
 | `insert(text)` | inserts text into the prompt (commands only) | `draft_insert` |
+| `ask(dialog, state, next)` | opens a [dialog](#dialogs) (commands only) | |
 | `badge(text)` | sets the package's status bar text, or removes it when empty | `session_status` |
 | `note(text)` | sends a notification | |
 | `emit(event, pattern, payload)` | fires an event | `context` for events with conversation text |
@@ -150,6 +151,8 @@ you typed.
 | `read_options(key)` | runs a timer with the option values as JSON | |
 | `read_themes(key)` | runs a timer with the theme names as JSON | |
 | `read_highlight(key, group)` | runs a timer with the style of a group as JSON, with links followed | |
+| `set_slot(slot, rows)` | lays out a [region of the terminal UI](#slots) | `session_status` |
+| `clear_slot(slot)` | restores a region | `session_status` |
 | `restart_mcp(server)` | restarts an MCP server before the session's next run | `exec` |
 
 `set_option("theme", "kage-dawn")` switches the theme, which drops the
@@ -157,6 +160,67 @@ styles packages gave to the `Kage*` groups. An option a package sets
 lasts until kage exits, and is not written to your config. In
 `highlight`, only the group is required, and a `link` to another group
 wins over the other fields.
+
+## dialogs
+
+A command can ask the user something. `ask` opens a dialog and names the
+function that continues with the answer:
+
+```stav
+fn rename(input: Str) -> List<CommandEffect> = [
+  ask(prompt("New name", placeholder = "a short title"), next = named),
+]
+
+fn named(state: Str, answer: Option<Str>) -> List<CommandEffect> = match answer {
+  none => []
+  name => [show("Renamed to #{name}")]
+}
+```
+
+| Dialog | Shows | Answer |
+| --- | --- | --- |
+| `pick(title, choices)` | a list of `{ label, value, detail }` rows, where only `label` is required | the row's `value`, or its label |
+| `confirm(title, message)` | a yes or no question | `yes` |
+| `prompt(title, placeholder)` | a one-line input | the text |
+| `edit(title, text)` | a text editor | the text |
+
+The answer is `none` when the user dismisses the dialog, says no, or uses
+a client that has no dialogs. `state` is text of your own that `next`
+receives first, so several dialogs can build on each other. The effects
+after `ask` wait until `next` and its dialogs are done. One command can
+open at most 100 dialogs.
+
+## slots
+
+The terminal UI has five regions around the conversation that a package
+can lay out: `header`, `activity` (the working row above the input),
+`input_pill` (the rule above the input), `footer` and `start` (the card
+of an empty conversation). `set_slot` names one and lists its rows:
+
+```stav
+fn bar(input: Str) -> List<ObserveEffect> = [
+  set_slot("footer", [
+    { left = [segment("hint")], right = [segment("model"), segment("context")], sep = " | " },
+    { left = [span("deploy: green", hl = "KageSuccess")], right = [segment("cwd")] },
+  ]),
+]
+```
+
+A `segment` is one of kage's own components, which the
+[component reference](/reference/components#slots) lists. A `span` is
+your own text. It takes `hl`, `fg`, `bg`, `bold`, `dim`, `italic` and
+`underline`, where a color is a highlight group, a theme role such as
+`muted_fg` or a color name. `sep` stands between two items and is a
+space by default.
+
+`footer` takes up to four rows and `header`, `activity` and `input_pill`
+take one. `start` shows each `left` item of its rows on its own line. A
+header, activity or footer row that has nothing to show takes no space.
+
+kage draws the last layout it got and never calls the package while it
+draws. To keep a span current, set the slot again from a hook, or from a
+timer that `repeat` runs. When two packages set the same slot, the last
+one wins.
 
 ## events
 
@@ -268,7 +332,7 @@ you granted them all:
 | Capability | Lets the package |
 | --- | --- |
 | `draft_insert` | insert text into the prompt |
-| `session_status` | show text in the status bar |
+| `session_status` | show text in the status bar and lay out the [slots](#slots) |
 | `hook_events` | handle events |
 | `context` | see and change conversation text |
 | `session_write` | read entries, move and fork the session, and send messages |

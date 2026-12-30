@@ -160,13 +160,16 @@ pub struct PluginUi {
     pub highlights: Value,
     /// Every engine and UI option by name, with its current value.
     pub options: BTreeMap<String, Value>,
-    /// Where each option's value came from: `default`, `toml`
-    /// or `runtime`.
+    /// Where each option's value came from: `default`, `file`,
+    /// `runtime` or `package`.
     pub option_sources: BTreeMap<String, String>,
     /// The commands plugins registered or override.
     pub commands: Vec<kage_acp_wire::UiCommand>,
     /// Status line entries plugins set, by key.
     pub status: BTreeMap<String, String>,
+    /// The regions plugins lay out, by slot name, as the wire carried
+    /// them.
+    pub slots: BTreeMap<String, Value>,
     /// The block kinds plugins render.
     pub block_kinds: Vec<String>,
     /// Whether a plugin completes input, so a view asks before

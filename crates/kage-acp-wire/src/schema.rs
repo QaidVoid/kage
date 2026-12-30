@@ -829,7 +829,8 @@ pub struct UiDialogRequest {
 }
 
 /// `_kage/ui/update` params: what changed in the plugin UI of the project
-/// a client attached to. Absent fields did not change.
+/// a client attached to, and what packages told the user meanwhile. Absent
+/// fields did not change.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiUpdate {
@@ -871,6 +872,18 @@ pub struct UiUpdate {
     /// Whether a plugin watches terminal input, when that changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_hooks: Option<bool>,
+    /// What packages told the user since the last update.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<UiNotice>,
+}
+
+/// One message of a package for the user, or a failure of a package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiNotice {
+    /// How serious it is.
+    pub tone: NoticeTone,
+    /// The message.
+    pub text: String,
 }
 
 /// One command a plugin registered, or a built-in command it overrides.

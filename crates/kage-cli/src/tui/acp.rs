@@ -2256,6 +2256,11 @@ impl Pump {
                 }
             }
             Change::Ui => self.ui_moved(),
+            Change::UiNotices { notices } => {
+                for notice in notices {
+                    self.notice(notice_level(notice.tone), notice.text);
+                }
+            }
             Change::UiOutput { output, cwd: _ } => {
                 let level = if output.is_error {
                     NoticeLevel::Error

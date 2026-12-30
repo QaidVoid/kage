@@ -274,6 +274,12 @@ pub enum Change {
     /// The plugin UI of the attached project changed: a
     /// `_kage/ui/attach` snapshot or a `_kage/ui/update` landed.
     Ui,
+    /// Packages of the attached project told the user something, or
+    /// failed.
+    UiNotices {
+        /// The messages, oldest first.
+        notices: Vec<kage_acp_wire::UiNotice>,
+    },
     /// A `_kage/ui/command` answer arrived. The
     /// output is delivered here and not kept in state, because a
     /// client shows it where the command was started.
@@ -315,6 +321,7 @@ impl Change {
             Self::Forked { from, .. } => Some(from),
             Self::MediaRead { session, .. } => Some(session),
             Self::Connection
+            | Self::UiNotices { .. }
             | Self::Directory
             | Self::Config { .. }
             | Self::Models { .. }

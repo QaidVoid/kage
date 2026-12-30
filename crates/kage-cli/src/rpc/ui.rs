@@ -15,13 +15,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use kage_acp::acp::{UiCommand, UiCommandArg, UiDialogRequest, UiSnapshot, UiUpdate};
+use kage_acp::acp::{
+    NoticeTone, UiCommand, UiCommandArg, UiDialogRequest, UiNotice, UiSnapshot, UiUpdate,
+};
 use kage_acp::agent::AgentPeer;
 use kage_core::options::{OPTIONS, option_to_json};
 use kage_core::sync::lock;
-use kage_plugin::PluginRuntime;
 use kage_plugin::registry::{ArgKind, ArgSpec};
 use kage_plugin::slots::PackageSlots;
+use kage_plugin::{LogLevel, PluginRuntime};
 
 use super::host::Host;
 
@@ -39,6 +41,8 @@ pub(super) struct Marker {
     options: u64,
     status: BTreeMap<String, String>,
     slots: PackageSlots,
+    /// How many notices there were.
+    notices: u64,
 }
 
 /// The marker of `runtime` as it stands now. Each table is locked on its
@@ -54,6 +58,7 @@ pub(super) fn marker(runtime: &PluginRuntime) -> Marker {
         options,
         status,
         slots: runtime.slots().packages(),
+        notices: runtime.notices().total(),
     }
 }
 
@@ -103,10 +108,13 @@ fn run_watch(mut watch: Watch) {
         if !moved && now == watch.marker {
             continue;
         }
+        let seen = if moved { 0 } else { watch.marker.notices };
+        let notices = unread(&watch.runtime, seen);
         watch.marker = now;
         let mut fresh = snapshot(&watch.runtime);
         fresh.generation = watch.sent.generation + 1;
-        let Some(update) = changes(&watch.cwd, watch.attach_id, &watch.sent, &fresh) else {
+        let Some(update) = changes(&watch.cwd, watch.attach_id, &watch.sent, &fresh, notices)
+        else {
             continue;
         };
         let Ok(params) = serde_json::to_value(&update) else {
@@ -124,10 +132,32 @@ fn run_watch(mut watch: Watch) {
     }
 }
 
-/// What differs between `sent` and `fresh`, or `None` when nothing does.
+/// The notices of `runtime` after the first `seen`.
+fn unread(runtime: &PluginRuntime, seen: u64) -> Vec<UiNotice> {
+    let notices = runtime.notices().since(seen).into_iter();
+    notices
+        .map(|(level, text)| UiNotice {
+            tone: match level {
+                LogLevel::Trace | LogLevel::Debug | LogLevel::Info => NoticeTone::Info,
+                LogLevel::Warn => NoticeTone::Warn,
+                LogLevel::Error => NoticeTone::Error,
+            },
+            text,
+        })
+        .collect()
+}
+
+/// What differs between `sent` and `fresh` and the `notices` since, or
+/// `None` when there is nothing to tell.
 /// The update names `attach_id`, the attachment that started the
 /// watcher that measured it.
-fn changes(cwd: &str, attach_id: u64, sent: &UiSnapshot, fresh: &UiSnapshot) -> Option<UiUpdate> {
+fn changes(
+    cwd: &str,
+    attach_id: u64,
+    sent: &UiSnapshot,
+    fresh: &UiSnapshot,
+    notices: Vec<UiNotice>,
+) -> Option<UiUpdate> {
     fn changed<T: PartialEq + Clone>(sent: &T, fresh: &T) -> Option<T> {
         (sent != fresh).then(|| fresh.clone())
     }
@@ -145,6 +175,7 @@ fn changes(cwd: &str, attach_id: u64, sent: &UiSnapshot, fresh: &UiSnapshot) -> 
         block_kinds: changed(&sent.block_kinds, &fresh.block_kinds),
         autocomplete: changed(&sent.autocomplete, &fresh.autocomplete),
         terminal_hooks: changed(&sent.terminal_hooks, &fresh.terminal_hooks),
+        notices,
     };
     let unchanged = UiUpdate {
         cwd: update.cwd.clone(),

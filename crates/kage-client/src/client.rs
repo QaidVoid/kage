@@ -24,7 +24,8 @@ use kage_acp_wire::{
     SessionHistoryRequest, SessionHistoryResponse, SessionNotification, SessionPromptsResponse,
     SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
     SessionUsageResponse, SetSessionConfigOptionRequest, ShellRequest, SubagentState,
-    SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiDialogRequest, UiSnapshot, UiUpdate,
+    SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiDialogRequest, UiNotice, UiSnapshot,
+    UiUpdate,
 };
 
 use crate::change::Change;
@@ -1836,7 +1837,12 @@ impl Client {
                 return Vec::new();
             }
             apply_update_fields(ui, &update);
-            return vec![Change::Ui];
+            let mut moved = vec![Change::Ui];
+            if !update.notices.is_empty() {
+                let notices = update.notices;
+                moved.push(Change::UiNotices { notices });
+            }
+            return moved;
         }
         if let Some(Pending::UiAttach { buffered, .. }) = self
             .pending
@@ -1997,8 +2003,13 @@ impl Client {
             Err(failed) => failed,
             Ok(snapshot) => {
                 self.landed_attach = id;
-                self.state.plugin_ui = Some(fresh_plugin_ui(attach_id, cwd, buffered, snapshot));
-                vec![Change::Ui]
+                let (ui, notices) = fresh_plugin_ui(attach_id, cwd, buffered, snapshot);
+                self.state.plugin_ui = Some(ui);
+                let mut moved = vec![Change::Ui];
+                if !notices.is_empty() {
+                    moved.push(Change::UiNotices { notices });
+                }
+                moved
             }
         }
     }
@@ -3010,7 +3021,7 @@ fn answer<T: serde::de::DeserializeOwned>(
 }
 
 /// The plugin UI a snapshot carries, with the updates that beat it
-/// replayed on it, in arrival order. Only an update of this
+/// replayed on it, in arrival order, and the notices they carried. Only an update of this
 /// attachment, chaining on the generation before it, replays, so the
 /// stray of a watcher this connection left behind dies here.
 fn fresh_plugin_ui(
@@ -3018,7 +3029,7 @@ fn fresh_plugin_ui(
     cwd: String,
     buffered: Vec<UiUpdate>,
     snapshot: UiSnapshot,
-) -> PluginUi {
+) -> (PluginUi, Vec<UiNotice>) {
     let mut ui = PluginUi {
         attach_id,
         cwd,
@@ -3034,12 +3045,14 @@ fn fresh_plugin_ui(
         autocomplete: snapshot.autocomplete,
         terminal_hooks: snapshot.terminal_hooks,
     };
+    let mut notices = Vec::new();
     for update in buffered {
         if update.cwd == ui.cwd && update.generation == ui.generation + 1 {
             apply_update_fields(&mut ui, &update);
+            notices.extend(update.notices);
         }
     }
-    ui
+    (ui, notices)
 }
 
 /// Applies an update's present fields over `ui`. A field the update

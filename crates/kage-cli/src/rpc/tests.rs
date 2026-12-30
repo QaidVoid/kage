@@ -9714,6 +9714,74 @@ fn an_attach_to_an_empty_project_stops_the_previous_watcher() {
     }
 }
 
+/// What a package tells the user reaches a client attached at the time,
+/// once, and not one that attaches later.
+#[test]
+fn a_note_of_a_package_reaches_the_attached_client() {
+    static RUNTIME: std::sync::OnceLock<Arc<kage_plugin::PluginRuntime>> =
+        std::sync::OnceLock::new();
+
+    fn load(_: &Path, _: &kage_plugin::SharedHostLog) -> Arc<kage_plugin::PluginRuntime> {
+        Arc::clone(RUNTIME.get().unwrap())
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("demo");
+    std::fs::create_dir_all(package.join("modules")).unwrap();
+    for (file, text) in [
+        ("stav.pkg.stav", "name = \"demo\"\nversion = \"0.1.0\"\n"),
+        (
+            "kage.plugin.stav",
+            "descriptor_version = 1\napi = 1\ncapabilities = []\n",
+        ),
+        (
+            "modules/m.stav",
+            "fn go(input: Str) -> List<CommandEffect> = [note(input), badge(input)]\n",
+        ),
+        (
+            "init.stav",
+            "import \"./modules/m.stav\" as m\ncommand go { run = m.go }\n",
+        ),
+    ] {
+        std::fs::write(package.join(file), text).unwrap();
+    }
+    let runtime = kage_plugin::PluginRuntime::builder()
+        .packages(vec![kage_plugin::PackageSource {
+            name: "demo".to_owned(),
+            dir: package,
+            grants: Vec::new(),
+        }])
+        .build();
+    let runtime = RUNTIME.get_or_init(|| Arc::new(runtime));
+    let packages = runtime.packages().unwrap();
+    assert_eq!(packages.errors(), [] as [&str; 0]);
+    let go = |text: &str| packages.command("go", text, None, &|_, _| Ok(None));
+
+    let h = serve(Vec::new(), dir.path(), dir.path());
+    h.host
+        .set_projects_for_test(super::projects::Projects::with_hooks(load, |_| true));
+    assert!(go("early").is_err(), "a badge needs its capability");
+    h.client
+        .request(
+            "_kage/ui/attach",
+            serde_json::json!({"cwd": dir.path().display().to_string(), "attachId": 1}),
+        )
+        .unwrap();
+    assert!(go("late").is_err());
+    let until = Instant::now() + Duration::from_secs(5);
+    let notices = loop {
+        assert!(Instant::now() < until, "no notice arrived");
+        if let Ok(Inbound::Notification { method, params, .. }) =
+            h.inbox.recv_timeout(Duration::from_millis(100))
+            && method == "_kage/ui/update"
+        {
+            break params["notices"].clone();
+        }
+    };
+    let expected = serde_json::json!([{"tone": "info", "text": "late"}]);
+    assert_eq!(notices, expected);
+}
+
 /// A session without plugins refuses a session-bound attach, and so
 /// does an unknown session id.
 #[test]

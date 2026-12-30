@@ -41,6 +41,7 @@ pub mod keymap;
 pub mod lifecycle;
 pub mod mcp;
 pub mod messages;
+pub mod notices;
 pub(crate) mod options;
 pub mod package;
 pub mod projections;

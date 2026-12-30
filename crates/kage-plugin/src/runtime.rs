@@ -25,6 +25,7 @@ use crate::keymap::{self, SharedKeymap};
 use crate::lifecycle::{SharedCompactRequest, SharedUsage};
 use crate::mcp::SharedMcpRestart;
 use crate::messages::{PendingMessage, SharedPendingMessages};
+use crate::notices::Notices;
 use crate::options::{Options, SharedOptions};
 use crate::registry::{Registry, SharedRegistry};
 use crate::session_write::{SharedSessionEntries, SharedSwitchRequest, SwitchTarget};
@@ -35,6 +36,7 @@ use crate::status::SharedStatus;
 /// The state plugins and the host.share. See the module docs.
 pub struct PluginRuntime {
     sink: SharedHostLog,
+    notices: Notices,
     options: Options,
     keymap: SharedKeymap,
     keymap_errors: Vec<String>,
@@ -144,11 +146,12 @@ impl PluginRuntimeBuilder {
     #[must_use]
     pub fn build(self) -> PluginRuntime {
         let sink = self.sink.unwrap_or_else(default_host_log);
+        let notices = Notices::default();
         let options = Options {
             store: self.options,
             themes: self.themes,
             highlights: SharedHighlights::default(),
-            sink: Arc::clone(&sink),
+            sink: notices.recording(Arc::clone(&sink)),
         };
         options.load_theme();
         let leader = lock(&options.store)
@@ -176,7 +179,7 @@ impl PluginRuntimeBuilder {
             PackageHost::load(&self.packages, tables, &leader)
                 .inspect_err(|error| {
                     let error = format!("packages: {error}");
-                    lock(&sink).log(crate::api::LogLevel::Error, &error);
+                    lock(&options.sink).log(crate::api::LogLevel::Error, &error);
                 })
                 .ok()
         };
@@ -189,6 +192,7 @@ impl PluginRuntimeBuilder {
         }
         PluginRuntime {
             sink,
+            notices,
             options,
             keymap: Arc::new(Mutex::new(keymap)),
             keymap_errors,
@@ -318,6 +322,12 @@ impl PluginRuntime {
             &mut lock(&self.mcp_restart),
             crate::Invocation::current().session,
         )
+    }
+
+    /// What packages told the user, and what went wrong in them.
+    #[must_use]
+    pub fn notices(&self) -> Notices {
+        self.notices.clone()
     }
 
     /// The status-bar labels, by key.

@@ -498,6 +498,7 @@ impl StoreCell {
 pub(crate) fn pump_frame(store: &StoreCell, transport: &SharedTransport) {
     let mut store = store.inner.borrow_mut();
     run_commands(&mut store);
+    store.follow_packages();
     for frame in store.take_outgoing() {
         transport.borrow().send(frame);
     }
@@ -640,6 +641,12 @@ pub fn root_view(state: &Rc<AppState>) -> impl IntoElement + use<> {
     shell::shell(state)
 }
 
+/// How long `text` takes to read, so what a package command prints does
+/// not leave with the toast's usual time.
+fn reading_time(text: &str) -> std::time::Duration {
+    std::time::Duration::from_millis(60 * text.chars().count() as u64)
+}
+
 /// Runs the transport and toast queues on demand. A frame tick would keep
 /// the native window rendering even when all its queues were empty.
 pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoice> {
@@ -650,6 +657,8 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
     let theme = RwSignal::new(store.borrow().prefs().theme.clone());
     let theme_update = theme.clone();
     let tick = state.engine_tick.clone();
+    let package_dialog = state.package_dialog.clone();
+    let draft = state.composer_text.clone();
     let prefs_seen = Cell::new(store.borrow().prefs_rev());
     let sender = channel(move |()| {
         let Some(store) = weak_store.upgrade() else {
@@ -661,6 +670,7 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
         {
             run();
         }
+        bridge::show_packages(&store, &package_dialog, &draft);
         let choice = store.borrow().prefs().theme.clone();
         if theme_update.get() != choice {
             theme_update.set(choice);
@@ -671,7 +681,8 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
         }
         let notes = store.inner.borrow_mut().take_notes();
         for note in notes {
-            use smudge::widgets::{Toast, ToastKind};
+            use smudge::widgets::{TOAST_ACTION_DURATION, Toast, ToastKind};
+            let reading = reading_time(&note.text);
             let mut toast = Toast::new(note.text).kind(match note.tone {
                 NoticeTone::Error => ToastKind::Error,
                 NoticeTone::Warn => ToastKind::Warning,
@@ -683,6 +694,9 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
                 toast = toast.action("Undo", move || {
                     restore_store.borrow_mut().restore(&id);
                 });
+            }
+            if reading > TOAST_ACTION_DURATION {
+                toast = toast.duration(reading);
             }
             toasts.show_toast(toast);
         }

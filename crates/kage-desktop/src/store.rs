@@ -14,8 +14,8 @@
 //! until the next drain, which the shell performs on every frame.
 
 use kage_client::wire::{
-    ContentBlock, FsListResult, FsOp, FsReadResult, NoticeTone, PermissionOption,
-    PermissionOptionKind, SessionConfigOption,
+    ChangedFiles, ContentBlock, FsListResult, FsOp, FsReadResult, NoticeTone, PermissionOption,
+    PermissionOptionKind, SessionConfigOption, UiCommand,
 };
 use kage_client::{
     Change, Client, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
@@ -24,6 +24,7 @@ use kage_client::{
 
 use crate::gate::{self, Report};
 use crate::modes::{PLAN_MODE, active_mode};
+use crate::package_dialog::PackageDialog;
 use crate::prefs::Prefs;
 use std::collections::{HashMap, HashSet};
 
@@ -58,6 +59,18 @@ pub type RegistryRead = Result<kage_client::wire::RegistrySearchResult, String>;
 
 /// A registry install's answer: what was installed, or why not.
 pub type RegistryInstall = Result<kage_client::wire::RegistryInstallResult, String>;
+
+/// The package UI the store last attached to.
+#[derive(Debug, PartialEq, Eq)]
+struct Attachment {
+    /// The attach request, whose id its snapshot carries.
+    request: u64,
+    /// The project whose packages it shows.
+    cwd: String,
+    /// The session whose packages it shows, or `None` for the project's
+    /// latest ones.
+    session: Option<String>,
+}
 
 /// What the store asks the shell to carry out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +139,16 @@ fn option_named(options: &[PermissionOption], name: &str) -> Option<String> {
             option.option_id.eq_ignore_ascii_case(name) || option.name.eq_ignore_ascii_case(name)
         })
         .map(|option| option.option_id.clone())
+}
+
+/// The first few of `files`, and how many more there are.
+fn listed(files: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let shown = files[..files.len().min(SHOWN)].join(", ");
+    match files.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
 }
 
 /// The open plan review of a session, when one is pending.
@@ -287,6 +310,16 @@ pub struct Store {
     forking: HashSet<String>,
     /// Copies waiting to open, with their source, by copy.
     forked: HashMap<String, String>,
+    /// The package UI in use, once the link is initialized.
+    attachment: Option<Attachment>,
+    /// The commands of the attached packages that still run. Only they
+    /// open dialogs, so one that arrives without any comes from a session
+    /// or project the user left.
+    package_runs: HashSet<u64>,
+    /// The file restores under way, by request id.
+    restores: HashSet<u64>,
+    /// What package commands inserted, for the composer to take.
+    inserted: String,
     /// Messages for the user the shell toasts.
     notes: Vec<Note>,
     /// Commands waiting for the shell.
@@ -354,6 +387,10 @@ impl Store {
             models: None,
             forking: HashSet::new(),
             forked: HashMap::new(),
+            attachment: None,
+            package_runs: HashSet::new(),
+            restores: HashSet::new(),
+            inserted: String::new(),
             notes: Vec::new(),
             commands: Vec::new(),
         }
@@ -611,6 +648,7 @@ impl Store {
         }
         if self.active.as_deref() != Some(id.as_str()) {
             self.leave_active();
+            self.leave_packages();
         }
         if self.state().session(&id).is_none() {
             let cwd = self
@@ -708,6 +746,168 @@ impl Store {
         self.held_plan = false;
     }
 
+    /// Attaches to the packages of what is on screen when that changed:
+    /// the open session's own, else the project's. A session that is still
+    /// loading, read-only here or run by an external agent has none of its
+    /// own on this connection. Leaving a session or project dismisses the
+    /// dialogs its commands opened. The pump calls this after every change
+    /// to the store, once the handshake went out.
+    pub fn follow_packages(&mut self) {
+        if self.replay || !self.connect.is_connected() || self.state().capabilities.is_none() {
+            return;
+        }
+        let session = self.active_session();
+        let Some(cwd) = session
+            .and_then(|session| session.cwd.as_deref())
+            .filter(|cwd| !cwd.is_empty())
+            .or_else(|| self.session_dir())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let session = session
+            .filter(|session| {
+                session.opened && session.read_only.is_none() && session.external_agent.is_none()
+            })
+            .map(|session| session.id.clone());
+        if let Some(held) = &self.attachment {
+            if held.cwd == cwd && held.session == session {
+                return;
+            }
+            if held.cwd != cwd || held.session.is_some() {
+                self.leave_packages();
+            }
+        }
+        let request = self.client.ui_attach(&cwd, session.as_deref());
+        self.attachment = Some(Attachment {
+            request,
+            cwd,
+            session,
+        });
+    }
+
+    /// Dismisses every open dialog and forgets the commands behind them, so
+    /// what they still insert stays out of the next session's draft.
+    fn leave_packages(&mut self) {
+        self.package_runs.clear();
+        let open: Vec<RequestId> = self
+            .state()
+            .dialogs
+            .iter()
+            .map(|ask| ask.request_id.clone())
+            .collect();
+        for id in open {
+            self.client.reply_dialog(id, serde_json::Value::Null);
+        }
+    }
+
+    /// The commands of the attached packages, as the host offers them.
+    /// Empty until the packages of what is on screen arrived.
+    #[must_use]
+    pub fn package_commands(&self) -> &[UiCommand] {
+        let ui = self.state().plugin_ui.as_ref();
+        ui.filter(|ui| {
+            self.attachment
+                .as_ref()
+                .is_some_and(|held| held.request == ui.attach_id)
+        })
+        .map_or(&[], |ui| &ui.commands)
+    }
+
+    /// Runs the package command `name` with the argument line `args`. Its
+    /// text comes back as a note and what it inserts through
+    /// [`Store::take_inserted`].
+    pub fn run_package_command(&mut self, name: &str, args: &str) {
+        let Some(held) = &self.attachment else {
+            return;
+        };
+        let session = held.session.as_deref();
+        let request = self.client.ui_command(&held.cwd, name, args, session);
+        self.package_runs.insert(request);
+    }
+
+    /// The text package commands inserted since the last call.
+    pub fn take_inserted(&mut self) -> String {
+        std::mem::take(&mut self.inserted)
+    }
+
+    /// The package dialog to show: the oldest one open.
+    pub(crate) fn package_dialog(&self) -> Option<PackageDialog> {
+        self.state().dialogs.first().and_then(PackageDialog::read)
+    }
+
+    /// Answers the package dialog `id`, with null when the user dismissed
+    /// it. A dialog that was answered already takes no second answer.
+    pub(crate) fn answer_dialog(&mut self, id: RequestId, answer: serde_json::Value) {
+        self.client.reply_dialog(id, answer);
+    }
+
+    /// Dismisses the dialogs nobody can answer: one this client cannot
+    /// show, and one of a command the user left behind.
+    fn sort_dialogs(&mut self) {
+        if self.package_runs.is_empty() {
+            self.leave_packages();
+            return;
+        }
+        let unknown: Vec<RequestId> = self
+            .state()
+            .dialogs
+            .iter()
+            .filter(|ask| PackageDialog::read(ask).is_none())
+            .map(|ask| ask.request_id.clone())
+            .collect();
+        for id in unknown {
+            self.answer_dialog(id, serde_json::Value::Null);
+        }
+    }
+
+    /// Puts back the files the active session's last turn changed, or
+    /// takes back the last restore with `redo`. Reports whether a request
+    /// went out.
+    pub fn restore_files(&mut self, redo: bool, changed: ChangedFiles) -> bool {
+        if self.refuse_external() {
+            return false;
+        }
+        let Some(id) = self.active.clone() else {
+            return false;
+        };
+        let request = self.client.restore_files(&id, redo, changed);
+        self.restores.insert(request);
+        true
+    }
+
+    /// Says what a restore wrote, or which files keep it from writing.
+    fn settle_restore(
+        &mut self,
+        redo: bool,
+        asked: ChangedFiles,
+        files: &[String],
+        changed: &[String],
+    ) {
+        let command = if redo { "/redo" } else { "/restore" };
+        if asked == ChangedFiles::Ask && !changed.is_empty() {
+            self.note(
+                NoticeTone::Warn,
+                format!(
+                    "Nothing was written, because these files may hold other changes: {}. \
+                     `{command} overwrite` replaces them and `{command} keep` leaves them out.",
+                    listed(changed)
+                ),
+            );
+            return;
+        }
+        let written = if files.is_empty() {
+            "nothing".to_owned()
+        } else {
+            listed(files)
+        };
+        let mut text = format!("{command} put back {written}");
+        if !changed.is_empty() {
+            text = format!("{text}, and left {} alone", listed(changed));
+        }
+        self.note(NoticeTone::Info, text);
+    }
+
     /// Holds config option `id` at `value` for the session the welcome
     /// prompt opens. A later hold of the same option replaces it.
     pub fn hold_option(&mut self, id: &str, value: &str) {
@@ -733,6 +933,8 @@ impl Store {
             _ => None,
         };
         let changes = self.client.handle(frame);
+        let asked =
+            answered.is_some_and(|id| self.package_runs.remove(&id) || self.restores.remove(&id));
         let failure = failure.or_else(|| {
             changes.iter().find_map(|change| match change {
                 Change::Failed { request, error } if Some(*request) == answered => {
@@ -859,6 +1061,9 @@ impl Store {
                     }
                 }
                 Change::Failed { request, error } => {
+                    if asked {
+                        self.note(NoticeTone::Error, error.message.clone());
+                    }
                     if self.options_request == Some(*request) {
                         self.options_request = None;
                         self.options_error = Some(error.message.clone());
@@ -893,6 +1098,32 @@ impl Store {
                         self.fs_reading = None;
                     }
                 }
+                Change::UiNotices { notices } => {
+                    for notice in notices {
+                        self.note(notice.tone, notice.text.clone());
+                    }
+                }
+                Change::UiOutput { output, .. } => {
+                    let tone = if output.is_error {
+                        NoticeTone::Error
+                    } else {
+                        NoticeTone::Info
+                    };
+                    if !output.text.is_empty() {
+                        self.note(tone, output.text.clone());
+                    }
+                    if asked {
+                        self.inserted.push_str(&output.insert);
+                    }
+                }
+                Change::Dialog => self.sort_dialogs(),
+                Change::Restored {
+                    redo,
+                    asked,
+                    files,
+                    changed,
+                    ..
+                } => self.settle_restore(*redo, *asked, files, changed),
                 Change::Folders { request, result } => {
                     self.folders.insert(*request, Some(Ok(result.clone())));
                 }
@@ -1095,6 +1326,11 @@ impl Store {
                 NoticeTone::Warn,
                 "The link closed; the run in flight was lost with it.".to_owned(),
             ));
+        }
+        if !state.is_connected() {
+            self.leave_packages();
+            self.attachment = None;
+            self.restores.clear();
         }
         self.connect = state;
     }

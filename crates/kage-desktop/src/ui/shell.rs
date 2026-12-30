@@ -216,6 +216,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
     let find_current = state.find_current.clone();
     let legacy_find = state.find_open.clone();
 
+    let package_dialog = state.package_dialog.clone();
     let picker_open = state.picker_open.clone();
     let picker_focus = state.composer_focus.clone();
     let esc_armed = state.esc_armed.clone();
@@ -234,6 +235,7 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
                 || state.goal_dialog_open.get()
                 || state.swarm_dialog_open.get()
                 || state.rewind_dialog_open.get()
+                || state.package_dialog.read(Option::is_some)
                 || state.folder_browser_open.get()
                 || state.welcome_project_open.get()
         }
@@ -246,6 +248,9 @@ pub fn shell(state: &Rc<AppState>) -> impl IntoElement + use<> {
         let escape = event.key == Key::Escape && event.modifiers == Default::default();
         if escape && event.repeat {
             return Handled::Yes;
+        }
+        if package_dialog.read(Option::is_some) {
+            return Handled::No;
         }
         if escape && picker_open.get().is_some() {
             picker_open.set(None);

@@ -250,7 +250,8 @@ fn composer_state_hints_and_builtins_follow_the_reference() {
 #[test]
 fn slash_and_mention_menus_narrow_and_pick() {
     use kage_desktop::ui::composer::{
-        MenuPick, mention_rows, picked_text, slash_rows, suggest_for,
+        CommandOrigin, MenuPick, SlashCommand, mention_rows, picked_text, slash_commands,
+        slash_rows, suggest_for,
     };
     assert_eq!(
         suggest_for("/pl"),
@@ -268,16 +269,18 @@ fn slash_and_mention_menus_narrow_and_pick() {
     );
     assert_eq!(suggest_for("mail me@x"), None);
 
-    let agent = vec![serde_json::json!({
-        "name": "compact",
-        "description": "Compact the context",
-    })];
-    let rows = slash_rows(&agent, "");
-    assert_eq!(rows.len(), 5);
+    let mut commands = slash_commands(&kage_desktop::store::Store::empty());
+    commands.push(SlashCommand {
+        name: "compact".to_owned(),
+        detail: "Compact the context".to_owned(),
+        origin: CommandOrigin::Agent,
+    });
+    let rows = slash_rows(&commands, "");
+    assert_eq!(rows.len(), 7);
     assert_eq!(rows[0].title, "/swarm");
-    assert_eq!(rows[4].title, "/compact");
-    assert_eq!(rows[4].badge, Some("agent"));
-    let narrowed = slash_rows(&agent, "compa");
+    assert_eq!(rows[6].title, "/compact");
+    assert_eq!(rows[6].badge, Some("agent"));
+    let narrowed = slash_rows(&commands, "compa");
     assert_eq!(narrowed.len(), 1);
     assert_eq!(narrowed[0].title, "/compact");
 

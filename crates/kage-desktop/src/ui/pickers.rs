@@ -28,6 +28,7 @@ use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_FAINT, KAGE_FILL, KAGE_GHOST, KAGE_INK_STRONG,
     KAGE_MENU, KAGE_MUTED, KAGE_RAISED, KAGE_SUBTLE, KAGE_WARN,
 };
+use crate::package_dialog::SelectChoice;
 
 /// The name of the plus menu, as [`AppState::picker_open`] stores it.
 pub const PICKER_PLUS: &str = "plus";
@@ -559,7 +560,7 @@ fn icon_circle(name: &'static str, tint: ColorToken, side: f32) -> Element<Panel
 /// The surface every popover draws on: a hairline-bordered card of
 /// `fill`, like the egui picker card. The padding is the caller's, so
 /// the mode card can sit flush on its border as the reference does.
-fn card(fill: ColorToken, width: f32, accessible: &'static str) -> Element<Panel> {
+fn card(fill: ColorToken, width: f32, accessible: impl Into<Value<String>>) -> Element<Panel> {
     panel()
         .column()
         .width(px(width))
@@ -1588,6 +1589,166 @@ pub fn model_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoElem
                 .child(think_row)
                 .child(label(CACHE_NOTE).text_size(11.0).text_color(KAGE_FAINT))
                 .child(manage),
+        )
+}
+
+/// The rows of `choices` whose label or detail match `query`, each with its
+/// place among the matches and its place in `choices`.
+fn matching_choices(choices: &[SelectChoice], query: &str) -> Vec<(usize, usize, SelectChoice)> {
+    let needle = picker_query(query);
+    choices
+        .iter()
+        .enumerate()
+        .filter(|(_, choice)| {
+            choice.label.to_lowercase().contains(&needle)
+                || choice.detail.to_lowercase().contains(&needle)
+        })
+        .enumerate()
+        .map(|(position, (index, choice))| (position, index, choice.clone()))
+        .collect()
+}
+
+/// The card of a package's select dialog: the title over a search field and
+/// the matching rows. Picking one hands its value to `answer`.
+pub(super) fn choice_picker(
+    title: &str,
+    choices: Vec<SelectChoice>,
+    answer: impl Fn(serde_json::Value) + Clone + 'static,
+) -> Element<Panel> {
+    provide_text_style(TextStyle {
+        size: 13.0,
+        ..current_text_style()
+    });
+    let query = RwSignal::new(String::new());
+    let highlighted = RwSignal::new(0usize);
+    let matches = {
+        let query = query.clone();
+        move || matching_choices(&choices, &query.get())
+    };
+    let reset_query = query.clone();
+    let reset_highlight = highlighted.clone();
+    RenderEffect::new(move || {
+        let _ = reset_query.get();
+        reset_highlight.set(0);
+    });
+
+    let on_key = {
+        let matches = matches.clone();
+        let highlighted = highlighted.clone();
+        let answer = answer.clone();
+        move |event: &KeyEvent| {
+            if !event.pressed {
+                return Handled::No;
+            }
+            let delta = match event.key {
+                Key::ArrowUp => -1,
+                Key::ArrowDown => 1,
+                Key::Enter => {
+                    if !event.repeat
+                        && let Some((_, _, choice)) = matches().get(highlighted.get())
+                    {
+                        answer(choice.value.clone());
+                    }
+                    return Handled::Yes;
+                }
+                _ => return Handled::No,
+            };
+            highlighted.set(step_highlight(highlighted.get(), matches().len(), delta));
+            Handled::Yes
+        }
+    };
+
+    let empty = {
+        let matches = matches.clone();
+        show(
+            move || matches().is_empty(),
+            || {
+                label("Nothing matches")
+                    .text_size(13.0)
+                    .text_color(KAGE_FAINT)
+                    .padding(px(14.0))
+            },
+        )
+    };
+    let list = for_each(
+        matches,
+        |(position, index, _)| (*position, *index),
+        move |(position, _, choice)| {
+            let SelectChoice {
+                label: name,
+                detail,
+                value,
+            } = choice;
+            let answer = answer.clone();
+            let row_fill = highlighted.clone();
+            let row_reveal = highlighted.clone();
+            let height = if detail.is_empty() { 35.0 } else { 47.5 };
+            let mut text = column()
+                .grow(1.0)
+                .min_width(px(0.0))
+                .child(label(name.clone()).text_size(13.0).max_lines(Some(1)));
+            if !detail.is_empty() {
+                text = text.child(
+                    label(detail)
+                        .text_size(12.0)
+                        .text_color(ColorToken::TEXT_MUTED)
+                        .max_lines(Some(1)),
+                );
+            }
+            row()
+                .width(pct(100.0))
+                .height(px(height))
+                .align_items(Align::Center)
+                .padding_xy(Size {
+                    width: ROW_PAD,
+                    height: 0.0,
+                })
+                .corner_radius(ROW_RADIUS)
+                .background(move || picker_row_fill(row_fill.get() == position))
+                .hover(|style| style.background(ColorToken::SURFACE_HOVER))
+                .reveal(move || {
+                    (row_reveal.get() == position).then(|| Rect::new(0.0, 0.0, 1.0, height))
+                })
+                .role(Role::Button)
+                .accessible_label(name)
+                .child(text)
+                .cursor(Cursor::Pointer)
+                .on_press(move || answer(value.clone()))
+        },
+    )
+    .column()
+    .width(pct(100.0));
+
+    card(KAGE_BG, MODE_W, title.to_owned())
+        .max_width(pct(94.0))
+        .child(
+            label(title.to_owned())
+                .text_size(13.0)
+                .weight(FontWeight::SEMI_BOLD)
+                .text_color(KAGE_INK_STRONG)
+                .padding_edges(smudge::core::style::Edges {
+                    top: 12.0,
+                    right: 14.0,
+                    bottom: 2.0,
+                    left: 14.0,
+                }),
+        )
+        .child(search_field_with_tail(
+            query,
+            "Search...",
+            keycap("Esc"),
+            on_key,
+        ))
+        .child(separator().background(KAGE_SUBTLE))
+        .child(
+            scroll(
+                column()
+                    .width(pct(100.0))
+                    .padding(px(LIST_PAD))
+                    .child(list)
+                    .child(empty),
+            )
+            .max_height(px(PICKER_LIST_H)),
         )
 }
 

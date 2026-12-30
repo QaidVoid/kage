@@ -111,6 +111,10 @@ says why, and `kage doctor` reports it too.
 | `guard` | `Str -> Option<GuardEffect>` | before a session switches or forks |
 | `on_finish` | `Int -> List<StatusEffect>` | when a run ends, with the number of runs so far |
 
+Commands, dialogs and notifications work in the terminal UI and in the
+[desktop and web client](/guide/desktop#slash-commands). Key bindings,
+completions, slots and highlight styles apply to the terminal UI only.
+
 When two packages bind the same key, the later one in name order wins.
 Your own `keybindings` win over the
 keys of every package.
@@ -246,7 +250,7 @@ fn named(state: Str, answer: Option<Str>) -> List<CommandEffect> = match answer 
 | `edit(title, text)` | a text editor | the text |
 
 The answer is `none` when the user dismisses the dialog, says no, or uses
-a client that has no dialogs. `state` is text of your own that `next`
+a client that has no dialogs, such as an editor. `state` is text of your own that `next`
 receives first, so several dialogs can build on each other. The effects
 after `ask` wait until `next` and its dialogs are done. One command can
 open at most 100 dialogs.

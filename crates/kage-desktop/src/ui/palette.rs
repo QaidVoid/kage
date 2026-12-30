@@ -1,4 +1,4 @@
-//! The command palette over the shell's actions, the agent's commands and
+//! The command palette over the shell's actions, the slash commands and
 //! the session directory.
 //!
 //! The pure helpers here name the rows, narrow them by a query and step the
@@ -25,6 +25,7 @@ use smudge::prelude::*;
 
 use super::brand;
 use super::bridge::{AppState, PaletteAction, PaletteCommand, palette_commands};
+use super::composer::{CommandOrigin, SlashCommand, slash_commands};
 use crate::store::Store;
 
 /// The width of the palette card.
@@ -59,7 +60,7 @@ pub const FOOTER_HINTS: [(&str, &str); 3] = [
     ("Enter", "run"),
     ("Esc", "close"),
 ];
-/// The kind word an agent command row carries.
+/// The kind word a slash command row carries.
 pub const COMMAND_BADGE: &str = "command";
 /// The kind word a session row the connection holds open carries.
 pub const SESSION_BADGE: &str = "session";
@@ -76,17 +77,18 @@ pub fn footer_text() -> String {
         .join("  ")
 }
 
-/// One row the palette lists: an app command, an agent command or a
+/// One row the palette lists: an app command, a slash command or a
 /// session to follow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteRow {
     /// An app command.
     Command(PaletteCommand),
-    /// An agent command, run by seeding the composer with `/<name> `.
-    AgentCommand {
+    /// A package's or the agent's command, run by seeding the composer
+    /// with `/<name> `.
+    Slash {
         /// The command name, without the leading slash.
         name: String,
-        /// What the agent described the command as.
+        /// What the command does.
         description: String,
     },
     /// A session row: its id, the text shown for it and whether the
@@ -104,7 +106,7 @@ impl PaletteRow {
     pub fn label(&self) -> String {
         match self {
             Self::Command(command) => command.label.to_owned(),
-            Self::AgentCommand { name, .. } => format!("/{name}"),
+            Self::Slash { name, .. } => format!("/{name}"),
             Self::Session { label, .. } => label.clone(),
         }
     }
@@ -114,7 +116,7 @@ impl PaletteRow {
     pub fn keys(&self) -> Option<&'static str> {
         match self {
             Self::Command(command) => command.keys,
-            Self::AgentCommand { .. } | Self::Session { .. } => None,
+            Self::Slash { .. } | Self::Session { .. } => None,
         }
     }
 
@@ -124,7 +126,7 @@ impl PaletteRow {
     pub fn badge(&self) -> Option<&'static str> {
         match self {
             Self::Command(_) => None,
-            Self::AgentCommand { .. } => Some(COMMAND_BADGE),
+            Self::Slash { .. } => Some(COMMAND_BADGE),
             Self::Session { open: true, .. } => Some(SESSION_BADGE),
             Self::Session { open: false, .. } => Some(RECORDED_BADGE),
         }
@@ -135,7 +137,7 @@ impl PaletteRow {
     pub fn detail(&self) -> String {
         match self {
             Self::Command(_) => String::new(),
-            Self::AgentCommand { description, .. } => description.clone(),
+            Self::Slash { description, .. } => description.clone(),
             Self::Session { id, .. } => id.clone(),
         }
     }
@@ -156,7 +158,7 @@ impl PaletteRow {
                 PaletteAction::Settings => "settings",
                 PaletteAction::Theme => "moon",
             },
-            Self::AgentCommand { .. } => "slash",
+            Self::Slash { .. } => "slash",
             Self::Session { .. } => "message-square",
         }
     }
@@ -166,7 +168,7 @@ impl PaletteRow {
     fn key(&self) -> String {
         match self {
             Self::Command(command) => format!("command:{}", command.label),
-            Self::AgentCommand { name, .. } => format!("agent:{name}"),
+            Self::Slash { name, .. } => format!("agent:{name}"),
             Self::Session { id, .. } => format!("session:{id}"),
         }
     }
@@ -190,12 +192,12 @@ impl PaletteItem {
 }
 
 /// The rows for the palette's state, in display order: the app commands,
-/// the agent's commands, then the sessions whose label or id matches
+/// the slash commands, then the sessions whose label or id matches
 /// `query`.
 #[must_use]
 pub fn palette_rows(
     commands: &[PaletteCommand],
-    agent_commands: &[serde_json::Value],
+    slash_commands: &[SlashCommand],
     sessions: &[(String, String, bool)],
     query: &str,
 ) -> Vec<PaletteRow> {
@@ -206,21 +208,13 @@ pub fn palette_rows(
         .cloned()
         .map(PaletteRow::Command)
         .collect();
-    for command in agent_commands {
-        let Some(name) = command.get("name").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let description = command
-            .get("description")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        if needle.is_empty()
-            || name.to_lowercase().contains(&needle)
-            || description.to_lowercase().contains(&needle)
+    for command in slash_commands {
+        if command.name.to_lowercase().contains(&needle)
+            || command.detail.to_lowercase().contains(&needle)
         {
-            rows.push(PaletteRow::AgentCommand {
-                name: name.to_owned(),
-                description: description.to_owned(),
+            rows.push(PaletteRow::Slash {
+                name: command.name.clone(),
+                description: command.detail.clone(),
             });
         }
     }
@@ -357,7 +351,7 @@ fn run_row(state: &Rc<AppState>, row: &PaletteRow, session_rows: &[(String, Stri
                 state.open_settings();
             }
         },
-        PaletteRow::AgentCommand { name, .. } => {
+        PaletteRow::Slash { name, .. } => {
             state.composer_text.set(smudge::text::TextDocument::from(
                 format!("/{name} ").as_str(),
             ));
@@ -533,10 +527,10 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
         let query = app.palette_query.clone();
         let highlight = app.palette_highlight.clone();
 
-        let (commands, agent_commands, sessions) = {
+        let (commands, offered, sessions) = {
             let store = app.store.borrow();
             let active = store.active_session();
-            let commands = palette_commands(
+            let mut commands = palette_commands(
                 active.is_some(),
                 store.plan_on(),
                 active.is_some_and(|session| {
@@ -546,20 +540,26 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                         .any(|option| option.id == "swarm" && option.current_value == "on")
                 }),
             );
-            let agent_commands = store.composer_commands().to_vec();
+            let mut offered = slash_commands(&store);
+            offered.retain(|command| command.origin != CommandOrigin::Builtin);
+            commands.retain(|command| {
+                !offered
+                    .iter()
+                    .any(|slash| Some(slash.name.as_str()) == command.action.slash_name())
+            });
             let sessions = session_rows(&store);
-            (commands, agent_commands, sessions)
+            (commands, offered, sessions)
         };
 
         let list = for_each(
             {
                 let query = query.clone();
                 let commands = commands.clone();
-                let agents = agent_commands.clone();
+                let slashes = offered.clone();
                 let sessions = sessions.clone();
                 move || {
                     let typed = query.get();
-                    let rows = palette_rows(&commands, &agents, &sessions, &typed);
+                    let rows = palette_rows(&commands, &slashes, &sessions, &typed);
                     let session_start = rows
                         .iter()
                         .position(|row| matches!(row, PaletteRow::Session { .. }));
@@ -612,10 +612,10 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
         let empty = {
             let query = query.clone();
             let commands = commands.clone();
-            let agents = agent_commands.clone();
+            let slashes = offered.clone();
             let sessions = sessions.clone();
             show(
-                move || palette_rows(&commands, &agents, &sessions, &query.get()).is_empty(),
+                move || palette_rows(&commands, &slashes, &sessions, &query.get()).is_empty(),
                 || {
                     label(EMPTY_TEXT)
                         .text_size(13.0)
@@ -630,7 +630,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
             let highlight = highlight.clone();
             let app = Rc::clone(&app);
             let key_commands = commands.clone();
-            let key_agents = agent_commands.clone();
+            let key_slashes = offered.clone();
             let key_sessions = sessions.clone();
             let key_query = query.clone();
             move |event: &KeyEvent| {
@@ -647,7 +647,7 @@ pub fn palette(state: &Rc<AppState>) -> impl IntoElement {
                     highlight.set(0);
                 }
                 let rows =
-                    palette_rows(&key_commands, &key_agents, &key_sessions, &key_query.get());
+                    palette_rows(&key_commands, &key_slashes, &key_sessions, &key_query.get());
                 match event.key {
                     Key::ArrowUp => {
                         highlight.set(step_highlight(highlight.get(), rows.len(), -1));

@@ -6,6 +6,7 @@ use kage_desktop::store::Store;
 use kage_desktop::ui::bridge::{
     AppState, PaletteAction, command_for_shortcut, palette_commands, shortcut_for_event,
 };
+use kage_desktop::ui::composer::{CommandOrigin, SlashCommand};
 use kage_desktop::ui::palette::palette;
 use kage_desktop::ui::palette::{
     COMMANDS_TITLE, FOOTER_HINTS, PaletteRow, RECENT_TITLE, SEARCH_PLACEHOLDER, SESSIONS_TITLE,
@@ -281,10 +282,11 @@ fn the_palette_mounts_and_narrows_a_query_in_a_headless_frame() {
 #[test]
 fn agent_commands_join_before_sessions_and_rows_carry_their_kind() {
     let commands = palette_commands(false, false, false);
-    let agents = vec![serde_json::json!({
-        "name": "compact",
-        "description": "Compact the context",
-    })];
+    let agents = vec![SlashCommand {
+        name: "compact".to_owned(),
+        detail: "Compact the context".to_owned(),
+        origin: CommandOrigin::Agent,
+    }];
     let sessions = vec![
         ("s1".to_owned(), "Fix the null dereference".to_owned(), true),
         ("s9".to_owned(), "Old recording".to_owned(), false),

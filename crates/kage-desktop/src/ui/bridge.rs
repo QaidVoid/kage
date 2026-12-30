@@ -21,6 +21,7 @@ use smudge::widgets::{Toast, Toasts};
 use kage_client::TranscriptItem;
 
 use crate::gate::Report;
+use crate::package_dialog::PackageDialog;
 use crate::store::{FoldersRead, Store};
 use crate::transport::{Event, State, Transport};
 use crate::ui::detail::DetailState;
@@ -274,6 +275,8 @@ pub struct AppState {
     pub rewind_dialog_open: RwSignal<bool>,
     /// The transcript item index the rewind confirmation asks about.
     pub rewind_index: RwSignal<usize>,
+    /// The dialog of a package command that shows, if any.
+    pub(super) package_dialog: RwSignal<Option<PackageDialog>>,
     /// Whether the context gauge popover shows.
     pub gauge_open: RwSignal<bool>,
     /// Whether the settings dialog shows.
@@ -449,6 +452,7 @@ impl AppState {
             swarm_dialog_open: RwSignal::new(false),
             rewind_dialog_open: RwSignal::new(false),
             rewind_index: RwSignal::new(0),
+            package_dialog: RwSignal::new(None),
             gauge_open: RwSignal::new(false),
             settings_open: RwSignal::new(false),
             palette_open: RwSignal::new(false),
@@ -525,6 +529,14 @@ impl AppState {
         }
         self.refresh_all();
         self.engine_tick.update(|tick| *tick = tick.wrapping_add(1));
+    }
+
+    /// Runs the pump's work for packages: attaching to those of what is on
+    /// screen, then showing what they ask and insert. Lets a headless test
+    /// drive them without a transport.
+    pub fn pump_packages(&self) {
+        self.store.borrow_mut().follow_packages();
+        show_packages(&self.store, &self.package_dialog, &self.composer_text);
     }
 
     /// Reads the titles of the store's sessions, oldest first.
@@ -903,6 +915,30 @@ fn mcp_status_label(status: &kage_client::wire::McpServerStatus) -> String {
     .to_owned()
 }
 
+/// Shows the package dialog that is open in `store` as `shown`, and appends
+/// what package commands inserted to `draft`. The pump calls this after
+/// every change to the store.
+pub(super) fn show_packages(
+    store: &StoreCell,
+    shown: &RwSignal<Option<PackageDialog>>,
+    draft: &RwSignal<smudge::text::TextDocument>,
+) {
+    let dialog = store.borrow().package_dialog();
+    if shown.read(|shown| *shown != dialog) {
+        shown.set(dialog);
+    }
+    let inserted = store.inner.borrow_mut().take_inserted();
+    if inserted.is_empty() {
+        return;
+    }
+    let mut text = draft.read(ToString::to_string);
+    if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+        text.push(' ');
+    }
+    text.push_str(&inserted);
+    draft.set(smudge::text::TextDocument::from(text));
+}
+
 /// Mirrors one event into the client store.
 ///
 /// This is the store half of [`AppState::apply_event`], kept as a free
@@ -1047,6 +1083,21 @@ pub enum PaletteAction {
     Settings,
     /// Open the theme cards.
     Theme,
+}
+
+impl PaletteAction {
+    /// The built-in slash command that does the same, which a package's
+    /// override replaces along with this action.
+    #[must_use]
+    pub fn slash_name(self) -> Option<&'static str> {
+        match self {
+            Self::NewSession => Some("new"),
+            Self::Swarm => Some("swarm"),
+            Self::Plan => Some("plan"),
+            Self::Goal => Some("goal"),
+            _ => None,
+        }
+    }
 }
 
 /// One command palette action row: what runs, its text and its shortcut.

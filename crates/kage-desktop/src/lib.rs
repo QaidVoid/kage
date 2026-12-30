@@ -16,6 +16,7 @@ mod external;
 pub mod frame_times;
 pub mod gate;
 mod modes;
+mod package_dialog;
 pub mod prefs;
 pub mod store;
 pub mod theme;

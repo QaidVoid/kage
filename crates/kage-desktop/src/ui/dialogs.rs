@@ -1,7 +1,7 @@
-//! The shell's three modal dialogs in smudge: setting a goal, confirming
-//! swarm mode and rewinding a session.
+//! The shell's modal dialogs in smudge: setting a goal, confirming swarm
+//! mode, rewinding a session and what package commands ask.
 //!
-//! Each dialog reads one `RwSignal<bool>` from [`AppState`] and writes the
+//! Each of the shell's own dialogs reads one `RwSignal<bool>` from [`AppState`] and writes the
 //! store inside its action handler. Smudge's `modal` owns the backdrop, the
 //! focus trap and Escape, so closing a dialog is just writing `false` to its
 //! signal. The bodies and the labels are pure helpers, so a headless test can
@@ -15,13 +15,16 @@ use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
+use smudge::text::text_area;
 
 use super::bridge::AppState;
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_SOFT, KAGE_BG, KAGE_DONE, KAGE_DONE_SOFT, KAGE_FAINT, KAGE_FILL,
     KAGE_INK_STRONG, KAGE_MUTED, KAGE_SUBTLE, KAGE_SURFACE, KAGE_WARN, KAGE_WARN_SOFT,
 };
+use super::pickers::choice_picker;
 use super::workbench::{ChangeEntry, change_entries};
+use crate::package_dialog::{DialogBody, PackageDialog};
 
 /// The goal dialog's card width.
 pub const GOAL_W: f32 = 480.0;
@@ -255,7 +258,8 @@ fn foot_button(label_text: String, primary: bool, on_press: impl Fn() + 'static)
     press.cursor(Cursor::Pointer).on_press(on_press)
 }
 
-fn card(width: f32, title: &'static str, badge: Element<Panel>) -> Element<Panel> {
+fn card(width: f32, title: impl Into<String>, badge: Element<Panel>) -> Element<Panel> {
+    let title = title.into();
     column()
         .width(px(width))
         .max_width(pct(94.0))
@@ -271,7 +275,7 @@ fn card(width: f32, title: &'static str, badge: Element<Panel>) -> Element<Panel
         .border(1.0)
         .border_color(ColorToken::BORDER)
         .corner_radius(12.0)
-        .accessible_label(title)
+        .accessible_label(title.clone())
         .child(
             row()
                 .gap(Size {
@@ -612,7 +616,7 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
         box_col = box_col
             .child(label(FILES_NOTE).text_size(12.0).text_color(KAGE_MUTED))
             .child(
-                label("restoring them stays with the TUI rewind plugin")
+                label("/restore puts back the files the last turn changed")
                     .text_size(12.0)
                     .text_color(KAGE_FAINT),
             );
@@ -718,11 +722,161 @@ pub fn rewind_dialog(state: &AppState) -> impl IntoElement {
     })
 }
 
-/// All three dialogs, mounted as one layer over the shell.
+/// The width of a package dialog's card.
+const PACKAGE_W: f32 = 480.0;
+/// The height of the text field in a package's editor dialog.
+const PACKAGE_EDITOR_H: f32 = 260.0;
+
+/// The dialog of a package command, one at a time. Closing it without an
+/// answer dismisses it.
+fn package_dialog(state: &AppState) -> impl IntoElement + use<> {
+    let shown = state.package_dialog.clone();
+    let store = Rc::clone(&state.store);
+    for_each(
+        move || shown.get().into_iter().collect::<Vec<_>>(),
+        |dialog: &PackageDialog| dialog.id.clone(),
+        move |dialog| {
+            let answer = {
+                let store = Rc::clone(&store);
+                let id = dialog.id.clone();
+                move |answer: serde_json::Value| {
+                    store.borrow_mut().answer_dialog(id.clone(), answer);
+                }
+            };
+            let open = RwSignal::new(true);
+            let closed = open.clone();
+            let dismiss = answer.clone();
+            RenderEffect::new(move || {
+                if !closed.get() {
+                    dismiss(serde_json::Value::Null);
+                }
+            });
+            modal(open, move || package_card(&dialog, answer.clone()))
+        },
+    )
+}
+
+/// The card `dialog` shows, which hands what the user chose to `answer`.
+fn package_card(
+    dialog: &PackageDialog,
+    answer: impl Fn(serde_json::Value) + Clone + 'static,
+) -> Element<Panel> {
+    provide_text_style(TextStyle {
+        size: 13.0,
+        ..current_text_style()
+    });
+    let title = dialog.title.as_str();
+    let badge = |icon| dialog_badge(icon, KAGE_ACCENT, KAGE_ACCENT_SOFT);
+    let buttons = |cancel: Element<Panel>, accept: Element<Panel>| {
+        row()
+            .shrink(0.0)
+            .justify_content(Justify::End)
+            .gap(Size {
+                width: 8.0,
+                height: 0.0,
+            })
+            .padding_edges(Edges {
+                top: FOOT_GAP,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .child(cancel)
+            .child(accept)
+    };
+    let dismiss = {
+        let answer = answer.clone();
+        move || answer(serde_json::Value::Null)
+    };
+    match &dialog.body {
+        DialogBody::Select(choices) => choice_picker(title, choices.clone(), answer),
+        DialogBody::Confirm { message } => {
+            let refuse = answer.clone();
+            card(PACKAGE_W, title, badge("info"))
+                .max_height(pct(92.0))
+                .child(
+                    scroll(
+                        label(message.clone())
+                            .text_size(13.0)
+                            .text_color(KAGE_MUTED),
+                    )
+                    .min_height(px(0.0)),
+                )
+                .child(buttons(
+                    foot_button("No".to_owned(), false, move || refuse(false.into())),
+                    foot_button("Yes".to_owned(), true, move || answer(true.into())),
+                ))
+        }
+        DialogBody::Input { placeholder } => {
+            let text = RwSignal::new(String::new());
+            let accept = {
+                let text = text.clone();
+                move || answer(text.get().into())
+            };
+            let enter = accept.clone();
+            card(PACKAGE_W, title, badge("pen-line"))
+                .child(
+                    text_input(text)
+                        .placeholder(placeholder.clone())
+                        .padding_xy(Size {
+                            width: 6.0,
+                            height: 5.0,
+                        })
+                        .on_key_first(move |event| {
+                            if event.pressed && !event.repeat && event.key == Key::Enter {
+                                enter();
+                                return Handled::Yes;
+                            }
+                            Handled::No
+                        }),
+                )
+                .child(buttons(
+                    foot_button("Cancel".to_owned(), false, dismiss),
+                    foot_button("OK".to_owned(), true, accept),
+                ))
+        }
+        DialogBody::Editor { text } => {
+            let text = RwSignal::new(text.clone());
+            let accept = {
+                let text = text.clone();
+                move || answer(text.get().into())
+            };
+            let enter = accept.clone();
+            card(PACKAGE_W, title, badge("pen-line"))
+                .child(
+                    text_area(text)
+                        .height(px(PACKAGE_EDITOR_H))
+                        .padding_xy(Size {
+                            width: 6.0,
+                            height: 5.0,
+                        })
+                        .on_key_first(move |event| {
+                            let modifiers = event.modifiers;
+                            if event.pressed
+                                && !event.repeat
+                                && event.key == Key::Enter
+                                && (modifiers.control || modifiers.meta)
+                            {
+                                enter();
+                                return Handled::Yes;
+                            }
+                            Handled::No
+                        }),
+                )
+                .child(buttons(
+                    foot_button("Cancel".to_owned(), false, dismiss),
+                    foot_button("Save".to_owned(), true, accept),
+                ))
+        }
+    }
+}
+
+/// Every dialog, mounted as one layer over the shell.
 #[must_use]
 pub fn dialogs(state: &AppState) -> impl IntoElement {
     column()
         .child(goal_dialog(state))
         .child(swarm_dialog(state))
         .child(rewind_dialog(state))
+        .child(package_dialog(state))
 }

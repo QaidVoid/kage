@@ -30,6 +30,34 @@ then, it shows that run as it streams and loads the rest once it ends.
 A session with an external agent keeps its transcript, since kage has
 no record to load it from.
 
+## slash commands
+
+Typing `/` in the composer lists the commands. The client has these of
+its own:
+
+| Command | What it does |
+| --- | --- |
+| `/swarm on`, `/swarm off`, `/swarm <task>` | Turns swarm mode on or off, or runs one task as a swarm |
+| `/plan on`, `/plan off` | Turns plan mode on or off |
+| `/goal <text>`, `/goal clear` | Sets or clears the session's goal |
+| `/new` | Opens the new session screen |
+| `/restore`, `/redo` | [Restores files](/guide/commands#restoring-files) and takes the last restore back. Both take `keep` or `overwrite` for files that changed since. |
+
+The commands of your [packages](/plugins/) follow, marked `package`, and
+then the agent's. The command palette (Ctrl+K) lists both too. A package
+command that shares a name with one of the client's is offered under its
+other names, unless the package replaces that command.
+
+What a package command shows and the notifications of packages appear as
+toasts, and what it inserts goes to the end of your draft. Its dialogs
+open one at a time over the window. Enter accepts a list or a one-line
+input, Ctrl+Enter saves an editor, and Esc dismisses any of them.
+Switching to another session or project, or losing the connection,
+dismisses them as well.
+
+The key bindings, completions, slots and highlight styles of packages
+apply to the terminal UI only.
+
 ## settings
 
 Settings opens from the gear at the bottom of the sidebar. Its pages:
@@ -118,8 +146,8 @@ between turns. See
 [external sessions](/editors/acp-client#external-sessions). The toolbar
 shows the agent's name where the model picker was. Prompts, cancelling
 and permission answers work as usual. Changing the model or mode, forking,
-renaming, compacting, exporting, browsing files and swarms are refused
-with a notice, because the agent owns them. Pressing Ctrl+Enter sends a
+renaming, compacting, exporting, browsing files, restoring files and
+swarms are refused with a notice, because the agent owns them. Pressing Ctrl+Enter sends a
 plain prompt, as external agents cannot be steered.
 
 ## where preferences live

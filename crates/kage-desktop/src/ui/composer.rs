@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kage_client::wire::NoticeTone;
+use kage_client::wire::{ChangedFiles, NoticeTone, UiCommand};
 use kage_client::{Session, TranscriptItem};
 use smudge::core::element::{Layer, Placement, Value};
 use smudge::core::input::{Handled, Key};
@@ -35,6 +35,7 @@ use super::pickers::{
     PICKER_MODE, PICKER_MODEL, PICKER_PLUS, PickerState, mode_picker, model_picker, plus_picker,
     toggle_picker,
 };
+use crate::store::Store;
 
 /// The text the composer shows while it is empty.
 pub const COMPOSER_PLACEHOLDER: &str = "Ask kage anything, @ to mention, / for commands";
@@ -268,6 +269,15 @@ fn hint_word(text: &'static str, tone: ColorToken) -> Element<Panel> {
         .child(label(text).text_size(11.0).text_color(tone))
 }
 
+/// The slash command line `text` holds, as its name and arguments.
+fn slash_line(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim_start().strip_prefix('/')?;
+    Some(match rest.split_once(char::is_whitespace) {
+        Some((name, args)) => (name, args.trim()),
+        None => (rest, ""),
+    })
+}
+
 /// The built-in slash command `text` names, as its name and arguments.
 ///
 /// A command with no arguments is a command with empty arguments, so a
@@ -275,23 +285,123 @@ fn hint_word(text: &'static str, tone: ColorToken) -> Element<Panel> {
 /// the agent.
 #[must_use]
 pub fn builtin_command(text: &str) -> Option<(&str, &str)> {
-    const BUILTINS: [&str; 4] = ["swarm", "plan", "goal", "new"];
-    let rest = text.trim_start().strip_prefix('/')?;
-    let (name, args) = match rest.split_once(char::is_whitespace) {
-        Some((name, args)) => (name, args.trim()),
-        None => (rest, ""),
-    };
-    BUILTINS.contains(&name).then_some((name, args))
+    slash_line(text).filter(|(name, _)| is_builtin(name))
 }
 
 /// The built-in slash commands, as name and argument hint, ahead of the
-/// agent's own in the menu.
-pub const BUILTIN_ROWS: [(&str, &str); 4] = [
+/// packages' and the agent's own in the menu.
+pub const BUILTIN_ROWS: [(&str, &str); 6] = [
     ("swarm", "on | off | <task>"),
     ("plan", "on | off"),
     ("goal", "<text> | clear"),
     ("new", ""),
+    ("restore", "keep | overwrite"),
+    ("redo", "keep | overwrite"),
 ];
+
+/// Whether `name` is a built-in slash command.
+fn is_builtin(name: &str) -> bool {
+    BUILTIN_ROWS.iter().any(|(builtin, _)| *builtin == name)
+}
+
+/// Whether the built-in `name` runs in the session on screen. An external
+/// agent's session leaves out the file restores, which kage keeps only for
+/// its own sessions, so the agent can have commands of those names.
+fn runs_here(store: &Store, name: &str) -> bool {
+    let external = store.active_external_agent().is_some();
+    is_builtin(name) && !(external && matches!(name, "restore" | "redo"))
+}
+
+/// The commands of the attached packages under the names they run by here.
+/// One that shares a name with a built-in and does not override it goes by
+/// its other names, and one without any left is not offered.
+fn package_commands(store: &Store) -> Vec<UiCommand> {
+    let mut commands = store.package_commands().to_vec();
+    commands.retain_mut(|command| {
+        command.aliases.retain(|alias| !is_builtin(alias));
+        if command.overrides || !is_builtin(&command.name) {
+            return true;
+        }
+        let kept = !command.aliases.is_empty();
+        if kept {
+            command.name = command.aliases.remove(0);
+        }
+        kept
+    });
+    commands
+}
+
+/// The package command `text` runs, by the name the package gave it, and
+/// its arguments.
+fn package_command<'a>(store: &Store, text: &'a str) -> Option<(String, &'a str)> {
+    let (name, args) = slash_line(text)?;
+    package_commands(store)
+        .into_iter()
+        .find(|command| command.name == name || command.aliases.iter().any(|alias| alias == name))
+        .map(|command| (command.name, args))
+}
+
+/// Where an offered slash command comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandOrigin {
+    /// This client runs it.
+    Builtin,
+    /// A package of the project runs it.
+    Package,
+    /// The agent takes it as a prompt.
+    Agent,
+}
+
+/// One slash command the composer and the palette offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashCommand {
+    /// The name, without the leading slash.
+    pub name: String,
+    /// A built-in's arguments, or what another command does.
+    pub detail: String,
+    /// Where it comes from.
+    pub origin: CommandOrigin,
+}
+
+/// Every slash command `store` offers, one per name: the built-ins no
+/// package overrides, then the packages' and then the agent's.
+#[must_use]
+pub fn slash_commands(store: &Store) -> Vec<SlashCommand> {
+    let packages = package_commands(store);
+    let mut offered: Vec<SlashCommand> = BUILTIN_ROWS
+        .iter()
+        .filter(|(name, _)| runs_here(store, name))
+        .filter(|(name, _)| !packages.iter().any(|command| command.name == *name))
+        .map(|(name, hint)| SlashCommand {
+            name: (*name).to_owned(),
+            detail: (*hint).to_owned(),
+            origin: CommandOrigin::Builtin,
+        })
+        .collect();
+    offered.extend(packages.iter().map(|command| SlashCommand {
+        name: command.name.clone(),
+        detail: command.description.clone(),
+        origin: CommandOrigin::Package,
+    }));
+    for command in store.composer_commands() {
+        let text = |key| command.get(key).and_then(serde_json::Value::as_str);
+        let Some(name) = text("name") else {
+            continue;
+        };
+        let taken = runs_here(store, name)
+            || packages.iter().any(|command| {
+                command.name == name || command.aliases.iter().any(|alias| alias == name)
+            });
+        if !taken {
+            offered.push(SlashCommand {
+                name: name.to_owned(),
+                detail: text("description").unwrap_or_default().to_owned(),
+                origin: CommandOrigin::Agent,
+            });
+        }
+    }
+    offered
+}
 
 /// Where the end of the draft points a suggestion: a slash command or an
 /// at-mention.
@@ -366,45 +476,33 @@ pub enum MenuPick {
     Pending,
 }
 
-/// The slash rows for `query`: the client's built-ins first, then the
-/// agent's commands, each narrowed case-insensitively by the query.
+/// The menu rows of the `commands` that match `query`, case-insensitively:
+/// a built-in by its name, the others by their description too.
 #[must_use]
-pub fn slash_rows(commands: &[serde_json::Value], query: &str) -> Vec<MenuRow> {
+pub fn slash_rows(commands: &[SlashCommand], query: &str) -> Vec<MenuRow> {
     let needle = query.to_lowercase();
-    let mut rows: Vec<MenuRow> = BUILTIN_ROWS
+    commands
         .iter()
-        .filter(|(name, _)| needle.is_empty() || name.to_lowercase().contains(&needle))
-        .map(|(name, hint)| MenuRow {
-            icon: "terminal",
-            title: format!("/{name}"),
-            detail: (*hint).to_owned(),
-            badge: None,
-            pick: MenuPick::Slash((*name).to_owned()),
+        .filter(|command| {
+            command.name.to_lowercase().contains(&needle)
+                || (command.origin != CommandOrigin::Builtin
+                    && command.detail.to_lowercase().contains(&needle))
         })
-        .collect();
-    for command in commands {
-        let Some(name) = command.get("name").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let description = command
-            .get("description")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        if !needle.is_empty()
-            && !name.to_lowercase().contains(&needle)
-            && !description.to_lowercase().contains(&needle)
-        {
-            continue;
-        }
-        rows.push(MenuRow {
-            icon: "slash",
-            title: format!("/{name}"),
-            detail: description.to_owned(),
-            badge: Some("agent"),
-            pick: MenuPick::Slash(name.to_owned()),
-        });
-    }
-    rows
+        .map(|command| {
+            let (icon, badge) = match command.origin {
+                CommandOrigin::Builtin => ("terminal", None),
+                CommandOrigin::Package => ("layout-dashboard", Some("package")),
+                CommandOrigin::Agent => ("slash", Some("agent")),
+            };
+            MenuRow {
+                icon,
+                title: format!("/{}", command.name),
+                detail: command.detail.clone(),
+                badge,
+                pick: MenuPick::Slash(command.name.clone()),
+            }
+        })
+        .collect()
 }
 
 /// The mention rows for `query`: the entries of the session workdir
@@ -582,7 +680,7 @@ fn suggestion_menu(
             match suggest_for(&value) {
                 None => Vec::new(),
                 Some(Suggest::Slash { query }) => {
-                    let commands = store.borrow().composer_commands().to_vec();
+                    let commands = slash_commands(&store.borrow());
                     slash_rows(&commands, &query)
                 }
                 Some(Suggest::Mention { query, at }) => {
@@ -677,9 +775,9 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     let swarm_open = state.swarm_dialog_open.clone();
     let welcome = state.welcome_open.clone();
     // Sends the draft, or steers the running turn when `steer` is set and
-    // the agent advertises it. A built-in slash command runs in the client
-    // first, as the egui shell's `run_builtin` did; the text stays when the
-    // command needed a session that is missing. A session another kage
+    // the agent advertises it. A package's or a built-in slash command runs
+    // instead of prompting; the text stays when the command needed a session
+    // that is missing or got arguments it does not take. A session another kage
     // process records takes nothing, and the text stays.
     move |steer: bool| {
         let prompt = text.get().to_string();
@@ -690,7 +788,11 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
         let mut cleared = true;
         {
             let mut store = store.borrow_mut();
-            if let Some((name, args)) = builtin_command(&trimmed) {
+            if let Some((name, args)) = package_command(&store, &trimmed) {
+                store.run_package_command(&name, args);
+            } else if let Some((name, args)) =
+                builtin_command(&trimmed).filter(|(name, _)| runs_here(&store, name))
+            {
                 match (name, args) {
                     ("new", _) => {
                         store.show_welcome();
@@ -736,6 +838,23 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
                     ("swarm", task) => {
                         store.set_option("swarm", "on");
                         let _ = store.submit(task);
+                    }
+                    ("restore" | "redo", args) => {
+                        let changed = match args {
+                            "" => Some(ChangedFiles::Ask),
+                            "keep" => Some(ChangedFiles::Keep),
+                            "overwrite" => Some(ChangedFiles::Overwrite),
+                            _ => None,
+                        };
+                        if let Some(changed) = changed {
+                            store.restore_files(name == "redo", changed);
+                        } else {
+                            store.note(
+                                NoticeTone::Warn,
+                                format!("/{name} takes keep or overwrite, not {args}"),
+                            );
+                            cleared = false;
+                        }
                     }
                     _ => {}
                 }
@@ -1040,7 +1159,7 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         match suggest_for(&value) {
             None => false,
             Some(Suggest::Slash { query }) => {
-                let commands = menu_store.borrow().composer_commands().to_vec();
+                let commands = slash_commands(&menu_store.borrow());
                 !slash_rows(&commands, &query).is_empty()
             }
             Some(Suggest::Mention { query, at }) => {

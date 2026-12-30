@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use kage_client::Frame;
 use kage_desktop::store::Store;
-use kage_desktop::transport::Link;
+use kage_desktop::transport::{Event, Link};
 use kage_desktop::ui::bridge::AppState;
 use kage_desktop::ui::overlays::Splash;
 use kage_desktop::ui::pickers::{PICKER_MODE, PICKER_MODEL, PICKER_PLUS};
@@ -19,7 +19,7 @@ use kage_desktop::ui::{root_view, theme::theme_for};
 use serde_json::json;
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::{Color, Point, Rect, Size};
-use smudge::core::input::{InputEvent, PointerButton};
+use smudge::core::input::{InputEvent, Key, KeyEvent, Modifiers, PointerButton};
 use smudge::core::window::{Cursor, WindowState};
 use smudge::prelude::*;
 use smudge_cpu::CpuRenderer;
@@ -347,6 +347,18 @@ fn answer_pending(store: &mut Store) {
                             {"id": "meta-llama/Llama-4", "name": "Llama 4", "context": 128000}
                         ]}
                     ]}),
+                }),
+                "_kage/ui/attach" => store.absorb(Frame::Success {
+                    id,
+                    result: json!({
+                        "generation": 0, "keymap": [], "highlights": {}, "options": {},
+                        "optionSources": {}, "status": {}, "blockKinds": [],
+                        "autocomplete": false, "terminalHooks": false,
+                        "commands": [
+                            {"name": "deploy", "description": "Ship the current branch"},
+                            {"name": "standup", "description": "Write today's standup note"}
+                        ]
+                    }),
                 }),
                 "_kage/config/test" => store.absorb(Frame::Failure {
                     id,
@@ -720,6 +732,73 @@ fn capture_all_states() {
     click(&mut app, at);
     settle(&mut app);
     snap(&mut app, "31-agent-opened");
+    state.workbench_open.set(false);
+
+    // 32: the slash menu with the commands of a package.
+    state.pump_packages();
+    answer_pending(&mut state.store.borrow_mut());
+    state.refresh();
+    state
+        .composer_text
+        .set(smudge::text::TextDocument::from("/"));
+    settle(&mut app);
+    snap(&mut app, "32-slash-menu");
+    state
+        .composer_text
+        .set(smudge::text::TextDocument::default());
+
+    // 33-36: the four dialogs a package command opens, each dismissed.
+    state
+        .store
+        .borrow_mut()
+        .run_package_command("deploy", "staging");
+    for (id, name, kind, payload) in [
+        (
+            901,
+            "33-package-select",
+            "ui.select",
+            json!({"title": "Deploy where?", "items": [
+                {"label": "staging", "detail": "Rebuilt on every push"},
+                {"label": "production", "detail": "Last deployed two days ago"},
+                "a preview environment"
+            ]}),
+        ),
+        (
+            902,
+            "34-package-confirm",
+            "ui.confirm",
+            json!({"title": "Deploy to production?", "message": "Two migrations have not run there yet. They run first, and the site stays up meanwhile."}),
+        ),
+        (
+            903,
+            "35-package-input",
+            "ui.input",
+            json!({"title": "Release name", "placeholder": "a short title"}),
+        ),
+        (
+            904,
+            "36-package-editor",
+            "ui.editor",
+            json!({"title": "Release notes", "prefill": "Fixes\n- the session list keeps its place\n"}),
+        ),
+    ] {
+        state.apply_event(&Event::Frame(Frame::Request {
+            id: kage_client::RequestId::Number(id),
+            method: "_kage/ui/dialog".to_owned(),
+            params: json!({"kind": kind, "payload": payload}),
+        }));
+        state.pump_packages();
+        settle(&mut app);
+        snap(&mut app, name);
+        app.handle_event(InputEvent::Key(KeyEvent {
+            key: Key::Escape,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        }));
+        settle(&mut app);
+    }
 }
 
 /// The pointer shows the hand over the composer pills and the arrow over

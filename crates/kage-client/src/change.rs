@@ -280,6 +280,13 @@ pub enum Change {
         /// The messages, oldest first.
         notices: Vec<kage_acp_wire::UiNotice>,
     },
+    /// A `_kage/ui/complete` answer arrived.
+    UiCompletions {
+        /// The id of the request answered.
+        request: u64,
+        /// What packages offer, best first.
+        items: Vec<kage_acp_wire::UiCompletion>,
+    },
     /// A `_kage/ui/command` answer arrived. The
     /// output is delivered here and not kept in state, because a
     /// client shows it where the command was started.
@@ -322,6 +329,7 @@ impl Change {
             Self::MediaRead { session, .. } => Some(session),
             Self::Connection
             | Self::UiNotices { .. }
+            | Self::UiCompletions { .. }
             | Self::Directory
             | Self::Config { .. }
             | Self::Models { .. }

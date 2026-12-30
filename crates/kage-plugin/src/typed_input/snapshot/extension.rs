@@ -148,6 +148,8 @@ pub struct Registration {
     /// domain: a `run_event` block. The delivery engine reads this to
     /// pass the tagged variant instead of the plain payload text.
     pub tagged_hooks: BTreeSet<String>,
+    /// Checked completion source addresses by name.
+    pub completions: BTreeMap<String, String>,
     /// The tools the package gives the model.
     pub tools: Vec<ToolDecl>,
     /// Checked tool handler addresses by tool name.
@@ -419,6 +421,7 @@ fn prepare(
         tagged_hooks: BTreeSet::new(),
         tools: Vec::new(),
         tool_handlers: BTreeMap::new(),
+        completions: BTreeMap::new(),
     };
     registration.join_events(&descriptor_value)?;
     check_emit_literals(&checked, &registration.events)?;
@@ -643,6 +646,7 @@ fn entry_handlers(text: &str, file: usize) -> Result<Vec<(Span, HandlerDomain)>,
                         "command"
                             | "hook"
                             | "transform"
+                            | "completion"
                             | "guard"
                             | "projection"
                             | "timer"
@@ -1040,6 +1044,12 @@ impl Registration {
                 if self.timers.insert(key.clone(), address).is_some() {
                     return Err(invalid("duplicate-timer"));
                 }
+            }
+        }
+        if let Some(Value::Map(entries)) = value.get("completions") {
+            for (name, source) in entries {
+                let address = self.handler(program, source.get("run"), &Capability::Context)?;
+                self.completions.insert(name.clone(), address);
             }
         }
         if let Some(Value::Map(entries)) = value.get("tools") {

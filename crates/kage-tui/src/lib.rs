@@ -50,6 +50,7 @@ pub use layout::{
     Heights, INPUT_CHROME_LINES, INPUT_CONTENT_MAX_LINES, INPUT_CONTENT_MIN_LINES, INPUT_MAX_LINES,
     INPUT_MIN_LINES, Regions, input_height_for, split,
 };
+pub use overlay::completion::AutocompleteItem;
 pub use overlay::{OverlayAction, OverlayCtx, OverlayPicker, OverlayWidget, SessionNode};
 pub use picker::{PickItem, pick};
 pub use store::Store;

@@ -306,3 +306,32 @@ fn slash_completion_stops_once_arguments_begin() {
     }
     assert!(app.input_completion.is_none());
 }
+
+#[test]
+fn what_packages_offer_shows_only_for_the_text_they_were_asked_about() {
+    let buffer = shared_buffer();
+    let (tx, rx) = mpsc::channel();
+    let mut app = app_with_defaults(buffer, tx);
+    app.packages_complete = true;
+    for c in "see #".chars() {
+        app.handle_key(key(c));
+    }
+    let asked: Vec<_> = rx.try_iter().collect();
+    assert!(
+        matches!(asked.last(), Some(RunRequest::Complete(text)) if text == "see #"),
+        "{asked:?}"
+    );
+    let offer = || {
+        vec![crate::AutocompleteItem {
+            label: "#12".to_owned(),
+            value: "#12".to_owned(),
+            detail: None,
+            range: Some((4, 5)),
+        }]
+    };
+    assert!(!app.offer_completions("see", offer()), "the draft moved on");
+    assert!(app.input_completion.is_none());
+    assert!(app.offer_completions("see #", offer()));
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.input().text(), "see #12");
+}

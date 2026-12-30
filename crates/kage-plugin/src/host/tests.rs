@@ -955,3 +955,39 @@ fn a_grant_name_has_one_spelling() {
         assert_eq!(Capability::parse(name), None, "{name}");
     }
 }
+
+#[test]
+fn the_latest_completion_source_that_offers_something_wins() {
+    let context = &[Capability::Context];
+    let entry = "completion c { run = m.c }";
+    let loaded = Project::new()
+        .package(
+            "always",
+            context,
+            "",
+            r#"fn c(text: Str) -> List<CompleteEffect> = [offer("old")]"#,
+            entry,
+        )
+        .package(
+            "issues",
+            context,
+            "",
+            r##"
+fn c(text: Str) -> List<CompleteEffect> = if text.endsWith("#") { [read_file("missing", state = text, next = more)] } else { [] }
+fn more(text: Str, reply: FileReply) -> List<CompleteEffect> = [
+  offer("#12", detail = "Crash", replaces = "#"),
+  offer("#13", replaces = "not what was typed"),
+]"##,
+            entry,
+        )
+        .load()
+        .clean();
+    assert!(loaded.host.completes());
+    let offered = |text| -> Vec<_> {
+        let offers = loaded.host.complete(text, None).into_iter();
+        offers.map(|offer| (offer.value, offer.replaces)).collect()
+    };
+    let hash = Some("#".to_owned());
+    assert_eq!(offered("see #"), [("#12".to_owned(), hash)]);
+    assert_eq!(offered("see"), [("old".to_owned(), None)]);
+}

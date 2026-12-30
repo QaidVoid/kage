@@ -156,6 +156,7 @@ fn handler_identity_expires_with_its_registration_or_attachment() {
         projection_handlers: std::collections::BTreeMap::new(),
         projections: kage_plugin::projections::ProjectionDeclarations::default(),
         tools: Vec::new(),
+        completions: std::collections::BTreeMap::new(),
         tool_handlers: std::collections::BTreeMap::new(),
         timers: std::collections::BTreeMap::new(),
         events: std::collections::BTreeMap::new(),

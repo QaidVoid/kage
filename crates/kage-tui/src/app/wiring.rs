@@ -119,6 +119,7 @@ impl App {
             ivy_area: ratatui::layout::Rect::default(),
             escalation: None,
             acp_feed: None,
+            packages_complete: false,
             host_log: None,
         }
     }

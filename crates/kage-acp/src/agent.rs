@@ -28,7 +28,9 @@ pub use crate::agent_peer::AgentPeer;
 use kage_core::CancelFlag;
 use kage_jsonrpc::{CancelNotice, Inbound, RpcError, connect_with};
 
-use crate::acp::{UiAttachRequest, UiCommandRequest, UiOutput, UiSnapshot};
+use crate::acp::{
+    UiAttachRequest, UiCommandRequest, UiCompleteRequest, UiCompletions, UiOutput, UiSnapshot,
+};
 
 use crate::acp::{
     AuthSetRequest, CloseSessionRequest, CloseSessionResponse, ConfigGetRequest, ConfigGetResult,
@@ -764,6 +766,16 @@ pub trait Agent: Send + Sync + 'static {
     /// Returns an [`RpcError`] if no plugin registered the command.
     fn ui_command(&self, _req: UiCommandRequest) -> Result<UiOutput, RpcError> {
         Err(RpcError::method_not_found("_kage/ui/command"))
+    }
+
+    /// Ask the packages what could follow a draft (`_kage/ui/complete`).
+    /// The default rejects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`RpcError`] if the session is unknown.
+    fn ui_complete(&self, _req: UiCompleteRequest) -> Result<UiCompletions, RpcError> {
+        Err(RpcError::method_not_found("_kage/ui/complete"))
     }
 
     /// Delete a recorded session no client has open
@@ -1655,6 +1667,12 @@ fn handle_session_request<A: Agent>(
         },
         "_kage/ui/attach" => match parse::<UiAttachRequest>(params) {
             Ok(req) => spawn_op(peer, agent, id, move |a| a.ui_attach(req).and_then(encode)),
+            Err(e) => return parse_failed(peer, &id, e),
+        },
+        "_kage/ui/complete" => match parse::<UiCompleteRequest>(params) {
+            Ok(req) => spawn_op(peer, agent, id, move |a| {
+                a.ui_complete(req).and_then(encode)
+            }),
             Err(e) => return parse_failed(peer, &id, e),
         },
         "_kage/ui/command" => match parse::<UiCommandRequest>(params) {

@@ -89,7 +89,10 @@ use kage_acp::acp::{
     SetSessionConfigOptionResponse, ShellRequest, StopReason, Supported, SwarmResumeRequest,
     SwarmResumeResponse, ThemesRequest, ThemesResult, WithdrawRequest,
 };
-use kage_acp::acp::{UiAttachRequest, UiCommandRequest, UiOutput, UiSnapshot};
+use kage_acp::acp::{
+    UiAttachRequest, UiCommandRequest, UiCompleteRequest, UiCompletion, UiCompletions, UiOutput,
+    UiSnapshot,
+};
 use kage_acp::agent::{Agent, AgentPeer, OpenReceipt, OpenResult, PromptContext};
 use kage_core::config::{Config, McpServer as McpSpec, PluginsConfig};
 use kage_core::environment::Environment;
@@ -803,6 +806,22 @@ impl CliAcpAgent {
             std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
         });
         Config::load_layered_raw(&dir).map_err(|e| RpcError::internal(e.to_string()))
+    }
+
+    /// The runtime that serves the UI of `session`, or of the project at
+    /// `cwd` without one, and the engine's id of the session.
+    fn ui_runtime(
+        &self,
+        cwd: &str,
+        session: Option<&str>,
+    ) -> Result<(Option<Arc<PluginRuntime>>, Option<SessionId>), RpcError> {
+        Ok(match session {
+            Some(session) => {
+                let id = self.engine_id(session)?;
+                (self.host.session_runtime(id), Some(id))
+            }
+            None => (self.host.project(Path::new(cwd)), None),
+        })
     }
 
     fn engine_id(&self, client_id: &str) -> Result<SessionId, RpcError> {
@@ -1630,14 +1649,25 @@ impl Agent for CliAcpAgent {
 
     /// Runs a package command for the client. A command that fails
     /// answers with the error to show, not as a failed request.
+    fn ui_complete(&self, req: UiCompleteRequest) -> Result<UiCompletions, RpcError> {
+        let (runtime, session) = self.ui_runtime(&req.cwd, req.session_id.as_deref())?;
+        let packages = runtime.as_deref().and_then(|runtime| runtime.packages());
+        let offers = packages.map(|packages| packages.complete(&req.text, session));
+        let items = offers.unwrap_or_default().into_iter();
+        Ok(UiCompletions {
+            items: items
+                .map(|offer| UiCompletion {
+                    value: offer.value,
+                    label: offer.label,
+                    detail: offer.detail,
+                    replaces: offer.replaces,
+                })
+                .collect(),
+        })
+    }
+
     fn ui_command(&self, req: UiCommandRequest) -> Result<UiOutput, RpcError> {
-        let (runtime, session) = match req.session_id.as_deref() {
-            Some(session) => {
-                let id = self.engine_id(session)?;
-                (self.host.session_runtime(id), Some(id))
-            }
-            None => (self.host.project(Path::new(&req.cwd)), None),
-        };
+        let (runtime, session) = self.ui_runtime(&req.cwd, req.session_id.as_deref())?;
         let packages = runtime.as_deref().and_then(|runtime| runtime.packages());
         let Some(packages) = packages else {
             return Err(RpcError::new(-32602, "no packages are loaded"));

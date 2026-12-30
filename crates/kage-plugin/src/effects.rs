@@ -64,6 +64,8 @@ pub enum Effect {
         /// Its style.
         spec: HlSpec,
     },
+    /// Offer something the user could type.
+    Offer(Offer),
     /// Keep a value between runs of kage, or drop it with `None`.
     Store {
         /// The name of the value.
@@ -119,6 +121,20 @@ pub enum Request {
     Http(Http),
     /// The output of a program.
     Run(Program),
+}
+
+/// Something a completion source offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Offer {
+    /// The text to type.
+    pub value: String,
+    /// What the popup shows, or empty for the value.
+    pub label: String,
+    /// What the popup shows beside it.
+    pub detail: String,
+    /// The end of the text before the cursor that the value replaces.
+    /// `None` is its last word.
+    pub replaces: Option<String>,
 }
 
 /// The function that takes the answer to a [`Request`].
@@ -229,6 +245,15 @@ fn effect(value: &Value) -> Result<Effect, String> {
             group: fields.line("group")?,
             spec: fields.style()?,
         },
+        "offer" => Effect::Offer(Offer {
+            value: fields.text("value")?,
+            label: fields.line("label")?,
+            detail: fields.line("detail")?,
+            replaces: match fields.get("replaces")? {
+                Value::Str(text) => Some(text.clone()),
+                _ => None,
+            },
+        }),
         "store" => Effect::Store {
             name: fields.line("name")?,
             value: Some(fields.text("value")?),

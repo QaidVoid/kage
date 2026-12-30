@@ -620,6 +620,38 @@ impl App {
             items.clear();
         }
         self.input_completion = InputCompletion::new(items);
+        if self.packages_complete && cursor > 0 {
+            let text = self.input.text()[..cursor].to_owned();
+            let _ = self.send_request(RunRequest::Complete(text));
+        }
+    }
+
+    /// Show what packages offer to follow `text` in place of the
+    /// built-in candidates, unless the draft moved on since they were
+    /// asked. Returns whether it did.
+    pub(crate) fn offer_completions(
+        &mut self,
+        text: &str,
+        mut items: Vec<crate::overlay::completion::AutocompleteItem>,
+    ) -> bool {
+        let before = self.input.text().get(..self.input.cursor());
+        if before != Some(text)
+            || self.input.focused_pane() != Pane::Input
+            || self.input.mode() != Mode::Insert
+            || self.input.history_browsing()
+        {
+            return false;
+        }
+        if let [only] = items.as_slice()
+            && self.completion_is_noop(only)
+        {
+            items.clear();
+        }
+        if items.is_empty() {
+            return false;
+        }
+        self.input_completion = InputCompletion::new(items);
+        true
     }
 
     /// Splice an accepted candidate into the input. Uses the item's

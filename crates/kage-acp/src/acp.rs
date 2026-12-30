@@ -19,8 +19,8 @@ use kage_acp_wire as wire;
 pub use kage_acp_wire::services;
 
 pub use kage_acp_wire::schema::{
-    UiAttachRequest, UiCommand, UiCommandArg, UiCommandRequest, UiDialogRequest, UiNotice,
-    UiOutput, UiSnapshot, UiUpdate,
+    UiAttachRequest, UiCommand, UiCommandArg, UiCommandRequest, UiCompleteRequest, UiCompletion,
+    UiCompletions, UiDialogRequest, UiNotice, UiOutput, UiSnapshot, UiUpdate,
 };
 use kage_core::config::{AcpConfig, McpConfig, PluginsConfig, ProvidersConfig, UiConfig};
 use kage_core::permissions::PermissionsConfig;

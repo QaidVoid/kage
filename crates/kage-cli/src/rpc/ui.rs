@@ -23,7 +23,7 @@ use kage_core::options::{OPTIONS, option_to_json};
 use kage_core::sync::lock;
 use kage_plugin::registry::{ArgKind, ArgSpec};
 use kage_plugin::slots::PackageSlots;
-use kage_plugin::{LogLevel, PluginRuntime};
+use kage_plugin::{LogLevel, PackageHost, PluginRuntime};
 
 use super::host::Host;
 
@@ -257,6 +257,7 @@ pub(super) fn snapshot(runtime: &PluginRuntime) -> UiSnapshot {
         status: lock(&runtime.shared_status()).clone(),
         slots: slots(runtime),
         commands: commands(runtime),
+        autocomplete: runtime.packages().is_some_and(PackageHost::completes),
         ..UiSnapshot::default()
     }
 }

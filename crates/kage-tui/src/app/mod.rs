@@ -172,6 +172,9 @@ pub enum RunRequest {
         /// string when the command takes no arguments.
         args: String,
     },
+    /// Ask the packages what could follow this text, the draft before
+    /// the cursor.
+    Complete(String),
     /// Force a compaction pass right now, regardless of token budget.
     /// The worker runs `maybe_compact` with the threshold lowered so it
     /// fires unconditionally, then emits the resulting `Compaction`
@@ -1059,6 +1062,8 @@ pub struct App {
     /// The ACP connection's feed, drained each loop pass for what its
     /// pump thread cannot apply itself. `None` on the engine path.
     acp_feed: Option<std::sync::Arc<dyn acp::AcpFeed>>,
+    /// Whether a package completes what the user types.
+    packages_complete: bool,
     /// Where diagnostics are logged, when the host wired one. An
     /// adoption whose buffer never arrived names itself here.
     host_log: Option<kage_plugin::SharedHostLog>,

@@ -30,7 +30,7 @@ use stav::Value;
 use self::outside::{Outside, failed};
 use self::tools::PackageTool;
 use crate::api::{LogLevel, SharedHostLog};
-use crate::effects::{self, Arm, Effect, Emit, Next, Request};
+use crate::effects::{self, Arm, Effect, Emit, Next, Offer, Request};
 use crate::error::PluginError;
 use crate::events::{SessionOpDecision, carries_context};
 use crate::hooks::{self, HookEntry, HookMode, HookRegistry, SharedHookRegistry};
@@ -59,6 +59,9 @@ const EMIT_DEPTH: usize = 16;
 
 /// How many answers one handler or command may wait for in a row.
 const REQUESTS: usize = 100;
+
+/// How many offers of a completion source are kept.
+const OFFERS: usize = 100;
 
 /// How many files, servers and programs may be busy at once for the
 /// handlers of a project.
@@ -90,9 +93,10 @@ pub struct CommandReply {
     pub inserted: String,
 }
 
-/// The client that ran a command.
+/// The client that ran a command or asked for completions.
 struct Client<'a> {
     reply: CommandReply,
+    offers: Vec<Offer>,
     show: ShowDialog<'a>,
 }
 
@@ -513,10 +517,59 @@ impl PackageHost {
         };
         let mut client = Client {
             reply: CommandReply::default(),
+            offers: Vec::new(),
             show,
         };
         shared.handle(caller, &address, Value::Str(input), Some(&mut client))?;
         Ok(client.reply)
+    }
+
+    /// Whether a package completes what the user types.
+    #[must_use]
+    pub fn completes(&self) -> bool {
+        let packages = self.shared.packages.iter();
+        packages
+            .into_iter()
+            .any(|package| !package.registration().completions.is_empty())
+    }
+
+    /// What could follow `text`, the draft before the cursor, in the
+    /// session `session`. The sources of the latest package are asked
+    /// first, and the first that offers something wins. A source that
+    /// fails is logged and offers nothing.
+    #[must_use]
+    pub fn complete(&self, text: &str, session: Option<SessionId>) -> Vec<Offer> {
+        let shared = &self.shared;
+        for (package, loaded) in shared.packages.iter().enumerate().rev() {
+            for address in loaded.registration().completions.values().rev() {
+                let caller = Caller {
+                    package,
+                    session,
+                    depth: 0,
+                };
+                let mut client = Client {
+                    reply: CommandReply::default(),
+                    offers: Vec::new(),
+                    show: &|_, _| Ok(None),
+                };
+                let input = Value::Str(text.to_owned());
+                if let Err(error) = shared.handle(caller, address, input, Some(&mut client)) {
+                    let owner = &loaded.registration().owner;
+                    log(&shared.sink, owner, &format!("{address}: {error}"));
+                    continue;
+                }
+                let mut offers = client.offers;
+                offers.retain(|offer| {
+                    let replaced = offer.replaces.as_deref().unwrap_or_default();
+                    text.ends_with(replaced)
+                });
+                offers.truncate(OFFERS);
+                if !offers.is_empty() {
+                    return offers;
+                }
+            }
+        }
+        Vec::new()
     }
 
     /// Wait until every queued notification and the requests of its
@@ -789,6 +842,12 @@ impl Shared {
         while let Some(effect) = effects.pop_front() {
             let (request, next) = match effect {
                 Effect::Request { request, next } => (request, next),
+                Effect::Offer(offer) => {
+                    if let Some(client) = client.as_deref_mut() {
+                        client.offers.push(offer);
+                    }
+                    continue;
+                }
                 effect => {
                     let reply = client.as_deref_mut().map(|client| &mut client.reply);
                     self.perform(caller, effect, reply)?;
@@ -976,7 +1035,9 @@ impl Shared {
                     reply.shown.push_str(&text);
                 }
             }
-            Effect::Request { .. } => return Err("a request needs an answer".to_owned()),
+            Effect::Request { .. } | Effect::Offer(_) => {
+                return Err("it has no answer here".to_owned());
+            }
             Effect::Badge(text) => {
                 self.require(caller, "badge", &Capability::SessionStatus)?;
                 let mut status = lock(&self.status);

@@ -103,6 +103,7 @@ says why, and `kage doctor` reports it too.
 | Block | Function | Runs |
 | --- | --- | --- |
 | `command` | `Str -> List<CommandEffect>` | when you run the slash command |
+| `completion` | `Str -> List<CompleteEffect>` | while you [type](#completing-input) |
 | `hook` | `Str` or `HookInput -> List<Effect>` | after an [event](#events) |
 | `timer` | `Str -> List<Effect>` | when an effect scheduled it |
 | `tool` | `Str -> ToolReply` | when the model calls the [tool](#tools) |
@@ -243,6 +244,34 @@ a client that has no dialogs. `state` is text of your own that `next`
 receives first, so several dialogs can build on each other. The effects
 after `ask` wait until `next` and its dialogs are done. One command can
 open at most 100 dialogs.
+
+## completing input
+
+A `completion` block names a function that gets the text before the
+cursor and offers what could stand there. It needs the `context`
+capability:
+
+```stav
+fn issues(text: Str) -> List<CompleteEffect> =
+  if text.endsWith("#") { [read_file("ISSUES.md", next = listed)] } else { [] }
+
+fn listed(state: Str, reply: FileReply) -> List<CompleteEffect> = match reply {
+  file(text) => map(lines(text), fn(line) = CompleteEffect.offer(line, replaces = "#"))
+  failed(..) => []
+}
+```
+
+`offer(value, label, detail, replaces)` puts one row into the popup.
+Accepting it replaces the last word before the cursor with `value`, or
+the text `replaces` when you give one, which has to be how the text
+before the cursor ends. The other effects a completion function can
+return are the ones that [ask for something](#asking-for-something).
+
+kage asks the sources of the last package first, and the first that
+offers something wins. The built-in file and MCP completions show until
+then, and stay when no source offers anything. Typing never waits for a
+source. A draft that starts with `/` completes commands and asks no
+source.
 
 ## slots
 
@@ -388,7 +417,7 @@ you granted them all:
 | `draft_insert` | insert text into the prompt |
 | `session_status` | show text in the status bar and lay out the [slots](#slots) |
 | `hook_events` | handle events |
-| `context` | see and change conversation text |
+| `context` | see and change conversation text and what you type |
 | `session_write` | read entries, move and fork the session, and send messages |
 | `tools` | give the model [tools](#tools) |
 | `mcp` | restart MCP servers |

@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use kage_client::wire::UiCompletion;
 use kage_client::wire::{
     BlobContent, ClientCapabilities, ClientMeta, ContentBlock, EnvironmentNotification,
     Implementation, KageClientCapabilities, NewSessionKage, NewSessionMeta, PermissionOptionKind,
@@ -54,7 +55,7 @@ use kage_core::{
     ToolOutput,
 };
 use kage_tui::command::PluginCommand;
-use kage_tui::{AcpUpdate, SharedBuffer, Store};
+use kage_tui::{AcpUpdate, AutocompleteItem, SharedBuffer, Store};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -773,6 +774,8 @@ struct FeedState {
     buffer: Mutex<Option<SharedBuffer>>,
     status: Mutex<Option<Vec<(String, String)>>>,
     draft: Mutex<String>,
+    packages_complete: Mutex<Option<bool>>,
+    completions: Mutex<Option<(String, Vec<AutocompleteItem>)>>,
     /// Wakes the App's event loop to take what was handed over.
     wake: Option<crossbeam_channel::Sender<()>>,
 }
@@ -798,6 +801,11 @@ impl FeedState {
         self.wake();
     }
 
+    fn send_completions(&self, text: String, items: Vec<AutocompleteItem>) {
+        *self.completions.lock().unwrap() = Some((text, items));
+        self.wake();
+    }
+
     fn send_draft(&self, text: &str) {
         self.draft.lock().unwrap().push_str(text);
         self.wake();
@@ -820,6 +828,8 @@ impl kage_tui::AcpFeed for FeedState {
             root_buffer: self.buffer.lock().unwrap().take(),
             status: self.status.lock().unwrap().take(),
             draft: std::mem::take(&mut *self.draft.lock().unwrap()),
+            packages_complete: self.packages_complete.lock().unwrap().take(),
+            completions: self.completions.lock().unwrap().take(),
         }
     }
 }
@@ -1171,6 +1181,8 @@ struct Pump {
     /// The usage report request in flight. Its failure goes unshown:
     /// the App already shows what it knows without the report.
     usage_request: Option<u64>,
+    /// The completion the packages are working on.
+    completing: Option<Completing>,
     /// The main session's latest answered prompts, newest last: a steer
     /// a stop hands back can arrive after its own answer.
     answered: Vec<(String, Vec<ContentBlock>)>,
@@ -2184,6 +2196,9 @@ impl Pump {
         {
             return;
         }
+        if self.completed(request, Vec::new()) {
+            return;
+        }
         let media = self.pending_media.remove(&request).is_some();
         let recall = self.recalls.remove(&request).is_some();
         let text = format!("kage agent: {}", error.message);
@@ -2260,6 +2275,9 @@ impl Pump {
                 for notice in notices {
                     self.notice(notice_level(notice.tone), notice.text);
                 }
+            }
+            Change::UiCompletions { request, items } => {
+                self.completed(request, items);
             }
             Change::UiOutput { output, cwd: _ } => {
                 let level = if output.is_error {
@@ -3066,6 +3084,9 @@ impl Pump {
         if let Some(status) = status {
             self.feed.send_status(status);
         }
+        let completes = self.store.state().plugin_ui.as_ref();
+        let completes = completes.is_some_and(|ui| ui.autocomplete);
+        *self.feed.packages_complete.lock().unwrap() = Some(completes);
         self.adopt_packages();
     }
 
@@ -3487,6 +3508,7 @@ impl Pump {
             RunRequest::InvokePluginCommand { name, args } => {
                 self.invoke_plugin_command(&name, &args);
             }
+            RunRequest::Complete(text) => self.complete(text),
             RunRequest::RunShell(command) => {
                 self.store.client().shell(&self.wire, &command);
             }
@@ -4344,12 +4366,64 @@ impl Pump {
 
     /// Asks the agent, which runs the plugins, for a plugin command the
     /// App asked for. Without a session open it runs at project scope.
+    /// Asks the packages what could follow `text`. While they work on an
+    /// earlier text, only the latest one waits.
+    fn complete(&mut self, text: String) {
+        if let Some(completing) = &mut self.completing {
+            completing.waiting = Some(text);
+            return;
+        }
+        let session = (!self.wire.is_empty()).then_some(self.wire.as_str());
+        let request = self.store.client().ui_complete(&self.cwd, &text, session);
+        self.completing = Some(Completing {
+            request,
+            text,
+            waiting: None,
+        });
+    }
+
+    /// Hands the App what the packages offered, or asks them about the
+    /// text typed since. Returns whether `request` was a completion.
+    fn completed(&mut self, request: u64, items: Vec<UiCompletion>) -> bool {
+        let Some(done) = self.completing.take_if(|c| c.request == request) else {
+            return false;
+        };
+        if let Some(text) = done.waiting {
+            self.complete(text);
+            return true;
+        }
+        let end = done.text.len();
+        let items = items.into_iter().map(|item| AutocompleteItem {
+            label: if item.label.is_empty() {
+                item.value.clone()
+            } else {
+                item.label
+            },
+            detail: (!item.detail.is_empty()).then_some(item.detail),
+            value: item.value,
+            range: item
+                .replaces
+                .map(|replaced| (end.saturating_sub(replaced.len()), end)),
+        });
+        self.feed.send_completions(done.text, items.collect());
+        true
+    }
+
     fn invoke_plugin_command(&mut self, name: &str, args: &str) {
         let session = (!self.wire.is_empty()).then_some(self.wire.as_str());
         self.store
             .client()
             .ui_command(&self.cwd, name, args, session);
     }
+}
+
+/// A completion the packages are working on.
+struct Completing {
+    request: u64,
+    /// The draft before the cursor when they were asked.
+    text: String,
+    /// The latest text typed since.
+    waiting: Option<String>,
 }
 
 /// Watches the user configuration and asks for the providers again when
@@ -4805,6 +4879,7 @@ pub(crate) fn run(
         prompts: HashMap::new(),
         history_requests: HashMap::new(),
         usage_request: None,
+        completing: None,
         answered: Vec::new(),
         held: Vec::new(),
         recalls: HashMap::new(),
@@ -5468,6 +5543,7 @@ mod tests {
             prompts: HashMap::new(),
             history_requests: HashMap::new(),
             usage_request: None,
+            completing: None,
             answered: Vec::new(),
             held: Vec::new(),
             recalls: HashMap::new(),

@@ -30,6 +30,11 @@ pub struct AcpUpdate {
     pub root_buffer: Option<SharedBuffer>,
     /// Status entries plugins set, by key, for the status bar.
     pub status: Option<Vec<(String, String)>>,
+    /// Whether a package completes what the user types.
+    pub packages_complete: Option<bool>,
+    /// What packages offer to follow a text, which is only shown while
+    /// that text still stands before the cursor.
+    pub completions: Option<(String, Vec<crate::overlay::completion::AutocompleteItem>)>,
     /// Text a package command inserts into the prompt draft.
     pub draft: String,
 }
@@ -69,6 +74,12 @@ impl App {
         if let Some(status) = update.status {
             self.plugin_status_cache = status;
             changed = true;
+        }
+        if let Some(complete) = update.packages_complete {
+            self.packages_complete = complete;
+        }
+        if let Some((text, items)) = update.completions {
+            changed |= self.offer_completions(&text, items);
         }
         if !update.draft.is_empty() {
             self.input.insert_text(&update.draft);
@@ -191,6 +202,7 @@ mod tests {
                 root_buffer: Some(Arc::clone(&sent_buffer)),
                 status: Some(vec![("mood".to_owned(), "fine".to_owned())]),
                 draft: "from a package".to_owned(),
+                ..AcpUpdate::default()
             },
         )))));
         assert!(app.drain_acp_feed());

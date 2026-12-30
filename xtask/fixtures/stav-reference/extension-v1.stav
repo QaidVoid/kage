@@ -132,6 +132,14 @@ struct Projection {
 struct Command {
     run: FnName<Fn(Str) -> List<CommandEffect>>
 }
+## A completion source gets the text before the cursor and offers what
+## could stand there instead. `value` takes the place of `replaces`,
+## which is how the text before the cursor ends, or of its last word.
+## The popup shows `label`, or else the value, and `detail` beside it.
+type CompleteEffect = offer(value: Str, label: Str = "", detail: Str = "", replaces: Option<Str> = none) | read_sessions(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_entries(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_usage(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_options(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_themes(state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_highlight(group: Str, state: Str = "", next: FnName<Fn(Str, Str) -> List<CompleteEffect>>) | read_env(name: Str, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CompleteEffect>>) | read_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CompleteEffect>>) | read_clock(state: Str = "", next: FnName<Fn(Str, Clock) -> List<CompleteEffect>>) | read_file(path: Str, state: Str = "", next: FnName<Fn(Str, FileReply) -> List<CompleteEffect>>) | http(url: Str, method: Str = "GET", headers: Map<Str, Str> = {}, body: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, HttpReply) -> List<CompleteEffect>>) | run(program: Str, args: List<Str> = [], stdin: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, RunReply) -> List<CompleteEffect>>)
+struct Completion {
+    run: FnName<Fn(Str) -> List<CompleteEffect>>
+}
 ## A tool handler takes the input as JSON text and answers with its
 ## result, or with calls of other tools. `call` runs them in order under
 ## the user's permission rules, and hands `state` and one answer per call
@@ -155,6 +163,7 @@ struct Guard {
 }
 struct Root {
     commands: Map<Str, Command> = {} block command
+    completions: Map<Str, Completion> = {} block completion
     hooks: Map<Str, Hook> = {} block hook
     transforms: Map<Str, Transform> = {} block transform
     guards: Map<Str, Guard> = {} block guard

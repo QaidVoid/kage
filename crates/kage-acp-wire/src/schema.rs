@@ -802,6 +802,44 @@ pub struct UiCommandRequest {
     pub args: String,
 }
 
+/// `_kage/ui/complete` request params: what packages offer to follow a
+/// draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiCompleteRequest {
+    /// The project whose packages are asked.
+    pub cwd: String,
+    /// The client's session the draft is for, if it has one open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The draft before the cursor.
+    pub text: String,
+}
+
+/// What packages offer to follow a draft, best first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiCompletions {
+    /// The offers. None means the client shows its own.
+    pub items: Vec<UiCompletion>,
+}
+
+/// One text that could follow a draft.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiCompletion {
+    /// The text to insert.
+    pub value: String,
+    /// What a list shows, or empty for the value.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// What a list shows beside it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// The end of the draft before the cursor that the value replaces.
+    /// Absent, it is the last word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+}
+
 /// What a plugin command produced, for the client that ran it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

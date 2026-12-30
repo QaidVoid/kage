@@ -249,6 +249,9 @@ fn explain(code: &str) -> Option<&'static str> {
         "entry-function" => {
             "init.stav declares no functions. Put them in a file under modules/ and import it."
         }
+        "extension-entry" => {
+            "init.stav holds imports, on_finish and the blocks command, completion, hook, transform, guard, projection, timer and tool."
+        }
         "descriptor-version" => "Set descriptor_version = 1 in kage.plugin.stav.",
         "extension-api" => "This kage does not know the api number kage.plugin.stav names.",
         "package-version" => "The version in stav.pkg.stav has the form 1.2.3.",

@@ -24,8 +24,8 @@ use kage_acp_wire::{
     SessionHistoryRequest, SessionHistoryResponse, SessionNotification, SessionPromptsResponse,
     SessionRenameRequest, SessionRequest, SessionRewindRequest, SessionUndoResponse, SessionUpdate,
     SessionUsageResponse, SetSessionConfigOptionRequest, ShellRequest, SubagentState,
-    SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiDialogRequest, UiNotice, UiSnapshot,
-    UiUpdate,
+    SubagentUpdate, SwarmResumeRequest, UiCommandRequest, UiCompleteRequest, UiCompletions,
+    UiDialogRequest, UiNotice, UiSnapshot, UiUpdate,
 };
 
 use crate::change::Change;
@@ -223,6 +223,7 @@ enum Pending {
     UiCommand {
         cwd: String,
     },
+    UiComplete,
 }
 
 /// Output indices created by one uncommitted provider message.
@@ -916,6 +917,21 @@ impl Client {
             Pending::UiCommand {
                 cwd: cwd.to_owned(),
             },
+        )
+    }
+
+    /// Asks the packages of the project at `cwd` what could follow
+    /// `text`, the draft before the cursor. The answer arrives as
+    /// [`Change::UiCompletions`]. Returns the request's id.
+    pub fn ui_complete(&mut self, cwd: &str, text: &str, session_id: Option<&str>) -> u64 {
+        self.request(
+            "_kage/ui/complete",
+            params(&UiCompleteRequest {
+                cwd: cwd.to_owned(),
+                session_id: session_id.map(str::to_owned),
+                text: text.to_owned(),
+            }),
+            Pending::UiComplete,
         )
     }
 
@@ -1979,6 +1995,14 @@ impl Client {
                 buffered,
             } => self.land_attach(id, attach_id, result, cwd, buffered),
             Pending::UiCommand { cwd } => Self::land_ui_output(id, result, cwd),
+            Pending::UiComplete => {
+                match answer::<UiCompletions>(id, result, "_kage/ui/complete result") {
+                    Err(failed) => failed,
+                    Ok(UiCompletions { items }) => {
+                        vec![Change::UiCompletions { request: id, items }]
+                    }
+                }
+            }
         }
     }
 

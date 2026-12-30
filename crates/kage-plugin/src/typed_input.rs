@@ -233,7 +233,7 @@ impl fmt::Display for InputError {
                 write!(f, " {code}:{file}:{offset}")?;
             }
         }
-        if let Some(hint) = self.hint {
+        if let Some(hint) = self.hint.or_else(|| explain(self.code)) {
             write!(f, ". {hint}")?;
         }
         Ok(())
@@ -241,6 +241,55 @@ impl fmt::Display for InputError {
 }
 
 impl std::error::Error for InputError {}
+
+/// What a package author can do about `code`, for the codes that carry
+/// no hint of their own.
+fn explain(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "entry-function" => {
+            "init.stav declares no functions. Put them in a file under modules/ and import it."
+        }
+        "descriptor-version" => "Set descriptor_version = 1 in kage.plugin.stav.",
+        "extension-api" => "This kage does not know the api number kage.plugin.stav names.",
+        "package-version" => "The version in stav.pkg.stav has the form 1.2.3.",
+        "extension-owner" => {
+            "The package, its directory and the name in stav.pkg.stav share one name, which is not kage, native or builtin."
+        }
+        "duplicate-capability" => "kage.plugin.stav asks for a capability twice.",
+        "undeclared-handler" => {
+            "A block in init.stav needs a capability that kage.plugin.stav does not ask for."
+        }
+        "handler-signature" => {
+            "A function named in init.stav does not take or return what its block calls for."
+        }
+        "reserved-command" => {
+            "A command is named like one of kage, or not in letters, digits, - and _."
+        }
+        "reserved-timer" => "A timer is not named in letters, digits, - and _.",
+        "reserved-projection" => "A projection is not named in letters, digits, - and _.",
+        "declaration-command" => {
+            "kage.plugin.stav describes a command that has no block in init.stav."
+        }
+        "declaration-list" => "A list in kage.plugin.stav holds something other than text.",
+        "declaration-binding" => "A key binding needs its keys in lhs.",
+        "declaration-mode" => "A key binding names an unknown mode.",
+        "declaration-client" => "A key binding names an unknown client.",
+        "declaration-rhs" => "A key binding sets exactly one of command, action, nop and remove.",
+        "declaration-hook" => {
+            "Each hook needs an event in kage.plugin.stav, and a block of the matching kind with one function in init.stav."
+        }
+        "declaration-event" => "An event name is not in letters, digits, - and _.",
+        "declaration-resources" => {
+            "skills, templates and themes list directories inside the package."
+        }
+        "declaration-projection" => {
+            "Each projection needs a declaration in kage.plugin.stav and a block in init.stav."
+        }
+        "descriptor-setting-kind" => "A setting is of kind bool, int, float, string or choice.",
+        "descriptor-setting-choice" => "A setting of kind choice lists its values as text.",
+        _ => return None,
+    })
+}
 
 /// Capture and check a batch in isolation, in input order.
 ///

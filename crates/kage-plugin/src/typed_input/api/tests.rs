@@ -203,7 +203,7 @@ tags = ["review"]
             let mut files = example(false);
             files[3].1 = files[3].1.replace(OWNER, name);
             let error = read_from(&files, directory, owner).err().unwrap();
-            assert_eq!(error.to_string(), "extension-owner input 0");
+            assert_eq!(error.code(), "extension-owner");
         }
     }
 

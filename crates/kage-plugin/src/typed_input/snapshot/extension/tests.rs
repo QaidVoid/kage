@@ -93,7 +93,7 @@ fn checked_example_resolves_both_handlers_and_returns_only_typed_data() {
     let (metadata, revision) = inspect(&root, "local-review").unwrap();
     assert_eq!(
         metadata.requests,
-        BOTH.iter().copied().collect::<BTreeSet<_>>()
+        BOTH.iter().cloned().collect::<BTreeSet<_>>()
     );
     let consent = ConsentV1 {
         root: &root,
@@ -704,7 +704,7 @@ hooks = {
     );
     files[2].1.push_str(
         "fn grow(text: Str) -> Str = \"#{text}!\"\n\
-         fn spy(text: Str) -> List<ObserveEffect> = [note(text)]\n\
+         fn spy(text: Str) -> List<Effect> = [note(text)]\n\
          fn gate(text: Str) -> Option<GuardEffect> = deny(\"no\")\n",
     );
     files
@@ -715,7 +715,7 @@ fn descriptor_hook_declarations_join_entry_handlers_into_a_checked_package() {
     let plan = verify(&hooked_example(), HOOKS).unwrap();
     assert_eq!(
         plan.capabilities,
-        HOOKS.iter().copied().collect::<BTreeSet<_>>()
+        HOOKS.iter().cloned().collect::<BTreeSet<_>>()
     );
     let hooks = &plan.hooks.hooks;
     assert_eq!(hooks.len(), 3);
@@ -770,7 +770,7 @@ fn a_resources_discover_hook_transforms_through_its_block_map() {
     );
     files[1].1 = files[1].1.replace("hook spy", "transform spy");
     files[2].1 = files[2].1.replace(
-        "fn spy(text: Str) -> List<ObserveEffect> = [note(text)]",
+        "fn spy(text: Str) -> List<Effect> = [note(text)]",
         "fn spy(text: Str) -> Str = text",
     );
     let plan = verify(&files, HOOKS).unwrap();
@@ -794,7 +794,7 @@ fn a_hook_address_outside_its_events_mode_is_refused() {
     files[1].1 = files[1].1.replace("transform grow", "hook grow");
     files[2].1 = files[2].1.replace(
         "fn grow(text: Str) -> Str = \"#{text}!\"",
-        "fn grow(text: Str) -> List<ObserveEffect> = [note(text)]",
+        "fn grow(text: Str) -> List<Effect> = [note(text)]",
     );
     assert_eq!(
         verify(&files, HOOKS).err().unwrap().code,
@@ -975,7 +975,7 @@ hooks = {
     files[1].1.push_str("hook listen { run = review.listen }\n");
     files[2]
         .1
-        .push_str("fn listen(text: Str) -> List<ObserveEffect> = [note(text)]\n");
+        .push_str("fn listen(text: Str) -> List<Effect> = [note(text)]\n");
     files
 }
 
@@ -983,8 +983,8 @@ hooks = {
 fn an_emit_of_an_undeclared_custom_event_is_refused_at_check() {
     let mut files = custom_event_example();
     files[2].1 = files[2].1.replace(
-        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
-        "fn listen(text: Str) -> List<ObserveEffect> = [note(text), emit(\"local-review:deploy-done\")]",
+        "fn listen(text: Str) -> List<Effect> = [note(text)]",
+        "fn listen(text: Str) -> List<Effect> = [note(text), emit(\"local-review:deploy-done\")]",
     );
     files[0].1 = files[0].1.replace(
         "events = {\n  \"local-review:deploy-done\" = { summary = \"A deploy finished\" }\n}\n",
@@ -1004,8 +1004,8 @@ fn an_emit_of_an_undeclared_custom_event_is_refused_at_check() {
 fn an_emit_of_a_declared_custom_event_passes_and_registers_it() {
     let mut files = custom_event_example();
     files[2].1 = files[2].1.replace(
-        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
-        "fn listen(text: Str) -> List<ObserveEffect> = [note(text), emit(\"local-review:deploy-done\")]",
+        "fn listen(text: Str) -> List<Effect> = [note(text)]",
+        "fn listen(text: Str) -> List<Effect> = [note(text), emit(\"local-review:deploy-done\")]",
     );
     let registration = verify(&files, HOOKS).unwrap();
     assert_eq!(
@@ -1021,8 +1021,8 @@ fn an_emit_of_a_declared_custom_event_passes_and_registers_it() {
 fn an_emit_event_must_be_a_string_literal() {
     let mut files = custom_event_example();
     files[2].1 = files[2].1.replace(
-        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
-        "fn listen(text: Str) -> List<ObserveEffect> = [note(text), emit(text)]",
+        "fn listen(text: Str) -> List<Effect> = [note(text)]",
+        "fn listen(text: Str) -> List<Effect> = [note(text), emit(text)]",
     );
     let error = verify(&files, HOOKS).err().unwrap();
     assert_eq!(error.code, "declaration-emit");
@@ -1040,8 +1040,8 @@ fn a_run_event_handler_reading_a_host_field_in_the_emitted_branch_fails_the_chec
         "hook listen { run_event = review.listen }",
     );
     files[2].1 = files[2].1.replace(
-        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
-        "fn listen(input: HookInput) -> List<ObserveEffect> =\n  match input {\n    emitted(origin, emitter, event, matched, data) => [note(\"#{index}\")],\n    turn_end(index, had_tool_calls) => [note(\"#{index}\")],\n    _ => [],\n  }",
+        "fn listen(text: Str) -> List<Effect> = [note(text)]",
+        "fn listen(input: HookInput) -> List<Effect> =\n  match input {\n    emitted(origin, emitter, event, matched, data) => [note(\"#{index}\")],\n    turn_end(index, had_tool_calls) => [note(\"#{index}\")],\n    _ => [],\n  }",
     );
     let error = verify(&files, HOOKS).err().unwrap();
     assert_eq!(error.code, "check", "{error}");
@@ -1060,8 +1060,8 @@ fn a_custom_event_subscription_needs_the_context_capability() {
     ];
     let mut files = custom_event_example();
     files[2].1 = files[2].1.replace(
-        "fn listen(text: Str) -> List<ObserveEffect> = [note(text)]",
-        "fn listen(text: Str) -> List<ObserveEffect> = [note(text), emit(\"local-review:deploy-done\")]",
+        "fn listen(text: Str) -> List<Effect> = [note(text)]",
+        "fn listen(text: Str) -> List<Effect> = [note(text), emit(\"local-review:deploy-done\")]",
     );
     let mut stripped = files.clone();
     stripped[0].1 = stripped[0].1.replace(

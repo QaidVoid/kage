@@ -42,9 +42,7 @@ pub(super) fn search(req: &RegistrySearchRequest) -> Result<RegistrySearchResult
                         .iter()
                         .map(|cap| RegistryCapability {
                             name: cap.clone(),
-                            summary: kage_plugin::capability_summary(cap)
-                                .unwrap_or_default()
-                                .to_owned(),
+                            summary: kage_plugin::capability_summary(cap).unwrap_or_default(),
                         })
                         .collect(),
                 ),

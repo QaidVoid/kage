@@ -66,12 +66,12 @@ fn hello(input: Str) -> List<CommandEffect> = [
     insert("Say hello to #{input}"),
 ]
 
-fn done(input: HookInput) -> List<ObserveEffect> = match input {
+fn done(input: HookInput) -> List<Effect> = match input {
     agent_end(ok) => [badge(if ok { "done" } else { "failed" }), defer("calm", "", 5000)],
     _ => [],
 }
 
-fn calm(payload: Str) -> List<TimerEffect> = [badge("")]
+fn calm(payload: Str) -> List<Effect> = [badge("")]
 ```
 
 Grant what it asks for and start a session:
@@ -103,8 +103,8 @@ says why, and `kage doctor` reports it too.
 | Block | Function | Runs |
 | --- | --- | --- |
 | `command` | `Str -> List<CommandEffect>` | when you run the slash command |
-| `hook` | `Str` or `HookInput -> List<ObserveEffect>` | after an [event](#events) |
-| `timer` | `Str -> List<TimerEffect>` | when an effect scheduled it |
+| `hook` | `Str` or `HookInput -> List<Effect>` | after an [event](#events) |
+| `timer` | `Str -> List<Effect>` | when an effect scheduled it |
 | `tool` | `Str -> ToolReply` | when the model calls the [tool](#tools) |
 | `transform` | `Str -> Str` | to rewrite a payload, as JSON text |
 | `guard` | `Str -> Option<GuardEffect>` | before a session switches or forks |
@@ -143,23 +143,77 @@ you typed.
 | `append(kind, data)` | records a custom entry with JSON data | `session_write` |
 | `send(text, trigger_turn)` | sends a user message, which starts a turn in an idle session | `session_write` |
 | `compact` | asks for a compaction | |
-| `read_sessions(key)` | runs a timer with the open sessions as JSON | |
-| `read_entries(key)` | runs a timer with the session's entries as JSON | `session_write` |
-| `read_usage(key)` | runs a timer with the token usage as JSON | |
+| `read_sessions(state, next)` | [asks](#asking-for-something) for the open sessions as JSON | |
+| `read_entries(state, next)` | asks for the session's entries as JSON | `session_write` |
+| `read_usage(state, next)` | asks for the token usage as JSON | |
 | `set_option(name, value)` | sets an [option](/guide/config) of the running kage, with the value as text | |
 | `highlight(group, fg, bg, bold, italic, underline, dim, reverse, link)` | styles a highlight group | |
-| `read_options(key)` | runs a timer with the option values as JSON | |
-| `read_themes(key)` | runs a timer with the theme names as JSON | |
-| `read_highlight(key, group)` | runs a timer with the style of a group as JSON, with links followed | |
+| `read_options(state, next)` | asks for the option values as JSON | |
+| `read_themes(state, next)` | asks for the theme names as JSON | |
+| `read_highlight(group, state, next)` | asks for the style of a group as JSON, with links followed | |
 | `set_slot(slot, rows)` | lays out a [region of the terminal UI](#slots) | `session_status` |
 | `clear_slot(slot)` | restores a region | `session_status` |
-| `restart_mcp(server)` | restarts an MCP server before the session's next run | `exec` |
+| `restart_mcp(server)` | restarts an MCP server before the session's next run | `mcp` |
+| `store(name, value)` | keeps a text for this package between runs of kage | |
+| `forget(name)` | drops a kept text | |
+| `read_store(state, next)` | asks for every kept text by name | |
+| `read_clock(state, next)` | asks for the time, as `unix_ms` and `local` | |
+| `read_env(name, state, next)` | asks for a variable of the session's environment | `env:<name>` |
+| `read_file(path, state, next)` | asks for the text of a project file | |
+| `write_file(path, text)` | writes a project file | `fs_write` |
+| `http(url, method, headers, body, timeout_secs, state, next)` | sends a request to a web server | `net:<host>` |
+| `run(program, args, stdin, timeout_secs, state, next)` | runs a program in the project directory | `run:<program>` |
 
 `set_option("theme", "kage-dawn")` switches the theme, which drops the
 styles packages gave to the `Kage*` groups. An option a package sets
 lasts until kage exits, and is not written to your config. In
 `highlight`, only the group is required, and a `link` to another group
 wins over the other fields.
+
+## asking for something
+
+Functions cannot look anything up themselves. An effect with `next` asks
+kage for something and names the function that continues with the answer.
+`next` receives `state`, which is text of your own, and then the answer:
+
+```stav
+fn deploys(input: Str) -> List<CommandEffect> = [
+  http("https://api.example.com/deploys/#{input}", state = input, next = shown),
+]
+
+fn shown(name: Str, reply: HttpReply) -> List<CommandEffect> = match reply {
+  response(status, body, ..) => [show("#{name}: #{status} #{body}")]
+  failed(error) => [show(error)]
+}
+```
+
+`http`, `run` and `read_file` answer with one of these:
+
+| Effect | Answer |
+| --- | --- |
+| `http` | `response(status, body, headers, truncated)` or `failed(error)` |
+| `run` | `exited(code, stdout, stderr, truncated)` or `failed(error)` |
+| `read_file` | `file(text)` or `failed(error)` |
+
+`read_env` answers with `none` when the variable is not set, and
+`read_store` with a `Map<Str, Str>`.
+
+In a command, the effects after a request wait until its `next` is done.
+In a hook or a timer, `http`, `run` and `read_file` go on in the
+background while the other effects are performed, so several can run at
+once. At most 16 can be busy in a project.
+
+- `http` takes `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`. It
+  does not follow redirects and refuses private and local addresses. A
+  body is cut at 2 MB. A request may take 30 seconds, or up to 300 with
+  `timeout_secs`.
+- `run` starts the program without a shell, with the environment of the
+  session. Each output is cut at 1 MiB. The program and what it started
+  are stopped after 30 seconds, or up to an hour with `timeout_secs`.
+- Files stay inside the project, are at most 2 MB, and never are files
+  that hold secrets, such as `.env`.
+- A package keeps at most 1 MiB, and no other package sees its texts.
+  They are not encrypted, so do not keep secrets there.
 
 ## dialogs
 
@@ -198,7 +252,7 @@ can lay out: `header`, `activity` (the working row above the input),
 of an empty conversation). `set_slot` names one and lists its rows:
 
 ```stav
-fn bar(input: Str) -> List<ObserveEffect> = [
+fn bar(input: Str) -> List<Effect> = [
   set_slot("footer", [
     { left = [segment("hint")], right = [segment("model"), segment("context")], sep = " | " },
     { left = [span("deploy: green", hl = "KageSuccess")], right = [segment("cwd")] },
@@ -337,7 +391,11 @@ you granted them all:
 | `context` | see and change conversation text |
 | `session_write` | read entries, move and fork the session, and send messages |
 | `tools` | give the model [tools](#tools) |
-| `exec` | restart MCP servers |
+| `mcp` | restart MCP servers |
+| `fs_write` | write files in the project |
+| `net:<host>` | send requests to that server, or to any public server with `net:*` |
+| `env:<name>` | read that environment variable |
+| `run:<program>` | run that program with any arguments |
 
 ```sh
 kage plugin grant greeter                 # everything it declares

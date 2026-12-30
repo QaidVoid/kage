@@ -2708,6 +2708,7 @@ dependencies = [
 name = "kage-plugin"
 version = "0.7.0"
 dependencies = [
+ "chrono",
  "crossbeam-channel",
  "getrandom 0.4.3",
  "hex",
@@ -2723,6 +2724,7 @@ dependencies = [
  "stav",
  "tempfile",
  "thiserror 2.0.21",
+ "ureq 3.4.2",
  "url",
 ]
 

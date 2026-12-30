@@ -5393,19 +5393,22 @@ fn plugins(
                         height: 6.0,
                     })
                     .align_items(Align::Center);
-                for cap in super::settings_data::CAPABILITIES {
-                    let granted = grants.iter().any(|have| have == cap);
+                let plain = super::settings_data::CAPABILITIES.map(str::to_owned);
+                let scoped = grants.iter().filter(|have| !plain.contains(have)).cloned();
+                for cap in plain.iter().cloned().chain(scoped) {
+                    let granted = grants.contains(&cap);
                     let write_store = Rc::clone(&toggle_store);
                     let write_name = name.clone();
                     let write_grants = grants.clone();
-                    chips = chips.child(grant_chip(cap, granted, move || {
+                    let shown = cap.clone();
+                    chips = chips.child(grant_chip(shown, granted, move || {
                         let mut next: Vec<String> = write_grants
                             .iter()
-                            .filter(|have| *have != cap)
+                            .filter(|have| **have != cap)
                             .cloned()
                             .collect();
                         if !granted {
-                            next.push(cap.to_owned());
+                            next.push(cap.clone());
                         }
                         let value = (!next.is_empty()).then(|| serde_json::json!(next));
                         write_store
@@ -5531,7 +5534,7 @@ fn plugins(
 
 /// One capability a plugin may be granted, accent-filled with a check when
 /// it is, and pressing it flips the grant.
-fn grant_chip(cap: &'static str, granted: bool, on_press: impl Fn() + 'static) -> Element<Panel> {
+fn grant_chip(cap: String, granted: bool, on_press: impl Fn() + 'static) -> Element<Panel> {
     let ink = if granted { KAGE_ACCENT } else { KAGE_MUTED };
     row()
         .shrink(0.0)
@@ -5558,7 +5561,7 @@ fn grant_chip(cap: &'static str, granted: bool, on_press: impl Fn() + 'static) -
         })
         .corner_radius(12.0)
         .role(Role::CheckBox)
-        .accessible_label(cap)
+        .accessible_label(cap.clone())
         .accessible_checked(move || Checked::from(granted))
         .focusable()
         .cursor(Cursor::Pointer)

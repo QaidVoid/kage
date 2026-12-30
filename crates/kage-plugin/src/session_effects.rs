@@ -6,6 +6,7 @@
 //! therefore pass the same guards as the user's commands.
 
 use kage_core::SessionId;
+use kage_core::environment::Environment;
 
 use crate::messages::{PendingMessage, PendingRole};
 use crate::sessions::PendingSessionOp;
@@ -57,23 +58,13 @@ pub enum SessionAction {
     },
     /// Ask for a compaction. Grant-free.
     Compact,
-    /// Deliver the `{id,value}` session list JSON to the timer `key`. Grant-free.
-    ReadSessions {
-        /// The timers entry that receives the result.
-        key: String,
-    },
-    /// Deliver the `{id,kind,role?,ts}` entry list of the session's
-    /// ancestry to the timers entry `key`. Gated.
-    ReadEntries {
-        /// The timers entry that receives the result.
-        key: String,
-    },
-    /// Deliver the usage object JSON to the timers entry `key`.
-    /// Grant-free.
-    ReadUsage {
-        /// The timers entry that receives the result.
-        key: String,
-    },
+    /// Answer with the open sessions as `{id,value}` JSON. Grant-free.
+    ReadSessions,
+    /// Answer with the `{id,kind,role?,ts}` entries of the session's
+    /// ancestry as JSON. Gated.
+    ReadEntries,
+    /// Answer with the usage as a JSON object. Grant-free.
+    ReadUsage,
 }
 
 impl SessionAction {
@@ -89,9 +80,9 @@ impl SessionAction {
             Self::Append { .. } => "append",
             Self::Send { .. } => "send",
             Self::Compact => "compact",
-            Self::ReadSessions { .. } => "read_sessions",
-            Self::ReadEntries { .. } => "read_entries",
-            Self::ReadUsage { .. } => "read_usage",
+            Self::ReadSessions => "read_sessions",
+            Self::ReadEntries => "read_entries",
+            Self::ReadUsage => "read_usage",
         }
     }
 }
@@ -105,7 +96,7 @@ pub fn requires_session_write(action: &SessionAction) -> bool {
             | SessionAction::Switch { .. }
             | SessionAction::Append { .. }
             | SessionAction::Send { .. }
-            | SessionAction::ReadEntries { .. }
+            | SessionAction::ReadEntries
     )
 }
 
@@ -179,4 +170,7 @@ pub trait SessionPerformer: Send {
     ///
     /// Returns why the action was refused or failed.
     fn perform(&self, session: SessionId, action: &SessionAction) -> Result<String, String>;
+
+    /// The environment `session` starts programs with.
+    fn environment(&self, session: SessionId) -> Environment;
 }

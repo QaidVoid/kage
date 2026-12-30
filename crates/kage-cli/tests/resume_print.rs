@@ -352,7 +352,7 @@ fn a_print_run_lets_packages_finish_before_it_exits() {
         ),
         (
             "modules/m.stav",
-            "fn done(p: Str) -> List<ObserveEffect> = [append(\"marked\")]\n",
+            "fn done(p: Str) -> List<Effect> = [append(\"marked\")]\n",
         ),
     ] {
         std::fs::write(dir.join(file), source).unwrap();

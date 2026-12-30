@@ -105,7 +105,7 @@ fn requests(root: &Path, owner: &str) -> Vec<Capability> {
         .0
         .requests
         .iter()
-        .copied()
+        .cloned()
         .collect()
 }
 

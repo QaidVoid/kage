@@ -1,0 +1,4 @@
+struct Root {
+    version: Int
+    values: Map<Str, Str> = {}
+}

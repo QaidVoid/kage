@@ -22,21 +22,15 @@ use kage_core::Risk;
 
 const DESCRIPTOR_VERSION: i64 = 1;
 
-fn signature(kind: Capability) -> Signature {
+fn signature(kind: &Capability) -> Signature {
     let parameter = match kind {
-        // Context and session_write are consent and never resolve a
-        // handler address of their own.
-        Capability::DraftInsert
-        | Capability::Context
-        | Capability::SessionWrite
-        | Capability::Tools
-        | Capability::Exec => Param::of::<String>(),
         Capability::SessionStatus => Param::of::<i64>(),
         // Hook handlers come in both domains: `run` takes the plain
         // payload text, `run_event` takes the tagged input variant.
         // The check pins each address's domain, so the lookup stays
         // dynamic and the host passes the shape the domain takes.
         Capability::HookEvents => Param::Dynamic,
+        _ => Param::of::<String>(),
     };
     Signature::new().param(parameter)
 }
@@ -534,6 +528,19 @@ fn requests(descriptor: &Value) -> Result<BTreeSet<Capability>, InputError> {
             return Err(invalid("duplicate-capability"));
         }
     }
+    for (field, kind) in [("hosts", "net"), ("env", "env"), ("programs", "run")] {
+        for scope in text_list(descriptor.get(field)).unwrap_or_default() {
+            let capability = Capability::parse(&format!("{kind}:{scope}")).ok_or_else(|| {
+                let mut failure = invalid("extension-capability");
+                failure.hint = Some(
+                    "`hosts` takes host names without a port or path, `env` variable names, \
+                     and `programs` names on the PATH or full paths.",
+                );
+                failure
+            })?;
+            capabilities.insert(capability);
+        }
+    }
     Ok(capabilities)
 }
 
@@ -996,7 +1003,7 @@ impl Registration {
                     return Err(invalid("duplicate-hook"));
                 }
                 let (run, tagged) = hook_entry_domain(hook)?;
-                let address = self.handler(program, Some(run), Capability::HookEvents)?;
+                let address = self.handler(program, Some(run), &Capability::HookEvents)?;
                 if tagged {
                     self.tagged_hooks.insert(name.clone());
                 }
@@ -1046,7 +1053,8 @@ impl Registration {
         if let Some(event) = value.get("on_finish")
             && !matches!(event, Value::None)
         {
-            self.on_finish = Some(self.handler(program, Some(event), Capability::SessionStatus)?);
+            self.on_finish =
+                Some(self.handler(program, Some(event), &Capability::SessionStatus)?);
         }
         Ok(())
     }
@@ -1356,9 +1364,9 @@ impl Registration {
         &self,
         program: &Program,
         address: Option<&Value>,
-        required: Capability,
+        required: &Capability,
     ) -> Result<String, InputError> {
-        if !self.capabilities.contains(&required) {
+        if !self.capabilities.contains(required) {
             return Err(invalid("undeclared-handler"));
         }
         let Some(Value::Str(address)) = address else {

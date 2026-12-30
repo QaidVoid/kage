@@ -19,7 +19,7 @@ use kage_core::sync::lock;
 use crate::api::{SharedHostLog, default_host_log};
 use crate::error::PluginError;
 use crate::highlight::{SharedHighlights, SharedThemeResolver};
-use crate::host::{PackageHost, PackageSource, Tables};
+use crate::host::{PackageHost, PackageSource, Paths, Tables};
 use crate::invocation::drain_for;
 use crate::keymap::{self, SharedKeymap};
 use crate::lifecycle::{SharedCompactRequest, SharedUsage};
@@ -69,6 +69,7 @@ pub struct PluginRuntimeBuilder {
     slots: Slots,
     registry: Option<Registry>,
     packages: Vec<PackageSource>,
+    paths: Paths,
 }
 
 impl std::fmt::Debug for PluginRuntimeBuilder {
@@ -124,6 +125,13 @@ impl PluginRuntimeBuilder {
         self
     }
 
+    /// Let packages work with the directories `paths` names.
+    #[must_use]
+    pub fn paths(mut self, paths: Paths) -> Self {
+        self.paths = paths;
+        self
+    }
+
     /// Load `packages`, in order.
     #[must_use]
     pub fn packages(mut self, packages: Vec<PackageSource>) -> Self {
@@ -163,6 +171,7 @@ impl PluginRuntimeBuilder {
                 slots: self.slots.clone(),
                 options: options.clone(),
                 mcp_restarts: Arc::clone(&mcp_restart),
+                paths: self.paths,
             };
             PackageHost::load(&self.packages, tables, &leader)
                 .inspect_err(|error| {

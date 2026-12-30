@@ -4667,6 +4667,7 @@ pub(crate) fn run(
         config.keybindings.clone(),
         Arc::clone(&options),
         Vec::new(),
+        None,
         Arc::clone(&sink),
     );
     let ui_state = runtime.slots().ui_state();

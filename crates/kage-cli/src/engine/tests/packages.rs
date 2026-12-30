@@ -19,7 +19,7 @@ fn package(
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("demo");
     std::fs::create_dir_all(dir.join("modules")).unwrap();
-    let names: Vec<_> = grants.iter().map(|grant| grant.name()).collect();
+    let names: Vec<_> = grants.iter().map(Capability::name).collect();
     for (file, text) in [
         (
             "stav.pkg.stav",
@@ -262,16 +262,16 @@ fn a_sent_message_steers_a_running_turn() {
 }
 
 #[test]
-fn a_read_reports_the_session_to_its_timer() {
+fn a_read_answers_with_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(MockProvider::replaying(text_turn("hello")));
     let runtime = package(
         &h,
         WRITE,
         "",
-        "fn go(input: Str) -> List<CommandEffect> = [read_entries(\"got\")]
-fn got(p: Str) -> List<TimerEffect> = [badge(p)]",
-        "command go { run = m.go }\ntimer got { run = m.got }",
+        "fn go(input: Str) -> List<CommandEffect> = [read_entries(next = got)]
+fn got(state: Str, p: Str) -> List<CommandEffect> = [badge(p)]",
+        "command go { run = m.go }",
     );
     let (id, _) = recorded(&h, dir.path(), &runtime);
     run(&runtime, "go", id).unwrap();
@@ -288,7 +288,7 @@ fn a_hook_acts_on_the_session_its_event_came_from() {
         &h,
         &[Capability::HookEvents, Capability::SessionWrite],
         "done = { event = \"agent_end\" }",
-        "fn done(p: Str) -> List<ObserveEffect> = [append(\"seen\")]",
+        "fn done(p: Str) -> List<Effect> = [append(\"seen\")]",
         "hook done { run = m.done }",
     );
     let (id, path) = recorded(&h, dir.path(), &runtime);

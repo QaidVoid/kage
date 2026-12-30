@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher as _, RandomState};
+use std::path::Path;
 use std::sync::Arc;
 
 use kage_core::config::KeybindingsConfig;
@@ -29,6 +30,7 @@ pub(crate) fn setup_user_runtime(
     keybindings: KeybindingsConfig,
     options: SharedOptions,
     packages: Vec<PackageSource>,
+    project: Option<&Path>,
     sink: SharedHostLog,
 ) -> Arc<PluginRuntime> {
     let themes = kage_tui::theme::Themes::new(crate::themes_dir().ok());
@@ -41,6 +43,12 @@ pub(crate) fn setup_user_runtime(
     if !packages.is_empty() {
         runtime = runtime
             .registry(crate::packages::base_registry())
+            .paths(kage_plugin::Paths {
+                project: project.map(Path::to_path_buf),
+                stores: crate::paths::state_root()
+                    .ok()
+                    .map(|dir| dir.join("packages")),
+            })
             .packages(packages);
     }
     let runtime = runtime
@@ -436,6 +444,7 @@ mod tests {
             keys,
             SharedOptions::default(),
             Vec::new(),
+            None,
             kage_tui::hostlog::notification_host_log(toasts.clone()),
         );
         assert!(!lock(&toasts).history.is_empty());

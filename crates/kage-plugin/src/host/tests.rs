@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::sync::mpsc;
 
 use kage_core::highlight::HlSpec;
@@ -46,7 +47,16 @@ impl Project {
     ) -> Self {
         let dir = self.dir.path().join(name);
         std::fs::create_dir_all(dir.join("modules")).unwrap();
-        let names: Vec<_> = grants.iter().map(|grant| grant.name()).collect();
+        let mut plain = Vec::new();
+        let mut scoped = String::new();
+        for grant in grants {
+            match grant {
+                Capability::Net(host) => writeln!(scoped, "hosts = [\"{host}\"]").unwrap(),
+                Capability::Env(name) => writeln!(scoped, "env = [\"{name}\"]").unwrap(),
+                Capability::Run(name) => writeln!(scoped, "programs = [\"{name}\"]").unwrap(),
+                grant => plain.push(grant.name()),
+            }
+        }
         let files = [
             (
                 "stav.pkg.stav",
@@ -55,8 +65,8 @@ impl Project {
             (
                 "kage.plugin.stav",
                 format!(
-                    "descriptor_version = 1\napi = 1\ncapabilities = [{}]\n{descriptor}\n",
-                    names.join(", ")
+                    "descriptor_version = 1\napi = 1\ncapabilities = [{}]\n{scoped}{descriptor}\n",
+                    plain.join(", ")
                 ),
             ),
             ("modules/m.stav", format!("{module}\n")),
@@ -94,6 +104,10 @@ impl Project {
             slots: slots.clone(),
             options: options.clone(),
             mcp_restarts: Arc::clone(&mcp_restarts),
+            paths: Paths {
+                project: Some(self.dir.path().to_path_buf()),
+                stores: Some(self.dir.path().join("stores")),
+            },
         };
         let host = PackageHost::load(&self.sources, tables, "\\").unwrap();
         Loaded {
@@ -167,6 +181,10 @@ impl SessionPerformer for Sessions {
     fn perform(&self, session: SessionId, action: &SessionAction) -> Result<String, String> {
         self.seen.send((session, action.clone())).unwrap();
         Ok(self.answer.clone())
+    }
+
+    fn environment(&self, _: SessionId) -> Environment {
+        Environment::captured(vec![("REGION".into(), "north".into())])
     }
 }
 
@@ -274,7 +292,7 @@ fn again(state: Str, answer: Option<Str>) -> List<CommandEffect> = [ask(prompt("
         "command go { run = m.go }",
     );
     let error = project.load().clean().command("demo.go", "", None);
-    assert!(error.unwrap_err().contains("dialogs"));
+    assert!(error.unwrap_err().contains("answers"));
 }
 
 #[test]
@@ -284,7 +302,7 @@ fn a_package_without_its_grants_is_left_out_and_named() {
             "bold",
             HOOKS,
             r#"hooks = { end = { event = "agent_end" } }"#,
-            r#"fn end(p: Str) -> List<ObserveEffect> = [badge("x")]"#,
+            r#"fn end(p: Str) -> List<Effect> = [badge("x")]"#,
             "hook end { run = m.end }",
         )
         .package(
@@ -327,7 +345,7 @@ fn an_event_reaches_its_handlers_with_its_payload() {
             "demo",
             HOOKS,
             r#"hooks = { end = { event = "agent_end" } }"#,
-            r#"fn end(input: HookInput) -> List<ObserveEffect> = match input {
+            r#"fn end(input: HookInput) -> List<Effect> = match input {
                 agent_end(ok) => [badge("ok #{ok}")],
                 _ => [],
             }"#,
@@ -355,7 +373,7 @@ fn an_emitted_event_reaches_another_package() {
             "ears",
             context,
             r#"hooks = { on = { event = "mouth:said" } }"#,
-            "fn on(p: Str) -> List<ObserveEffect> = [badge(p)]",
+            "fn on(p: Str) -> List<Effect> = [badge(p)]",
             "hook on { run = m.on }",
         )
         .package(
@@ -381,7 +399,7 @@ fn handlers_that_emit_to_each_other_forever_stop() {
             r#"events = { "echo:again" = { summary = "again" } }
 hooks = { on = { event = "echo:again" } }"#,
             r#"fn go(input: Str) -> List<CommandEffect> = [emit("echo:again")]
-fn on(p: Str) -> List<ObserveEffect> = [emit("echo:again")]"#,
+fn on(p: Str) -> List<Effect> = [emit("echo:again")]"#,
             "command go { run = m.go }\nhook on { run = m.on }",
         )
         .load()
@@ -470,8 +488,8 @@ fn a_repeating_timer_runs_until_it_is_cancelled() {
             &[Capability::SessionStatus],
             "",
             r#"fn start(input: Str) -> List<CommandEffect> = [repeat("beat", "on", 50), defer("stop", "", 220)]
-fn beat(p: Str) -> List<TimerEffect> = [badge(p), note(p)]
-fn stop(p: Str) -> List<TimerEffect> = [cancel("beat"), badge("off")]"#,
+fn beat(p: Str) -> List<Effect> = [badge(p), note(p)]
+fn stop(p: Str) -> List<Effect> = [cancel("beat"), badge("off")]"#,
             "command start { run = m.start }\ntimer beat { run = m.beat }\ntimer stop { run = m.stop }",
         )
         .load()
@@ -487,15 +505,15 @@ fn stop(p: Str) -> List<TimerEffect> = [cancel("beat"), badge("off")]"#,
 }
 
 #[test]
-fn a_read_hands_its_result_to_the_timer_it_names() {
+fn a_read_hands_its_result_to_next() {
     let loaded = Project::new()
         .package(
             "peek",
             &[Capability::SessionStatus],
             "",
-            r#"fn go(input: Str) -> List<CommandEffect> = [read_usage("got")]
-fn got(p: Str) -> List<TimerEffect> = [badge(p)]"#,
-            "command go { run = m.go }\ntimer got { run = m.got }",
+            r"fn go(input: Str) -> List<CommandEffect> = [read_usage(next = got)]
+fn got(state: Str, p: Str) -> List<CommandEffect> = [badge(p)]",
+            "command go { run = m.go }",
         )
         .load()
         .clean();
@@ -520,7 +538,7 @@ fn a_slow_handler_gets_message_deltas_joined() {
             "deltas",
             context,
             r#"hooks = { on = { event = "message_update" } }"#,
-            "fn on(p: Str) -> List<ObserveEffect> = [note(p)]",
+            "fn on(p: Str) -> List<Effect> = [note(p)]",
             "hook on { run = m.on }",
         )
         .load()
@@ -688,9 +706,9 @@ fn an_option_set_changes_it_and_fires_its_event() {
             HOOKS,
             r#"hooks = { on = { event = "option_set", pattern = "input_max_lines" } }"#,
             r#"fn go(input: Str) -> List<CommandEffect> = [set_option("input_max_lines", input)]
-fn on(p: Str) -> List<ObserveEffect> = [badge(p), read_options("got")]
-fn got(p: Str) -> List<TimerEffect> = [note(p)]"#,
-            "command go { run = m.go }\nhook on { run = m.on }\ntimer got { run = m.got }",
+fn on(p: Str) -> List<Effect> = [badge(p), read_options(next = got)]
+fn got(state: Str, p: Str) -> List<Effect> = [note(p)]"#,
+            "command go { run = m.go }\nhook on { run = m.on }",
         )
         .load()
         .clean();
@@ -715,7 +733,7 @@ fn handlers_that_set_options_forever_stop() {
             HOOKS,
             r#"hooks = { on = { event = "option_set" } }"#,
             r#"fn go(input: Str) -> List<CommandEffect> = [set_option("mouse", "false")]
-fn on(p: Str) -> List<ObserveEffect> = [note(p), set_option("mouse", if p.contains("\"new\":true") { "false" } else { "true" })]"#,
+fn on(p: Str) -> List<Effect> = [note(p), set_option("mouse", if p.contains("\"new\":true") { "false" } else { "true" })]"#,
             "command go { run = m.go }\nhook on { run = m.on }",
         )
         .load()
@@ -732,11 +750,11 @@ fn a_theme_switch_drops_the_kage_styles_of_a_package() {
             "paint",
             &[],
             "",
-            r#"fn style(input: Str) -> List<CommandEffect> = [highlight("KageMuted", fg = "red"), highlight("PaintNote", fg = "green", link = "KageMuted"), read_highlight("got", "PaintNote")]
+            r#"fn style(input: Str) -> List<CommandEffect> = [highlight("KageMuted", fg = "red"), highlight("PaintNote", fg = "green", link = "KageMuted"), read_highlight("PaintNote", next = got)]
 fn dawn(input: Str) -> List<CommandEffect> = [set_option("theme", "kage-dawn")]
 fn bad(input: Str) -> List<CommandEffect> = [highlight("PaintNote", fg = "nope")]
-fn got(p: Str) -> List<TimerEffect> = [note(p)]"#,
-            "command style { run = m.style }\ncommand dawn { run = m.dawn }\ncommand bad { run = m.bad }\ntimer got { run = m.got }",
+fn got(state: Str, p: Str) -> List<CommandEffect> = [note(p)]"#,
+            "command style { run = m.style }\ncommand dawn { run = m.dawn }\ncommand bad { run = m.bad }",
         )
         .load()
         .clean();
@@ -800,18 +818,140 @@ fn wrong(input: Str) -> List<CommandEffect> = [set_slot("header", [{ left = [seg
 }
 
 #[test]
-fn restarting_an_mcp_server_needs_exec_and_waits_for_its_session() {
+fn restarting_an_mcp_server_needs_its_grant_and_waits_for_its_session() {
     let restart = r"fn go(input: Str) -> List<CommandEffect> = [restart_mcp(input)]";
     let entry = "command go { run = m.go }";
     let loaded = Project::new()
         .package("plain", &[], "", restart, entry)
-        .package("ops", &[Capability::Exec], "", restart, entry)
+        .package("ops", &[Capability::Mcp], "", restart, entry)
         .load()
         .clean();
     let session = Some(SessionId::new());
     let error = loaded.command("plain.go", "db", session).unwrap_err();
-    assert!(error.contains("`exec`"), "{error}");
+    assert!(error.contains("`mcp`"), "{error}");
     loaded.command("ops.go", "db", session).unwrap();
     let queued = std::mem::take(&mut *lock(&loaded.mcp_restarts));
     assert_eq!(queued, [(session, "db".to_owned())]);
+}
+
+#[test]
+fn a_package_keeps_values_that_no_other_package_sees() {
+    let keep = r##"
+fn put(input: Str) -> List<CommandEffect> = [store("last", input), store("gone", "x"), forget("gone")]
+fn get(input: Str) -> List<CommandEffect> = [read_store(next = got)]
+fn got(state: Str, all: Map<Str, Str>) -> List<CommandEffect> = [show("#{toJson(all)}")]"##;
+    let entry = "command put { run = m.put }\ncommand get { run = m.get }";
+    let project =
+        Project::new()
+            .package("one", &[], "", keep, entry)
+            .package("two", &[], "", keep, entry);
+    let loaded = project.load().clean();
+    loaded.command("one.put", "a \"b\"", None).unwrap();
+    drop(loaded);
+    let loaded = project.load().clean();
+    let one = loaded.command("one.get", "", None).unwrap().shown;
+    assert!(one.contains("last") && one.contains('b'), "{one}");
+    assert!(!one.contains("gone"), "{one}");
+    let two = loaded.command("two.get", "", None).unwrap().shown;
+    assert!(!two.contains("last"), "{two}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_handler_goes_on_while_its_programs_run() {
+    let project = Project::new()
+        .package(
+            "jobs",
+            &[Capability::Run("sh".to_owned()), Capability::SessionStatus],
+            "",
+            r##"
+fn go(input: Str) -> List<CommandEffect> = [defer("start", delay_ms = 0)]
+fn start(p: Str) -> List<Effect> = [
+  run("sh", ["-c", "while [ ! -e second ]; do sleep 0.01; done; echo one"], state = "first", next = done),
+  run("sh", ["-c", "cat > second; exit 4"], stdin = "x", state = "second", next = done),
+  badge("started"),
+]
+fn done(name: Str, reply: RunReply) -> List<Effect> = match reply {
+  exited(code, stdout, ..) => [note("#{name} #{code} #{stdout}")]
+  failed(error) => [note(error)]
+}"##,
+            "command go { run = m.go }\ntimer start { run = m.start }",
+        );
+    let loaded = project.load().clean();
+    loaded.command("jobs.go", "", None).unwrap();
+    loaded.host.settle(WAIT);
+    assert_eq!(loaded.badge("jobs").as_deref(), Some("started"));
+    let notes = loaded.log.snapshot().notifications;
+    for expected in ["first 0 one", "second 4"] {
+        assert!(
+            notes.iter().any(|note| note.contains(expected)),
+            "{notes:?}"
+        );
+    }
+}
+
+#[test]
+fn a_scoped_grant_covers_only_what_it_names() {
+    let grants = [
+        Capability::Net("example.com".to_owned()),
+        Capability::Env("REGION".to_owned()),
+    ];
+    let loaded = Project::new()
+        .package(
+            "reach",
+            &grants,
+            "",
+            r#"
+fn web(input: Str) -> List<CommandEffect> = [http("https://example.com.other.test/", next = answered)]
+fn answered(state: Str, reply: HttpReply) -> List<CommandEffect> = [show("sent")]
+fn sh(input: Str) -> List<CommandEffect> = [run("sh", next = ran)]
+fn ran(state: Str, reply: RunReply) -> List<CommandEffect> = [show("ran")]
+fn env(input: Str) -> List<CommandEffect> = [read_env(input, next = got)]
+fn got(state: Str, value: Option<Str>) -> List<CommandEffect> = [show(value ?? "unset")]
+fn write(input: Str) -> List<CommandEffect> = [write_file("a", "b")]"#,
+            "command web { run = m.web }\ncommand sh { run = m.sh }\ncommand env { run = m.env }\ncommand write { run = m.write }",
+        )
+        .load()
+        .clean();
+    let (seen, _actions) = mpsc::channel();
+    loaded.host.attach_sessions(Box::new(Sessions {
+        seen,
+        answer: String::new(),
+    }));
+    let run = |name, typed| loaded.command(name, typed, Some(SessionId::new()));
+    assert_eq!(run("reach.env", "REGION").unwrap().shown, "north");
+    for (name, typed, needed) in [
+        ("reach.web", "", "net:example.com.other.test"),
+        ("reach.sh", "", "run:sh"),
+        ("reach.env", "HOME", "env:HOME"),
+        ("reach.write", "", "fs_write"),
+    ] {
+        let error = run(name, typed).unwrap_err();
+        assert!(error.contains(needed), "{error}");
+    }
+}
+
+#[test]
+fn a_grant_name_has_one_spelling() {
+    for name in [
+        "mcp",
+        "net:*",
+        "net:api.example.com",
+        "env:TOKEN",
+        "run:/usr/bin/git",
+    ] {
+        assert_eq!(Capability::parse(name).unwrap().name(), name);
+    }
+    for name in [
+        "net:",
+        "net:https://example.com",
+        "net:example.com/x",
+        "net:Example.com",
+        "run:./tool",
+        "run:bin/tool",
+        "env:A=B",
+        "exec",
+    ] {
+        assert_eq!(Capability::parse(name), None, "{name}");
+    }
 }

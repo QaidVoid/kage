@@ -378,7 +378,7 @@ impl Ctx {
         Ok(descriptor
             .requests
             .iter()
-            .map(|cap| cap.name().to_owned())
+            .map(kage_plugin::Capability::name)
             .collect())
     }
 

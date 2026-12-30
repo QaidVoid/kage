@@ -29,8 +29,14 @@ pub enum Effect {
     Insert(String),
     /// Show text to the client that ran the command.
     Show(String),
-    /// Open a dialog on the client that ran the command.
-    Ask(Ask),
+    /// Ask for something, and go on with what `next` returns for the
+    /// answer.
+    Request {
+        /// What to ask for.
+        request: Request,
+        /// What takes the answer.
+        next: Next,
+    },
     /// Show text in the status bar. Empty text removes it.
     Badge(String),
     /// Notify the user.
@@ -58,12 +64,19 @@ pub enum Effect {
         /// Its style.
         spec: HlSpec,
     },
-    /// Run the timer `key` with something the host knows.
-    Read {
-        /// The timer that receives the result as JSON text.
-        key: String,
-        /// What to read.
-        what: Read,
+    /// Keep a value between runs of kage, or drop it with `None`.
+    Store {
+        /// The name of the value.
+        name: String,
+        /// The value.
+        value: Option<String>,
+    },
+    /// Write a file of the project.
+    WriteFile {
+        /// Where, from the project directory.
+        path: String,
+        /// The whole content.
+        text: String,
     },
     /// Lay out a slot, or restore it with `None`.
     Slot {
@@ -76,28 +89,73 @@ pub enum Effect {
     RestartMcp(String),
 }
 
-/// What a package reads from the host.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Read {
+/// What a package asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// A dialog on the client that ran the command.
+    Dialog {
+        /// `ui.select`, `ui.confirm`, `ui.input` or `ui.editor`.
+        kind: &'static str,
+        /// The fields of the dialog, as [`ui`](crate::ui) reads them.
+        payload: Json,
+    },
     /// The option values by name.
     Options,
     /// The names of the themes.
     Themes,
     /// The style of a highlight group, with its links followed.
     Highlight(String),
+    /// Something about the sessions.
+    Session(SessionAction),
+    /// A variable of the session's environment.
+    Env(String),
+    /// Every value the package keeps.
+    Store,
+    /// The current time.
+    Clock,
+    /// The text of a file of the project.
+    File(String),
+    /// The response of a web server.
+    Http(Http),
+    /// The output of a program.
+    Run(Program),
 }
 
-/// A dialog a command opens and how it continues.
+/// The function that takes the answer to a [`Request`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Ask {
-    /// `ui.select`, `ui.confirm`, `ui.input` or `ui.editor`.
-    pub kind: &'static str,
-    /// The fields of the dialog, as [`ui`](crate::ui) reads them.
-    pub payload: Json,
-    /// Text the package keeps for itself.
+pub struct Next {
+    /// Its address in the package.
+    pub address: String,
+    /// Text the package hands to itself.
     pub state: String,
-    /// The function that takes `state` and the answer.
-    pub next: String,
+}
+
+/// A request to a web server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Http {
+    /// Where to.
+    pub url: url::Url,
+    /// The method, in capitals.
+    pub method: String,
+    /// The headers, by name.
+    pub headers: Vec<(String, String)>,
+    /// The body, which is not sent when empty.
+    pub body: String,
+    /// How long the whole request may take.
+    pub timeout: Duration,
+}
+
+/// A program to start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    /// Its name on the `PATH`, or its full path.
+    pub program: String,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// What it reads from its standard input.
+    pub stdin: String,
+    /// How long it may run.
+    pub timeout: Duration,
 }
 
 /// An event a package fires.
@@ -122,18 +180,6 @@ pub struct Arm {
     pub due: Instant,
     /// How often it runs again, for a repeating timer.
     pub every: Option<Duration>,
-}
-
-impl Arm {
-    /// Run the timer `key` with `payload` as soon as possible.
-    pub(crate) fn now(key: String, payload: String) -> Self {
-        Self {
-            key,
-            payload,
-            due: Instant::now(),
-            every: None,
-        }
-    }
 }
 
 /// Read the effects a handler returned.
@@ -161,15 +207,6 @@ fn effect(value: &Value) -> Result<Effect, String> {
     Ok(match name.as_str() {
         "insert" => Effect::Insert(fields.text("text")?),
         "show" => Effect::Show(fields.text("text")?),
-        "ask" => {
-            let (kind, payload) = dialog(fields.get("dialog")?)?;
-            Effect::Ask(Ask {
-                kind,
-                payload,
-                state: fields.text("state")?,
-                next: fields.line("next")?,
-            })
-        }
         "badge" => Effect::Badge(fields.line("text")?),
         "note" => Effect::Note(fields.text("text")?),
         "emit" => Effect::Emit(Emit {
@@ -192,9 +229,18 @@ fn effect(value: &Value) -> Result<Effect, String> {
             group: fields.line("group")?,
             spec: fields.style()?,
         },
-        "read_options" => fields.read(Read::Options)?,
-        "read_themes" => fields.read(Read::Themes)?,
-        "read_highlight" => fields.read(Read::Highlight(fields.line("group")?))?,
+        "store" => Effect::Store {
+            name: fields.line("name")?,
+            value: Some(fields.text("value")?),
+        },
+        "forget" => Effect::Store {
+            name: fields.line("name")?,
+            value: None,
+        },
+        "write_file" => Effect::WriteFile {
+            path: fields.line("path")?,
+            text: fields.text("text")?,
+        },
         "set_slot" => {
             let slot = fields.slot()?;
             let spec = Some(slot_spec(slot, fields.list("rows")?)?);
@@ -205,9 +251,26 @@ fn effect(value: &Value) -> Result<Effect, String> {
             spec: None,
         },
         "restart_mcp" => Effect::RestartMcp(fields.line("server")?),
-        _ => Effect::Session(fields.session()?),
+        _ => match fields.request()? {
+            Some(request) => Effect::Request {
+                request,
+                next: Next {
+                    address: fields.line("next")?,
+                    state: fields.text("state")?,
+                },
+            },
+            None => Effect::Session(fields.session()?),
+        },
     })
 }
+
+/// The longest a request to a server may take.
+const HTTP_LIMIT: i64 = 300;
+
+/// The longest a program may run.
+const RUN_LIMIT: i64 = 3600;
+
+const METHODS: [&str; 6] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 
 /// How many rows the footer shows at most.
 const FOOTER_ROWS: usize = 4;
@@ -375,9 +438,75 @@ impl Fields<'_> {
         Ok(text)
     }
 
-    fn read(&self, what: Read) -> Result<Effect, String> {
-        let key = self.line("key")?;
-        Ok(Effect::Read { key, what })
+    /// The request this effect makes, or `None` when it makes none.
+    fn request(&self) -> Result<Option<Request>, String> {
+        Ok(Some(match self.effect {
+            "ask" => {
+                let (kind, payload) = dialog(self.get("dialog")?)?;
+                Request::Dialog { kind, payload }
+            }
+            "read_options" => Request::Options,
+            "read_themes" => Request::Themes,
+            "read_highlight" => Request::Highlight(self.line("group")?),
+            "read_sessions" => Request::Session(SessionAction::ReadSessions),
+            "read_entries" => Request::Session(SessionAction::ReadEntries),
+            "read_usage" => Request::Session(SessionAction::ReadUsage),
+            "read_env" => Request::Env(self.line("name")?),
+            "read_store" => Request::Store,
+            "read_clock" => Request::Clock,
+            "read_file" => Request::File(self.line("path")?),
+            "http" => Request::Http(self.http()?),
+            "run" => Request::Run(Program {
+                program: self.line("program")?,
+                args: self
+                    .list("args")?
+                    .iter()
+                    .map(|arg| match arg {
+                        Value::Str(arg) => Ok(arg.clone()),
+                        _ => Err("run: `args` holds texts".to_owned()),
+                    })
+                    .collect::<Result<_, _>>()?,
+                stdin: self.text("stdin")?,
+                timeout: self.seconds("timeout_secs", RUN_LIMIT)?,
+            }),
+            _ => return Ok(None),
+        }))
+    }
+
+    fn http(&self) -> Result<Http, String> {
+        let url = self.line("url")?;
+        let url: url::Url = url.parse().map_err(|e| format!("http: `{url}`: {e}"))?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err(format!("http: `{url}` is not a web address"));
+        }
+        let method = self.line("method")?;
+        if !METHODS.contains(&method.as_str()) {
+            let known = METHODS.join(", ");
+            return Err(format!("http: `method` is one of {known}"));
+        }
+        let Value::Map(headers) = self.get("headers")? else {
+            return Err("http: `headers` is not a map".to_owned());
+        };
+        let headers = headers.iter().map(|(name, value)| match value {
+            Value::Str(value) => Ok((name.clone(), value.clone())),
+            _ => Err("http: `headers` holds texts".to_owned()),
+        });
+        Ok(Http {
+            url,
+            method,
+            headers: headers.collect::<Result<_, _>>()?,
+            body: self.text("body")?,
+            timeout: self.seconds("timeout_secs", HTTP_LIMIT)?,
+        })
+    }
+
+    fn seconds(&self, name: &str, limit: i64) -> Result<Duration, String> {
+        match self.get(name)? {
+            Value::Int(secs) if (1..=limit).contains(secs) => {
+                Ok(Duration::from_secs(secs.unsigned_abs()))
+            }
+            _ => Err(format!("{}: `{name}` is 1 to {limit}", self.effect)),
+        }
     }
 
     /// One line of text, or `None` when it is empty.
@@ -461,15 +590,6 @@ impl Fields<'_> {
                 trigger_turn: self.flag("trigger_turn")?,
             },
             "compact" => SessionAction::Compact,
-            "read_sessions" => SessionAction::ReadSessions {
-                key: self.line("key")?,
-            },
-            "read_entries" => SessionAction::ReadEntries {
-                key: self.line("key")?,
-            },
-            "read_usage" => SessionAction::ReadUsage {
-                key: self.line("key")?,
-            },
             other => return Err(format!("unknown effect `{other}`")),
         })
     }

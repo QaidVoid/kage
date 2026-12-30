@@ -387,6 +387,11 @@ enum Input {
     /// Test-only: report the batch id of the cached fork snapshot.
     #[cfg(test)]
     ForkSnapshot(crossbeam_channel::Sender<Option<ToolCallId>>),
+    /// Report the environment a session starts programs with.
+    SessionEnvironment {
+        session: SessionId,
+        reply: crossbeam_channel::Sender<Environment>,
+    },
     /// Perform one package effect on a session.
     SessionEffect {
         session: SessionId,
@@ -839,6 +844,10 @@ impl Dispatcher {
                 #[cfg(test)]
                 Input::ForkSnapshot(reply) => {
                     let _ = reply.send(self.fork_snapshot.as_ref().map(|(batch, _)| batch.clone()));
+                }
+                Input::SessionEnvironment { session, reply } => {
+                    let session = self.sessions.get(&session);
+                    let _ = reply.send(session.map(|s| s.env.clone()).unwrap_or_default());
                 }
                 Input::SessionEffect {
                     session,

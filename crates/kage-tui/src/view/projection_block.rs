@@ -272,7 +272,7 @@ mod tests {
             fs::write(root.join(path), body).unwrap();
         }
         let (descriptor, revision) = inspect(&root, owner).unwrap();
-        let grants: Vec<Capability> = descriptor.requests.iter().copied().collect();
+        let grants: Vec<Capability> = descriptor.requests.iter().cloned().collect();
         let consent = ConsentV1 {
             root: &root,
             owner,

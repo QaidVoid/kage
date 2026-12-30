@@ -11,7 +11,7 @@
 ## does not widen any hook point.
 ## `tools` adds tools for the model, which may call kage's own tools
 ## under the user's permission rules.
-type Capability = draft_insert | session_status | hook_events | context | session_write | tools | exec
+type Capability = draft_insert | session_status | hook_events | context | session_write | tools | mcp | fs_write
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.
@@ -116,10 +116,16 @@ struct ToolMeta {
     parallel: Bool = false
     replaces: Bool = false
 }
+## `hosts` lists the servers `http` may reach, where `*` is any server,
+## `env` the variables `read_env` may read, and `programs` what `run` may
+## start. The user grants each entry on its own.
 struct Root {
     descriptor_version: Int
     api: Int
     capabilities: List<Capability>
+    hosts: List<Str> = []
+    env: List<Str> = []
+    programs: List<Str> = []
     description: Str = ""
     authors: List<Str> = []
     license: Option<Str>

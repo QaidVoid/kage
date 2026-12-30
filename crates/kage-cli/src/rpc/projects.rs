@@ -184,6 +184,7 @@ pub(crate) fn load(workdir: &Path, sink: &SharedHostLog) -> Arc<PluginRuntime> {
         config.keybindings,
         Arc::new(Mutex::new(store)),
         packages,
+        Some(workdir),
         Arc::clone(sink),
     )
 }

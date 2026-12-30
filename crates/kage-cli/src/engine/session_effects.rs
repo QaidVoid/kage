@@ -17,6 +17,7 @@ use kage_session::entry::SessionEntry;
 use super::sessions::{fork_session, short_id};
 use super::{Commander, Dispatcher, Input, SessionId};
 use kage_core::Content;
+use kage_core::environment::Environment;
 use kage_core::protocol::{Command, CommandKind, Delivery};
 
 /// How long a package waits for the engine. A fork of a long session
@@ -38,6 +39,12 @@ impl SessionPerformer for EngineSessions {
         let stopped = || format!("{}: the engine stopped", action.kind());
         self.0.0.send(input).map_err(|_| stopped())?;
         answer.recv_timeout(REPLY_BUDGET).map_err(|_| stopped())?
+    }
+
+    fn environment(&self, session: SessionId) -> Environment {
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        let _ = self.0.0.send(Input::SessionEnvironment { session, reply });
+        answer.recv_timeout(REPLY_BUDGET).unwrap_or_default()
     }
 }
 
@@ -70,9 +77,9 @@ impl Dispatcher {
                     None => Ok(String::new()),
                 }
             }
-            SessionAction::ReadSessions { .. }
-            | SessionAction::ReadEntries { .. }
-            | SessionAction::ReadUsage { .. } => self.read_session_action(id, action),
+            SessionAction::ReadSessions | SessionAction::ReadEntries | SessionAction::ReadUsage => {
+                self.read_session_action(id, action)
+            }
         }
     }
 
@@ -199,7 +206,7 @@ impl Dispatcher {
         action: &SessionAction,
     ) -> Result<String, String> {
         match action {
-            SessionAction::ReadUsage { .. } => {
+            SessionAction::ReadUsage => {
                 let usage = self
                     .sessions
                     .get(&id)
@@ -207,7 +214,7 @@ impl Dispatcher {
                     .ok_or_else(|| "no live session is attached".to_owned())?;
                 serde_json::to_string(&usage).map_err(|err| format!("read_usage: {err}"))
             }
-            SessionAction::ReadSessions { .. } => {
+            SessionAction::ReadSessions => {
                 let sessions: Vec<serde_json::Value> = self
                     .sessions
                     .iter()
@@ -231,7 +238,7 @@ impl Dispatcher {
                     .collect();
                 serde_json::to_string(&sessions).map_err(|err| format!("read_sessions: {err}"))
             }
-            SessionAction::ReadEntries { .. } => {
+            SessionAction::ReadEntries => {
                 let path = self.sessions.get(&id).and_then(|s| s.path.clone());
                 let Some(path) = path else {
                     return Ok("[]".to_owned());

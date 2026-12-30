@@ -14,21 +14,23 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kage_core::SessionId;
+use kage_core::environment::Environment;
 use kage_core::options::{OPTIONS, OptionSource, lookup, option_to_json};
 use kage_core::sync::lock;
 use kage_tools::Tool;
 use serde_json::Value as Json;
 use stav::Value;
 
+use self::outside::{Outside, failed};
 use self::tools::PackageTool;
 use crate::api::{LogLevel, SharedHostLog};
-use crate::effects::{self, Arm, Ask, Effect, Emit, Read};
+use crate::effects::{self, Arm, Effect, Emit, Next, Request};
 use crate::error::PluginError;
 use crate::events::{SessionOpDecision, carries_context};
 use crate::hooks::{self, HookEntry, HookMode, HookRegistry, SharedHookRegistry};
@@ -55,8 +57,12 @@ const QUEUE: usize = 1024;
 /// How deep handlers may fire events from events.
 const EMIT_DEPTH: usize = 16;
 
-/// How many dialogs one command may open.
-const DIALOGS: usize = 100;
+/// How many answers one handler or command may wait for in a row.
+const REQUESTS: usize = 100;
+
+/// How many files, servers and programs may be busy at once for the
+/// handlers of a project.
+const RUNNING: usize = 16;
 
 /// Shows a dialog to the client that ran a command. It takes the kind
 /// and the payload that [`ui`](crate::ui) reads, and answers with the
@@ -84,6 +90,12 @@ pub struct CommandReply {
     pub inserted: String,
 }
 
+/// The client that ran a command.
+struct Client<'a> {
+    reply: CommandReply,
+    show: ShowDialog<'a>,
+}
+
 /// The tables of the runtime that packages read and change.
 pub(crate) struct Tables {
     pub(crate) registry: SharedRegistry,
@@ -92,6 +104,17 @@ pub(crate) struct Tables {
     pub(crate) slots: Slots,
     pub(crate) options: Options,
     pub(crate) mcp_restarts: SharedMcpRestart,
+    pub(crate) paths: Paths,
+}
+
+/// The directories packages work with.
+#[derive(Clone, Debug, Default)]
+pub struct Paths {
+    /// The project directory. Without it packages reach no files and
+    /// start no programs.
+    pub project: Option<PathBuf>,
+    /// Where each package keeps its values. Without it they keep none.
+    pub stores: Option<PathBuf>,
 }
 
 /// The loaded packages of one project. Dropping it stops its thread and
@@ -101,6 +124,9 @@ pub struct PackageHost {
 }
 
 struct Shared {
+    me: Weak<Shared>,
+    paths: Paths,
+    stop: Arc<AtomicBool>,
     packages: Vec<Prepared>,
     skill_dirs: Vec<PathBuf>,
     errors: Vec<String>,
@@ -120,10 +146,12 @@ struct Shared {
 #[derive(Default)]
 struct State {
     events: VecDeque<Event>,
+    answers: VecDeque<Answer>,
     timers: BTreeMap<(usize, String), Timer>,
     armed: u64,
+    running: usize,
     busy: bool,
-    stopped: bool,
+    ran_timer: bool,
     overflowed: bool,
 }
 
@@ -143,8 +171,16 @@ struct Timer {
     session: Option<SessionId>,
 }
 
+/// The answer to a request, and what takes it.
+struct Answer {
+    caller: Caller,
+    next: Next,
+    value: Value,
+}
+
 enum Work {
     Event(Event),
+    Answer(Answer),
     Timer(usize, Timer),
 }
 
@@ -226,6 +262,7 @@ impl PackageHost {
             slots,
             options,
             mcp_restarts,
+            paths,
         } = tables;
         let sink = Arc::clone(&options.sink);
         let mut packages = Vec::new();
@@ -271,7 +308,10 @@ impl PackageHost {
                 Err(error) => fail(&registration.owner, &error),
             }
         }
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|me| Shared {
+            me: Weak::clone(me),
+            paths,
+            stop: Arc::default(),
             packages,
             skill_dirs,
             errors,
@@ -432,8 +472,8 @@ impl PackageHost {
     }
 
     /// Run the command `name` with the text typed after it, for the
-    /// client of `session`. Dialogs it opens go through `show`, and the
-    /// call waits for their answers.
+    /// client of `session`. Dialogs it opens go through `show`. The call
+    /// waits for the answers to everything the command asks for.
     ///
     /// # Errors
     ///
@@ -466,40 +506,26 @@ impl PackageHost {
             })
             .ok_or_else(|| format!("`{name}` has no handler"))?;
         let input = command_input(&entry.args, &entry.id, typed)?;
-        let deadline = Instant::now() + HANDLER_BUDGET;
-        let mut effects =
-            VecDeque::from(shared.effects(package, &address, Value::Str(input), deadline)?);
         let caller = Caller {
             package,
             session,
             depth: 0,
         };
-        let mut reply = CommandReply::default();
-        let mut dialogs = 0;
-        while let Some(effect) = effects.pop_front() {
-            let Effect::Ask(ask) = effect else {
-                shared.perform(caller, effect, Some(&mut reply))?;
-                continue;
-            };
-            dialogs += 1;
-            if dialogs > DIALOGS {
-                return Err(format!("the command opened more than {DIALOGS} dialogs"));
-            }
-            for effect in shared.ask(package, ask, show)?.into_iter().rev() {
-                effects.push_front(effect);
-            }
-        }
-        Ok(reply)
+        let mut client = Client {
+            reply: CommandReply::default(),
+            show,
+        };
+        shared.handle(caller, &address, Value::Str(input), Some(&mut client))?;
+        Ok(client.reply)
     }
 
-    /// Wait until every queued notification was handled, for at most
-    /// `limit`. Timers that are not due yet do not count.
+    /// Wait until every queued notification and the requests of its
+    /// handlers were handled, for at most `limit`. Timers that are not
+    /// due yet do not count.
     pub fn settle(&self, limit: Duration) {
         let deadline = Instant::now() + limit;
         let mut state = lock(&self.shared.state);
-        while !self.shared.packages.is_empty()
-            && (state.busy || !state.events.is_empty() || state.due(Instant::now()).is_some())
-        {
+        while !self.shared.packages.is_empty() && state.has_work(Instant::now()) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return;
@@ -516,12 +542,40 @@ impl PackageHost {
 
 impl Drop for PackageHost {
     fn drop(&mut self) {
-        lock(&self.shared.state).stopped = true;
+        let state = lock(&self.shared.state);
+        self.shared.stop.store(true, Ordering::SeqCst);
+        drop(state);
         self.shared.wake.notify_all();
     }
 }
 
 impl State {
+    fn has_work(&self, now: Instant) -> bool {
+        self.busy
+            || self.running > 0
+            || !self.events.is_empty()
+            || !self.answers.is_empty()
+            || self.due(now).is_some()
+    }
+
+    /// The next piece of work that is ready. A due timer and an event
+    /// take turns, so a timer that always runs again holds up no event.
+    fn take(&mut self, now: Instant) -> Option<Work> {
+        if let Some(answer) = self.answers.pop_front() {
+            return Some(Work::Answer(answer));
+        }
+        if !self.ran_timer || self.events.is_empty() {
+            let due = self.due(now);
+            let timer = due.and_then(|key| Some((key.0, self.fire(&key, now)?)));
+            self.ran_timer = timer.is_some();
+            if let Some((package, timer)) = timer {
+                return Some(Work::Timer(package, timer));
+            }
+        }
+        self.ran_timer = false;
+        self.events.pop_front().map(Work::Event)
+    }
+
     /// The timer that has been due the longest at `now`.
     fn due(&self, now: Instant) -> Option<(usize, String)> {
         self.timers
@@ -573,19 +627,13 @@ impl Shared {
         state.busy = false;
         self.wake.notify_all();
         loop {
-            if state.stopped {
+            if self.stop.load(Ordering::SeqCst) {
                 return None;
             }
             let now = Instant::now();
-            if let Some(key) = state.due(now)
-                && let Some(timer) = state.fire(&key, now)
-            {
+            if let Some(work) = state.take(now) {
                 state.busy = true;
-                return Some(Work::Timer(key.0, timer));
-            }
-            if let Some(event) = state.events.pop_front() {
-                state.busy = true;
-                return Some(Work::Event(event));
+                return Some(work);
             }
             let due = state.timers.values().map(|timer| timer.arm.due).min();
             state = match due {
@@ -607,6 +655,7 @@ impl Shared {
         match work {
             Work::Event(event) => self.observe(&event),
             Work::Timer(package, timer) => self.fire(package, &timer),
+            Work::Answer(answer) => self.go_on(answer),
         }
     }
 
@@ -629,7 +678,7 @@ impl Shared {
                 session: event.session,
                 depth: event.depth,
             };
-            if let Err(error) = self.handle(caller, &entry.handler, input) {
+            if let Err(error) = self.handle(caller, &entry.handler, input, None) {
                 self.log(&entry, &error);
             }
         }
@@ -651,7 +700,7 @@ impl Shared {
                 session,
                 depth: 0,
             };
-            if let Err(error) = self.handle(caller, address, Value::Int(count)) {
+            if let Err(error) = self.handle(caller, address, Value::Int(count), None) {
                 log(&self.sink, &registration.owner, &error);
             }
         }
@@ -669,7 +718,7 @@ impl Shared {
             depth: 0,
         };
         let input = Value::Str(timer.arm.payload.clone());
-        if let Err(error) = self.handle(caller, address, input) {
+        if let Err(error) = self.handle(caller, address, input, None) {
             let mut state = lock(&self.state);
             let key = (package, timer.arm.key.clone());
             if state.timers.get(&key).is_some_and(|t| t.id == timer.id) {
@@ -681,36 +730,228 @@ impl Shared {
         }
     }
 
-    /// Call one handler and perform what it returns, up to the first
-    /// effect that is refused.
-    fn handle(&self, caller: Caller, address: &str, input: Value) -> Result<(), String> {
+    /// Hand an answer that took a while to the function that waits for
+    /// it.
+    fn go_on(&self, answer: Answer) {
+        let Answer {
+            caller,
+            next,
+            value,
+        } = answer;
+        let result = self
+            .resume(caller, &next, value)
+            .and_then(|effects| self.carry_out(caller, effects, None));
+        if let Err(error) = result {
+            let owner = &self.packages[caller.package].registration().owner;
+            log(&self.sink, owner, &format!("{}: {error}", next.address));
+        }
+    }
+
+    /// Call one handler and carry out what it returns.
+    fn handle(
+        &self,
+        caller: Caller,
+        address: &str,
+        input: Value,
+        client: Option<&mut Client<'_>>,
+    ) -> Result<(), String> {
+        let effects = self.call(caller, address, vec![input])?;
+        self.carry_out(caller, effects, client)
+    }
+
+    fn call(
+        &self,
+        caller: Caller,
+        address: &str,
+        inputs: Vec<Value>,
+    ) -> Result<Vec<Effect>, String> {
         let deadline = Instant::now() + HANDLER_BUDGET;
-        for effect in self.effects(caller.package, address, input, deadline)? {
-            self.perform(caller, effect, None)?;
+        effects::decode(&self.packages[caller.package].call_with(address, inputs, deadline)?)
+    }
+
+    fn resume(&self, caller: Caller, next: &Next, answer: Value) -> Result<Vec<Effect>, String> {
+        let state = Value::Str(next.state.clone());
+        self.call(caller, &next.address, vec![state, answer])
+    }
+
+    /// Perform `effects` in order, up to the first that is refused. What
+    /// follows an answer takes the place of its request. A command waits
+    /// for every answer. Any other handler leaves the slow ones to
+    /// [`Self::start`].
+    fn carry_out(
+        &self,
+        caller: Caller,
+        effects: Vec<Effect>,
+        mut client: Option<&mut Client<'_>>,
+    ) -> Result<(), String> {
+        let mut effects = VecDeque::from(effects);
+        let mut requests = 0;
+        while let Some(effect) = effects.pop_front() {
+            let (request, next) = match effect {
+                Effect::Request { request, next } => (request, next),
+                effect => {
+                    let reply = client.as_deref_mut().map(|client| &mut client.reply);
+                    self.perform(caller, effect, reply)?;
+                    continue;
+                }
+            };
+            self.allow(caller, &request)?;
+            if client.is_none() && request.is_slow() {
+                self.start(caller, request, next)?;
+                continue;
+            }
+            requests += 1;
+            if requests > REQUESTS {
+                return Err(format!("it asked for more than {REQUESTS} answers"));
+            }
+            let answer = match request {
+                Request::Dialog { kind, payload } => match client.as_deref() {
+                    Some(client) => dialog_answer((client.show)(kind, payload)?),
+                    None => return Err("ask: only a command can open a dialog".to_owned()),
+                },
+                request if request.is_slow() => self.outside(caller)?.answer(request),
+                request => self.answer(caller, &request)?,
+            };
+            for effect in self.resume(caller, &next, answer)?.into_iter().rev() {
+                effects.push_front(effect);
+            }
         }
         Ok(())
     }
 
-    fn effects(
-        &self,
-        package: usize,
-        address: &str,
-        input: Value,
-        deadline: Instant,
-    ) -> Result<Vec<Effect>, String> {
-        effects::decode(&self.packages[package].call(address, input, deadline)?)
+    /// Whether the package may make `request`.
+    fn allow(&self, caller: Caller, request: &Request) -> Result<(), String> {
+        match request {
+            Request::Http(http) => {
+                let host = http.url.host_str().unwrap_or_default();
+                let granted = &self.packages[caller.package].registration().capabilities;
+                if granted.contains(&Capability::Net("*".to_owned())) {
+                    return Ok(());
+                }
+                self.require(caller, "http", &Capability::Net(host.to_owned()))
+            }
+            Request::Env(name) => self.require(caller, "read_env", &Capability::Env(name.clone())),
+            Request::Run(run) => self.require(caller, "run", &Capability::Run(run.program.clone())),
+            _ => Ok(()),
+        }
     }
 
-    /// Show a dialog and hand the answer to the function that continues.
-    fn ask(&self, package: usize, ask: Ask, show: ShowDialog<'_>) -> Result<Vec<Effect>, String> {
-        let answer = match show(ask.kind, ask.payload)? {
-            Some(Json::String(text)) => Value::Str(text),
-            Some(Json::Bool(true)) => Value::Str("yes".to_owned()),
-            _ => Value::None,
-        };
-        let inputs = vec![Value::Str(ask.state), answer];
-        let deadline = Instant::now() + HANDLER_BUDGET;
-        effects::decode(&self.packages[package].call_with(&ask.next, inputs, deadline)?)
+    /// Answer a request that takes no time worth mentioning.
+    fn answer(&self, caller: Caller, request: &Request) -> Result<Value, String> {
+        let json = |json: Json| Value::Str(json.to_string());
+        Ok(match request {
+            Request::Options => {
+                let store = lock(&self.options.store);
+                let values = OPTIONS.iter().filter_map(|option| {
+                    let value = store.get(option.name)?;
+                    Some((option.name.to_owned(), option_to_json(value)))
+                });
+                json(Json::Object(values.collect()))
+            }
+            Request::Themes => {
+                let themes = self.options.themes.as_ref();
+                json(
+                    themes
+                        .map(|themes| themes.names())
+                        .unwrap_or_default()
+                        .into(),
+                )
+            }
+            Request::Highlight(group) => {
+                let style = lock(&self.options.highlights).resolve(group);
+                json(serde_json::json!(style))
+            }
+            Request::Session(action) => Value::Str(self.session(caller, action)?),
+            Request::Env(name) => match self.environment(caller).var(name) {
+                Some(value) => Value::Str(value.to_string_lossy().into_owned()),
+                None => Value::None,
+            },
+            Request::Store => {
+                let values = store::load(&self.store(caller)?)?;
+                let values = values.into_iter().map(|(name, v)| (name, Value::Str(v)));
+                Value::Map(values.collect())
+            }
+            Request::Clock => {
+                let now = chrono::Local::now();
+                Value::Struct {
+                    name: "Clock".to_owned(),
+                    fields: vec![
+                        ("unix_ms".to_owned(), Value::Int(now.timestamp_millis())),
+                        (
+                            "local".to_owned(),
+                            Value::Str(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)),
+                        ),
+                    ],
+                }
+            }
+            Request::Dialog { .. } | Request::File(_) | Request::Http(_) | Request::Run(_) => {
+                return Err("it cannot be answered here".to_owned());
+            }
+        })
+    }
+
+    /// Answer a slow request on a thread of its own, and queue what
+    /// comes back.
+    fn start(&self, caller: Caller, request: Request, next: Next) -> Result<(), String> {
+        let outside = self.outside(caller)?;
+        {
+            let mut state = lock(&self.state);
+            if state.running >= RUNNING {
+                return Err(format!(
+                    "more than {RUNNING} files, servers and programs are busy"
+                ));
+            }
+            state.running += 1;
+        }
+        let host = Weak::clone(&self.me);
+        let started = thread::Builder::new()
+            .name("kage-package-io".to_owned())
+            .spawn(move || {
+                let value = outside.answer(request);
+                let Some(host) = host.upgrade() else {
+                    return;
+                };
+                let mut state = lock(&host.state);
+                state.running -= 1;
+                state.answers.push_back(Answer {
+                    caller,
+                    next,
+                    value,
+                });
+                drop(state);
+                host.wake.notify_all();
+            });
+        if let Err(error) = started {
+            lock(&self.state).running -= 1;
+            return Err(error.to_string());
+        }
+        Ok(())
+    }
+
+    fn outside(&self, caller: Caller) -> Result<Outside, String> {
+        let workdir = self.paths.project.clone();
+        Ok(Outside {
+            workdir: workdir.ok_or("no project is open")?,
+            environment: self.environment(caller),
+            stop: Arc::clone(&self.stop),
+        })
+    }
+
+    /// The environment of the caller's session, or kage's own.
+    fn environment(&self, caller: Caller) -> Environment {
+        let sessions = lock(&self.sessions);
+        match (sessions.as_ref(), caller.session) {
+            (Some(sessions), Some(session)) => sessions.environment(session),
+            _ => Environment::inherit(),
+        }
+    }
+
+    /// The file the caller's package keeps its values in.
+    fn store(&self, caller: Caller) -> Result<PathBuf, String> {
+        let dir = self.paths.stores.as_ref();
+        let owner = &self.packages[caller.package].registration().owner;
+        dir.map(|dir| dir.join(format!("{owner}.stav")))
+            .ok_or_else(|| "packages keep no values here".to_owned())
     }
 
     fn perform(
@@ -722,7 +963,7 @@ impl Shared {
         let registration = self.packages[caller.package].registration();
         match effect {
             Effect::Insert(text) => {
-                self.require(caller, "insert", Capability::DraftInsert)?;
+                self.require(caller, "insert", &Capability::DraftInsert)?;
                 if let Some(reply) = reply {
                     reply.inserted.push_str(&text);
                 }
@@ -735,9 +976,9 @@ impl Shared {
                     reply.shown.push_str(&text);
                 }
             }
-            Effect::Ask(_) => return Err("ask: only a command can open a dialog".to_owned()),
+            Effect::Request { .. } => return Err("a request needs an answer".to_owned()),
             Effect::Badge(text) => {
-                self.require(caller, "badge", Capability::SessionStatus)?;
+                self.require(caller, "badge", &Capability::SessionStatus)?;
                 let mut status = lock(&self.status);
                 if text.is_empty() {
                     status.remove(&registration.owner);
@@ -751,27 +992,33 @@ impl Shared {
             Effect::Cancel(key) => {
                 lock(&self.state).timers.remove(&(caller.package, key));
             }
-            Effect::Session(action) => self.session(caller, &action)?,
+            Effect::Session(action) => {
+                self.session(caller, &action)?;
+            }
             Effect::SetOption { name, value } => self.set_option(caller, &name, &value)?,
             Effect::Highlight { group, spec } => lock(&self.options.highlights)
                 .set(&group, spec)
                 .map_err(|error| format!("highlight: {error}"))?,
             Effect::Slot { slot, spec } => {
-                self.require(caller, "a slot", Capability::SessionStatus)?;
+                self.require(caller, "a slot", &Capability::SessionStatus)?;
                 self.slots.set_package(slot, spec);
             }
-            Effect::Read { key, what } => self.arm(caller, Arm::now(key, self.read(&what)))?,
+            Effect::Store { name, value } => store::set(&self.store(caller)?, &name, value)?,
+            Effect::WriteFile { path, text } => {
+                self.require(caller, "write_file", &Capability::FsWrite)?;
+                self.outside(caller)?.write_file(&path, &text)?;
+            }
             Effect::RestartMcp(server) => {
-                self.require(caller, "restart_mcp", Capability::Exec)?;
+                self.require(caller, "restart_mcp", &Capability::Mcp)?;
                 lock(&self.mcp_restarts).push((caller.session, server));
             }
         }
         Ok(())
     }
 
-    fn require(&self, caller: Caller, effect: &str, needed: Capability) -> Result<(), String> {
+    fn require(&self, caller: Caller, effect: &str, needed: &Capability) -> Result<(), String> {
         let registration = self.packages[caller.package].registration();
-        if registration.capabilities.contains(&needed) {
+        if registration.capabilities.contains(needed) {
             return Ok(());
         }
         Err(format!("{effect} needs the `{}` capability", needed.name()))
@@ -813,7 +1060,7 @@ impl Shared {
             return Err(format!("emit: a package cannot fire `{event}`"));
         }
         if carries_context(event) {
-            self.require(caller, &format!("emit `{event}`"), Capability::Context)?;
+            self.require(caller, &format!("emit `{event}`"), &Capability::Context)?;
         }
         self.enqueue(Event {
             matched: (!emit.matched.is_empty()).then_some(emit.matched),
@@ -826,27 +1073,17 @@ impl Shared {
         Ok(())
     }
 
-    /// Change a session, or read one and hand the result to the timer
-    /// the action names.
-    fn session(&self, caller: Caller, action: &SessionAction) -> Result<(), String> {
+    /// Change a session, or read one.
+    fn session(&self, caller: Caller, action: &SessionAction) -> Result<String, String> {
         if requires_session_write(action) {
-            self.require(caller, action.kind(), Capability::SessionWrite)?;
+            self.require(caller, action.kind(), &Capability::SessionWrite)?;
         }
         session_effects::validate(action)?;
-        let done = {
-            let sessions = lock(&self.sessions);
-            let (Some(sessions), Some(session)) = (sessions.as_ref(), caller.session) else {
-                return Err(format!("{}: no session is open", action.kind()));
-            };
-            sessions.perform(session, action)?
+        let sessions = lock(&self.sessions);
+        let (Some(sessions), Some(session)) = (sessions.as_ref(), caller.session) else {
+            return Err(format!("{}: no session is open", action.kind()));
         };
-        let (SessionAction::ReadSessions { key }
-        | SessionAction::ReadEntries { key }
-        | SessionAction::ReadUsage { key }) = action
-        else {
-            return Ok(());
-        };
-        self.arm(caller, Arm::now(key.clone(), done))
+        sessions.perform(session, action)
     }
 
     fn set_option(&self, caller: Caller, name: &str, value: &str) -> Result<(), String> {
@@ -869,27 +1106,6 @@ impl Shared {
             });
         }
         Ok(())
-    }
-
-    fn read(&self, what: &Read) -> String {
-        let json = match what {
-            Read::Options => {
-                let store = lock(&self.options.store);
-                let values = OPTIONS.iter().filter_map(|option| {
-                    let value = store.get(option.name)?;
-                    Some((option.name.to_owned(), option_to_json(value)))
-                });
-                Json::Object(values.collect())
-            }
-            Read::Themes => {
-                let themes = self.options.themes.as_ref();
-                Json::from(themes.map(|themes| themes.names()).unwrap_or_default())
-            }
-            Read::Highlight(group) => {
-                serde_json::json!(lock(&self.options.highlights).resolve(group))
-            }
-        };
-        json.to_string()
     }
 
     /// The handlers of `event` in run order, with the ones that run
@@ -935,6 +1151,33 @@ impl Shared {
     }
 }
 
+impl Request {
+    /// Whether the answer may take a while.
+    fn is_slow(&self) -> bool {
+        matches!(self, Self::File(_) | Self::Http(_) | Self::Run(_))
+    }
+}
+
+impl Outside {
+    fn answer(&self, request: Request) -> Value {
+        match request {
+            Request::File(path) => self.read_file(&path),
+            Request::Http(http) => outside::http(http),
+            Request::Run(program) => self.run(program),
+            _ => failed("FileReply", "it is not outside kage".to_owned()),
+        }
+    }
+}
+
+/// What a dialog's `next` receives.
+fn dialog_answer(answer: Option<Json>) -> Value {
+    match answer {
+        Some(Json::String(text)) => Value::Str(text),
+        Some(Json::Bool(true)) => Value::Str("yes".to_owned()),
+        _ => Value::None,
+    }
+}
+
 fn log(sink: &SharedHostLog, package: &str, error: &str) {
     lock(sink).log(LogLevel::Error, &format!("package `{package}`: {error}"));
 }
@@ -952,11 +1195,11 @@ pub fn check(source: &PackageSource) -> Result<(), String> {
 fn prepare(source: &PackageSource) -> Result<Prepared, String> {
     let dir = source.dir.canonicalize().map_err(|e| e.to_string())?;
     let (descriptor, revision) = inspect(&dir, &source.name).map_err(|e| e.to_string())?;
-    let missing: Vec<&str> = descriptor
+    let missing: Vec<String> = descriptor
         .requests
         .iter()
         .filter(|request| !source.grants.contains(request))
-        .map(|request| request.name())
+        .map(Capability::name)
         .collect();
     if !missing.is_empty() {
         return Err(format!(
@@ -965,7 +1208,7 @@ fn prepare(source: &PackageSource) -> Result<Prepared, String> {
             source.name
         ));
     }
-    let grants: Vec<Capability> = descriptor.requests.iter().copied().collect();
+    let grants: Vec<Capability> = descriptor.requests.iter().cloned().collect();
     let consent = ConsentV1 {
         root: &dir,
         owner: &source.name,
@@ -1082,6 +1325,9 @@ fn command_input(specs: &[ArgSpec], command: &str, typed: &str) -> Result<String
     Ok(serialize_args(specs, &parsed))
 }
 
+mod outside;
+mod process;
+mod store;
 pub(crate) mod tools;
 
 #[cfg(test)]

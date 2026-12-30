@@ -478,7 +478,7 @@ fn check_manifest(staging: &Path, name: &str, release: &Release) -> Result<Vec<S
     let mut declared: Vec<String> = descriptor
         .requests
         .iter()
-        .map(|cap| cap.name().to_owned())
+        .map(kage_plugin::Capability::name)
         .collect();
     let mut listed = release.capabilities.clone();
     declared.sort();

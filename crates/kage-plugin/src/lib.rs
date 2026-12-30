@@ -13,7 +13,8 @@ pub fn check_capability(name: &str) -> Result<(), String> {
     if Capability::parse(name).is_some() {
         return Ok(());
     }
-    let known: Vec<_> = Capability::ALL.map(Capability::name).to_vec();
+    let mut known: Vec<_> = Capability::PLAIN.map(|cap| cap.name()).to_vec();
+    known.extend(Capability::SCOPED.map(str::to_owned));
     Err(format!(
         "unknown capability `{name}`; known: {}",
         known.join(", ")
@@ -23,8 +24,8 @@ pub fn check_capability(name: &str) -> Result<(), String> {
 /// What capability `name` lets a package do, in a few words, or `None`
 /// for a name kage does not know.
 #[must_use]
-pub fn capability_summary(name: &str) -> Option<&'static str> {
-    Capability::parse(name).map(Capability::summary)
+pub fn capability_summary(name: &str) -> Option<String> {
+    Capability::parse(name).map(|cap| cap.summary())
 }
 
 pub mod chrome;
@@ -62,7 +63,7 @@ pub use chrome::ChromeSpan;
 pub use error::PluginError;
 pub use events::{DiscoveryEntries, KNOWN_EVENTS, SessionOpDecision};
 pub use highlight::{SharedHighlights, SharedThemeResolver, ThemeBase, ThemeResolver};
-pub use host::{CommandReply, PackageHost, PackageSource};
+pub use host::{CommandReply, PackageHost, PackageSource, Paths};
 pub use invocation::Invocation;
 pub use keymap::SharedKeymap;
 pub use lifecycle::{SharedCompactRequest, SharedUsage};

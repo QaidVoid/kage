@@ -16,7 +16,7 @@ pub(super) const DESCRIPTOR: &str = r#"# The package name and version belong to 
 ## does not widen any hook point.
 ## `tools` adds tools for the model, which may call kage's own tools
 ## under the user's permission rules.
-type Capability = draft_insert | session_status | hook_events | context | session_write | tools | exec
+type Capability = draft_insert | session_status | hook_events | context | session_write | tools | mcp | fs_write
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.
@@ -121,10 +121,16 @@ struct ToolMeta {
     parallel: Bool = false
     replaces: Bool = false
 }
+## `hosts` lists the servers `http` may reach, where `*` is any server,
+## `env` the variables `read_env` may read, and `programs` what `run` may
+## start. The user grants each entry on its own.
 struct Root {
     descriptor_version: Int
     api: Int
     capabilities: List<Capability>
+    hosts: List<Str> = []
+    env: List<Str> = []
+    programs: List<Str> = []
     description: Str = ""
     authors: List<Str> = []
     license: Option<Str>
@@ -148,7 +154,7 @@ pub(super) const EXTENSION: &str = r#"# Handler addresses name module functions 
 # a hook handler may instead take the tagged `HookInput`.
 ## A command may insert text into the prompt draft, show text to the
 ## client that ran it, and use every effect below.
-type CommandEffect = insert(text: Str) | show(text: Str) | ask(dialog: Dialog, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CommandEffect>>) | badge(text: Str) | note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str)
+type CommandEffect = insert(text: Str) | show(text: Str) | ask(dialog: Dialog, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CommandEffect>>) | note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str) | store(name: Str, value: Str) | forget(name: Str) | write_file(path: Str, text: Str) | read_sessions(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_entries(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_usage(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_options(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_themes(state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_highlight(group: Str, state: Str = "", next: FnName<Fn(Str, Str) -> List<CommandEffect>>) | read_env(name: Str, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<CommandEffect>>) | read_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<CommandEffect>>) | read_clock(state: Str = "", next: FnName<Fn(Str, Clock) -> List<CommandEffect>>) | read_file(path: Str, state: Str = "", next: FnName<Fn(Str, FileReply) -> List<CommandEffect>>) | http(url: Str, method: Str = "GET", headers: Map<Str, Str> = {}, body: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, HttpReply) -> List<CommandEffect>>) | run(program: Str, args: List<Str> = [], stdin: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, RunReply) -> List<CommandEffect>>)
 ## `ask` opens a dialog on the client that ran the command and hands
 ## `state` and the answer to `next`, whose effects follow. The answer is
 ## the `value` of the picked choice, `yes` for a confirmed question, or
@@ -174,9 +180,37 @@ type StatusEffect = badge(text: Str)
 ## now, after `delay_ms`, or every `every_ms`, which is at least 50. A
 ## pending run of the same timer is replaced, and `cancel` drops it. A
 ## timer whose handler fails does not run again.
-type ObserveEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str)
+type Effect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str) | store(name: Str, value: Str) | forget(name: Str) | write_file(path: Str, text: Str) | read_sessions(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_entries(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_usage(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_options(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_themes(state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_highlight(group: Str, state: Str = "", next: FnName<Fn(Str, Str) -> List<Effect>>) | read_env(name: Str, state: Str = "", next: FnName<Fn(Str, Option<Str>) -> List<Effect>>) | read_store(state: Str = "", next: FnName<Fn(Str, Map<Str, Str>) -> List<Effect>>) | read_clock(state: Str = "", next: FnName<Fn(Str, Clock) -> List<Effect>>) | read_file(path: Str, state: Str = "", next: FnName<Fn(Str, FileReply) -> List<Effect>>) | http(url: Str, method: Str = "GET", headers: Map<Str, Str> = {}, body: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, HttpReply) -> List<Effect>>) | run(program: Str, args: List<Str> = [], stdin: Str = "", timeout_secs: Int = 30, state: Str = "", next: FnName<Fn(Str, RunReply) -> List<Effect>>)
 ## A timer handler receives the payload it was armed with.
-type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str) | set_slot(slot: Str, rows: List<SlotRow>) | clear_slot(slot: Str)
+## An effect with `next` asks for something and hands `state` and the
+## answer to the function `next`, whose effects follow. In a command the
+## effects after it wait for the answer. Elsewhere `read_file`, `http`
+## and `run` let them go on, and `next` runs when the answer is there.
+## `read_sessions`, `read_entries`, `read_usage`, `read_options`,
+## `read_themes` and `read_highlight` answer with JSON text.
+## `read_env(name)` answers with a variable of the session's environment
+## and needs the grant `env:<name>`.
+## `store(name, value)` keeps a text between runs of kage, `forget(name)`
+## drops it and `read_store` answers with all of them. A package sees
+## only its own.
+## `read_file(path)` reads a text file of the project, and
+## `write_file(path, text)` writes one, which needs `fs_write`. Files
+## that hold secrets, such as `.env`, are out of reach.
+type FileReply = file(text: Str) | failed(error: Str)
+## `http` sends a request and needs the grant `net:<host>`. `headers` of
+## the response are by lowercase name. A redirect is not followed. A body
+## is cut at 2 MB, and `truncated` tells.
+type HttpReply = response(status: Int, body: Str, headers: Map<Str, Str>, truncated: Bool) | failed(error: Str)
+## `run` starts a program in the project directory, without a shell, and
+## needs the grant `run:<program>`. Each output is cut at 1 MiB. A signal
+## gives the code -1.
+type RunReply = exited(code: Int, stdout: Str, stderr: Str, truncated: Bool) | failed(error: Str)
+## `unix_ms` counts milliseconds since 1970 in UTC. `local` is the local
+## time as `2026-12-31T23:59:59+01:00`.
+struct Clock {
+    unix_ms: Int
+    local: Str
+}
 ## The session effects act on the session the handler was called for.
 ## `fork(at)` forks it at the entry whose id starts with `at`, or at the
 ## latest entry when `at` is empty. `fork_to(at)` also moves the session
@@ -188,9 +222,6 @@ type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern
 ## `send(text)` gives a running turn a user message. An idle session
 ## starts a turn for it, unless `trigger_turn` is false. `compact` asks
 ## for a compaction.
-## A read runs the timer `key` with its result as JSON text:
-## `read_sessions` the open sessions, `read_entries` the entries of the
-## session, `read_usage` its token usage.
 ## `switch`, `fork_to`, `append`, `send` and `read_entries` need the
 ## `session_write` capability.
 ## `set_option(name, value)` sets an option of the running kage, with
@@ -199,11 +230,8 @@ type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern
 ## `highlight(group, ..)` styles a highlight group. A `link` to another
 ## group wins over the other fields. A theme switch drops the styles of
 ## the `Kage*` groups.
-## `read_options`, `read_themes` and `read_highlight` run the timer
-## `key` with the option values by name, the theme names, or the style
-## of a group with its links followed.
 ## `restart_mcp(server)` restarts an MCP server of the session before
-## its next run, and needs the `exec` capability.
+## its next run, and needs the `mcp` capability.
 ## `set_slot(slot, rows)` lays out a region of the terminal UI, and
 ## `clear_slot(slot)` restores it. The slots are `header`, `activity`,
 ## `input_pill`, `footer` and `start`. `footer` takes up to four rows,
@@ -231,11 +259,11 @@ struct SlotRow {
 ## A custom event delivers the plain payload text, like `run`.
 type HookInput = host(event: Str, matched: Str, payload: Str) | turn_end(index: Int, had_tool_calls: Bool) | agent_end(ok: Bool) | emitted(origin: Str, emitter: Str, event: Str, matched: Str, data: Str)
 struct Hook {
-    run: Option<FnName<Fn(Str) -> List<ObserveEffect>>>
-    run_event: Option<FnName<Fn(HookInput) -> List<ObserveEffect>>>
+    run: Option<FnName<Fn(Str) -> List<Effect>>>
+    run_event: Option<FnName<Fn(HookInput) -> List<Effect>>>
 }
 struct Timer {
-    run: FnName<Fn(Str) -> List<TimerEffect>>
+    run: FnName<Fn(Str) -> List<Effect>>
 }
 ## A guard denies a host action or tightens its target. Returning
 ## none allows the point. The session guards are veto points whose
@@ -430,8 +458,8 @@ fn finished(count: Int) -> List<StatusEffect> = [badge("Finished #{count} runs")
     ]
 }
 
-/// Requests supported by this API. Legacy package grants do not apply.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+/// What a package may ask for and a user may grant.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Capability {
     /// Commands may insert text into the prompt draft.
     DraftInsert,
@@ -451,54 +479,100 @@ pub enum Capability {
     /// user's permission rules.
     Tools,
     /// Restarting the MCP servers the user configured.
-    Exec,
+    Mcp,
+    /// Writing files in the project directory.
+    FsWrite,
+    /// Requests to one host, or to any with `*`.
+    Net(String),
+    /// Reading one environment variable.
+    Env(String),
+    /// Starting one program.
+    Run(String),
 }
 
 impl Capability {
-    /// Every capability, in declaration order.
-    pub const ALL: [Self; 7] = [
+    /// Every capability that takes no scope, in declaration order.
+    pub const PLAIN: [Self; 8] = [
         Self::DraftInsert,
         Self::SessionStatus,
         Self::HookEvents,
         Self::Context,
         Self::SessionWrite,
         Self::Tools,
-        Self::Exec,
+        Self::Mcp,
+        Self::FsWrite,
     ];
 
-    /// The name a descriptor and a grant spell.
+    /// The spellings of the capabilities that take a scope.
+    pub const SCOPED: [&str; 3] = ["net:<host>", "env:<variable>", "run:<program>"];
+
+    /// The name a grant spells.
     #[must_use]
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> String {
         match self {
-            Self::DraftInsert => "draft_insert",
-            Self::SessionStatus => "session_status",
-            Self::HookEvents => "hook_events",
-            Self::Context => "context",
-            Self::SessionWrite => "session_write",
-            Self::Tools => "tools",
-            Self::Exec => "exec",
+            Self::DraftInsert => "draft_insert".to_owned(),
+            Self::SessionStatus => "session_status".to_owned(),
+            Self::HookEvents => "hook_events".to_owned(),
+            Self::Context => "context".to_owned(),
+            Self::SessionWrite => "session_write".to_owned(),
+            Self::Tools => "tools".to_owned(),
+            Self::Mcp => "mcp".to_owned(),
+            Self::FsWrite => "fs_write".to_owned(),
+            Self::Net(host) => format!("net:{host}"),
+            Self::Env(name) => format!("env:{name}"),
+            Self::Run(program) => format!("run:{program}"),
         }
     }
 
     /// The capability called `name`.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|cap| cap.name() == name)
+        let scope = |scope: &str| scope.to_owned();
+        match name.split_once(':') {
+            Some(("net", host)) if is_host(host) => Some(Self::Net(scope(host))),
+            Some(("env", name)) if is_variable(name) => Some(Self::Env(scope(name))),
+            Some(("run", program)) if is_program(program) => Some(Self::Run(scope(program))),
+            Some(_) => None,
+            None => Self::PLAIN.into_iter().find(|cap| cap.name() == name),
+        }
     }
 
     /// What it lets a package do, in a few words.
     #[must_use]
-    pub fn summary(self) -> &'static str {
-        match self {
+    pub fn summary(&self) -> String {
+        let plain = match self {
             Self::DraftInsert => "insert text into the prompt draft",
-            Self::SessionStatus => "show text in the status bar",
+            Self::SessionStatus => "show text in the bars around the conversation",
             Self::HookEvents => "run handlers when things happen in a session",
             Self::Context => "read and change conversation and prompt text",
             Self::SessionWrite => "read, switch, fork and write sessions",
             Self::Tools => "give the model tools, which may call kage's own",
-            Self::Exec => "restart MCP servers",
-        }
+            Self::Mcp => "restart MCP servers",
+            Self::FsWrite => "write files in the project",
+            Self::Net(host) if host == "*" => "send requests to any public server",
+            Self::Net(host) => return format!("send requests to {host}"),
+            Self::Env(name) => return format!("read the environment variable {name}"),
+            Self::Run(program) => return format!("run {program} with any arguments"),
+        };
+        plain.to_owned()
     }
+}
+
+/// Whether `text` is `*`, or a host name or address as URLs spell it.
+fn is_host(text: &str) -> bool {
+    text == "*" || url::Host::parse(text).is_ok_and(|host| host.to_string() == text)
+}
+
+fn is_variable(text: &str) -> bool {
+    !text.is_empty() && !text.contains(|c: char| c == '=' || c.is_whitespace() || c.is_control())
+}
+
+/// Whether `text` names a program on the `PATH` or by its full path. A
+/// path inside the project would let the project choose what runs.
+fn is_program(text: &str) -> bool {
+    !text.is_empty()
+        && !text.contains(char::is_control)
+        && (Path::new(text).is_absolute() || !text.contains(['/', '\\']))
 }
 
 /// Checked package metadata only. This is not an approval, a package

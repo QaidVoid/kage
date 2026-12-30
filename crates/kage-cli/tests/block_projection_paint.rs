@@ -53,7 +53,7 @@ fn checked(root: &Path, owner: &str) -> Arc<Prepared> {
         .0
         .requests
         .iter()
-        .copied()
+        .cloned()
         .collect();
     let consent = ConsentV1 {
         root,

@@ -238,16 +238,18 @@ pub struct AcpAgent {
     pub env: BTreeMap<String, String>,
 }
 
-/// The capabilities `plugins.capabilities` may grant, as kage-plugin
-/// names them.
-pub const CAPABILITIES: [&str; 7] = [
+/// The capabilities `plugins.capabilities` may grant to any plugin, as
+/// kage-plugin names them. Others name what they reach, such as
+/// `net:example.com`.
+pub const CAPABILITIES: [&str; 8] = [
     "draft_insert",
     "session_status",
     "hook_events",
     "context",
     "session_write",
     "tools",
-    "exec",
+    "mcp",
+    "fs_write",
 ];
 
 /// The default actions a tool rule chooses between.

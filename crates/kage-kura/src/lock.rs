@@ -1,4 +1,4 @@
-//! `kura.lock`: what the client installed into a plugins directory.
+//! `kura.lock.stav`: what the client installed into a plugins directory.
 //!
 //! The lock lives beside the plugins it describes, so a plugins
 //! directory synced between machines carries it along. Each entry
@@ -16,13 +16,31 @@ use sha2::{Digest as _, Sha256};
 use crate::Error;
 
 /// The lock file's name in the plugins directory.
-pub const LOCK_FILE: &str = "kura.lock";
+pub const LOCK_FILE: &str = "kura.lock.stav";
+
+/// The TOML lock older versions of kage wrote. It is read when there is
+/// no [`LOCK_FILE`], and the next save replaces it.
+const LEGACY_LOCK_FILE: &str = "kura.lock";
+
+const SCHEMA: &str = "
+struct Locked {
+  version: Str
+  registry: Str
+  commit: Str
+  files: Map<Str, Str>
+}
+
+struct Root {
+  version: Int
+  plugins: Map<Str, Locked> = {}
+}
+";
 
 /// The lock format this client writes.
 const FORMAT: u32 = 1;
 
 const HEADER: &str = "# Written by kage: the plugins installed from a registry.\n\
-                      # Edit with `kage plugin`, not by hand.\n\n";
+                      # Edit with `kage plugin`, not by hand.\n";
 
 /// The lock of one plugins directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,19 +72,25 @@ impl Lock {
     ///
     /// The file cannot be read, does not parse, or has a newer format.
     pub fn load(plugins_dir: &Path) -> Result<Self, Error> {
-        let path = plugins_dir.join(LOCK_FILE);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self {
-                    version: FORMAT,
-                    ..Self::default()
-                });
-            }
-            Err(err) => return Err(Error::Lock(format!("{}: {err}", path.display()))),
+        let mut path = plugins_dir.join(LOCK_FILE);
+        let mut text = read(&path)?;
+        let legacy = text.is_none();
+        if legacy {
+            path = plugins_dir.join(LEGACY_LOCK_FILE);
+            text = read(&path)?;
+        }
+        let Some(text) = text else {
+            return Ok(Self {
+                version: FORMAT,
+                ..Self::default()
+            });
         };
-        let lock: Self =
-            toml::from_str(&text).map_err(|e| Error::Lock(format!("{}: {e}", path.display())))?;
+        let lock: Self = if legacy {
+            toml::from_str(&text).map_err(|error| error.to_string())
+        } else {
+            kage_core::data::read(SCHEMA, &text)
+        }
+        .map_err(|error| Error::Lock(format!("{}: {error}", path.display())))?;
         if lock.version > FORMAT {
             return Err(Error::Lock(format!(
                 "{} has format {}, newer than this kage writes; update kage",
@@ -86,20 +110,17 @@ impl Lock {
     pub fn save(&self, plugins_dir: &Path) -> Result<(), Error> {
         let path = plugins_dir.join(LOCK_FILE);
         if self.plugins.is_empty() {
-            return match std::fs::remove_file(&path) {
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                    Err(Error::Lock(format!("{}: {err}", path.display())))
-                }
-                _ => Ok(()),
-            };
+            remove(&path)?;
+            return remove(&plugins_dir.join(LEGACY_LOCK_FILE));
         }
         let lock = Self {
             version: FORMAT,
             plugins: self.plugins.clone(),
         };
-        let body = toml::to_string(&lock).map_err(|e| Error::Lock(e.to_string()))?;
+        let body = kage_core::data::render(SCHEMA, &lock).map_err(Error::Lock)?;
         kage_core::fsutil::atomic_write(&path, format!("{HEADER}{body}").as_bytes())
-            .map_err(|e| Error::Lock(format!("{}: {e}", path.display())))
+            .map_err(|e| Error::Lock(format!("{}: {e}", path.display())))?;
+        remove(&plugins_dir.join(LEGACY_LOCK_FILE))
     }
 
     /// Drops `name` from the lock of `plugins_dir`, if it is there.
@@ -113,6 +134,23 @@ impl Lock {
             lock.save(plugins_dir)?;
         }
         Ok(())
+    }
+}
+
+fn read(path: &Path) -> Result<Option<String>, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(Error::Lock(format!("{}: {err}", path.display()))),
+    }
+}
+
+fn remove(path: &Path) -> Result<(), Error> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::Lock(format!("{}: {err}", path.display())))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -217,6 +255,8 @@ fn add_entries(
 mod tests {
     use std::fs;
 
+    use super::{LEGACY_LOCK_FILE, LOCK_FILE, Lock};
+
     #[cfg(unix)]
     use super::package_entries;
 
@@ -318,5 +358,23 @@ mod tests {
         let err = super::add_entries(dir.path(), iter, &mut Vec::new(), &mut files).unwrap_err();
         assert_eq!(files, ["init.lua"]);
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_toml_lock_is_read_and_the_next_save_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join(LEGACY_LOCK_FILE);
+        let toml = "version = 1\n\n[plugins.web]\nversion = \"1.2.0\"\n\
+                    registry = \"https://kura.example/\"\ncommit = \"c0ffee\"\n\n\
+                    [plugins.web.files]\n\"lib/a.stav\" = \"ab12\"\n";
+        fs::write(&legacy, toml).unwrap();
+
+        let lock = Lock::load(dir.path()).unwrap();
+        lock.save(dir.path()).unwrap();
+
+        assert!(!legacy.exists());
+        assert!(dir.path().join(LOCK_FILE).exists());
+        assert_eq!(Lock::load(dir.path()).unwrap(), lock);
+        assert_eq!(lock.plugins["web"].files["lib/a.stav"], "ab12");
     }
 }

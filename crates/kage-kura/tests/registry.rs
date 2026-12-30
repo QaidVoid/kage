@@ -609,7 +609,7 @@ fn a_failed_lock_save_restores_the_previous_package() {
 
     let held = plugins.path().join(".held");
     std::fs::create_dir(&held).unwrap();
-    let lock_target = held.join("kura.lock");
+    let lock_target = held.join(LOCK_FILE);
     std::fs::copy(plugins.path().join(LOCK_FILE), &lock_target).unwrap();
     std::fs::remove_file(plugins.path().join(LOCK_FILE)).unwrap();
     std::os::unix::fs::symlink(&lock_target, plugins.path().join(LOCK_FILE)).unwrap();

@@ -10,6 +10,7 @@ pub mod cancel;
 pub mod catalog_url;
 pub mod config;
 pub mod cost_status;
+pub mod data;
 pub mod display;
 pub mod environment;
 pub mod error;

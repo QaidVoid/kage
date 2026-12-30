@@ -44,7 +44,7 @@ An install:
    index does;
 4. writes it to a hidden staging directory and renames it into place,
    so the plugins directory never holds half a package;
-5. records it in `kura.lock` beside your plugins.
+5. records it in `kura.lock.stav` beside your plugins.
 
 Anything that does not match the index stops the install before a file
 is written.
@@ -122,9 +122,9 @@ kage plugin remove web          # delete it (a linked package loses only the lin
 `disable` and `enable` edit `plugins.disabled` in your config. They
 work for any package, installed from kura or not.
 
-## kura.lock
+## kura.lock.stav
 
-`kura.lock` in the plugins directory records each package installed
+`kura.lock.stav` in the plugins directory records each package installed
 from a registry: its version, the registry, the commit its files came
 from, and the sha256 of every file. It is how kage tells kura's
 packages from your own, and an untouched package from an edited one.

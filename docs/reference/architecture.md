@@ -41,7 +41,7 @@ talks to it over ACP instead.
 | `kage-acp-wire`  | The ACP wire schema: serde-only, wasm-clean types (protocol version 1) shared by the agent, the serve host and the browser client |
 | `kage-client`    | The sans-IO client side of ACP: frames in mirrored into a renderable state, commands out as frames, over any transport |
 | `kage-plugin`    | The state packages and the host share (command, key and hook registries, keymap, options, highlights, slots), package discovery, and the checked Stav readers |
-| `kage-kura`      | The plugin registry client: the cached index, verified installs into the plugins directory, `kura.lock` |
+| `kage-kura`      | The plugin registry client: the cached index, verified installs into the plugins directory, `kura.lock.stav` |
 | `kage-remote`    | The ACP WebSocket transport: request-head parsing and token authorization, the bearer token file, and the frame-to-line pipe that turns one accepted TCP stream into the reader and writer pair the agent serving loop consumes |
 | `kage-tui`       | The interactive TUI, modal input, block renderer    |
 | `kage-cli`       | The binary, CLI flags, the session engine, frontend wiring |

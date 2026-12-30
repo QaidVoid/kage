@@ -17,10 +17,11 @@ use figment::providers::Serialized;
 use serde_json::{Map, Value as Json};
 use stav::{
     AttrPath, Checked, Diagnostics, Edition, Evaluated, Host, ImportRoot, Limits, LoadError,
-    Loader, RelPath, RootSpec, SchemaField, SchemaIndex, Severity, Source, Value,
+    Loader, RelPath, RootSpec, Severity, Source, Value,
 };
 
 use super::Config;
+use crate::data::{Converter, json};
 use crate::error::{Error, Result};
 
 /// The name of a settings file you write.
@@ -289,7 +290,7 @@ pub fn render(fields: &Fields) -> Result<String> {
     let loader = stav::MemoryLoader::new().with_file(&entry, "");
     let checked = check(&entry, loader)?;
     let value = Converter(checked.schema())
-        .structure("Root", &fields, "")
+        .structure("Root", &fields)
         .map_err(Error::ConfigWrite)?;
     checked
         .render_stav_source(&entry, &value, &Limits::default(), Edition::FIRST)
@@ -488,30 +489,6 @@ fn object(value: &Value) -> Fields {
     }
 }
 
-fn json(value: &Value) -> Json {
-    match value {
-        Value::Bool(v) => (*v).into(),
-        Value::Str(v) => v.as_str().into(),
-        Value::Int(v) => (*v).into(),
-        Value::Float(v) => (*v).into(),
-        Value::List(items) => items.iter().map(json).collect(),
-        Value::Map(entries) => entries
-            .iter()
-            .map(|(key, value)| (key.clone(), json(value)))
-            .collect::<Map<_, _>>()
-            .into(),
-        Value::Struct { fields, .. } => fields
-            .iter()
-            .filter(|(_, value)| *value != Value::None)
-            .map(|(key, value)| (key.clone(), json(value)))
-            .collect::<BTreeMap<_, _>>()
-            .into_iter()
-            .collect::<Map<_, _>>()
-            .into(),
-        _ => Json::Null,
-    }
-}
-
 fn entry_source<'a>(checked: &'a Checked, path: &Path) -> Option<(stav::FileId, &'a str)> {
     let (file, _) = checked
         .files()
@@ -560,100 +537,6 @@ fn native_path(keys: &[String]) -> String {
         keys.remove(1);
     }
     keys.join(".")
-}
-
-/// Turns JSON settings into the values the settings schema declares.
-struct Converter(SchemaIndex);
-
-impl Converter {
-    fn structure(
-        &self,
-        name: &str,
-        table: &Fields,
-        at: &str,
-    ) -> std::result::Result<Value, String> {
-        let declared: &[SchemaField] = self
-            .0
-            .structs
-            .iter()
-            .find(|decl| decl.name == name)
-            .map_or(&[], |decl| &decl.fields);
-        let place = |key: &str| {
-            if at.is_empty() {
-                key.to_owned()
-            } else {
-                format!("{at}.{key}")
-            }
-        };
-        if let Some(key) = table
-            .keys()
-            .find(|key| !declared.iter().any(|field| field.name == **key))
-        {
-            return Err(format!("kage has no setting `{}`", place(key)));
-        }
-        let fields = declared
-            .iter()
-            .filter_map(|field| Some((field, table.get(&field.name)?)))
-            .map(|(field, value)| {
-                let value = self.value(field.ty.trim(), value, &place(&field.name))?;
-                Ok((field.name.clone(), value))
-            })
-            .collect::<std::result::Result<_, String>>()?;
-        Ok(Value::Struct {
-            name: name.to_owned(),
-            fields,
-        })
-    }
-
-    fn value(&self, ty: &str, value: &Json, at: &str) -> std::result::Result<Value, String> {
-        let inner = |prefix| ty.strip_prefix(prefix)?.strip_suffix('>').map(str::trim);
-        let expected = |what: &str| format!("`{at}` takes {what}");
-        if let Some(ty) = inner("Option<") {
-            return self.value(ty, value, at);
-        }
-        if let Some(ty) = inner("List<") {
-            let items = value.as_array().ok_or_else(|| expected("a list"))?;
-            return items
-                .iter()
-                .map(|item| self.value(ty, item, at))
-                .collect::<std::result::Result<_, _>>()
-                .map(Value::List);
-        }
-        if let Some((_, ty)) = inner("Map<").and_then(|ty| ty.split_once(',')) {
-            let entries = value.as_object().ok_or_else(|| expected("a table"))?;
-            let mut entries: Vec<(String, Value)> = entries
-                .iter()
-                .map(|(key, item)| {
-                    let path = format!("{at}.{key}");
-                    Ok((key.clone(), self.value(ty.trim(), item, &path)?))
-                })
-                .collect::<std::result::Result<_, String>>()?;
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            return Ok(Value::Map(entries));
-        }
-        match ty {
-            "Bool" => value
-                .as_bool()
-                .map(Value::Bool)
-                .ok_or_else(|| expected("true or false")),
-            "Int" => value
-                .as_i64()
-                .map(Value::Int)
-                .ok_or_else(|| expected("an integer")),
-            "Float" => value
-                .as_f64()
-                .map(Value::Float)
-                .ok_or_else(|| expected("a number")),
-            "Str" => value
-                .as_str()
-                .map(|text| Value::Str(text.to_owned()))
-                .ok_or_else(|| expected("text")),
-            name => {
-                let table = value.as_object().ok_or_else(|| expected("a table"))?;
-                self.structure(name, table, at)
-            }
-        }
-    }
 }
 
 #[cfg(test)]

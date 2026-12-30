@@ -802,7 +802,7 @@ endpoints, and per-provider overrides (base URL, headers, key env var).
 | `~/.config/kage/agents/`            | agent definition `.md` files ([agents](/guide/agents))         |
 | `<workdir>/.kage/agents/`           | project agent definitions, loaded once the project is trusted  |
 | `~/.config/kage/themes/`            | user themes, `<name>.theme.stav` ([themes](/guide/themes))     |
-| `~/.config/kage/plugins/`           | plugin packages and `kura.lock` ([plugins](/plugins/))         |
+| `~/.config/kage/plugins/`           | plugin packages and `kura.lock.stav` ([plugins](/plugins/))    |
 | `~/.config/kage/skills/`            | `SKILL.md` skill directories                                   |
 | `~/.config/kage/templates/`         | prompt template `.md` files                                    |
 | `~/.local/share/kage/sessions/`     | append-only session JSONL files, one directory per project     |

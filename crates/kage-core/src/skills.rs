@@ -8,7 +8,8 @@
 //! ```
 //!
 //! The directory name is the skill's name. The fields are `description`,
-//! `instructions` and `disable_model_invocation`.
+//! `instructions` and `disable_model_invocation`. `instructions_file`
+//! names a Markdown file in that directory instead of `instructions`.
 //!
 //! A `SKILL.md` in the same directory loads too, so skills written for
 //! other tools work. There the body holds the instructions, and the
@@ -20,15 +21,16 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// What the name of a Stav skill file ends with.
-const STAV_SUFFIX: &str = ".skill.stav";
+pub(crate) const STAV_SUFFIX: &str = ".skill.stav";
 
 /// The name of a Markdown skill file.
 const MARKDOWN_FILE: &str = "SKILL.md";
 
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
 struct Root {
   description: Str = \"\"
-  instructions: Str
+  instructions: Option<Str>
+  instructions_file: Option<Str>
   disable_model_invocation: Bool = false
 }
 ";
@@ -113,6 +115,9 @@ pub fn load_skills_dir(dir: &Path) -> Vec<Result<Skill, SkillError>> {
             [file] => out.push(load_skill_file(file)),
             [stav, markdown, ..] => {
                 out.push(load_skill_file(stav));
+                if crate::body_file::of(stav).as_ref() == Some(markdown) {
+                    continue;
+                }
                 out.push(Err(SkillError::Invalid {
                     path: markdown.clone(),
                     message: format!("{} defines the same skill", stav.display()),
@@ -141,7 +146,8 @@ pub(crate) fn stem<'a>(path: &'a Path, suffix: &str) -> Option<&'a str> {
 }
 
 /// The definition files directly under `dir`, sorted. A Markdown file
-/// carries the Stav file of the same name, when there is one.
+/// carries the Stav file of the same name, when there is one. One that a
+/// Stav file takes its text from is not a definition.
 pub(crate) fn definition_files(dir: &Path, suffix: &str) -> Vec<(PathBuf, Option<PathBuf>)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -152,6 +158,11 @@ pub(crate) fn definition_files(dir: &Path, suffix: &str) -> Vec<(PathBuf, Option
         .filter(|path| stem(path, suffix).is_some() && path.is_file())
         .collect();
     paths.sort();
+    let bodies: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|path| crate::body_file::of(path))
+        .collect();
+    paths.retain(|path| !bodies.contains(path));
     let twin = |path: &PathBuf| {
         let stav = paths.iter().find(|other| {
             *other != path && is_stav(other) && stem(other, suffix) == stem(path, suffix)
@@ -200,10 +211,20 @@ pub fn load_skill_file(path: &Path) -> Result<Skill, SkillError> {
             ),
         });
     }
+    let instructions = crate::body_file::text(
+        path,
+        "instructions_file",
+        file.instructions,
+        file.instructions_file.as_deref(),
+    )
+    .map_err(|message| SkillError::Invalid {
+        path: path.to_path_buf(),
+        message,
+    })?;
     Ok(Skill {
         name: dir_name,
         description,
-        body: file.instructions.trim_end().to_owned(),
+        body: instructions.trim_end().to_owned(),
         disable_model_invocation: file.disable_model_invocation,
         path: path.to_path_buf(),
     })
@@ -213,7 +234,8 @@ pub fn load_skill_file(path: &Path) -> Result<Skill, SkillError> {
 #[derive(Deserialize)]
 struct SkillFile {
     description: String,
-    instructions: String,
+    instructions: Option<String>,
+    instructions_file: Option<String>,
     disable_model_invocation: bool,
 }
 
@@ -234,7 +256,8 @@ fn from_markdown(path: &Path, dir_name: &str, raw: &str) -> Result<SkillFile, Sk
     }
     Ok(SkillFile {
         description: front.get("description").cloned().unwrap_or_default(),
-        instructions: body.to_owned(),
+        instructions: Some(body.to_owned()),
+        instructions_file: None,
         disable_model_invocation: front
             .get("disable_model_invocation")
             .is_some_and(|value| value.eq_ignore_ascii_case("true")),

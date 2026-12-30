@@ -5,7 +5,8 @@
 //! keys [`UNTRUSTED_SAFE_KEYS`] lists while the project is untrusted.
 //! Every other key in it waits for trust, and so do its agent
 //! definitions (`agents/*.md`, which can set tools and models) and
-//! skills and project instructions (`.kage/AGENTS.md` and
+//! skills, the Markdown files those take their text from, and project
+//! instructions (`.kage/AGENTS.md` and
 //! `.agents/AGENTS.md`). Trust is recorded in
 //! `$XDG_STATE_HOME/kage/kage.trust.stav` as the exact values that were
 //! approved, keyed by the canonical project directory: the gated
@@ -543,7 +544,7 @@ pub(crate) fn retain_trusted(table: &mut Fields, standing: &StandingTrust) {
 /// like the earlier definition it shadows.
 fn agent_files(workdir: &Path) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
-    for path in agent_paths(workdir) {
+    for path in with_bodies(agent_paths(workdir)) {
         let Some(text) = std::fs::read_to_string(&path).ok() else {
             continue;
         };
@@ -554,6 +555,16 @@ fn agent_files(workdir: &Path) -> serde_json::Map<String, Value> {
     }
     out.sort_keys();
     out
+}
+
+/// `paths` and the Markdown files they take their text from.
+fn with_bodies(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let bodies: Vec<_> = paths
+        .iter()
+        .filter_map(|path| crate::body_file::of(path))
+        .collect();
+    paths.extend(bodies);
+    paths
 }
 
 /// Every agent file directly under a project agent directory.
@@ -578,7 +589,7 @@ fn agent_paths(workdir: &Path) -> Vec<PathBuf> {
 /// [`agent_files`].
 fn skill_files(workdir: &Path) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
-    for skill in skill_paths(workdir) {
+    for skill in with_bodies(skill_paths(workdir)) {
         let Ok(text) = std::fs::read_to_string(&skill) else {
             continue;
         };
@@ -912,13 +923,14 @@ fn project_file_name(kind: &str, path: &str) -> String {
             .unwrap_or_default()
             .to_owned();
     }
-    let directory = path.parent().and_then(Path::file_name).unwrap_or_default();
-    if directory == TEMPLATES
-        && let Some(name) = crate::templates::defined_name(path)
-    {
-        return name.to_owned();
+    let mut parts = path.iter().skip(1);
+    if parts.next().is_some_and(|directory| directory == TEMPLATES) {
+        return crate::templates::defined_name(path)
+            .unwrap_or_default()
+            .to_owned();
     }
-    directory.to_string_lossy().into_owned()
+    let skill = parts.next().unwrap_or_default();
+    skill.to_string_lossy().into_owned()
 }
 
 /// One prompt line per project tool setting. Names and values are
@@ -1613,6 +1625,18 @@ mod tests {
             assert!(untrusted_project(&project).is_none());
             std::fs::write(kage.join(files[2]), "prompt = \"Stop.\"\n").map_err(io)?;
             assert!(untrusted_project(&project).is_some());
+
+            let text = "description = \"Looks.\"\nprompt_file = \"prompts/scout.md\"\n";
+            std::fs::write(kage.join(files[0]), text).map_err(io)?;
+            let body = kage.join("agents/prompts/scout.md");
+            std::fs::create_dir_all(body.parent().unwrap()).map_err(io)?;
+            for text in ["Look.\n", "Look harder.\n"] {
+                std::fs::write(&body, text).map_err(io)?;
+                let summary = untrusted_project(&project).expect("a changed text waits");
+                assert_eq!(summary.agents, ["scout"]);
+                trust_project(&project, &summary).map_err(|e| e.to_string())?;
+                assert!(untrusted_project(&project).is_none());
+            }
             Ok(())
         });
     }

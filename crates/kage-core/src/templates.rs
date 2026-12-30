@@ -25,13 +25,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// What the name of a Stav template file ends with.
-const STAV_SUFFIX: &str = ".template.stav";
+pub(crate) const STAV_SUFFIX: &str = ".template.stav";
 
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
 struct Root {
   description: Str = \"\"
   argument_hint: Str = \"\"
-  prompt: Str
+  prompt: Option<Str>
+  prompt_file: Option<Str>
 }
 ";
 
@@ -110,7 +111,8 @@ pub fn load_templates_dir(dir: &Path) -> Vec<Result<Template, TemplateError>> {
 struct TemplateFile {
     description: String,
     argument_hint: String,
-    prompt: String,
+    prompt: Option<String>,
+    prompt_file: Option<String>,
 }
 
 /// Read and validate one template file.
@@ -130,11 +132,18 @@ pub fn load_template_file(path: &Path) -> Result<Template, TemplateError> {
     } else {
         from_markdown(path, name, &raw)?
     };
+    let prompt = crate::body_file::text(
+        path,
+        "prompt_file",
+        file.prompt,
+        file.prompt_file.as_deref(),
+    )
+    .map_err(invalid)?;
     Ok(Template {
         name: name.to_owned(),
         description: file.description.trim().to_owned(),
         argument_hint: file.argument_hint.trim().to_owned(),
-        body: file.prompt,
+        body: prompt,
         path: path.to_path_buf(),
     })
 }
@@ -158,7 +167,8 @@ fn from_markdown(path: &Path, name: &str, raw: &str) -> Result<TemplateFile, Tem
     Ok(TemplateFile {
         description: text("description"),
         argument_hint: text("argument-hint"),
-        prompt: body.to_owned(),
+        prompt: Some(body.to_owned()),
+        prompt_file: None,
     })
 }
 

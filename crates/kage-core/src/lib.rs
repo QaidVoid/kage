@@ -5,6 +5,7 @@
 pub mod agent_report;
 pub mod agents;
 pub mod audio;
+mod body_file;
 pub mod build;
 pub mod cancel;
 pub mod catalog_url;

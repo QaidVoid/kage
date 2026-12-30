@@ -34,12 +34,13 @@ use crate::thinking::ThinkingLevel;
 const MAX_DESCRIPTION_LEN: usize = 1024;
 
 /// What the name of a Stav agent file ends with.
-const STAV_SUFFIX: &str = ".agent.stav";
+pub(crate) const STAV_SUFFIX: &str = ".agent.stav";
 
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
 struct Root {
   description: Str
-  prompt: Str
+  prompt: Option<Str>
+  prompt_file: Option<Str>
   tools: Option<List<Str>>
   model: Option<Str>
   thinking: Option<Str>
@@ -196,16 +197,15 @@ pub fn load_agent_file(path: &Path, source: AgentSource) -> Result<AgentDef, Age
             })?;
         from_frontmatter(name, &front, body).map_err(invalid)?
     };
-    let mut def = define(name, file, source).map_err(invalid)?;
-    def.path = Some(path.to_path_buf());
-    Ok(def)
+    define(name, file, source, Some(path)).map_err(invalid)
 }
 
 /// An agent file before its values are checked.
 #[derive(Deserialize)]
 struct AgentFile {
     description: String,
-    prompt: String,
+    prompt: Option<String>,
+    prompt_file: Option<String>,
     tools: Option<Vec<String>>,
     model: Option<String>,
     thinking: Option<String>,
@@ -237,7 +237,8 @@ fn from_frontmatter(
         .transpose()?;
     Ok(AgentFile {
         description: text("description").unwrap_or_default(),
-        prompt: body.to_owned(),
+        prompt: Some(body.to_owned()),
+        prompt_file: None,
         tools: front.get("tools").map(|list| {
             list.split(',')
                 .map(str::trim)
@@ -253,7 +254,18 @@ fn from_frontmatter(
     })
 }
 
-fn define(name: &str, file: AgentFile, source: AgentSource) -> Result<AgentDef, String> {
+fn define(
+    name: &str,
+    file: AgentFile,
+    source: AgentSource,
+    path: Option<&Path>,
+) -> Result<AgentDef, String> {
+    let prompt = crate::body_file::text(
+        path.unwrap_or(Path::new("")),
+        "prompt_file",
+        file.prompt,
+        file.prompt_file.as_deref(),
+    )?;
     let description = file.description.trim();
     if description.is_empty() {
         return Err("description is required".to_owned());
@@ -313,8 +325,8 @@ fn define(name: &str, file: AgentFile, source: AgentSource) -> Result<AgentDef, 
         max_turns,
         timeout,
         isolation,
-        body: file.prompt.trim().to_owned(),
-        path: None,
+        body: prompt.trim().to_owned(),
+        path: path.map(Path::to_path_buf),
         source,
     })
 }
@@ -347,7 +359,7 @@ impl AgentDefs {
         for (name, raw) in BUILTINS {
             let def = split_frontmatter_pub(raw)
                 .and_then(|(front, body)| from_frontmatter(name, &front, body))
-                .and_then(|file| define(name, file, AgentSource::Builtin))
+                .and_then(|file| define(name, file, AgentSource::Builtin, None))
                 .unwrap_or_else(|e| panic!("built-in agent {name}: {e}"));
             defs.insert(def);
         }

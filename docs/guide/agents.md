@@ -321,7 +321,7 @@ the `agent` tool's description and picks one by it.
 | Key | Required | Value |
 | --- | --- | --- |
 | `description` | yes | What the agent is for, at most 1024 characters. The model picks agents by it, so say when to use this one and what to give it. |
-| `prompt` | yes | The agent's role text. |
+| `prompt` | yes | The agent's role text. `prompt_file = "prompts/reviewer.md"` takes it from a Markdown file instead, which must be in the directory of the agent file or below it. |
 | `tools` | no | A list of tool names. Without it the agent gets every tool its parent has. With it, the agent may start agents, swarms or send messages only when the list names `agent`, `swarm` or `send_message`. A listed name that matches no tool of the parent shows a warning when the agent starts. |
 | `model` | no | The model, as `provider/model`, or `inherit` (the default) for the parent's current model. A model that is not available fails the agent's run. An `agent` or `swarm` call's `model` overrides this. |
 | `thinking` | no | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, or `inherit` (the default) for the parent's current level. The level is fitted to the agent's model like the main session's. A call's `thinking` overrides this. |

@@ -912,6 +912,12 @@ Your templates are in `~/.config/kage/templates/`, and a project's are in
 `.kage/templates/`. Project templates load once you trust the project's
 skills.
 
+Long text can live in a Markdown file next to the Stav file, or in a
+directory below it. `instructions_file = "lint.md"` replaces a skill's
+`instructions`, and `prompt_file = "review.md"` replaces a template's
+`prompt`. In a project, trusting its skills covers those files too, so
+kage asks again when one changes.
+
 Skills and templates written for other tools load as well: a `SKILL.md`
 in the skill's directory, with `name`, `description` and
 `disable_model_invocation` as YAML frontmatter, and a `<name>.md`

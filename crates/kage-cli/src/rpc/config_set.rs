@@ -241,10 +241,10 @@ mod tests {
     fn a_stale_grant_blocks_only_itself() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("kage.config.stav");
-        std::fs::write(&path, "plugins.capabilities.old = [\"exec\"]\n").unwrap();
+        std::fs::write(&path, "plugins.capabilities.old = [\"net\"]\n").unwrap();
         set(&path, &keys("ui.theme_dark"), Some(&json!("kimi-dark"))).unwrap();
         let grants = keys("plugins.capabilities.new");
-        assert!(set(&path, &grants, Some(&json!(["exec"]))).is_err());
+        assert!(set(&path, &grants, Some(&json!(["net"]))).is_err());
         set(&path, &grants, Some(&json!(["tools"]))).unwrap();
         assert_eq!(saved(&path).plugins.capabilities["new"], ["tools"]);
     }

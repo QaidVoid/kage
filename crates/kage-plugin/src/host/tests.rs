@@ -1,5 +1,8 @@
 use std::sync::mpsc;
 
+use kage_core::highlight::HlSpec;
+use kage_core::options::OptionValue;
+
 use super::*;
 use crate::session_effects::SessionPerformer;
 use crate::testing::{RecordingSink, recording_sink};
@@ -17,6 +20,8 @@ struct Loaded {
     host: PackageHost,
     log: RecordingSink,
     status: SharedStatus,
+    options: Options,
+    mcp_restarts: SharedMcpRestart,
 }
 
 impl Project {
@@ -73,16 +78,28 @@ impl Project {
     fn load(&self) -> Loaded {
         let (log, sink) = recording_sink();
         let status = crate::status::shared_status();
-        let host = PackageHost::load(
-            &self.sources,
-            crate::registry::shared_registry(),
-            crate::hooks::shared_hook_registry(),
-            Arc::clone(&status),
+        let options = Options {
+            store: Arc::default(),
+            themes: Some(Arc::new(TwoThemes)),
+            highlights: Arc::default(),
             sink,
-            "\\",
-        )
-        .unwrap();
-        Loaded { host, log, status }
+        };
+        let mcp_restarts = crate::mcp::shared_mcp_restart();
+        let tables = Tables {
+            registry: crate::registry::shared_registry(),
+            hooks: crate::hooks::shared_hook_registry(),
+            status: Arc::clone(&status),
+            options: options.clone(),
+            mcp_restarts: Arc::clone(&mcp_restarts),
+        };
+        let host = PackageHost::load(&self.sources, tables, "\\").unwrap();
+        Loaded {
+            host,
+            log,
+            status,
+            options,
+            mcp_restarts,
+        }
     }
 }
 
@@ -103,6 +120,26 @@ impl Loaded {
             assert!(Instant::now() < deadline, "{:?}", self.badge(package));
             thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+/// The themes `default` and `kage-dawn`, which both style `KageMuted`.
+struct TwoThemes;
+
+impl crate::ThemeResolver for TwoThemes {
+    fn names(&self) -> Vec<String> {
+        vec!["default".to_owned(), "kage-dawn".to_owned()]
+    }
+
+    fn groups(&self, name: &str) -> Result<crate::ThemeBase, String> {
+        let muted = HlSpec {
+            fg: Some(if name == "default" { "gray" } else { "blue" }.to_owned()),
+            ..HlSpec::default()
+        };
+        Ok(crate::ThemeBase {
+            transparent: false,
+            groups: [("KageMuted".to_owned(), muted)].into(),
+        })
     }
 }
 
@@ -565,4 +602,94 @@ fn a_tool_needs_its_capability() {
     assert!(loaded.host.tools(false).is_empty());
     let error = &loaded.host.errors()[0];
     assert!(error.contains("Declare the tools capability"), "{error}");
+}
+
+#[test]
+fn an_option_set_changes_it_and_fires_its_event() {
+    let loaded = Project::new()
+        .package(
+            "opts",
+            HOOKS,
+            r#"hooks = { on = { event = "option_set", pattern = "input_max_lines" } }"#,
+            r#"fn go(input: Str) -> List<CommandEffect> = [set_option("input_max_lines", input)]
+fn on(p: Str) -> List<ObserveEffect> = [badge(p), read_options("got")]
+fn got(p: Str) -> List<TimerEffect> = [note(p)]"#,
+            "command go { run = m.go }\nhook on { run = m.on }\ntimer got { run = m.got }",
+        )
+        .load()
+        .clean();
+    loaded.host.command("opts.go", "12", None).unwrap();
+    loaded.host.settle(WAIT);
+    let event: Json = serde_json::from_str(&loaded.badge("opts").unwrap()).unwrap();
+    assert_eq!(event["name"], "input_max_lines");
+    assert_eq!(event["new"], 12);
+    let read = &loaded.log.snapshot().notifications[0];
+    let read: Json = serde_json::from_str(read).unwrap();
+    assert_eq!(read["input_max_lines"], 12);
+
+    let error = loaded.host.command("opts.go", "many", None).unwrap_err();
+    assert!(error.contains("an integer from"), "{error}");
+}
+
+#[test]
+fn handlers_that_set_options_forever_stop() {
+    let loaded = Project::new()
+        .package(
+            "flip",
+            HOOKS,
+            r#"hooks = { on = { event = "option_set" } }"#,
+            r#"fn go(input: Str) -> List<CommandEffect> = [set_option("mouse", "false")]
+fn on(p: Str) -> List<ObserveEffect> = [note(p), set_option("mouse", if p.contains("\"new\":true") { "false" } else { "true" })]"#,
+            "command go { run = m.go }\nhook on { run = m.on }",
+        )
+        .load()
+        .clean();
+    loaded.host.command("flip.go", "", None).unwrap();
+    loaded.host.settle(WAIT);
+    assert_eq!(loaded.log.snapshot().notifications.len(), EMIT_DEPTH);
+}
+
+#[test]
+fn a_theme_switch_drops_the_kage_styles_of_a_package() {
+    let loaded = Project::new()
+        .package(
+            "paint",
+            &[],
+            "",
+            r#"fn style(input: Str) -> List<CommandEffect> = [highlight("KageMuted", fg = "red"), highlight("PaintNote", fg = "green", link = "KageMuted"), read_highlight("got", "PaintNote")]
+fn dawn(input: Str) -> List<CommandEffect> = [set_option("theme", "kage-dawn")]
+fn bad(input: Str) -> List<CommandEffect> = [highlight("PaintNote", fg = "nope")]
+fn got(p: Str) -> List<TimerEffect> = [note(p)]"#,
+            "command style { run = m.style }\ncommand dawn { run = m.dawn }\ncommand bad { run = m.bad }\ntimer got { run = m.got }",
+        )
+        .load()
+        .clean();
+    loaded.host.command("paint.style", "", None).unwrap();
+    loaded.host.settle(WAIT);
+    assert!(loaded.log.snapshot().notifications[0].contains(r#""fg":"red""#));
+    loaded.host.command("paint.dawn", "", None).unwrap();
+    assert_eq!(
+        lock(&loaded.options.store).get("theme"),
+        Some(&OptionValue::Str("kage-dawn".to_owned()))
+    );
+    let followed = lock(&loaded.options.highlights).resolve("PaintNote");
+    assert_eq!(followed.fg.as_deref(), Some("blue"));
+    assert!(loaded.host.command("paint.bad", "", None).is_err());
+}
+
+#[test]
+fn restarting_an_mcp_server_needs_exec_and_waits_for_its_session() {
+    let restart = r"fn go(input: Str) -> List<CommandEffect> = [restart_mcp(input)]";
+    let entry = "command go { run = m.go }";
+    let loaded = Project::new()
+        .package("plain", &[], "", restart, entry)
+        .package("ops", &[Capability::Exec], "", restart, entry)
+        .load()
+        .clean();
+    let session = Some(SessionId::new());
+    let error = loaded.host.command("plain.go", "db", session).unwrap_err();
+    assert!(error.contains("`exec`"), "{error}");
+    loaded.host.command("ops.go", "db", session).unwrap();
+    let queued = std::mem::take(&mut *lock(&loaded.mcp_restarts));
+    assert_eq!(queued, [(session, "db".to_owned())]);
 }

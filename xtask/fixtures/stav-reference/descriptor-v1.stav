@@ -11,7 +11,7 @@
 ## does not widen any hook point.
 ## `tools` adds tools for the model, which may call kage's own tools
 ## under the user's permission rules.
-type Capability = draft_insert | session_status | hook_events | context | session_write | tools
+type Capability = draft_insert | session_status | hook_events | context | session_write | tools | exec
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.

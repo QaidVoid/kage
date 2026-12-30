@@ -49,13 +49,19 @@ impl Options {
         Ok(value)
     }
 
-    /// Validate and set option `name` with source `runtime`.
-    pub(crate) fn set(&self, name: &str, value: OptionValue) -> Result<(), PluginError> {
+    /// Validate and set option `name`, and return the change unless the
+    /// option already had that value.
+    pub(crate) fn set(
+        &self,
+        name: &str,
+        value: OptionValue,
+        source: OptionSource,
+    ) -> Result<Option<OptionChange>, PluginError> {
         let value = self.check(name, value)?;
         let base = self
             .theme_switch(name, &value)
             .map_err(PluginError::Theme)?;
-        let change = lock(&self.store).set(name, value, OptionSource::Runtime)?;
+        let change = lock(&self.store).set(name, value, source)?;
         let switch = match (base, &change.new) {
             (Some(base), OptionValue::Str(theme)) => Some((theme.as_str(), base)),
             _ => self.default_switch(&change).map(|base| ("default", base)),
@@ -63,7 +69,7 @@ impl Options {
         if let Some((theme, base)) = switch {
             highlight::set_base(&self.highlights, theme, base);
         }
-        Ok(())
+        Ok((change.old != change.new).then_some(change))
     }
 
     /// The base groups to switch to when setting `name` to `value`
@@ -142,71 +148,12 @@ impl Options {
     }
 }
 
-/// Typed option access for the checked host surfaces: the same
-/// validation, sources and refusal texts the host's own sets use. A set
-/// validates the value, records its source and returns the change for
-/// the caller to fire `option_set` with.
-#[derive(Clone)]
-pub struct TypedOptions {
-    store: SharedOptions,
-    themes: Option<SharedThemeResolver>,
-}
-
-impl TypedOptions {
-    /// Read and write `store`, checking theme picks against `themes`.
-    #[must_use]
-    pub fn new(store: SharedOptions, themes: Option<SharedThemeResolver>) -> Self {
-        Self { store, themes }
-    }
-
-    /// The current value of option `name` and the source it came
-    /// from, or the refusal naming what is valid.
-    ///
-    /// # Errors
-    ///
-    /// Refuses an unknown option name.
-    pub fn get(&self, name: &str) -> Result<(OptionValue, OptionSource), OptionError> {
-        let def = options::lookup(name)?;
-        let store = lock(&self.store);
-        let value = store
-            .get(def.name)
-            .cloned()
-            .unwrap_or_else(|| def.default_value());
-        let source = store.source(def.name).unwrap_or(OptionSource::Default);
-        Ok((value, source))
-    }
-
-    /// Validate `value` for option `name` without setting it.
-    ///
-    /// # Errors
-    ///
-    /// Refuses an unknown name, a value of the wrong kind and a theme
-    /// pick outside the resolver's names, naming what is valid.
-    fn check(&self, name: &str, value: OptionValue) -> Result<OptionValue, OptionError> {
-        let def = options::lookup(name)?;
-        let value = def.validate(value)?;
-        if let (Some(themes), OptionValue::Str(theme)) = (&self.themes, &value)
-            && (def.name == "theme" || DEFAULT_PICKS.contains(&def.name))
-        {
-            let names = themes.names();
-            if !names.contains(theme) {
-                let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
-                return Err(OptionError::Invalid {
-                    name: def.name,
-                    expected: format!("one of {}", quoted.join(", ")),
-                });
-            }
-        }
-        Ok(value)
-    }
-
-    /// Validate and set option `name`, recording the typed source.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same refusals as `check`.
-    pub fn set(&self, name: &str, value: OptionValue) -> Result<OptionChange, OptionError> {
-        let value = self.check(name, value)?;
-        lock(&self.store).set(name, value, OptionSource::Typed)
-    }
+/// The payload of the `option_set` event for `change`.
+pub(crate) fn event(change: &OptionChange) -> serde_json::Value {
+    serde_json::json!({
+        "name": change.name,
+        "old": options::option_to_json(&change.old),
+        "new": options::option_to_json(&change.new),
+        "source": change.source.as_str(),
+    })
 }

@@ -16,7 +16,7 @@ pub(super) const DESCRIPTOR: &str = r#"# The package name and version belong to 
 ## does not widen any hook point.
 ## `tools` adds tools for the model, which may call kage's own tools
 ## under the user's permission rules.
-type Capability = draft_insert | session_status | hook_events | context | session_write | tools
+type Capability = draft_insert | session_status | hook_events | context | session_write | tools | exec
 # One typed argument of a declared command. The kind names the same
 # kinds the host accepts: text, choice, path, session and flag. A
 # choice declares its accepted values.
@@ -148,7 +148,7 @@ pub(super) const EXTENSION: &str = r#"# Handler addresses name module functions 
 # a hook handler may instead take the tagged `HookInput`.
 ## A command may insert text into the prompt draft, show text to the
 ## client that ran it, and use every effect below.
-type CommandEffect = insert(text: Str) | show(text: Str) | badge(text: Str) | note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+type CommandEffect = insert(text: Str) | show(text: Str) | badge(text: Str) | note(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str)
 ## `on_finish` receives how many runs ended so far.
 type StatusEffect = badge(text: Str)
 ## `note` notifies the user. `badge` shows text in the status bar, and
@@ -162,9 +162,9 @@ type StatusEffect = badge(text: Str)
 ## now, after `delay_ms`, or every `every_ms`, which is at least 50. A
 ## pending run of the same timer is replaced, and `cancel` drops it. A
 ## timer whose handler fails does not run again.
-type ObserveEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+type ObserveEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str)
 ## A timer handler receives the payload it was armed with.
-type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str)
+type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern: Str = "", payload: Str = "{}") | schedule(key: Str, payload: Str = "") | defer(key: Str, payload: Str = "", delay_ms: Int) | repeat(key: Str, payload: Str = "", every_ms: Int) | cancel(key: Str) | fork(at: Str = "") | fork_to(at: Str = "") | switch(target: Str) | label(anchor: Str, text: Str = "") | append(kind: Str, data: Str = "{}") | send(text: Str, trigger_turn: Bool = true) | compact | read_sessions(key: Str) | read_entries(key: Str) | read_usage(key: Str) | set_option(name: Str, value: Str) | highlight(group: Str, fg: Str = "", bg: Str = "", bold: Bool = false, italic: Bool = false, underline: Bool = false, dim: Bool = false, reverse: Bool = false, link: Str = "") | read_options(key: Str) | read_themes(key: Str) | read_highlight(key: Str, group: Str) | restart_mcp(server: Str)
 ## The session effects act on the session the handler was called for.
 ## `fork(at)` forks it at the entry whose id starts with `at`, or at the
 ## latest entry when `at` is empty. `fork_to(at)` also moves the session
@@ -181,6 +181,17 @@ type TimerEffect = note(text: Str) | badge(text: Str) | emit(event: Str, pattern
 ## session, `read_usage` its token usage.
 ## `switch`, `fork_to`, `append`, `send` and `read_entries` need the
 ## `session_write` capability.
+## `set_option(name, value)` sets an option of the running kage, with
+## the value written as text. The option `theme` switches the theme. A
+## change fires `option_set`, which counts toward the limit of `emit`.
+## `highlight(group, ..)` styles a highlight group. A `link` to another
+## group wins over the other fields. A theme switch drops the styles of
+## the `Kage*` groups.
+## `read_options`, `read_themes` and `read_highlight` run the timer
+## `key` with the option values by name, the theme names, or the style
+## of a group with its links followed.
+## `restart_mcp(server)` restarts an MCP server of the session before
+## its next run, and needs the `exec` capability.
 ## A hook handler takes the event's plain payload text in `run`, or
 ## its tagged input in `run_event`; exactly one of the two is set.
 ## A real host dispatch carries the event's own payload under the
@@ -411,17 +422,20 @@ pub enum Capability {
     /// Tools for the model, which may call kage's own tools under the
     /// user's permission rules.
     Tools,
+    /// Restarting the MCP servers the user configured.
+    Exec,
 }
 
 impl Capability {
     /// Every capability, in declaration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::DraftInsert,
         Self::SessionStatus,
         Self::HookEvents,
         Self::Context,
         Self::SessionWrite,
         Self::Tools,
+        Self::Exec,
     ];
 
     /// The name a descriptor and a grant spell.
@@ -434,6 +448,7 @@ impl Capability {
             Self::Context => "context",
             Self::SessionWrite => "session_write",
             Self::Tools => "tools",
+            Self::Exec => "exec",
         }
     }
 
@@ -453,6 +468,7 @@ impl Capability {
             Self::Context => "read and change conversation and prompt text",
             Self::SessionWrite => "read, switch, fork and write sessions",
             Self::Tools => "give the model tools, which may call kage's own",
+            Self::Exec => "restart MCP servers",
         }
     }
 }

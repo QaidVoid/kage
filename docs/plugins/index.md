@@ -145,6 +145,18 @@ you typed.
 | `read_sessions(key)` | runs a timer with the open sessions as JSON | |
 | `read_entries(key)` | runs a timer with the session's entries as JSON | `session_write` |
 | `read_usage(key)` | runs a timer with the token usage as JSON | |
+| `set_option(name, value)` | sets an [option](/guide/config) of the running kage, with the value as text | |
+| `highlight(group, fg, bg, bold, italic, underline, dim, reverse, link)` | styles a highlight group | |
+| `read_options(key)` | runs a timer with the option values as JSON | |
+| `read_themes(key)` | runs a timer with the theme names as JSON | |
+| `read_highlight(key, group)` | runs a timer with the style of a group as JSON, with links followed | |
+| `restart_mcp(server)` | restarts an MCP server before the session's next run | `exec` |
+
+`set_option("theme", "kage-dawn")` switches the theme, which drops the
+styles packages gave to the `Kage*` groups. An option a package sets
+lasts until kage exits, and is not written to your config. In
+`highlight`, only the group is required, and a `link` to another group
+wins over the other fields.
 
 ## events
 
@@ -261,6 +273,7 @@ you granted them all:
 | `context` | see and change conversation text |
 | `session_write` | read entries, move and fork the session, and send messages |
 | `tools` | give the model [tools](#tools) |
+| `exec` | restart MCP servers |
 
 ```sh
 kage plugin grant greeter                 # everything it declares

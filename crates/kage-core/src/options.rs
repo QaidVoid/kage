@@ -357,6 +357,26 @@ impl OptionDef {
         }
     }
 
+    /// Read `text` as this option's type and validate it.
+    ///
+    /// # Errors
+    ///
+    /// The text is not of the option's type, or the value is refused.
+    pub fn parse(&self, text: &str) -> Result<OptionValue, OptionError> {
+        let value = match self.kind {
+            OptionKind::Bool { .. } => text.parse().ok().map(OptionValue::Bool),
+            OptionKind::Int { .. } => text.parse().ok().map(OptionValue::Int),
+            OptionKind::Fraction { .. } => text.parse().ok().map(OptionValue::Float),
+            OptionKind::Choice { .. } | OptionKind::Str { .. } | OptionKind::Key { .. } => {
+                Some(OptionValue::Str(text.to_owned()))
+            }
+        };
+        self.validate(value.ok_or_else(|| OptionError::Invalid {
+            name: self.name,
+            expected: self.expected(),
+        })?)
+    }
+
     /// Check `value` against the option's type and bounds. An integer
     /// is accepted where a fraction is expected.
     pub fn validate(&self, value: OptionValue) -> Result<OptionValue, OptionError> {
@@ -497,9 +517,8 @@ pub enum OptionSource {
     File,
     /// The TUI: a command or the settings dialog.
     Runtime,
-    /// The typed settings surface: a checked composition, package
-    /// settings or the typed write the host exposes to them.
-    Typed,
+    /// A package.
+    Package,
 }
 
 impl OptionSource {
@@ -510,7 +529,7 @@ impl OptionSource {
             Self::Default => "default",
             Self::File => "file",
             Self::Runtime => "runtime",
-            Self::Typed => "typed",
+            Self::Package => "package",
         }
     }
 }

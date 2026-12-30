@@ -29,7 +29,8 @@ fn signature(kind: Capability) -> Signature {
         Capability::DraftInsert
         | Capability::Context
         | Capability::SessionWrite
-        | Capability::Tools => Param::of::<String>(),
+        | Capability::Tools
+        | Capability::Exec => Param::of::<String>(),
         Capability::SessionStatus => Param::of::<i64>(),
         // Hook handlers come in both domains: `run` takes the plain
         // payload text, `run_event` takes the tagged input variant.

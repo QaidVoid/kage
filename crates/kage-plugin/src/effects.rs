@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use kage_core::highlight::HlSpec;
 use stav::Value;
 
 use crate::session_effects::SessionAction;
@@ -38,6 +39,40 @@ pub enum Effect {
     Cancel(String),
     /// Read or change a session.
     Session(SessionAction),
+    /// Set an option, with the value as text.
+    SetOption {
+        /// The option.
+        name: String,
+        /// Its new value.
+        value: String,
+    },
+    /// Style a highlight group.
+    Highlight {
+        /// The group.
+        group: String,
+        /// Its style.
+        spec: HlSpec,
+    },
+    /// Run the timer `key` with something the host knows.
+    Read {
+        /// The timer that receives the result as JSON text.
+        key: String,
+        /// What to read.
+        what: Read,
+    },
+    /// Restart an MCP server of the session before its next run.
+    RestartMcp(String),
+}
+
+/// What a package reads from the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Read {
+    /// The option values by name.
+    Options,
+    /// The names of the themes.
+    Themes,
+    /// The style of a highlight group, with its links followed.
+    Highlight(String),
 }
 
 /// An event a package fires.
@@ -62,6 +97,18 @@ pub struct Arm {
     pub due: Instant,
     /// How often it runs again, for a repeating timer.
     pub every: Option<Duration>,
+}
+
+impl Arm {
+    /// Run the timer `key` with `payload` as soon as possible.
+    pub(crate) fn now(key: String, payload: String) -> Self {
+        Self {
+            key,
+            payload,
+            due: Instant::now(),
+            every: None,
+        }
+    }
 }
 
 /// Read the effects a handler returned.
@@ -103,6 +150,18 @@ fn effect(value: &Value) -> Result<Effect, String> {
             fields.arm(fields.after(now, every)?, Some(every))?
         }
         "cancel" => Effect::Cancel(fields.line("key")?),
+        "set_option" => Effect::SetOption {
+            name: fields.line("name")?,
+            value: fields.line("value")?,
+        },
+        "highlight" => Effect::Highlight {
+            group: fields.line("group")?,
+            spec: fields.style()?,
+        },
+        "read_options" => fields.read(Read::Options)?,
+        "read_themes" => fields.read(Read::Themes)?,
+        "read_highlight" => fields.read(Read::Highlight(fields.line("group")?))?,
+        "restart_mcp" => Effect::RestartMcp(fields.line("server")?),
         _ => Effect::Session(fields.session()?),
     })
 }
@@ -135,6 +194,26 @@ impl Fields<'_> {
             return Err(format!("{}: `{name}` must be a single line", self.effect));
         }
         Ok(text)
+    }
+
+    fn read(&self, what: Read) -> Result<Effect, String> {
+        let key = self.line("key")?;
+        Ok(Effect::Read { key, what })
+    }
+
+    fn style(&self) -> Result<HlSpec, String> {
+        let name = |field| self.line(field).map(|s| (!s.is_empty()).then_some(s));
+        let flag = |field| Ok::<_, String>(matches!(self.get(field)?, Value::Bool(true)));
+        Ok(HlSpec {
+            fg: name("fg")?,
+            bg: name("bg")?,
+            bold: flag("bold")?,
+            italic: flag("italic")?,
+            underline: flag("underline")?,
+            dim: flag("dim")?,
+            reverse: flag("reverse")?,
+            link: name("link")?,
+        })
     }
 
     /// A duration, with a negative one read as zero.

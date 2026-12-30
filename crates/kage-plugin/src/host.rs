@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kage_core::SessionId;
+use kage_core::options::{OPTIONS, OptionSource, lookup, option_to_json};
 use kage_core::sync::lock;
 use kage_tools::Tool;
 use serde_json::Value as Json;
@@ -27,9 +28,12 @@ use stav::Value;
 
 use self::tools::PackageTool;
 use crate::api::{LogLevel, SharedHostLog};
-use crate::effects::{self, Arm, Effect, Emit};
+use crate::effects::{self, Arm, Effect, Emit, Read};
+use crate::error::PluginError;
 use crate::events::{SessionOpDecision, carries_context};
 use crate::hooks::{self, HookEntry, HookMode, HookRegistry, SharedHookRegistry};
+use crate::mcp::SharedMcpRestart;
+use crate::options::{self, Options};
 use crate::registry::{ArgKind, ArgSpec, Registry, SharedRegistry, parse_args, serialize_args};
 use crate::session_effects::{self, SessionAction, SessionPerformer, requires_session_write};
 use crate::status::SharedStatus;
@@ -70,6 +74,15 @@ pub struct CommandReply {
     pub inserted: String,
 }
 
+/// The tables of the runtime that packages read and change.
+pub(crate) struct Tables {
+    pub(crate) registry: SharedRegistry,
+    pub(crate) hooks: SharedHookRegistry,
+    pub(crate) status: SharedStatus,
+    pub(crate) options: Options,
+    pub(crate) mcp_restarts: SharedMcpRestart,
+}
+
 /// The loaded packages of one project. Dropping it stops its thread and
 /// drops every pending timer.
 pub struct PackageHost {
@@ -83,6 +96,8 @@ struct Shared {
     registry: SharedRegistry,
     hooks: SharedHookRegistry,
     status: SharedStatus,
+    options: Options,
+    mcp_restarts: SharedMcpRestart,
     sink: SharedHostLog,
     sessions: Mutex<Option<Box<dyn SessionPerformer>>>,
     finished: AtomicI64,
@@ -187,14 +202,19 @@ impl PackageHost {
     /// # Errors
     ///
     /// Returns an error when the host's thread cannot start.
-    pub fn load(
+    pub(crate) fn load(
         sources: &[PackageSource],
-        registry: SharedRegistry,
-        hooks: SharedHookRegistry,
-        status: SharedStatus,
-        sink: SharedHostLog,
+        tables: Tables,
         leader: &str,
     ) -> std::io::Result<Self> {
+        let Tables {
+            registry,
+            hooks,
+            status,
+            options,
+            mcp_restarts,
+        } = tables;
+        let sink = Arc::clone(&options.sink);
         let mut packages = Vec::new();
         let mut errors = Vec::new();
         let mut fail = |package: &str, error: &str| {
@@ -245,6 +265,8 @@ impl PackageHost {
             registry,
             hooks,
             status,
+            options,
+            mcp_restarts,
             sink,
             sessions: Mutex::new(None),
             finished: AtomicI64::new(0),
@@ -693,6 +715,15 @@ impl Shared {
                 lock(&self.state).timers.remove(&(caller.package, key));
             }
             Effect::Session(action) => self.session(caller, &action)?,
+            Effect::SetOption { name, value } => self.set_option(caller, &name, &value)?,
+            Effect::Highlight { group, spec } => lock(&self.options.highlights)
+                .set(&group, spec)
+                .map_err(|error| format!("highlight: {error}"))?,
+            Effect::Read { key, what } => self.arm(caller, Arm::now(key, self.read(&what)))?,
+            Effect::RestartMcp(server) => {
+                self.require(caller, "restart_mcp", Capability::Exec)?;
+                lock(&self.mcp_restarts).push((caller.session, server));
+            }
         }
         Ok(())
     }
@@ -774,15 +805,50 @@ impl Shared {
         else {
             return Ok(());
         };
-        self.arm(
-            caller,
-            Arm {
-                key: key.clone(),
-                payload: done,
-                due: Instant::now(),
-                every: None,
-            },
-        )
+        self.arm(caller, Arm::now(key.clone(), done))
+    }
+
+    fn set_option(&self, caller: Caller, name: &str, value: &str) -> Result<(), String> {
+        if caller.depth >= EMIT_DEPTH {
+            return Err(format!("set_option: more than {EMIT_DEPTH} events deep"));
+        }
+        let change = lookup(name)
+            .and_then(|option| option.parse(value))
+            .map_err(PluginError::from)
+            .and_then(|value| self.options.set(name, value, OptionSource::Package))
+            .map_err(|error| format!("set_option: {error}"))?;
+        if let Some(change) = change {
+            self.enqueue(Event {
+                name: "option_set".to_owned(),
+                matched: Some(name.to_owned()),
+                payload: options::event(&change),
+                session: caller.session,
+                emitter: None,
+                depth: caller.depth + 1,
+            });
+        }
+        Ok(())
+    }
+
+    fn read(&self, what: &Read) -> String {
+        let json = match what {
+            Read::Options => {
+                let store = lock(&self.options.store);
+                let values = OPTIONS.iter().filter_map(|option| {
+                    let value = store.get(option.name)?;
+                    Some((option.name.to_owned(), option_to_json(value)))
+                });
+                Json::Object(values.collect())
+            }
+            Read::Themes => {
+                let themes = self.options.themes.as_ref();
+                Json::from(themes.map(|themes| themes.names()).unwrap_or_default())
+            }
+            Read::Highlight(group) => {
+                serde_json::json!(lock(&self.options.highlights).resolve(group))
+            }
+        };
+        json.to_string()
     }
 
     /// The handlers of `event` in run order, with the ones that run

@@ -67,7 +67,7 @@ pub use invocation::Invocation;
 pub use keymap::SharedKeymap;
 pub use lifecycle::{SharedCompactRequest, SharedUsage};
 pub use messages::{PendingMessage, PendingRole, SharedPendingMessages};
-pub use options::{SharedOptions, TypedOptions};
+pub use options::SharedOptions;
 pub use runtime::{PluginRuntime, PluginRuntimeBuilder};
 pub use session_write::{SharedSessionEntries, SharedSwitchRequest, SwitchTarget};
 pub use sessions::{PendingSessionOp, SharedForkRequest, SharedSessionList, SharedSessionOps};

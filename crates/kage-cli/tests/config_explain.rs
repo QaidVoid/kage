@@ -209,7 +209,7 @@ base_url = "https://relay.invalid"
 models = [{ id = "m", name = "M", colour = "red" }]
 
 [plugins.capabilities]
-web = ["exec", "tools"]
+web = ["net", "tools"]
 
 [trust.parts]
 "~/work/*" = ["skills"]
@@ -231,7 +231,7 @@ web = ["exec", "tools"]
         "ui.colour",
         "tools.write.timeout",
         "providers.custom.relay.models.colour",
-        "plugins.capabilities.web: exec",
+        "plugins.capabilities.web: net",
     ] {
         assert!(stdout.contains(left_out), "{left_out}: {stdout}");
     }

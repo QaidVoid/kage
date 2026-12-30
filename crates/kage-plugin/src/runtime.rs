@@ -11,13 +11,13 @@ use std::sync::{Arc, Mutex};
 
 use kage_core::SessionId;
 use kage_core::config::KeybindingsConfig;
-use kage_core::options::OptionValue;
+use kage_core::options::{OptionSource, OptionValue};
 use kage_core::sync::lock;
 
 use crate::api::{SharedHostLog, default_host_log};
 use crate::error::PluginError;
 use crate::highlight::{SharedHighlights, SharedThemeResolver};
-use crate::host::{PackageHost, PackageSource};
+use crate::host::{PackageHost, PackageSource, Tables};
 use crate::invocation::drain_for;
 use crate::keymap::{self, SharedKeymap};
 use crate::lifecycle::{SharedCompactRequest, SharedUsage};
@@ -150,22 +150,23 @@ impl PluginRuntimeBuilder {
         *lock(&registry) = self.registry.unwrap_or_else(Registry::builtin);
         let hooks = crate::hooks::shared_hook_registry();
         let status = crate::status::shared_status();
+        let mcp_restart = crate::mcp::shared_mcp_restart();
         let packages = if self.packages.is_empty() {
             None
         } else {
-            PackageHost::load(
-                &self.packages,
-                Arc::clone(&registry),
+            let tables = Tables {
+                registry: Arc::clone(&registry),
                 hooks,
-                Arc::clone(&status),
-                Arc::clone(&sink),
-                &leader,
-            )
-            .inspect_err(|error| {
-                let error = format!("packages: {error}");
-                lock(&sink).log(crate::api::LogLevel::Error, &error);
-            })
-            .ok()
+                status: Arc::clone(&status),
+                options: options.clone(),
+                mcp_restarts: Arc::clone(&mcp_restart),
+            };
+            PackageHost::load(&self.packages, tables, &leader)
+                .inspect_err(|error| {
+                    let error = format!("packages: {error}");
+                    lock(&sink).log(crate::api::LogLevel::Error, &error);
+                })
+                .ok()
         };
         let (keymap, keymap_errors) = {
             let registry = lock(&registry);
@@ -183,7 +184,7 @@ impl PluginRuntimeBuilder {
             registry,
             status,
             packages,
-            mcp_restart: crate::mcp::shared_mcp_restart(),
+            mcp_restart,
             usage: crate::lifecycle::shared_usage(),
             compact_request: crate::lifecycle::shared_compact_request(),
             session_list: crate::sessions::shared_session_list(),
@@ -222,15 +223,20 @@ impl PluginRuntime {
         Arc::clone(&self.options.store)
     }
 
-    /// Set option `name` from the host UI, with source `runtime`. A
-    /// theme change replaces the base highlight groups.
+    /// Set option `name` from the host UI, with source `runtime`, and
+    /// fire `option_set` when it changed. A theme change replaces the
+    /// base highlight groups.
     ///
     /// # Errors
     ///
     /// The option is unknown, the value is refused, or the theme does
     /// not load.
     pub fn set_option(&self, name: &str, value: OptionValue) -> Result<(), PluginError> {
-        self.options.set(name, value)
+        let change = self.options.set(name, value, OptionSource::Runtime)?;
+        if let (Some(change), Some(packages)) = (change, &self.packages) {
+            packages.notify("option_set", &crate::options::event(&change), None);
+        }
+        Ok(())
     }
 
     /// The highlight table the host compiles its palette from.

@@ -215,6 +215,21 @@ fn a_command_shows_and_inserts_text_for_its_client() {
 }
 
 #[test]
+fn a_protected_command_cannot_be_replaced() {
+    let load = |name: &str| {
+        let meta = format!("commands = {{ {name} = {{ replaces = true }} }}");
+        let entry = format!("command {name} {{ run = m.go }}");
+        let module = "fn go(input: Str) -> List<CommandEffect> = [show(input)]";
+        Project::new()
+            .package("demo", &[], &meta, module, &entry)
+            .load()
+    };
+    assert!(load("new").clean().command("new", "", None).is_ok());
+    let loaded = load("permission");
+    assert!(loaded.host.errors()[0].contains("No package replaces"));
+}
+
+#[test]
 fn typed_words_reach_a_command_by_argument_name() {
     let loaded = Project::new()
         .package(

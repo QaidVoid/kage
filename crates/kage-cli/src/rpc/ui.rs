@@ -278,12 +278,13 @@ fn commands(runtime: &PluginRuntime) -> Vec<UiCommand> {
                 .chain(command.aliases.iter().map(String::as_str))
                 .filter(|name| registry.command(name).is_some_and(|c| c.id == command.id))
                 .map(str::to_owned);
+            let name = names.next().unwrap_or_default();
             UiCommand {
-                name: names.next().unwrap_or_default(),
+                overrides: command.replaces && command.local_name() == Some(name.as_str()),
+                name,
                 aliases: names.collect(),
                 description: command.description.clone(),
                 args: command.args.iter().map(argument).collect(),
-                overrides: false,
             }
         })
         .collect()

@@ -1261,6 +1261,14 @@ impl Registration {
                 None => Vec::new(),
                 Some(parsed) => parsed.ok_or_else(|| invalid("declaration-list"))?,
             };
+            let replaces = meta.and_then(|meta| meta.get("replaces")) == Some(&Value::Bool(true));
+            if replaces && crate::registry::PROTECTED_COMMANDS.contains(&name.as_str()) {
+                let mut failure = invalid("declaration-command-protected");
+                failure.hint = Some(
+                    "No package replaces login, mcp, permission or quit, or their short names.",
+                );
+                return Err(failure);
+            }
             self.declarations
                 .commands
                 .push(crate::registry::CommandDecl {
@@ -1273,6 +1281,7 @@ impl Registration {
                         .and_then(|meta| text_list(meta.get("aliases")))
                         .unwrap_or_default(),
                     args,
+                    replaces,
                 });
         }
         Ok(())

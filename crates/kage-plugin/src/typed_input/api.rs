@@ -28,10 +28,13 @@ struct Arg {
     values: List<Str> = []
     optional: Bool = false
 }
+# One command. With the name of a kage command it runs only as
+# `<package>.<name>`, unless it sets `replaces`.
 struct CommandMeta {
     description: Str = ""
     aliases: List<Str> = []
     args: List<Arg> = []
+    replaces: Bool = false
 }
 # One key binding. Exactly one of command, action, nop and remove is
 # set. The notation is the host key notation, and <leader> expands at

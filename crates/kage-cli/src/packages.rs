@@ -301,4 +301,18 @@ mod tests {
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains("deepseek"), "{problems:?}");
     }
+
+    #[test]
+    fn protected_commands_are_protected_under_every_name() {
+        let protected = kage_plugin::registry::PROTECTED_COMMANDS;
+        let mut names = Vec::new();
+        for command in builtin_commands() {
+            let all = [command.aliases, vec![command.name]].concat();
+            if all.iter().any(|name| protected.contains(&name.as_str())) {
+                names.extend(all);
+            }
+        }
+        names.sort();
+        assert_eq!(names, protected);
+    }
 }

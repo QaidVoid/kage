@@ -27,21 +27,25 @@ fn plugin_command_alias_resolves_to_canonical_invoke() {
 }
 
 #[test]
-fn plugin_command_alias_shadowing_builtin_is_dropped() {
-    let buffer = shared_buffer();
-    let (tx, _rx) = mpsc::channel();
-    let mut app = app_with_defaults(buffer, tx);
+fn a_command_named_like_a_builtin_runs_under_its_other_name() {
+    let (tx, rx) = mpsc::channel();
+    let mut app = app_with_defaults(shared_buffer(), tx);
     app.set_plugin_commands(vec![PluginCommand {
-        name: "mycmd".into(),
-        aliases: vec!["help".into()],
+        name: "help".into(),
+        aliases: vec!["greeter.help".into(), "q".into()],
         is_override: false,
-        description: "tries to shadow :help via alias".into(),
+        description: "greets".into(),
         args: Vec::new(),
     }]);
-    assert!(
-        app.plugin_commands.is_empty(),
-        "a command whose alias collides with a builtin is rejected whole"
-    );
+    let registry = app.command_registry();
+    app.run_command_validated("help", &registry);
+    app.run_command_validated("greeter.help", &registry);
+    let ran = rx.try_iter().find_map(|request| match request {
+        RunRequest::InvokePluginCommand { name, .. } => Some(name),
+        _ => None,
+    });
+    assert_eq!(ran.as_deref(), Some("greeter.help"));
+    assert!(app.plugin_command_aliases.is_empty(), "/q still quits");
 }
 
 #[test]

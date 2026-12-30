@@ -119,6 +119,11 @@ keys of every package.
 `/hello` works too, unless kage or a later package has a command with
 that name.
 
+With `replaces = true` in its declaration, a command takes the place of
+the kage command with its name, so `new = { replaces = true }` makes
+`/new` run yours. `/login`, `/mcp`, `/permission` and `/quit` cannot be
+replaced.
+
 A command with `args` in its declaration receives them as
 `name=value` pairs separated by spaces. Without `args` it receives what
 you typed.

@@ -15,6 +15,7 @@ fn command(name: &str, args: Vec<ArgSpec>) -> CommandDecl {
         description: format!("the {name} command"),
         aliases: Vec::new(),
         args,
+        replaces: false,
     }
 }
 
@@ -452,6 +453,7 @@ fn resolve_command_finds_ids_and_aliases() {
             description: "summarize".to_owned(),
             aliases: vec!["sum".to_owned()],
             args: Vec::new(),
+            replaces: false,
         }],
         bindings: Vec::new(),
     };
@@ -469,12 +471,36 @@ fn resolve_command_finds_ids_and_aliases() {
 }
 
 #[test]
+fn a_command_takes_the_name_of_a_kage_command_only_when_it_replaces_it() {
+    let mut registry = Registry::builtin();
+    registry.add_builtin_commands(["new", "usage"].map(|name| BuiltinCommand {
+        name: name.to_owned(),
+        description: String::new(),
+        aliases: Vec::new(),
+        args: Vec::new(),
+    }));
+    let mut replacing = command("new", Vec::new());
+    replacing.replaces = true;
+    let declarations = PackageDeclarations {
+        owner: "acme".to_owned(),
+        commands: vec![replacing, command("usage", Vec::new())],
+        bindings: Vec::new(),
+    };
+    registry
+        .merge_package(&declarations, 1, DEFAULT_LEADER)
+        .unwrap();
+    assert_eq!(registry.command("new").unwrap().id, "acme.new");
+    assert_eq!(registry.command("usage").unwrap().id, "usage");
+}
+
+#[test]
 fn two_commands_sharing_an_alias_in_one_layer_are_refused_with_provenance() {
     let named = |name: &str, alias: &str| CommandDecl {
         name: name.to_owned(),
         description: format!("the {name} command"),
         aliases: vec![alias.to_owned()],
         args: Vec::new(),
+        replaces: false,
     };
     let declarations = PackageDeclarations {
         owner: "acme".to_owned(),
@@ -504,6 +530,7 @@ fn an_alias_from_a_later_layer_wins_over_an_earlier_one() {
         description: format!("the {name} command"),
         aliases: vec!["sum".to_owned()],
         args: Vec::new(),
+        replaces: false,
     };
     let layer = |owner: &str, name: &str| PackageDeclarations {
         owner: owner.to_owned(),
@@ -736,6 +763,7 @@ fn values_on_a_non_choice_argument_are_refused() {
                 values: vec!["brief".to_owned()],
                 optional: true,
             }],
+            replaces: false,
         }],
         bindings: Vec::new(),
     };

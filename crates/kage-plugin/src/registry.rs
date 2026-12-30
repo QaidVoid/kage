@@ -224,6 +224,10 @@ pub struct BindingKey {
     pub keys: Vec<Key>,
 }
 
+/// The names of the kage commands that no package replaces, since they
+/// decide what kage may do, hold your logins or end it.
+pub const PROTECTED_COMMANDS: &[&str] = &["login", "mcp", "perm", "permission", "q", "quit"];
+
 /// One command in the registry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandEntry {
@@ -236,6 +240,8 @@ pub struct CommandEntry {
     pub aliases: Vec<String>,
     /// Typed arguments, in declaration order.
     pub args: Vec<ArgSpec>,
+    /// Whether it takes the place of the kage command with its name.
+    pub replaces: bool,
     /// Where the command came from.
     pub provenance: Provenance,
 }
@@ -317,6 +323,8 @@ pub struct CommandDecl {
     pub aliases: Vec<String>,
     /// Typed arguments, in declaration order.
     pub args: Vec<ArgSpec>,
+    /// Whether it takes the place of the kage command with its name.
+    pub replaces: bool,
 }
 
 /// What a declared binding does.
@@ -665,6 +673,7 @@ impl Registry {
                     description,
                     aliases,
                     args,
+                    replaces: false,
                     provenance,
                 });
         }
@@ -768,6 +777,7 @@ impl Registry {
                 description: decl.description.clone(),
                 aliases: decl.aliases.clone(),
                 args: decl.args.clone(),
+                replaces: decl.replaces,
                 provenance: provenance.clone(),
             };
             self.commands.insert(entry.id.clone(), entry);
@@ -956,7 +966,8 @@ impl Registry {
         Ok(())
     }
 
-    /// The command `name` runs: the one with this id, else with this
+    /// The command `name` runs: the package command that replaces the
+    /// kage command `name`, else the one with this id, else with this
     /// alias, else the package command with this name after its package.
     /// The latest layer wins an alias or a name that several declare.
     #[must_use]
@@ -967,8 +978,8 @@ impl Registry {
                 .filter(|entry| matches(entry))
                 .max_by_key(|entry| entry.provenance.layer)
         };
-        self.commands
-            .get(name)
+        latest(&|entry| entry.replaces && entry.local_name() == Some(name))
+            .or_else(|| self.commands.get(name))
             .or_else(|| latest(&|entry| entry.aliases.iter().any(|alias| alias == name)))
             .or_else(|| latest(&|entry| entry.local_name() == Some(name)))
     }

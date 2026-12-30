@@ -278,9 +278,8 @@ impl App {
     }
 
     /// Register the plugin commands the host wants exposed on the
-    /// `:` line. Names that collide with built-in
-    /// specs are dropped; the host should log a warning at
-    /// registration time.
+    /// `:` line. A name of a built-in command stays with it, unless the
+    /// command overrides it, so such a command runs under its others.
     ///
     /// Builds one [`CommandSpec`] per plugin command, leaking the
     /// owned name, description, and per-arg schema into `&'static`
@@ -292,15 +291,17 @@ impl App {
     /// it grows only when a reload actually changes the command set.
     /// MCP prompt commands are rebuilt so plugin names win over them.
     pub fn set_plugin_commands(&mut self, mut commands: Vec<PluginCommand>) {
-        // A regular plugin command (or any of its aliases) may not
-        // shadow a builtin; an `override_command` is allowed to and
-        // is dispatched ahead of the builtin.
-        commands.retain(|c| {
-            c.is_override
-                || (crate::command::find_builtin_command(&c.name).is_none()
-                    && c.aliases
-                        .iter()
-                        .all(|a| crate::command::find_builtin_command(a).is_none()))
+        let free = |name: &String| crate::command::find_builtin_command(name).is_none();
+        commands.retain_mut(|command| {
+            command.aliases.retain(free);
+            if command.is_override || free(&command.name) {
+                return true;
+            }
+            let kept = !command.aliases.is_empty();
+            if kept {
+                command.name = command.aliases.remove(0);
+            }
+            kept
         });
         self.plugin_command_specs.clear();
         self.plugin_command_aliases.clear();

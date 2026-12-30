@@ -110,6 +110,7 @@ pub(crate) struct Tables {
     pub(crate) options: Options,
     pub(crate) mcp_restarts: SharedMcpRestart,
     pub(crate) paths: Paths,
+    pub(crate) hidden_env: Vec<String>,
 }
 
 /// The directories packages work with.
@@ -131,6 +132,7 @@ pub struct PackageHost {
 struct Shared {
     me: Weak<Shared>,
     paths: Paths,
+    hidden_env: Vec<String>,
     stop: Arc<AtomicBool>,
     packages: Vec<Prepared>,
     skill_dirs: Vec<PathBuf>,
@@ -268,6 +270,7 @@ impl PackageHost {
             options,
             mcp_restarts,
             paths,
+            hidden_env,
         } = tables;
         let sink = Arc::clone(&options.sink);
         let mut packages = Vec::new();
@@ -316,6 +319,7 @@ impl PackageHost {
         let shared = Arc::new_cyclic(|me| Shared {
             me: Weak::clone(me),
             paths,
+            hidden_env,
             stop: Arc::default(),
             packages,
             skill_dirs,
@@ -990,9 +994,17 @@ impl Shared {
 
     fn outside(&self, caller: Caller) -> Result<Outside, String> {
         let workdir = self.paths.project.clone();
+        let granted = &self.packages[caller.package].registration().capabilities;
+        let kept: Vec<_> = granted
+            .iter()
+            .filter_map(|capability| match capability {
+                Capability::Env(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
         Ok(Outside {
             workdir: workdir.ok_or("no project is open")?,
-            environment: self.environment(caller),
+            environment: self.environment(caller).without(&self.hidden_env, &kept),
             stop: Arc::clone(&self.stop),
         })
     }

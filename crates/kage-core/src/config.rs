@@ -912,6 +912,32 @@ impl CustomProviderModel {
     }
 }
 
+impl Config {
+    /// Globs of the environment variables programs start without:
+    /// `shell.scrub_env`, and the variables that hold the keys of
+    /// providers and media tools. None when `scrub_env` is empty, which turns this off.
+    #[must_use]
+    pub fn hidden_env(&self) -> Vec<String> {
+        let mut hidden = self.shell.scrub_env.clone();
+        if hidden.is_empty() {
+            return hidden;
+        }
+        let custom = self.providers.custom.iter();
+        let overrides = self.providers.overrides.values();
+        let media = [
+            &self.tools.generate_image,
+            &self.tools.edit_image,
+            &self.tools.generate_speech.endpoint,
+            &self.tools.generate_music,
+        ];
+        hidden.extend(custom.map(|(id, provider)| provider.key_env(id)));
+        hidden.extend(overrides.filter_map(|provider| provider.api_key_env.clone()));
+        hidden.extend(media.iter().filter_map(|tool| tool.api_key_env.clone()));
+        hidden.retain(|name| !name.is_empty());
+        hidden
+    }
+}
+
 /// Settings overriding a provider kage registers itself
 /// (`providers.overrides.<id>`). Fields left out keep the built-in value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2132,6 +2158,18 @@ mod tests {
         std::fs::write(&path, "shell.scrub_env = []\n").unwrap();
         let cfg = Config::load(&path).unwrap();
         assert!(cfg.shell.scrub_env.is_empty());
+    }
+
+    #[test]
+    fn the_key_variables_of_providers_are_hidden_unless_scrubbing_is_off() {
+        let keys = "providers.overrides.openai.api_key_env = \"WORK_OPENAI\"\n\
+                    providers.custom.lab = { base_url = \"http://localhost:1\", api_key_env = \"LAB\" }\n";
+        let hidden = Config::parse(keys).unwrap().hidden_env();
+        for name in ["*_KEY", "WORK_OPENAI", "LAB"] {
+            assert!(hidden.iter().any(|glob| glob == name), "{hidden:?}");
+        }
+        let off = Config::parse(&format!("shell.scrub_env = []\n{keys}")).unwrap();
+        assert!(off.hidden_env().is_empty());
     }
 
     #[test]

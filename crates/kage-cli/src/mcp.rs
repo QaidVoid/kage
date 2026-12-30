@@ -43,8 +43,8 @@ pub(crate) fn run_serve(tools: &[String]) -> ExitCode {
         }
     };
     crate::trust::warn_if_untrusted(&workdir);
+    let shell = crate::packages::shell(&config);
     let permissions = config.permissions;
-    let shell = config.shell;
     if let Err(e) = permissions.validate() {
         eprintln!("kage: mcp serve: {e}");
         return ExitCode::from(1);

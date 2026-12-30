@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use kage_core::config::{Config, PluginsConfig, ProvidersConfig};
+use kage_core::config::{Config, PluginsConfig, ProvidersConfig, ShellConfig};
 use kage_core::sync::lock;
 use kage_plugin::registry::{ArgKind, ArgSpec, BuiltinCommand, Registry};
 use kage_plugin::{Capability, LogLevel, PackageSource, PluginRuntime, SharedHostLog};
@@ -48,6 +48,17 @@ pub(crate) fn add_providers(config: &mut Config) -> Vec<String> {
     };
     let sources = sources(&dir, &config.plugins, &kage_plugin::default_host_log());
     merge_providers(config, &sources)
+}
+
+/// The shell settings of `config`, which hide the variables that hold
+/// provider keys too.
+pub(crate) fn shell(config: &Config) -> ShellConfig {
+    let mut known = config.clone();
+    add_providers(&mut known);
+    ShellConfig {
+        scrub_env: known.hidden_env(),
+        ..known.shell
+    }
 }
 
 fn merge_providers(config: &mut Config, sources: &[PackageSource]) -> Vec<String> {

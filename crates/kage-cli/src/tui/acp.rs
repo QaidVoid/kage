@@ -4747,6 +4747,7 @@ pub(crate) fn run(
         Arc::clone(&options),
         Vec::new(),
         None,
+        Vec::new(),
         Arc::clone(&sink),
     );
     let ui_state = runtime.slots().ui_state();

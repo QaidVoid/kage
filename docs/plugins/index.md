@@ -209,7 +209,8 @@ once. At most 16 can be busy in a project.
   body is cut at 2 MB. A request may take 30 seconds, or up to 300 with
   `timeout_secs`.
 - `run` starts the program without a shell, with the environment of the
-  session. Each output is cut at 1 MiB. The program and what it started
+  session. Variables that `shell.scrub_env` hides, such as `*_TOKEN`,
+  are left out, except those the package was granted with `env:<name>`. Each output is cut at 1 MiB. The program and what it started
   are stopped after 30 seconds, or up to an hour with `timeout_secs`.
 - Files stay inside the project, are at most 2 MB, and never are files
   that hold secrets, such as `.env`.

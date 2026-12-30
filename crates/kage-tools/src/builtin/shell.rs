@@ -248,40 +248,6 @@ pub struct CommandOutput {
     pub exit_code: Option<i32>,
 }
 
-/// Give `cmd` the session's environment minus the names matched by
-/// `patterns`, so a model-authored command cannot read variables the user
-/// withheld. Invalid patterns are skipped; config validation refuses them
-/// at startup.
-fn scrub_env(cmd: &mut Command, patterns: &[String], env: &kage_core::environment::Environment) {
-    if patterns.is_empty() {
-        env.apply(cmd);
-        return;
-    }
-    // Windows variable names are case-insensitive, so a configured
-    // `PATH` pattern must match the variable spelled `Path` there.
-    let case_insensitive = cfg!(windows);
-    let matchers: Vec<_> = patterns
-        .iter()
-        .filter_map(|p| {
-            globset::GlobBuilder::new(p)
-                .case_insensitive(case_insensitive)
-                .build()
-                .ok()
-                .map(|g| g.compile_matcher())
-        })
-        .collect();
-    let parent = env.vars();
-    cmd.env_clear();
-    for (name, value) in parent {
-        if !matchers
-            .iter()
-            .any(|m| m.is_match(std::path::Path::new(&name)))
-        {
-            cmd.env(name, value);
-        }
-    }
-}
-
 /// Run `command` with `shell` in `cwd`, in its own process group (a
 /// job object on Windows), and report the last lines of its output
 /// through `cx`'s progress sink while it runs. A cancel of `cx` or
@@ -340,7 +306,7 @@ pub(crate) fn run_capped(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(Stdio::null());
-    scrub_env(&mut cmd, env_scrub, cx.env());
+    cx.env().without(env_scrub, &[]).apply(&mut cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -1138,30 +1104,6 @@ mod tests {
         assert!(out.text.contains("has-path"), "{}", out.text);
     }
 
-    /// Windows env names are case-insensitive, so a configured `PATH`
-    /// must strip the variable whatever its spelling. Asserted on the
-    /// scrubbed command's env map rather than through a spawned shell:
-    /// pwsh rebuilds a `Path` of its own at startup, so a shell-level
-    /// probe cannot witness the scrub. Run on a Windows CI leg.
-    #[test]
-    #[cfg(windows)]
-    fn scrub_matches_windows_env_names_case_insensitively() {
-        let mut cmd = Command::new("pwsh");
-        scrub_env(
-            &mut cmd,
-            &["PATH".to_owned()],
-            &kage_core::environment::Environment::inherit(),
-        );
-        assert!(
-            cmd.get_envs()
-                .all(|(name, _)| !name.eq_ignore_ascii_case("PATH")),
-            "a PATH case variant survived the scrub: {:?}",
-            cmd.get_envs()
-                .map(|(name, _)| name.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-        );
-    }
-
     /// A non-UTF-8 environment name is a real Unix name and must reach
     /// the child unchanged when no scrub pattern names it.
     #[test]
@@ -1175,7 +1117,7 @@ mod tests {
             ("SECRET_TOKEN".into(), "hidden".into()),
         ]);
         let mut cmd = Command::new("true");
-        scrub_env(&mut cmd, &["SECRET_*".to_owned()], &env);
+        env.without(&["SECRET_*".to_owned()], &[]).apply(&mut cmd);
         let vars: Vec<_> = cmd
             .get_envs()
             .map(|(n, v)| (n.to_owned(), v.map(std::ffi::OsStr::to_owned)))

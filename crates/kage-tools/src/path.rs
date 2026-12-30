@@ -104,7 +104,15 @@ pub fn resolve_reachable(workdir: &Path, candidate: &Path) -> Result<PathBuf, To
 }
 
 /// Basenames that hold secrets whatever directory they are in.
-const SENSITIVE_NAMES: &[&str] = &[".env", "id_rsa", "id_ed25519", "id_ecdsa", "credentials"];
+const SENSITIVE_NAMES: &[&str] = &[
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "credentials",
+    "kage.auth.stav",
+    "kage.mcp-auth.stav",
+];
 
 /// Templates of `.env` files, which hold no secrets by convention.
 const ENV_TEMPLATES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
@@ -823,6 +831,8 @@ mod tests {
             "/home/u/.aws/credentials",
             "credentials_prod",
             ".ENV",
+            "/data/kage/kage.auth.stav",
+            "/data/kage/kage.mcp-auth.stav",
         ] {
             assert!(is_sensitive(Path::new(secret)), "{secret}");
         }

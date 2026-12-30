@@ -1912,7 +1912,7 @@ fn run_tools(
             return Err(ExitCode::from(1));
         }
     };
-    let mut tools = kage_tools::configured_registry(&layered.tools, &layered.shell);
+    let mut tools = kage_tools::configured_registry(&layered.tools, &packages::shell(&layered));
     let (mcp_manager, mcp_errors) = mcp::spawn_and_register(&mut tools, workdir);
     for (server, err) in mcp_errors {
         eprintln!("kage: mcp `{server}`: {err}");

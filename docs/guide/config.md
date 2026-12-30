@@ -112,8 +112,9 @@ shell = {
     # (case-sensitive, matched against the whole name, so "*_TOKEN" covers
     # GITHUB_TOKEN). By default the "*_KEY", "*_TOKEN", "*_SECRET" and
     # "*_PASSWORD" families are hidden, so provider keys stay out of every
-    # command. Set an explicit empty list to inherit the whole environment
-    # instead.
+    # command. A variable you name in an api_key_env is hidden too, and so
+    # are all of these from the programs packages run. Set an explicit
+    # empty list to inherit the whole environment instead.
     # scrub_env = []
 }
 

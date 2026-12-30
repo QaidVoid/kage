@@ -31,6 +31,7 @@ pub(crate) fn setup_user_runtime(
     options: SharedOptions,
     packages: Vec<PackageSource>,
     project: Option<&Path>,
+    hidden_env: Vec<String>,
     sink: SharedHostLog,
 ) -> Arc<PluginRuntime> {
     let themes = kage_tui::theme::Themes::new(crate::themes_dir().ok());
@@ -49,6 +50,7 @@ pub(crate) fn setup_user_runtime(
                     .ok()
                     .map(|dir| dir.join("packages")),
             })
+            .hidden_env(hidden_env)
             .packages(packages);
     }
     let runtime = runtime
@@ -445,6 +447,7 @@ mod tests {
             SharedOptions::default(),
             Vec::new(),
             None,
+            Vec::new(),
             kage_tui::hostlog::notification_host_log(toasts.clone()),
         );
         assert!(!lock(&toasts).history.is_empty());

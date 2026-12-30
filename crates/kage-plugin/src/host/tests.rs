@@ -108,6 +108,7 @@ impl Project {
                 project: Some(self.dir.path().to_path_buf()),
                 stores: Some(self.dir.path().join("stores")),
             },
+            hidden_env: vec!["*_TOKEN".to_owned()],
         };
         let host = PackageHost::load(&self.sources, tables, "\\").unwrap();
         Loaded {
@@ -184,7 +185,11 @@ impl SessionPerformer for Sessions {
     }
 
     fn environment(&self, _: SessionId) -> Environment {
-        Environment::captured(vec![("REGION".into(), "north".into())])
+        let mut vars = std::env::vars_os().collect::<Vec<_>>();
+        vars.push(("REGION".into(), "north".into()));
+        vars.push(("ONE_TOKEN".into(), "1".into()));
+        vars.push(("TWO_TOKEN".into(), "2".into()));
+        Environment::captured(vars)
     }
 }
 
@@ -1020,4 +1025,35 @@ fn a_provider_needs_a_grant_for_its_server_and_its_key() {
         grants: Vec::new(),
     };
     assert!(providers(&ungranted).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_sees_only_the_secrets_its_package_was_granted() {
+    let grants = [
+        Capability::Env("ONE_TOKEN".to_owned()),
+        Capability::Run("sh".to_owned()),
+    ];
+    let project = Project::new().package(
+        "keys",
+        &grants,
+        "",
+        r#"
+fn go(input: Str) -> List<CommandEffect> = [run("sh", ["-c", "echo $REGION,$ONE_TOKEN,$TWO_TOKEN"], next = ran)]
+fn ran(s: Str, r: RunReply) -> List<CommandEffect> = match r {
+  exited(stdout, ..) => [show(stdout)]
+  failed(error) => [show(error)]
+}"#,
+        "command go { run = m.go }",
+    );
+    let loaded = project.load().clean();
+    let (seen, _actions) = mpsc::channel();
+    loaded.host.attach_sessions(Box::new(Sessions {
+        seen,
+        answer: String::new(),
+    }));
+    let reply = loaded
+        .command("keys.go", "", Some(SessionId::new()))
+        .unwrap();
+    assert_eq!(reply.shown, "north,1,\n");
 }

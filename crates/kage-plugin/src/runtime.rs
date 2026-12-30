@@ -72,6 +72,7 @@ pub struct PluginRuntimeBuilder {
     registry: Option<Registry>,
     packages: Vec<PackageSource>,
     paths: Paths,
+    hidden_env: Vec<String>,
 }
 
 impl std::fmt::Debug for PluginRuntimeBuilder {
@@ -134,6 +135,14 @@ impl PluginRuntimeBuilder {
         self
     }
 
+    /// Start the programs of packages without the environment variables
+    /// these globs match, unless a package was granted one by name.
+    #[must_use]
+    pub fn hidden_env(mut self, globs: Vec<String>) -> Self {
+        self.hidden_env = globs;
+        self
+    }
+
     /// Load `packages`, in order.
     #[must_use]
     pub fn packages(mut self, packages: Vec<PackageSource>) -> Self {
@@ -175,6 +184,7 @@ impl PluginRuntimeBuilder {
                 options: options.clone(),
                 mcp_restarts: Arc::clone(&mcp_restart),
                 paths: self.paths,
+                hidden_env: self.hidden_env,
             };
             PackageHost::load(&self.packages, tables, &leader)
                 .inspect_err(|error| {

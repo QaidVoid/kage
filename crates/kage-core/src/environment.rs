@@ -6,6 +6,7 @@
 //! `direnv` variables and its `PATH`.
 
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
@@ -54,6 +55,31 @@ impl Environment {
                 .map(|(_, value)| value.clone()),
             None => std::env::var_os(name),
         }
+    }
+
+    /// These variables without those whose names match one of the globs
+    /// `hidden`, unless `kept` names them. A glob that does not parse
+    /// matches nothing, since the settings refuse it earlier.
+    #[must_use]
+    pub fn without(&self, hidden: &[String], kept: &[&str]) -> Self {
+        if hidden.is_empty() {
+            return self.clone();
+        }
+        let globs: Vec<_> = hidden
+            .iter()
+            .filter_map(|glob| {
+                // Windows spells `PATH` as `Path`.
+                let mut glob = globset::GlobBuilder::new(glob);
+                let glob = glob.case_insensitive(cfg!(windows)).build().ok()?;
+                Some(glob.compile_matcher())
+            })
+            .collect();
+        let mut vars = self.vars();
+        vars.retain(|(name, _)| {
+            kept.iter().any(|kept| name.as_os_str() == *kept)
+                || !globs.iter().any(|glob| glob.is_match(Path::new(name)))
+        });
+        Self::captured(vars)
     }
 
     /// Make `command` start with exactly these variables. An inherited

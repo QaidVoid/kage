@@ -895,7 +895,7 @@ fn session_spec(
         &skills,
         shell.as_deref(),
     );
-    let tools = kage_tools::configured_registry(&config.tools, &config.shell)
+    let tools = kage_tools::configured_registry(&config.tools, &crate::packages::shell(&config))
         .with_media_tools_log(&config, sink);
     let aliases = tools.alias_map();
     let mcp = crate::mcp::unstarted_with(&workdir, servers, env.clone(), sink);

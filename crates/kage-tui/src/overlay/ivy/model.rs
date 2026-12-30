@@ -117,6 +117,8 @@ pub enum CandidatePayload {
     Text(String),
     /// An index into the source list.
     Index(usize),
+    /// The name of an action to run.
+    Action(String),
 }
 
 /// Where a preview comes from.

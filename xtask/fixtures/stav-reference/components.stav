@@ -1008,6 +1008,10 @@ struct Components {
     action_OpenHelp: Action as "action:OpenHelp" = Action { takes_integer = false }
     ## Open the jump-to-message picker.
     action_OpenJumpPicker: Action as "action:OpenJumpPicker" = Action { takes_integer = false }
+    ## Open the command palette.
+    action_OpenCommandPalette: Action as "action:OpenCommandPalette" = Action {
+        takes_integer = false
+    }
     ## Attach an image from the clipboard.
     action_AttachClipboardImage: Action as "action:AttachClipboardImage" = Action {
         takes_integer = false

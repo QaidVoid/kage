@@ -467,6 +467,7 @@ impl App {
             .into_iter()
             .map(|cmd| self.leaked_spec(cmd))
             .collect();
+        self.refresh_command_palette();
     }
 
     /// Hand the App a shared handle on the active `provider/model`

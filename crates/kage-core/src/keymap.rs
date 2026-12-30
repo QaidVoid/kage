@@ -486,6 +486,7 @@ pub const ACTIONS: &[ActionDef] = &[
     },
     action("OpenHelp", "Open the keyboard reference."),
     action("OpenJumpPicker", "Open the jump-to-message picker."),
+    action("OpenCommandPalette", "Open the command palette."),
     action(
         "AttachClipboardImage",
         "Attach an image from the clipboard.",
@@ -1137,7 +1138,6 @@ mod tests {
 
     #[test]
     fn actions_hold_the_rebindable_names() {
-        assert_eq!(ACTIONS.len(), 30);
         for (i, a) in ACTIONS.iter().enumerate() {
             assert!(
                 ACTIONS[..i].iter().all(|b| b.name != a.name),

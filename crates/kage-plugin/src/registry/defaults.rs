@@ -41,6 +41,14 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
     },
     EmbeddedDefault {
         mode: Mode::Global,
+        lhs: "<F2>",
+        action: "OpenCommandPalette",
+        count: None,
+        desc: "command palette",
+        group: "general",
+    },
+    EmbeddedDefault {
+        mode: Mode::Global,
         lhs: "<F3>",
         action: "OpenJumpPicker",
         count: None,

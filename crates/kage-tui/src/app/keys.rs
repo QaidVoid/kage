@@ -1,6 +1,13 @@
 //! Key-event dispatch across the App modes and overlays.
 
+use kage_core::keymap::{Lookup as KeyLookup, Mods, parse_key};
+
 use super::*;
+use crate::keymap::Continuation;
+
+/// How long a pending key sequence waits before the popup with its
+/// next keys opens.
+const NEXT_KEYS_DELAY: Duration = Duration::from_millis(300);
 
 /// How long an armed quit, or the note that the draft was cleared,
 /// waits for the next press.
@@ -252,6 +259,10 @@ impl App {
     /// key and demand a second press.
     fn dispatch_editor_key(&mut self, key: ratatui::crossterm::event::KeyEvent) -> Option<AppExit> {
         use ratatui::crossterm::event::KeyCode;
+        if key.code == KeyCode::Esc && self.sequence_waits() {
+            self.sequencer.clear();
+            return None;
+        }
         let read_only = self.focused_read_only();
         if self.focus.is_some()
             && key.code == KeyCode::Esc
@@ -421,7 +432,7 @@ impl App {
     }
 
     fn tick_keymap_unguarded(&mut self, now: Instant) -> Vec<Routed> {
-        if self.sequencer.deadline().is_none() {
+        if self.keymap_deadline().is_none() {
             return Vec::new();
         }
         if self.keyboard_modal_open() {
@@ -437,9 +448,51 @@ impl App {
     }
 
     /// When a pending key sequence resolves on its own, if one is
-    /// buffered.
+    /// buffered and does not wait for its next key.
     pub(crate) fn keymap_deadline(&self) -> Option<Instant> {
-        self.sequencer.deadline()
+        self.sequencer
+            .deadline()
+            .filter(|_| self.keyboard_modal_open() || !self.sequence_waits())
+    }
+
+    /// When the popup with the next keys of a pending sequence opens.
+    pub(crate) fn next_keys_at(&self) -> Option<Instant> {
+        self.sequencer.since().map(|since| since + NEXT_KEYS_DELAY)
+    }
+
+    /// The pending keys and what continues them, once the popup is due.
+    pub(crate) fn next_keys(&self, now: Instant) -> Option<(String, Vec<Continuation>)> {
+        self.next_keys_at().filter(|at| *at <= now)?;
+        if self.keyboard_modal_open() {
+            return None;
+        }
+        let pending = self.sequencer.pending();
+        let modes = self.edit_state().modes();
+        let rows = keymap::continuations(&lock(&self.keymap), modes, pending);
+        Some((keymap::key_labels(pending), rows))
+    }
+
+    /// Whether a pending sequence waits for its next key instead of
+    /// timing out, so the popup stays open to be read. That holds for a
+    /// prefix that is not mapped itself and types no text: a key with
+    /// ctrl, alt or super, and outside text entry the leader.
+    fn sequence_waits(&self) -> bool {
+        let pending = self.sequencer.pending();
+        let Some(first) = pending.first() else {
+            return false;
+        };
+        let state = self.edit_state();
+        let alone =
+            lock(&self.keymap).lookup(state.modes(), pending) == KeyLookup::Prefix { exact: None };
+        let chord = [Mods::CTRL, Mods::ALT, Mods::SUPER]
+            .into_iter()
+            .any(|held| first.mods().contains(held));
+        let leader = || {
+            let options = lock(&self.options);
+            let leader = options.get("leader").and_then(OptionValue::as_str);
+            leader.and_then(|leader| parse_key(leader).ok()) == Some(*first)
+        };
+        alone && (chord || (state != EditState::Insert && leader()))
     }
 
     fn resolve_rhs(rhs: Rhs, routed: &mut Vec<Routed>) {

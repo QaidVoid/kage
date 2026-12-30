@@ -166,6 +166,8 @@ pub enum InputAction {
     OpenHelp,
     /// Open the message jump picker.
     OpenJumpPicker,
+    /// Open the command palette.
+    OpenCommandPalette,
     /// Open the agents list.
     OpenAgents,
     /// Attach an image from the OS clipboard.

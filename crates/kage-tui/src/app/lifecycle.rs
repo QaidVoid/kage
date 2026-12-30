@@ -149,6 +149,12 @@ impl App {
             if let Some(keymap_deadline) = self.keymap_deadline() {
                 deadline = deadline.min(keymap_deadline);
             }
+            // The popup with the next keys opens a moment after the last
+            // key of a pending sequence.
+            if let Some(at) = self.next_keys_at().filter(|at| last_draw < *at) {
+                deadline = deadline.min(at);
+                needs_redraw |= at <= Instant::now();
+            }
             // An armed quit and the cleared-draft note lapse on their
             // own, and the footer hint changes with them.
             if let Some((_, until)) = self.escalation {
@@ -505,6 +511,7 @@ impl App {
             && self.help_overlay.is_none()
             && self.notifications_overlay.is_none()
             && self.plugin_overlay.is_none();
+        let next_keys = self.next_keys(Instant::now());
         let agents_band = self.ivy_surface == Some(IvySurface::Agents);
         let ivy = self.ivy.as_mut();
         let settings_overlay = self.settings_overlay.as_mut();
@@ -608,6 +615,9 @@ impl App {
                 }
                 if let Some(completion) = input_completion {
                     completion.render(frame, box_regions);
+                }
+                if let Some((pending, rows)) = &next_keys {
+                    view::which_key::render(frame, above_input, pending, rows);
                 }
                 if let Some(menu) = context_menu {
                     menu.render(frame, regions.buffer);

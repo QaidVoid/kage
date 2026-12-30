@@ -395,6 +395,7 @@ command:quit = Command { aliases = ["q"], args = [], subcommands = [] }
 | `action:Scroll` | `Action` | Scroll the conversation by a line count (negative scrolls up). |  |  |
 | `action:OpenHelp` | `Action` | Open the keyboard reference. |  |  |
 | `action:OpenJumpPicker` | `Action` | Open the jump-to-message picker. |  |  |
+| `action:OpenCommandPalette` | `Action` | Open the command palette. |  |  |
 | `action:AttachClipboardImage` | `Action` | Attach an image from the clipboard. |  |  |
 | `action:EnterVisual` | `Action` | Enter visual selection. |  |  |
 | `action:QueuePrompt` | `Action` | Queue the prompt until the run ends. Does nothing while idle. |  |  |
@@ -429,6 +430,7 @@ action:FocusNext = Action { takes_integer = false }
 action:Scroll = Action { takes_integer = true }
 action:OpenHelp = Action { takes_integer = false }
 action:OpenJumpPicker = Action { takes_integer = false }
+action:OpenCommandPalette = Action { takes_integer = false }
 action:AttachClipboardImage = Action { takes_integer = false }
 action:EnterVisual = Action { takes_integer = false }
 action:QueuePrompt = Action { takes_integer = false }

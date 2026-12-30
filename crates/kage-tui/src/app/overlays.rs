@@ -1,10 +1,13 @@
 //! Theme, clipboard/paste, and overlay (picker/settings/tree) handling.
 
 use super::*;
+use kage_core::keymap::{ACTIONS, Entry, find_action};
 use kage_core::options::{OptionDef, option_from_json, save_options};
 
 use super::ivy::candidate_value;
-use crate::overlay::ivy::{CandidateKind, CandidatePayload, PreviewSpec, from_pick_items};
+use crate::overlay::ivy::{
+    Candidate, CandidateKind, CandidatePayload, PreviewSpec, actions_for, from_pick_items,
+};
 use crate::view::{UnicodeWidthStr as _, pad_to_width};
 
 impl App {
@@ -582,6 +585,116 @@ impl App {
             "jump to message",
             from_pick_items(CandidateKind::Jump, items),
         );
+    }
+
+    /// Open the command palette: every command with the key that runs
+    /// it, then the actions a key can run in the current editor mode.
+    pub(crate) fn open_command_palette(&mut self) {
+        let rows = self.palette_rows();
+        self.open_ivy_surface(IvySurface::Command, "commands", rows);
+    }
+
+    /// Rebuild the rows of an open command palette, after a package or
+    /// an MCP server changed the commands.
+    pub(crate) fn refresh_command_palette(&mut self) {
+        if self.ivy_surface != Some(IvySurface::Command) || !self.ivy_open() {
+            return;
+        }
+        let rows = self.palette_rows();
+        if let Some(panel) = self.ivy.as_mut() {
+            panel.set_candidates(rows);
+        }
+    }
+
+    fn palette_rows(&mut self) -> Vec<Candidate> {
+        let mut specs: Vec<&CommandSpec> = Vec::new();
+        for spec in self.command_registry() {
+            if !specs.iter().any(|known| known.name == spec.name) {
+                specs.push(spec);
+            }
+        }
+        let modes = self.edit_state().modes();
+        let mut items = Vec::new();
+        let mut hidden = Vec::new();
+        {
+            let keymap = lock(&self.keymap);
+            let entries = keymap.entries();
+            let key = |spec: &CommandSpec| {
+                let bound = entries.iter().find(|entry| {
+                    modes.contains(&entry.mode)
+                        && matches!(&entry.mapping.rhs, Rhs::Command(line)
+                            if spec.names().any(|name| name == line))
+                })?;
+                Some(crate::keymap::key_labels(bound.lhs))
+            };
+            for spec in specs {
+                items.push(PickItem {
+                    value: spec.name.to_owned(),
+                    label: format!("/{}  {}", spec.name, spec.description),
+                    badge: None,
+                    group: Some("commands".to_owned()),
+                    right: key(spec),
+                });
+            }
+            for action in ACTIONS {
+                let bound = |entry: &Entry<'_>| matches!(entry.mapping.rhs, Rhs::Action { name, .. } if name == action.name);
+                let mapped = entries.iter().any(bound);
+                let usable = entries
+                    .iter()
+                    .any(|entry| modes.contains(&entry.mode) && bound(entry));
+                if mapped && !usable {
+                    hidden.push(action.name);
+                }
+            }
+        }
+        let commands = items.len();
+        for action in ACTIONS {
+            if action.arg || action.name == "OpenCommandPalette" || hidden.contains(&action.name) {
+                continue;
+            }
+            items.push(PickItem {
+                value: action.name.to_owned(),
+                label: action.doc.trim_end_matches('.').to_owned(),
+                badge: None,
+                group: Some("actions".to_owned()),
+                right: self.key_label(action.name),
+            });
+        }
+        let mut rows = from_pick_items(CandidateKind::Command, items);
+        for row in &mut rows[commands..] {
+            row.payload = CandidatePayload::Action(candidate_value(row));
+            row.actions = actions_for(CandidateKind::Command);
+            row.actions.truncate(1);
+        }
+        rows
+    }
+
+    /// Run the picked palette row. A command that needs an argument
+    /// goes to the prompt for the user to complete.
+    pub(crate) fn run_palette_row(&mut self, row: &Candidate) -> Option<AppExit> {
+        self.close_ivy();
+        let value = candidate_value(row);
+        if matches!(row.payload, CandidatePayload::Action(_)) {
+            let action = find_action(&value)?.name;
+            return crate::keymap::action(action, None).and_then(|action| self.apply(action));
+        }
+        let registry = self.command_registry();
+        let needs_input = registry
+            .iter()
+            .find(|spec| spec.name == value)
+            .is_some_and(|spec| spec.args.iter().any(|arg| !arg.optional()));
+        if needs_input && !self.focused_read_only() && self.input.text().is_empty() {
+            self.input.splice(0, 0, &format!("/{value} "));
+            self.refresh_input_completion();
+            return None;
+        }
+        match self.run_command_line(&value, &registry, '/') {
+            CommandResult::Done(exit) => exit,
+            CommandResult::ValidationError(message) => {
+                self.push_error(message);
+                None
+            }
+        }
     }
 
     /// Open the `/mcp` picker: one row per configured server of the

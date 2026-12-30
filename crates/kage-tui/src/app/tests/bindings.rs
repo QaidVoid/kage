@@ -861,3 +861,30 @@ fn toast_position_changes_move_the_live_card_to_each_corner() {
     }
     assert_eq!(app.live_toasts().len(), 1);
 }
+
+#[test]
+fn a_pending_prefix_lists_its_next_keys_and_waits_for_one() {
+    use kage_core::keymap::Mode;
+
+    let command = |line: &str| Some(Rhs::Command(line.to_owned()));
+    let (mut app, _rx, _buffer) = app_with_keys(&[
+        (Mode::Insert, "<M-g>s", command("usage")),
+        (Mode::Insert, "<M-g>ta", command("agents")),
+        (Mode::Insert, "<M-g>tb", command("todos")),
+    ]);
+    app.dispatch_key(alt('g'));
+    let start = Instant::now();
+    assert_eq!(app.next_keys(start), None);
+    let later = start + Duration::from_secs(5);
+    assert!(app.tick_keymap(later).is_empty());
+    let (pending, rows) = app.next_keys(later).unwrap();
+    assert_eq!(pending, "alt+g");
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|r| (r.key.as_str(), r.desc.as_str()))
+        .collect();
+    assert_eq!(rows, [("s", "/usage"), ("t", "+2 keys")]);
+    app.dispatch_key(key('s'));
+    assert_eq!(app.next_keys(later), None);
+    assert_eq!(app.ivy_surface, Some(IvySurface::Usage));
+}

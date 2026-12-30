@@ -366,6 +366,8 @@ pub(crate) enum IvySurface {
     File,
     Model,
     Session,
+    /// The command palette: the payload is a command name or an action.
+    Command,
     /// F3 history jump: the payload is the target block index.
     Jump,
     /// `/mcp`: the payload is the server name.
@@ -548,9 +550,6 @@ pub struct StoredAgent {
 pub type OptionSetter = Box<dyn Fn(&str, OptionValue) -> Result<(), String> + Send + 'static>;
 
 impl App {
-    /// Unified command registry the completion engine consumes: builtin
-    /// commands first, then plugin commands, then MCP prompt commands
-    /// (built at registration time and stored as `&'static` refs).
     /// The byte length of the command that opens the draft, slash
     /// included, when its name or an alias is a registered command.
     fn draft_command_end(&self) -> Option<usize> {
@@ -564,6 +563,10 @@ impl App {
         known.then_some(1 + name.len())
     }
 
+    /// Unified command registry the completion engine and the palette
+    /// consume: builtin commands first, then plugin commands, then MCP
+    /// prompt commands (built at registration time and stored as
+    /// `&'static` refs).
     fn command_registry(&self) -> Vec<&'static CommandSpec> {
         let mut out: Vec<&'static CommandSpec> = BUILTIN_COMMANDS.iter().collect();
         out.extend(self.plugin_command_specs.iter().copied());

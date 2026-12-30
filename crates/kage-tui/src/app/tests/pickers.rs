@@ -1114,3 +1114,65 @@ fn reopening_the_rewind_picker_restores_the_selection() {
     );
     assert_eq!(app.ivy_selected_value(), selected);
 }
+
+#[test]
+fn the_palette_runs_commands_and_actions_and_shows_their_keys() {
+    let (mut app, _rx, _buffer) = app_with_keys(&[(
+        kage_core::keymap::Mode::Global,
+        "<M-u>",
+        Some(Rhs::Command("usage".into())),
+    )]);
+    let pick = |app: &mut App, query: &str| {
+        app.dispatch_key(code(KeyCode::F(2)));
+        for c in query.chars() {
+            app.dispatch_key(key(c));
+        }
+        let row = app.ivy.as_ref().unwrap().selected_candidate().cloned();
+        (row.unwrap(), app.dispatch_key(code(KeyCode::Enter)))
+    };
+    let (row, exit) = pick(&mut app, "/usage");
+    assert_eq!(row.right.as_deref(), Some("alt+u"));
+    assert_eq!(exit, None);
+    assert_eq!(app.ivy_surface, Some(IvySurface::Usage));
+    app.close_ivy();
+
+    let (row, _) = pick(&mut app, "keyboard reference");
+    assert!(row.label.contains("keyboard reference"), "{}", row.label);
+    assert!(app.help_overlay.take().is_some());
+
+    let (_, exit) = pick(&mut app, "/quit");
+    assert_eq!(exit, Some(AppExit::Quit));
+}
+
+#[test]
+fn the_open_palette_follows_the_commands_of_the_packages() {
+    let (mut app, _rx, _buffer) = app_with_config(&[]);
+    let greet = PluginCommand {
+        name: "greet".into(),
+        aliases: vec!["demo.greet".into()],
+        is_override: false,
+        description: "say hello".into(),
+        args: vec![crate::command::OwnedArgSpec::Text {
+            name: "who".into(),
+            optional: false,
+            hint: "<who>".into(),
+        }],
+    };
+    let listed = |app: &App| {
+        let mut rows = app.ivy.as_ref().unwrap().visible().iter();
+        rows.any(|row| row.label.starts_with("/greet "))
+    };
+    app.dispatch_key(code(KeyCode::F(2)));
+    for c in "/greet".chars() {
+        app.dispatch_key(key(c));
+    }
+    assert!(!listed(&app));
+    app.set_plugin_commands(vec![greet.clone()]);
+    assert!(listed(&app));
+    app.set_plugin_commands(Vec::new());
+    assert!(!listed(&app));
+    app.set_plugin_commands(vec![greet]);
+    app.dispatch_key(key(' '));
+    app.dispatch_key(code(KeyCode::Enter));
+    assert_eq!(app.input().text(), "/greet ");
+}

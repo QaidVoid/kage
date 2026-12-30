@@ -25,6 +25,7 @@ switch modes or panes.
 | `ctrl+s`         | Open the session picker                     |
 | `ctrl+t`         | Open the agents list                     |
 | `ctrl+f`         | Search the conversation (Insert mode or modeless) |
+| `f2`             | Open the command palette (type to filter, `enter` runs) |
 | `f3`             | Open the message jump picker (type to filter, `enter` jumps) |
 | `f4`             | Open the file picker (type to filter, `enter` inserts the path) |
 | `alt+p` / `alt+n` | Jump to the previous / next block          |
@@ -42,6 +43,10 @@ in the input. When no paste is collapsed, it toggles the fold.
 
 Terminals that do not send `shift+tab` can run `/plan` instead, or
 bind `action:TogglePlanMode` to another key.
+
+The command palette lists every command and action with the key that
+runs it, those of your packages included. A command that needs an
+argument goes to the prompt for you to complete.
 
 ## vim modes
 
@@ -498,7 +503,7 @@ an error at startup instead of being dropped.
 
 Every binding maps in mode `g`, which covers every editing state and
 is searched last. So a binding replaces a default that is also in mode
-`g`: `ctrl+p`, `ctrl+s`, `ctrl+t`, `ctrl+v`, `f3`, `f4`, `shift+tab`
+`g`: `ctrl+p`, `ctrl+s`, `ctrl+t`, `ctrl+v`, `f2`, `f3`, `f4`, `shift+tab`
 and `alt+t`. A default in a narrower mode keeps its key there. A
 binding on `ctrl+x`, for example, runs in vim Normal mode, while
 `ctrl+x` still steers in Insert mode and in the modeless editor. The
@@ -537,6 +542,12 @@ again. If none fires, the keys go to the editor in order. A mapping
 that is also the start of a longer one fires after `timeoutlen`
 milliseconds with no further key.
 
+A moment after you press the start of a longer mapping, a popup lists
+the keys that continue it and what each does. When that start is a key
+with ctrl, alt or super, or the leader outside of text entry, and does
+nothing alone, kage waits until you press the next key. `esc` closes
+the popup.
+
 #### actions
 
 These action names work after `action:`:
@@ -552,6 +563,7 @@ These action names work after `action:`:
 | overlays   | `OpenSessionPicker`    | open the session picker           |
 | overlays   | `OpenIvyPicker`        | open the file picker              |
 | overlays   | `OpenJumpPicker`       | open the message jump picker      |
+| overlays   | `OpenCommandPalette`   | open the command palette          |
 | overlays   | `OpenHelp`             | open the keyboard reference       |
 | overlays   | `OpenAgents`           | open the agents list           |
 | folds      | `ToggleFold`           | toggle the focused block's fold   |

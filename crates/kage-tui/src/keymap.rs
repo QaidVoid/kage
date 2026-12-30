@@ -3,10 +3,11 @@
 //! machine, the action names and the help rows built from the live
 //! table.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use kage_core::config::EditorMode;
-use kage_core::keymap::{Key, KeyCode, Keymap, Lookup, Mode, Mods, Rhs};
+use kage_core::keymap::{Key, KeyCode, Keymap, Lookup, Mapping, Mode, Mods, Rhs, find_action};
 use ratatui::crossterm::event::{KeyCode as CtKeyCode, KeyEvent, KeyModifiers};
 
 use crate::input::InputAction;
@@ -127,6 +128,7 @@ pub fn action(name: &str, arg: Option<i64>) -> Option<InputAction> {
         }
         "OpenHelp" => InputAction::OpenHelp,
         "OpenJumpPicker" => InputAction::OpenJumpPicker,
+        "OpenCommandPalette" => InputAction::OpenCommandPalette,
         "AttachClipboardImage" => InputAction::AttachClipboardImage,
         "EnterVisual" => InputAction::EnterVisual,
         "QueuePrompt" => InputAction::QueuePrompt,
@@ -185,6 +187,7 @@ pub enum Step {
 #[derive(Clone, Debug)]
 pub struct Sequencer {
     keys: Vec<Key>,
+    since: Option<Instant>,
     deadline: Option<Instant>,
     timeout: Duration,
 }
@@ -195,6 +198,7 @@ impl Sequencer {
     pub fn new(timeout: Duration) -> Self {
         Self {
             keys: Vec::new(),
+            since: None,
             deadline: None,
             timeout,
         }
@@ -209,7 +213,14 @@ impl Sequencer {
     /// Drop any buffered keys.
     pub fn clear(&mut self) {
         self.keys.clear();
+        self.since = None;
         self.deadline = None;
+    }
+
+    /// When the last buffered key arrived, if any are buffered.
+    #[must_use]
+    pub fn since(&self) -> Option<Instant> {
+        self.since
     }
 
     /// Keys buffered while they are a prefix of a longer mapping.
@@ -278,7 +289,8 @@ impl Sequencer {
     }
 
     fn finish(&mut self, now: Instant, mut steps: Vec<Step>) -> Vec<Step> {
-        self.deadline = (!self.keys.is_empty()).then(|| now + self.timeout);
+        self.since = (!self.keys.is_empty()).then_some(now);
+        self.deadline = self.since.map(|now| now + self.timeout);
         if let Some(deadline) = self.deadline {
             steps.push(Step::Pending { deadline });
         }
@@ -302,6 +314,62 @@ pub struct HelpRow {
     pub lhs: String,
     /// What the mapping does.
     pub desc: String,
+}
+
+/// One key that continues a pending sequence, with what it leads to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Continuation {
+    /// The next key.
+    pub key: String,
+    /// What the mapping does, or how many mappings the key leads to.
+    pub desc: String,
+}
+
+/// The keys that continue `pending` in `modes`, sorted by key. When
+/// several modes map one sequence, the first in `modes` wins.
+#[must_use]
+pub fn continuations(keymap: &Keymap, modes: &[Mode], pending: &[Key]) -> Vec<Continuation> {
+    let entries = keymap.entries();
+    let mut found: BTreeMap<&[Key], &Mapping> = BTreeMap::new();
+    for mode in modes {
+        for entry in entries.iter().filter(|e| e.mode == *mode) {
+            if entry.lhs.len() > pending.len() && entry.lhs.starts_with(pending) {
+                found.entry(entry.lhs).or_insert(entry.mapping);
+            }
+        }
+    }
+    let mut groups: BTreeMap<String, Vec<(bool, &Mapping)>> = BTreeMap::new();
+    for (lhs, mapping) in found {
+        if mapping.rhs != Rhs::Nop {
+            let last = lhs.len() == pending.len() + 1;
+            let key = key_label(&lhs[pending.len()]);
+            groups.entry(key).or_default().push((last, mapping));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(key, mappings)| {
+            let desc = match mappings.as_slice() {
+                [(true, mapping)] => describe(mapping),
+                many => format!("+{} keys", many.len()),
+            };
+            Continuation { key, desc }
+        })
+        .collect()
+}
+
+fn describe(mapping: &Mapping) -> String {
+    if let Some(desc) = &mapping.desc {
+        return desc.clone();
+    }
+    match &mapping.rhs {
+        Rhs::Action { name, .. } => {
+            let doc = find_action(name).map_or(*name, |action| action.doc);
+            doc.trim_end_matches('.').to_owned()
+        }
+        Rhs::Command(line) => format!("/{line}"),
+        Rhs::Nop => String::new(),
+    }
 }
 
 /// One key as user-facing text shows it: `<C-p>` reads `ctrl+p`,

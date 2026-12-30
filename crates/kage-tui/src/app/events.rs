@@ -292,6 +292,7 @@ impl App {
             }
             InputAction::OpenHelp => self.open_help(),
             InputAction::OpenJumpPicker => self.open_jump_picker(),
+            InputAction::OpenCommandPalette => self.open_command_palette(),
             InputAction::OpenAgents => self.open_agents(),
             InputAction::AttachClipboardImage => {
                 if self.focused_read_only() {

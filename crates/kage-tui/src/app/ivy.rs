@@ -97,8 +97,8 @@ impl App {
         self.ivy.as_ref().is_some_and(IvyPanel::is_open)
     }
 
-    /// Route one key to the open band. Returns `None` because the
-    /// panel owns every key it receives.
+    /// Route one key to the open band. The panel owns every
+    /// key it receives, so only a picked `/quit` returns an exit.
     pub(crate) fn dispatch_ivy_key(&mut self, key: KeyEvent) -> Option<AppExit> {
         use ratatui::crossterm::event::{KeyCode, KeyModifiers};
         if self.ivy_surface == Some(IvySurface::Session)
@@ -116,7 +116,14 @@ impl App {
         match outcome {
             IvyOutcome::Stay => {}
             IvyOutcome::Close => self.close_ivy(),
+            IvyOutcome::Accept(candidates) if self.ivy_surface == Some(IvySurface::Command) => {
+                return candidates.first().and_then(|row| self.run_palette_row(row));
+            }
             IvyOutcome::Accept(candidates) => self.accept_ivy(&candidates),
+            IvyOutcome::Action {
+                action: IvyAction::RunCommand,
+                candidate,
+            } => return self.run_palette_row(&candidate),
             IvyOutcome::Action { action, candidate } => {
                 self.run_ivy_action(action, *candidate);
             }
@@ -316,9 +323,7 @@ impl App {
                 let _ = self.send_request(RunRequest::SetPermissionMode(mode));
             }
             IvyAction::RunCommand => {
-                self.close_ivy();
-                let registry = self.command_registry();
-                let _ = self.run_command_line(&value, &registry, '/');
+                self.run_palette_row(candidate);
             }
             IvyAction::InsertCommand => {
                 self.close_ivy();
@@ -326,7 +331,7 @@ impl App {
                     self.notify_read_only_prompt();
                     return;
                 }
-                self.insert_ivy_text(&value);
+                self.insert_ivy_text(&format!("/{value} "));
             }
             IvyAction::OpenAgent => {
                 self.close_ivy();
@@ -391,7 +396,7 @@ pub(crate) fn candidate_value(candidate: &Candidate) -> String {
         CandidatePayload::Path(path) | CandidatePayload::Session(path) => {
             path.to_string_lossy().into_owned()
         }
-        CandidatePayload::Text(text) => text.clone(),
+        CandidatePayload::Text(text) | CandidatePayload::Action(text) => text.clone(),
         CandidatePayload::Index(index) => index.to_string(),
     }
 }

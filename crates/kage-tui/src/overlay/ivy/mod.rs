@@ -1597,7 +1597,7 @@ fn candidate_value(candidate: &Candidate) -> String {
         CandidatePayload::Path(path) | CandidatePayload::Session(path) => {
             path.to_string_lossy().into_owned()
         }
-        CandidatePayload::Text(text) => text.clone(),
+        CandidatePayload::Text(text) | CandidatePayload::Action(text) => text.clone(),
         CandidatePayload::Index(index) => index.to_string(),
     }
 }

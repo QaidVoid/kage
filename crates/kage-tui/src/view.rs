@@ -24,6 +24,7 @@ pub mod tool_pair;
 pub mod tool_result_alone;
 pub mod tool_view;
 pub mod user;
+pub(crate) mod which_key;
 pub mod widget;
 
 pub use assistant::AssistantBlockWidget;

@@ -240,15 +240,14 @@ pub struct AcpAgent {
 
 /// The capabilities `plugins.capabilities` may grant, as kage-plugin
 /// names them.
-pub const CAPABILITIES: [&str; 8] = [
-    "session_write",
-    "exec",
-    "env",
-    "net",
-    "crypto",
+pub const CAPABILITIES: [&str; 7] = [
+    "draft_insert",
+    "session_status",
+    "hook_events",
     "context",
-    "provider",
-    "ui",
+    "session_write",
+    "tools",
+    "exec",
 ];
 
 /// The default actions a tool rule chooses between.

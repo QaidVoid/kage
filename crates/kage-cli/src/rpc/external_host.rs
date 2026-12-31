@@ -227,8 +227,9 @@ impl Drop for Restoring<'_> {
 
 // The launch settings of `name` from trusted configuration for `cwd`.
 fn trusted_agent(name: &str, cwd: &str) -> Result<AcpAgent, RpcError> {
-    let config = Config::load_layered(Path::new(cwd))
+    let mut config = Config::load_layered(Path::new(cwd))
         .map_err(|e| RpcError::internal(format!("cannot load configuration for {cwd}: {e}")))?;
+    crate::packages::add_acp_agents(&mut config);
     config
         .acp
         .agents

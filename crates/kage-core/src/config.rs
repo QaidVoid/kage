@@ -1505,6 +1505,19 @@ pub struct AcpAgent {
     /// user instead.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub permissions: BTreeMap<String, crate::permissions::AgentToolRules>,
+    /// The variables its process starts without. Kept out of the
+    /// settings: kage sets it for the agents of packages.
+    #[serde(skip)]
+    pub withheld: WithheldEnv,
+}
+
+impl AcpAgent {
+    /// What its process sees of `env`.
+    #[must_use]
+    pub fn sees(&self, env: &crate::environment::Environment) -> crate::environment::Environment {
+        let kept: Vec<_> = self.withheld.kept.iter().map(String::as_str).collect();
+        env.without(&self.withheld.hidden, &kept)
+    }
 }
 
 /// External MCP tool servers, keyed by name (`mcp.servers.<name>`).

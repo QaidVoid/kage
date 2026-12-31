@@ -19,7 +19,7 @@ use super::{
 use crate::host::tools::{self, ToolDecl};
 use crate::package::check_name;
 use kage_core::Risk;
-use kage_core::config::{CustomProviderConfig, McpServer};
+use kage_core::config::{AcpAgent, CustomProviderConfig, McpServer};
 
 const DESCRIPTOR_VERSION: i64 = 1;
 
@@ -526,6 +526,7 @@ fn metadata(
         version,
         providers: providers(&descriptor, &requests)?,
         mcp_servers: mcp_servers(&descriptor, &requests)?,
+        acp_agents: acp_agents(&descriptor, &requests)?,
         resources: resources(&descriptor, &requests)?,
         requests,
     };
@@ -571,6 +572,29 @@ fn mcp_servers(
         servers.insert(name.clone(), server);
     }
     Ok(servers)
+}
+
+/// The external ACP agents of `descriptor`, which run only what `requests`
+/// says.
+fn acp_agents(
+    descriptor: &Value,
+    requests: &BTreeSet<Capability>,
+) -> Result<BTreeMap<String, AcpAgent>, InputError> {
+    let Some(Value::Map(entries)) = descriptor.get("acp_agents") else {
+        return Ok(BTreeMap::new());
+    };
+    let mut agents = BTreeMap::new();
+    for (name, agent) in entries {
+        let agent: AcpAgent = serde_json::from_value(kage_core::data::json(agent))
+            .map_err(|_| invalid("declaration-acp-agent"))?;
+        if !requests.contains(&Capability::Run(agent.command.clone())) {
+            let mut failure = invalid("declaration-acp-agent");
+            failure.hint = Some("List the command of an ACP agent in programs.");
+            return Err(failure);
+        }
+        agents.insert(name.clone(), agent);
+    }
+    Ok(agents)
 }
 
 /// The resource directories of `descriptor`. Every path stays inside the

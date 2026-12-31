@@ -709,6 +709,7 @@ fn acp_agent(agent: &AcpAgent) -> Record {
         args,
         env,
         permissions,
+        withheld: _,
     } = agent;
     let permissions = permissions.iter().map(|(kind, rules)| {
         let AgentToolRules { allow, deny } = rules;

@@ -4781,9 +4781,10 @@ pub(crate) fn run(
     };
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     kage_tui::theme::detect_terminal_background();
-    let Some((config, options)) = startup_config(&workdir, &buffer) else {
+    let Some((mut config, options)) = startup_config(&workdir, &buffer) else {
         return ExitCode::from(1);
     };
+    crate::packages::add_acp_agents(&mut config);
     let mut shown_model = model.map_or_else(|| crate::default_model(&registry), str::to_owned);
     let runtime = setup_user_runtime(
         config.keybindings.clone(),

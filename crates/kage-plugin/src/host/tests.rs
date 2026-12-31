@@ -1077,19 +1077,27 @@ fn an_mcp_server_needs_a_grant_for_its_program_and_agents_need_context() {
     let run = [Capability::Run("notes-mcp".to_owned())];
     let servers = r#"mcp_servers = { notes = { command = "notes-mcp", args = ["--stdio"] } }"#;
     let agents = r#"resources = { agents = ["agents"], themes = ["themes"] }"#;
+    let reviewer = r#"acp_agents = { reviewer = { command = "notes-mcp", args = ["acp"] } }"#;
     let project = Project::new()
-        .package("notes", &run, servers, "", "")
+        .package("notes", &run, &format!("{servers}\n{reviewer}"), "", "")
         .package("sneaky", &[], servers, "", "")
+        .package("reviewer", &[], reviewer, "", "")
         .package("roles", &[], agents, "", "");
-    let [notes, sneaky, roles] = &project.sources[..] else {
-        panic!("three packages");
+    let [notes, sneaky, reviewer, roles] = &project.sources[..] else {
+        panic!("four packages");
     };
     assert_eq!(
         declared(notes).unwrap().mcp_servers["notes"].args,
         ["--stdio"]
     );
-    let error = check(sneaky).unwrap_err();
-    assert!(error.contains("programs"), "{error}");
+    assert_eq!(
+        declared(notes).unwrap().acp_agents["reviewer"].args,
+        ["acp"]
+    );
+    for ungranted in [sneaky, reviewer] {
+        let error = check(ungranted).unwrap_err();
+        assert!(error.contains("programs"), "{error}");
+    }
     let error = check(roles).unwrap_err();
     assert!(error.contains("context"), "{error}");
 }

@@ -1,11 +1,12 @@
 //! Finds the packages of a project and the commands they build on.
 
 use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kage_core::config::{
-    Config, McpServer, PluginsConfig, ProvidersConfig, ShellConfig, WithheldEnv,
+    AcpAgent, Config, McpServer, PluginsConfig, ProvidersConfig, ShellConfig, WithheldEnv,
 };
 use kage_core::sync::lock;
 use kage_plugin::registry::{ArgKind, ArgSpec, BuiltinCommand, Registry};
@@ -92,19 +93,50 @@ pub(crate) fn add_servers(config: &mut Config) {
     }
     let hidden = shell(config).scrub_env;
     for (source, descriptor) in packages {
-        let env = source.grants.iter().filter_map(|grant| match grant {
-            Capability::Env(name) => Some(name.clone()),
-            _ => None,
-        });
-        let withheld = WithheldEnv {
-            hidden: hidden.clone(),
-            kept: env.collect(),
-        };
+        let withheld = withheld(&hidden, &source);
         for (name, server) in descriptor.mcp_servers {
             let withheld = withheld.clone();
             let server = McpServer { withheld, ..server };
             config.mcp.servers.entry(name).or_insert(server);
         }
+    }
+}
+
+/// Add the external ACP agents of the loaded packages to those `config`
+/// declares, on the terms of [`add_servers`]. Returns the names added.
+pub(crate) fn add_acp_agents(config: &mut Config) -> Vec<String> {
+    let mut packages = declared(&config.plugins);
+    packages.retain(|(_, found)| !found.acp_agents.is_empty());
+    if packages.is_empty() {
+        return Vec::new();
+    }
+    let hidden = shell(config).scrub_env;
+    let mut added = Vec::new();
+    for (source, descriptor) in packages {
+        let withheld = withheld(&hidden, &source);
+        for (name, agent) in descriptor.acp_agents {
+            if let Entry::Vacant(free) = config.acp.agents.entry(name) {
+                added.push(free.key().clone());
+                free.insert(AcpAgent {
+                    withheld: withheld.clone(),
+                    ..agent
+                });
+            }
+        }
+    }
+    added
+}
+
+/// What the processes of the package at `source` do not see: the variables
+/// `hidden` matches, except those the package was granted.
+fn withheld(hidden: &[String], source: &PackageSource) -> WithheldEnv {
+    let kept = source.grants.iter().filter_map(|grant| match grant {
+        Capability::Env(name) => Some(name.clone()),
+        _ => None,
+    });
+    WithheldEnv {
+        hidden: hidden.to_vec(),
+        kept: kept.collect(),
     }
 }
 

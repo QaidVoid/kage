@@ -211,8 +211,7 @@ fn with_inputs(item: kage_tui::PickItem, input: kage_core::Modalities) -> kage_t
 /// ACP agents" section does. Picking one opens a persistent external
 /// session, not an engine session on the one-shot `acp` provider.
 /// Linux only: that is the one platform the host serves external
-/// sessions on, and the host resolves names from the user config
-/// alone, so plugin-declared agents are not offered.
+/// sessions on.
 pub(crate) fn external_agent_items(
     config: &kage_core::config::Config,
     active: &str,

@@ -196,6 +196,7 @@ pub(crate) fn build_provider_registry_with_log(
     static WARN_REPLACED: std::sync::Once = std::sync::Once::new();
     let mut config = kage_core::config::Config::load_default().map_err(|e| e.to_string())?;
     validate_providers(&config.providers)?;
+    crate::packages::add_acp_agents(&mut config);
     for problem in crate::packages::add_providers(&mut config) {
         kage_core::sync::lock(sink).log(kage_plugin::LogLevel::Warn, &problem);
     }

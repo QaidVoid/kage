@@ -1518,7 +1518,7 @@ mod unix {
         env: &kage_core::environment::Environment,
     ) -> Result<(UnixConnection, kage_acp::connection::Incoming), RpcError> {
         let mut command = Command::new(&config.command);
-        env.apply(&mut command);
+        config.sees(env).apply(&mut command);
         command
             .args(&config.args)
             .envs(&config.env)

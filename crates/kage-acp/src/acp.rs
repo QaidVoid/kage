@@ -81,6 +81,10 @@ pub struct ConfigGetResult {
     /// External ACP agents usable as `acp:<name>`.
     #[serde(default)]
     pub acp: AcpConfig,
+    /// The names of the external ACP agents packages add to those of
+    /// `acp`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub package_agents: Vec<String>,
     /// The plugin files in the plugin directory, by name.
     #[serde(default)]
     pub installed_plugins: Vec<InstalledPlugin>,

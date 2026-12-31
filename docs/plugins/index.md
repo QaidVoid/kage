@@ -493,6 +493,26 @@ hides, except those the package was granted with `env:<name>`. A server
 of your own settings keeps its name when a package has one with the same
 name.
 
+## ACP agents
+
+A package can also add external
+[ACP agents](/editors/acp-client), which you then pick as `acp:<name>`:
+
+```stav
+capabilities = []
+programs = ["some-agent"]
+
+acp_agents = {
+  reviewer = { command = "some-agent", args = ["acp"] }
+}
+```
+
+The same rules apply: the command has to be in `programs`, the hidden
+variables stay hidden, and an agent of your own settings keeps its name.
+A package cannot say what its agent may do. As a session it asks you, and
+as a model every request for permission is denied. Copy it into your own
+settings to give it [rules](/editors/acp-client#tool-permissions).
+
 ## capabilities
 
 A package asks for capabilities in `kage.plugin.stav`, and loads once

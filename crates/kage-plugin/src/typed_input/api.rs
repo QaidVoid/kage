@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use kage_core::config::{CustomProviderConfig, McpServer};
+use kage_core::config::{AcpAgent, CustomProviderConfig, McpServer};
 use stav::{Host, ImportRoot, MemoryLoader, RootSpec, Source};
 
 use super::{InputError, Role};
@@ -99,6 +99,12 @@ struct ServerMeta {
     disabled_tools: List<Str> = []
     startup_timeout_secs: Option<Int>
 }
+# One external ACP agent. The command has to be listed in `programs`.
+struct AcpAgentMeta {
+    command: Str
+    args: List<Str> = []
+    env: Map<Str, Str> = {}
+}
 # One declared settings field of the package. The kind names the value
 # kinds the field accepts: bool, int, float, string and choice. A
 # choice declares its accepted values.
@@ -187,6 +193,7 @@ struct Root {
     tags: List<Str> = []
     providers: Map<Str, ProviderMeta> = {}
     mcp_servers: Map<Str, ServerMeta> = {}
+    acp_agents: Map<Str, AcpAgentMeta> = {}
     commands: Map<Str, CommandMeta> = {}
     keybindings: List<KeyBinding> = []
     hooks: Map<Str, HookMeta> = {}
@@ -647,6 +654,8 @@ pub struct Descriptor {
     pub providers: BTreeMap<String, CustomProviderConfig>,
     /// The MCP servers it declares, by name.
     pub mcp_servers: BTreeMap<String, McpServer>,
+    /// The external ACP agents it declares, by name.
+    pub acp_agents: BTreeMap<String, AcpAgent>,
     /// The directories it declares, relative to its own.
     pub resources: DiscoveryEntries,
     /// What it says about itself.

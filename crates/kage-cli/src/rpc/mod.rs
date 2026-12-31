@@ -1425,6 +1425,7 @@ impl Agent for CliAcpAgent {
     fn config_get(&self, req: ConfigGetRequest) -> Result<ConfigGetResult, RpcError> {
         let mut config = self.load_config(&req)?;
         redact_secrets(&mut config);
+        let package_agents = crate::packages::add_acp_agents(&mut config.clone());
         let store =
             crate::auth::AuthStore::load().unwrap_or_else(|_| crate::auth::AuthStore::empty());
         let provider_keys = probe::provider_keys(&config, &store);
@@ -1438,6 +1439,7 @@ impl Agent for CliAcpAgent {
             plugins: config.plugins,
             ui: config.ui,
             acp: config.acp,
+            package_agents,
             installed_plugins,
             provider_keys,
         })

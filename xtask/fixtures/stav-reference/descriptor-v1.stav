@@ -92,6 +92,12 @@ struct ServerMeta {
     disabled_tools: List<Str> = []
     startup_timeout_secs: Option<Int>
 }
+# One external ACP agent. The command has to be listed in `programs`.
+struct AcpAgentMeta {
+    command: Str
+    args: List<Str> = []
+    env: Map<Str, Str> = {}
+}
 # One declared settings field of the package. The kind names the value
 # kinds the field accepts: bool, int, float, string and choice. A
 # choice declares its accepted values.
@@ -180,6 +186,7 @@ struct Root {
     tags: List<Str> = []
     providers: Map<Str, ProviderMeta> = {}
     mcp_servers: Map<Str, ServerMeta> = {}
+    acp_agents: Map<Str, AcpAgentMeta> = {}
     commands: Map<Str, CommandMeta> = {}
     keybindings: List<KeyBinding> = []
     hooks: Map<Str, HookMeta> = {}

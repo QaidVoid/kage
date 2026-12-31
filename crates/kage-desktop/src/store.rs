@@ -2051,17 +2051,21 @@ impl Store {
     /// Configured external agent names from the host's settings snapshot.
     #[must_use]
     pub fn external_agent_names(&self) -> Vec<String> {
-        self.config
-            .as_ref()
-            .and_then(|config| config.get("acp"))
-            .and_then(|acp| acp.get("agents"))
-            .and_then(serde_json::Value::as_object)
-            .map(|agents| {
-                let mut names: Vec<_> = agents.keys().cloned().collect();
-                names.sort();
-                names
-            })
-            .unwrap_or_default()
+        let Some(config) = &self.config else {
+            return Vec::new();
+        };
+        let mine = config["acp"]["agents"].as_object().into_iter();
+        let packaged = config["packageAgents"].as_array().into_iter();
+        let mut names: Vec<String> = mine
+            .flat_map(|agents| agents.keys().cloned())
+            .chain(
+                packaged
+                    .flatten()
+                    .filter_map(|name| name.as_str().map(str::to_owned)),
+            )
+            .collect();
+        names.sort();
+        names
     }
 
     /// The user themes on the engine's machine.
@@ -2673,10 +2677,14 @@ mod tests {
     fn configured_external_names_come_from_the_host_snapshot() {
         let mut store = Store::new("/w", false);
         assert!(store.external_agent_names().is_empty());
-        store.config = Some(
-            serde_json::json!({"acp": {"agents": {"reviewer": {"command": "agent"}, "claude": {"command": "claude"}}}}),
+        store.config = Some(serde_json::json!({
+            "acp": {"agents": {"reviewer": {"command": "agent"}, "claude": {"command": "claude"}}},
+            "packageAgents": ["helper"],
+        }));
+        assert_eq!(
+            store.external_agent_names(),
+            ["claude", "helper", "reviewer"]
         );
-        assert_eq!(store.external_agent_names(), ["claude", "reviewer"]);
     }
 
     #[test]

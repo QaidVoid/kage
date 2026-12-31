@@ -607,7 +607,7 @@ impl Provider for AcpProvider {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
         let mut command = Command::new(&agent.command);
-        req.env.apply(&mut command);
+        agent.sees(&req.env).apply(&mut command);
         if !cwd.as_os_str().is_empty() {
             command.current_dir(&cwd);
         }

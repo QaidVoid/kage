@@ -300,7 +300,7 @@ fn the_mode_picker_keeps_the_reference_bounds_and_keys() {
     // A query that matches nothing leaves the empty note up.
     state.picker_query.set("zzz".to_owned());
     settle(&mut app);
-    bounds(&app, "no modes match");
+    bounds(&app, "No modes match");
     state.picker_query.set(String::new());
     settle(&mut app);
 

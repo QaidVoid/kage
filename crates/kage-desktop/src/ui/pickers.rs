@@ -541,6 +541,7 @@ fn icon_circle(name: &'static str, tint: ColorToken, side: f32) -> Element<Panel
     panel()
         .width(px(side))
         .height(px(side))
+        .shrink(0.0)
         .align_items(Align::Center)
         .justify_content(Justify::Center)
         .background(KAGE_FILL)
@@ -691,6 +692,9 @@ fn list_row(
         .child(icon_circle(icon_name, tint, 26.0))
         .child(
             column()
+                .grow(1.0)
+                .shrink(1.0)
+                .min_width(px(0.0))
                 .gap(Size {
                     width: 0.0,
                     height: 2.0,
@@ -698,7 +702,6 @@ fn list_row(
                 .child(name)
                 .child(label(description).font_size(11.5).text_color(KAGE_FAINT)),
         )
-        .child(spacer().grow(1.0))
         .child(tail)
 }
 
@@ -995,12 +998,13 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                             width: 10.0,
                             height: 0.0,
                         })
+                        .shrink(0.0)
                         .align_items(Align::Center)
                         .child(policy_dots(&dots_mode))
-                        .child(show(
+                        .child(panel().width(px(14.0)).child(show(
                             move || is_active,
                             || icon("check", ColorToken::ACCENT, 14.0),
-                        )),
+                        ))),
                 ))
                 .on_hover(move |over| {
                     if over {
@@ -1139,8 +1143,12 @@ pub fn mode_picker(state: &PickerState, close: RwSignal<bool>) -> impl IntoEleme
                             }
                         },
                         || {
-                            label("no modes match")
+                            label("No modes match")
                                 .font_size(12.0)
+                                .padding_xy(Size {
+                                    width: ROW_PAD,
+                                    height: 12.0,
+                                })
                                 .text_color(KAGE_FAINT)
                         },
                     )),

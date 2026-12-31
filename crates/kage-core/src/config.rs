@@ -1674,6 +1674,19 @@ mod tests {
     }
 
     #[test]
+    fn a_wrong_value_is_reported_by_its_setting_alone() {
+        let _globals = process_globals();
+        figment::Jail::expect_with(|jail| {
+            let path = jail.directory().join("kage.config.stav");
+            jail.create_file("kage.config.stav", "providers.custom.x.kind = \"nope\"\n")?;
+            let error = Config::load(&path).unwrap_err().to_string();
+            assert!(error.contains("providers.custom.x.kind: "), "{error}");
+            assert!(!error.contains(".rs"), "{error}");
+            Ok(())
+        });
+    }
+
+    #[test]
     fn quoted_and_spaced_config_env_yields_a_clean_default_path() {
         let _globals = process_globals();
         figment::Jail::expect_with(|jail| {

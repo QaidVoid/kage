@@ -19,7 +19,7 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 
     /// Configuration could not be loaded.
-    #[error("config error: {0}")]
+    #[error("config error: {}", describe(.0))]
     Config(#[from] Box<figment::Error>),
 
     /// Configuration could not be serialized or written back to TOML.
@@ -38,6 +38,22 @@ pub enum Error {
     /// The operation was cancelled by its caller.
     #[error("cancelled")]
     Cancelled,
+}
+
+/// What is wrong, then the setting and the environment variables it came
+/// from, without the places in kage's own source that figment adds.
+fn describe(error: &figment::Error) -> String {
+    let each = error.clone().into_iter().map(|error| {
+        let mut text = error.kind.to_string();
+        if !error.path.is_empty() {
+            text = format!("{}: {text}", error.path.join("."));
+        }
+        match error.metadata {
+            Some(from) if from.source.is_none() => format!("{text} in {}", from.name),
+            _ => text,
+        }
+    });
+    each.collect::<Vec<_>>().join("\n")
 }
 
 impl From<figment::Error> for Error {

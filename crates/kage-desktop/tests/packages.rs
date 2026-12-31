@@ -9,6 +9,7 @@ use kage_desktop::store::Store;
 use kage_desktop::transport::{Event, State};
 use kage_desktop::ui::bridge::AppState;
 use kage_desktop::ui::composer::slash_commands;
+use kage_desktop::ui::overlays::Splash;
 use kage_desktop::ui::root_view;
 use kage_desktop::ui::theme::theme_for;
 use serde_json::{Value, json};
@@ -34,6 +35,7 @@ impl Desktop {
         store.set_connect(State::Connected);
         store.handshake(false);
         let state = Rc::new(AppState::new(store));
+        state.splash.set(Splash::Gone);
         let mounted = Rc::clone(&state);
         let mut app = App::new(
             AppConfig {
@@ -162,7 +164,7 @@ impl Desktop {
         let nodes = self.app.semantics_nodes();
         let node = nodes
             .iter()
-            .find(|node| node.label.as_deref() == Some(name))
+            .find(|node| [&node.label, &node.value].contains(&&Some(name.to_owned())))
             .unwrap_or_else(|| panic!("no {name}"));
         let position = Point {
             x: f32::midpoint(node.bounds.x0, node.bounds.x1),
@@ -342,6 +344,40 @@ fn a_command_of_the_new_session_screen_does_not_follow_into_another_session() {
     desktop.state.store.borrow_mut().set_active("one");
     desktop.answer("_kage/ui/command", json!({ "text": "", "insert": "late" }));
     assert_eq!(desktop.draft(), "");
+}
+
+#[test]
+fn a_package_completes_the_draft_and_stale_offers_are_dropped() {
+    let mut desktop = Desktop::with_commands(&json!([]));
+    let attached = desktop.asked("_kage/ui/attach").0.as_number();
+    desktop.receive(Frame::Notification {
+        method: "_kage/ui/update".to_owned(),
+        params: json!({
+            "cwd": "/project", "attachId": attached, "generation": 1, "autocomplete": true,
+        }),
+    });
+    let write = |desktop: &mut Desktop, text: &str| {
+        desktop.state.composer_text.set(TextDocument::from(text));
+        desktop.settle();
+    };
+    write(&mut desktop, "fix #1");
+    let (first, params) = desktop.asked("_kage/ui/complete");
+    assert_eq!(params["text"], "fix #1");
+    write(&mut desktop, "fix #12");
+    let offer = |value: &str| json!({ "items": [{ "value": value, "label": value }] });
+    desktop.receive(Frame::Success {
+        id: first,
+        result: offer("#1-old"),
+    });
+    assert!(!desktop.shows("#1-old"), "the draft moved on");
+    assert_eq!(desktop.asked("_kage/ui/complete").1["text"], "fix #12");
+    desktop.answer("_kage/ui/complete", offer("#123"));
+    desktop.click("#123");
+    assert_eq!(desktop.draft(), "fix #123");
+
+    let asked = desktop.sent.len();
+    write(&mut desktop, "/pl");
+    assert!(desktop.sent[asked..].is_empty(), "no source is asked");
 }
 
 #[test]

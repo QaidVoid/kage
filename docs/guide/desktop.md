@@ -55,8 +55,11 @@ input, Ctrl+Enter saves an editor, and Esc dismisses any of them.
 Switching to another session or project, or losing the connection,
 dismisses them as well.
 
-The key bindings, completions, slots and highlight styles of packages
-apply to the terminal UI only.
+While you type, the list over the composer shows what packages offer to
+[complete](/plugins/#completing-input). Click a row to take it.
+
+The key bindings, slots and highlight styles of packages apply to the
+terminal UI only.
 
 ## settings
 

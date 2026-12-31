@@ -15,7 +15,7 @@
 
 use kage_client::wire::{
     ChangedFiles, ContentBlock, FsListResult, FsOp, FsReadResult, NoticeTone, PermissionOption,
-    PermissionOptionKind, SessionConfigOption, UiCommand,
+    PermissionOptionKind, SessionConfigOption, UiCommand, UiCompletion,
 };
 use kage_client::{
     Change, Client, Frame, PermissionAsk, PromptOutcome, RequestId, Session, SteerError,
@@ -70,6 +70,17 @@ struct Attachment {
     /// The session whose packages it shows, or `None` for the project's
     /// latest ones.
     session: Option<String>,
+}
+
+/// What packages offer to follow the draft.
+#[derive(Debug, Default)]
+struct Completion {
+    /// The request under way, and the draft it asks about.
+    asked: Option<(u64, String)>,
+    /// The latest draft typed since, asked about next.
+    waiting: Option<String>,
+    /// The draft last answered, and the offers for it.
+    answered: Option<(String, Vec<UiCompletion>)>,
 }
 
 /// What the store asks the shell to carry out.
@@ -316,6 +327,8 @@ pub struct Store {
     /// open dialogs, so one that arrives without any comes from a session
     /// or project the user left.
     package_runs: HashSet<u64>,
+    /// What the attached packages offer to follow the draft.
+    completion: Completion,
     /// The file restores under way, by request id.
     restores: HashSet<u64>,
     /// What package commands inserted, for the composer to take.
@@ -389,6 +402,7 @@ impl Store {
             forked: HashMap::new(),
             attachment: None,
             package_runs: HashSet::new(),
+            completion: Completion::default(),
             restores: HashSet::new(),
             inserted: String::new(),
             notes: Vec::new(),
@@ -778,6 +792,7 @@ impl Store {
                 self.leave_packages();
             }
         }
+        self.completion = Completion::default();
         let request = self.client.ui_attach(&cwd, session.as_deref());
         self.attachment = Some(Attachment {
             request,
@@ -801,17 +816,75 @@ impl Store {
         }
     }
 
+    /// What the attached packages set, once it arrived.
+    fn package_ui(&self) -> Option<&kage_client::PluginUi> {
+        let held = self.attachment.as_ref()?;
+        let ui = self.state().plugin_ui.as_ref()?;
+        (held.request == ui.attach_id).then_some(ui)
+    }
+
     /// The commands of the attached packages, as the host offers them.
     /// Empty until the packages of what is on screen arrived.
     #[must_use]
     pub fn package_commands(&self) -> &[UiCommand] {
-        let ui = self.state().plugin_ui.as_ref();
-        ui.filter(|ui| {
-            self.attachment
-                .as_ref()
-                .is_some_and(|held| held.request == ui.attach_id)
-        })
-        .map_or(&[], |ui| &ui.commands)
+        self.package_ui().map_or(&[], |ui| &ui.commands)
+    }
+
+    /// What the attached packages offer to follow `draft`. Empty until
+    /// they answered about exactly this text.
+    #[must_use]
+    pub fn completions(&self, draft: &str) -> &[UiCompletion] {
+        match &self.completion.answered {
+            Some((text, offers)) if text == draft => offers,
+            _ => &[],
+        }
+    }
+
+    /// Whether the attached packages complete drafts and were not asked
+    /// about `draft` yet. A slash command is completed without them.
+    #[must_use]
+    pub fn wants_completions(&self, draft: &str) -> bool {
+        let Completion {
+            asked,
+            waiting,
+            answered,
+        } = &self.completion;
+        let latest = waiting
+            .as_ref()
+            .or(asked.as_ref().map(|(_, text)| text))
+            .or(answered.as_ref().map(|(text, _)| text));
+        !draft.trim().is_empty()
+            && !draft.starts_with('/')
+            && latest.is_none_or(|text| text != draft)
+            && self.package_ui().is_some_and(|ui| ui.autocomplete)
+    }
+
+    /// Asks the attached packages what could follow `draft`. While they
+    /// work on an earlier text, only the latest one waits.
+    pub fn complete(&mut self, draft: &str) {
+        if self.completion.asked.is_some() {
+            self.completion.waiting = Some(draft.to_owned());
+            return;
+        }
+        let Some(held) = &self.attachment else {
+            return;
+        };
+        let session = held.session.as_deref();
+        let request = self.client.ui_complete(&held.cwd, draft, session);
+        self.completion.asked = Some((request, draft.to_owned()));
+    }
+
+    /// Keeps the `offers` that answer `request`, or asks about the text
+    /// typed since.
+    fn settle_completion(&mut self, request: u64, offers: &[UiCompletion]) {
+        let asked = self.completion.asked.take_if(|(id, _)| *id == request);
+        let Some((_, text)) = asked else {
+            return;
+        };
+        self.completion.answered = Some((text, offers.to_vec()));
+        if let Some(draft) = self.completion.waiting.take() {
+            self.complete(&draft);
+        }
     }
 
     /// Runs the package command `name` with the argument line `args`. Its
@@ -1060,7 +1133,11 @@ impl Store {
                         *outcome = Some(Ok(()));
                     }
                 }
+                Change::UiCompletions { request, items } => {
+                    self.settle_completion(*request, items);
+                }
                 Change::Failed { request, error } => {
+                    self.settle_completion(*request, &[]);
                     if asked {
                         self.note(NoticeTone::Error, error.message.clone());
                     }
@@ -1330,6 +1407,7 @@ impl Store {
         if !state.is_connected() {
             self.leave_packages();
             self.attachment = None;
+            self.completion = Completion::default();
             self.restores.clear();
         }
         self.connect = state;

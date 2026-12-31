@@ -112,8 +112,9 @@ says why, and `kage doctor` reports it too.
 | `on_finish` | `Int -> List<StatusEffect>` | when a run ends, with the number of runs so far |
 
 Commands, dialogs and notifications work in the terminal UI and in the
-[desktop and web client](/guide/desktop#slash-commands). Key bindings,
-completions, slots and highlight styles apply to the terminal UI only.
+[desktop and web client](/guide/desktop#slash-commands), and so do
+completions. Key bindings, slots and highlight styles apply to the
+terminal UI only.
 
 When two packages bind the same key, the later one in name order wins.
 Your own `keybindings` win over the

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kage_client::wire::{ChangedFiles, NoticeTone, UiCommand};
+use kage_client::wire::{ChangedFiles, NoticeTone, UiCommand, UiCompletion};
 use kage_client::{Session, TranscriptItem};
 use smudge::core::element::{Layer, Placement, Value};
 use smudge::core::input::{Handled, Key};
@@ -470,6 +470,14 @@ pub enum MenuPick {
     Slash(String),
     /// Replace the mention at `at` with the path.
     Mention { at: usize, path: String },
+    /// Replace the last `replaced` bytes of the draft with the text a
+    /// package offered.
+    Package {
+        /// How much of the end of the draft goes.
+        replaced: usize,
+        /// The text that takes its place.
+        value: String,
+    },
     /// Nothing to pick: the row only reports a pending answer, as the
     /// mention menu's placeholder does while the workdir listing has
     /// not come back yet.
@@ -545,6 +553,36 @@ pub fn mention_rows(
         .collect()
 }
 
+/// The rows of what packages offer to follow `value`, without one that
+/// would change nothing.
+#[must_use]
+pub fn completion_rows(offers: &[UiCompletion], value: &str) -> Vec<MenuRow> {
+    let mut rows: Vec<MenuRow> = Vec::new();
+    for offer in offers {
+        let last = value.rsplit(char::is_whitespace).next().unwrap_or(value);
+        let replaced = offer.replaces.as_deref().unwrap_or(last);
+        let title = if offer.label.is_empty() {
+            &offer.value
+        } else {
+            &offer.label
+        };
+        if replaced == offer.value || rows.iter().any(|row| row.title == *title) {
+            continue;
+        }
+        rows.push(MenuRow {
+            icon: "layout-dashboard",
+            title: title.clone(),
+            detail: offer.detail.clone(),
+            badge: Some("package"),
+            pick: MenuPick::Package {
+                replaced: replaced.len(),
+                value: offer.value.clone(),
+            },
+        });
+    }
+    rows
+}
+
 /// Applies a picked menu row to the draft, writing the whole new text.
 #[must_use]
 pub fn picked_text(value: &str, pick: &MenuPick) -> String {
@@ -553,6 +591,13 @@ pub fn picked_text(value: &str, pick: &MenuPick) -> String {
         MenuPick::Mention { at, path } => {
             let head = value.get(..*at).unwrap_or(value);
             format!("{head}@{path} ")
+        }
+        MenuPick::Package {
+            replaced,
+            value: text,
+        } => {
+            let kept = value.len().saturating_sub(*replaced);
+            format!("{}{text}", value.get(..kept).unwrap_or(value))
         }
         MenuPick::Pending => value.to_owned(),
     }
@@ -664,7 +709,39 @@ fn pill(child: impl IntoElement, accessible: &'static str) -> Element<Panel> {
         .child(child)
 }
 
-/// The slash and mention menu over the composer, one live list keyed by
+/// The rows of the suggestion menu for the draft `value`: the slash
+/// commands, what packages offer, or the files of a mention, whose
+/// listing is asked for once per session.
+fn menu_rows(value: &str, store: &StoreCell, asked: &RwSignal<Option<String>>) -> Vec<MenuRow> {
+    let suggest = suggest_for(value);
+    if let Some(Suggest::Slash { query }) = &suggest {
+        return slash_rows(&slash_commands(&store.borrow()), query);
+    }
+    let wanted = store.borrow().wants_completions(value);
+    if wanted {
+        store.borrow_mut().complete(value);
+    }
+    let offered = completion_rows(store.borrow().completions(value), value);
+    if !offered.is_empty() {
+        return offered;
+    }
+    let Some(Suggest::Mention { query, at }) = suggest else {
+        return Vec::new();
+    };
+    let (listing, id) = {
+        let data = store.borrow();
+        let id = data.active_id().map(str::to_owned);
+        let listing = id.as_deref().and_then(|id| data.fs_listing(id)).cloned();
+        (listing, id)
+    };
+    if listing.is_none() && id.as_deref() != asked.get().as_deref() {
+        asked.set(id);
+        store.borrow_mut().fs_list(".");
+    }
+    mention_rows(listing.as_ref(), &query, at)
+}
+
+/// The suggestion menu over the composer, one live list keyed by
 /// row title. An empty list draws nothing.
 fn suggestion_menu(
     text: RwSignal<TextDocument>,
@@ -675,30 +752,8 @@ fn suggestion_menu(
     let item_text = text.clone();
     let list = for_each(
         move || {
-            let value = text.get().to_string();
             let _ = tick.get();
-            match suggest_for(&value) {
-                None => Vec::new(),
-                Some(Suggest::Slash { query }) => {
-                    let commands = slash_commands(&store.borrow());
-                    slash_rows(&commands, &query)
-                }
-                Some(Suggest::Mention { query, at }) => {
-                    let (listing, id) = {
-                        let data = store.borrow();
-                        let id = data.active_id().map(str::to_owned);
-                        let listing = id.as_deref().and_then(|id| data.fs_listing(id)).cloned();
-                        (listing, id)
-                    };
-                    // The workdir listing feeds the menu; ask for it once
-                    // per session when the first mention opens.
-                    if listing.is_none() && id.as_deref() != asked.get().as_deref() {
-                        asked.set(id);
-                        store.borrow_mut().fs_list(".");
-                    }
-                    mention_rows(listing.as_ref(), &query, at)
-                }
-            }
+            menu_rows(&text.get().to_string(), &store, &asked)
         },
         |entry: &MenuRow| entry.title.clone(),
         move |entry: MenuRow| {
@@ -1147,35 +1202,13 @@ pub fn composer(state: &AppState) -> impl IntoElement {
         }
     };
 
-    // Whether the suggestion menu has rows to show, asking for the session
-    // workdir listing on the first mention, as the menu's own list does.
     let menu_store = Rc::clone(&store);
     let menu_tick = rows.clone();
     let menu_asked = state.mention_asked.clone();
     let menu_text = text.clone();
     let menu_visible = move || {
         let _ = menu_tick.get();
-        let value = menu_text.get().to_string();
-        match suggest_for(&value) {
-            None => false,
-            Some(Suggest::Slash { query }) => {
-                let commands = slash_commands(&menu_store.borrow());
-                !slash_rows(&commands, &query).is_empty()
-            }
-            Some(Suggest::Mention { query, at }) => {
-                let (listing, id) = {
-                    let data = menu_store.borrow();
-                    let id = data.active_id().map(str::to_owned);
-                    let listing = id.as_deref().and_then(|id| data.fs_listing(id)).cloned();
-                    (listing, id)
-                };
-                if listing.is_none() && id.as_deref() != menu_asked.get().as_deref() {
-                    menu_asked.set(id);
-                    menu_store.borrow_mut().fs_list(".");
-                }
-                !mention_rows(listing.as_ref(), &query, at).is_empty()
-            }
-        }
+        !menu_rows(&menu_text.get().to_string(), &menu_store, &menu_asked).is_empty()
     };
 
     // The pills light while hovered or open, as the egui toolbar's do.

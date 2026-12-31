@@ -225,7 +225,8 @@ pub enum HostEvent {
         level: NoticeLevel,
         /// Message text.
         text: String,
-        /// `true` for a passing toast, `false` for a transcript line.
+        /// `true` for the answer to something the user just did, `false`
+        /// for a transcript line.
         transient: bool,
     },
     /// The session now points at a different file, for example after a

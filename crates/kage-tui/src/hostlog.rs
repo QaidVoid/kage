@@ -1,100 +1,80 @@
-//! User-visible runtime diagnostics retained outside the conversation.
+//! The sink for what plugins and the host report in the terminal UI.
 //!
-//! Plugins and embedded hosts share this sink, so startup and background
-//! messages use the same severity-aware notification history as UI actions.
+//! Plugins and embedded hosts share it, so startup and background
+//! messages use the same notifications as the App's own.
 
 use std::sync::{Arc, Mutex};
 
+use kage_core::protocol::NoticeLevel;
+use kage_core::sync::lock;
 use kage_plugin::{HostLog, LogLevel, SharedHostLog};
 
-use crate::toast::{self, SharedToasts, Toast, ToastKind};
+use crate::notifications::SharedNotifications;
 
-/// Build a host sink that retains notifications and logs without adding
-/// conversation blocks. Trace and debug entries are retained silently.
+const SOURCE: &str = "runtime";
+
+/// Build a host sink that adds a line to the conversation for every
+/// notification and for warnings and errors that are logged. Other log
+/// lines only enter the notification history.
 #[must_use]
-pub fn notification_host_log(toasts: SharedToasts) -> SharedHostLog {
-    Arc::new(Mutex::new(Box::new(NotificationHostLog { toasts })))
+pub fn notification_host_log(notifications: SharedNotifications) -> SharedHostLog {
+    Arc::new(Mutex::new(Box::new(NotificationHostLog { notifications })))
 }
 
 struct NotificationHostLog {
-    toasts: SharedToasts,
-}
-
-impl NotificationHostLog {
-    fn record(&self, level: LogLevel, message: &str) {
-        let kind = match level {
-            LogLevel::Error => ToastKind::Error,
-            LogLevel::Warn => ToastKind::Warning,
-            _ => ToastKind::Info,
-        };
-        let text = message.to_owned();
-        let toast =
-            Toast::with_kind(text, kind, toast::DEFAULT_TOAST_DURATION).with_source("runtime");
-        toast::record_notification(
-            &self.toasts,
-            toast,
-            !matches!(level, LogLevel::Trace | LogLevel::Debug),
-        );
-    }
+    notifications: SharedNotifications,
 }
 
 impl HostLog for NotificationHostLog {
     fn notify(&mut self, message: &str) {
-        self.record(LogLevel::Info, message);
+        self.notify_level(LogLevel::Info, message);
     }
 
     fn notify_level(&mut self, level: LogLevel, message: &str) {
-        self.record(level, message);
+        let mut notifications = lock(&self.notifications);
+        match level {
+            LogLevel::Trace | LogLevel::Debug => {
+                notifications.record(NoticeLevel::Info, SOURCE, message);
+            }
+            LogLevel::Info => notifications.announce(NoticeLevel::Info, SOURCE, message),
+            LogLevel::Warn => notifications.announce(NoticeLevel::Warning, SOURCE, message),
+            LogLevel::Error => notifications.announce(NoticeLevel::Error, SOURCE, message),
+        }
     }
 
     fn log(&mut self, level: LogLevel, message: &str) {
-        self.record(level, message);
+        if level == LogLevel::Info {
+            lock(&self.notifications).record(NoticeLevel::Info, SOURCE, message);
+        } else {
+            self.notify_level(level, message);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::toast::shared_toasts;
-    use kage_core::sync::lock;
+    use crate::shared_notifications;
 
     #[test]
-    fn warnings_are_retained_once_with_their_severity() {
-        let notifications = shared_toasts();
+    fn notifications_and_problems_become_lines_and_other_logs_do_not() {
+        let notifications = shared_notifications();
         let sink = notification_host_log(notifications.clone());
-        for _ in 0..8 {
-            lock(&sink).notify_level(LogLevel::Warn, "plugin needs capabilities");
-        }
-        let state = lock(&notifications);
-        assert_eq!(state.history.len(), 1);
-        let entry = state.history.front().unwrap();
-        assert_eq!(entry.text, "plugin needs capabilities");
-        assert_eq!(entry.kind, ToastKind::Warning);
-        assert_eq!(entry.count, 8);
-        assert_eq!(state.active.len(), 1);
-    }
-
-    #[test]
-    fn trace_and_debug_logs_are_reviewable_without_interrupting() {
-        let notifications = shared_toasts();
-        let sink = notification_host_log(notifications.clone());
-        lock(&sink).log(LogLevel::Trace, "trace detail");
         lock(&sink).log(LogLevel::Debug, "debug detail");
-        let state = lock(&notifications);
-        assert_eq!(state.history.len(), 2);
-        assert!(state.active.is_empty());
-        assert_eq!(state.unread_count(), 0);
-    }
-
-    #[test]
-    fn startup_and_live_logs_use_the_same_notification_route() {
-        let notifications = shared_toasts();
-        let sink = notification_host_log(notifications.clone());
+        lock(&sink).log(LogLevel::Info, "routine detail");
+        lock(&sink).notify("build finished");
         lock(&sink).log(LogLevel::Warn, "startup warning");
         lock(&sink).log(LogLevel::Error, "live error");
-        let state = lock(&notifications);
-        assert_eq!(state.history[0].kind, ToastKind::Warning);
-        assert_eq!(state.history[1].kind, ToastKind::Error);
+        let mut state = lock(&notifications);
+        assert_eq!(
+            state.take_lines(),
+            [
+                (NoticeLevel::Info, "build finished".to_owned()),
+                (NoticeLevel::Warning, "startup warning".to_owned()),
+                (NoticeLevel::Error, "live error".to_owned()),
+            ]
+        );
+        assert_eq!(state.history.len(), 5);
         assert_eq!(state.unread_count(), 2);
     }
 }

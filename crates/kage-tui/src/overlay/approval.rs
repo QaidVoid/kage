@@ -15,7 +15,7 @@
 //! An `ask_user_question` call asks its questions here one at a time
 //! (see [`super::question`]); the feedback field takes an answer in
 //! the user's own words. Questions that fail to parse fall back to
-//! the plain panel and leave a notice the host can toast.
+//! the plain panel and leave a notice the host can show.
 //!
 //! Keys typed in the first [`TYPE_AHEAD_GUARD`] after the panel opens
 //! are dropped, so type-ahead meant for the prompt cannot answer it.
@@ -143,7 +143,7 @@ impl ApprovalPanel {
     }
 
     /// Why the questions of an `ask_user_question` call fell back to
-    /// the plain panel, when they did. The host toasts it as a
+    /// the plain panel, when they did. The host shows it as a
     /// warning.
     #[must_use]
     pub fn parse_notice(&self) -> Option<&str> {

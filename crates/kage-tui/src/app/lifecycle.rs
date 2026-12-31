@@ -132,17 +132,10 @@ impl App {
                 Duration::from_millis(200)
             };
             let mut deadline = Instant::now() + tick;
-            // Toasts auto-expire on a wall-clock schedule independent
-            // of key input; cap the wait at the next toast expiration
-            // and force a redraw each tick so the overlay appears
-            // immediately when pushed from a worker thread and
-            // disappears when its deadline fires, regardless of
-            // whether the user pressed a key.
-            if let Some(toast_deadline) = self.next_toast_deadline() {
-                if toast_deadline < deadline {
-                    deadline = toast_deadline;
-                }
-                needs_redraw = true;
+            // A flash leaves the prompt's rule on its own.
+            if let Some(until) = self.flash_deadline() {
+                deadline = deadline.min(until);
+                needs_redraw |= until <= Instant::now();
             }
             // A pending key sequence resolves at its timeout even when
             // no further key arrives.
@@ -382,6 +375,11 @@ impl App {
         B: ratatui::backend::Backend,
         B::Error: std::error::Error + Send + Sync + 'static,
     {
+        let width = terminal
+            .size()
+            .map_err(|err| TuiError::Io(std::io::Error::other(err.to_string())))?
+            .width;
+        self.settle_notifications(width);
         // Enforce the scrollback cap before anything reads block
         // indices: compaction shifts them, and its version bump makes
         // the search-match list below rebuild against the new numbering.
@@ -452,19 +450,17 @@ impl App {
         } else {
             self.agents_under_view()
         };
-        let (unread_notifications, unread_errors) =
-            self.toasts.as_ref().map_or((0, false), |handle| {
-                let state = lock(handle);
-                (
-                    state.unread_count(),
-                    state
-                        .history
-                        .iter()
-                        .any(|entry| !entry.reviewed && entry.kind == ToastKind::Error),
-                )
-            });
-        let hide_toasts =
-            self.modal_open() || self.context_menu.is_some() || self.input_completion.is_some();
+        let (unread_notifications, unread_errors, flash) = {
+            let notifications = lock(&self.notifications);
+            (
+                notifications.unread_count(),
+                notifications
+                    .history
+                    .iter()
+                    .any(|entry| entry.unread && entry.level == NoticeLevel::Error),
+                notifications.current_flash().cloned(),
+            )
+        };
         let status = view::StatusCtx {
             model: model_label.as_deref(),
             session_id: self.status_session_id.as_deref(),
@@ -489,14 +485,12 @@ impl App {
             breadcrumb: breadcrumb.as_ref(),
             placeholder: placeholder.as_deref(),
             command_end: self.draft_command_end(),
-            toast_position: self.toast_position,
-            hide_toasts,
+            flash: flash.as_ref(),
             unread_notifications,
             unread_errors,
         };
         let screen_selection = self.screen_selection;
         let mut captured_rows = std::mem::take(&mut self.captured_rows);
-        let live_toasts = self.live_toasts();
         // The autocomplete popup yields to every modal layer; it only
         // paints during plain input editing.
         let show_completion = self.input_completion.is_some()
@@ -534,7 +528,6 @@ impl App {
         let color_depth = self.color_depth;
         let mut pinned_area = ratatui::layout::Rect::default();
         let mut ivy_area = ratatui::layout::Rect::default();
-        let mut toast_hit = None;
         terminal
             .draw(|frame| {
                 let area = frame.area();
@@ -576,7 +569,7 @@ impl App {
                     pinned_area = agents;
                     box_regions.input = input_box;
                 }
-                toast_hit = view::render(
+                view::render(
                     frame,
                     view_regions,
                     &mut buffer,
@@ -586,7 +579,6 @@ impl App {
                     screen_selection,
                     &mut captured_rows,
                     session_usage.as_ref(),
-                    &live_toasts,
                     if show_band { ivy } else { None },
                 );
                 if let Some((panel, waiting)) = approval {
@@ -636,8 +628,6 @@ impl App {
         lock(&self.buffer).merge_render_state(&buffer);
         self.park_draw_snapshot(buffer, buffer_version);
         self.captured_rows = captured_rows;
-        self.toast_hit = toast_hit;
-        self.sync_toast_hover();
         self.ivy_area = ivy_area;
         self.pinned_hits = (pinned_area.y..pinned_area.bottom())
             .zip(view::pinned_shown_agents(&agent_rows))

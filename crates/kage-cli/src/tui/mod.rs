@@ -18,7 +18,7 @@ pub(crate) use kage_provider::ProviderRegistry;
 pub(crate) use kage_session::SessionSummary;
 pub(crate) use kage_tui::{
     App, PickItem, PluginDialog, RunRequest, Tui, notification_host_log, shared_buffer,
-    shared_session_usage, shared_toasts,
+    shared_notifications, shared_session_usage,
 };
 
 pub(crate) use crate::plugins::setup_user_runtime;

@@ -40,7 +40,5 @@ ui.mouse = false
   origin: user (<tmp>/config/kage/kage.config.stav:1)
 ui.theme = "default"
   origin: default (default)
-ui.toast_position = "bottom-right"
-  origin: default (default)
 ui.transcript_on_exit = "full"
   origin: default (default)

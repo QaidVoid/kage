@@ -14,7 +14,6 @@ struct Ui {
     input_max_lines: Option<Int>
     thinking_level: Option<Str>
     transcript_on_exit: Option<Str>
-    toast_position: Option<Str>
 }
 struct Loop {
     compaction_threshold: Option<Float>

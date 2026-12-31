@@ -678,12 +678,7 @@ impl App {
     }
 
     pub(crate) fn push_error(&mut self, msg: impl Into<String>) {
-        if let Some(notifications) = &self.toasts {
-            toast::push_toast(
-                notifications,
-                Toast::with_kind(msg, ToastKind::Error, toast::DEFAULT_TOAST_DURATION),
-            );
-        }
+        lock(&self.notifications).flash(NoticeLevel::Error, "kage", msg);
     }
 
     /// Push `text` to the system clipboard: the OSC52 escape for the

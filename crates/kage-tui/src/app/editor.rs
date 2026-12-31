@@ -5,7 +5,7 @@
 //! is dropped, and the editor inherits the real terminal. On return
 //! the TUI repaints and the (possibly edited) text replaces the
 //! prompt. `$VISUAL` wins over `$EDITOR`; without either, `Ctrl+G`
-//! toasts instead of launching anything.
+//! says so instead of launching anything.
 
 use std::io::Write as _;
 use std::process::Command;
@@ -94,7 +94,7 @@ impl super::App {
 
     /// Open the prompt draft in the external editor. Suspends the
     /// TUI so the editor gets a sane terminal; failures to resolve
-    /// or run an editor toast and leave the prompt untouched.
+    /// or say why not and leave the prompt untouched.
     pub(crate) fn edit_in_external_editor(&mut self, tui: &mut Tui) {
         let Some(editor) = editor_command() else {
             self.notify("no editor: set $VISUAL or $EDITOR");

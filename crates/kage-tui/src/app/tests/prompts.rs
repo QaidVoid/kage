@@ -731,7 +731,7 @@ fn undo_restores_the_removed_prompt_into_the_editor() {
     assert_eq!(app.input().attached().len(), 1);
 }
 
-/// An undo without restorable content only toasts.
+/// An undo without restorable content only says so.
 #[test]
 fn undo_without_a_prompt_leaves_the_editor_alone() {
     let (mut app, _rx, events) = app_with_events();

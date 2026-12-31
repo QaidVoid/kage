@@ -2205,7 +2205,7 @@ impl Pump {
         let recall = self.recalls.remove(&request).is_some();
         let text = format!("kage agent: {}", error.message);
         if self.operational_requests.remove(&request) || media || recall {
-            self.toast(NoticeLevel::Error, text);
+            self.notice(NoticeLevel::Error, text);
         } else {
             self.conversation_notice(NoticeLevel::Error, text);
         }
@@ -2275,7 +2275,7 @@ impl Pump {
             Change::Ui => self.ui_moved(),
             Change::UiNotices { notices } => {
                 for notice in notices {
-                    self.notice(notice_level(notice.tone), notice.text);
+                    self.store.announce(notice.tone, &notice.text);
                 }
             }
             Change::UiCompletions { request, items } => {
@@ -3595,7 +3595,7 @@ impl Pump {
             RunRequest::ReloadPlugins => {
                 self.store.client().ui_attach(&self.cwd, None);
                 self.refresh_providers();
-                self.toast(NoticeLevel::Success, "plugins reloaded".to_owned());
+                self.notice(NoticeLevel::Success, "plugins reloaded".to_owned());
             }
             other => self.refuse(&other),
         }
@@ -4292,10 +4292,6 @@ impl Pump {
         f(&mut lock(&self.ui_state));
     }
 
-    fn notice(&mut self, level: NoticeLevel, text: String) {
-        self.toast(level, text);
-    }
-
     fn conversation_notice(&mut self, level: NoticeLevel, text: String) {
         self.publish(HostEvent::Notice {
             level,
@@ -4389,18 +4385,20 @@ impl Pump {
                     .collect();
                 self.publish(HostEvent::PromptList { prompts });
             }
-            Change::Forked { to, .. } => self.toast(
+            Change::Forked { to, .. } => self.notice(
                 NoticeLevel::Success,
                 format!("forked into {}", to.get(..8).unwrap_or(&to)),
             ),
             Change::Deleted { .. } => {
-                self.toast(NoticeLevel::Success, "session deleted".to_owned());
+                self.notice(NoticeLevel::Success, "session deleted".to_owned());
             }
             _ => {}
         }
     }
 
-    fn toast(&mut self, level: NoticeLevel, text: String) {
+    /// Answers something the user asked for. The App keeps a failure in
+    /// the conversation and shows anything else for a moment.
+    fn notice(&mut self, level: NoticeLevel, text: String) {
         self.publish(HostEvent::Notice {
             level,
             text,
@@ -4771,8 +4769,8 @@ pub(crate) fn run(
     // picker rather than being taken as shown.
     let applied = crate::model_refresh::Applied::now();
     let buffer = shared_buffer();
-    let toasts = shared_toasts();
-    let sink = notification_host_log(toasts.clone());
+    let notifications = shared_notifications();
+    let sink = notification_host_log(notifications.clone());
     let mut registry = match crate::build_provider_registry_with_log(&sink) {
         Ok(registry) => registry,
         Err(e) => {
@@ -4842,7 +4840,7 @@ pub(crate) fn run(
     let app_session = SessionId::new();
     let main_view = Arc::new(Mutex::new(app_session));
     let mut store = Store::new();
-    store.set_notifications(toasts.clone());
+    store.set_notifications(notifications.clone());
     store.set_host_log(crate::host_client::diag_log());
     let (frames_tx, frames_rx) = crossbeam_channel::unbounded();
     let upstream = match upstream {
@@ -5003,7 +5001,7 @@ pub(crate) fn run(
     let templates = crate::load_templates(&workdir, &sink);
     Frontend {
         buffer: root,
-        toasts,
+        notifications,
         options,
         config,
         workdir,

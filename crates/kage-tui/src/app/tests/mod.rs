@@ -168,23 +168,25 @@ fn last_block_text(buffer: &SharedBuffer) -> String {
     }
 }
 
-fn last_notification(app: &App) -> crate::toast::Notification {
-    lock(
-        app.toasts
-            .as_ref()
-            .expect("notification state is available"),
-    )
-    .history
-    .back()
-    .expect("notification recorded")
-    .clone()
+fn last_notification(app: &App) -> crate::notifications::Notification {
+    lock(&app.notifications)
+        .history
+        .back()
+        .expect("notification recorded")
+        .clone()
+}
+
+fn flash_text(app: &App) -> String {
+    lock(&app.notifications)
+        .current_flash()
+        .map(|flash| flash.text.clone())
+        .unwrap_or_default()
 }
 
 fn assert_error_notification(app: &App, expected: &str) {
     let notification = last_notification(app);
-    assert_eq!(notification.kind, crate::toast::ToastKind::Error);
+    assert_eq!(notification.level, kage_core::protocol::NoticeLevel::Error);
     assert!(notification.text.contains(expected), "{notification:?}");
-    assert!(!notification.reviewed);
 }
 
 fn envelope(

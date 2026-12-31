@@ -64,6 +64,7 @@ fn custom(kind: &str, text: &str) -> Display {
             };
         }
         "kage:error" => facts.badge("error", Tone::Error),
+        "kage:warning" => facts.badge("warning", Tone::Warning),
         "kage:truncated" => facts.badge("truncated", Tone::Warning),
         _ => facts,
     };

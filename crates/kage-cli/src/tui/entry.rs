@@ -85,7 +85,7 @@ pub(super) fn startup_config(
 /// What the App runs with, whichever engine it drives.
 pub(super) struct Frontend {
     pub(super) buffer: kage_tui::SharedBuffer,
-    pub(super) toasts: kage_tui::SharedToasts,
+    pub(super) notifications: kage_tui::SharedNotifications,
     pub(super) options: kage_plugin::SharedOptions,
     pub(super) config: kage_core::config::Config,
     pub(super) workdir: PathBuf,
@@ -159,7 +159,7 @@ impl Frontend {
         app.set_model_choices(self.model_choices);
         app.set_model_choices_source(self.model_updates);
         app.set_history(crate::history::load(&notification_host_log(
-            self.toasts.clone(),
+            self.notifications.clone(),
         )));
         app.set_status_model(Arc::new(Mutex::new(self.model)));
         app.set_engine_events(self.events);
@@ -197,7 +197,7 @@ impl Frontend {
         app.set_plugin_dialog(self.dialogs);
         app.set_acp_feed(self.acp_feed);
         app.set_wake(self.wake);
-        app.set_toasts(self.toasts.clone());
+        app.set_notifications(self.notifications.clone());
         app.set_session_usage(shared_session_usage());
         app.set_status_session_id(self.session.to_string().chars().take(8).collect());
         let permissions = if self.config.permissions.is_default() {

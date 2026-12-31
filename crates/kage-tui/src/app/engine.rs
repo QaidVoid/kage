@@ -67,7 +67,7 @@ impl App {
                 }
                 None => "rewound",
             };
-            self.toast(NoticeLevel::Info, note.into());
+            self.answer(NoticeLevel::Info, note.into());
             return;
         }
         if let Event::Host(HostEvent::PromptList { prompts }) = &envelope.event {
@@ -185,7 +185,7 @@ impl App {
             return;
         };
         let Some(content) = content else {
-            self.toast(
+            self.answer(
                 NoticeLevel::Warning,
                 "that prompt was already delivered".into(),
             );
@@ -299,7 +299,7 @@ impl App {
                 level,
                 text,
                 transient: true,
-            } => self.toast(level, text),
+            } => self.answer(level, text),
             HostEvent::Notice { level, text, .. } => push_notice(&self.root_buffer, level, text),
             HostEvent::SessionChanged {
                 timeline,
@@ -546,7 +546,7 @@ impl App {
                     .get(session)
                     .map_or("agent", |n| n.agent.as_str());
                 let text = format!("{agent}: {text}");
-                self.toast(level, text);
+                self.answer(level, text);
                 false
             }
             HostEvent::Notice { level, text, .. } => {
@@ -851,18 +851,15 @@ impl App {
         }
     }
 
-    fn toast(&self, level: NoticeLevel, text: String) {
-        if let Some(toasts) = &self.toasts {
-            let kind = match level {
-                NoticeLevel::Info => ToastKind::Info,
-                NoticeLevel::Success => ToastKind::Success,
-                NoticeLevel::Warning => ToastKind::Warning,
-                NoticeLevel::Error => ToastKind::Error,
-            };
-            toast::push_toast(
-                toasts,
-                Toast::with_kind(text, kind, toast::DEFAULT_TOAST_DURATION),
-            );
+    /// Answer something the user asked for. A failure stays in the
+    /// conversation, because the user may need it later, and anything
+    /// else only flashes.
+    fn answer(&self, level: NoticeLevel, text: String) {
+        let mut notifications = lock(&self.notifications);
+        if level == NoticeLevel::Error {
+            notifications.report(level, "kage", text);
+        } else {
+            notifications.flash(level, "kage", text);
         }
     }
 
@@ -950,7 +947,7 @@ impl App {
         .with_grant(&approval.grant)
         .with_diff(self.edit_preview(&approval.tool, &approval.input));
         if let Some(notice) = panel.parse_notice() {
-            self.toast(NoticeLevel::Warning, format!("{}: {notice}", approval.tool));
+            self.answer(NoticeLevel::Warning, format!("{}: {notice}", approval.tool));
         }
         self.approval_panel = Some(panel);
         self.pending_permission = Some(approval);
@@ -1189,11 +1186,7 @@ impl App {
 
 /// Show a non-transient notice as a block in `buffer`.
 fn push_notice(buffer: &SharedBuffer, level: NoticeLevel, text: String) {
-    let kind = match level {
-        NoticeLevel::Error => "kage:error",
-        NoticeLevel::Info | NoticeLevel::Warning | NoticeLevel::Success => "kage:notify",
-    };
-    lock(buffer).push_custom(kind, text, false);
+    lock(buffer).push_custom(crate::notifications::block_kind(level), text, false);
 }
 
 fn push_shell(buffer: &SharedBuffer, command: &str, output: &str, exit_code: Option<i32>) {

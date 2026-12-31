@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use kage_core::protocol::NoticeLevel;
 use kage_core::sync::lock;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -11,9 +12,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr as _;
 
+use crate::notifications::SharedNotifications;
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
 use crate::theme::Theme;
-use crate::toast::{SharedToasts, ToastKind};
 
 /// The `/notifications` modal, showing retained messages newest first.
 ///
@@ -21,7 +22,7 @@ use crate::toast::{SharedToasts, ToastKind};
 /// explicitly mark the retained history reviewed with `r`.
 #[derive(Debug)]
 pub struct NotificationsOverlay {
-    toasts: SharedToasts,
+    notifications: SharedNotifications,
     scroll: usize,
     line_count: usize,
     viewport_rows: u16,
@@ -29,11 +30,11 @@ pub struct NotificationsOverlay {
 }
 
 impl NotificationsOverlay {
-    /// Open a live view of `toasts` without changing its unread state.
+    /// Open a live view of `notifications` without changing its unread state.
     #[must_use]
-    pub fn new(toasts: SharedToasts) -> Self {
+    pub fn new(notifications: SharedNotifications) -> Self {
         Self {
-            toasts,
+            notifications,
             scroll: 0,
             line_count: 0,
             viewport_rows: 1,
@@ -64,15 +65,15 @@ impl NotificationsOverlay {
         let body = Style::default().fg(theme.overlay_fg);
         let muted = Style::default().fg(theme.muted_fg);
         let groups = {
-            let state = lock(&self.toasts);
+            let state = lock(&self.notifications);
             let mut groups = Vec::new();
             for notification in state.history.iter().rev() {
                 let mut rows = Vec::new();
-                let (label, color) = match notification.kind {
-                    ToastKind::Info => ("INFO", theme.focus_color),
-                    ToastKind::Success => ("SUCCESS", theme.success_fg),
-                    ToastKind::Warning => ("WARNING", theme.warning_fg),
-                    ToastKind::Error => ("ERROR", theme.tool_error_fg),
+                let (label, color) = match notification.level {
+                    NoticeLevel::Info => ("INFO", theme.focus_color),
+                    NoticeLevel::Success => ("SUCCESS", theme.success_fg),
+                    NoticeLevel::Warning => ("WARNING", theme.warning_fg),
+                    NoticeLevel::Error => ("ERROR", theme.tool_error_fg),
                 };
                 rows.push(Line::from(vec![
                     Span::styled(
@@ -88,10 +89,10 @@ impl NotificationsOverlay {
                     ),
                     Span::styled(format!(" | x{}", notification.count), muted),
                     Span::styled(
-                        if notification.reviewed {
-                            " | reviewed"
-                        } else {
+                        if notification.unread {
                             " | unreviewed"
+                        } else {
+                            ""
                         },
                         muted,
                     ),
@@ -202,7 +203,7 @@ impl OverlayWidget for NotificationsOverlay {
         Widget::render(crate::opaque::OpaqueClear, area, buf);
         let theme = ctx.theme;
         let (total, unread) = {
-            let state = lock(&self.toasts);
+            let state = lock(&self.notifications);
             (state.history.len(), state.unread_count())
         };
         let block = Block::default()
@@ -269,7 +270,7 @@ impl OverlayWidget for NotificationsOverlay {
                 self.clamp_scroll();
             }
             KeyCode::Char('r') if key.modifiers.is_empty() => {
-                lock(&self.toasts).mark_reviewed();
+                lock(&self.notifications).mark_reviewed();
             }
             _ => {}
         }
@@ -281,7 +282,7 @@ impl OverlayWidget for NotificationsOverlay {
 mod tests {
     use std::time::Instant;
 
-    use crate::toast::{Notification, shared_toasts};
+    use crate::notifications::{Notification, shared_notifications};
 
     use super::*;
 
@@ -289,25 +290,28 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    fn notification(text: &str, kind: ToastKind, source: &str, count: u64) -> Notification {
+    fn notification(text: &str, level: NoticeLevel, source: &str, count: u64) -> Notification {
         let now = Instant::now();
         Notification {
             text: text.to_owned(),
-            kind,
+            level,
             source: source.to_owned(),
             count,
             first_seen: now,
             last_seen: now,
-            reviewed: false,
+            unread: true,
         }
     }
 
     fn overlay(text: &str) -> NotificationsOverlay {
-        let toasts = shared_toasts();
-        lock(&toasts)
-            .history
-            .push_back(notification(text, ToastKind::Error, "configuration", 3));
-        NotificationsOverlay::new(toasts)
+        let notifications = shared_notifications();
+        lock(&notifications).history.push_back(notification(
+            text,
+            NoticeLevel::Error,
+            "configuration",
+            3,
+        ));
+        NotificationsOverlay::new(notifications)
     }
 
     fn paint(overlay: &mut NotificationsOverlay, area: Rect) -> Buffer {
@@ -373,12 +377,16 @@ mod tests {
                 "missing {expected}: {contents}"
             );
         }
-        for (kind, label) in [
-            (ToastKind::Info, "INFO"),
-            (ToastKind::Success, "SUCCESS"),
-            (ToastKind::Warning, "WARNING"),
+        for (level, label) in [
+            (NoticeLevel::Info, "INFO"),
+            (NoticeLevel::Success, "SUCCESS"),
+            (NoticeLevel::Warning, "WARNING"),
         ] {
-            lock(&overlay.toasts).history.back_mut().unwrap().kind = kind;
+            lock(&overlay.notifications)
+                .history
+                .back_mut()
+                .unwrap()
+                .level = level;
             assert!(text(&overlay.lines(80, &Theme::default())).contains(label));
         }
     }
@@ -386,9 +394,9 @@ mod tests {
     #[test]
     fn history_is_live_and_newest_first() {
         let overlay = overlay("older message");
-        lock(&overlay.toasts).history.push_back(notification(
+        lock(&overlay.notifications).history.push_back(notification(
             "newer message",
-            ToastKind::Success,
+            NoticeLevel::Success,
             "plugin",
             1,
         ));
@@ -400,19 +408,19 @@ mod tests {
     fn review_is_explicit_and_preserves_history() {
         let mut overlay = overlay("retained diagnostic");
         paint(&mut overlay, Rect::new(0, 0, 40, 8));
-        assert_eq!(lock(&overlay.toasts).unread_count(), 1);
+        assert_eq!(lock(&overlay.notifications).unread_count(), 1);
         overlay.handle_key(key(KeyCode::Down));
-        assert_eq!(lock(&overlay.toasts).unread_count(), 1);
+        assert_eq!(lock(&overlay.notifications).unread_count(), 1);
         assert_eq!(
             overlay.handle_key(key(KeyCode::Char('r'))),
             OverlayAction::Stay
         );
-        let state = lock(&overlay.toasts);
+        let state = lock(&overlay.notifications);
         assert_eq!(state.unread_count(), 0);
         assert_eq!(state.history.len(), 1);
         assert_eq!(state.history[0].text, "retained diagnostic");
         assert_eq!(state.history[0].count, 3);
-        assert!(state.history[0].reviewed);
+        assert!(!state.history[0].unread);
     }
 
     #[test]
@@ -432,7 +440,7 @@ mod tests {
 
     #[test]
     fn empty_state_and_footer_are_readable() {
-        let mut overlay = NotificationsOverlay::new(shared_toasts());
+        let mut overlay = NotificationsOverlay::new(shared_notifications());
         let buffer = paint(&mut overlay, Rect::new(0, 0, 40, 5));
         assert!(buffer_text(&buffer).contains("No notifications yet."));
         assert!(overlay.footer_hint().contains("r mark all reviewed"));
@@ -468,7 +476,7 @@ mod tests {
         let diagnostic = "left\tright\r\nsecond\rthird\x1bfourth\0tail";
         let source = "plugin\tsource\r\nname\x07";
         let overlay = overlay(diagnostic);
-        lock(&overlay.toasts).history[0].source = source.to_owned();
+        lock(&overlay.notifications).history[0].source = source.to_owned();
         let lines = overlay.lines(120, &Theme::default());
         let rendered: Vec<_> = lines
             .iter()
@@ -478,7 +486,7 @@ mod tests {
         assert_eq!(rendered[1], "left    right");
         assert_eq!(rendered[2], "second");
         assert_eq!(rendered[3], "third\\u{1b}fourth\\u{0}tail");
-        let state = lock(&overlay.toasts);
+        let state = lock(&overlay.notifications);
         assert_eq!(state.history[0].text, diagnostic);
         assert_eq!(state.history[0].source, source);
     }
@@ -503,9 +511,9 @@ mod tests {
         let before = paint(&mut overlay, area);
         let anchor = overlay.row_keys[overlay.scroll];
         for index in 0..3 {
-            lock(&overlay.toasts).history.push_back(notification(
+            lock(&overlay.notifications).history.push_back(notification(
                 &format!("incoming message {index}"),
-                ToastKind::Info,
+                NoticeLevel::Info,
                 "plugin",
                 1,
             ));
@@ -515,9 +523,9 @@ mod tests {
         }
         overlay.handle_key(key(KeyCode::Home));
         paint(&mut overlay, area);
-        lock(&overlay.toasts).history.push_back(notification(
+        lock(&overlay.notifications).history.push_back(notification(
             "newest message",
-            ToastKind::Info,
+            NoticeLevel::Info,
             "plugin",
             1,
         ));
@@ -533,9 +541,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let mut overlay = overlay(&diagnostic);
-        lock(&overlay.toasts).history.push_back(notification(
+        lock(&overlay.notifications).history.push_back(notification(
             "more recent message",
-            ToastKind::Info,
+            NoticeLevel::Info,
             "plugin",
             1,
         ));
@@ -545,7 +553,7 @@ mod tests {
         let before = paint(&mut overlay, area);
         let anchor = overlay.row_keys[overlay.scroll];
         {
-            let mut state = lock(&overlay.toasts);
+            let mut state = lock(&overlay.notifications);
             let mut repeated = state.history.pop_front().unwrap();
             repeated.count += 1;
             repeated.last_seen = Instant::now();
@@ -573,7 +581,7 @@ mod tests {
             assert!(overlay.scroll < overlay.line_count);
             assert_eq!(overlay.row_keys.len(), overlay.line_count);
         }
-        lock(&overlay.toasts).history.clear();
+        lock(&overlay.notifications).history.clear();
         let empty = paint(&mut overlay, Rect::new(0, 0, 40, 8));
         assert_eq!(overlay.scroll, 0);
         assert!(buffer_text(&empty).contains("No notifications yet."));
@@ -589,7 +597,7 @@ mod tests {
         let mut release = key(KeyCode::Char('r'));
         release.kind = KeyEventKind::Release;
         assert_eq!(overlay.handle_key(release), OverlayAction::Stay);
-        assert_eq!(lock(&overlay.toasts).unread_count(), 1);
+        assert_eq!(lock(&overlay.notifications).unread_count(), 1);
         for code in [KeyCode::Esc, KeyCode::Char('q')] {
             assert_eq!(overlay.handle_key(key(code)), OverlayAction::Close);
         }

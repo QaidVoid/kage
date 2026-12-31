@@ -2087,22 +2087,22 @@ mod tests {
                 "permissions.extra_dirs = [\"/srv\"]\n",
             )
             .unwrap();
-            let toasts = kage_tui::toast::shared_toasts();
-            let sink = kage_tui::hostlog::notification_host_log(toasts.clone());
+            let notes = kage_tui::shared_notifications();
+            let sink = kage_tui::hostlog::notification_host_log(notes.clone());
             let loaded = load_skills_with_log(&project, None, &sink);
             assert_eq!(loaded.len(), 1);
             assert_eq!(loaded[0].name, "valid");
             crate::trust::warn_if_untrusted_with_log(&project, &sink);
-            let notifications = kage_core::sync::lock(&toasts);
+            let notifications = kage_core::sync::lock(&notes);
             assert_eq!(notifications.history.len(), 2);
             assert_eq!(
-                notifications.history[0].kind,
-                kage_tui::toast::ToastKind::Error
+                notifications.history[0].level,
+                kage_core::protocol::NoticeLevel::Error
             );
             assert!(notifications.history[0].text.contains("skill load error:"));
             assert_eq!(
-                notifications.history[1].kind,
-                kage_tui::toast::ToastKind::Warning
+                notifications.history[1].level,
+                kage_core::protocol::NoticeLevel::Warning
             );
             assert!(
                 notifications.history[1]

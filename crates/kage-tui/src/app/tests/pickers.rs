@@ -553,7 +553,6 @@ fn the_session_action_menu_disables_open_in_new_agent() {
     let buffer = shared_buffer();
     let (tx, rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
-    app.set_toasts(crate::toast::shared_toasts());
     app.set_session_lister(Box::new(|_| vec![PickItem::simple("here")]));
     app.open_session_picker(false);
 
@@ -583,9 +582,7 @@ fn the_session_action_menu_disables_open_in_new_agent() {
         "a disabled action sends no request"
     );
     assert!(
-        app.live_toasts()
-            .iter()
-            .all(|toast| !toast.text.contains("not available here")),
+        !flash_text(&app).contains("not available here"),
         "a disabled action shows no unavailable notice"
     );
 
@@ -893,7 +890,6 @@ fn the_jump_action_menu_copies_the_block_text() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
-    app.set_toasts(crate::toast::shared_toasts());
     {
         let mut buf = app.buffer.lock().unwrap();
         buf.push_user("hello");
@@ -912,13 +908,10 @@ fn model_picker_with_no_models_explains_how_to_connect() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer, tx);
-    app.set_toasts(crate::toast::shared_toasts());
     let _ = app.apply(InputAction::OpenModelPicker);
     assert!(!app.ivy_open());
     assert!(
-        app.live_toasts()
-            .iter()
-            .any(|t| t.text.contains("Run /login")),
+        flash_text(&app).contains("Run /login"),
         "empty model list must explain itself"
     );
 }
@@ -1039,7 +1032,6 @@ fn reopening_the_model_picker_selects_the_active_model() {
 #[test]
 fn a_model_refresh_without_a_match_selects_the_first_row() {
     let mut app = defaults_app();
-    app.set_toasts(crate::toast::shared_toasts());
     let (tx, rx) = mpsc::channel();
     app.set_model_choices_source(rx);
     app.set_status_model(Arc::new(Mutex::new("fake/default".into())));

@@ -328,7 +328,7 @@ highlighted row before it sends.
 
 The `:` line keeps the line open on an invalid command and shows an
 inline error next to it. A `/` draft on the prompt restores the draft
-and shows the reason as a toast. Examples:
+and shows the reason above the prompt. Examples:
 
 - `/mouse maybe` shows ``argument `state` must be one of: on, off, toggle (got `maybe`)``
 - `/theme set` shows ``missing required argument `name` ``, adds a

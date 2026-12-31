@@ -407,8 +407,8 @@ mod tests {
             );
             std::fs::create_dir_all(root.join("config/kage")).unwrap();
             std::fs::write(root.join("config/kage/kage.config.stav"), "[invalid").unwrap();
-            let toasts = kage_tui::toast::shared_toasts();
-            let sink = kage_tui::hostlog::notification_host_log(toasts.clone());
+            let notes = kage_tui::shared_notifications();
+            let sink = kage_tui::hostlog::notification_host_log(notes.clone());
             let mut config = super::configured_or_none(&root, &sink);
             assert!(config.servers.is_empty());
             config.servers.insert("both".into(), stdio("configured"));
@@ -418,14 +418,14 @@ mod tests {
                 &sink,
             );
             assert!(super::sampling_handler(&root, &Environment::inherit(), &sink).is_none());
-            let notifications = kage_core::sync::lock(&toasts);
+            let notifications = kage_core::sync::lock(&notes);
             let logs = &notifications.history;
             assert_eq!(logs.len(), 3, "{logs:?}");
-            assert_eq!(logs[0].kind, kage_tui::toast::ToastKind::Warning);
+            assert_eq!(logs[0].level, kage_core::protocol::NoticeLevel::Warning);
             assert!(logs[0].text.starts_with("mcp:"));
-            assert_eq!(logs[1].kind, kage_tui::toast::ToastKind::Warning);
+            assert_eq!(logs[1].level, kage_core::protocol::NoticeLevel::Warning);
             assert!(logs[1].text.starts_with("mcp `both`:"));
-            assert_eq!(logs[2].kind, kage_tui::toast::ToastKind::Error);
+            assert_eq!(logs[2].level, kage_core::protocol::NoticeLevel::Error);
             assert!(logs[2].text.starts_with("mcp sampling:"));
             Ok(())
         });

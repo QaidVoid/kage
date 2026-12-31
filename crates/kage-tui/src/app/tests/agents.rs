@@ -3135,7 +3135,6 @@ fn read_only_cmdline_attach_does_not_touch_the_hidden_draft() {
 #[test]
 fn read_only_ctrl_v_does_not_queue_a_clipboard_attach() {
     let (mut app, _rx, events, child) = focused_app();
-    app.set_toasts(crate::toast::shared_toasts());
     send_to(
         &mut app,
         &events,
@@ -3151,12 +3150,12 @@ fn read_only_ctrl_v_does_not_queue_a_clipboard_attach() {
         0,
         "a read-only view must not queue an image for the hidden draft"
     );
-    let toasts = app.live_toasts();
+    let flash = flash_text(&app);
+    assert!(flash.contains("cannot take an image"), "{flash:?}");
+    let rows = rendered(&mut app, 80, 18);
     assert!(
-        toasts
-            .iter()
-            .any(|t| t.kind == ToastKind::Info && t.text.contains("cannot take an image")),
-        "{toasts:?}"
+        rows.iter().any(|row| row.contains("cannot take an image")),
+        "a view without an input still shows it: {rows:?}"
     );
 }
 

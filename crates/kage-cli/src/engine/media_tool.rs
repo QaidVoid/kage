@@ -612,15 +612,15 @@ mod tests {
                  tools.generate_music.model = \"\"\n",
         )
         .unwrap();
-        let toasts = kage_tui::toast::shared_toasts();
-        let sink = kage_tui::hostlog::notification_host_log(toasts.clone());
+        let notes = kage_tui::shared_notifications();
+        let sink = kage_tui::hostlog::notification_host_log(notes.clone());
         let tools = kage_tools::builtin_registry().with_media_tools_log(&config, &sink);
-        let notifications = lock(&toasts);
+        let notifications = lock(&notes);
         assert_eq!(notifications.history.len(), 4);
         for name in crate::engine::MEDIA_TOOLS {
             assert!(tools.get(name).is_none());
             assert!(notifications.history.iter().any(|notification| {
-                notification.kind == kage_tui::toast::ToastKind::Warning
+                notification.level == kage_core::protocol::NoticeLevel::Warning
                     && notification.text.starts_with(&format!("tools.{name}"))
             }));
         }

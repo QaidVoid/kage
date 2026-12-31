@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn a_keybinding_that_does_not_apply_is_logged() {
-        let toasts = kage_tui::toast::shared_toasts();
+        let notes = kage_tui::shared_notifications();
         let mut keys = KeybindingsConfig::default();
         keys.bindings
             .insert("<C-g>".to_owned(), "action:no_such_action".to_owned());
@@ -450,8 +450,8 @@ mod tests {
             None,
             Vec::new(),
             Vec::new(),
-            kage_tui::hostlog::notification_host_log(toasts.clone()),
+            kage_tui::hostlog::notification_host_log(notes.clone()),
         );
-        assert!(!lock(&toasts).history.is_empty());
+        assert!(!lock(&notes).history.is_empty());
     }
 }

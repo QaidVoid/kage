@@ -97,7 +97,7 @@ Everything else a user can see or change stays outside the catalog.
 | Saved logins and keys                                           | Held by the protected credential store                                   |
 | Order of the terminal UI regions                                | Fixed, with no native registry                                           |
 | Overlays                                                        | Fixed, with no native registry                                           |
-| Toasts and the notification history                             | Fixed, with no native registry. The toast position is a setting          |
+| Notifications and their history                                 | Fixed, with no native registry                                           |
 | Diff view                                                       | Fixed, with no native registry. Its colors come from the theme           |
 | Editor grammar, quit and cancel keys, approval and overlay keys | Fixed, with no native registry                                           |
 | Desktop and web shortcuts and layout                            | Fixed, with no native registry                                           |

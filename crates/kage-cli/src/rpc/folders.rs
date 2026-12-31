@@ -224,8 +224,8 @@ mod tests {
         std::fs::create_dir(dir.path().join("good")).unwrap();
         let raw = OsStr::from_bytes(b"\xffnot-utf8");
         std::fs::create_dir(dir.path().join(raw)).unwrap();
-        let toasts = kage_tui::toast::shared_toasts();
-        let sink = kage_tui::hostlog::notification_host_log(toasts.clone());
+        let notes = kage_tui::shared_notifications();
+        let sink = kage_tui::hostlog::notification_host_log(notes.clone());
         let listed = folders(
             &FoldersRequest {
                 path: Some(dir.path().display().to_string()),
@@ -236,11 +236,11 @@ mod tests {
         assert_eq!(listed.folders, ["good"]);
         assert_eq!(listed.skipped, 1);
         assert!(!listed.truncated);
-        let notifications = kage_core::sync::lock(&toasts);
+        let notifications = kage_core::sync::lock(&notes);
         assert_eq!(notifications.history.len(), 1);
         assert_eq!(
-            notifications.history[0].kind,
-            kage_tui::toast::ToastKind::Warning
+            notifications.history[0].level,
+            kage_core::protocol::NoticeLevel::Warning
         );
         assert!(
             notifications.history[0]

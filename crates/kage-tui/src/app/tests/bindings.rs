@@ -806,63 +806,6 @@ fn help_rows_come_from_the_live_keymap() {
 }
 
 #[test]
-fn toast_position_changes_move_the_live_card_to_each_corner() {
-    use crate::view::toast::ToastPosition;
-    let (mut app, _rx, _events) = app_with_events();
-    lock(&app.buffer).push_user("conversation");
-    let store = kage_plugin::SharedOptions::default();
-    let runtime = kage_plugin::PluginRuntime::builder()
-        .options(store.clone())
-        .build();
-    app.set_options(store, None);
-    app.notify("live positioned card");
-    let _rows = rendered(&mut app, 100, 24);
-    let id = app.toast_hit.unwrap().toast_id;
-    assert_eq!(app.toast_position, ToastPosition::BottomRight);
-    for (name, expected) in [
-        ("top-left", ToastPosition::TopLeft),
-        ("top-right", ToastPosition::TopRight),
-        ("bottom-left", ToastPosition::BottomLeft),
-        ("bottom-right", ToastPosition::BottomRight),
-    ] {
-        let before = app.toast_hit.unwrap();
-        runtime
-            .set_option("toast_position", OptionValue::Str(name.into()))
-            .unwrap();
-        assert_eq!(
-            app.toast_hit,
-            Some(before),
-            "changes wait for the next tick"
-        );
-        assert!(app.apply_option_changes());
-        let rows = rendered(&mut app, 100, 24);
-        assert!(
-            rows.iter().any(|row| row.contains("live positioned card")),
-            "{rows:?}"
-        );
-        assert_eq!(app.toast_position, expected);
-        let hit = app.toast_hit.unwrap();
-        assert_eq!(hit.toast_id, id);
-        let buffer = lock(&app.buffer);
-        if name.ends_with("left") {
-            assert_eq!(hit.area.x, buffer.last_area_x() + 2, "{name}");
-        } else {
-            assert_eq!(hit.area.right(), 98, "{name}");
-        }
-        if name.starts_with("top") {
-            assert_eq!(hit.area.y, buffer.last_area_y() + 1, "{name}");
-        } else {
-            assert_eq!(
-                hit.area.bottom(),
-                buffer.last_area_y() + buffer.last_area_height() - 1,
-                "{name}"
-            );
-        }
-    }
-    assert_eq!(app.live_toasts().len(), 1);
-}
-
-#[test]
 fn a_pending_prefix_lists_its_next_keys_and_waits_for_one() {
     use kage_core::keymap::Mode;
 

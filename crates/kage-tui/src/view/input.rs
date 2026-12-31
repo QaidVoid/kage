@@ -1,6 +1,8 @@
 //! Input area rendering.
 
 use super::*;
+use crate::notifications::Flash;
+use kage_core::protocol::NoticeLevel;
 
 use ratatui::widgets::{Block, BorderType, Borders};
 use unicode_segmentation::UnicodeSegmentation;
@@ -27,6 +29,8 @@ const INPUT_PLACEHOLDER_SHELL: &str = "Run a shell command (backspace leaves she
 const RULE: &str = "\u{2500}";
 /// Rule cells kept outside a title on either end of a rule.
 const RULE_LEAD: usize = 2;
+/// Cells of the widest mark in front of a flash.
+const FLASH_MARK_WIDTH: usize = 2;
 
 /// Pending prompts listed above the top rule before the rest fold
 /// into a `+N more` row.
@@ -633,7 +637,13 @@ fn paint_rules(
     } else {
         rule.add_modifier(Modifier::BOLD)
     };
-    let (left, right) = super::slot::pill_titles(sources, rule, strong);
+    let (mut left, mut right) = super::slot::pill_titles(sources, rule, strong);
+    if let Some(flash) = sources.status.flash {
+        right = flash_spans(flash);
+        if titled_width(&left) + titled_width(&right) > usize::from(area.width) {
+            left.clear();
+        }
+    }
     let top = Rect::new(area.x, area.y, area.width, 1);
     frame.render_widget(
         Paragraph::new(rule_line(area.width, left, right, rule)),
@@ -657,6 +667,46 @@ fn paint_rules(
     );
 }
 
+/// Whether the input's top rule can show all of `text` at terminal
+/// `width`. Text of several lines or with control characters never fits.
+#[must_use]
+pub(crate) fn flash_fits(text: &str, width: u16) -> bool {
+    !text.contains(char::is_control)
+        && RULE_LEAD + 2 + FLASH_MARK_WIDTH + text.width() <= usize::from(width)
+}
+
+/// Paint `flash` over `area`, for a screen without an input.
+pub(super) fn render_flash_row(frame: &mut Frame, area: Rect, flash: &Flash) {
+    let mut spans = vec![Span::raw("  ")];
+    spans.extend(flash_spans(flash));
+    frame.render_widget(crate::opaque::OpaqueClear, area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn flash_spans(flash: &Flash) -> Vec<Span<'static>> {
+    let theme = crate::theme::current();
+    let (mark, color) = match flash.level {
+        NoticeLevel::Info => ("", theme.assistant_fg),
+        NoticeLevel::Success => ("\u{2713} ", theme.success_fg),
+        NoticeLevel::Warning => ("! ", theme.warning_fg),
+        NoticeLevel::Error => ("\u{2717} ", theme.tool_error_fg),
+    };
+    vec![Span::styled(
+        format!("{mark}{}", flash.text),
+        Style::default().fg(color),
+    )]
+}
+
+/// The cells `spans` take in a rule row, with the rule and the spaces
+/// around them.
+fn titled_width(spans: &[Span<'static>]) -> usize {
+    if spans.is_empty() {
+        0
+    } else {
+        RULE_LEAD + 2 + spans.iter().map(Span::width).sum::<usize>()
+    }
+}
+
 /// One rule row `width` cells wide: `left` after two rule cells and
 /// `right` before the last two, each padded by a space, with rule
 /// cells between. `right` is dropped when both do not fit.
@@ -666,16 +716,9 @@ fn rule_line(
     mut right: Vec<Span<'static>>,
     rule: Style,
 ) -> Line<'static> {
-    let titled = |spans: &[Span<'static>]| {
-        if spans.is_empty() {
-            0
-        } else {
-            RULE_LEAD + 2 + spans.iter().map(Span::width).sum::<usize>()
-        }
-    };
     let width = usize::from(width);
-    let left_width = titled(&left);
-    let mut right_width = titled(&right);
+    let left_width = titled_width(&left);
+    let mut right_width = titled_width(&right);
     if left_width + right_width > width {
         right.clear();
         right_width = 0;

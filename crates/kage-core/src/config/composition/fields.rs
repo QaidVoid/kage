@@ -234,7 +234,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | (
             "ui",
             "theme" | "theme_dark" | "theme_light" | "editor" | "thinking_level"
-            | "transcript_on_exit" | "toast_position",
+            | "transcript_on_exit",
         )
         | ("plugins", "dir" | "registry")
         | ("keybindings", "leader")

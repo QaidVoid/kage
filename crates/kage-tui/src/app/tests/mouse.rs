@@ -268,20 +268,17 @@ fn clicking_a_folded_header_unfolds_it_in_place() {
 }
 
 #[test]
-fn a_drag_release_toasts_the_copied_characters() {
+fn a_drag_release_reports_the_copied_characters() {
     let (mut app, buffer, mut terminal) = drag_fixture();
-    app.set_toasts(crate::toast::shared_toasts());
     let area_y = buffer.lock().unwrap().last_area_y();
     app.mouse_drag(area_y, 30);
     app.render_into(&mut terminal).unwrap();
     app.mouse_up(area_y);
     assert!(app.screen_selection.is_none());
-    let toasts = app.live_toasts();
+    let flash = flash_text(&app);
     assert!(
-        toasts
-            .iter()
-            .any(|t| t.text.starts_with("copied ") && t.text.ends_with(" characters")),
-        "{toasts:?}"
+        flash.starts_with("copied ") && flash.ends_with(" characters"),
+        "{flash:?}"
     );
 }
 
@@ -292,7 +289,6 @@ fn a_drag_released_over_the_picker_band_still_copies() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();
     let mut app = app_with_defaults(buffer.clone(), tx);
-    app.set_toasts(crate::toast::shared_toasts());
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "x").unwrap();
     app.set_workdir(dir.path().to_path_buf());
@@ -329,13 +325,8 @@ fn a_drag_released_over_the_picker_band_still_copies() {
     app.render_into(&mut terminal).unwrap();
     app.handle_mouse_event(release);
     assert!(app.screen_selection.is_none(), "the selection was taken");
-    assert!(
-        app.live_toasts()
-            .iter()
-            .any(|t| t.text.starts_with("copied ")),
-        "{:?}",
-        app.live_toasts()
-    );
+    let flash = flash_text(&app);
+    assert!(flash.starts_with("copied "), "{flash:?}");
 }
 
 #[test]

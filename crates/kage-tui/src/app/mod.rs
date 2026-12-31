@@ -17,7 +17,7 @@ pub(crate) use kage_core::options::{OptionSource, OptionValue};
 pub(crate) use kage_core::sync::lock;
 pub(crate) use ratatui::crossterm::event::{Event, KeyEventKind, MouseEventKind};
 
-pub(crate) use crate::toast::{self, SharedToasts, Toast, ToastKind};
+pub(crate) use crate::notifications::SharedNotifications;
 
 pub(crate) use kage_core::keymap::{Lookup, Rhs};
 
@@ -183,7 +183,7 @@ pub enum RunRequest {
     /// Plugin-initiated fork. `at` is an entry-id prefix or an empty
     /// string for "latest entry". The worker copies the current
     /// session up through that entry into a fresh session file and
-    /// surfaces its id as a toast. The live session is left untouched:
+    /// reports its id. The live session is left untouched:
     /// the fork is an independent snapshot, not a reseat.
     ForkSession {
         /// Entry-id prefix the fork should stop at, or empty for the
@@ -293,7 +293,7 @@ pub enum RunRequest {
     ForkSessionFile(std::path::PathBuf),
     /// Delete the session file at the given path. The worker refuses
     /// to delete the session that is currently active and surfaces a
-    /// toast rather than orphaning the live writer. Issued by the
+    /// notice rather than orphaning the live writer. Issued by the
     /// `:tree` browser's `d`.
     DeleteSession(std::path::PathBuf),
     /// Plugin-initiated reseat from the `session_write` capability.
@@ -464,7 +464,7 @@ pub(crate) type LoginRunner = std::sync::Arc<dyn Fn(Option<&str>) -> bool + Send
 /// The error says why the login failed and never carries a secret.
 pub(crate) type McpLoginRunner = std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
-pub use kage_core::protocol::PermissionDecision;
+pub use kage_core::protocol::{NoticeLevel, PermissionDecision};
 
 /// In-flight dialog bookkeeping: the reply channel plus how to turn an
 /// [`OverlayAction`] outcome into the answer. One variant per dialog
@@ -951,17 +951,10 @@ pub struct App {
     /// the working row read it. Updated by the host worker thread
     /// after every turn.
     session_usage: Option<crate::usage::SharedSessionUsage>,
-    /// Session-local notification history and transient acknowledgements,
-    /// shared with runtime sinks and retained across conversation switches.
-    toasts: Option<SharedToasts>,
-    /// Corner used for transient notification cards.
-    toast_position: crate::view::toast::ToastPosition,
-    /// Last painted card geometry and stable acknowledgement identity.
-    toast_hit: Option<crate::view::toast::ToastHit>,
-    /// Last pointer location, used to pause the card under it.
-    toast_pointer: Option<ratatui::layout::Position>,
-    /// Card that received the press of a pending dismissal gesture.
-    toast_mouse_down: Option<u64>,
+    /// The flash, the lines waiting for the conversation and the history
+    /// of both, shared with runtime sinks and retained across
+    /// conversation switches.
+    notifications: SharedNotifications,
     /// Channel the worker pushes blocking [`PluginDialog`] requests
     /// onto. Drained between event polls; while a
     /// dialog is open the worker thread is parked awaiting the answer.

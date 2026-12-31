@@ -5,7 +5,8 @@
 //! raw `[kage:...]` label: informational kinds (help, notify, retry,
 //! theme, image, plugin, mcp, log) render as quiet muted lines, usage
 //! as a styled panel, errors as a U+2717 line in the error color, shell output under its
-//! `$ command` header, and a truncated reply as a warning line.
+//! `$ command` header, a warning behind a `!` in the warning color, and
+//! a truncated reply as a warning line.
 //! Unknown kinds - plugin blocks without a registered renderer - keep
 //! the `[kind]` header, which is the useful debugging view for plugin
 //! authors.
@@ -27,6 +28,8 @@ enum Chrome {
     Quiet,
     /// The message after a U+2717 glyph, in the error color.
     Error,
+    /// The message after a `!`, in the warning color.
+    Alert,
     /// A `$ command` header in the tool style above the output.
     Shell,
     /// One line in the warning color.
@@ -44,10 +47,22 @@ fn chrome_for(kind: &str) -> Chrome {
         | "kage:plugin" | "kage:mcp" | "kage:log" | "kage:mail" | "kage:mode" => Chrome::Quiet,
         "kage:agent" => Chrome::Report,
         "kage:error" => Chrome::Error,
+        "kage:warning" => Chrome::Alert,
         "kage:shell" => Chrome::Shell,
         "kage:truncated" => Chrome::Warning,
         _ => Chrome::Raw,
     }
+}
+
+/// The lines of `body` in `style`, the first one behind a bold `mark`.
+fn marked_lines(body: &str, mark: &'static str, style: Style) -> Vec<Line<'static>> {
+    let mut out = plain_lines(body, style);
+    if let Some(first) = out.first_mut() {
+        first
+            .spans
+            .insert(0, Span::styled(mark, style.add_modifier(Modifier::BOLD)));
+    }
+    out
 }
 
 /// Renders a [`Block::Custom`] using the default header+body layout.
@@ -90,17 +105,8 @@ impl CustomBlockWidget {
         let out = match chrome_for(&self.kind) {
             Chrome::Quiet => plain_lines(self.body(), fg(current().muted_fg)),
             Chrome::Warning => plain_lines(self.body(), fg(current().warning_fg)),
-            Chrome::Error => {
-                let style = fg(current().tool_error_fg);
-                let mut out = plain_lines(self.body(), style);
-                if let Some(first) = out.first_mut() {
-                    first.spans.insert(
-                        0,
-                        Span::styled("\u{2717} ", style.add_modifier(Modifier::BOLD)),
-                    );
-                }
-                out
-            }
+            Chrome::Error => marked_lines(self.body(), "\u{2717} ", fg(current().tool_error_fg)),
+            Chrome::Alert => marked_lines(self.body(), "! ", fg(current().warning_fg)),
             Chrome::Report => report_lines(&self.text, self.folded),
             Chrome::Shell => {
                 let mut lines = self.text.lines();

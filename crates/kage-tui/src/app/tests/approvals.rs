@@ -459,9 +459,8 @@ fn answering_moves_the_row_from_waiting_to_approved() {
 }
 
 #[test]
-fn an_unparseable_question_request_falls_back_and_toasts_a_warning() {
+fn an_unparseable_question_request_falls_back_with_a_warning() {
     let (mut app, _rx, events) = app_with_events();
-    app.set_toasts(crate::toast::shared_toasts());
     feed(
         &mut app,
         &events,
@@ -480,13 +479,8 @@ fn an_unparseable_question_request_falls_back_and_toasts_a_warning() {
     let panel = app.approval_panel.as_ref().expect("panel opens");
     assert!(panel.parse_notice().is_some());
     assert!(panel.hint().starts_with("y/s/a/n/t or 1-5"), "plain panel");
-    let toasts = app.live_toasts();
-    assert!(
-        toasts
-            .iter()
-            .any(|t| t.kind == ToastKind::Warning && t.text.contains("did not parse")),
-        "{toasts:?}"
-    );
+    let flash = flash_text(&app);
+    assert!(flash.contains("did not parse"), "{flash:?}");
 }
 
 #[test]

@@ -82,7 +82,7 @@ impl App {
     }
 
     /// Apply one live option value. Options without a live effect
-    /// return `false`. `announce` toasts a theme switch, which the
+    /// return `false`. `announce` reports a theme switch, which the
     /// palette picks up from the highlight table.
     pub(crate) fn apply_option(&mut self, name: &str, value: &OptionValue, announce: bool) -> bool {
         match (name, value) {
@@ -93,14 +93,6 @@ impl App {
             }
             ("mouse", OptionValue::Bool(on)) => {
                 self.pending_mouse_capture = Some(*on);
-                if !on {
-                    self.toast_pointer = None;
-                    self.sync_toast_hover();
-                }
-            }
-            ("toast_position", OptionValue::Str(position)) => {
-                self.toast_position =
-                    crate::view::toast::ToastPosition::parse(position).unwrap_or_default();
             }
             ("editor", OptionValue::Str(editor)) => self.input.set_modeless(editor == "modeless"),
             ("timeoutlen", OptionValue::Int(ms)) => {
@@ -153,7 +145,7 @@ impl App {
     /// Drain completed async clipboard attaches. A completion for a
     /// draft that is no longer live is dropped, so a delayed read never
     /// fills another view or a replaced session. Success attaches the
-    /// image and toasts; failure pushes the real reason inline so a
+    /// image and says so; failure pushes the real reason inline so a
     /// setup that does not work is diagnosable, never a silent no-op.
     /// A read that lands after its agent finished is dropped: the
     /// draft is hidden and the agent takes no image.
@@ -274,36 +266,26 @@ impl App {
                 .lacks(kage_core::Modality::Image)
                 .then(|| usage.model.clone())
         });
-        let (text, kind) = match text_only {
+        let (text, level) = match text_only {
             Some(model) => (
                 format!("{model} does not accept images; it will not be sent"),
-                ToastKind::Warning,
+                NoticeLevel::Warning,
             ),
-            None => (format!("attached {note}"), ToastKind::Info),
+            None => (format!("attached {note}"), NoticeLevel::Info),
         };
-        if let Some(toasts) = &self.toasts {
-            toast::push_toast(
-                toasts,
-                Toast::with_kind(text, kind, toast::DEFAULT_TOAST_DURATION),
-            );
-        }
+        lock(&self.notifications).flash(level, "kage", text);
     }
 
     /// Show the answer to a command the user ran, such as the current
-    /// theme or an empty list, as a notice in the conversation. A toast
+    /// theme or an empty list, as a notice in the conversation. A flash
     /// confirms a change instead.
     pub(crate) fn push_info(&mut self, msg: impl Into<String>) {
         lock(&self.buffer).push_custom("kage:help", msg, false);
     }
 
+    /// Confirm what the user just did in the prompt's rule.
     pub(crate) fn notify(&mut self, msg: impl Into<String>) {
-        let Some(toasts) = &self.toasts else {
-            return;
-        };
-        toast::push_toast(
-            toasts,
-            Toast::with_kind(msg, ToastKind::Info, toast::DEFAULT_TOAST_DURATION),
-        );
+        lock(&self.notifications).flash(NoticeLevel::Info, "kage", msg);
     }
 
     /// Say why an image attach was dropped: the focused agent has
@@ -849,11 +831,9 @@ impl App {
 
     /// Review retained notifications without changing the prompt or conversation.
     pub(crate) fn open_notifications(&mut self) {
-        if let Some(notifications) = &self.toasts {
-            self.notifications_overlay = Some(crate::overlay::NotificationsOverlay::new(
-                notifications.clone(),
-            ));
-        }
+        self.notifications_overlay = Some(crate::overlay::NotificationsOverlay::new(
+            self.notifications.clone(),
+        ));
     }
 
     /// Route history navigation and review actions without reaching the editor.

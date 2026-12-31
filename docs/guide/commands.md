@@ -13,15 +13,15 @@ the selection, `tab` or `enter` accepts the highlighted one, and with
 the popup closed `enter` runs the line. A submitted command is kept
 in the prompt history, so `up` recalls it like any other draft.
 
-Invalid input on submit restores the draft and shows the reason in a
-toast. For example, `/quut` shows `unknown command: quut (did you
+Invalid input on submit restores the draft and shows the reason above
+the prompt. For example, `/quut` shows `unknown command: quut (did you
 mean /quit?)`.
 
 Commands that answer with text, such as `/theme list`,
 `/permission` without a mode, `/keybindings` and `/events`, write it
-into the conversation as a block. Operational feedback and local errors
-use toasts instead. Failures that explain a turn or tool
-result remain in the conversation.
+into the conversation as a block. Short answers, such as a confirmed
+change, show above the prompt for a moment. See
+[notifications](#notifications).
 
 ::: tip vim mode
 With `editor = "vim"`, the same commands are also available from the
@@ -78,34 +78,26 @@ The table lists every built-in command.
 | `/noh`                    | Clear search highlighting                       |
 | `/events`                 | List the events plugins can hook                |
 | `/cancel`                 | Cancel the current turn                         |
-| `/reload`                 | Read plugins, providers and themes again now. A toast reports the result. Full diagnostics remain in `/notifications`. |
+| `/reload`                 | Read plugins, providers and themes again now. The rule above the prompt reports the result, and problems become lines in the conversation. |
 | `/quit` / `/q`            | Exit the TUI                                    |
 
 ## notifications
 
-Action feedback and runtime diagnostics appear as compact floating
-cards with a thin rounded outline, a small severity marker, and wrapped
-text. Cards stay inside the conversation viewport, clear of the prompt,
-activity row, and footer, without changing the conversation layout.
-Long messages have a short preview with a `/notifications` hint for the
-full text. Trace and debug logs enter history without interrupting you.
+kage answers what you just did, such as a copy or a theme change, for
+five seconds in the rule above the prompt. Nothing moves and nothing is
+covered. A message that does not fit there in full goes into the
+conversation instead.
 
-One card is shown at a time. New arrivals wait in order instead of replacing
-the current card, and a small pending count indicates waiting notices. Each
-card gets five seconds when it reaches the front, so waiting does not consume
-its display time. The burst queue is bounded, and overflow remains in history.
-With mouse capture enabled, hovering pauses the current card and clicking it
-dismisses it, moving to the next waiting notice. Dismissal does not mark a
-warning reviewed. Unreviewed warnings and errors leave a compact footer badge,
-such as `ask when needed · 2 alerts`, even after their cards expire or are dismissed.
-The badge follows permission mode, separated from it by a muted divider, and
-disappears when all retained issues are reviewed. It shares an existing footer
-row without taking space from the conversation. Cards yield to open menus,
-dialogs, and completion lists.
+What you may want to find later is a line in the conversation: a request
+that failed, a warning, and what plugins and background work report.
+Warnings start with `!` and errors with `✗`. These lines wait until a
+streaming reply is complete, and they are not part of what the model
+sees or of the saved session. Trace, debug and routine logs only enter
+the history.
 
-The default position is bottom-right. Set `ui.toast_position` in
-`kage.config.stav` to `"bottom-right"`, `"bottom-left"`, `"top-right"`, or
-`"top-left"`. You can also change it live in `/settings`.
+Warnings and errors from plugins and background work, and requests that
+failed, also leave a compact footer badge, such as
+`ask when needed · 2 alerts`, until you mark them reviewed.
 
 `/notifications` opens the full wrapped messages, newest first, including
 source, severity, repeat count, and review status. Use `up` / `down` or
@@ -118,8 +110,8 @@ History keeps the latest 100 message groups in memory for this TUI run,
 across conversation switches and reloads. It is not saved with the
 conversation. Identical messages from the same source and severity merge
 within five seconds. Unreviewed warnings and errors continue merging
-until reviewed, without extending the card lifetime or repeatedly
-interrupting. A warning that occurs again after review can alert again.
+until reviewed, and a repeat from the background adds no line to the
+conversation. One that occurs again after review adds a line again.
 
 ## native and external sessions
 

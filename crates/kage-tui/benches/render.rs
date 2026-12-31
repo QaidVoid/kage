@@ -106,7 +106,7 @@ fn draw(terminal: &mut Terminal<TestBackend>, buffer: &mut Buffer) {
                     ..Heights::default()
                 },
             );
-            let _ = view::render(
+            view::render(
                 frame,
                 regions,
                 buffer,
@@ -116,7 +116,6 @@ fn draw(terminal: &mut Terminal<TestBackend>, buffer: &mut Buffer) {
                 None,
                 &mut captured,
                 None,
-                &[],
                 None,
             );
         })

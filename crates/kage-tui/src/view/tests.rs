@@ -296,7 +296,7 @@ fn paint_frame(
                 heights.ivy = crate::layout::clamp_ivy_height(frame.area(), heights);
             }
             let regions = crate::layout::split(frame.area(), heights);
-            let _ = render(
+            render(
                 frame,
                 regions,
                 buffer,
@@ -306,7 +306,6 @@ fn paint_frame(
                 None,
                 &mut captured,
                 usage,
-                &[],
                 None,
             );
         })
@@ -1213,48 +1212,6 @@ fn footer_alerts_preserve_custom_right_fields_and_their_fit_decisions() {
 }
 
 #[test]
-fn footer_alerts_are_independent_of_the_current_toast() {
-    let toast = crate::toast::Toast::info("Saved successfully");
-    for count in [0, 2] {
-        for live in [false, true] {
-            let status = StatusCtx {
-                unread_notifications: count,
-                slots: footer_with_rows(vec![kage_plugin::SlotSpec::default()]),
-                ..StatusCtx::default()
-            };
-            let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
-            terminal
-                .draw(|frame| {
-                    let src = slot::Sources::new(&status, None, &InputState::new(), 60);
-                    slot::render_footer(frame, Rect::new(0, 9, 60, 1), &src);
-                    let toasts = if live {
-                        std::slice::from_ref(&toast)
-                    } else {
-                        &[]
-                    };
-                    toast::render_toasts(
-                        frame,
-                        Rect::new(0, 0, 60, 9),
-                        toasts,
-                        &crate::theme::current(),
-                        toast::ToastPosition::BottomRight,
-                    );
-                })
-                .unwrap();
-            let rows = footer_rows(terminal.backend().buffer());
-            assert_eq!(
-                rows.last().unwrap(),
-                if count == 0 { "" } else { "2 alerts" }
-            );
-            assert_eq!(
-                rows.iter().any(|row| row.contains("Saved successfully")),
-                live
-            );
-        }
-    }
-}
-
-#[test]
 fn footer_alerts_do_not_appear_in_the_header_or_activity() {
     let status = StatusCtx {
         title: Some("Session title"),
@@ -1571,7 +1528,7 @@ fn cell_bg_at(cmdline: &CommandLine, area: Rect, x: u16, y: u16) -> Color {
             heights.ivy = cmdline_band_height(frame.area(), cmdline);
             heights.ivy = crate::layout::clamp_ivy_height(frame.area(), heights);
             let regions = crate::layout::split(frame.area(), heights);
-            let _ = render(
+            render(
                 frame,
                 regions,
                 &mut buffer,
@@ -1581,7 +1538,6 @@ fn cell_bg_at(cmdline: &CommandLine, area: Rect, x: u16, y: u16) -> Color {
                 None,
                 &mut captured,
                 None,
-                &[],
                 None,
             );
         })
@@ -3173,7 +3129,7 @@ fn a_terminal_too_small_for_the_buffer_says_so() {
         std::collections::BTreeMap::new();
     terminal
         .draw(|frame| {
-            let _ = render(
+            render(
                 frame,
                 regions,
                 &mut buffer,
@@ -3183,7 +3139,6 @@ fn a_terminal_too_small_for_the_buffer_says_so() {
                 None,
                 &mut captured,
                 None,
-                &[],
                 None,
             );
         })

@@ -15,6 +15,7 @@ pub mod input;
 pub mod keymap;
 pub mod layout;
 pub mod markdown;
+pub mod notifications;
 pub mod opaque;
 pub mod overlay;
 pub mod picker;
@@ -22,7 +23,6 @@ pub mod store;
 pub mod syntax;
 pub mod terminal;
 pub mod theme;
-pub mod toast;
 pub mod transcript;
 pub mod usage;
 pub mod view;
@@ -50,16 +50,13 @@ pub use layout::{
     Heights, INPUT_CHROME_LINES, INPUT_CONTENT_MAX_LINES, INPUT_CONTENT_MIN_LINES, INPUT_MAX_LINES,
     INPUT_MIN_LINES, Regions, input_height_for, split,
 };
+pub use notifications::{SharedNotifications, shared_notifications};
 pub use overlay::completion::AutocompleteItem;
 pub use overlay::{OverlayAction, OverlayCtx, OverlayPicker, OverlayWidget, SessionNode};
 pub use picker::{PickItem, pick};
 pub use store::Store;
 pub use terminal::Tui;
 pub use theme::{Theme, current as current_theme, set_current as set_current_theme};
-pub use toast::{
-    DEFAULT_TOAST_DURATION, MAX_VISIBLE_TOASTS, SharedToasts, Toast, ToastKind, push_toast,
-    shared_toasts,
-};
 pub use transcript::TranscriptScope;
 pub use usage::{SessionUsage, SharedSessionUsage, shared_session_usage};
 pub use view::{

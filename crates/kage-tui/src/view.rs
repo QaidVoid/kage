@@ -17,7 +17,6 @@ pub(crate) mod mark;
 pub mod projection_block;
 pub mod registry;
 pub mod thinking;
-pub mod toast;
 pub mod todo;
 pub mod tool_call_alone;
 pub mod tool_pair;
@@ -33,7 +32,6 @@ pub use custom::CustomBlockWidget;
 pub use display::DisplayBlockWidget;
 pub use registry::{BlockFactory, BlockRenderer, BuiltinKind};
 pub use thinking::ThinkingBlockWidget;
-pub use toast::render_toasts;
 pub use tool_call_alone::ToolCallAloneBlockWidget;
 pub use tool_pair::ToolPairBlockWidget;
 pub use tool_result_alone::ToolResultAloneBlockWidget;
@@ -124,10 +122,9 @@ pub struct StatusCtx<'a> {
     /// Placeholder of the empty draft in insert mode and the modeless
     /// editor, in place of the default one.
     pub placeholder: Option<&'a str>,
-    /// Corner of the conversation viewport used for floating toast cards.
-    pub toast_position: toast::ToastPosition,
-    /// Whether a higher-priority interactive surface hides floating cards.
-    pub hide_toasts: bool,
+    /// The message shown for a moment in the input's top rule, or in the
+    /// footer's first row while there is no input.
+    pub flash: Option<&'a crate::notifications::Flash>,
     /// Number of retained warning and error groups awaiting review.
     pub unread_notifications: usize,
     /// Whether unread notification groups include an error.
@@ -241,7 +238,7 @@ impl Emphasis {
     }
 }
 
-/// Paint the TUI and return the visible toast card's pointer geometry.
+/// Paint the TUI.
 ///
 /// Takes `buffer` mutably so the renderer can write back the clamped
 /// scroll position. Without this, when `Buffer::scroll` inflates past
@@ -263,9 +260,8 @@ pub fn render(
     screen_selection: Option<((usize, u16), (usize, u16))>,
     captured_rows: &mut std::collections::BTreeMap<usize, Vec<CapturedCell>>,
     session_usage: Option<&SessionUsage>,
-    toasts: &[crate::toast::Toast],
     ivy: Option<&mut crate::overlay::IvyPanel>,
-) -> Option<toast::ToastHit> {
+) {
     // Opaque base for the entire frame: header, conversation, input,
     // modeline, every gap and overlay paint over this, so nothing
     // bleeds the terminal background through as a patchwork. A theme
@@ -328,15 +324,15 @@ pub fn render(
     } else {
         slot::render_footer(frame, regions.footer, &sources);
     }
+    if regions.input.height == 0
+        && let Some(flash) = status.flash
+    {
+        input::render_flash_row(frame, first_footer_row(regions.footer), flash);
+    }
     if regions.buffer.height == 0 && regions.ivy.height == 0 && frame.area().height > 0 {
         render_too_small_notice(frame);
     }
     capture_and_overlay(frame, regions, buffer, screen_selection, captured_rows);
-    if status.hide_toasts {
-        None
-    } else {
-        render_toasts(frame, regions.buffer, toasts, &theme, status.toast_position)
-    }
 }
 
 /// One centered line painted when the fixed chrome leaves the
@@ -534,7 +530,7 @@ use input::{render_input, render_todo_box};
 // Helpers shared across the split submodules, re-routed through the
 // parent so each submodule's `use super::*` keeps resolving them.
 pub(crate) use cmdline::highlight_matches_in_lines;
-pub(crate) use input::wrap_input_rows;
+pub(crate) use input::{flash_fits, wrap_input_rows};
 pub(crate) use modeline::{
     input_cursor_position, input_scroll_offset, mode_border_color, mode_pill_style,
 };

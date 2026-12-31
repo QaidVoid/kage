@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use kage_client::wire::{
-    CompactionPhase, ContentBlock, HISTORY_NOTICE_KIND, MessagePhase, NoticeTone,
+    CompactionPhase, ContentBlock, HISTORY_NOTICE_KIND, MessagePhase, NoticeTone, NoticeUpdate,
     SessionNotification, SessionUpdate, ToolCallContent, ToolCallMeta, ToolCallStatus, TurnPhase,
     UiCommand, UiCommandArg,
 };
@@ -34,8 +34,9 @@ use crate::events::{
     SharedBuffer, compaction_text, produced_media_label, provider_retry_text, push_user_text,
     shared_buffer,
 };
-use crate::toast::{DEFAULT_TOAST_DURATION, SharedToasts, Toast, ToastKind, push_toast};
+use crate::notifications::SharedNotifications;
 use crate::view::tool_view::ToolPhase;
+use kage_core::protocol::NoticeLevel;
 
 /// How far back a session's transcript has been paged.
 #[derive(Debug, Default)]
@@ -53,7 +54,7 @@ struct HistoryState {
 #[derive(Default)]
 pub struct Store {
     client: Client,
-    notifications: SharedToasts,
+    notifications: SharedNotifications,
     buffers: BTreeMap<String, SharedBuffer>,
     history: BTreeMap<String, HistoryState>,
     /// Where diagnostics are logged, when the host wired one. The
@@ -78,8 +79,14 @@ impl Store {
 
     /// Replace the shared notification state with the application's handle.
     /// Transient host notices are recorded there instead of in the conversation.
-    pub fn set_notifications(&mut self, notifications: SharedToasts) {
+    pub fn set_notifications(&mut self, notifications: SharedNotifications) {
         self.notifications = notifications;
+    }
+
+    /// Add a line to the conversation for something the host's packages
+    /// or its background work reported.
+    pub fn announce(&self, tone: NoticeTone, text: &str) {
+        lock(&self.notifications).announce(notice_level(tone), "runtime", text);
     }
 
     /// Point diagnostics at a host log sink. Without one, a session
@@ -105,17 +112,12 @@ impl Store {
             if let SessionUpdate::Notice(notice) = &note.update
                 && notice.transient
             {
-                let kind = match notice.tone {
-                    NoticeTone::Info => ToastKind::Info,
-                    NoticeTone::Warn => ToastKind::Warning,
-                    NoticeTone::Error => ToastKind::Error,
-                    NoticeTone::Success => ToastKind::Success,
-                };
-                push_toast(
-                    &self.notifications,
-                    Toast::with_kind(&notice.text, kind, DEFAULT_TOAST_DURATION)
-                        .with_source("host"),
-                );
+                let mut notifications = lock(&self.notifications);
+                if notice.tone == NoticeTone::Error {
+                    notifications.report(NoticeLevel::Error, "host", &notice.text);
+                } else {
+                    notifications.flash(notice_level(notice.tone), "host", &notice.text);
+                }
                 return Vec::new();
             }
             if let SessionUpdate::SessionInfoUpdate(info) = &note.update
@@ -490,14 +492,7 @@ fn apply_update(buf: &mut Buffer, update: &SessionUpdate) {
         SessionUpdate::Turn(turn) if turn.phase == TurnPhase::End => {
             buf.finish_attempt();
         }
-        SessionUpdate::Notice(notice) => {
-            if notice.tone == NoticeTone::Error {
-                buf.push_custom("kage:error", notice.text.clone(), false);
-            } else {
-                let kind = notice.kind.as_deref().unwrap_or("kage:notify");
-                buf.replace_or_push_custom(kind, &notice.text);
-            }
-        }
+        SessionUpdate::Notice(notice) => push_notice(buf, notice),
         SessionUpdate::Compaction(compaction) => {
             if compaction.phase != CompactionPhase::Complete {
                 return;
@@ -759,6 +754,27 @@ fn update_kind(update: &SessionUpdate) -> String {
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
+/// Adds a notice that belongs to the conversation. An informational one
+/// takes the place of another of its kind right before it.
+fn push_notice(buf: &mut Buffer, notice: &NoticeUpdate) {
+    let level = notice_level(notice.tone);
+    match (level, notice.kind.as_deref()) {
+        (NoticeLevel::Error, _) | (NoticeLevel::Warning, None) => {
+            buf.push_custom(crate::notifications::block_kind(level), &notice.text, false);
+        }
+        (_, kind) => buf.replace_or_push_custom(kind.unwrap_or("kage:notify"), &notice.text),
+    }
+}
+
+const fn notice_level(tone: NoticeTone) -> NoticeLevel {
+    match tone {
+        NoticeTone::Info => NoticeLevel::Info,
+        NoticeTone::Warn => NoticeLevel::Warning,
+        NoticeTone::Error => NoticeLevel::Error,
+        NoticeTone::Success => NoticeLevel::Success,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,71 +885,43 @@ mod tests {
     }
 
     #[test]
-    fn transient_host_notices_only_enter_shared_notifications() {
-        for (tone, kind) in [
-            ("info", ToastKind::Info),
-            ("warn", ToastKind::Warning),
-            ("error", ToastKind::Error),
-            ("success", ToastKind::Success),
+    fn answers_to_the_user_flash_and_only_failures_become_lines() {
+        for (tone, level) in [
+            ("info", NoticeLevel::Info),
+            ("warn", NoticeLevel::Warning),
+            ("error", NoticeLevel::Error),
+            ("success", NoticeLevel::Success),
         ] {
-            for shown in [false, true] {
-                let mut store = Store::new();
-                let notifications = crate::toast::shared_toasts();
-                store.set_notifications(notifications.clone());
-                let buffer = shown.then(|| store.shared_buffer("s1"));
-                store.absorb(update(
-                    "s1",
-                    "agent_message_chunk",
-                    &json!({"content": {"type": "text", "text": "keep output"}}),
-                ));
-                let before = store.state().clone();
-                let text = format!("{}\ncomplete second line", "message ".repeat(100));
-                let changes = store.absorb(update(
-                    "s1",
-                    "_kage/notice",
-                    &json!({"tone": tone, "text": text, "transient": true}),
-                ));
-                assert!(changes.is_empty());
-                assert_eq!(store.state(), &before);
-                assert!(
-                    !store
-                        .state()
-                        .session("s1")
-                        .unwrap()
-                        .items
-                        .iter()
-                        .any(|item| matches!(item, kage_client::TranscriptItem::Notice { .. }))
-                );
-                if let Some(buffer) = buffer {
-                    let buffer = lock(&buffer);
-                    assert_eq!(kinds(&buffer), ["assistant"]);
-                    assert!(
-                        matches!(buffer.blocks()[0].as_ref(), Block::Assistant { text, .. } if text == "keep output")
-                    );
-                } else {
-                    assert!(store.buffers.is_empty());
-                }
-                let state = lock(&notifications);
-                assert_eq!(state.history.len(), 1);
-                let notification = &state.history[0];
-                assert_eq!(notification.text, text);
-                assert_eq!(notification.kind, kind);
-                assert_eq!(notification.source, "host");
-                assert_eq!(notification.count, 1);
-                assert_eq!(state.active.len(), 1);
-                assert_eq!(state.active[0].text, text);
-                assert_eq!(state.active[0].kind, kind);
-                assert_eq!(state.active[0].source, "host");
-            }
+            let mut store = shown("s1");
+            let notifications = crate::shared_notifications();
+            store.set_notifications(notifications.clone());
+            let before = store.state().clone();
+            let changes = store.absorb(update(
+                "s1",
+                "_kage/notice",
+                &json!({"tone": tone, "text": "answer", "transient": true}),
+            ));
+            assert!(changes.is_empty());
+            assert_eq!(store.state(), &before);
+            assert!(kinds(&lock(&store.shared_buffer("s1"))).is_empty());
+            let mut state = lock(&notifications);
+            assert_eq!(state.history[0].level, level);
+            let failed = level == NoticeLevel::Error;
+            assert_eq!(state.current_flash().is_none(), failed, "{tone}");
+            assert_eq!(state.take_lines().len(), usize::from(failed), "{tone}");
         }
     }
 
     #[test]
     fn contextual_notices_remain_inline_without_notifications() {
         for transient in [None, Some(false)] {
-            for (tone, block_kind) in [("info", "kage:notify"), ("error", "kage:error")] {
+            for (tone, block_kind) in [
+                ("info", "kage:notify"),
+                ("warn", "kage:warning"),
+                ("error", "kage:error"),
+            ] {
                 let mut store = shown("s1");
-                let notifications = crate::toast::shared_toasts();
+                let notifications = crate::shared_notifications();
                 store.set_notifications(notifications.clone());
                 let mut fields = json!({"tone": tone, "text": "contextual detail"});
                 if let Some(transient) = transient {
@@ -946,9 +934,7 @@ mod tests {
                     store.state().session("s1").unwrap().items.as_slice(),
                     [kage_client::TranscriptItem::Notice { text, .. }] if text == "contextual detail"
                 ));
-                let state = lock(&notifications);
-                assert!(state.history.is_empty());
-                assert!(state.active.is_empty());
+                assert!(lock(&notifications).history.is_empty());
             }
         }
     }

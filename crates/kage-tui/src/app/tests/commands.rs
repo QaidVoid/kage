@@ -957,16 +957,13 @@ fn media_opens_by_default_and_saves_to_a_parsed_path() {
 #[test]
 fn slash_missing_argument_restores_the_draft_with_the_reason() {
     let mut app = defaults_app();
-    app.set_toasts(crate::toast::shared_toasts());
     type_str(&mut app, "/theme set");
     app.handle_key(code(KeyCode::Enter));
     assert_eq!(app.input().text(), "/theme set", "the draft is restored");
-    let toasts = app.live_toasts();
+    let flash = flash_text(&app);
     assert!(
-        toasts
-            .iter()
-            .any(|t| t.text.contains("missing required argument `name`")),
-        "{toasts:?}"
+        flash.contains("missing required argument `name`"),
+        "{flash:?}"
     );
 }
 

@@ -12,10 +12,10 @@ setting is an error. A setting can be written as a path, such as
 `ui = { theme = "kage-dawn" }`, and both can be mixed. The file can also
 import other `.stav` files next to it and compute values.
 
-In the TUI, configuration diagnostics appear in the notification
-history, with floating toast cards instead of repeated conversation
-messages. `/notifications` retains full messages and groups repeats,
-including diagnostics raised while files reload. See
+In the TUI, configuration diagnostics appear as lines in the
+conversation, including those raised while files reload. A repeated one
+adds no second line. `/notifications` lists them all with their count.
+See
 [notifications](/guide/commands#notifications).
 
 ## what kage saves
@@ -68,9 +68,6 @@ ui = {
     mouse = true
     # prompt editing style: "modeless" or "vim".
     editor = "modeless"
-    # corner for floating notification cards: "bottom-right", "bottom-left",
-    # "top-right", or "top-left".
-    toast_position = "bottom-right"
     # input box sizing (content rows, not counting its two rules).
     # the box grows with what you type, from input_min_lines up to
     # input_max_lines, then scrolls internally. raise the max for a
@@ -286,7 +283,6 @@ says when a change made in the dialog applies.
 | `input_min_lines` | `ui.input_min_lines` | 1 to 64 | `1` | at once |
 | `input_max_lines` | `ui.input_max_lines` | 1 to 64 | `8` | at once |
 | `transcript_on_exit` | `ui.transcript_on_exit` | `"full"`, `"last"` or `"none"` | `"full"` | at exit |
-| `toast_position` | `ui.toast_position` | `"top-left"`, `"top-right"`, `"bottom-left"` or `"bottom-right"` | `"bottom-right"` | at once |
 | `thinking_level` | `ui.thinking_level` | `""`, `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` or `"ultra"` | `""` (automatic) | next session |
 | `compaction_threshold` | `loop.compaction_threshold` | 0 to 1 | `0.8` | next session |
 | `compaction_reserve_tokens` | `loop.compaction_reserve_tokens` | 0 to 4,294,967,295 | `50000` | next session |

@@ -78,11 +78,7 @@ impl App {
             captured_rows: std::collections::BTreeMap::new(),
             last_cursor_style: None,
             session_usage: None,
-            toasts: Some(toast::shared_toasts()),
-            toast_position: crate::view::toast::ToastPosition::default(),
-            toast_hit: None,
-            toast_pointer: None,
-            toast_mouse_down: None,
+            notifications: crate::shared_notifications(),
             dialog_rx: None,
             model_choices_rx: None,
             login_runner: None,
@@ -178,15 +174,9 @@ impl App {
         self.agents.get(self.focus?).map(|n| n.agent.as_str())
     }
 
-    /// Share the notification state with runtime sinks. Retained messages
-    /// survive transient card expiry and conversation switches.
-    pub fn set_toasts(&mut self, toasts: SharedToasts) {
-        if let Some(previous) = &self.toasts {
-            lock(previous).hover(None, Instant::now());
-        }
-        self.toast_hit = None;
-        self.toast_mouse_down = None;
-        self.toasts = Some(toasts);
+    /// Share the notifications with runtime sinks.
+    pub fn set_notifications(&mut self, notifications: SharedNotifications) {
+        self.notifications = notifications;
     }
 
     /// Point diagnostics at a host log sink. Without one, a session
@@ -195,31 +185,36 @@ impl App {
         self.host_log = Some(host_log);
     }
 
-    /// Snapshot the current card and waiting acknowledgements for one frame.
-    /// Advance an expired card before taking the snapshot. Return an empty
-    /// vector when no toast queue is registered.
-    pub(crate) fn live_toasts(&self) -> Vec<Toast> {
-        let Some(handle) = &self.toasts else {
-            return Vec::new();
-        };
-        let now = Instant::now();
-        let _ = toast::prune_expired(handle, now);
-        lock(handle).active.iter().cloned().collect()
-    }
-
-    /// Notification mutations that need a repaint even without an active summary.
+    /// A number that changes when a notification needs a repaint.
     pub(crate) fn notification_revision(&self) -> u64 {
-        self.toasts
-            .as_ref()
-            .map_or(0, |state| lock(state).revision())
+        lock(&self.notifications).revision()
     }
 
-    /// Deadline of the current card, used to advance the queue without input.
-    /// Waiting acknowledgements do not start their timers until shown.
-    pub(crate) fn next_toast_deadline(&self) -> Option<Instant> {
-        let handle = self.toasts.as_ref()?;
-        let q = lock(handle);
-        q.active.front().and_then(Toast::deadline)
+    /// When the current flash leaves the screen.
+    pub(crate) fn flash_deadline(&self) -> Option<Instant> {
+        lock(&self.notifications)
+            .current_flash()
+            .map(|flash| flash.until)
+    }
+
+    /// Bring the notifications up to date for a frame `width` cells
+    /// wide. A flash the input's rule cannot show in full becomes a line.
+    /// Lines enter the conversation on screen once no reply streams
+    /// there, because a block in the middle would split the reply, and
+    /// once an opening session has filled it.
+    pub(crate) fn settle_notifications(&mut self, width: u16) {
+        let mut notifications = lock(&self.notifications);
+        notifications.settle_flash(Instant::now(), |text| view::flash_fits(text, width));
+        let mut buffer = lock(&self.buffer);
+        if self.opening.is_some()
+            || buffer.last_is_live_assistant()
+            || buffer.last_is_live_thinking()
+        {
+            return;
+        }
+        for (level, text) in notifications.take_lines() {
+            buffer.push_custom(crate::notifications::block_kind(level), text, false);
+        }
     }
 
     /// Ask the engine to cancel the run of the session on screen, with
@@ -670,7 +665,7 @@ impl App {
 
     /// Share the option store with the plugin runtime and apply its
     /// current values: mouse, editor, input bounds and the key sequence
-    /// timeout and toast placement. Changes queued before this call are covered by those
+    /// timeout. Changes queued before this call are covered by those
     /// values and dropped. `setter` routes later sets through the
     /// runtime. The theme reaches the palette through
     /// [`Self::set_highlights`].
@@ -684,16 +679,10 @@ impl App {
         let current: Vec<(&str, Option<OptionValue>)> = {
             let mut store = lock(&self.options);
             store.take_changes();
-            [
-                "mouse",
-                "editor",
-                "input_min_lines",
-                "timeoutlen",
-                "toast_position",
-            ]
-            .into_iter()
-            .map(|name| (name, store.get(name).cloned()))
-            .collect()
+            ["mouse", "editor", "input_min_lines", "timeoutlen"]
+                .into_iter()
+                .map(|name| (name, store.get(name).cloned()))
+                .collect()
         };
         for (name, value) in current {
             if let Some(value) = value {

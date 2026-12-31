@@ -1470,7 +1470,7 @@ mod tests {
                             ..crate::layout::Heights::default()
                         },
                     );
-                    let _ = crate::view::render(
+                    crate::view::render(
                         frame,
                         regions,
                         &mut buf,
@@ -1480,7 +1480,6 @@ mod tests {
                         None,
                         &mut std::collections::BTreeMap::new(),
                         None,
-                        &[],
                         None,
                     );
                 })

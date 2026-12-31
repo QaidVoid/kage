@@ -40,7 +40,7 @@ use super::bridge::{SeenCall, to_update, user_chunk};
 use super::content::source_block;
 use super::mcp::editor_servers;
 use super::options::config_options;
-use crate::engine::{Recorder, render_session_markdown};
+use crate::engine::{Recorder, render_session_markdown, unsaved_refusal};
 use kage_acp::acp::NewSessionMeta;
 
 /// The memoized [`agent_marker_cached`] verdicts, keyed by file and
@@ -398,13 +398,26 @@ impl super::CliAcpAgent {
             .ok_or_else(|| RpcError::new(-32602, format!("unknown session {client_id}")))
     }
 
+    /// [`Self::recorded_path`] for an action that needs the whole
+    /// conversation in the file, so the session cannot be `done` when it is
+    /// open and kage could not save all of it.
+    fn complete_path(&self, client_id: &str, done: &str) -> Result<PathBuf, RpcError> {
+        let path = self.recorded_path(client_id)?;
+        let unsaved = crate::engine::session_id_of(&path)
+            .is_some_and(|id| lock(&self.host.live).is_unsaved(id));
+        if unsaved {
+            return Err(RpcError::new(-32603, unsaved_refusal(done)));
+        }
+        Ok(path)
+    }
+
     /// Copies the recorded session `req.session_id` names into a new
     /// session, whole or up to the prompt `req.before` names.
     pub(super) fn fork_recorded(
         &self,
         req: &SessionForkRequest,
     ) -> Result<SessionForkResponse, RpcError> {
-        let path = self.recorded_path(&req.session_id)?;
+        let path = self.complete_path(&req.session_id, "forked")?;
         require_native_backend(&path)?;
         let at = match (&req.before, &req.at) {
             (None, Some(at)) => kage_session::resolve_entry_prefix(&path, at)
@@ -428,7 +441,7 @@ impl super::CliAcpAgent {
         &self,
         client_id: &str,
     ) -> Result<SessionExportResponse, RpcError> {
-        let path = self.recorded_path(client_id)?;
+        let path = self.complete_path(client_id, "exported")?;
         require_native_backend(&path)?;
         let replay = kage_session::replay(&path).map_err(|e| RpcError::internal(e.to_string()))?;
         Ok(SessionExportResponse {

@@ -1285,6 +1285,28 @@ fn test_bridge(h: &Harness) -> Bridge {
 }
 
 #[test]
+fn a_session_kage_could_not_save_refuses_a_fork_and_an_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = two_turns(dir.path());
+    let h = serve(Vec::new(), dir.path(), dir.path());
+    let id = crate::engine::session_id_of(Path::new(&format!("{source}.jsonl"))).unwrap();
+    let ask = |method: &str| {
+        let params = serde_json::json!({ "sessionId": source });
+        h.client.request(method, params)
+    };
+    ask("_kage/session/export").unwrap();
+    lock(&h.host.live).observe(&kage_core::protocol::Envelope {
+        session: id,
+        seq: 0,
+        event: kage_core::protocol::HostEvent::SavingStopped.into(),
+    });
+    for method in ["_kage/session/fork", "_kage/session/export"] {
+        let refused = ask(method).unwrap_err();
+        assert!(refused.message.contains("could not save"), "{refused:?}");
+    }
+}
+
+#[test]
 fn child_waiters_survive_a_rate_limit_and_settle_without_a_tree_node() {
     let dir = tempfile::tempdir().unwrap();
     let h = serve(Vec::new(), dir.path(), dir.path());

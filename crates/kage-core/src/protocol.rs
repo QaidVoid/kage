@@ -157,6 +157,9 @@ pub enum HostEvent {
         /// How the run ended.
         outcome: RunOutcome,
     },
+    /// Writing to the session's file failed, so nothing after it is saved.
+    /// A [`Self::Notice`] says why. Durable.
+    SavingStopped,
     /// The session's model, thinking level, permission mode, or working
     /// flag changed. Carries the full snapshot. Durable.
     StateChanged {
@@ -1398,6 +1401,7 @@ mod tests {
                 }),
                 background: false,
             },
+            HostEvent::SavingStopped,
             HostEvent::AgentPaused {
                 reason: "rate limited".into(),
             },

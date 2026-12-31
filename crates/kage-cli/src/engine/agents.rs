@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -832,15 +833,7 @@ impl super::Dispatcher {
             }),
         ];
         for entry in &entries {
-            if let Err(err) = recorder.append(entry) {
-                notice(
-                    &self.bus,
-                    id,
-                    NoticeLevel::Error,
-                    format!("Could not save to the session: {err}"),
-                );
-                return;
-            }
+            super::report_write(&self.bus, id, recorder.append(entry));
         }
     }
 
@@ -1229,6 +1222,11 @@ fn fork_snapshot<'a>(
                 .to_owned(),
         );
     };
+    if from.unsaved.load(Ordering::Relaxed) {
+        return Err(
+            "cannot fork: the session file misses the messages kage could not save".to_owned(),
+        );
+    }
     if cache
         .as_ref()
         .is_some_and(|(cached, _)| Some(cached) == batch)

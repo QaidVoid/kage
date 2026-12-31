@@ -6,6 +6,7 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use chrono::Utc;
 use kage_core::protocol::{HostEvent, NoticeLevel, PastPrompt};
@@ -27,6 +28,11 @@ fn refusal(what: &str, reason: &str, owner: Option<&str>) -> String {
         Some(owner) => format!("{owner} stopped the {what}: {reason}"),
         None => format!("The {what} was stopped: {reason}"),
     }
+}
+
+/// Why a session whose file misses messages cannot be `done`.
+pub(crate) fn unsaved_refusal(done: &str) -> String {
+    format!("This session cannot be {done}, because its file misses what kage could not save.")
 }
 
 /// Read the JSONL session at `path` and return the id of its active
@@ -608,15 +614,33 @@ impl super::Dispatcher {
         Ok(())
     }
 
+    /// The file of session `id` for an action that reads the conversation
+    /// from it. Without a file that holds all of it, this tells the user
+    /// that the session cannot be `done`.
+    pub(super) fn recorded(&self, id: SessionId, done: &str) -> Option<PathBuf> {
+        let recorded = self.recorded_file(id, done);
+        recorded.map_err(|text| self.error(id, text)).ok()
+    }
+
+    /// [`Self::recorded`] with the refusal as an error.
+    pub(super) fn recorded_file(&self, id: SessionId, done: &str) -> Result<PathBuf, String> {
+        let session = &self.sessions[&id];
+        let Some(path) = session.path.clone() else {
+            return Err(format!(
+                "This session is not recorded, so it cannot be {done}."
+            ));
+        };
+        if session.unsaved.load(Ordering::Relaxed) {
+            return Err(unsaved_refusal(done));
+        }
+        Ok(path)
+    }
+
     pub(super) fn clone_session(&mut self, id: SessionId) {
         if self.refuse_for_agent(id, "clone") || !self.ensure_tree_idle(id, "clone") {
             return;
         }
-        let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(
-                id,
-                "This session is not recorded, so it cannot be cloned.".to_owned(),
-            );
+        let Some(src) = self.recorded(id, "cloned") else {
             return;
         };
         let (dst, new_id) = match fork_session(&src, None) {
@@ -667,11 +691,7 @@ impl super::Dispatcher {
         if self.refuse_for_agent(id, "fork") {
             return;
         }
-        let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(
-                id,
-                "This session is not recorded, so it cannot be forked.".to_owned(),
-            );
+        let Some(src) = self.recorded(id, "forked") else {
             return;
         };
         let at = match self.vetted_fork_point(id, &src, at) {
@@ -794,11 +814,7 @@ impl super::Dispatcher {
         if self.refuse_for_agent(id, "undo") || !self.ensure_tree_idle(id, "undo") {
             return;
         }
-        let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(
-                id,
-                "This session is not recorded, so it cannot be undone.".to_owned(),
-            );
+        let Some(src) = self.recorded(id, "undone") else {
             return;
         };
         let tree = match SessionTree::read(&src) {
@@ -825,11 +841,7 @@ impl super::Dispatcher {
         if self.refuse_for_agent(id, "rewind") || !self.ensure_tree_idle(id, "rewind") {
             return;
         }
-        let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(
-                id,
-                "This session is not recorded, so it cannot be rewound.".to_owned(),
-            );
+        let Some(src) = self.recorded(id, "rewound") else {
             return;
         };
         let tree = match SessionTree::read(&src) {
@@ -906,7 +918,12 @@ impl super::Dispatcher {
                 at,
             });
             let appended = match idle.recorder.as_mut() {
-                Some(recorder) => recorder.append(&marker).map_err(|err| err.to_string()),
+                Some(recorder) => {
+                    let written = recorder.append(&marker);
+                    let failed = written.as_ref().err().map(ToString::to_string);
+                    super::report_write(&self.bus, id, written);
+                    failed.map_or(Ok(()), Err)
+                }
                 None => Err("the session is not recorded".to_owned()),
             };
             if let Err(err) = appended {
@@ -1021,11 +1038,7 @@ impl super::Dispatcher {
         if self.refuse_for_agent(id, "rewind") {
             return;
         }
-        let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(
-                id,
-                "This session is not recorded, so it cannot be rewound.".to_owned(),
-            );
+        let Some(src) = self.recorded(id, "rewound") else {
             return;
         };
         match SessionTree::read(&src) {
@@ -1048,6 +1061,13 @@ impl super::Dispatcher {
 
     pub(super) fn fork_file(&self, id: SessionId, path: &Path) {
         if self.refuse_for_agent(id, "fork") {
+            return;
+        }
+        let partly_saved = |session: &super::Session| {
+            session.path.as_deref() == Some(path) && session.unsaved.load(Ordering::Relaxed)
+        };
+        if self.sessions.values().any(partly_saved) {
+            self.error(id, unsaved_refusal("forked"));
             return;
         }
         match fork_session(path, None) {
@@ -1079,11 +1099,7 @@ impl super::Dispatcher {
     }
 
     pub(super) fn export(&self, id: SessionId, dest: Option<PathBuf>) {
-        let Some(src) = self.sessions[&id].path.clone() else {
-            self.error(
-                id,
-                "This session is not recorded, so it cannot be exported.".to_owned(),
-            );
+        let Some(src) = self.recorded(id, "exported") else {
             return;
         };
         let tx = self.tx.clone();
@@ -1141,6 +1157,7 @@ impl super::Dispatcher {
         kage_core::sync::lock(&session.inbox).clear();
         session.gate.reset_session();
         session.path = Some(path.clone());
+        session.unsaved = recorder.failure();
         session.idle = Some(super::Idle {
             cx,
             recorder: Some(recorder),

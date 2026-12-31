@@ -90,7 +90,7 @@ pub(crate) use bus::{Subscriber, SubscriptionId, answering};
 pub(crate) use cost::{models_from_replay, usage_from_replay};
 pub(crate) use media_tool::WithMediaTools;
 pub(crate) use recorder::Recorder;
-pub(crate) use sessions::{busy, render_session_markdown};
+pub(crate) use sessions::{busy, render_session_markdown, unsaved_refusal};
 
 use agent_tool::{AGENT_TOOL, AgentTool, Spawn};
 use agents::{AgentLink, CheckedOut, SwarmResumed, depth_of};
@@ -661,6 +661,8 @@ struct Session {
     interactive: bool,
     /// Session file, when the session is recorded.
     path: Option<PathBuf>,
+    /// Set once writing to that file failed, so it misses what followed.
+    unsaved: Arc<AtomicBool>,
     workdir: PathBuf,
     /// Messages to add to history once the session is idle, such as
     /// shell output that arrived while a run was in flight.
@@ -967,6 +969,7 @@ impl Dispatcher {
             self.bus.publish(id, HostEvent::McpServers { servers });
         }
         let path = recorder.as_ref().map(|r| r.path().to_path_buf());
+        let unsaved = recorder.as_ref().map(Recorder::failure).unwrap_or_default();
         let workdir = cx.workdir.clone();
         let confine_paths = cx.confine_paths;
         let env = cx.env.clone();
@@ -1004,6 +1007,7 @@ impl Dispatcher {
                 shell,
                 checkpoints,
                 path,
+                unsaved,
                 workdir,
                 pending_history: Vec::new(),
                 pending_entries: Vec::new(),
@@ -1646,6 +1650,9 @@ impl Dispatcher {
         else {
             return;
         };
+        if session.unsaved.load(Ordering::Relaxed) {
+            notice(&self.bus, id, NoticeLevel::Warning, UNSAVED.to_owned());
+        }
         if let Some(link) = session.link.as_mut()
             && let Some(path) = link.lazy_history.take()
         {
@@ -2072,12 +2079,14 @@ impl Dispatcher {
     /// prompt, message or `swarm resume` reopens it from there
     /// (`reopen_agent`), so hosting the idle session would only pin its
     /// whole history in RAM for the engine's life. An agent without a
-    /// file stays hosted, since nothing could bring it back.
+    /// file, or with one that misses messages, stays hosted, since nothing
+    /// could bring it back.
     fn reap_agent(&mut self, id: SessionId) {
         let Some(session) = self.sessions.get(&id) else {
             return;
         };
         let delivered = session.path.is_some()
+            && !session.unsaved.load(Ordering::Relaxed)
             && session
                 .link
                 .as_ref()
@@ -2521,16 +2530,27 @@ fn apply_forked_snapshot(bus: &Bus, id: SessionId, path: &Path, cx: &mut AgentCo
     }
 }
 
-/// Tell the user when writing to the session file failed.
+/// What each prompt says once kage stopped saving its session.
+const UNSAVED: &str = "This session is no longer saved, because writing to its file failed. \
+     Start a new session to save again.";
+
+/// Tell the user when writing to the session file failed. The first
+/// failure stops the recorder, so the writes it refuses after that say
+/// nothing more.
 fn report_write(bus: &Bus, id: SessionId, result: Result<(), kage_session::SessionError>) {
-    if let Err(err) = result {
-        notice(
-            bus,
-            id,
-            NoticeLevel::Error,
-            format!("Could not save to the session: {err}"),
-        );
+    let Err(err) = result else {
+        return;
+    };
+    if matches!(err, kage_session::SessionError::Poisoned { .. }) {
+        return;
     }
+    notice(
+        bus,
+        id,
+        NoticeLevel::Error,
+        format!("Could not save to the session: {err}"),
+    );
+    bus.publish(id, HostEvent::SavingStopped);
 }
 
 /// The run-failure message for a model the registry cannot resolve:
@@ -2727,14 +2747,7 @@ fn flush_entries(
         return;
     };
     for entry in entries {
-        if let Err(err) = recorder.append(&entry) {
-            notice(
-                bus,
-                id,
-                NoticeLevel::Error,
-                format!("Could not save to the session: {err}"),
-            );
-        }
+        report_write(bus, id, recorder.append(&entry));
     }
 }
 
@@ -2752,16 +2765,7 @@ fn record_mode(bus: &Bus, id: SessionId, session: &mut Session, kind: &str, on: 
         .as_mut()
         .and_then(|idle| idle.recorder.as_mut())
     {
-        Some(recorder) => {
-            if let Err(err) = recorder.append(&entry) {
-                notice(
-                    bus,
-                    id,
-                    NoticeLevel::Error,
-                    format!("Could not save to the session: {err}"),
-                );
-            }
-        }
+        Some(recorder) => report_write(bus, id, recorder.append(&entry)),
         None => session.pending_entries.push(entry),
     }
 }

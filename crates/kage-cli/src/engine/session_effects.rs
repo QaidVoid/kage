@@ -95,12 +95,10 @@ impl Dispatcher {
         if self.refuse_for_agent(id, "fork") {
             return Err("fork: not available in an agent session".to_owned());
         }
-        let Some(src) = self.sessions.get(&id).and_then(|s| s.path.clone()) else {
-            if self.sessions.contains_key(&id) {
-                return Err("This session is not recorded, so it cannot be forked.".to_owned());
-            }
+        if !self.sessions.contains_key(&id) {
             return Err("no live session is attached".to_owned());
-        };
+        }
+        let src = self.recorded_file(id, "forked")?;
         let at = (!at.is_empty()).then(|| at.to_owned());
         let point = match self.vetted_fork_point(id, &src, at.as_deref()) {
             Ok(point) => point,
@@ -166,7 +164,10 @@ impl Dispatcher {
             return Err(format!("set_label: invalid entry id '{anchor}', dropping"));
         };
         if let Some(recorder) = live.idle.as_mut().and_then(|idle| idle.recorder.as_mut()) {
-            if let Err(err) = recorder.append(&entry) {
+            let written = recorder.append(&entry);
+            let failed = written.as_ref().err().map(ToString::to_string);
+            super::report_write(&self.bus, id, written);
+            if let Some(err) = failed {
                 return Err(format!("session write failed: {err}"));
             }
         } else {

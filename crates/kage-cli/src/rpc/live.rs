@@ -264,6 +264,8 @@ pub(super) struct Live {
     shells: HashMap<SessionId, Vec<(String, String)>>,
     /// Connections holding each session open.
     attached: HashMap<SessionId, HashSet<u64>>,
+    /// Sessions whose file misses messages, because writing to it failed.
+    unsaved: HashSet<SessionId>,
     /// Sessions a close was sent for and not refused.
     closing: HashSet<SessionId>,
     /// Sessions no client holds, with the moment their current
@@ -358,6 +360,7 @@ impl Live {
             working: HashSet::new(),
             runs: HashSet::new(),
             shells: HashMap::new(),
+            unsaved: HashSet::new(),
             attached: HashMap::new(),
             closing: HashSet::new(),
             orphaned: HashMap::new(),
@@ -539,6 +542,9 @@ impl Live {
             }
             HostEvent::AgentPaused { reason } => {
                 self.paused.insert(session, reason.clone());
+            }
+            HostEvent::SavingStopped => {
+                self.unsaved.insert(session);
             }
             HostEvent::RunStarted => {
                 self.paused.remove(&session);
@@ -863,6 +869,7 @@ impl Live {
             self.flight.remove(&id);
             self.titles.remove(&id);
             self.usage.remove(&id);
+            self.unsaved.remove(&id);
             self.owners.remove(&id);
             self.working.remove(&id);
             self.runs.remove(&id);
@@ -937,6 +944,11 @@ impl Live {
         if !self.run_in_flight(id) && self.owners.get(&id) == Some(&connection) {
             self.owners.remove(&id);
         }
+    }
+
+    /// Whether the file of the open session `id` misses messages.
+    pub(super) fn is_unsaved(&self, id: SessionId) -> bool {
+        self.unsaved.contains(&id)
     }
 
     /// Records `connection` as the owner of `id`'s running prompt, or

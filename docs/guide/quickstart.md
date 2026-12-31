@@ -305,6 +305,9 @@ stdout:
 kage -p "summarize this Cargo.toml" --model anthropic/claude-sonnet-4-6
 ```
 
+kage exits with status 0 when the run completes and the session is saved,
+and with a non-zero status when the run fails or the session cannot be saved.
+
 ## next steps
 
 - [Keybindings](/guide/keybindings): the full key map

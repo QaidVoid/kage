@@ -304,14 +304,7 @@ impl Run {
             };
             if let Some(rec) = self.recorder.as_mut() {
                 let recorded = rec.observe(&event, &model, amount.map(|cost| cost.amount));
-                if let Err(err) = recorded {
-                    self.recorder = None;
-                    notice(
-                        &self.bus,
-                        session,
-                        format!("Could not save to the session: {err}"),
-                    );
-                }
+                super::report_write(&self.bus, session, recorded);
             }
             let attempt_usage = match &event {
                 LoopEvent::MessageEnd { usage: turn, .. } => {

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::Utc;
 use kage_core::{LoopEvent, Message, Role, TokenUsage, sync::lock};
@@ -16,8 +17,12 @@ use kage_session::{
 /// Assistant messages carry the usage and captured cost of the `MessageEnd`
 /// that preceded them. Plugin session operations queued during a turn are
 /// written when the turn ends.
+///
+/// After one write failed, the file misses an entry that later ones build
+/// on, so every later write is refused.
 pub(crate) struct Recorder {
     target: Target,
+    failed: Arc<AtomicBool>,
     plugins: Option<Arc<dyn SessionPlugins>>,
     turn_usage: Option<PendingUsage>,
 }
@@ -42,6 +47,7 @@ impl Recorder {
     pub(crate) fn new(writer: SessionWriter, plugins: Option<Arc<dyn SessionPlugins>>) -> Self {
         Self {
             target: Target::Open(writer),
+            failed: Arc::default(),
             plugins,
             turn_usage: None,
         }
@@ -58,6 +64,7 @@ impl Recorder {
                 path,
                 header: Box::new(header),
             },
+            failed: Arc::default(),
             plugins,
             turn_usage: None,
         }
@@ -70,15 +77,35 @@ impl Recorder {
         }
     }
 
+    /// Set once a write failed, so the file misses the entries since then.
+    pub(crate) fn failure(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.failed)
+    }
+
+    /// Run `write` unless an earlier one failed, and remember when it fails.
+    fn guarded(
+        &mut self,
+        write: impl FnOnce(&mut Self) -> Result<(), SessionError>,
+    ) -> Result<(), SessionError> {
+        if self.failed.load(Ordering::Relaxed) {
+            return Err(SessionError::Poisoned {
+                path: self.path().to_path_buf(),
+            });
+        }
+        let written = write(self);
+        self.failed.store(written.is_err(), Ordering::Relaxed);
+        written
+    }
+
     /// Append an entry the loop does not produce, such as a title.
     pub(crate) fn append(&mut self, entry: &SessionEntry) -> Result<(), SessionError> {
-        self.writer()?.append(entry)
+        self.guarded(|recorder| recorder.writer()?.append(entry))
     }
 
     /// Record a message added to history outside the loop, such as the
     /// output of a user shell command.
     pub(crate) fn message(&mut self, message: &Message) -> Result<(), SessionError> {
-        self.writer()?.append(&SessionEntry::Message(MessageEntry {
+        self.append(&SessionEntry::Message(MessageEntry {
             id: EntryId::new(),
             ts: Utc::now(),
             message: Arc::new(message.clone()),
@@ -94,7 +121,7 @@ impl Recorder {
                 model.clone_into(&mut header.model);
                 Ok(())
             }
-            Target::Open(writer) => writer.append(&SessionEntry::ModelChange(ModelChange {
+            Target::Open(_) => self.append(&SessionEntry::ModelChange(ModelChange {
                 id: EntryId::new(),
                 ts: Utc::now(),
                 model: model.to_owned(),
@@ -115,6 +142,15 @@ impl Recorder {
 
     /// Persist durable events with their captured qualified model and USD cost.
     pub(crate) fn observe(
+        &mut self,
+        event: &LoopEvent,
+        model: &str,
+        amount: Option<f64>,
+    ) -> Result<(), SessionError> {
+        self.guarded(|recorder| recorder.write_event(event, model, amount))
+    }
+
+    fn write_event(
         &mut self,
         event: &LoopEvent,
         model: &str,

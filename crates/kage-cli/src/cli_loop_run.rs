@@ -3,6 +3,7 @@
 use std::io;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kage_core::permissions::PermissionMode;
 use kage_core::{Content, LoopEvent, Message};
@@ -50,7 +51,7 @@ pub(crate) fn execute_print_run(
     plan: bool,
     has_title: bool,
 ) -> ExitCode {
-    use kage_core::protocol::{Command, CommandKind, Delivery, Event, HostEvent, RunOutcome};
+    use kage_core::protocol::{Command, CommandKind, Delivery, RunOutcome};
 
     let workdir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     crate::trust::warn_if_untrusted(&workdir);
@@ -76,15 +77,7 @@ pub(crate) fn execute_print_run(
         .as_ref()
         .and_then(|w| crate::engine::session_id_of(w.path()))
         .unwrap_or_default();
-    let (ended_tx, ended_rx) = std::sync::mpsc::channel();
-    let printer: crate::engine::Subscriber = Box::new(move |envelope| {
-        print_envelope(&mut io::stdout().lock(), envelope, session, json_mode);
-        if envelope.session == session
-            && let Event::Host(HostEvent::RunEnded { outcome }) = &envelope.event
-        {
-            let _ = ended_tx.send(outcome.clone());
-        }
-    });
+    let (printer, ended_rx, unsaved) = printer(session, json_mode);
 
     let mcp_servers = mcp
         .as_ref()
@@ -152,9 +145,37 @@ pub(crate) fn execute_print_run(
         return ExitCode::from(130);
     }
     match outcome {
-        Some(RunOutcome::Completed) => ExitCode::SUCCESS,
+        Some(RunOutcome::Completed) if !unsaved.load(Ordering::Relaxed) => ExitCode::SUCCESS,
         _ => ExitCode::from(1),
     }
+}
+
+/// Prints the events of `session` as they come. Also returns how its runs
+/// end, and a flag that is set once kage could not save the session.
+fn printer(
+    session: SessionId,
+    json_mode: bool,
+) -> (
+    crate::engine::Subscriber,
+    std::sync::mpsc::Receiver<kage_core::protocol::RunOutcome>,
+    Arc<AtomicBool>,
+) {
+    use kage_core::protocol::{Event, HostEvent};
+
+    let (ended_tx, ended_rx) = std::sync::mpsc::channel();
+    let unsaved = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&unsaved);
+    let printer: crate::engine::Subscriber = Box::new(move |envelope| {
+        print_envelope(&mut io::stdout().lock(), envelope, session, json_mode);
+        match &envelope.event {
+            Event::Host(HostEvent::RunEnded { outcome }) if envelope.session == session => {
+                let _ = ended_tx.send(outcome.clone());
+            }
+            Event::Host(HostEvent::SavingStopped) => stopped.store(true, Ordering::Relaxed),
+            _ => {}
+        }
+    });
+    (printer, ended_rx, unsaved)
 }
 
 /// Wait for the run to end, and cancel it on Ctrl-C.

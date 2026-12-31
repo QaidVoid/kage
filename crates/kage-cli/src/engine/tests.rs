@@ -1541,6 +1541,43 @@ fn clone_continues_on_a_copy() {
 }
 
 #[test]
+fn a_failed_save_stays_known_after_its_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(MockProvider::sequence(vec![
+        text_turn("one"),
+        text_turn("two"),
+    ]));
+    let id = SessionId::new();
+    let (_, path) = recorder_in(dir.path(), id);
+    let header = kage_session::replay(&path).unwrap().header;
+    let blocked = path.join("below-a-file.jsonl");
+    h.engine.open(SessionSpec {
+        recorder: Some(Recorder::planned(blocked, header, None)),
+        ..h.spec(id)
+    });
+    prompt(&h.engine, id, "hi", Delivery::Steer);
+    let first = until_runs_end(&h.events, 1);
+    let stopped = |events: &[Envelope]| {
+        let events = host_events(events).into_iter();
+        events
+            .filter(|event| matches!(event, HostEvent::SavingStopped))
+            .count()
+    };
+    assert_eq!(stopped(&first), 1);
+
+    prompt(&h.engine, id, "again", Delivery::Steer);
+    let second = until_runs_end(&h.events, 1);
+    assert_eq!(stopped(&second), 0);
+    assert_eq!(notices(&second), [UNSAVED]);
+
+    h.engine
+        .send(Command::to(id, CommandKind::Export { path: None }));
+    let refused = wait_for(&h.events, is_notice);
+    let said = notices(&refused);
+    assert!(said[0].contains("cannot be exported"), "{said:?}");
+}
+
+#[test]
 fn clone_and_resume_keep_the_title() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(MockProvider::replaying(text_turn("hello")));

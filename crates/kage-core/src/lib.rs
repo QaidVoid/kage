@@ -29,6 +29,7 @@ pub mod protocol;
 pub mod reaper;
 pub mod resource_block;
 pub mod risk;
+pub mod secrets;
 pub mod skills;
 pub mod sse;
 pub mod sync;

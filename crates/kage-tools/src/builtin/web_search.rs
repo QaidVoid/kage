@@ -147,6 +147,7 @@ impl Tool for WebSearchTool {
                     .ok_or_else(|| {
                         ToolError::Other(format!("Brave Search needs a key: {env} is not set"))
                     })?;
+                kage_core::secrets::register(&key);
                 brave(&key, &query, count, timeout, &cancel)
             }
         })?;

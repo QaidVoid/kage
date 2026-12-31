@@ -216,6 +216,13 @@ calls a `base_url` of its own. Inside the TUI, `/login [provider]` runs
 the same flow: the UI suspends, the credential prompt takes over the
 terminal, and the model list refreshes in place when a key is saved.
 
+A key that kage holds stays out of the conversation. When a tool or a `!`
+command prints one, the model, the screen and the session file get
+`[redacted: a key kage holds]` instead. This covers provider keys, logins,
+MCP tokens and the token of `kage serve`. It guards against accidents: a
+command that encodes or splits a key still gets it out, and keys kage does
+not know, such as those of your own project, are not touched.
+
 ## overriding a provider
 
 `providers.overrides.<provider-id>` replaces the base URL or the key variable

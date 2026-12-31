@@ -138,9 +138,20 @@ impl McpAuthStore {
     /// Load the store from `path`, empty when the file does not exist.
     pub(crate) fn load_from(path: &Path) -> Result<Self, String> {
         match kage_core::data::read_private(path).map_err(|err| format!("mcp auth: {err}"))? {
-            Some(raw) => kage_core::data::read(SCHEMA, &raw)
-                .map_err(|e| format!("mcp auth: parse {}: {e}", path.display())),
+            Some(raw) => {
+                let store: Self = kage_core::data::read(SCHEMA, &raw)
+                    .map_err(|e| format!("mcp auth: parse {}: {e}", path.display()))?;
+                store.mask();
+                Ok(store)
+            }
             None => Ok(Self::default()),
+        }
+    }
+
+    /// Keep every stored token out of what tools return.
+    fn mask(&self) {
+        for entry in self.servers.values() {
+            entry.token.mask();
         }
     }
 
@@ -150,6 +161,7 @@ impl McpAuthStore {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("mcp auth: mkdir {}: {err}", parent.display()))?;
         }
+        self.mask();
         let mut bumped = self.clone();
         bumped.version = FORMAT_VERSION;
         let raw = kage_core::data::render(SCHEMA, &bumped)

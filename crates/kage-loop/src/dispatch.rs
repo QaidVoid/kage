@@ -23,6 +23,7 @@ use std::time::Instant;
 use crossbeam_channel::Sender;
 use kage_core::environment::Environment;
 use kage_core::event::TOOL_CANCELLED_TEXT;
+use kage_core::secrets;
 use kage_core::{
     CancelFlag, Content, LoopError, LoopEvent, MediaSource, Message, MessageId, Modality, Role,
     ToolCallId, ToolOutput, ToolUpdate,
@@ -95,7 +96,11 @@ struct ChannelSink {
 }
 
 impl ProgressSink for ChannelSink {
-    fn emit(&self, update: ToolUpdate) {
+    fn emit(&self, mut update: ToolUpdate) {
+        update.content = secrets::redact(update.content);
+        if let Some(structured) = &mut update.structured {
+            secrets::redact_json(structured);
+        }
         let _ = self.tx.send(Progress::Update(self.id.clone(), update));
     }
 }
@@ -846,11 +851,17 @@ fn execute(
         cx = cx.with_progress(sink);
     }
     match tool.execute(call.input.clone(), &cx) {
-        Ok(out) => Ok(out),
+        Ok(mut out) => {
+            out.text = secrets::redact(out.text);
+            if let Some(structured) = &mut out.structured {
+                secrets::redact_json(structured);
+            }
+            Ok(out)
+        }
         Err(ToolError::Cancelled) => Err(LoopError::Cancelled),
         Err(err) => Ok(ToolOutput {
             is_error: true,
-            text: err.to_string(),
+            text: secrets::redact(err.to_string()),
             structured: None,
             terminate: false,
             media: Vec::new(),

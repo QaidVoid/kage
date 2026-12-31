@@ -36,7 +36,8 @@ struct ShellProgress {
 }
 
 impl ProgressSink for ShellProgress {
-    fn emit(&self, update: ToolUpdate) {
+    fn emit(&self, mut update: ToolUpdate) {
+        update.content = kage_core::secrets::redact(update.content);
         lock(&self.tail).clone_from(&update.content);
         self.bus.publish(
             self.session,
@@ -214,6 +215,7 @@ pub(crate) fn run_shell(
         }
         combined.push_str(&stderr);
     }
+    let mut combined = kage_core::secrets::redact(combined);
     if combined.chars().count() > OUTPUT_CAP {
         let cut: String = combined.chars().take(OUTPUT_CAP).collect();
         combined = format!("{cut}\n... (output truncated)");

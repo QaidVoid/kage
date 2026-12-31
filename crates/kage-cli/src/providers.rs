@@ -7,6 +7,7 @@ use std::sync::Arc;
 use kage_provider::{ProviderRegistry, anthropic, compat, gemini, openai, openai_responses};
 use serde::Serialize;
 
+use crate::mcp_auth::McpAuthStore;
 use crate::{auth, chatgpt, state};
 
 /// A provider kage knows by id, and which config tables may name it.
@@ -208,6 +209,7 @@ pub(crate) fn build_provider_registry_with_log(
     if let Ok(path) = auth::AuthStore::default_path() {
         let _ = chatgpt::ensure_fresh(&mut store, &path, chrono::Utc::now());
     }
+    mask_saved();
     let (registry, replaced) = register_providers(&config, &store, &env_key);
     WARN_REPLACED.call_once(|| {
         for id in &replaced {
@@ -347,6 +349,14 @@ fn register_openai(
     }
 }
 
+/// Keep every credential kage has on disk out of what tools return, also
+/// those this run has no use for.
+pub(crate) fn mask_saved() {
+    let _ = auth::AuthStore::load();
+    let _ = McpAuthStore::default_path().and_then(|path| McpAuthStore::load_from(&path));
+    crate::serve::mask_token();
+}
+
 /// The non-empty value of environment variable `name`, if set; `None`
 /// for an empty name.
 fn env_key(name: &str) -> Option<String> {
@@ -354,6 +364,7 @@ fn env_key(name: &str) -> Option<String> {
         .then(|| std::env::var(name).ok())
         .flatten()
         .filter(|v| !v.is_empty())
+        .inspect(|key| kage_core::secrets::register(key))
 }
 
 /// `openai` on the `ChatGPT` backend with a renewable

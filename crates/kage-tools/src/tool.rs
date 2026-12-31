@@ -337,8 +337,16 @@ impl<'a> ToolContext<'a> {
     ///
     /// # Errors
     ///
-    /// The filesystem error from writing or renaming the file.
+    /// The filesystem error from writing or renaming the file, or a
+    /// refusal when `content` would put the mask of a key in its place.
     pub fn write_file_atomic(&self, path: &Path, content: &[u8]) -> Result<(), ToolError> {
+        if kage_core::secrets::loses_key(content, || std::fs::read(path).unwrap_or_default()) {
+            return Err(ToolError::Other(format!(
+                "{} holds a key that you see as \"{}\", and this would overwrite it. Edit only the parts around it",
+                path.display(),
+                kage_core::secrets::MASK
+            )));
+        }
         let written = if self.confine {
             crate::path::atomic_write_confined(self.workdir, path, content)
         } else {

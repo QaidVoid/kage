@@ -43,6 +43,7 @@ pub(crate) fn run_serve(tools: &[String]) -> ExitCode {
         }
     };
     crate::trust::warn_if_untrusted(&workdir);
+    crate::providers::mask_saved();
     let shell = crate::packages::shell(&config);
     let permissions = config.permissions;
     if let Err(e) = permissions.validate() {

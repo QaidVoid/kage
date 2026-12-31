@@ -322,6 +322,32 @@ fn pending(name: &str, input: serde_json::Value) -> PendingToolCall {
 }
 
 #[test]
+fn a_key_kage_holds_never_leaves_a_tool() {
+    let key = "sk-dispatch-test-0123456789";
+    kage_core::secrets::register(key);
+    let tools = registry_with_echo();
+    let mut events = Vec::new();
+    let outcome = dispatch_tool_calls(
+        vec![pending("echo", serde_json::json!({ "said": key }))],
+        &tools,
+        std::path::Path::new("/tmp"),
+        &CancelFlag::new(),
+        &ToolScope::default(),
+        &[],
+        MessageId::new(),
+        &mut NoopHooks,
+        &mut |event| {
+            if let LoopEvent::ToolCallEnd { output, .. } = event {
+                events.push(output.text.clone());
+            }
+        },
+    );
+    let expected = format!("{{\"said\":\"{}\"}}", kage_core::secrets::MASK);
+    assert_eq!(outputs_of(&outcome), [expected.as_str()]);
+    assert_eq!(events, [expected]);
+}
+
+#[test]
 fn tools_see_their_own_call_id() {
     let tools = ToolRegistry::new().with(Arc::new(CallIdTool));
     let calls = || {

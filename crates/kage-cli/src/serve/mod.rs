@@ -231,6 +231,16 @@ pub(crate) fn run(
     ExitCode::SUCCESS
 }
 
+/// Keep the token of `kage serve`, if there is one, out of what tools
+/// return.
+pub(crate) fn mask_token() {
+    if let Ok(token) =
+        token_path().and_then(|p| std::fs::read_to_string(p).map_err(|e| e.to_string()))
+    {
+        kage_core::secrets::register(&token);
+    }
+}
+
 /// Loads the token at [`token_path`], or replaces it when `rotate` is
 /// set. Returns the path beside the token for the startup line.
 pub(crate) fn load_token(rotate: bool) -> Result<(PathBuf, Arc<Token>), String> {
@@ -244,6 +254,7 @@ pub(crate) fn load_token(rotate: bool) -> Result<(PathBuf, Arc<Token>), String> 
         Token::load_or_create(&path)
     }
     .map_err(|e| format!("token at {}: {e}", path.display()))?;
+    kage_core::secrets::register(token.as_str());
     Ok((path, Arc::new(token)))
 }
 

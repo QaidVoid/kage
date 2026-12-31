@@ -112,6 +112,8 @@ const SENSITIVE_NAMES: &[&str] = &[
     "credentials",
     "kage.auth.stav",
     "kage.mcp-auth.stav",
+    "mcp-auth.json",
+    "remote-token",
 ];
 
 /// Templates of `.env` files, which hold no secrets by convention.
@@ -833,6 +835,7 @@ mod tests {
             ".ENV",
             "/data/kage/kage.auth.stav",
             "/data/kage/kage.mcp-auth.stav",
+            "/data/kage/remote-token",
         ] {
             assert!(is_sensitive(Path::new(secret)), "{secret}");
         }

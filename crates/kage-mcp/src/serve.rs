@@ -27,6 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kage_core::CancelFlag;
+use kage_core::secrets::redact;
 use kage_jsonrpc::{Inbound, Peer, RpcError, connect};
 use kage_tools::ToolRegistry;
 use kage_tools::tool::{Tool, ToolContext};
@@ -271,10 +272,10 @@ fn run_tool(
     let cx = ToolContext::new(workdir, cancel);
     match tool.execute(arguments, &cx) {
         Ok(out) => serde_json::json!({
-            "content": [{ "type": "text", "text": out.text }],
+            "content": [{ "type": "text", "text": redact(out.text) }],
             "isError": out.is_error,
         }),
-        Err(e) => error_result(e.to_string()),
+        Err(e) => error_result(redact(e.to_string())),
     }
 }
 

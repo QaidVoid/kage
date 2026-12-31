@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use chrono::{DateTime, Duration, Utc};
+use kage_core::secrets;
 use serde::{Deserialize, Serialize};
 
 /// On-disk shape of the auth file.
@@ -103,6 +104,14 @@ pub struct OAuthCredential {
 }
 
 impl OAuthCredential {
+    /// Keep both tokens out of what tools return.
+    pub(crate) fn mask(&self) {
+        secrets::register(&self.access_token);
+        if let Some(refresh) = &self.refresh_token {
+            secrets::register(refresh);
+        }
+    }
+
     /// `true` when the access token is either expired or due to expire
     /// within `slack`. Used by the refresh path to renew a few minutes
     /// before the deadline so the next request doesn't race the clock.
@@ -250,9 +259,22 @@ impl AuthStore {
     pub fn load_from(path: &Path) -> Result<Self, String> {
         match kage_core::data::read_private(path).map_err(|err| format!("auth: {err}"))? {
             Some(raw) => {
-                Self::parse(&raw).map_err(|e| format!("auth: parse {}: {e}", path.display()))
+                let store = Self::parse(&raw)
+                    .map_err(|e| format!("auth: parse {}: {e}", path.display()))?;
+                store.mask();
+                Ok(store)
             }
             None => Ok(Self::empty()),
+        }
+    }
+
+    /// Keep every stored credential out of what tools return.
+    fn mask(&self) {
+        for credential in self.providers.values() {
+            match credential {
+                Credential::ApiKey { key } => secrets::register(key),
+                Credential::Oauth(login) => login.mask(),
+            }
         }
     }
 
@@ -284,6 +306,7 @@ impl AuthStore {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("auth: mkdir {}: {err}", parent.display()))?;
         }
+        self.mask();
         kage_core::fsutil::atomic_write_private(path, &self.encoded()?)
             .map_err(|err| format!("auth: write {}: {err}", path.display()))
     }

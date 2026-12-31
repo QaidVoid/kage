@@ -48,8 +48,13 @@ then the agent's. The command palette (Ctrl+K) lists both too. A package
 command that shares a name with one of the client's is offered under its
 other names, unless the package replaces that command.
 
-What a package command shows and the notifications of packages appear as
-toasts, and what it inserts goes to the end of your draft. Its dialogs
+Short answers to what you just did show under the prompt for a moment.
+Errors and longer messages join the conversation and stay there. While
+the settings are open they pop up over the window instead, and so does
+the message that offers to undo an archive.
+
+What a package command shows and the notifications of packages join the
+conversation, and what it inserts goes to the end of your draft. Its dialogs
 open one at a time over the window. Enter accepts a list or a one-line
 input, Ctrl+Enter saves an editor, and Esc dismisses any of them.
 Switching to another session or project, or losing the connection,

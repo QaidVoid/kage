@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use kage_client::Frame;
+use kage_client::wire::NoticeTone;
 use kage_desktop::prefs::Prefs;
 use kage_desktop::store::Store;
 use kage_desktop::ui::bridge::AppState;
@@ -248,4 +249,26 @@ fn holding_escape_does_not_count_as_a_second_press() {
             .any(|frame| matches!(frame,
         Frame::Notification { method, .. } if method == "session/cancel"))
     );
+}
+
+#[test]
+fn a_short_message_takes_the_place_of_the_key_hints() {
+    let (mut app, state) = conversation(Prefs::default());
+    let shows = |app: &App, text: &str| {
+        app.semantics_nodes()
+            .iter()
+            .any(|node| [&node.label, &node.value].contains(&&Some(text.to_owned())))
+    };
+    assert!(shows(&app, "newline"));
+    let message = (
+        NoticeTone::Warn,
+        "There is no session to compact".to_owned(),
+    );
+    state.flash.set(Some(Rc::new(message)));
+    app.frame();
+    assert!(shows(&app, "There is no session to compact"));
+    assert!(!shows(&app, "newline"));
+    state.flash.set(None);
+    app.frame();
+    assert!(shows(&app, "newline"));
 }

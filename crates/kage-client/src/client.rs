@@ -2459,6 +2459,14 @@ impl Client {
         changes
     }
 
+    /// Adds a message of this client to the transcript of `session_id`.
+    /// Only this client shows it, and a reload drops it.
+    pub fn add_notice(&mut self, session_id: &str, tone: kage_acp_wire::NoticeTone, text: String) {
+        if let Some(session) = self.state.sessions.get_mut(session_id) {
+            session.items.push(TranscriptItem::Notice { tone, text });
+        }
+    }
+
     /// Applies a notice: the read-only notice also marks the session
     /// read-only, and the released one clears the mark and reports
     /// [`Change::Released`] instead of joining the transcript.

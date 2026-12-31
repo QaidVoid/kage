@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use kage_client::Frame;
+use kage_client::wire::NoticeTone;
 use kage_desktop::store::Store;
 use kage_desktop::transport::{Event, Link};
 use kage_desktop::ui::bridge::AppState;
@@ -801,7 +802,26 @@ fn capture_all_states() {
         settle(&mut app);
     }
 
-    // 37: the question what becomes of this window's own preferences.
+    // 37: a message kept in the conversation and one under the prompt.
+    {
+        let mut store = state.store.borrow_mut();
+        store.note(
+            NoticeTone::Error,
+            "The preference was not saved: the host is read-only",
+        );
+        for note in store.take_notes() {
+            assert!(store.keep_note(note));
+        }
+    }
+    state.flash.set(Some(Rc::new((
+        NoticeTone::Warn,
+        "There is no session to compact".to_owned(),
+    ))));
+    state.refresh();
+    settle(&mut app);
+    snap(&mut app, "37-messages");
+
+    // 38: the question what becomes of this window's own preferences.
     {
         let mut store = state.store.borrow_mut();
         store.update_prefs(|prefs| {
@@ -824,7 +844,7 @@ fn capture_all_states() {
     }
     state.pump_packages();
     settle(&mut app);
-    snap(&mut app, "37-share-preferences");
+    snap(&mut app, "38-share-preferences");
 }
 
 /// The pointer shows the hand over the composer pills and the arrow over

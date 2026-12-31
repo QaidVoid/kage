@@ -32,32 +32,6 @@ pub const TOAST_PLACEMENT: Placement = Placement::BottomRight;
 /// How long the boot splash takes to fade out.
 pub const FADE: Duration = Duration::from_millis(300);
 
-/// What a notice reports, which decides the kind of toast that shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoticeTone {
-    /// Something worked.
-    Success,
-    /// Something worth knowing.
-    Info,
-    /// Something may go wrong.
-    Warning,
-    /// Something failed.
-    Error,
-}
-
-impl NoticeTone {
-    /// The library toast kind that draws this tone's colors.
-    #[must_use]
-    pub fn toast_kind(self) -> ToastKind {
-        match self {
-            Self::Success => ToastKind::Success,
-            Self::Info => ToastKind::Info,
-            Self::Warning => ToastKind::Warning,
-            Self::Error => ToastKind::Error,
-        }
-    }
-}
-
 /// The gate banner's own state, kept beside the report the store holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GateBanner {

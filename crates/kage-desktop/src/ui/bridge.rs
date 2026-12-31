@@ -16,9 +16,10 @@ use smudge::core::element::FocusTarget;
 use smudge::core::input::{Key, KeyEvent, Modifiers};
 use smudge::markdown::MarkdownSource;
 use smudge::prelude::*;
-use smudge::widgets::{Toast, Toasts};
+use smudge::widgets::Toasts;
 
 use kage_client::TranscriptItem;
+use kage_client::wire::NoticeTone;
 
 use crate::gate::Report;
 use crate::package_dialog::PackageDialog;
@@ -26,7 +27,7 @@ use crate::store::{FoldersRead, Store};
 use crate::transport::{Event, State, Transport};
 use crate::ui::detail::DetailState;
 use crate::ui::find;
-use crate::ui::overlays::{FADE, GateBanner, NoticeTone, Splash, TOAST_LIMIT};
+use crate::ui::overlays::{FADE, GateBanner, Splash, TOAST_LIMIT};
 use crate::ui::vim::{self, Command, Outcome, Vim};
 
 /// The share the sidebar starts with, in `0.0 .. 1.0`. Smudge's split
@@ -183,6 +184,9 @@ pub enum TranscriptRow {
     Markdown(Rc<MarkdownSource>),
 }
 
+/// A message shown for a moment, with its severity.
+pub type Flash = Rc<(NoticeTone, String)>;
+
 /// The signals and store handle the smudge views share.
 pub struct AppState {
     /// The last event, as a status line.
@@ -325,7 +329,10 @@ pub struct AppState {
     pub gate_banner: RwSignal<GateBanner>,
     /// The boot splash's stage.
     pub splash: RwSignal<Splash>,
-    /// The toast handle the shell shows notices through.
+    /// The message under the prompt, which hides the key hints for a moment.
+    pub flash: RwSignal<Option<Flash>>,
+    /// The toast handle for messages with a button and those that arrive
+    /// while a page covers the conversation.
     pub toasts: Toasts,
     /// The id of the active session, or none at the welcome pane.
     pub active_session: RwSignal<Option<String>>,
@@ -482,6 +489,7 @@ impl AppState {
                 GateBanner::new()
             }),
             splash: RwSignal::new(Splash::Showing),
+            flash: RwSignal::new(None),
             toasts: Toasts::with_limit(TOAST_LIMIT),
             active_session: RwSignal::new(active_session),
             welcome_open: RwSignal::new(welcome_open),
@@ -1492,7 +1500,6 @@ impl AppState {
             detail: self.detail.clone(),
             composer_focus: self.composer_focus.clone(),
             help_open: self.help_open.clone(),
-            toasts: self.toasts.clone(),
         }
     }
 
@@ -1632,8 +1639,6 @@ pub struct VimHandles {
     pub composer_focus: FocusTarget,
     /// Whether the help page shows.
     pub help_open: RwSignal<bool>,
-    /// The toast handle, for commands with no other place to report.
-    pub toasts: Toasts,
 }
 
 /// What a `:` command asks of the shell beyond the transcript.
@@ -1734,15 +1739,15 @@ impl VimHandles {
                 store.update_prefs(|prefs| prefs.theme = choice);
             }
             Command::Theme(None) => {
-                self.note("name a theme: theme dawn or theme shadow");
+                self.note("Name a theme: theme dawn or theme shadow");
             }
             Command::Model(name) if name.is_empty() => {
-                self.note("name a model: model <name>");
+                self.note("Name a model: model <name>");
             }
             Command::Model(name) => {
                 let changed = self.store.borrow_mut().set_option("model", &name);
                 if !changed {
-                    self.note("the active session cannot change models");
+                    self.note("The active session cannot change models");
                 }
             }
             Command::Swarm(on) => {
@@ -1778,7 +1783,7 @@ impl VimHandles {
             }
             Command::Compact => {
                 if !self.store.borrow_mut().compact() {
-                    self.note("there is no session to compact");
+                    self.note("There is no session to compact");
                 }
             }
             Command::NoHighlight => {
@@ -1800,12 +1805,12 @@ impl VimHandles {
                 }
             }
             Command::Nothing => {}
-            Command::Unknown(word) => self.note(&format!("unknown command: {word}")),
+            Command::Unknown(word) => self.note(&format!("Unknown command: {word}")),
         }
     }
 
     /// Closes the active session through the store and shows the welcome
-    /// pane. `:q` uses this; it reports nothing through a toast.
+    /// pane. `:q` uses this; it reports nothing.
     fn close_session(&self) {
         self.store.borrow_mut().close_active();
         self.welcome_open.set(true);
@@ -1819,9 +1824,8 @@ impl VimHandles {
             .set(transcript_rows_from_store(&self.store.borrow()));
     }
 
-    /// Shows a warning toast with `text`.
+    /// Warns the user with `text`.
     fn note(&self, text: &str) {
-        self.toasts
-            .show_toast(Toast::new(text).kind(NoticeTone::Warning.toast_kind()));
+        self.store.borrow_mut().note(NoticeTone::Warn, text);
     }
 }

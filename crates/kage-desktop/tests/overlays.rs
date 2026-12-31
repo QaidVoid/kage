@@ -5,9 +5,7 @@
 
 use kage_desktop::gate::{Capability, Report};
 use kage_desktop::ui::find;
-use kage_desktop::ui::overlays::{
-    GateBanner, NoticeTone, TOAST_LIMIT, TOAST_PLACEMENT, gate_banner_text,
-};
+use kage_desktop::ui::overlays::{GateBanner, TOAST_LIMIT, TOAST_PLACEMENT, gate_banner_text};
 use kage_desktop::ui::vim::{self, Command, Mode, Modeline, Outcome, Vim};
 use smudge::core::app::{App, AppConfig, RepaintMode};
 use smudge::core::geometry::{Color, Rect, Size};
@@ -234,14 +232,6 @@ fn the_toast_host_shows_five_and_closes_the_oldest() {
         messages,
         ["toast 2", "toast 3", "toast 4", "toast 5", "toast 6"]
     );
-}
-
-#[test]
-fn each_notice_tone_maps_to_its_toast_kind() {
-    assert_eq!(NoticeTone::Success.toast_kind(), ToastKind::Success);
-    assert_eq!(NoticeTone::Info.toast_kind(), ToastKind::Info);
-    assert_eq!(NoticeTone::Warning.toast_kind(), ToastKind::Warning);
-    assert_eq!(NoticeTone::Error.toast_kind(), ToastKind::Error);
 }
 
 #[test]

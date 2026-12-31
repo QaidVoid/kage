@@ -100,14 +100,21 @@ pub enum Command {
     ReplayPrompt,
 }
 
-/// A message for the user the shell toasts.
+/// The longest message that shows only for a moment. A longer one stays in
+/// the conversation, so nobody has to read against the clock.
+const SHORT_NOTE: usize = 100;
+
+/// A message for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
     /// Severity.
     pub tone: NoticeTone,
     /// The message.
     pub text: String,
-    /// The archived session a click on the toast restores.
+    /// Whether the message stays in the conversation instead of showing
+    /// for a moment.
+    pub stays: bool,
+    /// The archived session a click on the message restores.
     pub undo_archive: Option<String>,
 }
 
@@ -115,6 +122,7 @@ impl Note {
     fn new(tone: NoticeTone, text: String) -> Self {
         Self {
             tone,
+            stays: tone == NoticeTone::Error || text.chars().count() > SHORT_NOTE,
             text,
             undo_archive: None,
         }
@@ -350,8 +358,10 @@ pub struct Store {
     restores: HashSet<u64>,
     /// What package commands inserted, for the composer to take.
     inserted: String,
-    /// Messages for the user the shell toasts.
+    /// Messages for the user the shell has not shown yet.
     notes: Vec<Note>,
+    /// Messages waiting to join the conversation of the session they name.
+    kept_notes: Vec<(String, Note)>,
     /// Commands waiting for the shell.
     commands: Vec<Command>,
 }
@@ -429,6 +439,7 @@ impl Store {
             restores: HashSet::new(),
             inserted: String::new(),
             notes: Vec::new(),
+            kept_notes: Vec::new(),
             commands: Vec::new(),
         }
     }
@@ -1215,7 +1226,10 @@ impl Store {
                 }
                 Change::UiNotices { notices } => {
                     for notice in notices {
-                        self.note(notice.tone, notice.text.clone());
+                        self.notes.push(Note {
+                            stays: true,
+                            ..Note::new(notice.tone, notice.text.clone())
+                        });
                     }
                 }
                 Change::UiOutput { output, .. } => {
@@ -1225,7 +1239,10 @@ impl Store {
                         NoticeTone::Info
                     };
                     if !output.text.is_empty() {
-                        self.note(tone, output.text.clone());
+                        self.notes.push(Note {
+                            stays: true,
+                            ..Note::new(tone, output.text.clone())
+                        });
                     }
                     if asked {
                         self.inserted.push_str(&output.insert);
@@ -1288,6 +1305,7 @@ impl Store {
                 _ => {}
             }
         }
+        self.settle_kept_notes();
         changes
     }
 
@@ -2216,7 +2234,40 @@ impl Store {
         std::mem::take(&mut self.notes)
     }
 
-    /// Queues a message for the user, as a toast the shell raises.
+    /// Adds `note` to the conversation of the active session, once the
+    /// answer that streams there is complete. Reports whether a session is
+    /// open to take it.
+    pub fn keep_note(&mut self, note: Note) -> bool {
+        let Some(id) = self.active.clone() else {
+            return false;
+        };
+        self.kept_notes.push((id, note));
+        self.settle_kept_notes();
+        true
+    }
+
+    /// Moves the kept notes into their conversations. A session whose last
+    /// item is text of a running turn keeps waiting, because a message in
+    /// the middle would split that text in two.
+    fn settle_kept_notes(&mut self) {
+        for (id, note) in std::mem::take(&mut self.kept_notes) {
+            let streams = self.state().session(&id).is_some_and(|session| {
+                (session.running || session.in_turn)
+                    && matches!(
+                        session.items.last(),
+                        Some(TranscriptItem::Assistant { .. } | TranscriptItem::Thinking { .. })
+                    )
+            });
+            if streams {
+                self.kept_notes.push((id, note));
+            } else {
+                self.client.add_notice(&id, note.tone, note.text);
+            }
+        }
+    }
+
+    /// Queues a message for the user. An error and a long message stay in
+    /// the conversation, and any other shows for a moment.
     pub fn note(&mut self, tone: NoticeTone, text: impl Into<String>) {
         self.notes.push(Note::new(tone, text.into()));
     }
@@ -2288,8 +2339,8 @@ impl Store {
     }
 
     /// Takes session `id` out of the sidebar until it is restored; the
-    /// welcome shows when it was the active one. The toast that says so
-    /// restores it on click.
+    /// welcome shows when it was the active one. The message that says
+    /// so restores it on click.
     pub fn archive(&mut self, id: &str) {
         let title = self.display_title(id);
         self.update_prefs(|prefs| {
@@ -2301,6 +2352,7 @@ impl Store {
         self.notes.push(Note {
             tone: NoticeTone::Info,
             text: format!("Archived \"{title}\"; click to undo"),
+            stays: false,
             undo_archive: Some(id.to_owned()),
         });
     }
@@ -4957,6 +5009,59 @@ mod tests {
         assert!(
             requests(store.take_outgoing()).is_empty(),
             "nothing goes out yet"
+        );
+    }
+
+    #[test]
+    fn errors_and_long_messages_stay_in_the_conversation() {
+        let mut store = Store::new("/w", false);
+        store.note(NoticeTone::Warn, "There is no session to compact.");
+        store.note(NoticeTone::Error, "The preference was not saved.");
+        store.note(NoticeTone::Info, "word ".repeat(30));
+        let stays: Vec<bool> = store.take_notes().iter().map(|note| note.stays).collect();
+        assert_eq!(stays, [false, true, true]);
+    }
+
+    #[test]
+    fn a_kept_message_waits_for_the_streaming_answer() {
+        let mut store = three_prompts();
+        let id = store.active_id().unwrap().to_owned();
+        assert!(store.submit("go on").is_some());
+        store.take_outgoing();
+        let answer = |text: &str| Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({
+                "sessionId": id,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text}
+                },
+            }),
+        };
+        store.absorb(answer("one "));
+        store.note(NoticeTone::Error, "The preference was not saved.");
+        let note = store.take_notes().remove(0);
+        assert!(store.keep_note(note));
+        store.absorb(answer("two"));
+        let items = &store.active_session().unwrap().items;
+        assert!(
+            matches!(items.last(), Some(TranscriptItem::Assistant { text }) if text == "one two"),
+            "{items:?}"
+        );
+        store.absorb(Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({
+                "sessionId": id,
+                "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "t1",
+                    "title": "read", "kind": "read", "status": "in_progress"
+                },
+            }),
+        });
+        let items = &store.active_session().unwrap().items;
+        assert!(
+            matches!(items.last(), Some(TranscriptItem::Notice { text, .. }) if text.contains("not saved")),
+            "{items:?}"
         );
     }
 

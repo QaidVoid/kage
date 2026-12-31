@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use smudge::core::input::{Handled, Key};
 use smudge::core::window::Cursor;
 use smudge::prelude::*;
-use smudge::widgets::Toast;
+use smudge::widgets::{Toast, ToastKind};
 
 use super::LinkSlot;
 use super::bridge::AppState;
@@ -112,8 +112,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                         args: vec!["rpc".to_owned()],
                     }));
                     toasts.show_toast(
-                        Toast::new(format!("Using kage {version}."))
-                            .kind(super::overlays::NoticeTone::Success.toast_kind()),
+                        Toast::new(format!("Using kage {version}.")).kind(ToastKind::Success),
                     );
                 }
                 Some(Work::Refused { program, why }) => {
@@ -125,7 +124,7 @@ pub fn setup_screen(state: &AppState) -> Element<Slot> {
                         Ok(path) => {
                             toasts.show_toast(
                                 Toast::new(format!("Installed {}", path.display()))
-                                    .kind(super::overlays::NoticeTone::Success.toast_kind()),
+                                    .kind(ToastKind::Success),
                             );
                             link.rearm(StdioTransport::new(
                                 crate::transport::stdio::Config::engine(Some(

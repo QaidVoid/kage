@@ -641,18 +641,68 @@ pub fn root_view(state: &Rc<AppState>) -> impl IntoElement + use<> {
     shell::shell(state)
 }
 
-/// How long `text` takes to read, so what a package command prints does
-/// not leave with the toast's usual time.
+/// How long a short message shows: 5 seconds, or longer when `text` takes
+/// longer to read.
 fn reading_time(text: &str) -> std::time::Duration {
-    std::time::Duration::from_millis(60 * text.chars().count() as u64)
+    std::time::Duration::from_millis((60 * text.chars().count() as u64).max(5000))
 }
 
-/// Runs the transport and toast queues on demand. A frame tick would keep
+/// Shows `note` where its reader looks: a message with a button, or one
+/// that arrives while the settings cover the conversation, pops up over
+/// the window. One that stays joins the conversation, and any other shows
+/// under the prompt for a moment.
+fn show_note(shown: &NoteViews, store: &Rc<StoreCell>, note: crate::store::Note) {
+    use smudge::widgets::{Toast, ToastKind};
+
+    if note.undo_archive.is_none() && !shown.settings_open.get() {
+        if note.stays && store.borrow_mut().keep_note(note.clone()) {
+            return;
+        }
+        let reading = reading_time(&note.text);
+        let message = Rc::new((note.tone, note.text));
+        shown.flash.set(Some(Rc::clone(&message)));
+        let flash = shown.flash.clone();
+        smudge::core::timer::after(reading, move || {
+            if flash.get().is_some_and(|now| Rc::ptr_eq(&now, &message)) {
+                flash.set(None);
+            }
+        });
+        return;
+    }
+    let reading = reading_time(&note.text);
+    let mut toast = Toast::new(note.text).kind(match note.tone {
+        NoticeTone::Error => ToastKind::Error,
+        NoticeTone::Warn => ToastKind::Warning,
+        NoticeTone::Success => ToastKind::Success,
+        NoticeTone::Info => ToastKind::Info,
+    });
+    if let Some(id) = note.undo_archive {
+        let store = Rc::clone(store);
+        toast = toast.action("Undo", move || store.borrow_mut().restore(&id));
+    }
+    if reading > smudge::widgets::TOAST_ACTION_DURATION {
+        toast = toast.duration(reading);
+    }
+    shown.toasts.show_toast(toast);
+}
+
+/// The places a message can show in.
+struct NoteViews {
+    flash: RwSignal<Option<bridge::Flash>>,
+    settings_open: RwSignal<bool>,
+    toasts: Toasts,
+}
+
+/// Runs the transport and message queues on demand. A frame tick would keep
 /// the native window rendering even when all its queues were empty.
 pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoice> {
     let pump = Rc::downgrade(&state.pump);
     let store = Rc::clone(&state.store);
-    let toasts = state.toasts.clone();
+    let note_views = NoteViews {
+        flash: state.flash.clone(),
+        settings_open: state.settings_open.clone(),
+        toasts: state.toasts.clone(),
+    };
     let weak_store = Rc::downgrade(&store);
     let theme = RwSignal::new(store.borrow().prefs().theme.clone());
     let theme_update = theme.clone();
@@ -691,24 +741,7 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
         }
         let notes = store.inner.borrow_mut().take_notes();
         for note in notes {
-            use smudge::widgets::{TOAST_ACTION_DURATION, Toast, ToastKind};
-            let reading = reading_time(&note.text);
-            let mut toast = Toast::new(note.text).kind(match note.tone {
-                NoticeTone::Error => ToastKind::Error,
-                NoticeTone::Warn => ToastKind::Warning,
-                NoticeTone::Success => ToastKind::Success,
-                NoticeTone::Info => ToastKind::Info,
-            });
-            if let Some(id) = note.undo_archive {
-                let restore_store = Rc::clone(&store);
-                toast = toast.action("Undo", move || {
-                    restore_store.borrow_mut().restore(&id);
-                });
-            }
-            if reading > TOAST_ACTION_DURATION {
-                toast = toast.duration(reading);
-            }
-            toasts.show_toast(toast);
+            show_note(&note_views, &store, note);
         }
     });
     let _ = store.wake.set(sender);

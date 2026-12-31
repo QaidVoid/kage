@@ -22,7 +22,7 @@ use smudge::text::{FontFamily, GenericFamily, TextAreaExt, TextDocument, text_ar
 
 use super::StoreCell;
 use super::brand;
-use super::bridge::AppState;
+use super::bridge::{AppState, Flash};
 use super::detail::{TodoRow, TodoState, todos_of_call, todos_of_plan};
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_ACCENT_BD, KAGE_BG, KAGE_COMPOSER_BG, KAGE_COMPOSER_FOCUS_LINE,
@@ -265,6 +265,24 @@ fn hint_word(text: &'static str, tone: ColorToken) -> Element<Panel> {
         .align_items(Align::Center)
         .accessible_label(text)
         .child(label(text).text_size(11.0).text_color(tone))
+}
+
+/// The message that takes the hint row's place for a moment, in the tone
+/// it was sent with.
+fn flash_line(message: &Flash) -> Element<Panel> {
+    let (tone, text) = &**message;
+    let color = match tone {
+        NoticeTone::Error => ColorToken::ERROR,
+        NoticeTone::Warn => KAGE_WARN,
+        NoticeTone::Success => ColorToken::SUCCESS,
+        NoticeTone::Info => KAGE_MUTED,
+    };
+    panel()
+        .row()
+        .min_height(px(18.0))
+        .align_items(Align::Center)
+        .accessible_label(text.clone())
+        .child(label(text.clone()).text_size(11.0).text_color(color))
 }
 
 /// The slash command line `text` holds, as its name and arguments.
@@ -854,7 +872,7 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
                     _ if store.active_session().is_none() => {
                         store.note(
                             NoticeTone::Info,
-                            format!("/{name} needs a session; open one first"),
+                            format!("/{name} needs a session. Open one first"),
                         );
                         cleared = false;
                     }
@@ -1458,7 +1476,11 @@ pub fn composer(state: &AppState) -> impl IntoElement {
     let hint_store = Rc::clone(&store);
     let hint_rows = rows.clone();
     let hint_armed = state.esc_armed.clone();
+    let hint_flash = state.flash.clone();
     let hint_parts = move || {
+        if hint_flash.get().is_some() {
+            return Vec::new();
+        }
         let _ = hint_rows.get();
         let data = hint_store.borrow();
         let running = data
@@ -1537,6 +1559,14 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                             bottom: 0.0,
                             left: 6.0,
                         })
+                        .child(for_each(
+                            {
+                                let flash = state.flash.clone();
+                                move || flash.get().into_iter().collect::<Vec<_>>()
+                            },
+                            |message: &Flash| format!("{message:?}"),
+                            |message: Flash| flash_line(&message),
+                        ))
                         .child(for_each(
                             hint_parts,
                             |part: &HintPart| format!("{part:?}"),

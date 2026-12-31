@@ -544,7 +544,8 @@ impl Store {
 
     /// What going from the files `current` back to before the first of
     /// `steps` would do. A file counts as changed since when it changed
-    /// after the last of them or between two of them.
+    /// after the last of them or between two of them, even when that change
+    /// is gone from the files and only the steps still hold it.
     fn check(&self, steps: &[Step], current: &str, changed: Changed) -> Result<Checked, String> {
         let (Some(first), Some(last)) = (steps.first(), steps.last()) else {
             return Err("there is nothing to restore".to_owned());
@@ -557,8 +558,12 @@ impl Store {
             }
             ours.extend(files);
         }
+        let mut held = BTreeSet::new();
         for pair in steps.windows(2) {
-            since.extend(self.changes(&pair[0].have, &pair[1].want)?);
+            let between = self.changes(&pair[0].have, &pair[1].want)?;
+            let gone = self.changes(&pair[1].want, current)?;
+            held.extend(between.intersection(&gone).cloned());
+            since.extend(between);
         }
         let differ = self.changes(current, &first.want)?;
         let mut files: BTreeSet<_> = ours.intersection(&differ).cloned().collect();
@@ -577,11 +582,12 @@ impl Store {
                 left: BTreeSet::new(),
             });
         }
-        let left: BTreeSet<_> = files
+        let mut left: BTreeSet<_> = files
             .iter()
             .filter(|file| since.contains(*file) || blocked.contains(*file))
             .cloned()
             .collect();
+        left.extend(held.intersection(&ours).cloned());
         if changed == Changed::Ask && !left.is_empty() {
             files.clear();
         }
@@ -1223,6 +1229,19 @@ mod tests {
             (vec!["kept.txt".to_owned()], vec!["gone.txt".to_owned()])
         );
         assert_eq!(repo.read("gone.txt").unwrap(), b"three\n");
+    }
+
+    #[test]
+    fn a_rewind_names_a_file_only_the_steps_still_hold() {
+        let repo = Repo::new();
+        let session = SessionId::new();
+        let first = repo.sent(session, "echo two > kept.txt");
+        repo.write("notes.txt", b"mine\n");
+        let second = repo.sent(session, "rm notes.txt");
+        let asks = repo.rewind(session, &[&first, &second], Changed::Ask);
+        assert_eq!(asks.unwrap().unwrap().asks().unwrap(), ["notes.txt"]);
+        repo.restore(session, false, Changed::Ask).unwrap();
+        assert_eq!(repo.read("notes.txt").unwrap(), b"mine\n");
     }
 
     #[test]

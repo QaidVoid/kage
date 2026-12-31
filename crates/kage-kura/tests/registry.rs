@@ -594,17 +594,24 @@ fn a_non_forced_update_refuses_to_discard_added_files() {
 
 #[cfg(unix)]
 #[test]
-fn a_failed_lock_save_restores_the_previous_package() {
+fn a_failed_lock_save_keeps_the_installed_package() {
     use std::os::unix::fs::PermissionsExt;
 
     let fake = Fake::default();
     let old = web(&fake, "0.1.0", 'a', Some("x = 1"));
     let new = web(&fake, "0.2.0", 'b', None);
-    let index = index(vec![("web", vec![new.clone(), old.clone()])]);
+    let other = pkg(&fake, "other", "0.1.0", 'c');
+    let index = index(vec![
+        ("web", vec![new.clone(), old.clone()]),
+        ("other", vec![other.clone()]),
+    ]);
     let registry = registry(&fake, None);
     let plugins = tempfile::tempdir().unwrap();
     registry
         .install(plugins.path(), &index, "web", &old, false)
+        .unwrap();
+    registry
+        .install(plugins.path(), &index, "other", &other, false)
         .unwrap();
 
     let held = plugins.path().join(".held");
@@ -630,9 +637,11 @@ fn a_failed_lock_save_restores_the_previous_package() {
     let err = registry
         .install(plugins.path(), &index, "web", &new, false)
         .unwrap_err();
+    let removal = kage_kura::remove(plugins.path(), "web").unwrap_err();
     set_mode(0o755);
 
     assert!(matches!(err, Error::Lock(_)), "{err}");
+    assert!(matches!(removal, Error::Lock(_)), "{removal}");
     let lock = Lock::load(plugins.path()).unwrap();
     assert_eq!(lock.plugins["web"].version, v("0.1.0"));
     assert!(
@@ -724,7 +733,7 @@ fn an_index_with_a_duplicate_release_version_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn a_failed_removal_keeps_the_lock_record() {
+fn a_removal_that_cannot_delete_the_files_says_where_they_are() {
     use std::os::unix::fs::PermissionsExt;
 
     let fake = Fake::default();
@@ -736,16 +745,20 @@ fn a_failed_removal_keeps_the_lock_record() {
         .unwrap();
     let package = plugins.path().join("web");
     std::fs::set_permissions(&package, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let removed = kage_kura::remove(plugins.path(), "web");
-    std::fs::set_permissions(&package, std::fs::Permissions::from_mode(0o755)).unwrap();
-    if removed.is_ok() {
+    let Err(removed) = kage_kura::remove(plugins.path(), "web") else {
         return;
-    }
+    };
+    let left = std::fs::read_dir(plugins.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.is_dir())
+        .expect("the files are still there");
+    std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(removed.to_string().contains(&left.display().to_string()));
+    assert!(!package.exists(), "the package is out of use");
     let lock = Lock::load(plugins.path()).unwrap();
-    assert!(
-        lock.plugins.contains_key("web"),
-        "a package still on disk keeps its record"
-    );
+    assert!(!lock.plugins.contains_key("web"));
 }
 
 #[test]

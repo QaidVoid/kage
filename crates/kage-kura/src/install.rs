@@ -116,7 +116,7 @@ pub(crate) fn install(
             holder.display()
         ))
     };
-    check_backups([&old, &holder])?;
+    check_backups(&[&old, &holder])?;
     std::fs::create_dir_all(&staging).map_err(|e| io("create", &staging, e))?;
     let attempt = (|| {
         stage(&staging, &files).map_err(|e| io("stage", &staging, e))?;
@@ -172,7 +172,7 @@ pub(crate) fn install(
     })
 }
 
-fn check_backups(paths: [&Path; 2]) -> Result<(), Error> {
+fn check_backups(paths: &[&Path]) -> Result<(), Error> {
     for saved in paths {
         if metadata(saved)?.is_some() {
             return Err(Error::Conflict(format!(
@@ -540,7 +540,8 @@ fn remove_dir(path: &Path) -> std::io::Result<()> {
 
 /// Removes package `name` from `plugins_dir` and its lock entry. A
 /// symlinked package loses only its link, never the checkout it points
-/// at. Returns whether anything was there.
+/// at. Returns whether anything was there. The package stays in place
+/// when the lock cannot be updated.
 ///
 /// # Errors
 ///
@@ -553,20 +554,33 @@ pub fn remove(plugins_dir: &Path, name: &str) -> Result<bool, Error> {
     let _dir_lock = DirLock::acquire(plugins_dir)?;
     let dir = plugins_dir.join(name);
     let locked = Lock::load(plugins_dir)?.plugins.contains_key(name);
-    let found = match metadata(&dir)? {
-        Some(meta) if locked || package::is_package(&dir) => {
-            let removed = if meta.is_symlink() {
-                std::fs::remove_file(&dir).or_else(|_| std::fs::remove_dir(&dir))
-            } else {
-                std::fs::remove_dir_all(&dir)
-            };
-            removed.map_err(|e| Error::Io(format!("remove {}: {e}", dir.display())))?;
-            true
+    let is_link = match metadata(&dir)? {
+        Some(meta) if locked || package::is_package(&dir) => meta.is_symlink(),
+        _ => {
+            Lock::forget(plugins_dir, name)?;
+            return Ok(false);
         }
-        _ => false,
     };
-    Lock::forget(plugins_dir, name)?;
-    Ok(found)
+    let parked = plugins_dir.join(format!(".{name}.kura-old-{}", std::process::id()));
+    check_backups(&[&parked])?;
+    move_exclusive(&dir, &parked)
+        .map_err(|e| Error::Io(format!("remove {}: {e}", dir.display())))?;
+    if let Err(err) = Lock::forget(plugins_dir, name) {
+        restore(&parked, &dir)?;
+        return Err(err);
+    }
+    let deleted = if is_link {
+        std::fs::remove_file(&parked).or_else(|_| std::fs::remove_dir(&parked))
+    } else {
+        std::fs::remove_dir_all(&parked)
+    };
+    deleted.map_err(|e| {
+        Error::Io(format!(
+            "{name} is removed, but its files are still at {}: {e}",
+            parked.display()
+        ))
+    })?;
+    Ok(true)
 }
 
 /// One installed plugin as the registry sees it.

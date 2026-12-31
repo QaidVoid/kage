@@ -34,6 +34,10 @@ url.workspace = true
 libc.workspace = true
 nix.workspace = true
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The time limit of a diff reads a clock that `std` lacks in the browser.
+similar = { workspace = true, features = ["wasm32_web_time"] }
+
 [dev-dependencies]
 figment = { workspace = true, features = ["test"] }
 tempfile.workspace = true

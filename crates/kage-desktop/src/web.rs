@@ -145,6 +145,7 @@ mod wasm {
     /// and starts the shell on it.
     #[wasm_bindgen(start)]
     pub fn boot() {
+        std::panic::set_hook(Box::new(|panic| crate::warn(&panic.to_string())));
         let Some(handshake) = handshake() else {
             crate::warn("the page handed over no connection details");
             return;

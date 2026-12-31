@@ -32,7 +32,12 @@ pub mod vim;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
-/// Reports a problem on stderr.
+/// Reports a problem on stderr, or on the console of the browser, where
+/// stderr goes nowhere.
 pub(crate) fn warn(message: &str) {
-    eprintln!("kage-desktop: {message}");
+    let message = format!("kage-desktop: {message}");
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::error_1(&message.into());
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{message}");
 }

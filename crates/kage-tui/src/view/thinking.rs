@@ -17,8 +17,11 @@ use ratatui::text::{Line, Span};
 
 use super::tool_view::format_seconds;
 use super::widget::{BlockWidget, RenderCtx};
-use super::{Emphasis, GUTTER, marked_rows, spinner_frame, thinking_style, truncate_to_width};
+use super::{Emphasis, GUTTER, marked_rows, thinking_style, truncate_to_width};
 use crate::buffer::Block;
+
+/// The mark of a finished thought.
+const THOUGHT: &str = "\u{25c7}";
 
 /// Lines of a live folded thinking block shown under its header.
 const LIVE_TAIL_LINES: usize = 3;
@@ -98,9 +101,9 @@ impl ThinkingBlockWidget {
             }));
         }
         let glyph = if self.live {
-            spinner_frame()
+            super::modeline::thought_frame()
         } else {
-            "\u{2022}"
+            THOUGHT
         };
         let style = Style::default().fg(crate::theme::current().muted_fg);
         marked_rows(Some((glyph, style)), out, width, emphasis)
@@ -152,7 +155,7 @@ mod tests {
             buf.blocks()[0].as_ref(),
             Block::Thinking { folded: true, .. }
         ));
-        assert_eq!(rows(&buf), ["\u{2022} Thought for 1s"]);
+        assert_eq!(rows(&buf), ["\u{25c7} Thought for 1s"]);
     }
 
     #[test]
@@ -161,7 +164,7 @@ mod tests {
         buf.toggle_fold(0);
         buf.finish_streaming();
         let rows = rows(&buf);
-        assert!(rows[0].starts_with("\u{2022} Thought for"), "{rows:?}");
+        assert!(rows[0].starts_with("\u{25c7} Thought for"), "{rows:?}");
         assert!(rows.iter().any(|r| r == "hidden reason"), "{rows:?}");
     }
 
@@ -169,7 +172,7 @@ mod tests {
     fn replayed_thinking_reads_thought() {
         let mut buf = Buffer::new();
         buf.push_thinking("from history", None);
-        assert_eq!(rows(&buf), ["\u{2022} Thought"]);
+        assert_eq!(rows(&buf), ["\u{25c7} Thought"]);
         buf.toggle_fold(0);
         assert!(rows(&buf).iter().any(|r| r == "from history"));
     }
@@ -192,8 +195,8 @@ mod tests {
             .map(|m| kage_core::protocol::TimelineItem::Message(std::sync::Arc::clone(m)))
             .collect();
         crate::populate_from_history(&mut buf, &timeline, &std::collections::HashMap::new());
-        assert_eq!(rows_at(&buf, 0), ["\u{2022} Thought for 11s"]);
-        assert_eq!(rows_at(&buf, 1), ["\u{2022} Thought"]);
+        assert_eq!(rows_at(&buf, 0), ["\u{25c7} Thought for 11s"]);
+        assert_eq!(rows_at(&buf, 1), ["\u{25c7} Thought"]);
     }
 
     #[test]

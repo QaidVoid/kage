@@ -54,7 +54,7 @@ pub(crate) struct ToolRow<'a> {
 /// Render one tool call as a verb-first row behind the mark of its state:
 ///
 /// ```text
-/// v Ran cargo build -p kage-cli                              4.9s
+/// * Ran cargo build -p kage-cli                              4.9s
 ///   ... 9 earlier lines
 ///      Finished `dev` profile target(s) in 4.8s
 /// ```
@@ -204,11 +204,11 @@ fn phase_mark(phase: ToolPhase, theme: &crate::theme::Theme) -> Mark {
     let fg = |c| Style::default().fg(c);
     match phase {
         ToolPhase::Streaming | ToolPhase::Queued | ToolPhase::Approved => {
-            ("\u{2022}", fg(theme.tool_pending_rule))
+            ("\u{25cb}", fg(theme.tool_pending_rule))
         }
         ToolPhase::Running => (spinner_frame(), fg(theme.tool_pending_rule)),
         ToolPhase::Waiting => ("?", theme.group_style("KageApproval")),
-        ToolPhase::Done => ("\u{2713}", fg(theme.success_fg)),
+        ToolPhase::Done => (DONE, fg(theme.success_fg)),
         ToolPhase::Failed => ("\u{2717}", fg(theme.tool_error_rule)),
         ToolPhase::Denied | ToolPhase::Interrupted => ("\u{2298}", fg(theme.muted_fg)),
     }

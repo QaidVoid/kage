@@ -721,8 +721,8 @@ impl App {
 const HINT_SEP: &str = " \u{B7} ";
 
 /// Columns the input box's upper edge needs beside the run status: its
-/// corners and spaces, the eyes, the vim mode and the gaps between them.
-const ACTIVITY_CHROME: usize = 22;
+/// corners and spaces, the vim mode and the gaps between them.
+const ACTIVITY_CHROME: usize = 14;
 
 /// Labels from [`App::key_label`], valid for one keymap generation and
 /// editing state.

@@ -165,7 +165,7 @@ mod tests {
              \n\
              First answer.\n\
              \n\
-             \u{2713} Ran echo hi                                       1.2s\n  hi\n\
+             \u{25cf} Ran echo hi                                       1.2s\n  hi\n\
              \n\
              > second question\n  with two lines\n\
              \n\

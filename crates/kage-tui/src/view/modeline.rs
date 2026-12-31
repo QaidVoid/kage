@@ -59,7 +59,11 @@ fn clock_ms() -> u128 {
 /// The mark of running work: a turning half moon from the Geometric
 /// Shapes block, one of the few symbol ranges terminal fonts ship
 /// reliably. Rarer ranges paint as a blank or a hollow box.
-const SPINNER_FRAMES: &[&str] = &["\u{25d0}", "\u{25d3}", "\u{25d1}", "\u{25d2}"];
+const SPINNER_FRAMES: [&str; 4] = ["\u{25d0}", "\u{25d3}", "\u{25d1}", "\u{25d2}"];
+
+/// The mark of a thought in progress, which fills and empties in step
+/// with the spinner.
+const THOUGHT_FRAMES: [&str; 4] = ["\u{25c8}", "\u{25c6}", "\u{25c8}", "\u{25c7}"];
 
 /// How long one spinner frame holds before the next: slow enough to
 /// read as calm, and few repaints for a long run.
@@ -81,16 +85,12 @@ const EYES_AHEAD: &str = "\u{2590}  \u{258c}";
 /// The half-closed eyes of the kage cat between runs.
 pub(super) const EYES_RESTING: &str = "\u{2597}  \u{2596}";
 
-/// How long the light on the line beside a running turn rests on a row.
-const LIGHT_MS: u128 = 90;
-
 /// What the clock alone moves on the screen during a run, at one moment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Moving {
-    spinner: &'static str,
+    /// The frame of the spinner and of a thought in progress.
+    turn: usize,
     eyes: &'static str,
-    /// Steps the light on the turn line has taken, while it moves.
-    light: Option<u128>,
     /// Whole seconds, which the timers show even when nothing moves.
     seconds: u128,
 }
@@ -100,9 +100,8 @@ impl Moving {
         let seconds = ms / 1000;
         if !motion {
             return Self {
-                spinner: SPINNER_FRAMES[0],
+                turn: 0,
                 eyes: EYES_AHEAD,
-                light: None,
                 seconds,
             };
         }
@@ -115,9 +114,8 @@ impl Moving {
             shown
         });
         Self {
-            spinner: SPINNER_FRAMES[frame],
+            turn: frame,
             eyes: eyes.map_or(EYES_AHEAD, |(eyes, _)| eyes),
-            light: Some(ms / LIGHT_MS),
             seconds,
         }
     }
@@ -130,21 +128,17 @@ pub(crate) fn animation_frame() -> Moving {
 }
 
 pub(crate) fn spinner_frame() -> &'static str {
-    animation_frame().spinner
+    SPINNER_FRAMES[animation_frame().turn]
+}
+
+/// The mark of a thought in progress at this moment.
+pub(super) fn thought_frame() -> &'static str {
+    THOUGHT_FRAMES[animation_frame().turn]
 }
 
 /// The eyes of the kage cat at this moment of a run.
 pub(super) fn eyes_working() -> &'static str {
     animation_frame().eyes
-}
-
-/// The row of a turn line `rows` long that the light is on, if any. It
-/// walks down the line, then stays away for a while.
-pub(super) fn turn_light(rows: u16) -> Option<u16> {
-    let cycle = u128::from(rows) + 12;
-    u16::try_from(animation_frame().light? % cycle)
-        .ok()
-        .filter(|row| *row < rows)
 }
 
 pub(crate) fn mode_border_color(theme: &crate::theme::Theme, mode: Mode) -> Color {

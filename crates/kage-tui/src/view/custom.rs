@@ -205,7 +205,7 @@ fn report(text: &str, folded: bool) -> (Option<Mark>, Vec<Line<'static>>) {
     let mark = match end {
         Some(AgentEnd::Failed) => ("\u{2717}", Style::default().fg(theme.tool_error_rule)),
         Some(end) if end.interrupted() => ("\u{2298}", Style::default().fg(theme.muted_fg)),
-        _ => ("\u{2713}", Style::default().fg(theme.success_fg)),
+        _ => (super::bubble::DONE, Style::default().fg(theme.success_fg)),
     };
     (Some(mark), out)
 }

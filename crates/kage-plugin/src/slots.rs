@@ -181,7 +181,7 @@ static DEFAULT_SPECS: LazyLock<[Arc<SlotSpec>; SLOTS]> = LazyLock::new(|| {
             ..SlotSpec::default()
         }),
         Arc::new(SlotSpec {
-            left: items(&["eyes", "mode"]),
+            left: items(&["mode"]),
             sep: "  ".to_owned(),
             ..SlotSpec::default()
         }),

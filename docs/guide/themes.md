@@ -159,8 +159,8 @@ second column.
 | `bg` | `KageNormal` bg | the whole-frame canvas behind every block |
 | `assistant_fg` | `KageNormal` fg | assistant text |
 | `user_bg` | `KageUserBubble` bg | fill of a prompt in the conversation |
-| `user_rule` | `KageUserRule` fg | left rule of a prompt, and the light on the line beside a running turn |
-| `assistant_rule` | `KageAssistantRule` fg | the line beside a running turn |
+| `user_rule` | `KageUserRule` fg | the mark of a prompt |
+| `assistant_rule` | `KageAssistantRule` fg | not painted by the built-in screens |
 | `thinking_fg` | `KageThinking` fg | thinking text |
 | `custom_fg` | `KageCustom` fg | custom block text |
 | `tool_bg` | `KageTool` bg | fill of the input box |

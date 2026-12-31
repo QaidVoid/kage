@@ -40,7 +40,7 @@ use crate::cmdparse::EmptyResolver;
 use crate::theme::Theme;
 use crate::view::diff::{DiffLook, SPLIT_WIDTH, edit_rows};
 use crate::view::frame::{
-    NO_POINTER, PANEL_EDGES, PANEL_PAD, POINTER, Panel, UPPER_CHROME, selected_style,
+    EDGE_CHROME, NO_POINTER, PANEL_EDGES, PANEL_PAD, POINTER, Panel, selected_style,
 };
 use crate::view::tool_view;
 use kage_core::diff::{EditDiff, group_digits};
@@ -48,8 +48,6 @@ use kage_core::diff::{EditDiff, group_digits};
 /// How long keys are dropped after a panel opens.
 pub const TYPE_AHEAD_GUARD: Duration = Duration::from_millis(400);
 
-/// The wide eyes of the kage cat while it waits for an answer.
-const EYES: &str = "\u{2590}\u{258c} \u{2590}\u{258c}";
 /// The lead of text that lines up with the options.
 const INDENT: &str = NO_POINTER;
 const INDENT_WIDTH: u16 = 2;
@@ -431,9 +429,9 @@ impl ApprovalPanel {
         panel.clear(buf);
         Widget::render(Paragraph::new(lines), inner, buf);
         let count = (waiting > 0).then(|| format!("1 of {}", waiting + 1));
-        let taken = count.as_ref().map_or(0, |c| c.width() + 2) + UPPER_CHROME + EYES.width() + 1;
+        let taken = count.as_ref().map_or(0, |c| c.width() + 2) + EDGE_CHROME;
         let title = self.title(usize::from(area.width).saturating_sub(taken));
-        let title = panel.title(&format!("{EYES}  {title}"), color);
+        let title = panel.title(&title, color);
         panel.paint_frame(buf, title, count.as_slice(), color);
 
         if let Some(field) = &self.feedback {
@@ -1081,7 +1079,7 @@ mod tests {
         let mut panel = ApprovalPanel::new("shell", &input, Some(("explore", "map src")), at);
         let options = rows(&panel, 80, 0);
         assert!(
-            options[0].contains("\u{258c}  explore: map src \u{B7} Run this command? \u{2500}"),
+            options[0].contains("\u{2500} explore: map src \u{B7} Run this command? \u{2500}"),
             "{options:#?}"
         );
         assert_eq!(options[7], "  t  No, and tell explore what to do instead");
@@ -1100,7 +1098,10 @@ mod tests {
         let task = "map the named exports of every file under src/components";
         let panel = ApprovalPanel::new("read", &input, Some(("explore", task)), at);
         let wide = rows(&panel, 80, 1);
-        assert!(wide[0].contains("explore: map the na..."), "{wide:#?}");
+        assert!(
+            wide[0].contains("explore: map the named expo..."),
+            "{wide:#?}"
+        );
         assert!(wide[0].contains("... \u{B7} Read"), "{wide:#?}");
         assert!(wide[0].ends_with(" 1 of 2 \u{2500}\u{256e}"), "{wide:#?}");
         assert!(wide[0].width() <= 80, "{wide:#?}");

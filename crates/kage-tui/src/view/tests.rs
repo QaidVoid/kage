@@ -245,8 +245,6 @@ fn snapshot_lines(buffer: &mut Buffer, input: &InputState, area: Rect) -> Vec<St
     snapshot_frame(buffer, input, None, &StatusCtx::default(), None, area)
 }
 
-/// Paint one full frame with the chrome sized as the App sizes it and
-/// return its rows, right-trimmed.
 fn snapshot_frame(
     buffer: &mut Buffer,
     input: &InputState,
@@ -359,7 +357,10 @@ fn prepending_a_wrapped_page_keeps_the_pinned_viewport_on_its_content() {
 
     let input = InputState::new();
     let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 28, 12));
-    let bands: Vec<&String> = lines.iter().filter(|l| l.starts_with('\u{258e}')).collect();
+    let bands: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("  \u{25c6}"))
+        .collect();
     assert!(
         bands.first().is_some_and(|band| band.contains("NEWEST")),
         "the viewport stays on its content: {lines:?}"
@@ -396,9 +397,12 @@ fn user_block_is_one_band_row() {
     buffer.push_user("hello");
     let input = InputState::new();
     let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 40, 8));
-    let band: Vec<&String> = lines.iter().filter(|l| l.starts_with('\u{258e}')).collect();
+    let band: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("  \u{25c6}"))
+        .collect();
     assert_eq!(band.len(), 1, "no pad rows: {lines:?}");
-    assert!(band[0].contains("  hello"), "{lines:?}");
+    assert_eq!(band[0], "  \u{25c6} hello");
 }
 
 #[test]
@@ -411,7 +415,7 @@ fn streaming_tool_call_reads_verb_first() {
         .iter()
         .find(|l| l.contains("ls -la"))
         .expect("tool header present");
-    assert!(header.contains("\u{2022} Run ls -la"), "{header:?}");
+    assert!(header.contains("\u{25cb} Run ls -la"), "{header:?}");
     assert!(
         !header.contains('[') && !header.contains("shell"),
         "{header:?}"
@@ -460,7 +464,7 @@ fn folded_read_pair_is_a_single_header_row() {
     let input = InputState::new();
     let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 90, 12));
     assert!(
-        lines.iter().any(|l| l.contains("\u{2713} Read README.md")),
+        lines.iter().any(|l| l.contains("\u{25cf} Read README.md")),
         "{lines:?}"
     );
     assert!(
@@ -579,7 +583,7 @@ fn consecutive_reads_render_as_one_explored_row() {
     let lines = snapshot_lines(&mut buffer, &input, Rect::new(0, 0, 60, 20));
     let explored = lines
         .iter()
-        .position(|l| l.contains("\u{2713} Explored 3 files"))
+        .position(|l| l.contains("\u{25cf} Explored 3 files"))
         .unwrap_or_else(|| panic!("{lines:?}"));
     assert!(
         lines[explored + 1].contains("Read a.rs, b.rs, c.rs"),
@@ -1568,13 +1572,7 @@ fn popup_paints_nothing_with_zero_completions() {
     let empty = crate::cmdparse::Completions::default();
     let cl = CommandLine::for_test("", empty, true, None);
     let lines = snapshot_with_cmdline(&cl, Rect::new(0, 0, 40, 12));
-    // Row 1 is the first row below the status; it should be blank
-    // (or at least not contain any completion text we did not give).
-    assert!(
-        lines[1].chars().all(|c| c == ' '),
-        "row 1 should be blank, got {:?}",
-        lines[1]
-    );
+    assert_eq!(lines[1], "", "{lines:#?}");
 }
 
 #[test]
@@ -2068,7 +2066,7 @@ fn finished_agent_rows_show_their_end_and_never_the_wrapper() {
             .unwrap_or_else(|| panic!("{needle}: {lines:#?}"))
     };
     let done = row("Agent explore: map exports");
-    assert!(lines[done].contains("\u{2713} Agent"), "{lines:#?}");
+    assert!(lines[done].contains("\u{25cf} Agent"), "{lines:#?}");
     assert!(lines[done].ends_with("done \u{b7} 52s"), "{lines:#?}");
     assert!(lines[done + 1].contains("{\"Button.tsx\""), "{lines:#?}");
     assert!(lines[done + 2].contains("... 2 more lines"), "{lines:#?}");
@@ -2609,20 +2607,20 @@ fn consecutive_tool_rows_sit_flush_between_spaced_text() {
     assert_eq!(
         lines[..14],
         [
-            "\u{258e}   fix the build",
+            "  \u{25c6} fix the build",
             "",
             "    Checking the tree.",
             "",
-            "  \u{2713} Ran cargo build",
+            "  \u{25cf} Ran cargo build",
             "    exit: 0",
-            "  \u{2713} Ran cargo test",
+            "  \u{25cf} Ran cargo test",
             "    exit: 0",
-            "  \u{2713} Ran git status",
+            "  \u{25cf} Ran git status",
             "    exit: 0",
             "",
             "    All green.",
             "",
-            "\u{258e}   thanks",
+            "  \u{25c6} thanks",
         ],
         "{lines:#?}"
     );
@@ -2674,9 +2672,9 @@ fn scroll_math_follows_the_tool_row_gaps() {
         lines[..6],
         [
             "    exit: 0",
-            "  \u{2713} Ran cargo test",
+            "  \u{25cf} Ran cargo test",
             "    exit: 0",
-            "  \u{2713} Ran git status",
+            "  \u{25cf} Ran git status",
             "    exit: 0",
             "",
         ],
@@ -2688,7 +2686,7 @@ fn scroll_math_follows_the_tool_row_gaps() {
 
     buffer.follow();
     let lines = snapshot_lines(&mut buffer, &input, area);
-    assert_eq!(lines[5], "\u{258e}   thanks", "{lines:#?}");
+    assert_eq!(lines[5], "  \u{25c6} thanks", "{lines:#?}");
     assert_eq!(buffer.last_virtual_top(), 8);
 
     let area = Rect::new(0, 0, 40, 10);
@@ -2756,10 +2754,10 @@ fn todo_rows_painted_at(
             // Inner rows lead with the box's side border, then the
             // task marker.
             let body = text.trim_start_matches([' ', '\u{2502}']);
-            text.contains(" todo")
-                || text.contains(" todos")
-                || body.starts_with(todo::MARK_RUNNING)
-                || body.starts_with(todo::MARK_PENDING)
+            !text.contains(" Todo ")
+                && (text.contains(" todo")
+                    || body.starts_with(todo::MARK_RUNNING)
+                    || body.starts_with(todo::MARK_PENDING))
         })
         .collect()
 }
@@ -3082,46 +3080,6 @@ fn a_terminal_too_small_for_the_buffer_says_so() {
         .collect();
     assert!(
         rows.iter().any(|r| r.contains("terminal too small")),
-        "{rows:#?}"
-    );
-}
-
-/// The line beside a running turn starts under its prompt, leaves the
-/// marks alone, ends in the input box, and is gone once the turn is over.
-#[test]
-fn a_running_turn_has_a_line_down_to_the_input_box() {
-    let mut buffer = Buffer::new();
-    buffer.push_user("first");
-    buffer.append_assistant_delta("an answer");
-    buffer.finish_streaming();
-    buffer.push_user("second");
-    push_read(&mut buffer, "r1", "a.rs");
-    let area = Rect::new(0, 0, 40, 14);
-    let mut paint = |activity| {
-        let status = StatusCtx {
-            activity,
-            ..StatusCtx::default()
-        };
-        let input = InputState::new();
-        snapshot_frame(&mut buffer, &input, None, &status, None, area)
-    };
-    let rows = paint(Some("Working (3s)"));
-    let at = |text: &str| rows.iter().position(|r| r.contains(text)).expect(text);
-    let column: String = rows
-        .iter()
-        .map(|r| r.chars().nth(2).unwrap_or(' '))
-        .collect();
-    let (first, call, edge) = (at("an answer"), at("Read a.rs"), at("Working"));
-    let below = &column.chars().collect::<Vec<_>>()[..];
-    assert_eq!(below[first], ' ', "{rows:#?}");
-    assert_eq!(below[call], '\u{2713}', "{rows:#?}");
-    assert_eq!(below[call - 1], '\u{2502}', "{rows:#?}");
-    assert!(below[call + 1..edge].iter().all(|c| *c == '\u{2502}'));
-    assert_eq!(below[edge], '\u{2534}', "{rows:#?}");
-
-    let rows = paint(None);
-    assert!(
-        rows[..edge].iter().all(|r| !r.contains('\u{2502}')),
         "{rows:#?}"
     );
 }

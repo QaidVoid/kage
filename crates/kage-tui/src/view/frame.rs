@@ -17,14 +17,13 @@ use super::{UnicodeWidthStr as _, pad_to_width, scroll_offset_centered, truncate
 pub(super) const RULE: &str = "\u{2500}";
 /// The side of a frame.
 const SIDE: &str = "\u{2502}";
-/// The ends of an upper edge. The left one is longer, so the line beside
-/// a running turn can end in it.
-pub(super) const UPPER: [&str; 2] = ["\u{256d}\u{2500}\u{2500}", "\u{256e}"];
+/// The ends of an upper edge.
+pub(super) const UPPER: [&str; 2] = ["\u{256d}", "\u{256e}"];
 /// The ends of a lower edge.
 pub(super) const LOWER: [&str; 2] = ["\u{2570}", "\u{256f}"];
-/// Cells of an upper edge that hold no title: its ends, one rule cell at
-/// each, and a space around each title.
-pub(crate) const UPPER_CHROME: usize = 10;
+/// Cells of an edge that hold no title: its ends, one rule cell at each,
+/// and a space around each title.
+pub(crate) const EDGE_CHROME: usize = 8;
 /// Columns on either side of a panel's content: the side and a blank.
 pub(crate) const PANEL_PAD: u16 = 2;
 /// Rows a panel's frame takes: its upper edge, and the edge below it,
@@ -175,7 +174,7 @@ impl Panel {
         paint_sides(buf, area, rule);
 
         let used = title.iter().map(Span::width).sum::<usize>();
-        let room = usize::from(area.width).saturating_sub(UPPER_CHROME + used);
+        let room = usize::from(area.width).saturating_sub(EDGE_CHROME + used);
         let mut text = String::new();
         for part in aside {
             let next = if text.is_empty() {
@@ -199,10 +198,6 @@ impl Panel {
             buf[(area.right() - 1, last)]
                 .set_symbol("\u{2524}")
                 .set_fg(color);
-            let turn = area.x + super::buffer::MARK_COLUMN;
-            if turn < area.right() && buf[(turn, last)].symbol() == TURN_END {
-                buf[(turn, last)].set_symbol(RULE);
-            }
         } else {
             let lower = edge_line(area.width, LOWER, Vec::new(), Vec::new(), rule, plain);
             buf.set_line(area.x, last, &lower, area.width);
@@ -213,7 +208,7 @@ impl Panel {
     /// follows a name and a dot is muted, unless the title has a `color`.
     #[must_use]
     pub(crate) fn title(self, text: &str, color: Option<Color>) -> Vec<Span<'static>> {
-        let room = usize::from(self.area.width).saturating_sub(UPPER_CHROME);
+        let room = usize::from(self.area.width).saturating_sub(EDGE_CHROME);
         let text = truncate_to_width(text, room, "\u{2026}");
         if text.is_empty() {
             return Vec::new();
@@ -229,21 +224,6 @@ impl Panel {
             Span::styled(name.to_owned(), strong(theme.overlay_fg)),
             Span::styled(facts.to_owned(), Style::default().fg(theme.muted_fg)),
         ]
-    }
-}
-
-/// The end of the line beside a running turn in the edge below it.
-const TURN_END: &str = "\u{2534}";
-
-/// Let the line beside a running turn end in the upper edge of a frame,
-/// in row `y`, when it reaches it.
-pub(super) fn join_turn_line(buf: &mut Buffer, area: Rect, y: u16) {
-    let x = area.x + super::buffer::MARK_COLUMN;
-    if y == 0 || y >= buf.area.bottom() || x >= area.right() {
-        return;
-    }
-    if buf[(x, y - 1)].symbol() == super::buffer::TURN_LINE && buf[(x, y)].symbol() == RULE {
-        buf[(x, y)].set_symbol(TURN_END);
     }
 }
 

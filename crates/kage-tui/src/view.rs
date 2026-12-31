@@ -224,7 +224,7 @@ pub enum Emphasis {
 impl Emphasis {
     pub(super) fn rule_glyph(self) -> &'static str {
         match self {
-            Self::None => "\u{258e}",
+            Self::None => " ",
             Self::Match | Self::Focused => "\u{258c}",
         }
     }
@@ -285,7 +285,6 @@ pub fn render(
         buffer,
         status.search_pattern,
         status.search_match_set,
-        status.activity.is_some(),
     );
     if let Some(area) = start_area(buffer, regions.buffer).filter(|_| status.breadcrumb.is_none()) {
         slot::render_start(frame, area, &sources);
@@ -316,9 +315,6 @@ pub fn render(
     if let Some(panel) = ivy {
         ivy::render_band(frame, band, panel);
     }
-    if regions.input.height > 0 {
-        frame::join_turn_line(frame.buffer_mut(), regions.input, regions.input.y);
-    }
     if let Some(cl) = cmdline {
         render_cmdline_line(frame, first_footer_row(regions.footer), cl);
         render_cmdline_error(frame, regions, cl);
@@ -336,9 +332,6 @@ pub fn render(
         slot::render_footer_below(frame, regions.footer, &sources, 1);
     } else {
         slot::render_footer(frame, regions.footer, &sources);
-    }
-    if regions.ivy.height > 0 {
-        frame::join_turn_line(frame.buffer_mut(), regions.ivy, regions.ivy.y);
     }
     if regions.input.height == 0
         && let Some(flash) = status.flash
@@ -369,7 +362,6 @@ pub(crate) fn render_approval(
     let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
     let rule = crate::theme::current().group_style("KageApproval");
     input::paint_lower_edge(frame, row, None, rule, &sources);
-    frame::join_turn_line(frame.buffer_mut(), area, area.y);
 }
 
 /// One centered line painted when the fixed chrome leaves the
@@ -552,7 +544,7 @@ pub(crate) use modeline::{
     input_cursor_position, input_scroll_offset, mode_border_color, mode_pill_style,
 };
 
-pub(crate) use bubble::split_line_hanging;
+pub(crate) use bubble::{DONE, split_line_hanging};
 
 // Internal helpers the test module exercises directly.
 #[cfg(test)]

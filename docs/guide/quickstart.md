@@ -112,17 +112,19 @@ plain text:
 
 | Mark | Meaning |
 | --- | --- |
-| `✓` / `✗` | a tool call that worked or failed |
-| a turning half moon | a tool call or a thought in progress |
+| `◆` | your prompt |
+| `◇` | a thought. The diamond fills and empties while kage is thinking |
+| `●` / `✗` | a tool call that worked or failed |
+| a turning half moon | a tool call in progress |
+| `○` | a tool call that has not started yet |
 | `?` | a tool call that waits for your approval |
-| `•` | a queued call, a finished thought or a notice |
+| `•` | a notice |
 | `⊘` | a call you denied or interrupted |
 | `!` | a warning |
 | `$` | a command you ran with `!` |
 
-While kage works, a line runs beside the turn from your prompt to the
-input box. When the turn ends, a last row shows how long it took and
-what it changed, such as `1m 12s · 2 files +14 -3`. A turn of under
+When a turn ends, a last row shows how long it took and what it changed,
+such as `1m 12s · 2 files +14 -3`. A turn of under
 five seconds that changed no file has no such row.
 
 In a low window the rows of tool calls show less of their output, down
@@ -204,7 +206,7 @@ or ending a run moves nothing. One footer row sits below the box.
 | --- | --- |
 | header, left | the session title once there is one. In an agent view, the path to the agent and its task, then its state, time, tokens and tool count |
 | header, right | the match count while a search is active, such as `match 2/5` |
-| upper edge, left | the eyes of the kage cat, which look around while a run is in flight. Then `NORMAL`, `INSERT` or `VISUAL` in vim mode, or `shell` while shell mode is armed. Then what the run is doing and for how long, such as `Running cargo test (14s, esc to interrupt)` |
+| upper edge, left | `NORMAL`, `INSERT` or `VISUAL` in vim mode, or `shell` while shell mode is armed. Then what the run is doing and for how long, such as `Running cargo test (14s, esc to interrupt)` |
 | upper edge, right | the answer to what you just did, for five seconds |
 | lower edge, left | the permission mode, `swarm` while that mode is on, the live agents, such as `3 agents (2 bg)`, and the `!` commands still running, such as `1 shell` |
 | lower edge, middle | a meter that fills as the context window does |

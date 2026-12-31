@@ -19,8 +19,16 @@ pub(crate) fn text_width(width: u16) -> usize {
 /// tells what the block is, or how its tool call went, without color.
 pub(crate) type Mark = (&'static str, Style);
 
-/// Render a user prompt as a tinted full-width band with a themed
-/// left-edge rule. Its text starts in the column every block's does.
+/// The mark of a prompt.
+const PROMPT: &str = "\u{25c6}";
+
+/// The mark of a tool call or an agent that worked.
+pub(crate) const DONE: &str = "\u{25cf}";
+
+/// Render a user prompt as a tinted full-width band behind the mark of a
+/// prompt. Its text starts in the column every block's does. The rule on
+/// the left edge only paints while the prompt is focused or matches a
+/// search.
 pub(crate) fn user_block_lines(text: &str, width: u16, emphasis: Emphasis) -> Vec<Line<'static>> {
     let theme = crate::theme::current();
     let style = Style::default()
@@ -33,21 +41,24 @@ pub(crate) fn user_block_lines(text: &str, width: u16, emphasis: Emphasis) -> Ve
     let band = Style::default()
         .bg(theme.user_bg)
         .add_modifier(DECORATION_MARKER);
-    let interior = usize::from(width).saturating_sub(1);
     text.split('\n')
         .flat_map(|raw| {
             let line = Line::from(Span::styled(raw.to_owned(), style.bg(theme.user_bg)));
             split_line_into_rows(line, text_width(width))
         })
-        .map(|row| {
-            let used = GUTTER - 1 + row.iter().map(Span::width).sum::<usize>();
+        .enumerate()
+        .map(|(index, row)| {
+            let mark = if index == 0 { PROMPT } else { " " };
+            let used = GUTTER + row.iter().map(Span::width).sum::<usize>();
             let mut spans = vec![
                 Span::styled(emphasis.rule_glyph(), rule),
-                Span::styled(" ".repeat(GUTTER - 1), band),
+                Span::styled(" ", band),
+                Span::styled(mark, rule.fg(theme.user_rule)),
+                Span::styled(" ", band),
             ];
             spans.extend(row);
             spans.push(Span::styled(
-                " ".repeat(interior.saturating_sub(used)),
+                " ".repeat(usize::from(width).saturating_sub(used)),
                 band,
             ));
             Line::from(spans)

@@ -127,11 +127,11 @@ mod tests {
     fn header_text_follows_the_phase() {
         let mut buf = shell_call();
         let rows = header(&buf);
-        assert!(rows[0].ends_with("\u{2022} Run cargo test"), "{rows:?}");
+        assert!(rows[0].ends_with("\u{25cb} Run cargo test"), "{rows:?}");
 
         buf.set_tool_phase("c1", ToolPhase::Queued);
         let rows = header(&buf);
-        assert!(rows[0].contains("\u{2022} Run cargo test"), "{rows:?}");
+        assert!(rows[0].contains("\u{25cb} Run cargo test"), "{rows:?}");
         assert!(rows[0].ends_with("queued"), "{rows:?}");
 
         buf.set_tool_phase("c1", ToolPhase::Waiting);

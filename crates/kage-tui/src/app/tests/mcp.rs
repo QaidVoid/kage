@@ -343,8 +343,8 @@ fn a_resource_block_renders_one_attached_line_at_80_columns() {
     assert_eq!(
         rows[at..at + 2],
         [
-            "\u{258E}   what is in @everything:test://static/resource/1".to_owned(),
-            "\u{258E}   attached everything:test://static/resource/1 (1 KB)".to_owned(),
+            "  \u{25c6} what is in @everything:test://static/resource/1".to_owned(),
+            "    attached everything:test://static/resource/1 (1 KB)".to_owned(),
         ],
         "{rows:#?}"
     );

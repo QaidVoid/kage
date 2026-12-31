@@ -110,10 +110,10 @@ pub struct Theme {
     pub bg: Color,
     /// Background of the prompt band in the conversation.
     pub user_bg: Color,
-    /// The line beside a running turn, away from the light on it.
+    /// A quiet rule beside an answer. The built-in screens do not paint
+    /// it.
     pub assistant_rule: Color,
-    /// Left rule of a prompt, and the light on the line beside a
-    /// running turn.
+    /// The mark of a prompt.
     pub user_rule: Color,
     /// Fill of the input box.
     pub tool_bg: Color,

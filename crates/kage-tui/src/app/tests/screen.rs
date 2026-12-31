@@ -292,11 +292,11 @@ fn a_run_shows_its_time_on_the_box_and_moves_nothing() {
         rows[edge].contains("Working (0s, ctrl+c to interrupt)"),
         "{rows:?}"
     );
-    let still: Vec<String> = rows[..edge]
-        .iter()
-        .map(|r| r.replacen("  \u{2502}", "", 1))
-        .collect();
-    assert_eq!(still, idle[..edge], "the run moved nothing: {rows:?}");
+    assert_eq!(
+        rows[..edge],
+        idle[..edge],
+        "the run moved nothing: {rows:?}"
+    );
     app.run_started = Instant::now().checked_sub(Duration::from_secs(14));
     lock(&buffer).push_tool_call(
         "c1",

@@ -610,7 +610,7 @@ fn pending_line(text: &str, when: &str, width: usize, muted: Style) -> Line<'sta
 }
 
 /// Paint the box around the draft in `body_area`. The upper edge holds
-/// the eyes, what the run is doing and short answers. The lower edge
+/// what the run is doing and short answers. The lower edge
 /// holds the status, the context meter and the count of draft rows
 /// scrolled out of `body_area`.
 fn paint_box(
@@ -702,7 +702,7 @@ pub(super) fn paint_lower_edge(
 #[must_use]
 pub(crate) fn flash_fits(text: &str, width: u16) -> bool {
     !text.contains(char::is_control)
-        && super::frame::UPPER_CHROME + FLASH_MARK_WIDTH + text.width() <= usize::from(width)
+        && super::frame::EDGE_CHROME + FLASH_MARK_WIDTH + text.width() <= usize::from(width)
 }
 
 /// Paint `flash` over `area`, for a screen without an input.

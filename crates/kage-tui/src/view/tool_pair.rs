@@ -170,7 +170,7 @@ mod tests {
             false,
         );
         assert_eq!(rows.len(), 1, "{rows:?}");
-        assert!(rows[0].contains("\u{2713} Read README.md"), "{rows:?}");
+        assert!(rows[0].contains("\u{25cf} Read README.md"), "{rows:?}");
         assert!(rows[0].ends_with("4.9s"), "{rows:?}");
         assert!(!rows[0].contains("line one"), "{rows:?}");
     }
@@ -243,12 +243,12 @@ mod tests {
         };
         let text_at = column(header[0], "date").unwrap();
         for row in &header[1..] {
-            let first = row.trim_start_matches(['\u{258e}', ' ']);
+            let first = row.trim_start();
             assert_eq!(column(row, first), Some(text_at), "{unfolded:?}");
         }
         let joined = header
             .iter()
-            .map(|r| r.trim_end_matches("4.9s").trim_matches(['\u{258e}', ' ']))
+            .map(|r| r.trim_end_matches("4.9s").trim())
             .collect::<Vec<_>>()
             .join(" ");
         assert!(joined.ends_with(&format!("Run {command}")), "{joined:?}");

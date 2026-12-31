@@ -505,7 +505,7 @@ slot:footer = Slot {
     ]
 }
 slot:input_pill = Slot {
-    left = [segment(name = "eyes"), segment(name = "mode")]
+    left = [segment(name = "mode")]
     right = []
     sep = "  "
     lines = []

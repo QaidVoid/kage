@@ -1103,7 +1103,7 @@ struct Components {
     }
     ## The upper edge of the input box.
     slot_input_pill: Slot as "slot:input_pill" = Slot {
-        left = [segment(name = "eyes"), segment(name = "mode")]
+        left = [segment(name = "mode")]
         right = []
         sep = "  "
         lines = []

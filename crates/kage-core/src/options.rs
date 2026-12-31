@@ -119,7 +119,7 @@ pub const OPTIONS: &[OptionDef] = &[
         name: "motion",
         path: "ui.motion",
         kind: OptionKind::Bool { default: true },
-        doc: "Animate the cat, the marks and the line beside a running turn.",
+        doc: "Animate the cat and the marks of running work.",
         live: true,
     },
     OptionDef {

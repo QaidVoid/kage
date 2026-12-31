@@ -66,8 +66,7 @@ ui = {
     # theme_light = "kage-dawn"
     # capture terminal mouse events. Toggle at runtime with /mouse.
     mouse = true
-    # animate the cat, the marks of running calls and the line beside a
-    # running turn. false keeps all of them still.
+    # animate the cat and the marks of running work. false keeps them still.
     motion = true
     # prompt editing style: "modeless" or "vim".
     editor = "modeless"

@@ -7,6 +7,8 @@
 //! `working`, which is a lead-in indicator followed by one space.
 
 use super::*;
+
+use super::frame::EDGE_CHROME;
 use kage_core::permissions::PermissionMode;
 
 use kage_plugin::{SlotItem, SlotName, SlotSpec};
@@ -222,10 +224,6 @@ fn footer_badge(status: &StatusCtx<'_>) -> Option<Span<'static>> {
         Style::default().fg(color),
     ))
 }
-
-/// Cells of an edge of the input box that hold no title: a corner and
-/// one rule cell at each end, and a space around each title.
-const EDGE_CHROME: usize = 8;
 /// Fewest cells worth keeping of a title that yields to another one.
 const EDGE_TITLE_MIN: usize = 16;
 
@@ -259,7 +257,7 @@ pub(super) fn upper_edge(
             trimmed(row_spans(&activity.right, &activity.sep, src, &doing)),
         )
     });
-    let room = usize::from(src.width).saturating_sub(super::frame::UPPER_CHROME);
+    let room = usize::from(src.width).saturating_sub(EDGE_CHROME);
     let right = clip_spans(right, room);
     (clip_title(left, room - spans_width(&right)), right)
 }

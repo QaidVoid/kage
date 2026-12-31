@@ -155,11 +155,12 @@ pub(crate) fn mode_border_color(theme: &crate::theme::Theme, mode: Mode) -> Colo
     }
 }
 
+/// The emphasized text on the edge of the input box: the color of the
+/// edge, or readable text where the edge is a quiet line.
 pub(crate) fn mode_pill_style(theme: &crate::theme::Theme, mode: Mode) -> Style {
     let fg = match mode {
         Mode::Normal => theme.input_pill_normal_fg,
-        Mode::Insert => theme.input_pill_insert_fg,
-        Mode::Visual => theme.input_pill_visual_fg,
+        Mode::Insert | Mode::Visual => mode_border_color(theme, mode),
     };
     Style::default().fg(fg).add_modifier(Modifier::BOLD)
 }

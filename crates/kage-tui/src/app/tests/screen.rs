@@ -57,9 +57,9 @@ fn default_slot_specs_paint_exactly_the_built_in_chrome() {
     };
     let rt = kage_plugin::PluginRuntime::builder().build();
     let (from_specs, built_in) = loop {
-        let tick = crate::view::spinner_frame_index();
+        let tick = crate::view::animation_frame();
         let pair = (frame(Some(rt.slots())), frame(None));
-        if tick == crate::view::spinner_frame_index() {
+        if tick == crate::view::animation_frame() {
             break pair;
         }
     };
@@ -260,7 +260,7 @@ fn the_startup_session_scan_fills_the_start_card_when_it_lands() {
 }
 
 #[test]
-fn the_activity_row_shows_while_working_with_elapsed_seconds() {
+fn a_run_shows_its_time_on_the_box_and_moves_nothing() {
     let buffer = shared_buffer();
     lock(&buffer).push_user("hello");
     let (tx, _rx) = mpsc::channel();
@@ -280,27 +280,17 @@ fn the_activity_row_shows_while_working_with_elapsed_seconds() {
     run_event(1, kage_core::protocol::HostEvent::RunStarted);
     app.drain_engine_events();
     let rows = snapshot_rows(&render_app(&mut app));
-    let row = rows.iter().position(|r| {
-        r.replace(['\u{25cb}', '\u{25cf}'], "/")
-            .starts_with("  / Working (0s, ctrl+c to interrupt)")
-    });
-    let row = row.unwrap_or_else(|| panic!("{rows:?}"));
-    assert!(rows[row + 1].starts_with('\u{2500}'), "{rows:?}");
-    app.notify("theme: dawn");
-    let with_notification = snapshot_rows(&render_app(&mut app));
+    let edge = idle
+        .iter()
+        .position(|r| r.starts_with('\u{256d}'))
+        .expect("the input box is on screen");
     assert!(
-        with_notification
-            .iter()
-            .any(|row| row.contains("theme: dawn")),
-        "{with_notification:?}"
+        rows[edge].contains("Working (0s, ctrl+c to interrupt)"),
+        "{rows:?}"
     );
     assert!(
-        with_notification[row].contains("Working"),
-        "{with_notification:?}"
-    );
-    assert!(
-        with_notification[row + 1].starts_with('\u{2500}'),
-        "{with_notification:?}"
+        rows[..edge] == idle[..edge],
+        "the run moved nothing: {rows:?}"
     );
     app.run_started = Instant::now().checked_sub(Duration::from_secs(14));
     lock(&buffer).push_tool_call(
@@ -310,23 +300,17 @@ fn the_activity_row_shows_while_working_with_elapsed_seconds() {
     );
     lock(&buffer).set_tool_phase("c1", crate::view::tool_view::ToolPhase::Running);
     let expected = format!(
-        "  / Running ({}s, ctrl+c to interrupt)",
+        "Running ({}s, ctrl+c to interrupt)",
         app.run_started.unwrap().elapsed().as_secs()
     );
     let rows = snapshot_rows(&render_app(&mut app));
-    assert!(
-        rows.iter()
-            .any(|r| r.replace(['\u{25cb}', '\u{25cf}'], "/") == expected),
-        "{rows:?}"
-    );
+    assert!(rows[edge].contains(&expected), "{rows:?}");
     run_event(2, ended());
     run_event(3, kage_core::protocol::HostEvent::RunStarted);
     app.drain_engine_events();
     let rows = snapshot_rows(&render_app(&mut app));
     assert!(
-        rows.iter().any(|r| {
-            r.replace(['\u{25cb}', '\u{25cf}'], "/") == "  / Working (0s, ctrl+c to interrupt)"
-        }),
+        rows[edge].contains("Working (0s, ctrl+c to interrupt)"),
         "the restarted run starts its clock over: {rows:?}"
     );
     run_event(4, ended());
@@ -415,7 +399,7 @@ fn the_footer_hint_names_the_keys_of_the_open_overlay() {
 }
 
 #[test]
-fn the_footer_opens_with_the_mode_and_holds_the_facts_at_60_columns() {
+fn the_box_keeps_the_mode_and_the_context_at_60_columns() {
     let (mut app, _rx, _events) = app_with_events();
     app.set_editor_modeless(true);
     app.set_model_choices(vec![PickItem::simple("fake:m").with_label("Fake")]);
@@ -432,9 +416,14 @@ fn the_footer_opens_with_the_mode_and_holds_the_facts_at_60_columns() {
     let mut rows = snapshot_rows(&terminal);
     let facts = rows.pop().unwrap();
     let top = rows.pop().unwrap();
-    // At 60 columns the model name yields to the context share.
-    assert!(top.ends_with(" 12% ctx (24k/200k)"), "{top:?}");
-    assert!(facts.starts_with(" ask mode"), "{facts:?}");
+    assert!(
+        top.starts_with("\u{2570}\u{2500} ask mode \u{2501}"),
+        "{top:?}"
+    );
+    assert!(
+        top.ends_with(" Fake \u{b7} 12% of 200k \u{2500}\u{256f}"),
+        "{top:?}"
+    );
     assert!(facts.ends_with("in 14k out 0"), "{facts:?}");
 }
 

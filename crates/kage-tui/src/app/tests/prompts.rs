@@ -476,7 +476,7 @@ fn pending_rows_fold_past_three_and_clear_on_session_change() {
     let first = rows.iter().position(|r| r.starts_with("  > one")).unwrap();
     assert!(rows[first + 2].starts_with("  > three"), "{rows:#?}");
     assert_eq!(rows[first + 3], "  +2 more");
-    assert!(rows[first + 4].starts_with('\u{2500}'), "{rows:#?}");
+    assert!(rows[first + 4].starts_with('\u{256d}'), "{rows:#?}");
     feed(
         &mut app,
         &events,

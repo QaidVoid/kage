@@ -78,13 +78,13 @@ The table lists every built-in command.
 | `/noh`                    | Clear search highlighting                       |
 | `/events`                 | List the events plugins can hook                |
 | `/cancel`                 | Cancel the current turn                         |
-| `/reload`                 | Read plugins, providers and themes again now. The rule above the prompt reports the result, and problems become lines in the conversation. |
+| `/reload`                 | Read plugins, providers and themes again now. The upper edge of the input box reports the result, and problems become lines in the conversation. |
 | `/quit` / `/q`            | Exit the TUI                                    |
 
 ## notifications
 
 kage answers what you just did, such as a copy or a theme change, for
-five seconds in the rule above the prompt. Nothing moves and nothing is
+five seconds in the upper edge of the input box. Nothing moves and nothing is
 covered. A message that does not fit there in full goes into the
 conversation instead.
 
@@ -97,7 +97,7 @@ the history.
 
 Warnings and errors from plugins and background work, and requests that
 failed, also leave a compact footer badge, such as
-`ask when needed · 2 alerts`, until you mark them reviewed.
+`2 alerts`, until you mark them reviewed.
 
 `/notifications` opens the full wrapped messages, newest first, including
 source, severity, repeat count, and review status. Use `up` / `down` or

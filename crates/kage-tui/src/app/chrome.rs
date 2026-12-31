@@ -345,7 +345,7 @@ impl App {
             };
             format!(" ({elapsed}, {key} to interrupt)")
         };
-        let room = usize::from(width).saturating_sub(ACTIVITY_INDENT + tail.len());
+        let room = usize::from(width).saturating_sub(ACTIVITY_CHROME + tail.len());
         let doing = view::truncate_to_width(&doing, room, "...");
         Some(format!("{doing}{tail}"))
     }
@@ -718,8 +718,9 @@ impl App {
 /// Separator between the parts of a footer hint.
 const HINT_SEP: &str = " \u{B7} ";
 
-/// Columns the `activity` component paints before its text.
-const ACTIVITY_INDENT: usize = 2;
+/// Columns the input box's upper edge needs beside the run status: its
+/// corners and spaces, the eyes, the vim mode and the gaps between them.
+const ACTIVITY_CHROME: usize = 22;
 
 /// Labels from [`App::key_label`], valid for one keymap generation and
 /// editing state.

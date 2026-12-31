@@ -514,9 +514,10 @@ impl Component {
         let note = match slot {
             SlotName::Header => "The top row of the terminal UI.",
             SlotName::Footer => "The status rows at the bottom of the terminal UI.",
-            SlotName::InputPill => "The rule above the input.",
+            SlotName::InputPill => "The upper edge of the input box.",
             SlotName::Start => "The card shown while the conversation is empty.",
-            SlotName::Activity => "The working row above the input.",
+            SlotName::Activity => "What the run is doing, on the upper edge of the input box.",
+            SlotName::InputStatus => "The lower edge of the input box.",
         };
         Self::open(ComponentId::Slot(slot), &[], note)
     }
@@ -526,6 +527,7 @@ impl Component {
     fn segment(name: &'static str) -> Option<Self> {
         let note = match name {
             "mark" => "Shows the kage mark on the start card.",
+            "eyes" => "Shows the eyes of the kage cat, which look around during a run.",
             "brand" => "Shows the name kage, with its version on the start card.",
             "breadcrumb" => "Shows which agent is on screen and how it is doing.",
             "title" => "Shows the session title while no agent is on screen.",

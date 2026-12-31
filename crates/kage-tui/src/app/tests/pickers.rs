@@ -32,13 +32,10 @@ fn pickers_and_settings_never_overlap_the_input_rows() {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             app.render_into(&mut terminal).unwrap();
             let rows = snapshot_rows(&terminal);
-            let bottom = rows.iter().rposition(|r| r.contains('\u{256F}'));
-            let rule = rows
-                .iter()
-                .rposition(|r| r.starts_with('\u{2500}'))
-                .unwrap();
-            let above = rows[..rule].iter().rposition(|r| r.starts_with('\u{2500}'));
-            assert!(bottom < above, "{rows:#?}");
+            let top = rows.len() - 4;
+            assert!(rows[top].starts_with('\u{256d}'), "{rows:#?}");
+            assert!(rows[top + 1].starts_with("\u{2502} \u{203a}"), "{rows:#?}");
+            assert!(rows[top + 2].starts_with('\u{2570}'), "{rows:#?}");
         };
         app.dispatch_builtin("settings", "", &crate::command::ParsedArgs::new());
         assert!(app.settings_overlay.is_some());

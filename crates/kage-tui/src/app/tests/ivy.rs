@@ -216,11 +216,10 @@ fn the_band_keeps_three_candidate_rows_at_80x10() {
     let rows = snapshot_rows(&terminal);
     let band_top = usize::from(app.ivy_area.y);
     let status = band_top + usize::from(app.ivy_area.height) - 1;
-    assert_eq!(app.ivy_area.height, 5, "{rows:#?}");
     assert!(rows[band_top].starts_with('>'), "{rows:#?}");
-    assert!(rows[band_top + 1].starts_with("> "), "{rows:#?}");
-    assert!(rows[band_top + 2].starts_with("  "), "{rows:#?}");
-    assert!(rows[band_top + 3].starts_with("  "), "{rows:#?}");
+    assert!(rows[status - 3].starts_with("> "), "{rows:#?}");
+    assert!(rows[status - 2].starts_with("  "), "{rows:#?}");
+    assert!(rows[status - 1].starts_with("  "), "{rows:#?}");
     assert!(rows[status].contains("1/4"), "{rows:#?}");
 }
 

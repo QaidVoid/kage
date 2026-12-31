@@ -40,15 +40,15 @@ run of reads, listings and searches folds into one `Explored` row.
 `ctrl+o` expands the focused row. Thinking shows as `Thinking (2s)`
 while it streams, then folds to `Thought for 3s`.
 
-While kage works, the row above the input says what it is doing and
-for how long. Interrupt the run with `esc` or `ctrl+c` on an empty
+While kage works, the upper edge of the input box says what it is doing
+and for how long. Interrupt the run with `esc` or `ctrl+c` on an empty
 prompt. Quit with `ctrl+q`, by typing `/quit`, or with `ctrl+c` twice
 on an idle, empty prompt.
 
 ## finding your way around
 
 The empty prompt shows `Ask kage anything`. The left side of the
-footer below it always says what the next keys do, such as
+footer below the box always says what the next keys do, such as
 `? for shortcuts` and `/ for commands` on an idle, empty prompt.
 While a picker, dialog or popup is open, it shows that layer's
 keys instead. The right side shows the model, the permission mode when
@@ -108,8 +108,8 @@ takes them. See
 For work that needs many tool calls, such as mapping a large codebase
 or running a test suite, kage can start agents: separate sessions that
 each work on one task and reply with the result. Several agents run
-at the same time. Each shows as a live `Agent` row, the working row
-counts them, and a list above the input keeps the running ones in
+at the same time. Each shows as a live `Agent` row, the run
+status counts them, and a list above the input keeps the running ones in
 view. Click a row in that list, or pick one in the agents list
 (`ctrl+t`), to open that agent, read its transcript and steer it.
 `esc` on an empty prompt comes back. Interrupting the
@@ -156,28 +156,29 @@ work on the buffer once you press `esc`. `/` in Normal mode starts a
 buffer search, `n` and `N` walk matches, and `ctrl+w` in Normal mode
 cycles focus between the input and buffer panes.
 
-## the rows around the prompt
+## the input box and the rows around it
 
 The header row at the top collapses while it has nothing to show. The
-working row above the input shows only while a run is in flight. Two
-footer rows sit below the input.
+two edges of the input box carry the state of the session, so starting
+or ending a run moves nothing. One footer row sits below the box.
 
 | Row | Shows |
 | --- | --- |
 | header, left | the session title once there is one. In an agent view, the path to the agent and its task, then its state, time, tokens and tool count |
 | header, right | the match count while a search is active, such as `match 2/5` |
-| working row | what the run is doing and for how long, such as `Running cargo test (14s, esc to interrupt)` |
-| input rule, left | `NORMAL`, `INSERT` or `VISUAL` in vim mode, and `shell` while shell mode is armed |
-| input rule, right | the thinking level the next run sends, such as `thinking high (auto)`, hidden when off |
-| first footer row, left | what the next keys do, such as `? for shortcuts` or the keys of an open picker |
-| first footer row, right | the active model, and the context use against its window, such as `12% ctx (24k/200k)` |
-| second footer row, left | the permission mode, `plan` and `swarm` while those modes are on, the live agents, such as `3 agents (2 bg)`, and the `!` commands still running, such as `1 shell` |
-| second footer row, right | the working directory with its git branch, then the input and output tokens, the cached share and the cost when known |
+| upper edge, left | the eyes of the kage cat, which look around while a run is in flight. Then `NORMAL`, `INSERT` or `VISUAL` in vim mode, or `shell` while shell mode is armed. Then what the run is doing and for how long, such as `Running cargo test (14s, esc to interrupt)` |
+| upper edge, right | the answer to what you just did, for five seconds |
+| lower edge, left | the permission mode, `plan` and `swarm` while those modes are on, the live agents, such as `3 agents (2 bg)`, and the `!` commands still running, such as `1 shell` |
+| lower edge, middle | a meter that fills as the context window does |
+| lower edge, right | the thinking level the next run sends, hidden when off, the active model, and how much of the context window is in use, such as `12% of 200k`. While a long draft scrolls, the count of hidden lines |
+| footer, left | what the next keys do, such as `? for shortcuts` or the keys of an open picker |
+| footer, right | the working directory with its git branch, then the input and output tokens, the cached share and the cost when known |
 
 The token counts and the cost include the agents of the session on
-screen. When a row is too narrow, the right side drops its items from
-the front. The `:` command line and the `/` search line paint over the
-first footer row while they are open. Keys named in hints follow your
+screen. When an edge or a row is too narrow, the right side drops its
+items from the front. The `:` command line and the `/` search line paint
+over the footer while they are open. While an approval or a question
+takes the place of the box, the run status shows on a row above it. Keys named in hints follow your
 [key bindings](/guide/keybindings#remapping-keys).
 
 ## running shell commands

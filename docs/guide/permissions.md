@@ -280,7 +280,7 @@ included, so nothing prompts; only the tools' `deny` patterns and
 `/permission`. The `:` command line takes the same command. With no
 argument, `/permission` shows the current mode, such as
 `permission mode: ask`. An active override shows as `allow mode`, `ask mode` or
-`read-only mode` in the footer, and as `ask mode for this session` on the
+`read-only mode` on the input box, and as `ask mode for this session` on the
 start card while the conversation is empty.
 
 The override lives for the current session only and is never written

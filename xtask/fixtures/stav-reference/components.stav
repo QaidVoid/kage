@@ -350,7 +350,7 @@ struct Action {
 }
 
 ## The name of a built-in status segment.
-type Segment = Str where matches("mark|brand|breadcrumb|title|model|widgets|search|session|working|activity|context|tokens|thinking|permission|plan|swarm|agents|tasks|mode|hint|cwd|version|sessions|notices")
+type Segment = Str where matches("mark|eyes|brand|breadcrumb|title|model|widgets|search|session|working|activity|context|tokens|thinking|permission|plan|swarm|agents|tasks|mode|hint|cwd|version|sessions|notices")
 
 ## One thing a slot shows.
 type SlotItem =
@@ -1065,27 +1065,16 @@ struct Components {
         rows = [
             SlotRow {
                 left = [segment(name = "hint")]
-                right = [segment(name = "model"), segment(name = "context")]
-                sep = " \u{b7} "
-            }
-            SlotRow {
-                left = [
-                    segment(name = "permission")
-                    segment(name = "plan")
-                    segment(name = "swarm")
-                    segment(name = "agents")
-                    segment(name = "tasks")
-                ]
                 right = [segment(name = "cwd"), segment(name = "tokens")]
                 sep = " \u{b7} "
             }
         ]
     }
-    ## The rule above the input.
+    ## The upper edge of the input box.
     slot_input_pill: Slot as "slot:input_pill" = Slot {
-        left = [segment(name = "mode")]
-        right = [segment(name = "thinking")]
-        sep = ""
+        left = [segment(name = "eyes"), segment(name = "mode")]
+        right = []
+        sep = "  "
         lines = []
         rows = []
     }
@@ -1109,7 +1098,7 @@ struct Components {
         ]
         rows = []
     }
-    ## The working row above the input.
+    ## What the run is doing, on the upper edge of the input box.
     slot_activity: Slot as "slot:activity" = Slot {
         left = [segment(name = "activity")]
         right = []
@@ -1117,8 +1106,24 @@ struct Components {
         lines = []
         rows = []
     }
+    ## The lower edge of the input box.
+    slot_input_status: Slot as "slot:input_status" = Slot {
+        left = [
+            segment(name = "permission")
+            segment(name = "plan")
+            segment(name = "swarm")
+            segment(name = "agents")
+            segment(name = "tasks")
+        ]
+        right = [segment(name = "thinking"), segment(name = "model"), segment(name = "context")]
+        sep = " \u{b7} "
+        lines = []
+        rows = []
+    }
     ## Shows the kage mark on the start card.
     segment_mark: NoSettings as "segment:mark" = NoSettings {}
+    ## Shows the eyes of the kage cat, which look around during a run.
+    segment_eyes: NoSettings as "segment:eyes" = NoSettings {}
     ## Shows the name kage, with its version on the start card.
     segment_brand: NoSettings as "segment:brand" = NoSettings {}
     ## Shows which agent is on screen and how it is doing.

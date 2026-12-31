@@ -380,9 +380,16 @@ fn start_area(buffer: &Buffer, area: Rect) -> Option<Rect> {
     (top < bottom).then(|| Rect::new(area.x, top, area.width, bottom - top))
 }
 
-/// Row heights of the chrome for one frame: the header and activity
-/// rows collapse while their slots paint nothing, the todo box rides
-/// the activity region's bottom, and the input fits its draft.
+/// Rows the `activity` slot takes while there is no input box whose edge
+/// it could use: one, or none while it paints nothing.
+pub(crate) fn activity_height(status: &StatusCtx<'_>) -> u16 {
+    u16::from(slot::activity_has_content(status))
+}
+
+/// Row heights of the chrome for one frame: the header row collapses
+/// while its slot paints nothing, the todo box takes the activity
+/// region, and the input box fits its draft. What a run is doing shows
+/// on the box's upper edge, so starting a run moves nothing.
 /// Unread attention shares the footer without adding rows.
 #[must_use]
 pub fn chrome_heights(
@@ -399,11 +406,7 @@ pub fn chrome_heights(
             &sources,
         )),
         ivy: 0,
-        activity: todo::box_height(todos)
-            + u16::from(slot::row_has_content(
-                kage_plugin::SlotName::Activity,
-                &sources,
-            )),
+        activity: todo::box_height(todos),
         input: input_height(
             input,
             pinned_area_rows(status.agents, status.agents_total),
@@ -416,7 +419,7 @@ pub fn chrome_heights(
 
 /// Input region height for `input`'s draft at terminal `width`: the
 /// rows of pinned agents and pending prompts, then the wrapped content
-/// rows, clamped to the configured bounds, plus the two rules. The
+/// rows, clamped to the configured bounds, plus the box's two edges. The
 /// todo box pins under the working row, not inside this region.
 #[must_use]
 pub fn input_height(input: &InputState, agents: usize, pending: usize, width: u16) -> u16 {
@@ -427,10 +430,10 @@ pub fn input_height(input: &InputState, agents: usize, pending: usize, width: u1
 }
 
 /// Width of the input's text column at terminal `width`: everything
-/// right of the prompt glyph.
+/// between the prompt glyph and the right edge of the box.
 #[must_use]
 pub fn input_body_width(width: u16) -> u16 {
-    width.saturating_sub(INPUT_GLYPH_WIDTH)
+    width.saturating_sub(INPUT_GLYPH_WIDTH + INPUT_RIGHT_WIDTH)
 }
 
 /// Clip `s` to at most `max` display columns, appending `suffix`
@@ -557,11 +560,11 @@ pub use buffer::CapturedCell;
 pub(crate) use buffer::build_block_lines;
 pub use input::{AgentRow, AgentRowState, PendingPrompt};
 pub(crate) use input::{
-    INPUT_GLYPH_WIDTH, agents_height, pending_height, pinned_area_rows, pinned_shown_agents,
-    pinned_summary_hit, split_input,
+    INPUT_GLYPH_WIDTH, INPUT_RIGHT_WIDTH, agents_height, pending_height, pinned_area_rows,
+    pinned_shown_agents, pinned_summary_hit, split_input,
 };
 pub use modeline::input_visual_row_count;
-pub(crate) use modeline::{spinner_frame, spinner_frame_index};
+pub(crate) use modeline::{animation_frame, spinner_frame};
 pub(crate) use slot::START_SESSIONS;
 
 #[cfg(test)]

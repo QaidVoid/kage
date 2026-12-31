@@ -286,10 +286,11 @@ source.
 
 ## slots
 
-The terminal UI has five regions around the conversation that a package
-can lay out: `header`, `activity` (the working row above the input),
-`input_pill` (the rule above the input), `footer` and `start` (the card
-of an empty conversation). `set_slot` names one and lists its rows:
+The terminal UI has six regions around the conversation that a package
+can lay out: `header`, `input_pill` (the upper edge of the input box),
+`activity` (what the run is doing, after `input_pill` on the same edge),
+`input_status` (the lower edge of the input box, around the context
+meter), `footer` and `start` (the card of an empty conversation). `set_slot` names one and lists its rows:
 
 ```stav
 fn bar(input: Str) -> List<Effect> = [
@@ -307,9 +308,9 @@ your own text. It takes `hl`, `fg`, `bg`, `bold`, `dim`, `italic` and
 `muted_fg` or a color name. `sep` stands between two items and is a
 space by default.
 
-`footer` takes up to four rows and `header`, `activity` and `input_pill`
-take one. `start` shows each `left` item of its rows on its own line. A
-header, activity or footer row that has nothing to show takes no space.
+`footer` takes up to four rows and the other slots take one. `start`
+shows each `left` item of its rows on its own line. A header or footer
+row that has nothing to show takes no space.
 
 kage draws the last layout it got and never calls the package while it
 draws. To keep a span current, set the slot again from a hook, or from a

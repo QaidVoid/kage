@@ -1,10 +1,11 @@
 //! Slots: the fixed chrome regions and the components that fill them.
 //!
-//! Five slots exist: `header` (the top row, collapsed while empty),
-//! `activity` (the working row above the input, collapsed while
-//! empty), `input_pill` (the input's top rule), `footer` (the bottom
-//! row, stackable into several rows) and `start` (the start card above
-//! the input while the conversation is empty). An item is a built-in
+//! Six slots exist: `header` (the top row, collapsed while empty),
+//! `input_pill` (the upper edge of the input box), `activity` (what the
+//! run is doing, after `input_pill` on the same edge), `input_status`
+//! (the lower edge of the input box), `footer` (the bottom row,
+//! stackable into several rows) and `start` (the start card above the
+//! input while the conversation is empty). An item is a built-in
 //! component the host paints from its own state on every frame, or a
 //! fixed span. A package can replace the spec of a slot.
 
@@ -27,13 +28,15 @@ pub enum SlotName {
     Header,
     /// The bottom row, stackable into several rows via `rows`.
     Footer,
-    /// The input's top rule.
+    /// The upper edge of the input box.
     InputPill,
     /// The start card above the input while the conversation is empty.
     Start,
-    /// The working row above the input, collapsed while it paints
-    /// nothing.
+    /// What the run is doing: on the upper edge of the input box, or on
+    /// a row of its own while there is no input.
     Activity,
+    /// The lower edge of the input box, around the context meter.
+    InputStatus,
 }
 
 /// Number of slots.
@@ -41,12 +44,13 @@ const SLOTS: usize = SlotName::ALL.len();
 
 impl SlotName {
     /// Every slot, in index order.
-    pub const ALL: [SlotName; 5] = [
+    pub const ALL: [SlotName; 6] = [
         SlotName::Header,
         SlotName::Footer,
         SlotName::InputPill,
         SlotName::Start,
         SlotName::Activity,
+        SlotName::InputStatus,
     ];
 
     /// The name documents use for this slot.
@@ -58,6 +62,7 @@ impl SlotName {
             SlotName::InputPill => "input_pill",
             SlotName::Start => "start",
             SlotName::Activity => "activity",
+            SlotName::InputStatus => "input_status",
         }
     }
 
@@ -78,6 +83,7 @@ impl SlotName {
 /// paints instead.
 pub const BUILTIN_COMPONENTS: &[&str] = &[
     "mark",
+    "eyes",
     "brand",
     "breadcrumb",
     "title",
@@ -166,28 +172,17 @@ static DEFAULT_SPECS: LazyLock<[Arc<SlotSpec>; SLOTS]> = LazyLock::new(|| {
             ..SlotSpec::default()
         }),
         Arc::new(SlotSpec {
-            // Drop order for a tight row: the right side's first item
-            // yields first, so the context share and the spend survive
-            // longest.
-            rows: vec![
-                SlotSpec {
-                    left: items(&["hint"]),
-                    right: items(&["model", "context"]),
-                    sep: " \u{B7} ".to_owned(),
-                    ..SlotSpec::default()
-                },
-                SlotSpec {
-                    left: items(&["permission", "plan", "swarm", "agents", "tasks"]),
-                    right: items(&["cwd", "tokens"]),
-                    sep: " \u{B7} ".to_owned(),
-                    ..SlotSpec::default()
-                },
-            ],
+            rows: vec![SlotSpec {
+                left: items(&["hint"]),
+                right: items(&["cwd", "tokens"]),
+                sep: " \u{B7} ".to_owned(),
+                ..SlotSpec::default()
+            }],
             ..SlotSpec::default()
         }),
         Arc::new(SlotSpec {
-            left: items(&["mode"]),
-            right: items(&["thinking"]),
+            left: items(&["eyes", "mode"]),
+            sep: "  ".to_owned(),
             ..SlotSpec::default()
         }),
         Arc::new(SlotSpec {
@@ -196,6 +191,14 @@ static DEFAULT_SPECS: LazyLock<[Arc<SlotSpec>; SLOTS]> = LazyLock::new(|| {
         }),
         Arc::new(SlotSpec {
             left: items(&["activity"]),
+            ..SlotSpec::default()
+        }),
+        // A tight edge drops items from the front of the right side, so
+        // the model and the context share stay longest.
+        Arc::new(SlotSpec {
+            left: items(&["permission", "plan", "swarm", "agents", "tasks"]),
+            right: items(&["thinking", "model", "context"]),
+            sep: " \u{B7} ".to_owned(),
             ..SlotSpec::default()
         }),
     ]

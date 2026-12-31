@@ -129,7 +129,7 @@ fn a_flash_shows_in_the_input_rule_and_moves_nothing() {
     app.notify("theme: dawn");
     let rows = rendered(&mut app, 80, 18);
     let rule = row_with(&rows, "theme: dawn").expect("the flash is on screen");
-    assert!(rows[rule].starts_with('\u{2500}'), "{rows:#?}");
+    assert!(rows[rule].starts_with('\u{256d}'), "{rows:#?}");
     assert!(rows[rule + 1].contains("draft"), "{rows:#?}");
     for (index, (row, before)) in rows.iter().zip(&plain).enumerate() {
         assert!(index == rule || row == before, "{rows:#?}");

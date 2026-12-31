@@ -1,5 +1,5 @@
-//! Slot painting: the header, the activity row, the input pill, the
-//! footer and the start card, composed from their [`SlotSpec`]s.
+//! Slot painting: the header, the edges of the input box, the footer
+//! and the start card, composed from their [`SlotSpec`]s.
 //!
 //! Built-in components render here from frame state and carry their own
 //! spacing. Span items paint as they are. A spec's `sep` goes
@@ -88,6 +88,12 @@ pub(super) fn row_has_content(slot: SlotName, src: &Sources<'_>) -> bool {
     spec_has_content(&src.status.slots.get(slot), src)
 }
 
+/// Whether the `activity` slot paints anything for `status`.
+pub(super) fn activity_has_content(status: &StatusCtx<'_>) -> bool {
+    let input = InputState::default();
+    row_has_content(SlotName::Activity, &Sources::new(status, None, &input, 0))
+}
+
 /// Whether `spec`'s row items paint anything this frame.
 fn spec_has_content(spec: &SlotSpec, src: &Sources<'_>) -> bool {
     let styles = Styles::uniform(Style::default());
@@ -132,16 +138,22 @@ pub(super) fn render_header(frame: &mut Frame, area: Rect, src: &Sources<'_>) {
     paint_row(frame, area, &spec, src, &styles, None);
 }
 
-/// Paint the activity slot, the working row, into `area`.
+/// Paint the activity slot into `area`, for a screen without an input
+/// box.
 pub(super) fn render_activity(frame: &mut Frame, area: Rect, src: &Sources<'_>) {
+    let spec = src.status.slots.get(SlotName::Activity);
+    paint_row(frame, area, &spec, src, &activity_styles(), None);
+}
+
+fn activity_styles() -> Styles {
     let theme = crate::theme::current();
     let text = Style::default()
         .fg(theme.muted_fg)
         .patch(theme.group_style("KageWorking"));
-    let mut styles = Styles::uniform(text);
-    styles.hint = Style::default().fg(theme.input_hint_fg);
-    let spec = src.status.slots.get(SlotName::Activity);
-    paint_row(frame, area, &spec, src, &styles, None);
+    Styles {
+        hint: Style::default().fg(theme.input_hint_fg),
+        ..Styles::uniform(text)
+    }
 }
 
 /// Paint the footer slot into `area`, its spec's rows top to bottom.
@@ -210,25 +222,97 @@ fn footer_badge(status: &StatusCtx<'_>) -> Option<Span<'static>> {
     ))
 }
 
-/// The input pill as the spans of the top rule's left and right
-/// titles. `rule` styles plain text and `strong` the emphasized parts.
-pub(super) fn pill_titles(
+/// Cells of an edge of the input box that hold no title: a corner and
+/// one rule cell at each end, and a space around each title.
+pub(super) const EDGE_CHROME: usize = 8;
+/// Fewest cells worth keeping of a title that yields to another one.
+const EDGE_TITLE_MIN: usize = 16;
+
+/// The titles of the input box's upper edge: the `input_pill` slot, then
+/// the `activity` slot. `flash` takes the right side while it is up.
+/// `rule` styles plain text and `strong` the emphasized parts.
+pub(super) fn upper_edge(
     src: &Sources<'_>,
+    flash: Option<Vec<Span<'static>>>,
     rule: Style,
     strong: Style,
 ) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
     let styles = Styles {
-        base: rule,
-        text: rule,
         strong,
-        pad: rule,
-        sep: rule,
-        hint: rule,
+        ..Styles::uniform(rule)
     };
-    let spec = src.status.slots.get(SlotName::InputPill);
-    let left = row_spans(&spec.left, &spec.sep, src, &styles);
-    let right = row_spans(&spec.right, &spec.sep, src, &styles);
-    (left, right)
+    let pill = src.status.slots.get(SlotName::InputPill);
+    let activity = src.status.slots.get(SlotName::Activity);
+    let doing = activity_styles();
+    let join = |a: Vec<Span<'static>>, b: Vec<Span<'static>>| {
+        let gap = (!a.is_empty() && !b.is_empty()).then(|| Span::raw("  "));
+        a.into_iter().chain(gap).chain(b).collect::<Vec<_>>()
+    };
+    let left = join(
+        trimmed(row_spans(&pill.left, &pill.sep, src, &styles)),
+        trimmed(row_spans(&activity.left, &activity.sep, src, &doing)),
+    );
+    let right = flash.unwrap_or_else(|| {
+        join(
+            trimmed(row_spans(&pill.right, &pill.sep, src, &styles)),
+            trimmed(row_spans(&activity.right, &activity.sep, src, &doing)),
+        )
+    });
+    let room = usize::from(src.width).saturating_sub(EDGE_CHROME);
+    let right = clip_spans(right, room);
+    (clip_title(left, room - spans_width(&right)), right)
+}
+
+/// The titles of the input box's lower edge, the `input_status` slot. A
+/// tight edge drops items from the front of the right side. `hidden`,
+/// the count of draft rows out of view, takes the right side, so the
+/// permission mode stays on screen.
+pub(super) fn lower_edge(
+    src: &Sources<'_>,
+    hidden: Option<Vec<Span<'static>>>,
+) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+    let styles = Styles::uniform(Style::default().fg(crate::theme::current().muted_fg));
+    let spec = src.status.slots.get(SlotName::InputStatus);
+    let room = usize::from(src.width).saturating_sub(EDGE_CHROME);
+    let left = trimmed(row_spans(&spec.left, &spec.sep, src, &styles));
+    let budget = room - spans_width(&left).min(room * 2 / 3);
+    let right = match hidden {
+        Some(label) => clip_spans(label, room),
+        None => trimmed(fit_right(&spec.right, &spec.sep, src, &styles, budget)),
+    };
+    (clip_title(left, room - spans_width(&right)), right)
+}
+
+/// The share of the context window in use, from 0 to 1, when known.
+pub(super) fn context_share(src: &Sources<'_>) -> Option<f64> {
+    let usage = src.usage.filter(|u| u.context_window > 0)?;
+    #[expect(clippy::cast_precision_loss, reason = "a rounded share")]
+    let share = usage.current_context as f64 / usage.context_window as f64;
+    Some(share.clamp(0.0, 1.0))
+}
+
+fn spans_width(spans: &[Span<'static>]) -> usize {
+    spans.iter().map(Span::width).sum()
+}
+
+/// `spans` cut to `max` columns, or nothing when only a stub would stay.
+fn clip_title(spans: Vec<Span<'static>>, max: usize) -> Vec<Span<'static>> {
+    if spans_width(&spans) > max && max < EDGE_TITLE_MIN {
+        return Vec::new();
+    }
+    clip_spans(spans, max)
+}
+
+/// `spans` without the space at either end, which the edge adds itself.
+fn trimmed(mut spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
+    if let Some(first) = spans.first_mut() {
+        first.content = first.content.trim_start().to_owned().into();
+    }
+    if let Some(last) = spans.last_mut() {
+        last.content = last.content.trim_end().to_owned().into();
+    }
+    spans.retain(|span| !span.content.is_empty());
+    spans
 }
 
 /// Columns before the start card's text, and after its hints.
@@ -746,11 +830,7 @@ pub(super) fn push_builtin(
         }
         "activity" => {
             if let Some(text) = status.activity.filter(|t| !t.is_empty()) {
-                out.push(Span::styled(
-                    format!("  {} ", spinner_frame()),
-                    styles.strong,
-                ));
-                out.push(Span::styled(text.to_owned(), styles.text));
+                out.push(Span::styled(format!("  {text}"), styles.text));
             }
         }
         "working" | "context" | "tokens" | "thinking" | "permission" | "plan" | "swarm"
@@ -772,6 +852,15 @@ pub(super) fn push_builtin(
                 }
             };
             out.push(Span::styled(label.to_owned(), styles.strong));
+        }
+        "eyes" => {
+            let theme = crate::theme::current();
+            let (eyes, color) = if status.activity.is_some() {
+                (super::modeline::eyes_working(), theme.input_glyph_fg)
+            } else {
+                (super::modeline::EYES_RESTING, theme.muted_fg)
+            };
+            out.push(Span::styled(eyes, Style::default().fg(color)));
         }
         "hint" => {
             if let Some(hint) = status.hint.filter(|h| !h.is_empty()) {
@@ -888,11 +977,7 @@ fn push_usage(name: &str, u: &SessionUsage, styles: &Styles, out: &mut Vec<Span<
                 let pct =
                     (u.current_context as f64 / u.context_window as f64 * 100.0).clamp(0.0, 999.9);
                 out.push(Span::styled(
-                    format!(
-                        "{about}{pct:.0}% ctx ({about}{}/{})",
-                        format_tokens(u.current_context),
-                        format_tokens(u.context_window)
-                    ),
+                    format!("{about}{pct:.0}% of {}", format_tokens(u.context_window)),
                     styles.text,
                 ));
             } else if u.current_context > 0 {
@@ -925,7 +1010,7 @@ fn push_usage(name: &str, u: &SessionUsage, styles: &Styles, out: &mut Vec<Span<
         }
         "thinking" if u.thinking_level.is_some_and(|l| !l.is_off()) => {
             out.push(Span::styled(
-                format!("thinking {}", thinking_text(u)),
+                format!("thinking {}", u.thinking_level.map_or("", |l| l.label())),
                 styles.text,
             ));
         }
@@ -1101,15 +1186,12 @@ mod tests {
             ..SessionUsage::default()
         };
         let input = InputState::new();
-        assert_eq!(painted("context", &usage, &input), "12% ctx (24k/200k)");
+        assert_eq!(painted("context", &usage, &input), "12% of 200k");
         let estimated = SessionUsage {
             context_estimated: true,
             ..usage.clone()
         };
-        assert_eq!(
-            painted("context", &estimated, &input),
-            "~12% ctx (~24k/200k)"
-        );
+        assert_eq!(painted("context", &estimated, &input), "~12% of 200k");
         assert_eq!(painted("tokens", &usage, &input), "in 12k out 2k $0.02");
         assert_eq!(painted("thinking", &usage, &input), "thinking high");
         assert_eq!(painted("permission", &usage, &input), " ask mode");
@@ -1141,7 +1223,7 @@ mod tests {
             painted("tokens", &usage, &input),
             "in 10k out 2k cached 80k (81.63%)"
         );
-        assert_eq!(painted("context", &usage, &input), "2% ctx (24k/1M)");
+        assert_eq!(painted("context", &usage, &input), "2% of 1M");
     }
 
     #[test]
@@ -1182,7 +1264,7 @@ mod tests {
             ..SessionUsage::default()
         };
         assert_eq!(row(&auto), "high (auto)");
-        assert_eq!(painted("thinking", &auto, &input), "thinking high (auto)");
+        assert_eq!(painted("thinking", &auto, &input), "thinking high");
         let chosen = SessionUsage {
             model: "fake:m".into(),
             thinking_level: Some(Off),

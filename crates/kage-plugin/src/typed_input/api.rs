@@ -291,8 +291,9 @@ struct Clock {
 ## its next run, and needs the `mcp` capability.
 ## `set_slot(slot, rows)` lays out a region of the terminal UI, and
 ## `clear_slot(slot)` restores it. The slots are `header`, `activity`,
-## `input_pill`, `footer` and `start`. `footer` takes up to four rows,
-## and `start` shows every `left` item of its rows on a line of its own.
+## `input_pill`, `input_status`, `footer` and `start`. `footer` takes up
+## to four rows, and `start` shows every `left` item of its rows on a
+## line of its own.
 ## The other slots take one row. The last package that sets a slot wins.
 ## Both need the `session_status` capability.
 ## A `segment` is one of kage's own components, such as `model`, and a

@@ -32,7 +32,7 @@ impl App {
         // Always paint once before the steady-state loop.
         let mut last_buffer_version = self.buffer_version();
         let mut last_notification_revision = self.notification_revision();
-        let mut last_spinner_idx = crate::view::spinner_frame_index();
+        let mut last_frame = crate::view::animation_frame();
         let mut last_draw = Instant::now();
         let mut needs_redraw = true;
         self.color_depth = tui.color_depth();
@@ -95,7 +95,7 @@ impl App {
                 last_draw = Instant::now();
                 last_buffer_version = self.draw_snapshot_version;
                 last_notification_revision = notification_revision;
-                last_spinner_idx = crate::view::spinner_frame_index();
+                last_frame = crate::view::animation_frame();
                 needs_redraw = false;
             }
             // A frame drawn inside the reparse throttle shows the stale
@@ -223,9 +223,9 @@ impl App {
             // sleep) costs ~10 redraws/s rather than one per 50ms wake,
             // and never repaints a byte-identical frame.
             if !needs_redraw && animating {
-                let idx = crate::view::spinner_frame_index();
-                if idx != last_spinner_idx {
-                    last_spinner_idx = idx;
+                let now = crate::view::animation_frame();
+                if now != last_frame {
+                    last_frame = now;
                     needs_redraw = true;
                 }
             }
@@ -542,6 +542,9 @@ impl App {
                     heights.input = panel.height(area.width).min(area.height * 3 / 5);
                 } else if read_only {
                     heights.input = 0;
+                }
+                if approval.is_some() || read_only {
+                    heights.activity += view::activity_height(&status);
                 }
                 let show_band = (approval.is_none() || agents_band)
                     && ivy.as_ref().is_some_and(|panel| panel.is_open());

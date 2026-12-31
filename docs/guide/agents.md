@@ -138,7 +138,7 @@ The children go through the same queue as `agent` calls, so
 `agent_max_running` throttles them, and each child shows up as a live
 card and an agent-tree entry. Cards of one batch name the item their
 child works on instead of repeating the batch description, and while
-the batch runs, the working row shows its progress: `Swarm 3/12
+the batch runs, the run status shows its progress: `Swarm 3/12
 done · 4 running`. The call is an error only when
 every child failed. Each child gets its own budget: it may run for
 `swarm_timeout_ms` from the moment its run starts, and a child still
@@ -537,12 +537,12 @@ view, such as `< message from kage: Also run the doc tests`.
      Stopped by you. Partial reply: two unused helpers in src/util.ts so far
 ```
 
-### the working row and the pinned list
+### the run status and the pinned list
 
-While agents run, the working row counts the ones the run waits for,
+While agents run, the run status counts the ones the run waits for,
 such as `Waiting for 3 agents (41s, esc to interrupt)`. Background
-agents do not count there, since nothing waits for them. Below it, a pinned
-list keeps every queued, running or waiting agent in view after its
+agents do not count there, since nothing waits for them. Above the
+input box, a pinned list keeps every queued, running or waiting agent in view after its
 card scrolls away, in the order of their cards. Agents started by
 agents sit indented under their parent. The list shows at most four
 rows, then `+N more . ctrl+t for agents`, and it hides while the
@@ -577,8 +577,8 @@ count:
 ```
 
 The first message in the transcript is the task the parent wrote. The
-footer's model, thinking level and context figures are the agent's own, and its tokens
-and cost count the agent with every agent under it. In the main view
+model, thinking level and context on the input box are the agent's own.
+The tokens and the cost in the footer count the agent with every agent under it. In the main view
 the same totals cover the whole conversation.
 
 | Key | In an agent view |

@@ -55,11 +55,8 @@ const SPINNER_FRAMES: &[&str] = &["\u{25cb}", "\u{25cf}"];
 const SPINNER_FRAME_MS: u128 = 400;
 
 /// Index into the spinner frame table for the current wall-clock
-/// instant. The frame advances on a 400ms cadence, an 800ms cycle. The
-/// event loop reads this to repaint only when the glyph actually moves
-/// instead of once per wake, so a static buffer during a long tool
-/// call does not cost a full redraw every poll interval.
-pub(crate) fn spinner_frame_index() -> usize {
+/// instant. The frame advances on a 400ms cadence, an 800ms cycle.
+fn spinner_frame_index() -> usize {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -68,6 +65,46 @@ pub(crate) fn spinner_frame_index() -> usize {
 
 pub(crate) fn spinner_frame() -> &'static str {
     SPINNER_FRAMES[spinner_frame_index()]
+}
+
+/// The eyes of the kage cat during a run and how long each look holds,
+/// in milliseconds: left, ahead, right, ahead, and a blink.
+const EYES_WORKING: [(&str, u128); 5] = [
+    ("\u{258c}  \u{258c}", 1000),
+    ("\u{2590}  \u{258c}", 600),
+    ("\u{2590}  \u{2590}", 1000),
+    ("\u{2590}  \u{258c}", 600),
+    ("\u{2500}  \u{2500}", 150),
+];
+
+/// The half-closed eyes of the kage cat between runs.
+pub(super) const EYES_RESTING: &str = "\u{2597}  \u{2596}";
+
+/// Index into [`EYES_WORKING`] for the current wall-clock instant.
+fn eyes_frame_index() -> usize {
+    let cycle: u128 = EYES_WORKING.iter().map(|(_, hold)| hold).sum();
+    let mut at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+        % cycle;
+    for (index, (_, hold)) in EYES_WORKING.iter().enumerate() {
+        if at < *hold {
+            return index;
+        }
+        at -= hold;
+    }
+    0
+}
+
+/// The eyes of the kage cat at this moment of a run.
+pub(super) fn eyes_working() -> &'static str {
+    EYES_WORKING[eyes_frame_index()].0
+}
+
+/// What the clock alone moves on the screen during a run. The event loop
+/// repaints when it differs from the last paint.
+pub(crate) fn animation_frame() -> (usize, usize) {
+    (spinner_frame_index(), eyes_frame_index())
 }
 
 pub(crate) fn mode_border_color(theme: &crate::theme::Theme, mode: Mode) -> Color {

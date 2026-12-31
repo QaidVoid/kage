@@ -53,8 +53,8 @@ The questions take the place of the input, one at a time:
 A question that allows several choices shows `[x]` on the picked
 ones and ends with a `Done` row. `Answer in my own words` opens a
 one-line field: `enter` sends it and `esc` goes back to the choices.
-While the questions wait, the working row reads `Waiting for your
-answer`.
+While the questions wait, the row above them reads `Waiting for
+your answer`.
 
 ## in the desktop and browser clients
 

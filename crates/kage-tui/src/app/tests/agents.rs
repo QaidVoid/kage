@@ -641,7 +641,7 @@ fn a_nested_agent_is_pinned_under_its_parent() {
         .unwrap();
     assert!(rows[general + 1].starts_with("    "), "{rows:#?}");
     assert!(rows[general + 1].contains(" test "), "{rows:#?}");
-    assert!(rows[general + 3].starts_with('\u{2500}'), "{rows:#?}");
+    assert!(rows[general + 3].starts_with('\u{256d}'), "{rows:#?}");
 }
 
 #[test]
@@ -876,7 +876,11 @@ fn the_breadcrumb_names_the_agent_and_the_main_view_has_no_header() {
 fn a_running_agent_takes_steering_and_a_finished_one_is_read_only() {
     let (mut app, rx, events, child) = focused_app();
     let rows = rendered(&mut app, 80, 16);
-    assert!(rows.iter().any(|r| r == " > Steer explore"), "{rows:#?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("\u{2502} \u{203a} Steer explore")),
+        "{rows:#?}"
+    );
     assert_eq!(
         app.footer_hint(),
         "enter steers \u{b7} esc back \u{b7} ctrl+c stops"
@@ -891,7 +895,7 @@ fn a_running_agent_takes_steering_and_a_finished_one_is_read_only() {
     assert!(
         !rows
             .iter()
-            .any(|r| r.contains("explore") && r.starts_with(" > ")),
+            .any(|r| r.contains("explore") && r.starts_with('\u{2502}')),
         "no input box shows: {rows:#?}"
     );
     assert_eq!(app.agent_placeholder(), None);

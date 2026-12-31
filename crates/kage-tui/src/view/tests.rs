@@ -814,7 +814,8 @@ fn input_does_not_scroll_when_text_fits() {
     assert_eq!(super::input_scroll_offset(&input, body), 0);
 }
 
-const RULE: char = '\u{2500}';
+/// The corner that opens the input box's upper edge.
+const UPPER: char = '\u{256d}';
 
 fn vim_normal() -> InputState {
     let mut input = InputState::new();
@@ -829,35 +830,36 @@ fn the_top_rule_carries_the_vim_mode_and_nothing_in_modeless() {
     let area = Rect::new(0, 0, 60, 8);
     let vim = snapshot_lines(&mut Buffer::new(), &vim_normal(), area);
     let top = &vim[area.height as usize - 4];
-    assert!(
-        top.starts_with("\u{2500}\u{2500} NORMAL \u{2500}"),
-        "{vim:#?}"
-    );
+    assert!(top.contains(" NORMAL \u{2500}"), "{vim:#?}");
     let mut modeless = InputState::new();
     modeless.set_modeless(true);
     let rows = snapshot_lines(&mut Buffer::new(), &modeless, area);
     let top = &rows[area.height as usize - 4];
-    assert!(top.chars().all(|c| c == RULE), "{rows:#?}");
-    assert_eq!(top.chars().count(), 60);
+    assert!(!top.contains(char::is_alphabetic), "{rows:#?}");
 }
 
 #[test]
-fn the_input_has_rules_and_no_side_borders() {
+fn the_input_box_closes_on_every_side() {
     let area = Rect::new(0, 0, 40, 8);
     let rows = snapshot_lines(&mut Buffer::new(), &vim_normal(), area);
     let [top, body, bottom] = [4, 3, 2].map(|back| &rows[area.height as usize - back]);
-    assert!(top.starts_with(RULE), "{rows:#?}");
-    assert!(bottom.chars().all(|c| c == RULE), "{rows:#?}");
-    assert_eq!(body, " > Press i to type");
     assert!(
-        rows.iter().all(|r| !r.contains(['\u{2502}', '|'])),
+        top.starts_with(UPPER) && top.ends_with('\u{256e}'),
+        "{rows:#?}"
+    );
+    assert!(
+        body.starts_with("\u{2502} \u{203a} Press i to type") && body.ends_with('\u{2502}'),
+        "{rows:#?}"
+    );
+    assert!(
+        bottom.starts_with('\u{2570}') && bottom.ends_with('\u{256f}'),
         "{rows:#?}"
     );
 }
 
 #[test]
 fn the_glyph_stays_on_the_first_logical_line_and_the_rule_counts_hidden_lines() {
-    let area = Rect::new(0, 0, 40, 16);
+    let area = Rect::new(0, 0, 60, 16);
     let mut input = InputState::new();
     let lines = |range: std::ops::RangeInclusive<u32>| {
         range
@@ -867,23 +869,43 @@ fn the_glyph_stays_on_the_first_logical_line_and_the_rule_counts_hidden_lines() 
     };
     input.paste(&lines(1..=6));
     input.paste(&format!("\n{}", lines(7..=12)));
-    let rows = snapshot_lines(&mut Buffer::new(), &input, area);
+    let usage = SessionUsage {
+        model: "fake:m".into(),
+        ..SessionUsage::default()
+    };
+    let rows = snapshot_frame(
+        &mut Buffer::new(),
+        &input,
+        None,
+        &StatusCtx::default(),
+        Some(&usage),
+        area,
+    );
     let footer = rows.len() - 1;
     let bottom = &rows[footer - 1];
     let body = &rows[footer - 1 - usize::from(crate::layout::INPUT_CONTENT_MAX_LINES)..footer - 1];
-    assert_eq!(body.last().unwrap(), "   line 12", "{rows:#?}");
-    assert!(body.iter().all(|r| !r.contains('>')), "{rows:#?}");
     assert!(
-        bottom.ends_with("4 more lines above \u{2500}\u{2500}"),
+        body.last().unwrap().starts_with("\u{2502}   line 12"),
+        "{rows:#?}"
+    );
+    assert!(body.iter().all(|r| !r.contains('\u{203a}')), "{rows:#?}");
+    assert!(bottom.contains(" ask when needed "), "{rows:#?}");
+    assert!(
+        bottom.ends_with("4 more lines above \u{2500}\u{256f}"),
         "{rows:#?}"
     );
 
     let mut short = InputState::new();
     short.paste("one\ntwo");
     let rows = snapshot_lines(&mut Buffer::new(), &short, area);
-    assert!(rows.iter().any(|r| r == " > one"), "{rows:#?}");
-    assert!(rows.iter().any(|r| r == "   two"), "{rows:#?}");
-    assert!(rows[rows.len() - 2].chars().all(|c| c == RULE), "{rows:#?}");
+    assert!(
+        rows.iter().any(|r| r.starts_with("\u{2502} \u{203a} one")),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.starts_with("\u{2502}   two")),
+        "{rows:#?}"
+    );
 }
 
 #[test]
@@ -896,11 +918,12 @@ fn the_shell_look_swaps_the_glyph_and_the_placeholder() {
     let rows = snapshot_lines(&mut Buffer::new(), &input, Rect::new(0, 0, 70, 8));
     assert!(
         rows.iter()
-            .any(|r| r == " ! Run a shell command (backspace leaves shell mode)"),
+            .any(|r| r.starts_with("\u{2502} ! Run a shell command (backspace leaves shell mode)")),
         "{rows:#?}"
     );
     assert!(
-        rows.iter().any(|r| r.contains("\u{2500} shell \u{2500}")),
+        rows.iter()
+            .any(|r| r.starts_with(UPPER) && r.contains(" shell \u{2500}")),
         "{rows:#?}"
     );
 }
@@ -923,28 +946,7 @@ fn the_header_collapses_without_a_title_and_returns_with_one() {
 }
 
 #[test]
-fn the_activity_row_sits_above_the_input_only_while_it_has_text() {
-    let area = Rect::new(0, 0, 60, 10);
-    let input = InputState::new();
-    let status = StatusCtx {
-        activity: Some("Running cargo test (3s, ctrl+c to interrupt)"),
-        ..StatusCtx::default()
-    };
-    let mut buffer = Buffer::new();
-    buffer.push_user("hi");
-    let rows = snapshot_frame(&mut buffer, &input, None, &status, None, area);
-    assert_eq!(
-        rows[5].replace(['\u{25cb}', '\u{25cf}'], "/"),
-        "  / Running cargo test (3s, ctrl+c to interrupt)",
-        "{rows:#?}"
-    );
-    assert!(rows[6].starts_with(RULE), "{rows:#?}");
-    let rows = snapshot_lines(&mut buffer, &input, area);
-    assert!(rows[5].is_empty(), "{rows:#?}");
-}
-
-#[test]
-fn the_footer_rows_hold_the_hint_the_model_and_the_session_facts() {
+fn the_box_holds_the_session_state_and_the_footer_the_hint() {
     let usage = SessionUsage {
         model: "fake:m".into(),
         input_tokens: 14_000,
@@ -972,18 +974,21 @@ fn the_footer_rows_hold_the_hint_the_model_and_the_session_facts() {
         Some(&usage),
         Rect::new(0, 0, 100, 8),
     );
-    let [top, bottom] = &rows[rows.len() - 2..] else {
+    let [edge, footer] = &rows[rows.len() - 2..] else {
         unreachable!()
     };
-    assert!(top.starts_with("  ? for shortcuts"), "{top:?}");
-    assert!(top.ends_with("Fake \u{B7} 12% ctx (24k/200k)"), "{top:?}");
     assert!(
-        bottom.starts_with(" ask when needed \u{B7} 1 agent (1 bg)"),
-        "{bottom:?}"
+        edge.starts_with("\u{2570}\u{2500} ask when needed \u{b7} 1 agent (1 bg) \u{2501}"),
+        "{edge:?}"
     );
     assert!(
-        bottom.ends_with("/work/kage (main) \u{B7} in 14k out 0"),
-        "{bottom:?}"
+        edge.ends_with(" Fake \u{b7} 12% of 200k \u{2500}\u{256f}"),
+        "{edge:?}"
+    );
+    assert!(footer.starts_with("  ? for shortcuts"), "{footer:?}");
+    assert!(
+        footer.ends_with("/work/kage (main) \u{b7} in 14k out 0"),
+        "{footer:?}"
     );
 }
 
@@ -1234,7 +1239,7 @@ fn footer_alerts_do_not_appear_in_the_header_or_activity() {
 }
 
 #[test]
-fn footer_alerts_leave_default_model_and_context_fields_visible() {
+fn unread_alerts_show_once_in_the_footer() {
     let usage = SessionUsage {
         model: "fake:model".into(),
         current_context: 24_000,
@@ -1248,11 +1253,7 @@ fn footer_alerts_leave_default_model_and_context_fields_visible() {
     };
     let rows = footer_rows(&paint_footer(&status, Some(&usage), 100, 2, 0));
     assert!(
-        rows[0].ends_with("Fake \u{b7} 12% ctx (24k/200k)"),
-        "{rows:?}"
-    );
-    assert!(
-        rows[1].starts_with(" ask when needed \u{b7} 2 alerts"),
+        rows.iter().any(|row| row.starts_with("2 alerts")),
         "{rows:?}"
     );
     assert_eq!(rows.iter().filter(|row| row.contains("alerts")).count(), 1);
@@ -1399,7 +1400,7 @@ fn the_footer_stacks_its_spec_rows_and_heights_follow() {
     );
     assert_eq!(rows[rows.len() - 2], " ask when needed");
     assert!(
-        rows[rows.len() - 1].ends_with("Fake | 12% ctx (24k/200k)"),
+        rows[rows.len() - 1].ends_with("Fake | 12% of 200k"),
         "{:?}",
         rows[rows.len() - 1]
     );
@@ -1785,20 +1786,6 @@ fn modeline_rows(usage: Option<&SessionUsage>, width: u16) -> Vec<String> {
 }
 
 #[test]
-fn modeline_paints_permission_pill_when_overridden() {
-    let usage = SessionUsage {
-        model: "test:model".to_owned(),
-        permission_mode: Some(kage_core::permissions::PermissionAction::Ask),
-        ..SessionUsage::default()
-    };
-    let rows = modeline_rows(Some(&usage), 60);
-    assert!(
-        rows.iter().any(|r| r.contains("ask mode")),
-        "modeline should show the ask override, got {rows:?}"
-    );
-}
-
-#[test]
 fn modeline_hides_permission_pill_without_override() {
     let usage = SessionUsage {
         model: "test:model".to_owned(),
@@ -1920,8 +1907,8 @@ fn shell_output_hides_the_card() {
 fn the_card_ends_directly_above_the_input_rule() {
     let info = start_info(3);
     let rows = card_rows(&mut Buffer::new(), &info, Rect::new(0, 0, 120, 36));
-    let rule = rows.len() - 5;
-    assert!(rows[rule].starts_with(RULE), "{rows:#?}");
+    let rule = rows.len() - 4;
+    assert!(rows[rule].starts_with(UPPER), "{rows:#?}");
     assert_eq!(rows[rule - 1], TIP, "{rows:#?}");
 }
 
@@ -2186,7 +2173,7 @@ fn agents_status<'a>(agents: &'a [AgentRow], pending: &'a [PendingPrompt]) -> St
 }
 
 #[test]
-fn three_pinned_agents_sit_between_the_working_row_and_the_input() {
+fn three_pinned_agents_sit_directly_above_the_input() {
     let agents = [
         agent_row(
             1,
@@ -2222,20 +2209,17 @@ fn three_pinned_agents_sit_between_the_working_row_and_the_input() {
         None,
         Rect::new(0, 0, 100, 30),
     ));
-    let top = format!("{RULE}{RULE} INSERT {}", RULE.to_string().repeat(90));
-    let bottom = RULE.to_string().repeat(100);
     assert_eq!(
-        rows[22..30],
+        rows[23..26],
         [
-            "  / Waiting for 3 agents (41s, esc to interrupt)",
             "  / explore  map exports under src/components            Searched \"export \" in src/components \u{b7} 41s",
             "  / explore  map exports under src/routes                            Read src/routes/index.ts \u{b7} 18s",
             "  / general  check the router tests                              Running cargo test -p router \u{b7} 12s",
-            top.as_str(),
-            " > Ask kage anything",
-            bottom.as_str(),
-            "",
         ],
+        "{rows:#?}"
+    );
+    assert!(
+        rows[26].contains("INSERT  Waiting for 3 agents (41s, esc to interrupt)"),
         "{rows:#?}"
     );
 }
@@ -2262,7 +2246,7 @@ fn pinned_agents_come_before_the_pending_prompts() {
         rows[agent + 1].starts_with("  > and the routes"),
         "{rows:#?}"
     );
-    assert!(rows[agent + 2].starts_with(RULE), "{rows:#?}");
+    assert!(rows[agent + 2].starts_with(UPPER), "{rows:#?}");
 }
 
 #[test]
@@ -2322,7 +2306,7 @@ fn six_pinned_agents_show_four_and_fold_the_rest() {
     let first = rows.iter().position(|r| r.contains("task 1")).unwrap();
     assert!(rows[first + 3].contains("task 4"), "{rows:#?}");
     assert_eq!(rows[first + 4], "  +2 more", "{rows:#?}");
-    assert!(rows[first + 5].starts_with(RULE), "{rows:#?}");
+    assert!(rows[first + 5].starts_with(UPPER), "{rows:#?}");
     assert!(rows.iter().all(|r| !r.contains("task 5")), "{rows:#?}");
 }
 
@@ -3037,7 +3021,7 @@ fn a_done_task_strikes_through() {
 }
 
 #[test]
-fn the_todo_box_sits_below_the_working_row() {
+fn the_todo_box_sits_directly_above_the_input() {
     let mut buffer =
         todo_buffer(json!({ "todos": [{ "title": "reading", "status": "in_progress" }] }));
     let strip = todo::from_blocks(buffer.blocks());
@@ -3061,27 +3045,9 @@ fn the_todo_box_sits_below_the_working_row() {
         .iter()
         .position(|r| r.contains("0/1 todo"))
         .expect("todo box painted");
-    let working = rows
-        .iter()
-        .position(|r| r.contains("Working (2s"))
-        .expect("working row painted");
+    let bottom = box_row + 2;
     assert!(
-        working < box_row,
-        "box did not sit under the working row:\n{}",
-        rows.join("\n")
-    );
-    assert_eq!(
-        u16::try_from(box_row - working).unwrap(),
-        1,
-        "the box must hug the working row"
-    );
-    // The box's bottom border sits on the input's top rule.
-    let bottom = rows
-        .iter()
-        .position(|r| r.starts_with('\u{2570}'))
-        .expect("bottom border");
-    assert!(
-        rows[bottom + 1].contains("INSERT"),
+        rows[bottom + 1].contains("INSERT  Working (2s"),
         "the border does not touch the input rule:\n{}",
         rows.join("\n")
     );

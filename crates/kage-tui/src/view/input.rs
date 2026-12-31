@@ -7,13 +7,15 @@ use kage_core::protocol::NoticeLevel;
 use ratatui::widgets::{Block, BorderType, Borders};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Width in cells of the prompt column: a space, the glyph and a
-/// space. The glyph is painted on the first logical line only, so it
-/// scrolls away with it; every other row stays blank here.
-pub(crate) const INPUT_GLYPH_WIDTH: u16 = 3;
+/// Width in cells of the prompt column: the box's left edge, a space,
+/// the glyph and a space. The glyph is painted on the first logical line
+/// only, so it scrolls away with it; every other row stays blank here.
+pub(crate) const INPUT_GLYPH_WIDTH: u16 = 4;
+/// Cells right of the draft: a space and the box's right edge.
+pub(crate) const INPUT_RIGHT_WIDTH: u16 = 2;
 
 /// Prompt glyph painted at the start of the draft.
-const INPUT_GLYPH: &str = ">";
+const INPUT_GLYPH: &str = "\u{203a}";
 /// Prompt glyph while shell-escape mode is armed.
 const INPUT_GLYPH_SHELL: &str = "!";
 
@@ -25,10 +27,12 @@ const INPUT_PLACEHOLDER_NORMAL: &str = "Press i to type";
 /// Placeholder of the empty draft while shell-escape mode is armed.
 const INPUT_PLACEHOLDER_SHELL: &str = "Run a shell command (backspace leaves shell mode)";
 
-/// The rule glyph of the input's top and bottom rules.
+/// The rule glyph of the input box's upper and lower edges.
 const RULE: &str = "\u{2500}";
-/// Rule cells kept outside a title on either end of a rule.
-const RULE_LEAD: usize = 2;
+/// The rule glyph of the used part of the context meter.
+const RULE_USED: &str = "\u{2501}";
+/// The glyph of the input box's sides.
+const SIDE: &str = "\u{2502}";
 /// Cells of the widest mark in front of a flash.
 const FLASH_MARK_WIDTH: usize = 2;
 
@@ -197,7 +201,7 @@ pub(super) fn render_input(
         area.height - crate::layout::INPUT_CHROME_LINES,
     );
     let scroll_off = input_scroll_offset(input, body_area);
-    paint_rules(frame, area, body_area, scroll_off, input, sources);
+    paint_box(frame, area, body_area, scroll_off, input, sources);
 
     if body_area.height == 0 {
         return;
@@ -214,7 +218,7 @@ pub(super) fn render_input(
         ]);
         frame.render_widget(
             Paragraph::new(line),
-            Rect::new(area.x, body_area.y, INPUT_GLYPH_WIDTH, 1),
+            Rect::new(area.x + 1, body_area.y, INPUT_GLYPH_WIDTH - 1, 1),
         );
     }
 
@@ -608,9 +612,11 @@ fn pending_line(text: &str, when: &str, width: usize, muted: Style) -> Line<'sta
     Line::from(spans)
 }
 
-/// Paint the top rule with the input pill and the bottom rule with the
-/// count of draft rows scrolled out of `body_area`.
-fn paint_rules(
+/// Paint the box around the draft in `body_area`. The upper edge holds
+/// the eyes, what the run is doing and short answers. The lower edge
+/// holds the status, the context meter and the count of draft rows
+/// scrolled out of `body_area`.
+fn paint_box(
     frame: &mut Frame,
     area: Rect,
     body_area: Rect,
@@ -622,8 +628,8 @@ fn paint_rules(
     let mode = input.mode();
     let shell = input.shell_armed();
     let pane_focused = input.focused_pane() == Pane::Input;
-    // Buffer pane focused: recede the rules to the muted tier so the
-    // eye tracks the focused buffer block.
+    // Buffer pane focused: recede the box to the muted tier so the eye
+    // tracks the focused buffer block.
     let rule_color = if shell {
         theme.warning_fg
     } else if pane_focused {
@@ -637,18 +643,45 @@ fn paint_rules(
     } else {
         rule.add_modifier(Modifier::BOLD)
     };
-    let (mut left, mut right) = super::slot::pill_titles(sources, rule, strong);
-    if let Some(flash) = sources.status.flash {
-        right = flash_spans(flash);
-        if titled_width(&left) + titled_width(&right) > usize::from(area.width) {
-            left.clear();
-        }
-    }
-    let top = Rect::new(area.x, area.y, area.width, 1);
-    frame.render_widget(
-        Paragraph::new(rule_line(area.width, left, right, rule)),
-        top,
+    let row = |y| Rect::new(area.x, y, area.width, 1);
+    let (left, right) =
+        super::slot::upper_edge(sources, sources.status.flash.map(flash_spans), rule, strong);
+    let plain = |cells: usize| vec![Span::styled(RULE.repeat(cells), rule)];
+    let upper = edge_line(
+        area.width,
+        ["\u{256d}", "\u{256e}"],
+        left,
+        right,
+        rule,
+        plain,
     );
+    frame.render_widget(Paragraph::new(upper), row(area.y));
+
+    let side = Paragraph::new(vec![
+        Line::styled(SIDE, rule);
+        usize::from(body_area.height)
+    ]);
+    let edge = Rect::new(area.x, body_area.y, 1, body_area.height);
+    frame.render_widget(side.clone(), edge);
+    frame.render_widget(
+        side,
+        Rect {
+            x: area.right() - 1,
+            ..edge
+        },
+    );
+    if !theme.transparent {
+        let inside = Rect::new(
+            area.x + 1,
+            body_area.y,
+            area.width.saturating_sub(2),
+            body_area.height,
+        );
+        frame
+            .buffer_mut()
+            .set_style(inside, Style::default().bg(theme.tool_bg));
+    }
+
     let hidden = if input.text().is_empty() {
         None
     } else {
@@ -657,22 +690,45 @@ fn paint_rules(
         let below = rows.saturating_sub(above + usize::from(body_area.height));
         overflow_label(above, below)
     };
-    let label = hidden
-        .map(|text| vec![Span::styled(text, rule)])
-        .unwrap_or_default();
-    let bottom = Rect::new(area.x, area.bottom() - 1, area.width, 1);
-    frame.render_widget(
-        Paragraph::new(rule_line(area.width, Vec::new(), label, rule)),
-        bottom,
+    let hidden = hidden.map(|label| vec![Span::styled(label, rule)]);
+    let (left, right) = super::slot::lower_edge(sources, hidden);
+    let share = super::slot::context_share(sources);
+    let meter = |cells: usize| match share {
+        Some(share) => {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_precision_loss,
+                clippy::cast_sign_loss,
+                reason = "a share of at most one of a terminal row"
+            )]
+            let used = ((cells as f64 * share).round() as usize).min(cells);
+            vec![
+                Span::styled(RULE_USED.repeat(used), rule),
+                Span::styled(
+                    RULE.repeat(cells - used),
+                    Style::default().fg(theme.input_border_normal),
+                ),
+            ]
+        }
+        None => plain(cells),
+    };
+    let lower = edge_line(
+        area.width,
+        ["\u{2570}", "\u{256f}"],
+        left,
+        right,
+        rule,
+        meter,
     );
+    frame.render_widget(Paragraph::new(lower), row(area.bottom() - 1));
 }
 
-/// Whether the input's top rule can show all of `text` at terminal
+/// Whether the input box's upper edge can show all of `text` at terminal
 /// `width`. Text of several lines or with control characters never fits.
 #[must_use]
 pub(crate) fn flash_fits(text: &str, width: u16) -> bool {
     !text.contains(char::is_control)
-        && RULE_LEAD + 2 + FLASH_MARK_WIDTH + text.width() <= usize::from(width)
+        && super::slot::EDGE_CHROME + FLASH_MARK_WIDTH + text.width() <= usize::from(width)
 }
 
 /// Paint `flash` over `area`, for a screen without an input.
@@ -697,52 +753,44 @@ fn flash_spans(flash: &Flash) -> Vec<Span<'static>> {
     )]
 }
 
-/// The cells `spans` take in a rule row, with the rule and the spaces
-/// around them.
-fn titled_width(spans: &[Span<'static>]) -> usize {
-    if spans.is_empty() {
-        0
-    } else {
-        RULE_LEAD + 2 + spans.iter().map(Span::width).sum::<usize>()
-    }
-}
-
-/// One rule row `width` cells wide: `left` after two rule cells and
-/// `right` before the last two, each padded by a space, with rule
-/// cells between. `right` is dropped when both do not fit.
-fn rule_line(
+/// One edge of the input box, `width` cells wide: `left` and `right`
+/// inside the `corners`, each padded by a space, with `fill` for the
+/// cells between. A title that does not fit is dropped, `right` first.
+fn edge_line(
     width: u16,
-    left: Vec<Span<'static>>,
+    corners: [&'static str; 2],
+    mut left: Vec<Span<'static>>,
     mut right: Vec<Span<'static>>,
     rule: Style,
+    fill: impl Fn(usize) -> Vec<Span<'static>>,
 ) -> Line<'static> {
-    let width = usize::from(width);
-    let left_width = titled_width(&left);
-    let mut right_width = titled_width(&right);
-    if left_width + right_width > width {
+    let room = usize::from(width).saturating_sub(4);
+    let pad = |spans: &mut Vec<Span<'static>>| {
+        if !spans.is_empty() {
+            spans.insert(0, Span::raw(" "));
+            spans.push(Span::raw(" "));
+        }
+        spans.iter().map(Span::width).sum::<usize>()
+    };
+    let mut left_width = pad(&mut left);
+    let mut right_width = pad(&mut right);
+    if left_width + right_width > room {
         right.clear();
         right_width = 0;
     }
-    let rules = |n: usize| Span::styled(RULE.repeat(n), rule);
-    let space = || Span::styled(" ", rule);
-    let mut spans = Vec::with_capacity(left.len() + right.len() + 7);
-    if !left.is_empty() {
-        spans.push(rules(RULE_LEAD));
-        spans.push(space());
-        spans.extend(left);
-        spans.push(space());
+    if left_width > room {
+        left.clear();
+        left_width = 0;
     }
-    spans.push(rules(width.saturating_sub(left_width + right_width)));
-    if !right.is_empty() {
-        spans.push(space());
-        spans.extend(right);
-        spans.push(space());
-        spans.push(rules(RULE_LEAD));
-    }
+    let mut spans = vec![Span::styled(format!("{}{RULE}", corners[0]), rule)];
+    spans.append(&mut left);
+    spans.extend(fill(room - left_width - right_width));
+    spans.append(&mut right);
+    spans.push(Span::styled(format!("{RULE}{}", corners[1]), rule));
     Line::from(spans)
 }
 
-/// What the bottom rule says about draft rows scrolled out of view.
+/// What the lower edge says about draft rows scrolled out of view.
 fn overflow_label(above: usize, below: usize) -> Option<String> {
     let lines = |n: usize| if n == 1 { "line" } else { "lines" };
     match (above, below) {

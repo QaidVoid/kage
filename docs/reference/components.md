@@ -457,9 +457,10 @@ action:OpenAgents = Action { takes_integer = false }
 | --- | --- | --- | --- | --- |
 | `slot:header` | `Slot` | The top row of the terminal UI. |  |  |
 | `slot:footer` | `Slot` | The status rows at the bottom of the terminal UI. |  |  |
-| `slot:input_pill` | `Slot` | The rule above the input. |  |  |
+| `slot:input_pill` | `Slot` | The upper edge of the input box. |  |  |
 | `slot:start` | `Slot` | The card shown while the conversation is empty. |  |  |
-| `slot:activity` | `Slot` | The working row above the input. |  |  |
+| `slot:activity` | `Slot` | What the run is doing, on the upper edge of the input box. |  |  |
+| `slot:input_status` | `Slot` | The lower edge of the input box. |  |  |
 
 These are the default settings.
 
@@ -479,26 +480,15 @@ slot:footer = Slot {
     rows = [
         SlotRow {
             left = [segment(name = "hint")]
-            right = [segment(name = "model"), segment(name = "context")]
-            sep = " \u{b7} "
-        }
-        SlotRow {
-            left = [
-                segment(name = "permission")
-                segment(name = "plan")
-                segment(name = "swarm")
-                segment(name = "agents")
-                segment(name = "tasks")
-            ]
             right = [segment(name = "cwd"), segment(name = "tokens")]
             sep = " \u{b7} "
         }
     ]
 }
 slot:input_pill = Slot {
-    left = [segment(name = "mode")]
-    right = [segment(name = "thinking")]
-    sep = ""
+    left = [segment(name = "eyes"), segment(name = "mode")]
+    right = []
+    sep = "  "
     lines = []
     rows = []
 }
@@ -528,6 +518,19 @@ slot:activity = Slot {
     lines = []
     rows = []
 }
+slot:input_status = Slot {
+    left = [
+        segment(name = "permission")
+        segment(name = "plan")
+        segment(name = "swarm")
+        segment(name = "agents")
+        segment(name = "tasks")
+    ]
+    right = [segment(name = "thinking"), segment(name = "model"), segment(name = "context")]
+    sep = " \u{b7} "
+    lines = []
+    rows = []
+}
 ```
 
 ## status segments
@@ -535,6 +538,7 @@ slot:activity = Slot {
 | component | settings | description | requires | owns |
 | --- | --- | --- | --- | --- |
 | `segment:mark` | `NoSettings` | Shows the kage mark on the start card. | `slot:start` |  |
+| `segment:eyes` | `NoSettings` | Shows the eyes of the kage cat, which look around during a run. |  |  |
 | `segment:brand` | `NoSettings` | Shows the name kage, with its version on the start card. |  |  |
 | `segment:breadcrumb` | `NoSettings` | Shows which agent is on screen and how it is doing. |  |  |
 | `segment:title` | `NoSettings` | Shows the session title while no agent is on screen. |  |  |
@@ -1113,7 +1117,7 @@ What a keymap action accepts.
 
 The name of a built-in status segment.
 
-One of the strings `mark`, `brand`, `breadcrumb`, `title`, `model`, `widgets`, `search`, `session`, `working`, `activity`, `context`, `tokens`, `thinking`, `permission`, `plan`, `swarm`, `agents`, `tasks`, `mode`, `hint`, `cwd`, `version`, `sessions`, `notices`.
+One of the strings `mark`, `eyes`, `brand`, `breadcrumb`, `title`, `model`, `widgets`, `search`, `session`, `working`, `activity`, `context`, `tokens`, `thinking`, `permission`, `plan`, `swarm`, `agents`, `tasks`, `mode`, `hint`, `cwd`, `version`, `sessions`, `notices`.
 
 ### `SlotItem`
 

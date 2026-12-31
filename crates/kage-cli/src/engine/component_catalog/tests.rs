@@ -688,7 +688,7 @@ fn slots_take_their_built_in_layout() {
             panic!("{} takes a layout", slot.name());
         };
         assert_eq!(layout, unset.get(slot), "{}", slot.name());
-        let rows = if slot == SlotName::Footer { 2 } else { 0 };
+        let rows = usize::from(slot == SlotName::Footer);
         assert_eq!(layout.rows.len(), rows, "{}", slot.name());
     }
 }

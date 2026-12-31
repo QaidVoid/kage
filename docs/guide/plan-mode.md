@@ -14,7 +14,7 @@ Nothing changes until you approve the plan.
   for example `/plan move the retry logic into its own module`. It
   refuses while a run is in flight.
 
-The footer shows `plan` while the mode is on, and the empty prompt reads
+The input box shows `plan` while the mode is on, and the empty prompt reads
 "Describe what to plan". Each switch adds a short note to the
 conversation once, so the model knows which mode it is in.
 
@@ -63,5 +63,5 @@ it without adding the note again. `/new` starts with plan mode off.
 keybindings.bindings = { "<F7>" = "action:TogglePlanMode" }
 ```
 
-The `plan` chip in the footer takes its color from the `KagePlan`
+The `plan` chip on the input box takes its color from the `KagePlan`
 highlight group (see [themes](/guide/themes#groups)).

@@ -1222,6 +1222,15 @@ Changes to a built-in provider. What is left out keeps the built-in value.
 | `models` | `List<Model>` | Models to change or add, matched by id. Defaults to `[]`. |
 | `image_generation` | `Bool` | Whether `openai` offers its hosted image tool to every model. Defaults to `false`. |
 
+### `AgentRules`
+
+What an external agent may do with one kind of tool. The rest is denied.
+
+| field | type | description |
+| --- | --- | --- |
+| `allow` | `List<Str>` | Glob patterns of the commands, addresses or files it may use. Defaults to `[]`. |
+| `deny` | `List<Str>` | Glob patterns that are refused, whatever `allow` says. Defaults to `[]`. |
+
 ### `AcpAgent`
 
 How to start one external ACP agent.
@@ -1231,6 +1240,7 @@ How to start one external ACP agent.
 | `command` | `Str` | The program to run. |
 | `args` | `List<Str>` | Its arguments. Defaults to `[]`. |
 | `env` | `Map<Str, Str>` | Extra environment variables it gets. Defaults to `{}`. |
+| `permissions` | `Map<Str, AgentRules>` | What it may do as a model, by kind of tool: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch` or `other`. Defaults to `{}`. |
 
 ### `Acp`
 

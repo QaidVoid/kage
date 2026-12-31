@@ -107,6 +107,7 @@ fn validate(config: &Config) -> Result<(), String> {
         .permissions
         .validate()
         .map_err(|e| format!("permissions: {e}"))?;
+    kage_core::permissions::validate_agents(&config.acp).map_err(|e| e.to_string())?;
     config.shell.validate().map_err(|e| format!("shell: {e}"))?;
     for (name, server) in &config.mcp.servers {
         match (&server.command, &server.url) {

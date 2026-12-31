@@ -2777,6 +2777,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (a, b) = UnixStream::pair().unwrap();
             writer.socket = Some(a);
@@ -2870,6 +2871,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -2931,6 +2933,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (_a, b) = UnixStream::pair().unwrap();
             let (peer, _, _) = kage_jsonrpc::connect(BufReader::new(b.try_clone().unwrap()), b);
@@ -2959,6 +2962,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -3029,6 +3033,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -3090,6 +3095,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -3161,6 +3167,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -3274,6 +3281,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -3333,6 +3341,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -3390,6 +3399,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -3439,6 +3449,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -3494,6 +3505,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             client
@@ -4942,6 +4954,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), ADMISSION_SCRIPT.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (_a, b) = UnixStream::pair().unwrap();
             let (peer, _, _) = kage_jsonrpc::connect(BufReader::new(b.try_clone().unwrap()), b);
@@ -5060,6 +5073,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), ASK_SCRIPT.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let cwd = std::env::current_dir().unwrap();
             let (session, created) = External::start(
@@ -5342,6 +5356,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), RECORD_SCRIPT.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, b) = UnixStream::pair().unwrap();
             let (peer, _, _) = kage_jsonrpc::connect(BufReader::new(b.try_clone().unwrap()), b);
@@ -5478,6 +5493,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), EARLY_OVERFLOW_SCRIPT.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, server) = UnixStream::pair().unwrap();
             let (peer, _, _) =
@@ -5588,6 +5604,7 @@ for line in sys.stdin:
                     capability.into(),
                 ],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (client, b) = UnixStream::pair().unwrap();
             let (peer, _, _) = kage_jsonrpc::connect(BufReader::new(b.try_clone().unwrap()), b);
@@ -6688,6 +6705,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (a, b) = UnixStream::pair().unwrap();
             let (peer, _, _) = kage_jsonrpc::connect(BufReader::new(b.try_clone().unwrap()), b);
@@ -6761,6 +6779,7 @@ for line in sys.stdin:
                 command: "python3".into(),
                 args: vec!["-u".into(), "-c".into(), script.into()],
                 env: BTreeMap::default(),
+                ..kage_core::config::AcpAgent::default()
             };
             let (a, b) = UnixStream::pair().unwrap();
             let (peer, _incoming, _) =

@@ -13,7 +13,9 @@ use kage_core::config::{
     WebSearchConfig,
 };
 use kage_core::keymap::ActionDef;
-use kage_core::permissions::{PermissionAction, PermissionsConfig, ToolPermissionRules};
+use kage_core::permissions::{
+    AgentToolRules, PermissionAction, PermissionsConfig, ToolPermissionRules,
+};
 use kage_core::{ModelCost, ThinkingLevel};
 use kage_plugin::{ChromeSpan, SlotItem, SlotSpec};
 use kage_tui::command::{ArgSource, ArgSpec, CommandCategory, CommandSpec};
@@ -702,13 +704,27 @@ fn acp(config: &AcpConfig) -> Record {
 }
 
 fn acp_agent(agent: &AcpAgent) -> Record {
-    let AcpAgent { command, args, env } = agent;
+    let AcpAgent {
+        command,
+        args,
+        env,
+        permissions,
+    } = agent;
+    let permissions = permissions.iter().map(|(kind, rules)| {
+        let AgentToolRules { allow, deny } = rules;
+        let rules = record(
+            "AgentRules",
+            [("allow", texts(allow)), ("deny", texts(deny))],
+        );
+        (kind.clone(), Literal::Struct(rules))
+    });
     record(
         "AcpAgent",
         [
             ("command", text(command)),
             ("args", texts(args)),
             ("env", text_map(env)),
+            ("permissions", Literal::Map(permissions.collect())),
         ],
     )
 }

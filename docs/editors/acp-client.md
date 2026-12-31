@@ -93,12 +93,47 @@ project's `acp` table is ignored.
 ## tool permissions
 
 The upstream agent runs its **own** tool loop. When it wants to run a
-tool it asks kage (`session/request_permission`). kage **never
-auto-approves** another agent's tools, so behind an `acp:<name>` model
-it denies every request. If the agent offers no option that denies the
-call once, kage cancels the request instead of choosing an option that
-remembers the decision. An [external session](#external-sessions) asks
-the client instead.
+tool it asks kage (`session/request_permission`). Behind an
+`acp:<name>` model nobody is there to answer, so the `permissions` of
+the agent's settings decide:
+
+```stav
+acp.agents.upstream = {
+    command = "some-agent"
+    permissions = {
+        read    = { allow = ["/srv/project/*"] },
+        search  = { allow = ["*"] },
+        execute = { allow = ["cargo *", "git status"], deny = ["cargo publish*"] },
+    }
+}
+```
+
+- **Kinds.** Rules are kept by the kind of tool the agent reports:
+  `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`
+  or `other`.
+- **Patterns.** They match the command for `execute`, the address for
+  `fetch`, and every file the call names for the rest. A call that does
+  not say what it works on is allowed only by `*`, and only when nothing
+  is denied for its kind.
+- **Denied by default.** Whatever no `allow` pattern matches is denied,
+  and `deny` wins over `allow`. What your own `permissions.tools` deny for
+  `shell`, `read`, `write`, `edit` and `web_fetch` is denied to the agent
+  as well. Your rules on commands and addresses hold even when the agent
+  reports a call that carries one as another kind.
+- **Only the turns of a session.** When kage asks the same agent for a
+  title or whether a goal is met, every request is denied.
+- **Longer commands.** A wildcard never allows a command that holds `;`,
+  `&`, `|`, `$`, a parenthesis, a backtick, a redirect or a line break,
+  nor a path with `..`. Write such a command out in full to allow it.
+
+The reply says why a call was denied. If the agent offers no option that
+answers the call once, kage cancels the request instead of choosing an
+option that remembers the decision.
+
+These rules judge what the agent says it will do. They are not a sandbox,
+and an agent that does not ask is not stopped. An
+[external session](#external-sessions) asks you instead and does not read
+these rules.
 
 ## v1 limitations
 
@@ -111,7 +146,8 @@ the client instead.
   conformant upstream will not ask kage to read/write files or open
   terminals on its behalf. It uses its own.
 - An interactive "ask the human" prompt for an upstream tool is not
-  available behind an `acp:<name>` model.
+  available behind an `acp:<name>` model. Use an external session, or
+  [rules](#tool-permissions).
 - Every turn starts a **fresh agent process and session**, and only
   the latest user message is forwarded. The upstream has no memory
   of the conversation beyond that message.

@@ -43,6 +43,12 @@ struct Agent {
     command: Option<Str>
     args: Option<List<Str>>
     env: Option<Map<Str, Str>>
+    permissions: Option<Map<Str, AgentRules>>
+}
+
+struct AgentRules {
+    allow: Option<List<Str>>
+    deny: Option<List<Str>>
 }
 struct Acp { agents: Option<Map<Str, Agent>> }
 struct OAuth { client_id: Option<Str>, scope: Option<Str> }

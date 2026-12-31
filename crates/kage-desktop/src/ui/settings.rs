@@ -3598,6 +3598,12 @@ impl ProviderPanel {
         if !env.is_empty() {
             entry.insert("env".to_owned(), serde_json::json!(env));
         }
+        let snapshot = self.snapshot();
+        if let Some(rules) = snapshot.acp_agent(&name).map(|agent| &agent.permissions)
+            && !rules.is_empty()
+        {
+            entry.insert("permissions".to_owned(), serde_json::json!(rules));
+        }
         self.acp_error.set(None);
         let request = self.store.borrow_mut().config_set(
             &["acp", "agents", &name],

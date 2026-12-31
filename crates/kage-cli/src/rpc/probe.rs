@@ -1184,6 +1184,7 @@ mod tests {
                 format!("read line; printf '%s\\n' '{answer}'; sleep 5"),
             ],
             env: std::collections::BTreeMap::new(),
+            ..kage_core::config::AcpAgent::default()
         };
         let result = super::probe_acp(&agent);
         assert!(result.ok, "{}", result.message);

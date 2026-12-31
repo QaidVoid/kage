@@ -825,6 +825,24 @@ pub(super) static TYPES: &[TypeDecl] = &[
         ]),
     },
     TypeDecl {
+        name: "AgentRules",
+        doc: "What an external agent may do with one kind of tool. The rest is denied.",
+        shape: Shape::Struct(&[
+            preset(
+                "allow",
+                "List<Str>",
+                "[]",
+                "Glob patterns of the commands, addresses or files it may use.",
+            ),
+            preset(
+                "deny",
+                "List<Str>",
+                "[]",
+                "Glob patterns that are refused, whatever `allow` says.",
+            ),
+        ]),
+    },
+    TypeDecl {
         name: "AcpAgent",
         doc: "How to start one external ACP agent.",
         shape: Shape::Struct(&[
@@ -835,6 +853,12 @@ pub(super) static TYPES: &[TypeDecl] = &[
                 "Map<Str, Str>",
                 "{}",
                 "Extra environment variables it gets.",
+            ),
+            preset(
+                "permissions",
+                "Map<Str, AgentRules>",
+                "{}",
+                "What it may do as a model, by kind of tool: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch` or `other`.",
             ),
         ]),
     },

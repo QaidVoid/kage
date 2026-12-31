@@ -464,6 +464,14 @@ struct ProviderOverride {
     image_generation: Bool = false
 }
 
+## What an external agent may do with one kind of tool. The rest is denied.
+struct AgentRules {
+    ## Glob patterns of the commands, addresses or files it may use.
+    allow: List<Str> = []
+    ## Glob patterns that are refused, whatever `allow` says.
+    deny: List<Str> = []
+}
+
 ## How to start one external ACP agent.
 struct AcpAgent {
     ## The program to run.
@@ -472,6 +480,8 @@ struct AcpAgent {
     args: List<Str> = []
     ## Extra environment variables it gets.
     env: Map<Str, Str> = {}
+    ## What it may do as a model, by kind of tool: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch` or `other`.
+    permissions: Map<Str, AgentRules> = {}
 }
 
 ## The external ACP agents that can act as a model.

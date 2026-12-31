@@ -14,9 +14,9 @@
 //! text and thinking are surfaced (`supports_tool_use` is `false`).
 //! kage advertises **no** `fs`/`terminal` client capabilities, so a
 //! conformant agent will not ask kage to touch the filesystem. An
-//! upstream `session/request_permission` is routed to the injected
-//! [`PermissionResolver`]; with no resolver, or on deny, the call
-//! is rejected. kage never auto-approves an upstream agent's tools.
+//! upstream `session/request_permission` is answered by the agent's
+//! `permissions` setting. What it does not allow is denied, and the
+//! reply says so.
 //!
 //! Every turn is a one-shot bridge. A fresh agent process and a fresh
 //! ACP session are started per turn, and only the latest user turn's
@@ -26,6 +26,7 @@
 //! turn request limits share [`StopReason::Other`], and token usage is
 //! not reported (always zero).
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +36,7 @@ use std::thread;
 use std::time::Duration;
 
 use kage_acp_wire::schema::{SessionNotification, SessionUpdate};
+use kage_core::permissions::PermissionsConfig;
 use kage_core::{CancelFlag, Content, Message, Role, TokenUsage, sync::lock};
 use kage_jsonrpc::{Inbound, Peer, RpcError, connect};
 use kage_provider::{
@@ -46,6 +48,7 @@ use crate::acp::{
     ClientCapabilities, ContentBlock, Implementation, InitializeRequest, NewSessionRequest,
     PROTOCOL_VERSION, PermissionOption, PermissionOptionKind, PermissionOutcome, PromptRequest,
     PromptResponse, RequestPermissionRequest, RequestPermissionResponse, SelectedOption,
+    ToolCallUpdate,
 };
 use crate::agent::PermissionDecision;
 
@@ -55,10 +58,9 @@ use crate::agent::PermissionDecision;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Decides whether an upstream agent's tool call is permitted. Called
-/// on the client's drain thread (`Send + Sync`); must not block on
-/// the agent loop. The default (no resolver) denies - kage never
-/// auto-approves an upstream agent's tools.
-pub type PermissionResolver =
+/// on the client's drain thread, so it must not block. Without one every
+/// call is denied.
+type PermissionResolver =
     Arc<dyn Fn(&RequestPermissionRequest) -> PermissionDecision + Send + Sync>;
 
 /// A [`Provider`] that multiplexes over user-configured external ACP
@@ -67,7 +69,7 @@ pub type PermissionResolver =
 pub struct AcpProvider {
     agents: std::collections::BTreeMap<String, kage_core::config::AcpAgent>,
     metadata: ProviderMetadata,
-    permission: Option<PermissionResolver>,
+    permissions: Arc<PermissionsConfig>,
 }
 
 impl std::fmt::Debug for AcpProvider {
@@ -75,15 +77,19 @@ impl std::fmt::Debug for AcpProvider {
         f.debug_struct("AcpProvider")
             .field("agents", &self.agents)
             .field("metadata", &self.metadata)
-            .field("permission", &self.permission.as_ref().map(|_| "set"))
+            .field("permissions", &self.permissions)
             .finish()
     }
 }
 
 impl AcpProvider {
-    /// Build the provider from `acp.agents.*` config.
+    /// Build the provider from `acp.agents.*` config. What the user's
+    /// own `permissions` deny is denied to every agent.
     #[must_use]
-    pub fn from_config(acp: &kage_core::config::AcpConfig) -> Self {
+    pub fn from_config(
+        acp: &kage_core::config::AcpConfig,
+        permissions: &PermissionsConfig,
+    ) -> Self {
         Self {
             agents: acp.agents.clone(),
             metadata: ProviderMetadata {
@@ -93,16 +99,8 @@ impl AcpProvider {
                 supports_thinking: true,
                 supports_tool_use: false,
             },
-            permission: None,
+            permissions: Arc::new(permissions.clone()),
         }
-    }
-
-    /// Set the resolver consulted when an upstream agent asks to run
-    /// a tool. Without one, every upstream permission ask is denied.
-    #[must_use]
-    pub fn with_permission(mut self, resolver: PermissionResolver) -> Self {
-        self.permission = Some(resolver);
-        self
     }
 
     fn resolve_agent(&self, name: &str) -> Option<kage_core::config::AcpAgent> {
@@ -176,36 +174,42 @@ fn option_id(req: &RequestPermissionRequest, kind: PermissionOptionKind) -> Opti
 }
 
 /// Resolve an upstream `session/request_permission` into the JSON-RPC
-/// result value. Without a resolver, or on `Deny`, a reject option is
-/// selected (kage never auto-approves an upstream agent's tools). A plan
+/// result value, and why it was denied. Without a resolver, or on `Deny`,
+/// a reject option is selected. A plan
 /// review or a question is not a tool permission, so the tool policy
 /// never answers it and it is cancelled.
 fn permission_result(
     resolver: Option<&PermissionResolver>,
     req: &RequestPermissionRequest,
-) -> serde_json::Value {
+) -> (serde_json::Value, Option<String>) {
     let not_a_tool = req
         .meta
         .as_ref()
         .is_some_and(|meta| meta.kage.plan_review.is_some() || meta.kage.question.is_some());
     if not_a_tool {
-        return serde_json::to_value(RequestPermissionResponse {
+        let cancelled = RequestPermissionResponse {
             outcome: PermissionOutcome::Cancelled,
-        })
-        .unwrap_or(serde_json::Value::Null);
+        };
+        return (
+            serde_json::to_value(cancelled).unwrap_or(serde_json::Value::Null),
+            None,
+        );
     }
     let decision = resolver.map(|r| r(req));
-    let kind = match decision {
+    let (kind, denied) = match decision {
         Some(PermissionDecision::Allow | PermissionDecision::AllowSession) => {
-            PermissionOptionKind::AllowOnce
+            (PermissionOptionKind::AllowOnce, None)
         }
-        _ => PermissionOptionKind::RejectOnce,
+        Some(PermissionDecision::Deny(why)) => (PermissionOptionKind::RejectOnce, why),
+        _ => (PermissionOptionKind::RejectOnce, None),
     };
     let outcome = match option_id(req, kind) {
         Some(option_id) => PermissionOutcome::Selected(SelectedOption { option_id }),
         None => PermissionOutcome::Cancelled,
     };
-    serde_json::to_value(RequestPermissionResponse { outcome }).unwrap_or(serde_json::Value::Null)
+    let answer = serde_json::to_value(RequestPermissionResponse { outcome })
+        .unwrap_or(serde_json::Value::Null);
+    (answer, denied)
 }
 
 /// A small in-memory tail of the agent's stderr, drained on a
@@ -339,8 +343,39 @@ type Terminal = Arc<std::sync::Mutex<Option<Result<ProviderEvent, ProviderError>
 
 type Events = mpsc::Sender<Result<ProviderEvent, ProviderError>>;
 
-/// Drain inbound: translate notifications to events, reject upstream
-/// permission asks, and - once the prompt has resolved and every
+/// Keep what `update` says about a tool call in `calls`, since a request
+/// for permission may name only the call.
+fn remember(calls: &mut HashMap<String, ToolCallUpdate>, update: SessionUpdate) {
+    let mut update = match update {
+        SessionUpdate::ToolCall(call) => ToolCallUpdate {
+            tool_call_id: call.tool_call_id,
+            title: Some(call.title),
+            locations: call.locations,
+            kind: Some(call.kind),
+            content: Some(call.content),
+            raw_input: call.raw_input,
+            ..ToolCallUpdate::default()
+        },
+        SessionUpdate::ToolCallUpdate(update) => update,
+        _ => return,
+    };
+    if let Some(known) = calls.get(&update.tool_call_id) {
+        fill(&mut update, known);
+    }
+    calls.insert(update.tool_call_id.clone(), update);
+}
+
+/// Fill in what `call` leaves out from what is `known` about it.
+fn fill(call: &mut ToolCallUpdate, known: &ToolCallUpdate) {
+    call.title = call.title.take().or_else(|| known.title.clone());
+    call.locations = call.locations.take().or_else(|| known.locations.clone());
+    call.kind = call.kind.or(known.kind);
+    call.content = call.content.take().or_else(|| known.content.clone());
+    call.raw_input = call.raw_input.take().or_else(|| known.raw_input.clone());
+}
+
+/// Drain inbound: translate notifications to events, answer upstream
+/// permission asks, saying once in the reply why a call was denied, and - once the prompt has resolved and every
 /// buffered notification is forwarded - emit the terminal event.
 ///
 /// An upstream EOF only ends the notification stream. The terminal
@@ -358,6 +393,8 @@ fn spawn_drain(
 ) {
     thread::spawn(move || {
         let mut prompt_done = false;
+        let mut explained: Vec<String> = Vec::new();
+        let mut calls: HashMap<String, ToolCallUpdate> = HashMap::new();
         loop {
             let message = match inbound.recv_timeout(Duration::from_millis(50)) {
                 Ok(m) => m,
@@ -389,18 +426,34 @@ fn spawn_drain(
             };
             match message {
                 Inbound::Notification { method, params } if method == "session/update" => {
-                    if let Ok(note) = serde_json::from_value::<SessionNotification>(params)
-                        && let Some(ev) = translate(&note.update)
+                    let Ok(note) = serde_json::from_value::<SessionNotification>(params) else {
+                        continue;
+                    };
+                    if let Some(ev) = translate(&note.update)
                         && tx.send(Ok(ev)).is_err()
                     {
                         break;
                     }
+                    remember(&mut calls, note.update);
                 }
                 Inbound::Notification { .. } => {}
                 Inbound::Request { id, method, params } => {
                     let reply = if method == "session/request_permission" {
                         match serde_json::from_value::<RequestPermissionRequest>(params) {
-                            Ok(req) => Ok(permission_result(resolver.as_ref(), &req)),
+                            Ok(mut req) => {
+                                if let Some(known) = calls.get(&req.tool_call.tool_call_id) {
+                                    fill(&mut req.tool_call, known);
+                                }
+                                let (answer, denied) = permission_result(resolver.as_ref(), &req);
+                                if let Some(why) = denied
+                                    && !explained.contains(&why)
+                                {
+                                    let delta = format!("\n\n[{why}]\n\n");
+                                    let _ = tx.send(Ok(ProviderEvent::TextDelta { delta }));
+                                    explained.push(why);
+                                }
+                                Ok(answer)
+                            }
                             Err(e) => Err(RpcError::new(-32602, format!("bad params: {e}"))),
                         }
                     } else {
@@ -580,13 +633,24 @@ impl Provider for AcpProvider {
         let stderr = child.stderr.take().map(StderrTail::capture);
         let cwd = cwd.display().to_string();
 
+        let is_session_turn = req.session.is_some();
+        let (name, rules) = (req.model.clone(), agent.clone());
+        let own = Arc::clone(&self.permissions);
+        let resolver: PermissionResolver =
+            Arc::new(
+                move |req| match crate::policy::check(&name, &rules, &own, req) {
+                    Ok(()) => PermissionDecision::Allow,
+                    Err(why) => PermissionDecision::Deny(Some(why)),
+                },
+            );
+
         let mut stream = match run_turn(
             BufReader::new(stdout),
             stdin,
             prompt,
             cwd,
             cancel,
-            self.permission.clone(),
+            is_session_turn.then_some(resolver),
             HANDSHAKE_TIMEOUT,
         ) {
             Ok(stream) => stream,
@@ -623,7 +687,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            permission_result(None, &req),
+            permission_result(None, &req).0,
             serde_json::json!({"outcome": {"outcome": "cancelled"}})
         );
     }
@@ -642,11 +706,11 @@ mod tests {
         let once: PermissionResolver = Arc::new(|_| PermissionDecision::Allow);
         let session: PermissionResolver = Arc::new(|_| PermissionDecision::AllowSession);
         assert_eq!(
-            permission_result(Some(&once), &req)["outcome"]["optionId"],
+            permission_result(Some(&once), &req).0["outcome"]["optionId"],
             "once"
         );
         assert_eq!(
-            permission_result(Some(&session), &req)["outcome"]["optionId"],
+            permission_result(Some(&session), &req).0["outcome"]["optionId"],
             "once"
         );
         let mut only_always = req;
@@ -655,7 +719,7 @@ mod tests {
             .retain(|option| option.option_id == "always");
         for resolver in [&once, &session] {
             assert_eq!(
-                permission_result(Some(resolver), &only_always),
+                permission_result(Some(resolver), &only_always).0,
                 serde_json::json!({"outcome": {"outcome": "cancelled"}})
             );
         }
@@ -682,7 +746,7 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(
-                permission_result(Some(&allow), &req),
+                permission_result(Some(&allow), &req).0,
                 serde_json::json!({"outcome": {"outcome": "cancelled"}})
             );
         }
@@ -709,7 +773,7 @@ mod tests {
                 .unwrap();
                 for resolver in &resolvers {
                     assert_eq!(
-                        permission_result(*resolver, &req),
+                        permission_result(*resolver, &req).0,
                         serde_json::json!({"outcome": {"outcome": "cancelled"}})
                     );
                 }
@@ -1251,18 +1315,47 @@ mod tests {
             "do it".to_owned(),
             "/tmp".to_owned(),
             &cancel,
-            None,
+            Some(Arc::new(|_| {
+                PermissionDecision::Deny(Some("no rule".to_owned()))
+            })),
             Duration::from_secs(10),
         )
         .expect("turn starts");
 
-        let events: Vec<_> = stream.take(2).map(Result::unwrap).collect();
+        let events: Vec<_> = stream.take(3).map(Result::unwrap).collect();
         assert!(
-            matches!(&events[0], ProviderEvent::TextDelta { delta } if delta == "denied"),
-            "no resolver must deny the upstream permission ask"
+            matches!(&events[0], ProviderEvent::TextDelta { delta } if delta.contains("[no rule]")),
+            "the reply says why"
         );
-        assert!(matches!(events[1], ProviderEvent::MessageEnd { .. }));
+        assert!(matches!(&events[1], ProviderEvent::TextDelta { delta } if delta == "denied"));
+        assert!(matches!(events[2], ProviderEvent::MessageEnd { .. }));
         server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_request_is_completed_with_what_the_call_said_before() {
+        let mut calls = HashMap::new();
+        for update in [
+            serde_json::json!({
+                "sessionUpdate": "tool_call", "toolCallId": "1", "title": "Run",
+                "kind": "execute", "rawInput": {},
+            }),
+            serde_json::json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "1",
+                "rawInput": { "command": "git push" },
+            }),
+        ] {
+            remember(&mut calls, serde_json::from_value(update).unwrap());
+        }
+        let mut asked = ToolCallUpdate {
+            tool_call_id: "1".to_owned(),
+            title: Some("git push".to_owned()),
+            ..ToolCallUpdate::default()
+        };
+        fill(&mut asked, &calls["1"]);
+        assert_eq!(asked.kind, Some(crate::acp::ToolKind::Execute));
+        assert_eq!(asked.title.as_deref(), Some("git push"));
+        assert_eq!(asked.raw_input.unwrap()["command"], "git push");
     }
 
     #[test]

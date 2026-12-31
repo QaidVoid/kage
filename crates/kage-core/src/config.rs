@@ -286,6 +286,7 @@ impl Config {
     /// A [`crate::error::Error`] describing the first broken rule.
     pub fn validate(&self) -> Result<()> {
         self.permissions.validate()?;
+        crate::permissions::validate_agents(&self.acp)?;
         self.shell.validate()?;
         self.tools.validate()?;
         self.trust.validate()?;
@@ -1467,7 +1468,7 @@ pub struct AcpConfig {
 }
 
 /// How to launch one external ACP agent over stdio.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpAgent {
     /// Executable to spawn.
     pub command: String,
@@ -1477,6 +1478,12 @@ pub struct AcpAgent {
     /// Extra environment variables for the child process.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// What the agent may do when it acts as a model (`acp:<name>`), by
+    /// the kind of tool: [`crate::permissions::AGENT_TOOL_KINDS`]. What
+    /// no rule allows is denied. A session run by the agent asks the
+    /// user instead.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub permissions: BTreeMap<String, crate::permissions::AgentToolRules>,
 }
 
 /// External MCP tool servers, keyed by name (`mcp.servers.<name>`).

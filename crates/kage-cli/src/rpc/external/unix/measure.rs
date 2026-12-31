@@ -86,6 +86,7 @@ fn flooding_agent(extra_env: &[(&str, &str)]) -> kage_core::config::AcpAgent {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect::<BTreeMap<_, _>>(),
+        ..kage_core::config::AcpAgent::default()
     }
 }
 

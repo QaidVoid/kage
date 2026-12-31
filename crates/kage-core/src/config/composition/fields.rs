@@ -192,6 +192,8 @@ fn child_kind(kind: &str, key: &str) -> Option<&'static str> {
         | ("tools", "rename")
         | ("agent" | "server", "env")
         | ("server" | "builtin" | "custom" | "media" | "speech", "headers") => Some("strings"),
+        ("agent", "permissions") => Some("agent_rules"),
+        ("agent_rules", _) => Some("agent_rule"),
         ("rules", _) => Some("rule"),
         ("mcp", "servers") => Some("servers"),
         ("servers", _) => Some("server"),
@@ -278,13 +280,15 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("shell", "scrub_env")
         | ("trust", "paths")
         | ("permissions", "extra_dirs")
-        | ("rule", "allow" | "deny")
+        | ("rule" | "agent_rule", "allow" | "deny")
         | ("agent" | "server", "args")
         | ("server", "disabled_tools")
         | ("model", "efforts" | "input" | "produces") => strings(value),
         ("plugins", "capabilities") => table("grants", value),
         ("permissions", "tools") => table("rules", value),
         ("rules", _) => table("rule", value),
+        ("agent", "permissions") => table("agent_rules", value),
+        ("agent_rules", _) => table("agent_rule", value),
         ("permissions", "mcp")
         | ("keybindings", "bindings")
         | ("tools", "rename")

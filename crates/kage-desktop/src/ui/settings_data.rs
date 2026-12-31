@@ -236,6 +236,8 @@ pub struct AcpAgent {
     pub args: Vec<String>,
     /// Extra environment variables.
     pub env: BTreeMap<String, String>,
+    /// What it may do as a model, kept as it is when the entry is saved.
+    pub permissions: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The capabilities `plugins.capabilities` may grant to any plugin, as

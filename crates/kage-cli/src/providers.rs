@@ -292,7 +292,8 @@ fn register_google(
 
 /// Register the `acp` provider: `kage -m acp:<name>` drives an external
 /// ACP agent declared in `acp.agents.*`. It needs no key and always
-/// registers. Every tool the agent asks permission for is denied.
+/// registers. Its `permissions` setting
+/// decides which tools it may run.
 fn register_acp(
     config: &kage_core::config::Config,
     _store: &auth::AuthStore,
@@ -301,6 +302,7 @@ fn register_acp(
 ) {
     registry.register(Arc::new(kage_acp::client::AcpProvider::from_config(
         &config.acp,
+        &config.permissions,
     )));
 }
 

@@ -47,6 +47,86 @@ pub struct ToolPermissionRules {
     pub deny: Vec<String>,
 }
 
+/// The kinds of tool an external agent reports, which are the keys of its
+/// `permissions`.
+pub const AGENT_TOOL_KINDS: [&str; 9] = [
+    "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "other",
+];
+
+/// What an external agent that acts as a model may do with one kind of
+/// tool (`acp.agents.<name>.permissions.<kind>`). A call neither list
+/// matches is denied.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentToolRules {
+    /// Glob patterns of the commands, addresses or files it may use.
+    pub allow: Vec<String>,
+    /// Glob patterns that are refused, whatever `allow` says.
+    pub deny: Vec<String>,
+}
+
+impl AgentToolRules {
+    /// Whether an `allow` pattern matches `subject`.
+    #[must_use]
+    pub fn allows(&self, subject: &str) -> bool {
+        matches_any(&self.allow, subject)
+    }
+
+    /// Whether the kind of tool is allowed as a whole, with the pattern
+    /// `*`.
+    #[must_use]
+    pub fn allows_everything(&self) -> bool {
+        self.allow.iter().any(|pattern| pattern == "*")
+    }
+
+    /// Whether a `deny` pattern matches `subject`.
+    #[must_use]
+    pub fn denies(&self, subject: &str) -> bool {
+        matches_any(&self.deny, subject)
+    }
+}
+
+/// Refuses rules of external agents that would never apply: an unknown
+/// kind of tool, and an empty or broken pattern.
+///
+/// # Errors
+///
+/// A [`crate::error::Error`] describing the first problem found.
+pub fn validate_agents(acp: &crate::config::AcpConfig) -> Result<(), crate::error::Error> {
+    for (name, agent) in &acp.agents {
+        for (kind, rules) in &agent.permissions {
+            let at = format!("acp.agents.{name}.permissions.{kind}");
+            if !AGENT_TOOL_KINDS.contains(&kind.as_str()) {
+                return Err(config_error(format!(
+                    "{at} is not a kind of tool; the kinds are {}",
+                    AGENT_TOOL_KINDS.join(", ")
+                )));
+            }
+            validate_patterns(&at, rules.allow.iter().chain(&rules.deny))?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an empty or uncompilable glob among the `patterns` of the
+/// setting `at`.
+fn validate_patterns<'a>(
+    at: &str,
+    patterns: impl Iterator<Item = &'a String>,
+) -> Result<(), crate::error::Error> {
+    for pattern in patterns {
+        if pattern.is_empty() {
+            return Err(config_error(format!("{at} patterns must be non-empty")));
+        }
+        if let Err(e) = globset::Glob::new(pattern) {
+            return Err(config_error(format!(
+                "{at} pattern `{pattern}` does not compile: {e}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The `permissions` table.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -130,18 +210,10 @@ impl PermissionsConfig {
                     "permissions.tools keys must be non-empty tool names".to_owned(),
                 ));
             }
-            for pattern in rules.allow.iter().chain(&rules.deny) {
-                if pattern.is_empty() {
-                    return Err(config_error(format!(
-                        "permissions.tools.{tool} patterns must be non-empty"
-                    )));
-                }
-                if let Err(e) = globset::Glob::new(pattern) {
-                    return Err(config_error(format!(
-                        "permissions.tools.{tool} pattern `{pattern}` does not compile: {e}"
-                    )));
-                }
-            }
+            validate_patterns(
+                &format!("permissions.tools.{tool}"),
+                rules.allow.iter().chain(&rules.deny),
+            )?;
         }
         Ok(())
     }

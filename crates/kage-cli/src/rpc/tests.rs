@@ -10361,6 +10361,7 @@ fn external_race_session(
                 .into_owned(),
         ],
         env: BTreeMap::new(),
+        ..kage_core::config::AcpAgent::default()
     };
     external::External::start(
         &owner.host.lifecycles,
@@ -10795,6 +10796,7 @@ for line in sys.stdin:
             "PROMPT_MARKER".into(),
             marker.to_string_lossy().into_owned(),
         )]),
+        ..kage_core::config::AcpAgent::default()
     };
     let (session, receipt) = external::External::start(
         &host.lifecycles,

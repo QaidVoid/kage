@@ -190,6 +190,7 @@ fn child_kind(kind: &str, key: &str) -> Option<&'static str> {
         ("permissions", "mcp")
         | ("keybindings", "bindings")
         | ("tools", "rename")
+        | ("models", "instructions")
         | ("agent" | "server", "env")
         | ("server" | "builtin" | "custom" | "media" | "speech", "headers") => Some("strings"),
         ("agent", "permissions") => Some("agent_rules"),
@@ -292,6 +293,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         ("permissions", "mcp")
         | ("keybindings", "bindings")
         | ("tools", "rename")
+        | ("models", "instructions")
         | ("agent" | "server", "env")
         | ("server" | "builtin" | "custom" | "media" | "speech", "headers") => {
             table("strings", value)

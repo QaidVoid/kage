@@ -694,6 +694,8 @@ struct Session {
     /// The environment the session's processes start with, read at
     /// spawn like `confine_paths`.
     env: Environment,
+    /// What the settings tell models, for the agents the session starts.
+    model_instructions: Arc<BTreeMap<String, String>>,
     /// The host launch token this open carried, which its close report
     /// names, so the host prunes the bookkeeping of exactly this
     /// instance. `None` for engine-internal opens, such as agent
@@ -962,6 +964,7 @@ impl Dispatcher {
         let workdir = cx.workdir.clone();
         let confine_paths = cx.confine_paths;
         let env = cx.env.clone();
+        let model_instructions = Arc::clone(&cx.model_instructions);
         let title_pending = title && !has_title;
         let starting_mcp = mcp
             .as_ref()
@@ -1012,6 +1015,7 @@ impl Dispatcher {
                 note: None,
                 confine_paths,
                 env,
+                model_instructions,
                 instance,
                 swarm_mode: false,
                 output_cap,
@@ -2571,6 +2575,7 @@ fn clone_shallow(cx: &AgentContext) -> AgentContext {
         history: Vec::new(),
         model: cx.model.clone(),
         system_prompt: cx.system_prompt.clone(),
+        model_instructions: Arc::clone(&cx.model_instructions),
         workdir: cx.workdir.clone(),
         context_window: cx.context_window,
         max_output_tokens: cx.max_output_tokens,

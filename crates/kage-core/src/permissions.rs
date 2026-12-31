@@ -110,7 +110,7 @@ pub fn validate_agents(acp: &crate::config::AcpConfig) -> Result<(), crate::erro
 
 /// Refuses an empty or uncompilable glob among the `patterns` of the
 /// setting `at`.
-fn validate_patterns<'a>(
+pub(crate) fn validate_patterns<'a>(
     at: &str,
     patterns: impl Iterator<Item = &'a String>,
 ) -> Result<(), crate::error::Error> {
@@ -292,9 +292,12 @@ impl PermissionsConfig {
 
 /// Whether any pattern in `patterns` glob-matches `subject`.
 fn matches_any(patterns: &[String], subject: &str) -> bool {
-    patterns
-        .iter()
-        .any(|p| compiled_glob(p).is_some_and(|m| m.is_match(subject)))
+    patterns.iter().any(|pattern| matches(pattern, subject))
+}
+
+/// Whether the glob `pattern` matches `subject`.
+pub(crate) fn matches(pattern: &str, subject: &str) -> bool {
+    compiled_glob(pattern).is_some_and(|glob| glob.is_match(subject))
 }
 
 /// `value` with every object's keys sorted, so its JSON text does not

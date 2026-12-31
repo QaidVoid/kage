@@ -1261,6 +1261,7 @@ fn fork_snapshot<'a>(
 struct SpawnParent<'a> {
     confine_paths: bool,
     env: Environment,
+    model_instructions: Arc<BTreeMap<String, String>>,
     tools: &'a ToolRegistry,
     gate: PermissionGate,
     loop_cfg: LoopConfig,
@@ -1272,6 +1273,7 @@ fn spawn_parent(session: &Session) -> SpawnParent<'_> {
     SpawnParent {
         confine_paths: session.confine_paths,
         env: session.env.clone(),
+        model_instructions: Arc::clone(&session.model_instructions),
         tools: &session.tools,
         gate: session.gate.clone(),
         loop_cfg: session.loop_cfg,
@@ -1327,6 +1329,7 @@ fn child_spec(
     let mut cx = AgentContext::new(model.clone(), system_prompt).with_workdir(workdir);
     cx.confine_paths = parent.confine_paths;
     cx.env = parent.env.clone();
+    cx.model_instructions = Arc::clone(&parent.model_instructions);
     cx.thinking_level = thinking;
     let (tools, missing) = agent_tools(parent.tools, def.tools.as_deref());
     let spec = SessionSpec {
@@ -1551,6 +1554,7 @@ mod tests {
         let parent = SpawnParent {
             confine_paths: true,
             env: Environment::captured(vec![("CLIENT".into(), "editor".into())]),
+            model_instructions: Arc::new([("*".to_owned(), "Be brief.".to_owned())].into()),
             tools: &tools,
             gate: PermissionGate::new(PermissionsConfig::default()),
             loop_cfg: LoopConfig::default(),
@@ -1587,6 +1591,7 @@ mod tests {
         assert!(planned.cx.confine_paths);
         assert!(live.cx.confine_paths);
         assert_eq!(planned.cx.env, parent.env);
+        assert_eq!(planned.cx.model_instructions, parent.model_instructions);
         assert_eq!(live.cx.env, parent.env);
         assert_eq!(planned.tools.len(), live.tools.len());
         assert_eq!(

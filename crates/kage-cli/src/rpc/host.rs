@@ -914,6 +914,7 @@ fn session_spec(
         .map_err(|e| RpcError::internal(format!("shell: {e}")))?;
     let mut cx = AgentContext::new(model.clone(), &system_prompt).with_workdir(&workdir);
     cx.env = env.clone();
+    cx.model_instructions = Arc::new(config.models.instructions.clone());
     let loop_cfg = loop_config(&config);
     if let Some(window) = crate::runtime_env::context_window_for(registry, &model) {
         cx = cx.with_context_window(window);

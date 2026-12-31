@@ -593,9 +593,13 @@ fn build_request(
         strip_thinking(&cx.history)
     };
     let mut req = StreamRequest::new(&cx.model, repair_tool_pairs(history));
-    if !cx.system_prompt.is_empty() {
-        req.system = Some(cx.system_prompt.clone());
-    }
+    let qualified = format!("{}/{}", provider.metadata().id, cx.model);
+    let added = kage_core::config::instructions_for(&cx.model_instructions, &qualified);
+    let system = match added {
+        Some(added) => format!("{}\n\n{added}\n", cx.system_prompt.trim_end()),
+        None => cx.system_prompt.clone(),
+    };
+    req.system = Some(system).filter(|system| !system.is_empty());
     req.tools = tools.list_for_provider();
     req.max_output_tokens = cx
         .max_output_tokens

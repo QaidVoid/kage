@@ -37,6 +37,26 @@ fn build_request_forwards_max_output_tokens_from_context() {
 }
 
 #[test]
+fn a_model_gets_the_instructions_of_its_closest_pattern() {
+    let provider = MockProvider::sequence(vec![]);
+    let system = |patterns: &[&str], model: &str| {
+        let mut cx = AgentContext::new(model, "Role.\n");
+        let texts = patterns
+            .iter()
+            .map(|p| ((*p).to_owned(), format!("For {p}.")));
+        cx.model_instructions = Arc::new(texts.collect());
+        build_request(&cx, &ToolRegistry::new(), &provider).system
+    };
+    let patterns = ["*", "mock/fast-*", "other/*"];
+    let fast = system(&patterns, "fast-1");
+    assert_eq!(fast.as_deref(), Some("Role.\n\nFor mock/fast-*.\n"));
+    let slow = system(&patterns, "slow-1");
+    assert_eq!(slow.as_deref(), Some("Role.\n\nFor *.\n"));
+    let none = system(&["other/*"], "slow-1");
+    assert_eq!(none.as_deref(), Some("Role.\n"));
+}
+
+#[test]
 fn build_request_answers_calls_a_quit_left_open() {
     let call = |id: &str| Content::ToolCall {
         id: ToolCallId::new(id),

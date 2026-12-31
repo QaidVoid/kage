@@ -181,7 +181,11 @@ struct Host {
     bind: Option<Str>
 }
 struct Sessions { group: Option<Str>, checkpoints: Option<Bool> }
-struct Models { auto_refresh: Option<Bool>, refresh_interval_hours: Option<Int> }
+struct Models {
+    auto_refresh: Option<Bool>
+    refresh_interval_hours: Option<Int>
+    instructions: Option<Map<Str, Str>>
+}
 struct Keys {
     leader: Option<Str>
     timeoutlen: Option<Int>

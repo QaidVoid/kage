@@ -1608,6 +1608,7 @@ pub(crate) fn print_context(
     config: &kage_core::config::Config,
     recorded: Option<&str>,
 ) -> AgentContext {
+    cx.model_instructions = std::sync::Arc::new(config.models.instructions.clone());
     let level = match recorded {
         Some(level) => kage_provider::ThinkingLevel::parse(level),
         None => config

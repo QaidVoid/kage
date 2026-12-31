@@ -1,5 +1,6 @@
 //! Conversation state carried through one [`run`](crate::run()) invocation.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -84,6 +85,11 @@ pub struct AgentContext {
     pub model: String,
     /// System prompt prepended to every model call.
     pub system_prompt: String,
+    /// Text added after the system prompt for the models a pattern
+    /// matches (`models.instructions`). Not persisted, so a reopened
+    /// session follows the settings.
+    #[serde(skip)]
+    pub model_instructions: Arc<BTreeMap<String, String>>,
     /// Working directory all filesystem-touching tools must scope under.
     pub workdir: PathBuf,
     /// Effective context window for the active model, in tokens. Used
@@ -148,6 +154,7 @@ impl AgentContext {
             history: Vec::new(),
             model: model.into(),
             system_prompt: system_prompt.into(),
+            model_instructions: Arc::default(),
             workdir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             context_window: DEFAULT_CONTEXT_WINDOW,
             max_output_tokens: None,

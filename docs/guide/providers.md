@@ -461,6 +461,22 @@ models = {
 }
 ```
 
+`models.instructions` tells a model something the others need not hear.
+Each key is a glob pattern of `provider/model` names, and its text goes to
+the end of the system prompt:
+
+```stav
+models.instructions = {
+    "*"          = "Keep replies short."
+    "openai/*"   = "Read a file before you edit it."
+}
+```
+
+A model gets the text of the longest pattern that matches it, so `*` is
+for models no other pattern names. The text follows a model switch within
+a session. Agents that a session starts get it too. Edits apply to
+sessions opened later.
+
 Only the user config sets `models`. With `auto_refresh = false`,
 automatic filesystem, credential and cache reloads still apply locally
 cached state, but do not fetch model lists. Explicit authentication and

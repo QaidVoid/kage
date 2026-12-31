@@ -1239,8 +1239,8 @@ pub const MAX_REFRESH_INTERVAL_HOURS: u64 = 24 * 366;
 
 /// How the model lists stay current (`models`): the curated catalog,
 /// the `ChatGPT` plan's list when signed in, and the lists of custom
-/// providers that name a `models_url`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// providers that name a `models_url`, and what models are told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModelsConfig {
     /// Whether kage refreshes the model lists on its own while it runs.
@@ -1248,6 +1248,25 @@ pub struct ModelsConfig {
     pub auto_refresh: bool,
     /// Hours between checks for newer model lists.
     pub refresh_interval_hours: u64,
+    /// Text added to the end of the system prompt, by a glob pattern of
+    /// `provider/model` names. See [`instructions_for`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub instructions: BTreeMap<String, String>,
+}
+
+/// The text of `instructions` for `model`, a `provider/model` name: that of
+/// the longest pattern that matches, so `*` is what models without a
+/// closer pattern get.
+#[must_use]
+pub fn instructions_for<'a>(
+    instructions: &'a BTreeMap<String, String>,
+    model: &str,
+) -> Option<&'a str> {
+    let matching = instructions
+        .iter()
+        .filter(|(pattern, _)| crate::permissions::matches(pattern, model));
+    let (_, text) = matching.max_by_key(|(pattern, _)| pattern.len())?;
+    Some(text.trim()).filter(|text| !text.is_empty())
 }
 
 impl Default for ModelsConfig {
@@ -1255,6 +1274,7 @@ impl Default for ModelsConfig {
         Self {
             auto_refresh: true,
             refresh_interval_hours: 24,
+            instructions: BTreeMap::new(),
         }
     }
 }
@@ -1272,14 +1292,15 @@ impl ModelsConfig {
     ///
     /// # Errors
     ///
-    /// When `refresh_interval_hours` is out of that range.
+    /// When `refresh_interval_hours` is out of that range, or a pattern of
+    /// `instructions` is empty or broken.
     pub fn validate(&self) -> Result<()> {
         if !(1..=MAX_REFRESH_INTERVAL_HOURS).contains(&self.refresh_interval_hours) {
             return Err(config_error(format!(
                 "models.refresh_interval_hours must be from 1 to {MAX_REFRESH_INTERVAL_HOURS}; set auto_refresh = false to never refresh"
             )));
         }
-        Ok(())
+        crate::permissions::validate_patterns("models.instructions", self.instructions.keys())
     }
 }
 

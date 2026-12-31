@@ -958,7 +958,11 @@ fn a_grant_name_has_one_spelling() {
         "net:*",
         "net:api.example.com",
         "env:TOKEN",
-        "run:/usr/bin/git",
+        if cfg!(windows) {
+            r"run:C:\git.exe"
+        } else {
+            "run:/usr/bin/git"
+        },
     ] {
         assert_eq!(Capability::parse(name).unwrap().name(), name);
     }

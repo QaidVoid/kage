@@ -166,11 +166,7 @@ fn a_guard_redirects_a_switch() {
     let (_, given) = recorded_session(&h, dir.path());
     h.engine.shutdown();
     let h = harness(MockProvider::replaying(text_turn("hello")));
-    let verdict = format!(
-        "if target == \"{}\" {{ tighten(\"{}\") }} else {{ none }}",
-        asked.display(),
-        given.display()
-    );
+    let verdict = format!("if target == {asked:?} {{ tighten({given:?}) }} else {{ none }}");
     let runtime = guard(&h, "session_before_switch", &verdict);
     let (id, _) = recorded(&h, dir.path(), &runtime);
     run(&runtime, &format!("sw {}", asked.display()), id).unwrap();

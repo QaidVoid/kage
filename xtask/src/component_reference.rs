@@ -288,7 +288,7 @@ mod tests {
     }
 
     fn directory(root: &Path, output: Output) -> PathBuf {
-        root.join(output.location().0.join("/"))
+        root.join(output.location().0.iter().collect::<PathBuf>())
     }
 
     fn file(root: &Path, output: Output) -> PathBuf {

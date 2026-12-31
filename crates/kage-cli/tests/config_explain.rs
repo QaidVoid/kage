@@ -75,12 +75,16 @@ impl Sandbox {
 }
 
 /// Compare `actual` with the fixture `name` after normalizing the
-/// temporary root, or rewrite the fixture when recording.
+/// temporary root and the separators of Windows, or rewrite the fixture
+/// when recording.
 fn golden(dir: &TempDir, name: &str, actual: &str) {
     let real = dir.path().canonicalize().expect("temp root");
     let mut normalized = actual.to_owned();
     for root in [real.as_path(), dir.path()] {
         normalized = normalized.replace(root.to_str().expect("utf-8 temp root"), TMP);
+    }
+    if cfg!(windows) {
+        normalized = normalized.replace('\\', "/");
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(FIXTURES)
@@ -233,7 +237,7 @@ web = ["net", "tools"]
 
     let output = sandbox.run(&["config", "migrate"], &[]);
     assert!(output.status.success(), "migrate failed");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&output.stdout).replace('\\', "/");
     for left_out in [
         "ui.colour",
         "tools.write.timeout",

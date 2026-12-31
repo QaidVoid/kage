@@ -328,6 +328,14 @@ fn check(path: &Path, loader: impl Loader + 'static) -> Result<Checked> {
     stav::check(&host, &spec).map_err(|errors| invalid(path, &errors))
 }
 
+/// What the check says about each setting kage no longer has, and what to
+/// write instead.
+const REMOVED: &[(&str, &str)] = &[(
+    "`Permissions` has no field `extra_dirs`",
+    "kage no longer has this setting. Allow each folder in `permissions.edit` instead, \
+     as in `permissions.edit = { \"~/notes\" = \"allow\" }`",
+)];
+
 /// The first error of `errors`, with its place. The rest of the line is
 /// left out because it can hold a secret.
 fn invalid(path: &Path, errors: &Diagnostics) -> Error {
@@ -342,7 +350,13 @@ fn invalid(path: &Path, errors: &Diagnostics) -> Error {
         Some(format!("{}:{line}:{column}", errors.file_name(file)?))
     });
     let place = place.unwrap_or_else(|| path.display().to_string());
-    let help = entry.diagnostic.help.as_deref().unwrap_or_default();
+    let removed = REMOVED
+        .iter()
+        .find(|(message, _)| *message == entry.diagnostic.message);
+    let help = match removed {
+        Some((_, instead)) => instead,
+        None => entry.diagnostic.help.as_deref().unwrap_or_default(),
+    };
     let separator = if help.is_empty() { "" } else { ". " };
     super::config_error(format!(
         "{place}: {}{separator}{help}",

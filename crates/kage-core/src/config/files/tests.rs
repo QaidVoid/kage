@@ -206,3 +206,10 @@ fn only_the_owner_reads_the_managed_file() {
         .mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+#[test]
+fn a_setting_kage_removed_names_what_replaced_it() {
+    let error = parse("permissions.extra_dirs = [\"~/notes\"]").unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("permissions.edit = {"), "{error}");
+}

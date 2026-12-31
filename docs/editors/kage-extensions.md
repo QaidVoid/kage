@@ -92,6 +92,7 @@ that method handles both images and audio.
 | Method | Params | Meaning |
 | --- | --- | --- |
 | `_kage/ui/update` | `cwd`, `attachId`, `generation`, and any of the snapshot's fields | Sent by the agent to a client attached with `_kage/ui/attach`, at most every 200 ms, carrying the fields of the plugin UI that changed, each in full. `notices` is a list of `{ tone, text }` messages that packages sent the user since the last update, including their failures. `attachId` names the attachment the update belongs to, so a client applies only the updates of the attachment it holds or waits for. `generation` is one more than the snapshot's or the previous update's; an update that arrives before the attach answer applies on top of it once it arrives. |
+| `_kage/models/changed` | none | Sent by the agent to a client whose capabilities carry `_meta.kage`, after the providers were loaded again because of an edited configuration, a saved key or a fetched model list. The client asks for `_kage/models/list` again. |
 | `_kage/environment` | `vars` | The client's environment, variable name to value. Sessions the connection opens after it run their shell commands, stdio MCP servers, plugin processes, worktree VCS commands and `acp:` model agents with exactly these variables. `kage rpc` sends it when it relays to the [shared host](/guide/shared-host). Only the shared host's local socket accepts it; other connections ignore it. |
 
 ## session updates

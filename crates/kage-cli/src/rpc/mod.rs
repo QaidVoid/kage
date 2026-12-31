@@ -1046,6 +1046,7 @@ impl CliAcpAgent {
     }
 
     fn detach(&self) {
+        self.host.stop_listening(self.connection);
         lock(&self.ui_watch).stop.store(true, Ordering::SeqCst);
         self.disconnect_external();
         self.host.engine.unsubscribe(self.subscription);
@@ -1089,17 +1090,19 @@ impl CliAcpAgent {
 
 impl Agent for CliAcpAgent {
     fn initialize(&self, req: InitializeRequest) -> InitializeResponse {
+        let kage_client = req
+            .client_capabilities
+            .meta
+            .as_ref()
+            .is_some_and(|meta| meta.kage.is_some());
+        if kage_client {
+            self.host.listen(self.connection, self.peer.clone());
+        }
         self.subagents.store(
             req.client_capabilities.supports_subagents(),
             Ordering::SeqCst,
         );
-        self.kage_client.store(
-            req.client_capabilities
-                .meta
-                .as_ref()
-                .is_some_and(|meta| meta.kage.is_some()),
-            Ordering::SeqCst,
-        );
+        self.kage_client.store(kage_client, Ordering::SeqCst);
         self.attempt_output.store(
             req.client_capabilities.supports_attempt_output(),
             Ordering::SeqCst,

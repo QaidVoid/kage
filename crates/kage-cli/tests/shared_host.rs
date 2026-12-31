@@ -416,6 +416,18 @@ impl Rpc {
         }
     }
 
+    /// Reads until the host sends the notification `method`.
+    fn notified(&mut self, method: &str) {
+        loop {
+            let mut line = String::new();
+            assert!(self.output.read_line(&mut line).unwrap() > 0, "rpc ended");
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["method"] == method {
+                return;
+            }
+        }
+    }
+
     fn close(mut self) -> std::process::ExitStatus {
         drop(self.child.stdin.take());
         exit_within(&mut self.child, WAIT)
@@ -1270,7 +1282,8 @@ fn a_host_without_web_config_keeps_the_port_closed() {
 }
 
 /// A model added to the user configuration of a running host is listed
-/// and resolvable without a restart.
+/// and resolvable without a restart, and a connected client is told to
+/// look again.
 #[test]
 fn a_running_host_follows_provider_config_edits() {
     let env = Env::new();
@@ -1287,7 +1300,10 @@ fn a_running_host_follows_provider_config_edits() {
     let big = "providers.custom.fake.models = [{ id = \"big\", name = \"Big\" }]\n";
     env.write_config(&config(small));
     let mut rpc = env.rpc(&[]);
-    rpc.request("initialize", json!({"protocolVersion": 1}));
+    rpc.request(
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {"_meta": {"kage": {}}}}),
+    );
     let listed = |rpc: &mut Rpc| {
         rpc.request("_kage/models/list", json!({}))["result"]["providers"]
             .as_array()
@@ -1301,11 +1317,9 @@ fn a_running_host_follows_provider_config_edits() {
     assert!(before.contains(&"fake/small".to_owned()), "{before:?}");
     assert!(!before.contains(&"fake/big".to_owned()));
     env.write_config(&config(&format!("{small}\n{big}")));
-    let deadline = Instant::now() + WAIT;
-    while !listed(&mut rpc).contains(&"fake/big".to_owned()) {
-        assert!(Instant::now() < deadline, "the new model never listed");
-        thread::sleep(Duration::from_millis(100));
-    }
+    rpc.notified("_kage/models/changed");
+    let after = listed(&mut rpc);
+    assert!(after.contains(&"fake/big".to_owned()), "{after:?}");
 }
 
 /// A provider whose models live in the `models_url` cache registers on

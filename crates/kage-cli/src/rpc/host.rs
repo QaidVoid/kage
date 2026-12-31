@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use kage_acp::acp::SessionConfigSelectOption;
-use kage_acp::agent::serve_agent;
+use kage_acp::agent::{AgentPeer, serve_agent};
 use kage_core::config::files::with_imports;
 use kage_core::config::{Config, McpServer as McpSpec};
 use kage_core::environment::Environment;
@@ -144,6 +144,9 @@ pub(crate) struct Host {
     /// The model choices `registry` offers, shared with every
     /// connection so a reload reaches the updates they send.
     models: Arc<RwLock<Arc<[SessionConfigSelectOption]>>>,
+    /// The connected kage clients by connection, told when a reload may
+    /// have changed the models.
+    listeners: Mutex<HashMap<u64, AgentPeer>>,
     /// Held across a reload of the providers, so two at once cannot
     /// leave the older build in effect.
     reloading: Mutex<()>,
@@ -393,6 +396,7 @@ impl Host {
             sessions,
             spec,
             models: Arc::new(RwLock::new(models)),
+            listeners: Mutex::default(),
             reloading: Mutex::default(),
             aliases: Arc::default(),
             live,
@@ -517,7 +521,36 @@ impl Host {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = models;
         self.engine.commander().set_registry(registry);
+        self.tell_models_changed();
         Ok(())
+    }
+
+    /// Tells the kage client of `connection` from now on when the models
+    /// may have changed.
+    pub(super) fn listen(&self, connection: u64, peer: AgentPeer) {
+        lock(&self.listeners).insert(connection, peer);
+    }
+
+    /// Stops telling the client of `connection`, which is gone.
+    pub(super) fn stop_listening(&self, connection: u64) {
+        lock(&self.listeners).remove(&connection);
+    }
+
+    /// Sends every listening client `_kage/models/changed`, off the
+    /// caller's thread because a client that stopped reading blocks the
+    /// write until its timeout.
+    fn tell_models_changed(&self) {
+        let peers: Vec<AgentPeer> = lock(&self.listeners).values().cloned().collect();
+        if peers.is_empty() {
+            return;
+        }
+        let _ = thread::Builder::new()
+            .name("kage-rpc-models".to_owned())
+            .spawn(move || {
+                for peer in peers {
+                    let _ = peer.notify("_kage/models/changed", serde_json::json!({}));
+                }
+            });
     }
 
     /// Fetches, off the caller's thread, the model list of each custom

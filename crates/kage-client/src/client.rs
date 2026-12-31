@@ -1565,7 +1565,8 @@ impl Client {
     }
 
     /// Asks for every model the engine can run now. The answer arrives
-    /// as [`Change::Models`].
+    /// as [`Change::Models`]. The client asks again by itself whenever the
+    /// host says the models changed.
     pub fn models_list(&mut self) -> u64 {
         self.request("_kage/models/list", serde_json::json!({}), Pending::Models)
     }
@@ -1890,6 +1891,10 @@ impl Client {
                 self.withdraw_ask(&request_id)
             }
             "_kage/ui/update" => self.apply_ui_update(params),
+            "_kage/models/changed" => {
+                self.models_list();
+                Vec::new()
+            }
             _ => Vec::new(),
         }
     }
@@ -2945,7 +2950,7 @@ const TAIL: u64 = u64::MAX;
 /// Whether no run, turn or compaction of `session` is under way, so its
 /// recorded file holds everything it shows.
 fn is_idle(session: &Session) -> bool {
-    !session.running && !session.in_run && !session.in_turn && !session.compacting
+    !session.in_flight() && !session.compacting
 }
 
 /// Whether an item can still be withdrawn with a failed provider message.
@@ -3986,6 +3991,20 @@ mod tests {
         assert!(
             client.state().session("s1").is_none(),
             "a failed reopen leaves the closed session gone"
+        );
+    }
+
+    #[test]
+    fn the_models_are_asked_for_again_when_the_host_says_they_changed() {
+        let mut client = Client::new();
+        client.handle(Frame::Notification {
+            method: "_kage/models/changed".to_owned(),
+            params: serde_json::json!({}),
+        });
+        let asked = client.take_outgoing();
+        assert!(
+            matches!(&asked[..], [Frame::Request { method, .. }] if method == "_kage/models/list"),
+            "{asked:?}"
         );
     }
 

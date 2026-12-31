@@ -9,7 +9,18 @@ pub(crate) fn data_root() -> Result<PathBuf, String> {
 }
 
 /// Resolve `$XDG_STATE_HOME/kage` (default `~/.local/state/kage`).
+///
+/// A unit test that names no root of its own gets one next to the test
+/// binary, so its prompts and logs stay out of the user's.
 pub(crate) fn state_root() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if ["KAGE_STATE_HOME", "XDG_STATE_HOME"]
+        .iter()
+        .all(|name| std::env::var_os(name).is_none())
+    {
+        let binary = std::env::current_exe().map_err(|error| error.to_string())?;
+        return Ok(binary.with_file_name("unit-test-state"));
+    }
     kage_core::config::Config::state_dir().ok_or_else(|| "no home directory".to_owned())
 }
 

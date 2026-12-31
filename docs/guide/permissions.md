@@ -294,6 +294,7 @@ are part of your prompt, not tool calls.
 | How kage runs | What happens to a call that asks |
 |---|---|
 | TUI | an approval panel replaces the input box. See [approving in the TUI](#approving-in-the-tui). |
+| desktop app | an approval card shows over the prompt box, with numbered answers. |
 | print (`kage -p`) | the call is refused, since there is no one to ask. The error names the rule and the `--permission-mode` that would allow it. |
 | ACP (`kage rpc`) | the editor client is asked through `session/request_permission`, with the options allow, allow for this session, always allow when a rule can be saved, and reject. When the last client holding the session disconnects while a request is open, the request is denied, so the run goes on. |
 | MCP server (`kage mcp serve`) | only rules apply here, not modes: a tool without a rule runs, and a call that would ask is refused. |

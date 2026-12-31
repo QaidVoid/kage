@@ -60,6 +60,7 @@ fn conversation(state: &Rc<AppState>) -> impl IntoElement + use<> {
                             column()
                                 .shrink(0.0)
                                 .padding(px(12.0))
+                                .child(super::detail::approval_dock(&chat_app))
                                 .child(composer(&chat_app)),
                         )
                 },

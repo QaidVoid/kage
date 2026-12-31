@@ -99,37 +99,6 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                     )
             }
         })))
-        .child(centered(for_each(
-            {
-                let store = Rc::clone(&state.store);
-                let rows = rows.clone();
-                move || {
-                    // Re-read the ask list whenever a refresh lands, and key
-                    // the card by the ask itself so answering one ask mounts
-                    // the next instead of leaving the old card on screen.
-                    rows.with(|_| ());
-                    let data = store.borrow();
-                    data.active_asks()
-                        .first()
-                        .map(|(_, ask)| (ask.request_id.clone(), format!("{ask:?}")))
-                        .into_iter()
-                        .collect::<Vec<_>>()
-                }
-            },
-            |(request, shape)| (request.clone(), shape.clone()),
-            {
-                let store = Rc::clone(&state.store);
-                let rows = rows.clone();
-                let lines = state.transcript_lines.clone();
-                let detail = detail.clone();
-                let draft = state.composer_text.clone();
-                move |_| {
-                    let idle = draft.read(|text| text.to_string().is_empty());
-                    detail::approval_card(&store, &rows, &lines, &detail, idle)
-                        .unwrap_or_else(|| column().into_any())
-                }
-            },
-        )))
         .child(rows_view(
             state,
             &rows,

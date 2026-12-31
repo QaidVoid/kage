@@ -37,7 +37,8 @@ use super::kage_palette::{
 
 use crate::store::{EXIT_PLAN_TOOL, PlanChoice, Store, plan_review};
 
-use super::tool_output::{OUTPUT_MAX_H, detail_box};
+use super::AppState;
+use super::tool_output::{DETAIL_LINE, OUTPUT_MAX_H, detail_box};
 
 use super::bridge::{TranscriptRow, transcript_lines_from_store, transcript_rows_from_store};
 
@@ -1274,6 +1275,66 @@ pub(super) fn language_for(path: &str) -> String {
 /// for the prompt do not answer it.
 const TYPE_AHEAD_GUARD: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// The window height the approval card leaves to the top bar, the prompt
+/// box and some of the conversation.
+const APPROVAL_LEAVES: f32 = 260.0;
+
+/// The tallest a command or a change grows in an approval card before it
+/// scrolls, so that the answers stay in view under it.
+fn approval_detail_height() -> f32 {
+    let window = smudge::core::window::size().height;
+    if window > 0.0 {
+        (window * 0.3).clamp(DETAIL_LINE * 3.0, OUTPUT_MAX_H)
+    } else {
+        OUTPUT_MAX_H
+    }
+}
+
+/// The place of the approval card over the prompt box. Answering one ask
+/// shows the next, and nothing shows while none is open.
+pub(super) fn approval_dock(state: &AppState) -> impl IntoElement + use<> {
+    let (asks, tick) = (Rc::clone(&state.store), state.transcript_rows.clone());
+    let store = Rc::clone(&state.store);
+    let rows = state.transcript_rows.clone();
+    let lines = state.transcript_lines.clone();
+    let detail = state.detail.clone();
+    let draft = state.composer_text.clone();
+    for_each(
+        move || {
+            tick.with(|_| ());
+            let data = asks.borrow();
+            let first = data.active_asks().into_iter().next();
+            first
+                .map(|(_, ask)| (ask.request_id.clone(), format!("{ask:?}")))
+                .into_iter()
+                .collect::<Vec<_>>()
+        },
+        Clone::clone,
+        move |_| {
+            let idle = draft.read(|text| text.to_string().is_empty());
+            let Some(card) = approval_card(&store, &rows, &lines, &detail, idle) else {
+                return column().into_any();
+            };
+            column()
+                .width(pct(100.0))
+                .align_items(Align::Center)
+                .child(
+                    scroll(card)
+                        .width(pct(100.0))
+                        .max_width(px(super::composer::COMPOSER_MAX_WIDTH))
+                        .max_height(move || {
+                            let window = smudge::core::window::size().height;
+                            px((window - APPROVAL_LEAVES).max(APPROVAL_LEAVES))
+                        }),
+                )
+                .child(spacer().height(px(8.0)))
+                .into_any()
+        },
+    )
+    .column()
+    .width(pct(100.0))
+}
+
 /// The approval card of the oldest open ask of the active session.
 ///
 /// Draws nothing while no ask is open. A plain ask offers its options as
@@ -1517,7 +1578,7 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
                 .padding(px(8.0))
                 .background(ColorToken::SURFACE_HOVER)
                 .corner_radius(4.0)
-                .child(label(subject)),
+                .child(scroll(label(subject)).max_height(px(approval_detail_height()))),
         );
     }
     if let Some(change) = ask_change(ask) {
@@ -1525,7 +1586,7 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
         let call = &ask.tool_call;
         let view = change_view(
             Changes::of_file(change, &ask.subject()),
-            OUTPUT_MAX_H,
+            approval_detail_height(),
             &call.tool_call_id,
             &page,
         );

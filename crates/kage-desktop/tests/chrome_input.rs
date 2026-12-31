@@ -573,13 +573,18 @@ fn feedback_typed_into_an_approval_is_sent_on_enter() {
 
 /// Shows the ask `id` of kage about running `cargo test -q`.
 fn show_ask(app: &mut App, state: &AppState, session: &str, id: u64) {
+    show_ask_about(app, state, session, id, "cargo test -q");
+}
+
+/// Shows the ask `id` of kage about running `command`.
+fn show_ask_about(app: &mut App, state: &AppState, session: &str, id: u64, command: &str) {
     state.store.borrow_mut().absorb(Frame::Request {
         id: RequestId::Number(id),
         method: "session/request_permission".to_owned(),
         params: json!({"sessionId": session,
         "toolCall": {
             "toolCallId": "ask", "title": "shell", "status": "pending",
-            "rawInput": {"command": "cargo test -q"},
+            "rawInput": {"command": command},
             "_meta": {"kage": {"approval": {"editable": true, "table": "commands", "rules": ["cargo test"]}}}
         },
         "options": [
@@ -620,6 +625,23 @@ fn approval_answer(letter: &str, typed: &str) -> serde_json::Value {
     type_text(&mut app, typed);
     key(&mut app, Key::Enter);
     answer_to(&state, 901).expect("Enter answers the approval")
+}
+
+#[test]
+fn a_long_command_keeps_its_answers_in_view_over_the_prompt() {
+    let (mut app, state) = shell();
+    show_ask_about(&mut app, &state, "first", 901, &"echo line\n".repeat(200));
+    let nodes = app.semantics_nodes();
+    let place = |name: &str| {
+        let found = nodes.iter().find(|it| it.label.as_deref() == Some(name));
+        found.expect("it is shown").bounds
+    };
+    let (bar, answer) = (place("Session actions"), place("1. Allow"));
+    let send = place("Send or interrupt");
+    assert!(
+        bar.y1 < answer.y0 && answer.y1 < send.y0,
+        "{bar:?} {answer:?} {send:?}"
+    );
 }
 
 #[test]

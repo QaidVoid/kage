@@ -14,14 +14,16 @@
 //! workers are limited per connection, including their response writes. Excess
 //! prompts are rejected rather than waiting for a worker slot. Other request
 //! threads are not limited by this cap. The dispatch loop can continue to
-//! receive cancellation while prompt slots are occupied.
+//! receive cancellation while prompt slots are occupied. The option changes
+//! of a session apply in the order they arrive, and a prompt runs after the
+//! ones that arrived before it.
 //! When the input ends, every request but a prompt that is still in
 //! flight is answered before [`serve_agent`] returns.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 
 pub use crate::agent_peer::AgentPeer;
@@ -1231,6 +1233,32 @@ impl Drop for PromptPermit {
     }
 }
 
+/// The end of an option change, which any number of threads can wait for.
+/// It comes when the change drops its sender, even when it panicked or
+/// never started.
+#[derive(Clone)]
+struct Applied(Arc<Mutex<mpsc::Receiver<()>>>);
+
+impl Applied {
+    fn wait(&self) {
+        let _ = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .recv();
+    }
+}
+
+/// What the dispatch loop keeps between the requests of a connection.
+#[derive(Default)]
+struct Dispatch {
+    /// Whether each prompt of a session that has not ended was cancelled.
+    starts: HashMap<String, Vec<Weak<Mutex<bool>>>>,
+    prompt_workers: Arc<AtomicUsize>,
+    /// The last option change of each session.
+    options: HashMap<String, Applied>,
+}
+
 fn serve_inbound<A, F>(
     peer: &AgentPeer,
     inbound: impl IntoIterator<Item = Inbound>,
@@ -1243,10 +1271,9 @@ where
     let agent = Arc::new(make_agent(peer.clone()));
 
     let mut ops = Vec::new();
-    let prompt_workers = Arc::new(AtomicUsize::new(0));
-    let mut starts: HashMap<String, Vec<Weak<Mutex<bool>>>> = HashMap::new();
+    let mut dispatch = Dispatch::default();
     for message in inbound {
-        starts.retain(|_, entries| {
+        dispatch.starts.retain(|_, entries| {
             entries.retain(|entry| entry.strong_count() > 0);
             !entries.is_empty()
         });
@@ -1254,7 +1281,7 @@ where
             Inbound::Notification { method, params } => match method.as_str() {
                 "session/cancel" => {
                     if let Ok(c) = parse::<crate::acp::CancelNotification>(params) {
-                        if let Some(entries) = starts.get(&c.session_id) {
+                        if let Some(entries) = dispatch.starts.get(&c.session_id) {
                             for entry in entries {
                                 if let Some(entry) = entry.upgrade() {
                                     *entry
@@ -1274,15 +1301,7 @@ where
                 _ => {}
             },
             Inbound::Request { id, method, params } => {
-                if let Some(op) = handle_request(
-                    peer,
-                    &agent,
-                    &mut starts,
-                    &prompt_workers,
-                    id,
-                    &method,
-                    params,
-                ) {
+                if let Some(op) = handle_request(peer, &agent, &mut dispatch, id, &method, params) {
                     ops.retain(|op: &thread::JoinHandle<()>| !op.is_finished());
                     ops.push(op);
                 }
@@ -1357,21 +1376,17 @@ where
     spawn_answering(peer, id, move || Some(op(&agent)))
 }
 
-fn spawn_prompt<A: Agent>(
+fn spawn_prompt(
     peer: &AgentPeer,
-    agent: &Arc<A>,
     id: &serde_json::Value,
-    req: PromptRequest,
-    ctx: PromptContext,
     permit: PromptPermit,
-    prepared: Option<Box<dyn std::any::Any + Send>>,
+    run: impl FnOnce() -> Result<PromptResponse, RpcError> + Send + 'static,
 ) {
-    let agent = Arc::clone(agent);
     let worker_peer = peer.clone();
     let worker_id = id.clone();
     if let Err(error) = thread::Builder::new().spawn(move || {
         let _permit = permit;
-        let outcome = agent.prompt_prepared(req, &ctx, prepared).and_then(encode);
+        let outcome = run().and_then(encode);
         let _ = worker_peer.respond(&worker_id, outcome);
     }) {
         let _ = peer.respond(
@@ -1444,14 +1459,72 @@ fn parse_failed(
     None
 }
 
+/// Runs a prompt on its own thread, after the option changes of its session
+/// that arrived before it.
+///
+/// # Errors
+///
+/// Fails when too many prompts run or the agent does not take this one.
+fn start_prompt<A: Agent>(
+    peer: &AgentPeer,
+    agent: &Arc<A>,
+    dispatch: &mut Dispatch,
+    id: &serde_json::Value,
+    req: PromptRequest,
+) -> Result<(), RpcError> {
+    let permit = PromptPermit::acquire(&dispatch.prompt_workers)
+        .ok_or_else(|| RpcError::new(-32000, "prompt worker limit reached"))?;
+    let prepared = agent.prepare_prompt(&req)?;
+    let start = Arc::new(Mutex::new(false));
+    dispatch
+        .starts
+        .entry(req.session_id.clone())
+        .or_default()
+        .push(Arc::downgrade(&start));
+    let ctx = PromptContext {
+        peer: peer.clone(),
+        session_id: req.session_id.clone(),
+        start: Some(start),
+    };
+    let options = dispatch.options.get(&req.session_id).cloned();
+    let agent = Arc::clone(agent);
+    spawn_prompt(peer, id, permit, move || {
+        if let Some(options) = options {
+            options.wait();
+        }
+        agent.prompt_prepared(req, &ctx, prepared)
+    });
+    Ok(())
+}
+
+/// Changes an option on its own thread, after the changes of the same
+/// session that arrived before it.
+fn start_option_change<A: Agent>(
+    peer: &AgentPeer,
+    agent: &Arc<A>,
+    dispatch: &mut Dispatch,
+    id: serde_json::Value,
+    req: SetSessionConfigOptionRequest,
+) -> Option<thread::JoinHandle<()>> {
+    let (applying, end) = mpsc::channel::<()>();
+    let applied = Applied(Arc::new(Mutex::new(end)));
+    let before = dispatch.options.insert(req.session_id.clone(), applied);
+    spawn_op(peer, agent, id, move |agent| {
+        let _applying = applying;
+        if let Some(before) = before {
+            before.wait();
+        }
+        agent.set_config_option(req).and_then(encode)
+    })
+}
+
 /// Answer one request, on its own thread for all but `initialize`.
 /// Returns the thread to wait for at the end of the input, which is
 /// every one but a prompt's.
 fn handle_request<A: Agent>(
     peer: &AgentPeer,
     agent: &Arc<A>,
-    starts: &mut HashMap<String, Vec<Weak<Mutex<bool>>>>,
-    prompt_workers: &Arc<AtomicUsize>,
+    dispatch: &mut Dispatch,
     id: serde_json::Value,
     method: &str,
     params: serde_json::Value,
@@ -1470,34 +1543,12 @@ fn handle_request<A: Agent>(
                     .map(|(resp, receipt)| (resp.session_id.clone(), resp, receipt))
             }),
         },
-        "session/prompt" => match parse::<PromptRequest>(params) {
-            Err(e) => return parse_failed(peer, &id, e),
-            Ok(req) => {
-                let Some(permit) = PromptPermit::acquire(prompt_workers) else {
-                    return parse_failed(
-                        peer,
-                        &id,
-                        RpcError::new(-32000, "prompt worker limit reached"),
-                    );
-                };
-                let prepared = match agent.prepare_prompt(&req) {
-                    Ok(prepared) => prepared,
-                    Err(error) => return parse_failed(peer, &id, error),
-                };
-                let start = Arc::new(Mutex::new(false));
-                starts
-                    .entry(req.session_id.clone())
-                    .or_default()
-                    .push(Arc::downgrade(&start));
-                let ctx = PromptContext {
-                    peer: peer.clone(),
-                    session_id: req.session_id.clone(),
-                    start: Some(start),
-                };
-                spawn_prompt(peer, agent, &id, req, ctx, permit, prepared);
-                return None;
+        "session/prompt" => {
+            match parse(params).and_then(|req| start_prompt(peer, agent, dispatch, &id, req)) {
+                Err(e) => return parse_failed(peer, &id, e),
+                Ok(()) => return None,
             }
-        },
+        }
         "session/load" => match parse::<LoadSessionRequest>(params) {
             Err(e) => return parse_failed(peer, &id, e),
             Ok(req) => {
@@ -1536,15 +1587,16 @@ fn handle_request<A: Agent>(
                 })
             }
         },
-        "session/set_config_option" => match parse::<SetSessionConfigOptionRequest>(params) {
+        "session/set_config_option" => match parse(params) {
             Err(e) => return parse_failed(peer, &id, e),
-            Ok(req) => spawn_op(peer, agent, id, move |a| {
-                a.set_config_option(req).and_then(encode)
-            }),
+            Ok(req) => start_option_change(peer, agent, dispatch, id, req),
         },
         "session/close" => match parse::<CloseSessionRequest>(params) {
             Err(e) => return parse_failed(peer, &id, e),
-            Ok(req) => spawn_close(peer, agent, id, req),
+            Ok(req) => {
+                dispatch.options.remove(&req.session_id);
+                spawn_close(peer, agent, id, req)
+            }
         },
         other if other.starts_with("_kage/") => {
             return handle_kage_request(peer, agent, id, other, params);
@@ -2684,6 +2736,69 @@ mod tests {
                 format!("unknown option {}", req.config_id),
             ))
         }
+    }
+
+    #[test]
+    fn a_prompt_runs_after_the_option_changes_sent_before_it() {
+        struct SlowOptions(Mutex<Vec<String>>);
+        impl Agent for SlowOptions {
+            fn initialize(&self, req: InitializeRequest) -> InitializeResponse {
+                MockAgent.initialize(req)
+            }
+            fn new_session(&self, req: NewSessionRequest) -> Result<NewSessionResponse, RpcError> {
+                MockAgent.new_session(req)
+            }
+            fn set_config_option(
+                &self,
+                req: SetSessionConfigOptionRequest,
+            ) -> Result<SetSessionConfigOptionResponse, RpcError> {
+                if req.config_id == "model" {
+                    thread::sleep(std::time::Duration::from_millis(100));
+                }
+                self.0.lock().unwrap().push(req.config_id);
+                Ok(SetSessionConfigOptionResponse {
+                    config_options: None,
+                })
+            }
+            fn prompt(
+                &self,
+                _: PromptRequest,
+                _: &PromptContext,
+            ) -> Result<PromptResponse, RpcError> {
+                assert_eq!(*self.0.lock().unwrap(), ["model", "thinking"]);
+                Ok(PromptResponse {
+                    stop_reason: StopReason::EndTurn,
+                })
+            }
+            fn cancel(&self, _: &str) {}
+        }
+
+        let (srv_r, mut cli_w) = std::io::pipe().unwrap();
+        let (cli_r, srv_w) = std::io::pipe().unwrap();
+        let server = thread::spawn(move || {
+            serve_agent(BufReader::new(srv_r), srv_w, |_| {
+                SlowOptions(Mutex::default())
+            })
+        });
+        for (id, option) in ["model", "thinking"].into_iter().enumerate() {
+            let params = serde_json::json!({"sessionId": "s", "configId": option, "value": "v"});
+            let method = "session/set_config_option";
+            let ask =
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            writeln!(cli_w, "{ask}").unwrap();
+        }
+        let params = serde_json::json!({"sessionId": "s", "prompt": []});
+        let ask = serde_json::json!({"jsonrpc": "2.0", "id": 9, "method": "session/prompt", "params": params});
+        writeln!(cli_w, "{ask}").unwrap();
+        let answers: Vec<serde_json::Value> = BufReader::new(cli_r)
+            .lines()
+            .take(3)
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        let prompt = answers.iter().find(|it| it["id"] == 9).unwrap();
+        assert_eq!(prompt["result"]["stopReason"], "end_turn", "{prompt}");
+        drop(cli_w);
+        server.join().unwrap().unwrap();
     }
 
     #[test]

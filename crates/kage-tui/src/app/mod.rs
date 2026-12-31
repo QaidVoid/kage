@@ -385,6 +385,8 @@ pub(crate) enum IvySurface {
     Command,
     /// F3 history jump: the payload is the target block index.
     Jump,
+    /// The earlier prompts (`Ctrl+R`): the payload is the whole prompt.
+    History,
     /// `/mcp`: the payload is the server name.
     Mcp,
     /// Rewind: the payload is the entry id of the picked prompt.

@@ -311,6 +311,7 @@ impl App {
             InputAction::CyclePermissionMode => self.cycle_permission_mode(),
             InputAction::OpenHelp => self.open_help(),
             InputAction::OpenJumpPicker => self.open_jump_picker(),
+            InputAction::SearchHistory => self.open_prompt_history(),
             InputAction::OpenCommandPalette => self.open_command_palette(),
             InputAction::OpenAgents => self.open_agents(),
             InputAction::AttachClipboardImage => {

@@ -420,15 +420,29 @@ impl InputState {
         self.content.undo_dirty = true;
     }
 
-    /// Shows entry `at` as the draft, one too large for the prompt as the
-    /// placeholder of a held paste.
+    /// Replace the draft with `entry`, an earlier prompt. Undo brings the
+    /// draft back.
+    pub(crate) fn use_history(&mut self, entry: String) {
+        self.reset_history_navigation();
+        self.snapshot_for_undo();
+        self.content.shell = false;
+        self.content.text = self.history_text(entry);
+        self.content.cursor = self.content.text.len();
+    }
+
+    /// Shows entry `at` as the draft.
     fn recall_history(&mut self, at: usize) {
-        let entry = self.history[at].clone();
-        self.content.text = if entry.len() > FILE_BYTES {
+        self.content.text = self.history_text(self.history[at].clone());
+    }
+
+    /// The draft that stands for `entry`: its text, or the placeholder of
+    /// a held paste when it is too large for the prompt.
+    fn history_text(&mut self, entry: String) -> String {
+        if entry.len() > FILE_BYTES {
             self.hold_paste(entry)
         } else {
             entry
-        };
+        }
     }
 
     pub(crate) fn history_next(&mut self) {

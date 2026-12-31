@@ -113,6 +113,14 @@ pub const EMBEDDED_DEFAULTS: &[EmbeddedDefault] = &[
     },
     EmbeddedDefault {
         mode: Mode::Insert,
+        lhs: "<C-r>",
+        action: "SearchHistory",
+        count: None,
+        desc: "search your earlier prompts",
+        group: "general",
+    },
+    EmbeddedDefault {
+        mode: Mode::Insert,
         lhs: "<C-f>",
         action: "BeginSearch",
         count: None,

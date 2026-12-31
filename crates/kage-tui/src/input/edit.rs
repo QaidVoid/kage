@@ -42,7 +42,8 @@ impl InputState {
         // Alt+d deletes forward, Alt+b/Alt+f move by word, and
         // Ctrl+a/e/u/k operate on the current visual line. The kills
         // (Ctrl+W/U/K, Alt+Backspace, Alt+d) feed a kill ring; Ctrl+Y
-        // yanks the most recent entry, Ctrl+/ (or Ctrl+_) undoes, and
+        // yanks the most recent entry and Alt+Y replaces it with the one
+        // before, Ctrl+/ (or Ctrl+_) undoes, and
         // Ctrl+O toggles the fold on the focused buffer block (or, if
         // a large paste is collapsed, expands it inline).
         if ctrl && !alt {
@@ -106,6 +107,10 @@ impl InputState {
                     self.reset_history_navigation();
                     let to = forward_word_end(&self.content.text, self.content.cursor);
                     self.kill_range(self.content.cursor, to);
+                    return Vec::new();
+                }
+                KeyCode::Char('y') => {
+                    self.yank_older_kill();
                     return Vec::new();
                 }
                 KeyCode::Char('b') | KeyCode::Left => {
@@ -306,8 +311,29 @@ impl InputState {
             return;
         }
         self.snapshot_for_undo();
+        self.content.yanked = Some((self.content.cursor, self.content.kill_ring.len() - 1));
         self.content.text.insert_str(self.content.cursor, &text);
         self.content.cursor += text.len();
+    }
+
+    /// Replace the kill just yanked before the cursor with the one killed
+    /// before it, the newest again after the oldest (Emacs Alt+Y). A
+    /// no-op anywhere else.
+    fn yank_older_kill(&mut self) {
+        let Some((start, at)) = self.content.yanked else {
+            return;
+        };
+        let end = self.content.cursor;
+        let ring = &self.content.kill_ring;
+        if ring.get(at).map(String::as_str) != self.content.text.get(start..end) {
+            return;
+        }
+        let older = at.checked_sub(1).unwrap_or(ring.len() - 1);
+        let text = ring[older].clone();
+        self.snapshot_for_undo();
+        self.content.text.replace_range(start..end, &text);
+        self.content.cursor = start + text.len();
+        self.content.yanked = Some((start, older));
     }
 
     /// Read-only view of the kill ring, oldest first. Test/inspection

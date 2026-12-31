@@ -27,7 +27,9 @@ use crate::view::frame::{NO_POINTER, POINTER, selected_style};
 use crate::view::{UnicodeWidthStr, truncate_to_width};
 
 pub use actions::{Action, ActionMenu, actions_for, actions_for_candidate, default_action};
-pub use r#match::{Match, Scheme, highlight_ranges, score, sort_candidates, sort_grouped};
+pub use r#match::{
+    Match, Scheme, highlight_ranges, match_row, score, sort_candidates, sort_grouped,
+};
 pub use model::{
     ActionId, ActionSpec, Candidate, CandidateId, CandidateKind, CandidatePayload, PreviewSpec,
     from_autocomplete_items, from_pick_items,
@@ -419,8 +421,7 @@ impl IvyPanel {
             .all
             .iter()
             .filter_map(|candidate| {
-                score(&self.query, &candidate.label, Scheme::Path)
-                    .map(|matched| (candidate.clone(), matched.score))
+                match_row(&self.query, candidate).map(|matched| (candidate.clone(), matched.score))
             })
             .collect();
         if self.all.iter().any(|candidate| candidate.group.is_some()) {
@@ -1201,7 +1202,7 @@ impl IvyPanel {
                 x = x.saturating_add(2);
                 label_width = label_width.saturating_sub(2);
             }
-            let matched = score(&self.query, &candidate.label, Scheme::Path);
+            let matched = match_row(&self.query, candidate);
             let ranges = matched
                 .as_ref()
                 .map(|matched| highlight_ranges(&candidate.label, &matched.indices))
@@ -1538,6 +1539,9 @@ impl OverlayWidget for IvyPanel {
             }
             Some(CandidateKind::Mcp) => {
                 "type to filter \u{b7} enter to restart or log in \u{b7} esc to dismiss"
+            }
+            Some(CandidateKind::History) => {
+                "type to search \u{b7} enter to edit \u{b7} esc to dismiss"
             }
             Some(CandidateKind::Rewind) => {
                 "type to filter \u{b7} enter to rewind \u{b7} esc to dismiss"
@@ -2317,6 +2321,7 @@ mod tests {
             CandidateKind::Command,
             CandidateKind::Agent,
             CandidateKind::Rewind,
+            CandidateKind::History,
         ];
         for kind in kinds {
             let mut row = candidate(0, "row");

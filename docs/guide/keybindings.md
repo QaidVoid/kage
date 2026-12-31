@@ -394,7 +394,9 @@ work in both vim Insert mode and modeless mode.
 | `alt+backspace` | Kill the previous word                           |
 | `alt+d`        | Kill the next word                                 |
 | `alt+b` / `alt+f` | Move backward / forward one word               |
+| `ctrl+r`       | Search your earlier prompts                        |
 | `ctrl+y`       | Yank (paste) the most recent kill                  |
+| `alt+y`        | Right after `ctrl+y`: replace it with the kill before |
 | `ctrl+/`       | Undo the last edit (also `ctrl+_`)                 |
 | `ctrl+o`       | Toggle fold (or expand a collapsed paste)          |
 | `ctrl+s`       | Open session picker                                |
@@ -402,7 +404,15 @@ work in both vim Insert mode and modeless mode.
 | `ctrl+g`       | Edit the draft in `$VISUAL`/`$EDITOR`              |
 
 `ctrl+w`, `ctrl+u`, `ctrl+k`, `alt+backspace`, and `alt+d` feed a
-kill ring, and `ctrl+y` yanks the most recent entry.
+kill ring, and `ctrl+y` yanks the most recent entry. Each `alt+y` after
+it goes one kill further back.
+
+### searching earlier prompts
+
+`ctrl+r` lists the prompts you sent, in any session, newest first. Type
+some words of the one you want, in any order. `enter` puts it in the
+editor in place of the draft, and `ctrl+/` brings the draft back. `esc`
+changes nothing. In vim Normal mode `ctrl+r` is redo.
 
 ### pasting
 
@@ -610,6 +620,7 @@ These action names work after `action:`:
 | overlays   | `OpenIvyPicker`        | open the file picker              |
 | overlays   | `OpenJumpPicker`       | open the message jump picker      |
 | overlays   | `OpenCommandPalette`   | open the command palette          |
+| overlays   | `SearchHistory`        | search your earlier prompts       |
 | overlays   | `OpenHelp`             | open the keyboard reference       |
 | overlays   | `OpenAgents`           | open the agents list           |
 | folds      | `ToggleFold`           | toggle the focused block's fold   |

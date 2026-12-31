@@ -1974,3 +1974,26 @@ fn a_kill_in_one_view_does_not_leak_into_a_swapped_in_view() {
         "the fresh view starts with an empty ring"
     );
 }
+
+#[test]
+fn alt_y_steps_back_through_the_kills_only_after_a_yank() {
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    let alt_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT);
+    let mut state = InputState::new();
+    for word in ["one", "two"] {
+        state.paste(word);
+        state.handle_key(ctrl('u'));
+    }
+    state.paste("say ");
+    state.handle_key(alt_y);
+    assert_eq!(state.text(), "say ");
+    state.handle_key(ctrl('y'));
+    assert_eq!(state.text(), "say two");
+    state.handle_key(alt_y);
+    assert_eq!(state.text(), "say one");
+    state.handle_key(alt_y);
+    assert_eq!(state.text(), "say two");
+    state.handle_key(key(KeyCode::Char('!')));
+    state.handle_key(alt_y);
+    assert_eq!(state.text(), "say two!");
+}

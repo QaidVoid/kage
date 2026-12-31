@@ -132,6 +132,7 @@ pub fn action(name: &str, arg: Option<i64>) -> Option<InputAction> {
         "OpenHelp" => InputAction::OpenHelp,
         "OpenJumpPicker" => InputAction::OpenJumpPicker,
         "OpenCommandPalette" => InputAction::OpenCommandPalette,
+        "SearchHistory" => InputAction::SearchHistory,
         "AttachClipboardImage" => InputAction::AttachClipboardImage,
         "EnterVisual" => InputAction::EnterVisual,
         "QueuePrompt" => InputAction::QueuePrompt,

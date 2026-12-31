@@ -1065,6 +1065,8 @@ struct Components {
     action_OpenCommandPalette: Action as "action:OpenCommandPalette" = Action {
         takes_integer = false
     }
+    ## Search your earlier prompts.
+    action_SearchHistory: Action as "action:SearchHistory" = Action { takes_integer = false }
     ## Attach an image from the clipboard.
     action_AttachClipboardImage: Action as "action:AttachClipboardImage" = Action {
         takes_integer = false

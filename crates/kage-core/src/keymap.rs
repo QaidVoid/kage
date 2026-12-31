@@ -514,6 +514,7 @@ pub const ACTIONS: &[ActionDef] = &[
     action("OpenHelp", "Open the keyboard reference."),
     action("OpenJumpPicker", "Open the jump-to-message picker."),
     action("OpenCommandPalette", "Open the command palette."),
+    action("SearchHistory", "Search your earlier prompts."),
     action(
         "AttachClipboardImage",
         "Attach an image from the clipboard.",

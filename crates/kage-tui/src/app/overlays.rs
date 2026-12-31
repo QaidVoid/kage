@@ -591,6 +591,36 @@ impl App {
         );
     }
 
+    /// Open the list of earlier prompts, newest first and each once.
+    /// Resolving puts the picked one in the editor.
+    pub(crate) fn open_prompt_history(&mut self) {
+        const SEARCHED_CHARS: usize = 2_000;
+        if self.focused_read_only() {
+            self.notify_read_only_prompt();
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let items: Vec<PickItem> = self
+            .input
+            .history()
+            .iter()
+            .rev()
+            .filter(|entry| seen.insert(entry.as_str()))
+            .map(|entry| {
+                let words = entry.split_whitespace().collect::<Vec<_>>().join(" ");
+                PickItem::simple(entry.as_str())
+                    .with_label(words.chars().take(SEARCHED_CHARS).collect::<String>())
+            })
+            .collect();
+        if items.is_empty() {
+            self.notify("No earlier prompts yet");
+            return;
+        }
+        let rows = from_pick_items(CandidateKind::History, items);
+        self.ivy_surface = None;
+        self.open_ivy_surface(IvySurface::History, "Earlier Prompts", rows);
+    }
+
     /// Open the command palette: every command with the key that runs
     /// it, then the actions a key can run in the current editor mode.
     pub(crate) fn open_command_palette(&mut self) {

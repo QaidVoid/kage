@@ -50,6 +50,9 @@ pub enum CandidateKind {
     Rewind,
     /// A fact or a model of the usage band.
     Usage,
+    /// An earlier prompt. The filter matches whole words of it, or parts
+    /// of words, in any order.
+    History,
 }
 
 impl CandidateKind {
@@ -73,6 +76,7 @@ impl CandidateKind {
             Self::Agent => 10,
             Self::Rewind => 11,
             Self::Usage => 12,
+            Self::History => 13,
         }
     }
 }
@@ -325,6 +329,8 @@ mod tests {
             CandidateKind::Jump,
             CandidateKind::Agent,
             CandidateKind::Rewind,
+            CandidateKind::Usage,
+            CandidateKind::History,
         ]
         .map(CandidateKind::rank);
         assert!(ranks.windows(2).all(|pair| pair[0] < pair[1]));

@@ -68,6 +68,8 @@ pub enum Action {
     StopAllAgents = 28,
     /// Switch to the candidate theme and save it.
     SetTheme = 29,
+    /// Put the candidate prompt in the editor.
+    UsePrompt = 30,
 }
 
 impl Action {
@@ -110,6 +112,7 @@ impl Action {
             27 => Self::ShowEntry,
             28 => Self::StopAllAgents,
             29 => Self::SetTheme,
+            30 => Self::UsePrompt,
             _ => return None,
         })
     }
@@ -128,6 +131,7 @@ impl Action {
             Self::CopySessionId | Self::CopyAgentId => "Copy id",
             Self::DeleteSession => "Delete",
             Self::FocusJump => "Focus block",
+            Self::UsePrompt => "Edit prompt",
             Self::CopyBlockText => "Copy block text",
             Self::RestartMcp => "Restart or log in",
             Self::ShowMcpStatus => "Show status",
@@ -203,6 +207,7 @@ pub fn default_action(kind: CandidateKind) -> Action {
         CandidateKind::Command => Action::RunCommand,
         CandidateKind::Agent => Action::OpenAgent,
         CandidateKind::Rewind => Action::RewindEntry,
+        CandidateKind::History => Action::UsePrompt,
     }
 }
 
@@ -239,7 +244,7 @@ pub fn actions_for(kind: CandidateKind) -> Vec<ActionSpec> {
             (Action::CopyAgentId, "Copy id"),
         ],
         CandidateKind::Rewind => &[(Action::ShowEntry, "Show entry preview")],
-        CandidateKind::Usage | CandidateKind::Theme => &[],
+        CandidateKind::Usage | CandidateKind::Theme | CandidateKind::History => &[],
     };
     actions.extend(secondary.iter().map(|(action, label)| {
         if kind == CandidateKind::Session && *action == Action::OpenAgent {
@@ -378,6 +383,7 @@ mod tests {
             CandidateKind::Command,
             CandidateKind::Agent,
             CandidateKind::Rewind,
+            CandidateKind::History,
         ];
         for kind in kinds {
             let actions = actions_for(kind);

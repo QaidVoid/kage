@@ -175,6 +175,8 @@ pub enum InputAction {
     OpenHelp,
     /// Open the message jump picker.
     OpenJumpPicker,
+    /// Open the list of earlier prompts.
+    SearchHistory,
     /// Open the command palette.
     OpenCommandPalette,
     /// Open the agents list.
@@ -259,6 +261,9 @@ pub(crate) struct Draft {
     /// kills push here; Ctrl+Y yanks the most recent entry. Capped at
     /// [`KILL_RING_MAX`]; empty kills are not recorded.
     kill_ring: Vec<String>,
+    /// Where Ctrl+Y put a kill, and which entry of the ring it was, for
+    /// Alt+Y to replace.
+    yanked: Option<(usize, usize)>,
 }
 
 impl Default for Draft {
@@ -286,6 +291,7 @@ impl Draft {
             register: String::new(),
             register_linewise: false,
             kill_ring: Vec::new(),
+            yanked: None,
         }
     }
 }

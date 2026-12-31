@@ -20,6 +20,7 @@ impl App {
             IvySurface::Model => CandidateKind::Model,
             IvySurface::Session => CandidateKind::Session,
             IvySurface::Jump => CandidateKind::Jump,
+            IvySurface::History => CandidateKind::History,
             IvySurface::Command => CandidateKind::Command,
             IvySurface::Mcp => CandidateKind::Mcp,
             IvySurface::Rewind => CandidateKind::Rewind,

@@ -1169,3 +1169,43 @@ fn the_open_palette_follows_the_commands_of_the_packages() {
     app.dispatch_key(code(KeyCode::Enter));
     assert_eq!(app.input().text(), "/greet ");
 }
+
+#[test]
+fn ctrl_r_finds_an_earlier_prompt_and_leaves_the_draft_on_cancel() {
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(shared_buffer(), tx);
+    app.set_history(
+        [
+            "fix the retry test",
+            "write the docs",
+            "fix the build",
+            "a test of retries",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    );
+    app.input.paste("half a draft");
+    let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    let open_and_type = |app: &mut App, text: &str| {
+        app.dispatch_key(ctrl_r);
+        assert_eq!(app.ivy_surface, Some(IvySurface::History));
+        for c in text.chars() {
+            app.dispatch_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+    };
+    open_and_type(&mut app, "fix");
+    app.dispatch_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.input.text(), "half a draft");
+
+    open_and_type(&mut app, "no such words");
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.input.text(), "half a draft");
+    app.dispatch_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    open_and_type(&mut app, "test fix");
+    app.dispatch_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(!app.ivy_open());
+    assert_eq!(app.input.text(), "fix the retry test");
+    app.dispatch_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::CONTROL));
+    assert_eq!(app.input.text(), "half a draft");
+}

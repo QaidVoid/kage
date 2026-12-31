@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::model::Candidate;
+use super::model::{Candidate, CandidateKind};
 
 /// Scoring scheme that selects the available bonuses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,6 +62,39 @@ pub fn score(query: &str, text: &str, scheme: Scheme) -> Option<Match> {
         }
     }
     best
+}
+
+/// How `query` matches the label of `candidate`: an earlier prompt by
+/// its words, any other row as a subsequence.
+#[must_use]
+pub fn match_row(query: &str, candidate: &Candidate) -> Option<Match> {
+    if candidate.kind == CandidateKind::History {
+        match_words(query, &candidate.label)
+    } else {
+        score(query, &candidate.label, Scheme::Path)
+    }
+}
+
+/// Match every word of `query` somewhere in `text`. A long text has
+/// nearly any short query as a subsequence, so its letters have to stand
+/// together. Every match scores the same.
+fn match_words(query: &str, text: &str) -> Option<Match> {
+    let case_sensitive = query.chars().any(char::is_uppercase);
+    let same =
+        |a: char, b: char| a == b || (!case_sensitive && a.to_lowercase().eq(b.to_lowercase()));
+    let mut indices = Vec::new();
+    for word in query.split_whitespace() {
+        let start = text.char_indices().map(|(at, _)| at).find(|&at| {
+            let mut rest = text[at..].chars();
+            word.chars()
+                .all(|c| rest.next().is_some_and(|t| same(c, t)))
+        })?;
+        let matched = text[start..].char_indices().take(word.chars().count());
+        indices.extend(matched.filter_map(|(at, _)| u32::try_from(start + at).ok()));
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    Some(Match { score: 0, indices })
 }
 
 /// Sort scored candidates by score, kind rank, label length, then id.

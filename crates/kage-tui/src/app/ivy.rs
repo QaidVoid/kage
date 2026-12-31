@@ -291,6 +291,11 @@ impl App {
                 self.close_ivy();
                 let _ = self.send_request(RunRequest::SwitchModel(value));
             }
+            IvyAction::UsePrompt => {
+                self.close_ivy();
+                self.input.use_history(value);
+                self.refresh_input_completion();
+            }
             IvyAction::FocusJump => {
                 self.close_ivy();
                 if let Ok(index) = value.parse::<usize>() {

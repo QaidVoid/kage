@@ -577,7 +577,7 @@ fn approval_answer(letter: &str, typed: &str) -> serde_json::Value {
         "toolCall": {
             "toolCallId": "ask", "title": "shell", "status": "pending",
             "rawInput": {"command": "cargo test -q"},
-            "_meta": {"kage": {"approval": {"editable": true, "commands": ["cargo test"]}}}
+            "_meta": {"kage": {"approval": {"editable": true, "table": "commands", "rules": ["cargo test"]}}}
         },
         "options": [
             {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
@@ -618,7 +618,7 @@ fn an_approval_sends_the_edited_command_or_the_edited_rules() {
     let answer = approval_answer("a", "s");
     assert_eq!(answer["outcome"]["optionId"], "allow_always");
     assert_eq!(
-        answer["_meta"]["kage"]["approval"]["commands"],
+        answer["_meta"]["kage"]["approval"]["rules"],
         json!(["cargo tests"])
     );
 }

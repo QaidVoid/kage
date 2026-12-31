@@ -12,6 +12,7 @@ use std::path::Path;
 
 use ignore::WalkBuilder;
 use kage_acp::acp::{FsEntry, FsKind, FsListResult, FsOp, FsReadResult, FsRequest, FsResult};
+use kage_core::permissions::paths::PathRules;
 use kage_core::permissions::{PermissionAction, PermissionsConfig};
 use kage_jsonrpc::RpcError;
 use kage_tools::resolve_under;
@@ -79,11 +80,18 @@ fn read_subjects(workdir: &Path, requested: &str, path: &Path, is_dir: bool) -> 
     subjects
 }
 
-/// Whether any subject of a path matches a configured `read` deny.
-fn read_denied(permissions: &PermissionsConfig, subjects: &[String]) -> bool {
-    subjects
-        .iter()
-        .any(|subject| permissions.check(READ_RULE, subject) == Some(PermissionAction::Deny))
+/// Whether `permissions.read` or a pattern of the `read` tool denies the
+/// file or folder at `path`, requested as `requested`.
+fn read_denied(
+    permissions: &PermissionsConfig,
+    rules: &PathRules,
+    workdir: &Path,
+    (requested, path, is_dir): (&str, &Path, bool),
+) -> bool {
+    rules.judge(path) == Some(PermissionAction::Deny)
+        || read_subjects(workdir, requested, path, is_dir)
+            .iter()
+            .any(|subject| permissions.denies_text(READ_RULE, subject))
 }
 
 /// Lists `root` as a subtree of `workdir`, parents directly before
@@ -94,6 +102,7 @@ fn read_denied(permissions: &PermissionsConfig, subjects: &[String]) -> bool {
 /// read gate. Only denies apply: an allow never makes a path visible.
 fn list(workdir: &Path, root: &Path, permissions: &PermissionsConfig) -> FsListResult {
     let mut result = FsListResult::default();
+    let rules = PathRules::new(&permissions.read, workdir);
     let permissions = permissions.clone();
     let workdir = workdir.to_path_buf();
     let filter_workdir = workdir.clone();
@@ -113,7 +122,9 @@ fn list(workdir: &Path, root: &Path, permissions: &PermissionsConfig) -> FsListR
             let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
             !read_denied(
                 &permissions,
-                &read_subjects(&filter_workdir, &requested, path, is_dir),
+                &rules,
+                &filter_workdir,
+                (&requested, path, is_dir),
             )
         })
         .sort_by_file_name(std::ffi::OsStr::cmp)
@@ -171,7 +182,8 @@ fn read(
     requested: &str,
     file: &Path,
 ) -> Result<FsReadResult, RpcError> {
-    if read_denied(permissions, &read_subjects(workdir, requested, file, false)) {
+    let rules = PathRules::new(&permissions.read, workdir);
+    if read_denied(permissions, &rules, workdir, (requested, file, false)) {
         return Err(RpcError::new(
             -32602,
             format!("denied by permissions: {}", file.display()),

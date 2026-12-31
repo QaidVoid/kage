@@ -89,12 +89,13 @@ impl Tool for LsTool {
         if !input.recursive {
             walker.max_depth(Some(1));
         }
+        let hidden = cx.hidden_in(&target);
         for entry in walker.build() {
             if cx.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
             let Ok(entry) = entry else { continue };
-            if entry.depth() == 0 {
+            if entry.depth() == 0 || hidden(entry.path()) {
                 continue;
             }
             let rel = entry.path().strip_prefix(&target).unwrap_or(entry.path());

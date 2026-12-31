@@ -108,6 +108,7 @@ impl Tool for FindTool {
 
         let mut matches: Vec<String> = Vec::new();
         let mut truncated = false;
+        let hidden = cx.hidden_in(&root);
         for entry in walker {
             if cx.is_cancelled() {
                 return Err(ToolError::Cancelled);
@@ -130,7 +131,7 @@ impl Tool for FindTool {
             if rel.as_os_str().is_empty() {
                 continue;
             }
-            if glob.is_match(rel) {
+            if glob.is_match(rel) && !hidden(entry.path()) {
                 matches.push(kage_core::fsutil::slashed(rel));
                 if matches.len() > self.max_entries {
                     truncated = true;

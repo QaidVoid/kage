@@ -282,7 +282,7 @@ Every `session/request_permission` offers these options:
 | --------------- | -------------- | ------ |
 | `allow`         | `allow_once`   | run this call |
 | `allow_session` | `allow_always` | run this call and stop asking for this tool for the rest of the session |
-| `allow_always`  | `allow_always` | run this call and save a rule in the user's config. For a shell command the rule covers commands that start with the words the option names. It is missing when no rule can be saved |
+| `allow_always`  | `allow_always` | run this call and save a rule in the user's config. For a command, a file or a page the rule covers only what the option names. It is missing when no rule can be saved |
 | `reject`        | `reject_once`  | refuse the call |
 
 "Allow for this session" is never saved to a config file. It covers

@@ -28,6 +28,7 @@ similar.workspace = true
 stav.workspace = true
 thiserror.workspace = true
 ulid.workspace = true
+url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

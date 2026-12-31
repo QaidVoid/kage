@@ -124,11 +124,19 @@ fn sparse_maps_merge_and_lists_replace_without_losing_permission_defaults() {
         Origin::Default
     );
     assert_eq!(
-        cfg.permissions.check("shell", "show all"),
+        cfg.permissions.check_input(
+            std::path::Path::new("."),
+            "shell",
+            &serde_json::json!({"command": "show all"})
+        ),
         Some(PermissionAction::Ask)
     );
     assert_eq!(
-        cfg.permissions.check("shell", "stop now"),
+        cfg.permissions.check_input(
+            std::path::Path::new("."),
+            "shell",
+            &serde_json::json!({"command": "stop now"})
+        ),
         Some(PermissionAction::Deny)
     );
     assert_eq!(

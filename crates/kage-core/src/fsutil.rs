@@ -2,9 +2,10 @@
 //! credential files: crash-safe writes, tilde expansion and the
 //! `/`-separated form of relative paths.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The most symbolic links [`resolve_symlinks`] follows before it
 /// reports a cycle.
@@ -358,6 +359,73 @@ fn temp_sibling(target: &Path) -> PathBuf {
         None => format!(".kage-{suffix}.tmp"),
     };
     parent.join(name)
+}
+
+/// Collapse `.` and `..` components lexically, matching how the kernel
+/// resolves them for directory lookup: `..` pops the previous normal
+/// component, and traversal past the root clamps at the root (`/..`
+/// stays at `/`).
+///
+/// The input must be absolute. Symlinks are not consulted, see
+/// [`real_path`].
+#[must_use]
+pub fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.file_name().is_some() {
+                    out.pop();
+                }
+            }
+            component => out.push(component),
+        }
+    }
+    out
+}
+
+/// Most dangling symlinks [`real_path`] follows in a row, as the kernel
+/// bounds a lookup.
+const MAX_LINK_HOPS: usize = 40;
+
+/// The absolute `path` with every symlink followed. The parts that do not
+/// exist yet are kept as they are, except that a dangling symlink on the
+/// way is followed to its target, since a write through it creates the
+/// file there.
+///
+/// # Errors
+///
+/// No part of the path exists, or a symlink on it cannot be followed.
+pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+    let mut tail: Vec<OsString> = Vec::new();
+    let mut current = path.to_owned();
+    let mut hops = 0;
+    let missing = || io::Error::new(io::ErrorKind::NotFound, "no existing ancestor");
+    loop {
+        if !current.exists() && current.is_symlink() {
+            hops += 1;
+            let target = fs::read_link(&current)
+                .ok()
+                .filter(|_| hops <= MAX_LINK_HOPS)
+                .ok_or_else(|| io::Error::other("a symlink on the path cannot be followed"))?;
+            current.pop();
+            current.push(target);
+            continue;
+        }
+        if current.exists() {
+            let mut result = current
+                .canonicalize()
+                .map_err(|e| io::Error::new(e.kind(), format!("canonicalize: {e}")))?;
+            result.extend(tail.iter().rev());
+            return Ok(result);
+        }
+        let name = current.file_name().ok_or_else(missing)?;
+        tail.push(name.to_owned());
+        if !current.pop() {
+            return Err(missing());
+        }
+    }
 }
 
 /// Expand a leading `~` the way a shell does for an unquoted word:

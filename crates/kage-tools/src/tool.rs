@@ -1,8 +1,11 @@
 //! [`Tool`] trait and per-call execution context.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kage_core::permissions::PermissionAction;
+use kage_core::permissions::paths::PathRules;
 use kage_core::{CancelFlag, Message, Risk, ToolCallId, ToolOutput, ToolUpdate};
 
 use crate::ToolError;
@@ -129,6 +132,7 @@ pub struct ToolContext<'a> {
     env: kage_core::environment::Environment,
     session: Option<kage_core::SessionId>,
     caller: Option<Arc<dyn ToolCaller>>,
+    read_rules: Option<Arc<PathRules>>,
 }
 
 impl std::fmt::Debug for ToolContext<'_> {
@@ -159,6 +163,35 @@ impl<'a> ToolContext<'a> {
             env: kage_core::environment::Environment::inherit(),
             session: None,
             caller: None,
+            read_rules: None,
+        }
+    }
+
+    /// Keep the tool from the files `rules`, the `permissions.read` of the
+    /// user, protect.
+    #[must_use]
+    pub fn with_read_rules(mut self, rules: &BTreeMap<String, PermissionAction>) -> Self {
+        let rules = PathRules::new(rules, self.workdir);
+        self.read_rules = (!rules.is_empty()).then(|| Arc::new(rules));
+        self
+    }
+
+    /// Whether a search of `root` must leave out a path below it: one that
+    /// may not be read, or one that asks first when the search as a whole
+    /// did not have to.
+    pub(crate) fn hidden_in(&self, root: &Path) -> impl Fn(&Path) -> bool {
+        let rules = self.read_rules.clone();
+        let asked = |action| action == Some(PermissionAction::Ask);
+        let approved = rules.as_ref().is_some_and(|rules| asked(rules.judge(root)));
+        let real = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+        let root = root.to_owned();
+        move |path| {
+            let Some(rules) = &rules else {
+                return false;
+            };
+            let below = path.strip_prefix(&root).unwrap_or(path);
+            let action = rules.action(&real.join(below));
+            action == Some(PermissionAction::Deny) || (asked(action) && !approved)
         }
     }
 
@@ -292,12 +325,13 @@ impl<'a> ToolContext<'a> {
     /// Resolve a file the tool reads or writes, as
     /// [`Self::resolve_path`] does, refusing one that holds secrets
     /// (see [`crate::path::is_sensitive`]) by its own name or, through
-    /// a symlink, by its target's.
+    /// a symlink, by its target's, and one the user's `permissions.read`
+    /// denies.
     ///
     /// # Errors
     ///
     /// Whatever [`Self::resolve_path`] returns, or [`ToolError::Path`]
-    /// for a sensitive file.
+    /// for a sensitive or denied file.
     pub fn resolve_file(&self, candidate: &Path) -> Result<PathBuf, ToolError> {
         let resolved = self.resolve_path(candidate)?;
         if is_sensitive(candidate) || is_sensitive(&resolved) {
@@ -306,6 +340,14 @@ impl<'a> ToolContext<'a> {
                 reason: "holds secrets (an env file, a private key or credentials), so file \
                          tools do not open it"
                     .to_owned(),
+            });
+        }
+        let denied =
+            |rules: &Arc<PathRules>| rules.judge(candidate) == Some(PermissionAction::Deny);
+        if self.read_rules.as_ref().is_some_and(denied) {
+            return Err(ToolError::Path {
+                path: candidate.to_owned(),
+                reason: "permissions.read denies it".to_owned(),
             });
         }
         Ok(resolved)

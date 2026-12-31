@@ -124,6 +124,7 @@ impl Tool for GrepTool {
             .hidden(true)
             .build();
 
+        let hidden = cx.hidden_in(&root);
         'walk: for entry in walker {
             if cx.is_cancelled() {
                 return Err(ToolError::Cancelled);
@@ -131,7 +132,9 @@ impl Tool for GrepTool {
             let Ok(entry) = entry else {
                 continue;
             };
-            if !entry.file_type().is_some_and(|t| t.is_file()) || crate::is_sensitive(entry.path())
+            if !entry.file_type().is_some_and(|t| t.is_file())
+                || crate::is_sensitive(entry.path())
+                || hidden(entry.path())
             {
                 continue;
             }
@@ -280,6 +283,42 @@ fn format_hits(hits: &[Hit], truncated: bool, max: u64, total: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn searches_leave_out_the_files_the_user_protects() {
+        use kage_core::permissions::PermissionAction::{Ask, Deny};
+
+        use crate::tool::Tool as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["src/a.txt", "secret/b.txt", "private/c.txt"] {
+            let path = dir.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "needle").unwrap();
+        }
+        let rules = [("secret".to_owned(), Deny), ("private".to_owned(), Ask)].into();
+        let cancel = kage_core::CancelFlag::new();
+        let cx = crate::ToolContext::new(dir.path(), &cancel).with_read_rules(&rules);
+        let grep = super::GrepTool::default();
+        let find = crate::builtin::find::FindTool::default();
+        let ls = crate::builtin::ls::LsTool::default();
+        for output in [
+            grep.execute(serde_json::json!({"pattern": "needle"}), &cx),
+            find.execute(serde_json::json!({"pattern": "**/*.txt"}), &cx),
+            ls.execute(serde_json::json!({"recursive": true}), &cx),
+        ] {
+            let text = output.unwrap().text;
+            assert!(text.contains("a.txt"), "{text}");
+            assert!(!text.contains("secret"), "{text}");
+            assert!(!text.contains("private"), "{text}");
+        }
+        let input = serde_json::json!({"pattern": "needle", "path": "private"});
+        let asked = grep.execute(input, &cx).unwrap().text;
+        assert!(
+            asked.contains("c.txt"),
+            "a search the user approved: {asked}"
+        );
+    }
+
     use std::fs;
 
     use kage_core::CancelFlag;

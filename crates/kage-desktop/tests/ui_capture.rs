@@ -989,7 +989,7 @@ fn capture_a_command_approval() {
             "toolCallId": "shell-ask", "title": "shell", "status": "pending",
             "rawInput": {"command": "cargo test -p kage-core && git push"},
             "_meta": {"kage": {"approval": {
-                "editable": true, "commands": ["cargo test", "git push"]
+                "editable": true, "table": "commands", "rules": ["cargo test", "git push"]
             }}},
         },
         "options": [
@@ -1008,7 +1008,9 @@ fn capture_a_command_approval() {
     state
         .detail
         .approval_field
-        .set(Some(kage_desktop::ui::detail::ApprovalField::Rules));
+        .set(Some(kage_desktop::ui::detail::ApprovalField::Rules(
+            kage_core::permissions::RuleSet::Commands,
+        )));
     settle(&mut app);
     snap(&mut app, "46-command-approval-rules");
 }

@@ -21,7 +21,16 @@ Customization can neither remove nor replace these.
 These are the default settings.
 
 ```text
-host:approval = Permissions { mode = none, tools = {}, mcp = {}, commands = {}, extra_dirs = [] }
+host:approval = Permissions {
+    mode = none
+    tools = {}
+    mcp = {}
+    commands = {}
+    edit = {}
+    read = {}
+    hosts = {}
+    extra_dirs = []
+}
 ```
 
 ## tools
@@ -853,6 +862,9 @@ The rules that judge tool calls.
 | `tools` | `Map<Str, ToolRules>` | Rules by the real name of a tool. |
 | `mcp` | `Map<Str, PermissionAction>` | What happens to the tools of an MCP server, by server name or `*` for all. |
 | `commands` | `Map<Str, PermissionAction>` | What happens to a shell command, by its first words such as `cargo test`. |
+| `edit` | `Map<Str, PermissionAction>` | What happens to a change of a file, by file or folder such as `docs`. |
+| `read` | `Map<Str, PermissionAction>` | What happens when a file is read, by file or folder such as `secrets`. |
+| `hosts` | `Map<Str, PermissionAction>` | What happens when a page is fetched, by site such as `docs.rs`. |
 | `extra_dirs` | `List<Str>` | Directories outside the working directory that file tools change without asking. |
 
 ### `ToolToggle`

@@ -25,7 +25,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
-use crate::permissions::PermissionMode;
+use crate::permissions::{PermissionMode, RuleSet};
 use crate::{
     Content, CostStatus, LoopError, LoopEvent, Message, Modalities, ThinkingLevel, TokenUsage,
     ToolCallId,
@@ -652,9 +652,14 @@ pub enum PermissionGrant {
     /// Every tool of one MCP server, by server name. `"*"` covers
     /// every server, for a call that names none.
     Server(String),
-    /// The named tool for the session, and these command rules when the
-    /// answer is saved.
-    Commands(Vec<String>),
+    /// The named tool for the session, and these rules when the answer is
+    /// saved.
+    Rules {
+        /// The kind of the rules.
+        set: RuleSet,
+        /// The rules, as the settings write them.
+        rules: Vec<String>,
+    },
     /// The named tool for the session. No rule can be saved.
     Unsaved,
 }
@@ -682,8 +687,9 @@ pub enum PermissionDecision {
     /// Run this call, allow the tool for the rest of the session, and
     /// persist an allow rule for it.
     AllowAlways,
-    /// Run this call and save a rule for each of these commands.
-    AllowCommands(Vec<String>),
+    /// Run this call and save these rules, of the kind the request's
+    /// [`PermissionGrant::Rules`] names.
+    AllowRules(Vec<String>),
     /// Refuse the call.
     Deny,
     /// Refuse the call and tell the model what the user said.

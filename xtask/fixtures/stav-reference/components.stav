@@ -68,6 +68,12 @@ struct Permissions {
     mcp: Map<Str, PermissionAction>
     ## What happens to a shell command, by its first words such as `cargo test`.
     commands: Map<Str, PermissionAction>
+    ## What happens to a change of a file, by file or folder such as `docs`.
+    edit: Map<Str, PermissionAction>
+    ## What happens when a file is read, by file or folder such as `secrets`.
+    read: Map<Str, PermissionAction>
+    ## What happens when a page is fetched, by site such as `docs.rs`.
+    hosts: Map<Str, PermissionAction>
     ## Directories outside the working directory that file tools change without asking.
     extra_dirs: List<Str>
 }
@@ -565,6 +571,9 @@ struct Components {
         tools = {}
         mcp = {}
         commands = {}
+        edit = {}
+        read = {}
+        hosts = {}
         extra_dirs = []
     }
     ## Records sessions and saves settings.

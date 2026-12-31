@@ -345,7 +345,7 @@ where
                 tools,
                 &workdir,
                 cancel,
-                &crate::dispatch::ToolScope::of(cx),
+                &crate::dispatch::ToolScope::of(cx, hooks.read_rules()),
                 &cx.history,
                 assistant_id,
                 hooks,

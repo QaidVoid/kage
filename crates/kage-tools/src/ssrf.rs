@@ -235,6 +235,43 @@ pub fn get(
     timeout: Duration,
     max_redirects: u32,
 ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    chase(agent, proxy, url, headers, timeout, max_redirects, |_| {
+        false
+    })
+    .map(|(response, _)| response)
+}
+
+/// [`get`], following only the redirects that stay on the host of `url`.
+/// One that leaves it is not requested: its response comes back with the
+/// address it leads to.
+///
+/// # Errors
+///
+/// As [`get`].
+pub fn get_on_host(
+    agent: &ureq::Agent,
+    proxy: Option<&ureq::Proxy>,
+    url: &url::Url,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+    max_redirects: u32,
+) -> Result<(ureq::http::Response<ureq::Body>, Option<url::Url>), ureq::Error> {
+    chase(agent, proxy, url, headers, timeout, max_redirects, |next| {
+        next.host() != url.host()
+    })
+}
+
+/// Requests `url` and the redirects from it, up to one that `leaves`
+/// refuses to follow.
+fn chase(
+    agent: &ureq::Agent,
+    proxy: Option<&ureq::Proxy>,
+    url: &url::Url,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+    max_redirects: u32,
+    leaves: impl Fn(&url::Url) -> bool,
+) -> Result<(ureq::http::Response<ureq::Body>, Option<url::Url>), ureq::Error> {
     let Some(deadline) = Instant::now().checked_add(timeout) else {
         return Err(ureq::Error::Timeout(ureq::Timeout::Global));
     };
@@ -261,7 +298,7 @@ pub fn get(
             || !response.status().is_redirection()
             || response.status().as_u16() == 304
         {
-            return Ok(response);
+            return Ok((response, None));
         }
         if redirects >= max_redirects {
             return Err(ureq::Error::TooManyRedirects);
@@ -276,6 +313,9 @@ pub fn get(
             .map_err(|_| ureq::Error::RedirectFailed)?;
         if !matches!(next.scheme(), "http" | "https") {
             return Err(ureq::Error::RedirectFailed);
+        }
+        if leaves(&next) {
+            return Ok((response, Some(next)));
         }
         if let Some(proxy) = proxy {
             let uri: ureq::http::Uri = next

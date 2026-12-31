@@ -237,6 +237,9 @@ permissions = {
     # mode = "accept-edits"
     # extra_dirs = ["~/notes"]   # write and edit here without asking
     # commands."cargo test" = "allow"   # by the first words of a command
+    # edit."docs" = "allow"             # change files of a folder
+    # read."secrets" = "deny"           # keep kage from reading a folder
+    # hosts."docs.rs" = "allow"         # fetch pages of a site
     # tools.shell.deny = ["rm -rf *"]
     # mcp.github = "allow"   # action for every tool of one MCP server
 }
@@ -375,7 +378,7 @@ a Brave search is clamped to 20 whatever the config says.
 | `tools.web_fetch` | `max_bytes` | 2000000 | body bytes when the call sets no `max_bytes` |
 | | `max_bytes_limit` | 5000000 | the most a call may ask for |
 | | `timeout_ms` | 30000 | whole-request timeout |
-| | `max_redirects` | 5 | redirects followed |
+| | `max_redirects` | 5 | redirects followed on the same site |
 | `tools.web_search` | `count` | 8 | results when the call sets no `count` |
 | | `max_count` | 20 | the most results a call may ask for |
 | | `timeout_ms` | 20000 | whole-request timeout |

@@ -8,20 +8,27 @@
 //! line": the `command` string for shell-style tools, otherwise the
 //! compact JSON encoding of the whole input.
 //!
-//! A `permissions.commands` entry judges the commands a `shell` call runs
-//! by their first words, see [`commands`].
+//! The tables `permissions.commands`, `permissions.edit`,
+//! `permissions.read` and `permissions.hosts` judge the built-in tools by
+//! the command, the file or the site a call works on, see [`RuleSet`].
 //!
 //! MCP tools (`<server>__<tool>`) without a verdict from a
 //! `permissions.tools.<name>` entry take that of `permissions.mcp`. A
 //! call no rule covers is up to the session's [`PermissionMode`].
 
 pub mod commands;
+pub mod hosts;
+pub mod paths;
+mod rule_set;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::config_error;
+
+pub use rule_set::RuleSet;
 
 /// One step on the permission ladder.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -274,6 +281,16 @@ pub struct PermissionsConfig {
     /// `cargo test`. See [`commands`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, PermissionAction>,
+    /// Action for changing files, by file or folder. See [`paths`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub edit: BTreeMap<String, PermissionAction>,
+    /// Action for reading and searching files, by file or folder. See
+    /// [`paths`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub read: BTreeMap<String, PermissionAction>,
+    /// Action for fetching pages, by site. See [`hosts`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub hosts: BTreeMap<String, PermissionAction>,
     /// Directories outside the working directory that `write` and
     /// `edit` change without asking, as absolute or `~` paths. Secret
     /// files inside them stay refused like anywhere else.
@@ -313,9 +330,9 @@ impl PermissionsConfig {
 
     /// Reject structurally broken configuration so `kage` refuses to
     /// start on rules it would silently misapply: empty tool names
-    /// and server names, empty or uncompilable glob patterns, command
-    /// rules that [`commands::check`] refuses, and extra directories that
-    /// are not absolute or `~` paths.
+    /// and server names, empty or uncompilable glob patterns, rules that
+    /// [`RuleSet::check`] refuses, and extra directories that are not
+    /// absolute or `~` paths.
     ///
     /// # Errors
     ///
@@ -333,9 +350,11 @@ impl PermissionsConfig {
                 "permissions.mcp keys must be non-empty server names".to_owned(),
             ));
         }
-        for (rule, action) in &self.commands {
-            commands::check(rule, *action)
-                .map_err(|why| config_error(format!("permissions.commands: {why}")))?;
+        for set in RuleSet::ALL {
+            for (rule, action) in self.rules(set) {
+                set.check(rule, *action)
+                    .map_err(|why| config_error(format!("permissions.{}: {why}", set.key())))?;
+            }
         }
         for (tool, rules) in &self.tools {
             if tool.is_empty() {
@@ -351,39 +370,36 @@ impl PermissionsConfig {
         Ok(())
     }
 
-    /// Evaluate the rules for `tool` against `subject` (see the
-    /// module docs for extraction). `deny` wins over `allow`, and
-    /// `default` applies when neither list matches. A `shell` subject is
-    /// also judged by the command rules, which come after `deny`: one
-    /// that denies or asks wins over `allow`, and one that allows wins
-    /// over `default`. `None` when no rule covers the call, which leaves
-    /// it to the permission mode.
-    #[must_use]
-    pub fn check(&self, tool: &str, subject: &str) -> Option<PermissionAction> {
+    /// Evaluate the patterns and the default of `tool` against `subject`
+    /// (see the module docs for extraction). `listed` is what the rules
+    /// about commands, files and sites say. The first of these decides: a
+    /// `deny` pattern, a rule that denies or asks, an `allow` pattern, a
+    /// rule that allows, and the default. `None` when nothing covers the
+    /// call, which leaves it to the permission mode.
+    fn combined(
+        &self,
+        tool: &str,
+        subject: &str,
+        listed: Option<PermissionAction>,
+    ) -> Option<PermissionAction> {
         let rules = self.tools.get(tool);
         if rules.is_some_and(|rules| matches_any(&rules.deny, subject)) {
             return Some(PermissionAction::Deny);
         }
-        let by_command = self.command_action(tool, subject);
-        if matches!(
-            by_command,
-            Some(PermissionAction::Deny | PermissionAction::Ask)
-        ) {
-            return by_command;
+        if matches!(listed, Some(PermissionAction::Deny | PermissionAction::Ask)) {
+            return listed;
         }
         if rules.is_some_and(|rules| matches_any(&rules.allow, subject)) {
             return Some(PermissionAction::Allow);
         }
-        by_command.or_else(|| rules?.default)
+        listed.or_else(|| rules?.default)
     }
 
-    /// What the command rules say about a call of `tool` on `subject`.
-    /// `None` for every tool but `shell`.
+    /// Whether the entry of `tool` denies `subject`, by a pattern or by
+    /// its default.
     #[must_use]
-    pub fn command_action(&self, tool: &str, subject: &str) -> Option<PermissionAction> {
-        (tool == "shell")
-            .then(|| commands::verdict(&self.commands, subject))
-            .flatten()
+    pub fn denies_text(&self, tool: &str, subject: &str) -> bool {
+        self.combined(tool, subject, None) == Some(PermissionAction::Deny)
     }
 
     /// Whether the user's own entry for `tool` writes out
@@ -397,15 +413,20 @@ impl PermissionsConfig {
             .is_some_and(|rules| rules.default == Some(PermissionAction::Allow))
     }
 
-    /// Evaluate the rules for `tool` on one call's `input`, matching
-    /// patterns against [`Self::subject_for_tool`]. A tool other than
+    /// Evaluate the rules for `tool` on one call's `input` in `workdir`,
+    /// matching patterns against [`Self::subject_for_tool`]. A tool other than
     /// `shell` that carries a `command` string is also denied when that
     /// string matches a `deny` pattern, so a shell-like MCP or plugin
     /// tool keeps the deny rules written for its commands. The field
     /// never earns an `allow`, so adding it cannot hide the input a
     /// tool acts on.
     #[must_use]
-    pub fn check_input(&self, tool: &str, input: &serde_json::Value) -> Option<PermissionAction> {
+    pub fn check_input(
+        &self,
+        workdir: &Path,
+        tool: &str,
+        input: &serde_json::Value,
+    ) -> Option<PermissionAction> {
         if tool != "shell"
             && let Some(rules) = self.tools.get(tool)
             && let Some(command) = input.get("command").and_then(serde_json::Value::as_str)
@@ -413,7 +434,9 @@ impl PermissionsConfig {
         {
             return Some(PermissionAction::Deny);
         }
-        self.check(tool, &Self::subject_for_tool(tool, input))
+        let listed = self.listed_action(workdir, tool, input);
+        let subject = Self::subject_for_tool(tool, input);
+        self.combined(tool, &subject, listed.map(|(action, _)| action))
     }
 
     /// The string glob patterns match against for one tool input:
@@ -438,6 +461,15 @@ impl PermissionsConfig {
     pub fn read_subject(path: &str) -> String {
         Self::subject_for_tool("read", &serde_json::json!({ "path": path }))
     }
+}
+
+/// The action that wins when several rules cover the same thing.
+fn strongest(actions: impl IntoIterator<Item = PermissionAction>) -> Option<PermissionAction> {
+    actions.into_iter().max_by_key(|action| match action {
+        PermissionAction::Allow => 0,
+        PermissionAction::Ask => 1,
+        PermissionAction::Deny => 2,
+    })
 }
 
 /// Whether any pattern in `patterns` glob-matches `subject`.
@@ -500,6 +532,15 @@ fn compiled_glob(pattern: &str) -> Option<globset::GlobMatcher> {
 mod tests {
     use super::*;
 
+    /// What `cfg` says about a call of `tool` whose text is `text`.
+    fn check(cfg: &PermissionsConfig, tool: &str, text: &str) -> Option<PermissionAction> {
+        let input = match tool {
+            "shell" => serde_json::json!({ "command": text }),
+            _ => serde_json::json!({ "path": text }),
+        };
+        cfg.check_input(Path::new("."), tool, &input)
+    }
+
     fn rules(default: PermissionAction, allow: &[&str], deny: &[&str]) -> PermissionsConfig {
         PermissionsConfig {
             mcp: BTreeMap::new(),
@@ -520,7 +561,7 @@ mod tests {
     #[test]
     fn a_tool_without_an_entry_is_left_to_the_mode() {
         let cfg = PermissionsConfig::default();
-        assert_eq!(cfg.check("shell", "rm -rf /"), None);
+        assert_eq!(check(&cfg, "shell", "rm -rf /"), None);
         assert!(cfg.is_default());
     }
 
@@ -572,15 +613,15 @@ mod tests {
         let cfg = rules(PermissionAction::Allow, &["git *"], &["git push *"]);
         for _ in 0..3 {
             assert_eq!(
-                cfg.check("shell", "git push origin main"),
+                check(&cfg, "shell", "git push origin main"),
                 Some(PermissionAction::Deny)
             );
             assert_eq!(
-                cfg.check("shell", "git status"),
+                check(&cfg, "shell", "git status"),
                 Some(PermissionAction::Allow)
             );
             assert_eq!(
-                cfg.check("shell", "hg status"),
+                check(&cfg, "shell", "hg status"),
                 Some(PermissionAction::Allow)
             );
         }
@@ -590,15 +631,15 @@ mod tests {
     fn deny_beats_allow() {
         let cfg = rules(PermissionAction::Allow, &["git *"], &["git push *", "rm *"]);
         assert_eq!(
-            cfg.check("shell", "git status"),
+            check(&cfg, "shell", "git status"),
             Some(PermissionAction::Allow)
         );
         assert_eq!(
-            cfg.check("shell", "git push origin"),
+            check(&cfg, "shell", "git push origin"),
             Some(PermissionAction::Deny)
         );
         assert_eq!(
-            cfg.check("shell", "rm -rf /tmp/x"),
+            check(&cfg, "shell", "rm -rf /tmp/x"),
             Some(PermissionAction::Deny)
         );
     }
@@ -607,18 +648,24 @@ mod tests {
     fn default_applies_when_no_pattern_matches() {
         let cfg = rules(PermissionAction::Ask, &["cargo *"], &[]);
         assert_eq!(
-            cfg.check("shell", "cargo test"),
+            check(&cfg, "shell", "cargo test"),
             Some(PermissionAction::Allow)
         );
-        assert_eq!(cfg.check("shell", "make all"), Some(PermissionAction::Ask));
+        assert_eq!(
+            check(&cfg, "shell", "make all"),
+            Some(PermissionAction::Ask)
+        );
     }
 
     #[test]
     fn entry_default_allow_keeps_yolo_for_unmatched() {
         let cfg = rules(PermissionAction::Allow, &[], &["curl *"]);
-        assert_eq!(cfg.check("shell", "echo hi"), Some(PermissionAction::Allow));
         assert_eq!(
-            cfg.check("shell", "curl http://x"),
+            check(&cfg, "shell", "echo hi"),
+            Some(PermissionAction::Allow)
+        );
+        assert_eq!(
+            check(&cfg, "shell", "curl http://x"),
             Some(PermissionAction::Deny)
         );
     }
@@ -626,8 +673,11 @@ mod tests {
     #[test]
     fn rules_are_per_tool() {
         let cfg = rules(PermissionAction::Deny, &[], &[]);
-        assert_eq!(cfg.check("shell", "echo hi"), Some(PermissionAction::Deny));
-        assert_eq!(cfg.check("write", "{}"), None);
+        assert_eq!(
+            check(&cfg, "shell", "echo hi"),
+            Some(PermissionAction::Deny)
+        );
+        assert_eq!(check(&cfg, "write", "{}"), None);
     }
 
     /// The permissions `text` sets, written without their section.
@@ -658,7 +708,7 @@ mod tests {
     #[test]
     fn allows_by_default_needs_a_written_default() {
         let deny_only: PermissionsConfig = permissions("tools.write.deny = [\"*.lock*\"]").unwrap();
-        assert_eq!(deny_only.check("write", "a.txt"), None);
+        assert_eq!(check(&deny_only, "write", "a.txt"), None);
         assert!(!deny_only.allows_by_default("write"));
         let written: PermissionsConfig =
             permissions("tools.write.default = \"allow\"\ntools.write.deny = [\"*.lock*\"]")
@@ -714,12 +764,12 @@ mod tests {
         );
         let rm = serde_json::json!({"command": "rm -rf /", "cwd": "/"});
         assert_eq!(
-            config.check_input("srv__exec", &rm),
+            config.check_input(Path::new("."), "srv__exec", &rm),
             Some(PermissionAction::Deny)
         );
         let cargo = serde_json::json!({"command": "cargo test", "path": "/etc/passwd"});
         assert_eq!(
-            config.check_input("srv__exec", &cargo),
+            config.check_input(Path::new("."), "srv__exec", &cargo),
             Some(PermissionAction::Ask)
         );
     }
@@ -764,12 +814,15 @@ mod tests {
             tools.shell.deny = ["rm -rf *"]
         "#;
         let cfg: PermissionsConfig = permissions(src).unwrap();
-        assert_eq!(cfg.check("shell", "rm -rf /"), Some(PermissionAction::Deny));
         assert_eq!(
-            cfg.check("shell", "git status"),
+            check(&cfg, "shell", "rm -rf /"),
+            Some(PermissionAction::Deny)
+        );
+        assert_eq!(
+            check(&cfg, "shell", "git status"),
             Some(PermissionAction::Allow)
         );
-        assert_eq!(cfg.check("shell", "ls"), Some(PermissionAction::Ask));
+        assert_eq!(check(&cfg, "shell", "ls"), Some(PermissionAction::Ask));
         assert!(!cfg.is_default());
     }
 

@@ -5,12 +5,13 @@
 //! `Hooks` and forwards loop events to the plugins, plus synthesizes the
 //! `agent_start` and `agent_end` events the loop never emits itself.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kage_core::config::KeybindingsConfig;
+use kage_core::permissions::PermissionAction;
 use kage_core::{Content, LoopEvent, Message, ToolOutput, sync::lock};
 use kage_loop::{CompactionPrep, Hooks, StreamRequest, TurnSummary};
 use kage_plugin::{
@@ -241,6 +242,10 @@ impl<H: Hooks> PluginEventHooks<H> {
 }
 
 impl<H: Hooks> Hooks for PluginEventHooks<H> {
+    fn read_rules(&self) -> BTreeMap<String, PermissionAction> {
+        self.inner.read_rules()
+    }
+
     fn before_tool_call(
         &mut self,
         id: &kage_core::ToolCallId,

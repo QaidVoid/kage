@@ -46,6 +46,7 @@ pub(crate) fn check(
     name: &str,
     agent: &AcpAgent,
     own: &PermissionsConfig,
+    workdir: &Path,
     req: &RequestPermissionRequest,
 ) -> Result<(), String> {
     let kind = req.tool_call.kind.unwrap_or_default();
@@ -57,10 +58,11 @@ pub(crate) fn check(
             "kage denied `{title}`: it names a command kage cannot read"
         ));
     };
-    if subjects.iter().any(|subject| subject.denied_by(own, kind)) {
-        return Err(format!(
-            "kage denied `{title}`: your `permissions.tools` deny it"
-        ));
+    if subjects
+        .iter()
+        .any(|subject| subject.denied_by(own, workdir, kind))
+    {
+        return Err(format!("kage denied `{title}`: your `permissions` deny it"));
     }
     for key in [key, "execute", "fetch"] {
         let Some(rules) = agent.permissions.get(key) else {
@@ -116,11 +118,17 @@ fn kind_name(kind: ToolKind) -> &'static str {
 /// Whether the user's rules refuse some commands or addresses, so a call
 /// of `kind` that does not name its own may be one of them.
 fn own_restricts(own: &PermissionsConfig, kind: ToolKind) -> bool {
-    let tool = match kind {
-        ToolKind::Execute => "shell",
-        ToolKind::Fetch => "web_fetch",
+    let (tool, rules) = match kind {
+        ToolKind::Execute => ("shell", &own.commands),
+        ToolKind::Fetch => ("web_fetch", &own.hosts),
         _ => return false,
     };
+    if rules
+        .values()
+        .any(|action| *action == PermissionAction::Deny)
+    {
+        return true;
+    }
     own.tools.get(tool).is_some_and(|rules| {
         !rules.deny.is_empty() || rules.default == Some(PermissionAction::Deny)
     })
@@ -175,9 +183,9 @@ impl Subject {
     }
 
     /// Whether the user's rules deny kage's own tools the same thing.
-    fn denied_by(&self, own: &PermissionsConfig, kind: ToolKind) -> bool {
+    fn denied_by(&self, own: &PermissionsConfig, workdir: &Path, kind: ToolKind) -> bool {
         let denies = |tool: &str, input: Value| {
-            own.check_input(tool, &input) == Some(PermissionAction::Deny)
+            own.check_input(workdir, tool, &input) == Some(PermissionAction::Deny)
         };
         match self {
             Self::Command(text) => denies("shell", json!({ "command": text })),
@@ -268,7 +276,7 @@ mod tests {
             "search": { "allow": ["*"] },
         }));
         let own = PermissionsConfig::default();
-        let may = |req: &RequestPermissionRequest| check("a", &agent, &own, req);
+        let may = |req: &RequestPermissionRequest| check("a", &agent, &own, Path::new("/p"), req);
         assert_eq!(may(&run("cargo test")), Ok(()));
         assert_eq!(may(&run("make a && make b")), Ok(()), "written out in full");
         assert_eq!(may(&ask(json!({ "kind": "search" }))), Ok(()));
@@ -318,13 +326,21 @@ mod tests {
         let own: PermissionsConfig = serde_json::from_value(json!({ "tools": {
             "shell": { "deny": ["git push*"] },
             "write": { "deny": ["*secret*"] },
-        } }))
+        }, "commands": { "cargo publish": "deny" }, "hosts": { "evil.net": "deny" },
+        "edit": { "gen": "deny" } }))
         .unwrap();
-        assert_eq!(check("a", &agent, &own, &run("git status")), Ok(()));
-        let refused = check("a", &agent, &own, &run("git push")).unwrap_err();
-        assert!(refused.contains("permissions.tools"), "{refused}");
+        assert_eq!(
+            check("a", &agent, &own, Path::new("/p"), &run("git status")),
+            Ok(())
+        );
+        let refused = check("a", &agent, &own, Path::new("/p"), &run("git push")).unwrap_err();
+        assert!(refused.contains("your `permissions` deny it"), "{refused}");
         let edit = ask(json!({ "kind": "edit", "locations": [{ "path": "/p/secret" }] }));
-        assert!(check("a", &agent, &own, &edit).is_err());
+        assert!(check("a", &agent, &own, Path::new("/p"), &edit).is_err());
+        let edit = ask(json!({ "kind": "edit", "locations": [{ "path": "/p/gen/a" }] }));
+        assert!(check("a", &agent, &own, Path::new("/p"), &edit).is_err());
+        let publish = run("cd x && cargo publish");
+        assert!(check("a", &agent, &own, Path::new("/p"), &publish).is_err());
     }
 
     #[test]
@@ -338,7 +354,7 @@ mod tests {
                 .unwrap();
         let may = |kind: &str, command: Value| {
             let call = json!({ "kind": kind, "rawInput": { "command": command } });
-            check("a", &agent, &own, &ask(call)).is_ok()
+            check("a", &agent, &own, Path::new("/p"), &ask(call)).is_ok()
         };
         for kind in ["execute", "search"] {
             assert!(may(kind, json!(["bash", "-lc", "git status"])));
@@ -348,6 +364,6 @@ mod tests {
             assert!(!may(kind, json!({ "line": "git push" })), "not readable");
         }
         let unnamed = ask(json!({ "kind": "execute" }));
-        assert!(check("a", &agent, &own, &unnamed).is_err());
+        assert!(check("a", &agent, &own, Path::new("/p"), &unnamed).is_err());
     }
 }

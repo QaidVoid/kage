@@ -22,7 +22,7 @@
 
 use std::time::{Duration, Instant};
 
-use kage_core::permissions::commands;
+use kage_core::permissions::RuleSet;
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision, PermissionGrant,
 };
@@ -98,8 +98,8 @@ enum Field {
     Words,
     /// The command to run instead.
     Command,
-    /// The command rules to save.
-    Rules,
+    /// The rules to save, of this kind.
+    Rules(RuleSet),
 }
 
 /// What a key did to the panel.
@@ -340,8 +340,8 @@ impl ApprovalPanel {
                     PermissionDecision::AllowEdited(text)
                 }
             }
-            Field::Rules => match commands::parse_allowed(&text) {
-                Ok(rules) => PermissionDecision::AllowCommands(rules),
+            Field::Rules(set) => match set.parse_allowed(&text) {
+                Ok(rules) => PermissionDecision::AllowRules(rules),
                 Err(why) => {
                     self.error = Some(why);
                     return ApprovalOutcome::Stay;
@@ -357,7 +357,7 @@ impl ApprovalPanel {
             match what {
                 Field::Words => &["enter to send", "esc to go back"],
                 Field::Command => &["enter to run it", "esc to go back"],
-                Field::Rules => &["enter to save and run", "esc to go back"],
+                Field::Rules(_) => &["enter to save and run", "esc to go back"],
             }
         } else if let Some(flow) = &self.flow {
             &[flow.hint()]
@@ -453,9 +453,9 @@ impl ApprovalPanel {
             Choice::Yes => ApprovalOutcome::Decide(PermissionDecision::AllowOnce),
             Choice::Session => ApprovalOutcome::Decide(PermissionDecision::AllowSession),
             Choice::Always => match &self.grant {
-                PermissionGrant::Commands(rules) => {
-                    let rules = commands::joined(rules);
-                    self.open_field(Field::Rules, &rules)
+                PermissionGrant::Rules { set, rules } => {
+                    let (set, rules) = (*set, RuleSet::joined(rules));
+                    self.open_field(Field::Rules(set), &rules)
                 }
                 _ => ApprovalOutcome::Decide(PermissionDecision::AllowAlways),
             },
@@ -745,9 +745,8 @@ impl ApprovalPanel {
             Choice::Yes => "Yes".to_owned(),
             Choice::Session => format!("Yes, and allow {scope} for the rest of this session"),
             Choice::Always => match &self.grant {
-                PermissionGrant::Commands(rules) => {
-                    let rules: Vec<_> = rules.iter().map(|rule| format!("`{rule}`")).collect();
-                    format!("Yes, and always allow {}", rules.join(" and "))
+                PermissionGrant::Rules { set, rules } => {
+                    format!("Yes, and always allow {}", set.describe(rules))
                 }
                 _ => format!("Yes, and always allow {scope}"),
             },
@@ -779,12 +778,10 @@ impl ApprovalPanel {
             Field::Command => {
                 "Change the command. Press enter to run it, or esc to go back.".to_owned()
             }
-            Field::Rules => {
-                "Commands that start with these words always run, whatever follows them. \
-                             Separate rules with a semicolon. Press enter to save and run, or esc \
-                             to go back."
-                    .to_owned()
-            }
+            Field::Rules(set) => format!(
+                "{} Press enter to save and run, or esc to go back.",
+                set.help()
+            ),
         }
     }
 }
@@ -905,7 +902,10 @@ mod tests {
     fn shell_shows_the_command_and_its_options() {
         let at = Instant::now();
         let panel = ApprovalPanel::new("shell", &json!({"command": "cargo test"}), None, at)
-            .with_grant(&PermissionGrant::Commands(vec!["cargo test".to_owned()]));
+            .with_grant(&PermissionGrant::Rules {
+                set: RuleSet::Commands,
+                rules: vec!["cargo test".to_owned()],
+            });
         let rows = rows(&panel, 80, 0);
         assert!(rows[0].contains("Run this command?"), "{rows:#?}");
         assert_eq!(rows[1], "  $ cargo test");
@@ -1188,7 +1188,10 @@ mod tests {
     fn always_shows_the_rules_to_save_and_refuses_one_for_an_interpreter() {
         let (panel, now) = opened();
         let rules = vec!["cargo test".to_owned(), "tail -5".to_owned()];
-        let mut panel = panel.with_grant(&PermissionGrant::Commands(rules));
+        let mut panel = panel.with_grant(&PermissionGrant::Rules {
+            set: RuleSet::Commands,
+            rules,
+        });
         panel.handle_key_at(key(KeyCode::Char('a')), now);
         let text = rows(&panel, 100, 0).join("\n");
         assert!(
@@ -1211,7 +1214,7 @@ mod tests {
         }
         assert_eq!(
             panel.handle_key_at(key(KeyCode::Enter), now),
-            ApprovalOutcome::Decide(PermissionDecision::AllowCommands(vec![
+            ApprovalOutcome::Decide(PermissionDecision::AllowRules(vec![
                 "cargo test".to_owned()
             ]))
         );

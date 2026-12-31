@@ -38,7 +38,7 @@ use crossbeam_channel::{Receiver, select_biased};
 use kage_core::config::Config;
 use kage_core::event::denied_with;
 use kage_core::options::OptionValue;
-use kage_core::permissions::{PermissionAction, PermissionMode, PermissionsConfig, commands};
+use kage_core::permissions::{PermissionAction, PermissionMode, PermissionsConfig, RuleSet};
 use kage_core::protocol::{
     ASK_USER_QUESTION_TOOL, EXIT_PLAN_TOOL, PermissionDecision, PermissionGrant,
 };
@@ -149,9 +149,11 @@ pub(crate) struct PermissionGate {
     /// write time; tests point it at a tempdir.
     config_path: Option<PathBuf>,
     sink: SharedHostLog,
-    /// The working directory of the run, set by the engine, so a write
-    /// outside it asks. `None` (and a confined session) skips the check.
-    workdir: Option<PathBuf>,
+    /// The working directory of the run, which the engine sets. Rules for
+    /// files start from it, and a write outside it asks.
+    workdir: PathBuf,
+    /// Whether the tools keep to `workdir`, so that no write leaves it.
+    confined: bool,
 }
 
 impl Clone for PermissionGate {
@@ -171,6 +173,7 @@ impl Clone for PermissionGate {
             config_path: self.config_path.clone(),
             sink: Arc::clone(&self.sink),
             workdir: self.workdir.clone(),
+            confined: self.confined,
         }
     }
 }
@@ -196,7 +199,8 @@ impl PermissionGate {
             risks: Arc::new(Mutex::new(BTreeMap::new())),
             config_path: None,
             sink: default_host_log(),
-            workdir: None,
+            workdir: PathBuf::from("."),
+            confined: true,
         }
     }
 
@@ -208,11 +212,12 @@ impl PermissionGate {
         self
     }
 
-    /// Ask before a `write` or `edit` outside `workdir`. `None` skips
-    /// the check, for a session confined to its workdir.
+    /// Judge the files of a run that works in `workdir`, and ask before a
+    /// `write` or `edit` outside it unless the run is `confined` to it.
     #[must_use]
-    pub(crate) fn with_workdir(mut self, workdir: Option<PathBuf>) -> Self {
+    pub(crate) fn with_workdir(mut self, workdir: PathBuf, confined: bool) -> Self {
         self.workdir = workdir;
+        self.confined = confined;
         self
     }
 
@@ -433,9 +438,11 @@ impl PermissionGate {
                 Ok(PermissionDecision::AllowEdited(command)) => {
                     self.use_command(tool, &command, input)
                 }
-                Ok(PermissionDecision::AllowCommands(rules)) => {
-                    if grants {
-                        persist(tool, &PermissionGrant::Commands(rules));
+                Ok(PermissionDecision::AllowRules(rules)) => {
+                    if let PermissionGrant::Rules { set, .. } = grant
+                        && grants
+                    {
+                        persist(tool, &PermissionGrant::Rules { set, rules });
                     }
                     None
                 }
@@ -498,11 +505,10 @@ impl PermissionGate {
         if let Rule::Mcp(server) = rule {
             return format!("permissions.mcp {server}");
         }
-        let subject = PermissionsConfig::subject_for_tool(tool, input);
-        if lock(&self.rules).command_action(tool, &subject) == Some(PermissionAction::Deny) {
-            "permissions.commands".to_owned()
-        } else {
-            format!("permissions.tools.{tool}")
+        let listed = lock(&self.rules).listed_action(&self.workdir, tool, input);
+        match listed {
+            Some((PermissionAction::Deny, set)) => format!("permissions.{}", set.key()),
+            _ => format!("permissions.tools.{tool}"),
         }
     }
 
@@ -517,10 +523,6 @@ impl PermissionGate {
                     &format!("plan mode asks before this call, and {why}; leave plan mode first"),
                 );
             }
-            (Rule::Outside, _) => format!(
-                "it is outside the working directory; add the directory to \
-                 `permissions.extra_dirs` or set {allow_tool}"
-            ),
             (_, PermissionGrant::Server(server)) => format!(
                 "allow the server with `permissions.mcp.{server} = \"allow\"` or the tool \
                  with {allow_tool}"
@@ -528,12 +530,16 @@ impl PermissionGate {
             (Rule::Mcp(_), PermissionGrant::Tool) => {
                 "allow every server with `permissions.mcp.\"*\" = \"allow\"`".to_owned()
             }
-            (_, PermissionGrant::Commands(rules)) => {
+            (_, PermissionGrant::Rules { set, rules }) => {
                 let rules: Vec<_> = rules
                     .iter()
-                    .map(|rule| format!("`permissions.commands.{rule:?} = \"allow\"`"))
+                    .map(|rule| format!("`permissions.{}.{rule:?} = \"allow\"`", set.key()))
                     .collect();
-                format!("allow it with {}", rules.join(" and "))
+                let outside = match rule {
+                    Rule::Outside => "it is outside the working directory; ",
+                    _ => "",
+                };
+                format!("{outside}allow it with {}", rules.join(" and "))
             }
             _ => format!("allow it with {allow_tool}"),
         };
@@ -564,7 +570,7 @@ impl PermissionGate {
         input: &serde_json::Value,
     ) -> Option<(PermissionAction, Rule)> {
         let rules = lock(&self.rules);
-        let tool = rules.check_input(name, input);
+        let tool = rules.check_input(&self.workdir, name, input);
         if name == kage_mcp::RESOURCE_TOOL {
             let server = Self::resource_server(input);
             return Self::resource_verdict(tool, rules.mcp_action(&server), server);
@@ -577,14 +583,17 @@ impl PermissionGate {
         Some((action, Rule::Mcp(server.to_owned())))
     }
 
-    /// Whether the call writes outside the working directory and no
-    /// written default allows that.
+    /// Whether the call writes outside the working directory and no rule
+    /// for the file or written default allows that.
     fn strays(&self, name: &str, input: &serde_json::Value) -> bool {
-        let Some(workdir) = self.workdir.as_deref() else {
-            return false;
-        };
         let rules = lock(&self.rules);
-        !rules.allows_by_default(name) && writes_outside(workdir, &rules.extra_roots(), name, input)
+        !self.confined
+            && !rules.allows_by_default(name)
+            && writes_outside(&self.workdir, &rules.extra_roots(), name, input)
+            && !matches!(
+                rules.listed_action(&self.workdir, name, input),
+                Some((PermissionAction::Allow, _))
+            )
     }
 
     /// Why a call that no rule denies has to ask, or `None` when it runs.
@@ -635,18 +644,16 @@ impl PermissionGate {
     /// The scope an allow answer covers, as the rule that asked names
     /// it. The same value labels the prompt and records the answer.
     ///
-    /// A `shell` call saves rules for its commands, never for every
-    /// command, and none when a rule asks for one of them or cannot cover
-    /// them.
+    /// A call of a tool that [`RuleSet`] covers saves rules for the
+    /// commands, the folder or the site it works on, never for the whole
+    /// tool, and none when a rule asks about them or cannot cover them.
     fn grant_scope(&self, tool: &str, input: &serde_json::Value, rule: &Rule) -> PermissionGrant {
-        if tool == "shell" {
-            let subject = PermissionsConfig::subject_for_tool(tool, input);
-            let rules = lock(&self.rules);
-            return match rules.command_action(tool, &subject) {
-                Some(PermissionAction::Ask) => None,
-                _ => commands::suggest(&rules.commands, &subject),
-            }
-            .map_or(PermissionGrant::Unsaved, PermissionGrant::Commands);
+        if RuleSet::of_tool(tool).is_some() {
+            return lock(&self.rules)
+                .suggest(&self.workdir, tool, input)
+                .map_or(PermissionGrant::Unsaved, |(set, rules)| {
+                    PermissionGrant::Rules { set, rules }
+                });
         }
         match self.grant_server(tool, input, rule) {
             Some(server) => PermissionGrant::Server(server),
@@ -662,7 +669,7 @@ impl PermissionGate {
             PermissionGrant::Server(server) => {
                 lock(&self.session_allowed_servers).insert(server.clone());
             }
-            PermissionGrant::Tool | PermissionGrant::Commands(_) | PermissionGrant::Unsaved => {
+            PermissionGrant::Tool | PermissionGrant::Rules { .. } | PermissionGrant::Unsaved => {
                 lock(&self.session_allowed).insert(tool.to_owned());
             }
         }
@@ -709,16 +716,15 @@ impl PermissionGate {
                     .insert(server.clone(), PermissionAction::Allow);
                 save_mcp_allow_always(&path, server)
             }
-            PermissionGrant::Commands(rules) => {
-                let allowed =
-                    |rule: &&String| commands::check(rule, PermissionAction::Allow).is_ok();
+            PermissionGrant::Rules { set, rules } => {
+                let allowed = |rule: &&String| set.check(rule, PermissionAction::Allow).is_ok();
                 let rules: Vec<&String> = rules.iter().filter(allowed).collect();
-                lock(&self.rules).commands.extend(
+                lock(&self.rules).rules_mut(*set).extend(
                     rules
                         .iter()
                         .map(|rule| ((*rule).clone(), PermissionAction::Allow)),
                 );
-                save_allowed_commands(&path, &rules)
+                save_allowed_rules(&path, *set, &rules)
             }
             PermissionGrant::Tool => {
                 lock(&self.rules)
@@ -752,18 +758,18 @@ fn save_allow_always(path: &Path, tool: &str) -> Result<(), String> {
     .map_err(|e| format!("save: {e}"))
 }
 
-/// Save `permissions.commands.<rule> = "allow"` for each of `rules`, for
+/// Save `permissions.<set>.<rule> = "allow"` for each of `rules`, for
 /// the user whose settings file is at `path`.
 ///
 /// # Errors
 ///
 /// A string describing the save failure, for the caller's warning.
-fn save_allowed_commands(path: &Path, rules: &[&String]) -> Result<(), String> {
+fn save_allowed_rules(path: &Path, set: RuleSet, rules: &[&String]) -> Result<(), String> {
     let edits: Vec<_> = rules
         .iter()
         .map(|rule| {
             (
-                vec!["permissions", "commands", rule.as_str()],
+                vec!["permissions", set.key(), rule.as_str()],
                 OptionValue::Str("allow".to_owned()),
             )
         })
@@ -794,6 +800,10 @@ fn save_mcp_allow_always(path: &Path, server: &str) -> Result<(), String> {
 }
 
 impl Hooks for PermissionGate {
+    fn read_rules(&self) -> BTreeMap<String, PermissionAction> {
+        lock(&self.rules).read.clone()
+    }
+
     fn before_tool_call(
         &mut self,
         id: &ToolCallId,
@@ -1007,7 +1017,7 @@ mod tests {
 
     /// A gate over the tools of [`risks`] for a session in `workdir`.
     fn working_in(rules: PermissionsConfig, workdir: &Path) -> PermissionGate {
-        let gate = PermissionGate::new(rules).with_workdir(Some(workdir.to_owned()));
+        let gate = PermissionGate::new(rules).with_workdir(workdir.to_owned(), false);
         gate.set_risks(risks());
         gate
     }
@@ -1016,6 +1026,7 @@ mod tests {
     fn risks() -> BTreeMap<String, Risk> {
         BTreeMap::from([
             ("read".to_owned(), Risk::Read),
+            ("grep".to_owned(), Risk::Read),
             ("web_fetch".to_owned(), Risk::Network),
             ("write".to_owned(), Risk::Write),
             ("edit".to_owned(), Risk::Write),
@@ -1561,7 +1572,11 @@ mod tests {
             );
         } else {
             assert_eq!(
-                lock(&gate.rules).check("shell", "ls"),
+                lock(&gate.rules).check_input(
+                    std::path::Path::new("."),
+                    "shell",
+                    &serde_json::json!({"command": "ls"})
+                ),
                 Some(PermissionAction::Allow)
             );
         }
@@ -1665,10 +1680,21 @@ mod tests {
         let saved = Config::load(&path).unwrap().permissions;
         for rules in [&*lock(&gate2.rules), &saved] {
             assert_eq!(
-                rules.check("shell", "ls src"),
+                rules.check_input(
+                    std::path::Path::new("."),
+                    "shell",
+                    &serde_json::json!({"command": "ls src"})
+                ),
                 Some(PermissionAction::Allow)
             );
-            assert_ne!(rules.check("shell", "rm x"), Some(PermissionAction::Allow));
+            assert_ne!(
+                rules.check_input(
+                    std::path::Path::new("."),
+                    "shell",
+                    &serde_json::json!({"command": "rm x"})
+                ),
+                Some(PermissionAction::Allow)
+            );
         }
     }
 
@@ -1713,6 +1739,106 @@ mod tests {
         assert!(edited("  ").0.is_some());
     }
 
+    /// Rules from the JSON form of `permissions`.
+    fn rules_of(json: serde_json::Value) -> PermissionsConfig {
+        let rules: PermissionsConfig = serde_json::from_value(json).unwrap();
+        rules.validate().unwrap();
+        rules
+    }
+
+    #[test]
+    fn rules_for_files_and_sites_decide_whatever_the_mode_says() {
+        let workdir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let away = outside.path().join("a").display().to_string();
+        let mut gate = working_in(
+            rules_of(serde_json::json!({
+                "edit": { "gen": "deny", "Cargo.lock": "ask", (outside.path().to_str().unwrap()): "allow" },
+                "read": { "secrets": "deny" },
+                "hosts": { "docs.rs": "allow", "evil.net": "deny" },
+                "tools": { "web_fetch": { "default": "ask" } },
+            })),
+            workdir.path(),
+        );
+        let id = ToolCallId::new("call");
+        let mut refused = |tool: &str, key: &str, value: &str| {
+            gate.before_tool_call(&id, tool, &mut serde_json::json!({ key: value }))
+                .map(|output| output.text)
+        };
+        for (tool, key, value) in [
+            ("edit", "path", "src/a.rs"),
+            ("edit", "path", away.as_str()),
+            ("read", "path", "gen/a.rs"),
+            ("grep", "pattern", "secrets"),
+            ("web_fetch", "url", "https://docs.rs/serde"),
+        ] {
+            assert_eq!(refused(tool, key, value), None, "{tool} {value}");
+        }
+        for (tool, key, value, by) in [
+            ("write", "path", "gen/a.rs", "denied by permissions.edit"),
+            ("edit", "path", "Cargo.lock", "needs approval"),
+            ("read", "path", "secrets/a", "denied by permissions.read"),
+            ("edit", "path", "secrets/a", "denied by permissions.read"),
+            ("ls", "path", "src/../secrets", "denied by permissions.read"),
+            (
+                "web_fetch",
+                "url",
+                "https://evil.net/a",
+                "denied by permissions.hosts",
+            ),
+            (
+                "web_fetch",
+                "url",
+                "https://example.com",
+                "permissions.hosts.\"example.com\"",
+            ),
+        ] {
+            let text = refused(tool, key, value).unwrap_or_default();
+            assert!(text.contains(by), "{tool} {value}: {text}");
+        }
+    }
+
+    #[test]
+    fn always_allowing_an_edit_saves_its_folder_and_nothing_else() {
+        let workdir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let path = config.path().join("kage.config.stav");
+        let gate = working_in(PermissionsConfig::default(), workdir.path())
+            .with_persist_path(path.clone());
+        let at = |dir: &tempfile::TempDir, name: &str| {
+            let file = dir.path().canonicalize().unwrap().join("notes").join(name);
+            serde_json::json!({ "path": file, "content": "x" })
+        };
+        let (ask_tx, ask_rx) = channel_asker();
+        let handle = std::thread::spawn({
+            let mut gate = gate.clone().with_asker(ask_tx);
+            let mut input = at(&outside, "a.md");
+            move || gate.before_tool_call(&ToolCallId::new("call"), "write", &mut input)
+        });
+        let ask = ask_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let PermissionGrant::Rules { set, rules } = ask.grant else {
+            panic!("no rule was suggested: {:?}", ask.grant);
+        };
+        assert_eq!(set, RuleSet::Edit);
+        ask.reply
+            .send(PermissionDecision::AllowRules(rules))
+            .unwrap();
+        assert!(handle.join().unwrap().is_none());
+
+        let saved = Config::load(&path).unwrap().permissions;
+        assert!(saved.tools.is_empty());
+        let mut reopened = working_in(saved, workdir.path());
+        let mut runs = |tool: &str, mut input: serde_json::Value| {
+            let id = ToolCallId::new("next");
+            reopened.before_tool_call(&id, tool, &mut input).is_none()
+        };
+        assert!(runs("write", at(&outside, "b.md")));
+        assert!(runs("edit", at(&outside, "a.md")));
+        assert!(!runs("write", at(&elsewhere, "a.md")));
+    }
+
     #[test]
     fn a_denial_gives_the_model_what_the_user_said() {
         let gate = PermissionGate::new(rules_for(PermissionAction::Ask));
@@ -1731,7 +1857,7 @@ mod tests {
         let gate =
             PermissionGate::new(PermissionsConfig::default()).with_persist_path(path.clone());
         let rules = vec!["cargo test".to_owned(), "sh -c".to_owned()];
-        let decision = PermissionDecision::AllowCommands(rules);
+        let decision = PermissionDecision::AllowRules(rules);
         assert_eq!(shell_answered(&gate, "cargo test -q", decision).0, None);
 
         let saved = Config::load(&path).unwrap().permissions.commands;
@@ -1784,7 +1910,11 @@ mod tests {
             .is_none()
         );
         assert_eq!(
-            lock(&gate.rules).check("shell", "ls"),
+            lock(&gate.rules).check_input(
+                std::path::Path::new("."),
+                "shell",
+                &serde_json::json!({"command": "ls"})
+            ),
             Some(PermissionAction::Ask)
         );
         assert!(!path.exists());
@@ -1808,7 +1938,11 @@ mod tests {
         );
         let saved = Config::load(&path).unwrap();
         assert_eq!(
-            saved.permissions.check("shell", "ls"),
+            saved.permissions.check_input(
+                std::path::Path::new("."),
+                "shell",
+                &serde_json::json!({"command": "ls"})
+            ),
             Some(PermissionAction::Allow)
         );
     }
@@ -1847,11 +1981,10 @@ mod tests {
                 )
                 .is_none()
         );
-        let saved = Config::load(&path).unwrap();
-        assert_eq!(
-            saved.permissions.check("edit", "anything"),
-            Some(PermissionAction::Allow)
-        );
+        let saved = Config::load(&path).unwrap().permissions;
+        let says = |file: &str| saved.check_input(Path::new("."), "edit", &edit(file));
+        assert_eq!(says("src/new/a.rs"), Some(PermissionAction::Allow));
+        assert_eq!(says("other/a.rs"), None, "only the folder was allowed");
     }
 
     #[test]
@@ -2465,7 +2598,11 @@ mod tests {
         assert!(handle.join().unwrap());
         let saved = Config::load(&path).unwrap();
         assert_eq!(
-            saved.permissions.check("github__create_issue", "{}"),
+            saved.permissions.check_input(
+                Path::new("."),
+                "github__create_issue",
+                &serde_json::json!({})
+            ),
             Some(PermissionAction::Allow)
         );
         let mut reopened = github_gate(saved.permissions);

@@ -188,7 +188,7 @@ fn join_dotted(prefix: &[String]) -> String {
 fn child_kind(kind: &str, key: &str) -> Option<&'static str> {
     match (kind, key) {
         ("permissions", "tools") => Some("rules"),
-        ("permissions", "mcp" | "commands")
+        ("permissions", "mcp" | "commands" | "edit" | "read" | "hosts")
         | ("keybindings", "bindings")
         | ("tools", "rename")
         | ("models", "instructions")
@@ -299,7 +299,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         ("rules", _) => table("rule", value),
         ("agent", "permissions") => table("agent_rules", value),
         ("agent_rules", _) => table("agent_rule", value),
-        ("permissions", "mcp" | "commands")
+        ("permissions", "mcp" | "commands" | "edit" | "read" | "hosts")
         | ("keybindings", "bindings")
         | ("tools", "rename")
         | ("models", "instructions")

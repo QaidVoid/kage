@@ -69,7 +69,8 @@ impl WebFetchTool {
             description: format!(
                 "Fetch an HTTP(S) URL and return its body as readable text. HTML is \
                  stripped to plain text. Refuses to fetch private, loopback, or \
-                 link-local addresses. Body is capped at {} by default, {} at \
+                 link-local addresses. A redirect to another site is reported, not \
+                 followed. Body is capped at {} by default, {} at \
                  most.",
                 super::human_bytes(max_bytes),
                 super::human_bytes(max_bytes_limit)
@@ -194,7 +195,7 @@ fn fetch(
     if cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
-    let response = ssrf::get(
+    let (response, moved) = ssrf::get_on_host(
         agent,
         proxy,
         parsed,
@@ -218,6 +219,21 @@ fn fetch(
     })?;
 
     let status = response.status().as_u16();
+    if let Some(moved) = moved {
+        return Ok(ToolOutput {
+            is_error: false,
+            text: format!(
+                "{parsed} redirects to another site: {moved}\nFetch that address to read the page."
+            ),
+            structured: Some(serde_json::json!({
+                "url": parsed.as_str(),
+                "status": status,
+                "redirect": moved.as_str(),
+            })),
+            terminate: false,
+            media: Vec::new(),
+        });
+    }
     let content_type = response
         .headers()
         .get("content-type")
@@ -472,18 +488,26 @@ mod tests {
 
     #[test]
     fn refuses_redirects_to_non_routable_addresses() {
-        let addr = serve(|port, path| match path {
-            "/metadata" => redirect("http://169.254.169.254/latest/meta-data/"),
-            "/loopback" => redirect(&format!("http://127.0.0.1:{}/", port ^ 1)),
-            _ => redirect("http://[::1]/"),
-        });
-        for path in ["/metadata", "/loopback", "/v6"] {
-            let err = fetch_from(addr, path, Duration::from_secs(5)).unwrap_err();
-            let ToolError::InvalidInput(msg) = &err else {
-                panic!("{path}: {err:?}");
-            };
-            assert!(msg.contains("non-routable address"), "{path}: {msg}");
-        }
+        let addr = serve(|port, _| redirect(&format!("http://127.0.0.1:{}/", port ^ 1)));
+        let err = fetch_from(addr, "/", Duration::from_secs(5)).unwrap_err();
+        let ToolError::InvalidInput(msg) = &err else {
+            panic!("{err:?}");
+        };
+        assert!(msg.contains("non-routable address"), "{msg}");
+    }
+
+    #[test]
+    fn a_redirect_to_another_site_is_reported_and_not_followed() {
+        let addr = serve(|port, _| redirect(&format!("http://localhost:{port}/secret")));
+        let out = fetch_from(addr, "/", Duration::from_secs(5)).unwrap();
+        assert!(!out.is_error);
+        assert!(
+            out.text
+                .contains(&format!("http://localhost:{}/secret", addr.port())),
+            "{}",
+            out.text
+        );
+        assert_eq!(out.structured.unwrap()["status"], 302);
     }
 
     #[test]

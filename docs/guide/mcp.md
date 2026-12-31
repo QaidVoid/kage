@@ -488,7 +488,7 @@ working directory. A project's rules count only when the project is
 trusted. A `deny` verdict refuses the call, and so does
 `ask`, because there is no one to ask. A `write` or `edit` outside the
 working directory, which asks in a session, is refused too, unless a
-`permissions.tools.<name>` entry allows it.
+rule in `permissions.edit` or a `permissions.tools.<name>` entry allows it.
 
 Point any MCP client's server command at `kage mcp serve`. Tool
 failures and refusals come back as a normal result with

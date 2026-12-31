@@ -22,7 +22,7 @@ use kage_client::{
     PermissionAsk, PermissionDecision, RequestId, SUBJECT_KEYS, Session, Subagent, ToolCallItem,
     TranscriptItem,
 };
-use kage_core::permissions::commands;
+use kage_core::permissions::RuleSet;
 use serde_json::Value;
 use smudge::core::style::Edges;
 use smudge::core::window::Cursor;
@@ -226,8 +226,8 @@ pub struct DetailState {
 pub enum ApprovalField {
     /// The command to run instead.
     Command,
-    /// The command rules to save.
-    Rules,
+    /// The rules to save, of this kind.
+    Rules(RuleSet),
 }
 
 /// The workbench signals that show one subagent's transcript.
@@ -1336,9 +1336,12 @@ impl OpenAsk {
             .get(index)
             .filter(|option| option.option_id == "allow_always")
             .and(self.ask.approval())
-            .and_then(|approval| approval.commands.as_deref());
-        if let Some(rules) = rules {
-            self.open_field(ApprovalField::Rules, &commands::joined(rules));
+            .and_then(|approval| {
+                let set = RuleSet::from_key(approval.table.as_deref()?)?;
+                Some((set, approval.rules.as_deref()?))
+            });
+        if let Some((set, rules)) = rules {
+            self.open_field(ApprovalField::Rules(set), &RuleSet::joined(rules));
         } else if let Some(decision) = choice_decision(&self.ask, index) {
             self.reply(decision);
         }
@@ -1387,11 +1390,11 @@ impl OpenAsk {
                     },
                 )
             }
-            ApprovalField::Rules => match commands::parse_allowed(&text) {
+            ApprovalField::Rules(set) => match set.parse_allowed(&text) {
                 Ok(rules) => (
                     "allow_always",
                     ApprovalMeta {
-                        commands: Some(rules),
+                        rules: Some(rules),
                         ..ApprovalMeta::default()
                     },
                 ),
@@ -1531,15 +1534,9 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
 /// The field an approval's option opened: the command to run instead, or
 /// the rules to save. Enter sends it and Shift with Enter starts a line.
 fn approval_field(open: &OpenAsk) -> AnyElement {
-    let rules = open.view.approval_field.get() == Some(ApprovalField::Rules);
-    let (help, send) = if rules {
-        (
-            "Commands that start with these words always run, whatever follows them. \
-             Separate rules with a semicolon.",
-            "Save and run",
-        )
-    } else {
-        ("Change the command before it runs.", "Run it")
+    let (help, send) = match open.view.approval_field.get() {
+        Some(ApprovalField::Rules(set)) => (set.help(), "Save and run"),
+        _ => ("Change the command before it runs.", "Run it"),
     };
     let typing = open.view.typing.clone();
     let entered = open.clone();

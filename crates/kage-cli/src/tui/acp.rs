@@ -47,7 +47,7 @@ use kage_client::wire::{
 use kage_client::{Change, DialogAsk, Frame, PermissionDecision, RequestId, RpcError};
 use kage_core::keymap::{Keymap, MappingData};
 use kage_core::options::{OptionSource, OptionValue, option_from_json};
-use kage_core::permissions::PermissionMode;
+use kage_core::permissions::{PermissionMode, RuleSet};
 use kage_core::protocol::{
     Delivery, Envelope, HostEvent, ImageAction, NoticeLevel, PermissionGrant, Question,
     QuestionOption, RunOutcome, SessionId, SessionState, SwarmMember,
@@ -367,18 +367,18 @@ fn child_events(items: &[kage_client::TranscriptItem], track: &mut ChildTrack) -
 /// What an allow answer to `ask` covers. An agent other than kage saves
 /// no rules.
 fn grant_of(ask: &kage_client::PermissionAsk) -> PermissionGrant {
-    match ask.approval() {
-        None => PermissionGrant::Unsaved,
-        Some(ApprovalMeta {
-            commands: Some(rules),
-            ..
-        }) => PermissionGrant::Commands(rules.clone()),
-        Some(ApprovalMeta {
-            server: Some(server),
-            ..
-        }) => PermissionGrant::Server(server.clone()),
-        Some(approval) if approval.editable => PermissionGrant::Unsaved,
-        Some(_) => PermissionGrant::Tool,
+    let Some(approval) = ask.approval() else {
+        return PermissionGrant::Unsaved;
+    };
+    let set = approval.table.as_deref().and_then(RuleSet::from_key);
+    match (set, &approval.rules, &approval.server) {
+        (Some(set), Some(rules), _) => PermissionGrant::Rules {
+            set,
+            rules: rules.clone(),
+        },
+        (.., Some(server)) => PermissionGrant::Server(server.clone()),
+        _ if approval.unsaved => PermissionGrant::Unsaved,
+        _ => PermissionGrant::Tool,
     }
 }
 
@@ -4029,11 +4029,11 @@ impl Pump {
                     },
                 }
             }
-            kage_tui::PermissionDecision::AllowCommands(rules) if ours => {
+            kage_tui::PermissionDecision::AllowRules(rules) if ours => {
                 PermissionDecision::Approval {
                     option_id: "allow_always".to_owned(),
                     approval: ApprovalMeta {
-                        commands: Some(rules),
+                        rules: Some(rules),
                         ..ApprovalMeta::default()
                     },
                 }
@@ -4052,7 +4052,7 @@ impl Pump {
                 PermissionDecision::Reject
             }
             kage_tui::PermissionDecision::AllowEdited(_)
-            | kage_tui::PermissionDecision::AllowCommands(_)
+            | kage_tui::PermissionDecision::AllowRules(_)
             | kage_tui::PermissionDecision::Deny => PermissionDecision::Reject,
         };
         self.store

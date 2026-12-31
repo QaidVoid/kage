@@ -634,6 +634,7 @@ impl Provider for AcpProvider {
             .take()
             .ok_or_else(|| ProviderError::Transport("acp: no child stdout".to_owned()))?;
         let stderr = child.stderr.take().map(StderrTail::capture);
+        let workdir = cwd.clone();
         let cwd = cwd.display().to_string();
 
         let is_session_turn = req.session.is_some();
@@ -641,7 +642,7 @@ impl Provider for AcpProvider {
         let own = Arc::clone(&self.permissions);
         let resolver: PermissionResolver =
             Arc::new(
-                move |req| match crate::policy::check(&name, &rules, &own, req) {
+                move |req| match crate::policy::check(&name, &rules, &own, &workdir, req) {
                     Ok(()) => PermissionDecision::Allow,
                     Err(why) => PermissionDecision::Deny(Some(why)),
                 },

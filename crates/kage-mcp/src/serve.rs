@@ -19,7 +19,7 @@
 //! is reported as a JSON-RPC internal error; otherwise only a genuinely
 //! unknown JSON-RPC method gets one.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -27,6 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kage_core::CancelFlag;
+use kage_core::permissions::PermissionAction;
 use kage_core::secrets::redact;
 use kage_jsonrpc::{Inbound, Peer, RpcError, connect};
 use kage_tools::ToolRegistry;
@@ -64,7 +65,8 @@ enum Prepared {
 /// Run the MCP server loop until the client closes the connection.
 ///
 /// `workdir` scopes filesystem tools; the binary passes the process
-/// working directory. `gate` is consulted before every call.
+/// working directory. `gate` is consulted before every call, and searches
+/// leave out the files `read_rules`, the user's `permissions.read`, protect.
 ///
 /// # Errors
 ///
@@ -74,6 +76,7 @@ pub fn serve<R, W>(
     registry: &ToolRegistry,
     workdir: &Path,
     gate: ServeGate<'_>,
+    read_rules: &BTreeMap<String, PermissionAction>,
     reader: R,
     writer: W,
 ) -> std::io::Result<()>
@@ -104,7 +107,7 @@ where
         match msg {
             Inbound::Request { id, method, params } => {
                 if method == "tools/call" {
-                    match prepare_call(registry, workdir, gate, &params) {
+                    match prepare_call(registry, workdir, gate, read_rules, &params) {
                         Prepared::Now(response) => {
                             if peer.respond(&id, Ok(response)).is_err() {
                                 break;
@@ -230,6 +233,7 @@ fn prepare_call(
     registry: &ToolRegistry,
     workdir: &Path,
     gate: ServeGate<'_>,
+    read_rules: &BTreeMap<String, PermissionAction>,
     params: &serde_json::Value,
 ) -> Prepared {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -250,10 +254,13 @@ fn prepare_call(
     let cancel = Arc::new(CancelFlag::new());
     let worker_cancel = Arc::clone(&cancel);
     let workdir = workdir.to_path_buf();
+    let read_rules = read_rules.clone();
     let worker = match thread::Builder::new()
         .name("kage-mcp-tool".to_owned())
-        .spawn(move || run_tool(tool.as_ref(), &workdir, arguments, &worker_cancel))
-    {
+        .spawn(move || {
+            let cx = ToolContext::new(&workdir, &worker_cancel).with_read_rules(&read_rules);
+            run_tool(tool.as_ref(), &cx, arguments)
+        }) {
         Ok(worker) => worker,
         Err(err) => {
             return Prepared::Now(error_result(format!("cannot start the tool call: {err}")));
@@ -265,12 +272,10 @@ fn prepare_call(
 /// Run one tool call to completion, as an MCP `tools/call` result.
 fn run_tool(
     tool: &dyn Tool,
-    workdir: &Path,
+    cx: &ToolContext<'_>,
     arguments: serde_json::Value,
-    cancel: &CancelFlag,
 ) -> serde_json::Value {
-    let cx = ToolContext::new(workdir, cancel);
-    match tool.execute(arguments, &cx) {
+    match tool.execute(arguments, cx) {
         Ok(out) => serde_json::json!({
             "content": [{ "type": "text", "text": redact(out.text) }],
             "isError": out.is_error,
@@ -396,7 +401,15 @@ mod tests {
             let gate = |_: &str, input: &serde_json::Value| {
                 (input["message"] == "forbidden").then(|| "refused by gate".to_owned())
             };
-            serve(&reg, &wd, &gate, BufReader::new(srv_r), srv_w).unwrap();
+            serve(
+                &reg,
+                &wd,
+                &gate,
+                &BTreeMap::new(),
+                BufReader::new(srv_r),
+                srv_w,
+            )
+            .unwrap();
         });
         let (peer, _in, _h) = connect(BufReader::new(cli_r), cli_w);
         peer
@@ -558,7 +571,15 @@ mod tests {
             let gate = |name: &str, _: &serde_json::Value| {
                 (name == "echo").then(|| "`echo` is denied by permissions".to_owned())
             };
-            serve(&reg, &wd, &gate, BufReader::new(srv_r), srv_w).unwrap();
+            serve(
+                &reg,
+                &wd,
+                &gate,
+                &BTreeMap::new(),
+                BufReader::new(srv_r),
+                srv_w,
+            )
+            .unwrap();
         });
         let (peer, _in, _h) = connect(BufReader::new(cli_r), cli_w);
         let refused = peer
@@ -653,7 +674,15 @@ mod tests {
             }
             let wd = std::env::temp_dir();
             let gate = |_: &str, _: &serde_json::Value| None;
-            serve(&reg, &wd, &gate, BufReader::new(srv_r), srv_w).unwrap();
+            serve(
+                &reg,
+                &wd,
+                &gate,
+                &BTreeMap::new(),
+                BufReader::new(srv_r),
+                srv_w,
+            )
+            .unwrap();
         });
         let (peer, _in, _h) = connect(BufReader::new(cli_r), cli_w);
         peer

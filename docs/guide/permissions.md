@@ -61,25 +61,27 @@ replacement when you use an old name.
 
 ## rules
 
-The `permissions` table says what happens to a command, one tool or one
-MCP server, whatever the mode would do:
+The `permissions` table says what kage may do, whatever the mode would
+say. Every rule is `"allow"`, `"ask"` or `"deny"`:
 
 ```stav
-permissions.commands = {
-    # "allow", "ask" or "deny" for the shell commands that start with
-    # these words. see "rules for commands" below.
-    "cargo test" = "allow"
-    "git push" = "ask"
-}
-
-permissions.tools.write = {
-    # what happens when neither the deny nor the allow list matches:
-    # "allow", "ask" or "deny". without it, the mode decides.
-    default = "ask"
-    # glob patterns. a match runs the call without asking.
-    allow = ["*\"path\":\"docs/*"]
-    # glob patterns. a match refuses the call outright.
-    deny = ["*\"path\":\"docs/reference/*"]
+permissions = {
+    # shell commands, by their first words.
+    commands = {
+        "cargo test" = "allow"
+        "git push" = "ask"
+    }
+    # files kage changes, by file or folder.
+    edit = {
+        "docs" = "allow"
+        "src/generated" = "deny"
+    }
+    # files kage reads and searches, by file or folder.
+    read."secrets" = "deny"
+    # pages kage fetches, by site.
+    hosts."docs.rs" = "allow"
+    # a whole tool.
+    tools.web_fetch.default = "ask"
 }
 
 permissions.mcp = {
@@ -89,6 +91,9 @@ permissions.mcp = {
     # "*" = "allow"
 }
 ```
+
+When several rules cover the same thing, `deny` wins over `ask`, and `ask`
+wins over `allow`.
 
 A mode treats a rule's verdict like its own: Bypass Permissions runs a
 call whose rule says `ask`, Don't Ask refuses it, and Plan asks before
@@ -124,6 +129,57 @@ such a rule. `ask` and `deny` work for every program.
 A `deny` rule guards against accidents. It is not a sandbox, since a script
 can run anything without naming it on the command line.
 
+## rules for files
+
+`permissions.edit` is about `write` and `edit`. `permissions.read` is about
+`read`, `grep`, `find` and `ls`. A rule names a file or a folder, and one
+for a folder covers everything in it:
+
+```stav
+permissions.edit = {
+    "docs" = "allow"          # a folder of the project
+    "**/*.lock" = "ask"       # these files, however deep
+    "~/notes" = "allow"       # outside the project, without asking
+}
+permissions.read = {
+    "secrets" = "deny"
+    "/srv/customers" = "deny"
+}
+```
+
+- A path starts from the project's folder, unless it is absolute or starts
+  with `~`. It cannot contain `..`. In your own config, `"docs"` means the
+  `docs` folder of whichever project you are in.
+- `*` stands for any part of a name, `**` for any number of folders, `?` for
+  one character and `[ab]` for one of these.
+- A file kage may not read cannot be changed either, and searches leave it
+  out of their results. A search also leaves out files that would ask,
+  unless you search that folder itself.
+- Symlinks are followed. A link inside an allowed folder does not allow what
+  it leads to, and a link to a denied file does not get around the rule.
+
+These rules are for the file tools. A shell command such as `cat` can still
+reach every file, so keep commands on `ask` when it matters.
+
+## rules for websites
+
+`permissions.hosts` is about `web_fetch`. A rule names a site, such as
+`"docs.rs"`, or every site below one, such as `"*.example.com"`, which does
+not cover `example.com` itself. To be asked about every other site, make
+`web_fetch` ask:
+
+```stav
+permissions.hosts = {
+    "docs.rs" = "allow"
+    "*.example.com" = "deny"
+}
+permissions.tools.web_fetch.default = "ask"
+```
+
+When a page redirects to another site, `web_fetch` does not follow it. It
+gives the model the new address, and fetching that is a call of its own, so
+the rules see it.
+
 ## how rules evaluate
 
 Tool names are literal: `shell`, `write`, `edit`, `web_fetch`,
@@ -135,9 +191,9 @@ When an entry exists, the `deny` patterns are checked first, then the
 patterns are tried in written order. When nothing matches and the entry
 has no `default`, the mode decides.
 
-For `shell`, the rules for commands are part of this order: `deny`
-patterns, commands that are denied, commands that ask, `allow` patterns,
-commands that are allowed, then `default`.
+The rules for commands, files and websites are part of this order: `deny`
+patterns, rules that deny, rules that ask, `allow` patterns, rules that
+allow, then `default`.
 
 Patterns match against the tool's command line: the `command` string
 for `shell`, or the compact JSON encoding of the whole input, with
@@ -147,9 +203,10 @@ tool that runs commands. An `allow` pattern never does, so a
 stray `command` field cannot hide what a tool really acts on. The
 globs are the standard `globset` syntax (`*`, `?`, `[...]`).
 
-An `allow` pattern for `shell` matches the whole command line as text, so
-`cargo *` also allows `cargo test; rm -rf dist`. Use `permissions.commands`
-to allow commands, since it looks at each of them.
+An `allow` pattern matches text without understanding it, so `cargo *` for
+`shell` also allows `cargo test; rm -rf dist`. Use the rules for commands,
+files and websites instead, and keep patterns for the tools of MCP servers
+and plugins.
 
 An entry with only a `deny` list leaves every other call to the mode, so
 you can block a few dangerous calls even in Bypass Permissions:
@@ -246,7 +303,7 @@ and the first lines, and any other tool shows its arguments as
 |---|---|---|
 | Yes | `y`, `1` | Run this call. The next call of the tool asks again. |
 | Yes, and allow `<tool>` for the rest of this session | `s`, `2` | Run this call and stop asking for this tool for the rest of the session. Nothing is written to disk. |
-| Yes, and always allow `<tool>` | `a`, `3` | Run this call, stop asking for this tool for the rest of the session, and save the rule described below. For a command, see [allowing a command for good](#allowing-a-command-for-good). |
+| Yes, and always allow `<tool>` | `a`, `3` | Run this call, stop asking for this tool for the rest of the session, and save the rule described below. For commands, files and pages, see [allowing something for good](#allowing-something-for-good). |
 | No | `n`, `4`, `esc` | Refuse the call. The model sees `denied by user`. |
 | No, and tell kage what to do instead | `t`, `5` | Open a field. `enter` refuses the call, and the model reads your text as the reason. `esc` goes back to the options. |
 | Edit the command first | `e`, `6` | Only for `shell`. Open the command in a field. `enter` runs it as you changed it, and `esc` goes back to the options. |
@@ -269,16 +326,25 @@ question follows. Only a rule that denies the new command still refuses
 it. The model reads both what it asked for and what ran, and the
 conversation shows the command that ran with the original below it.
 
-### allowing a command for good
+### allowing something for good
 
-For a command, the third option names the words it would allow, such as
-`Yes, and always allow` followed by `cargo test`. Picking it opens these
-rules in a field, where you can make them shorter or longer, with a
-semicolon between two rules. `enter` saves them in `permissions.commands`
-and runs the command. Other commands keep asking.
+For a command, a file or a page, the third option names what it would
+allow, not the whole tool:
 
-The option is missing when no rule can allow the command, for example when
-it writes to a file with `>`, runs `python`, or matches a rule that asks.
+| The call | What it offers to allow |
+|---|---|
+| `cargo test -p app` | commands that start with `cargo test` |
+| a change to `~/notes/todo.md` | changes to everything in `~/notes` |
+| a page of `docs.rs` | pages from `docs.rs` |
+
+Picking it opens these rules in a field, where you can make them narrower or
+wider, with a semicolon between two rules. `enter` saves them in
+`permissions.commands`, `permissions.edit`, `permissions.read` or
+`permissions.hosts` and runs the call. Everything else keeps asking.
+
+The option is missing when no rule can allow the call, for example when a
+command writes to a file with `>` or runs `python`, or when one of your own
+rules asks about it.
 
 ### what the other answers cover
 
@@ -293,14 +359,14 @@ noise an approval is meant to end. A resource call that names no
 server is not tied to a single server: its approval covers every MCP
 server, and option 3 saves `permissions.mcp."*" = "allow"`.
 
-Apart from the rules for commands, both allow scopes cover the tool (or
-server) by name, every call, for the rest of the session. `/new`, a session opened from the picker and a
+Apart from these rules, both allow scopes cover the tool (or server) by
+name, every call, for the rest of the session. `/new`, a session opened from the picker and a
 clone start without them. They are checked before the mode, so an
 approved tool stops asking in Ask First too, and switching modes keeps
 them. They never lift a refusal: Plan mode and the tool's `deny`
-patterns and denied commands in `permissions` still apply.
+patterns and rules that deny in `permissions` still apply.
 
-For every tool but `shell`, "Always allow" also saves `permissions.tools.<name>.default = "allow"`
+For any other tool, "Always allow" saves `permissions.tools.<name>.default = "allow"`
 in `~/.config/kage/kage.managed.stav`, the file kage keeps beside your
 own. After a restart the saved rule applies like any other, so the
 tool's `deny` patterns count again.
@@ -352,13 +418,12 @@ an absolute or `~` path:
   home of the user `name`, as in a shell.
 - Reading and searching outside follows your rules like any other call.
 - A `write` or `edit` outside asks first in Accept Edits, where one
-  inside runs. Bypass Permissions, an approval for the session or
-  always, or a `permissions.tools.write` or
-  `permissions.tools.edit` entry with `default = "allow"` written
-  out lets it through. An entry that leaves the default unset, such as
-  one that only adds `deny` patterns, does not, and neither do `allow`
-  patterns, since they match the whole call input and not just the
-  path. Don't Ask, print mode and `kage mcp serve` refuse it.
+  inside runs. Bypass Permissions, an approval, a rule in
+  `permissions.edit` that allows the folder, or a
+  `permissions.tools.write` or `permissions.tools.edit` entry with
+  `default = "allow"` written out lets it through. An entry that leaves
+  the default unset does not, and neither do `allow` patterns. Don't
+  Ask, print mode and `kage mcp serve` refuse it.
 - A `write` or `edit` inside a directory listed in `extra_dirs` is
   treated like one inside the working directory:
 
@@ -398,5 +463,6 @@ goes back to the mode it was in before.
 
 Broken configuration refuses to start: empty tool or server names,
 empty patterns, patterns that do not compile, a command rule that is not
-plain words or allows a program such as `sh`, or an unknown
+plain words or allows a program such as `sh`, a path with `..`, a site
+written as an address, or an unknown
 `permissions.mode` print an error and exit 1.

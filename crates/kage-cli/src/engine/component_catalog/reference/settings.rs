@@ -146,6 +146,9 @@ fn permissions(config: &PermissionsConfig) -> Record {
         tools,
         mcp,
         commands,
+        edit,
+        read,
+        hosts,
         extra_dirs,
     } = config;
     let tools = tools
@@ -154,16 +157,24 @@ fn permissions(config: &PermissionsConfig) -> Record {
     let mcp = mcp
         .iter()
         .map(|(name, action)| (name.clone(), permission_action(*action)));
-    let commands = commands
-        .iter()
-        .map(|(rule, action)| (rule.clone(), permission_action(*action)));
+    let rules = |rules: &BTreeMap<String, PermissionAction>| {
+        let rules = rules.iter();
+        Literal::Map(
+            rules
+                .map(|(rule, action)| (rule.clone(), permission_action(*action)))
+                .collect(),
+        )
+    };
     record(
         "Permissions",
         [
             ("mode", mode.map_or(Literal::None, permission_mode)),
             ("tools", Literal::Map(tools.collect())),
             ("mcp", Literal::Map(mcp.collect())),
-            ("commands", Literal::Map(commands.collect())),
+            ("commands", rules(commands)),
+            ("edit", rules(edit)),
+            ("read", rules(read)),
+            ("hosts", rules(hosts)),
             ("extra_dirs", texts(extra_dirs)),
         ],
     )

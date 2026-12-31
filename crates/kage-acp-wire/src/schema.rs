@@ -3279,10 +3279,18 @@ pub struct ApprovalMeta {
     /// [`Self::command`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub editable: bool,
-    /// The command rules that `allow_always` saves: the ones suggested on
-    /// the request, and the ones to save instead on the response.
+    /// The rules that `allow_always` saves: the ones suggested on the
+    /// request, and the ones to save instead on the response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commands: Option<Vec<String>>,
+    pub rules: Option<Vec<String>>,
+    /// On the request, the table of `permissions` that [`Self::rules`] go
+    /// into: `commands`, `edit`, `read` or `hosts`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    /// On the request, whether no rule can be saved for the call, so
+    /// `allow_always` is not offered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsaved: bool,
     /// On the request, the MCP server whose tools `allow_session` and
     /// `allow_always` cover, instead of the one tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]

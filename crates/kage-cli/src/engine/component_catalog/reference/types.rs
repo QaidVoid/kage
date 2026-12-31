@@ -254,6 +254,21 @@ pub(super) static TYPES: &[TypeDecl] = &[
                 "What happens to a shell command, by its first words such as `cargo test`.",
             ),
             field(
+                "edit",
+                "Map<Str, PermissionAction>",
+                "What happens to a change of a file, by file or folder such as `docs`.",
+            ),
+            field(
+                "read",
+                "Map<Str, PermissionAction>",
+                "What happens when a file is read, by file or folder such as `secrets`.",
+            ),
+            field(
+                "hosts",
+                "Map<Str, PermissionAction>",
+                "What happens when a page is fetched, by site such as `docs.rs`.",
+            ),
+            field(
                 "extra_dirs",
                 "List<Str>",
                 "Directories outside the working directory that file tools change without asking.",

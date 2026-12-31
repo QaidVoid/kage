@@ -368,7 +368,7 @@ pub(super) fn spawn_ask(
                 PermissionDecision::AllowEdited(command) => Decision::AllowEdited(command),
                 PermissionDecision::AllowSession => Decision::AllowSession,
                 PermissionDecision::AllowAlways(rules) => {
-                    rules.map_or(Decision::AllowAlways, Decision::AllowCommands)
+                    rules.map_or(Decision::AllowAlways, Decision::AllowRules)
                 }
                 PermissionDecision::Deny(message) => {
                     message.map_or(Decision::Deny, Decision::DenyWith)
@@ -1592,9 +1592,13 @@ pub(super) fn approval_meta(tool: &str, grant: &PermissionGrant) -> ToolCallMeta
         ..ApprovalMeta::default()
     };
     match grant {
-        PermissionGrant::Tool | PermissionGrant::Unsaved => {}
+        PermissionGrant::Tool => {}
+        PermissionGrant::Unsaved => approval.unsaved = true,
         PermissionGrant::Server(server) => approval.server = Some(server.clone()),
-        PermissionGrant::Commands(rules) => approval.commands = Some(rules.clone()),
+        PermissionGrant::Rules { set, rules } => {
+            approval.table = Some(set.key().to_owned());
+            approval.rules = Some(rules.clone());
+        }
     }
     ToolCallMeta {
         kage: KageMeta {

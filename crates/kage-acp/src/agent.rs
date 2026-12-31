@@ -26,6 +26,7 @@ use std::thread;
 
 pub use crate::agent_peer::AgentPeer;
 use kage_core::CancelFlag;
+use kage_core::permissions::RuleSet;
 use kage_jsonrpc::{CancelNotice, Inbound, RpcError, connect_with};
 
 use crate::acp::{
@@ -33,14 +34,14 @@ use crate::acp::{
 };
 
 use crate::acp::{
-    ApprovalMeta, AuthSetRequest, CloseSessionRequest, CloseSessionResponse, ConfigGetRequest,
-    ConfigGetResult, ConfigSetRequest, ConfigTestRequest, ConfigTestResult, DirectoryRequest,
-    DirectoryResult, FoldersRequest, FoldersResult, FsRequest, FsResult, ImageSaveRequest,
-    InitializeRequest, InitializeResponse, KageMeta, ListSessionsRequest, ListSessionsResponse,
-    LoadSessionRequest, LoadSessionResponse, Marks, MarksSetRequest, McpRestartRequest,
-    MediaReadRequest, MediaReadResponse, ModelsResponse, NewSessionRequest, NewSessionResponse,
-    OptionSetRequest, OptionsResponse, PermissionOption, PermissionOptionKind, PermissionOutcome,
-    PlanReview, PluginRemoveRequest, PromptRequest, PromptResponse, PromptWithdrawn, QuestionMeta,
+    AuthSetRequest, CloseSessionRequest, CloseSessionResponse, ConfigGetRequest, ConfigGetResult,
+    ConfigSetRequest, ConfigTestRequest, ConfigTestResult, DirectoryRequest, DirectoryResult,
+    FoldersRequest, FoldersResult, FsRequest, FsResult, ImageSaveRequest, InitializeRequest,
+    InitializeResponse, KageMeta, ListSessionsRequest, ListSessionsResponse, LoadSessionRequest,
+    LoadSessionResponse, Marks, MarksSetRequest, McpRestartRequest, MediaReadRequest,
+    MediaReadResponse, ModelsResponse, NewSessionRequest, NewSessionResponse, OptionSetRequest,
+    OptionsResponse, PermissionOption, PermissionOptionKind, PermissionOutcome, PlanReview,
+    PluginRemoveRequest, PromptRequest, PromptResponse, PromptWithdrawn, QuestionMeta,
     QuestionPrompt, RegistryInstallRequest, RegistryInstallResult, RegistrySearchRequest,
     RegistrySearchResult, RequestMeta, RequestPermissionRequest, RequestPermissionResult,
     RestoreFilesRequest, RestoreFilesResponse, ResumeSessionRequest, ResumeSessionResponse,
@@ -81,21 +82,16 @@ fn permission_options(tool_call: &ToolCallUpdate, title: &str) -> Vec<Permission
         .and_then(|meta| meta.kage.approval.as_deref());
     let server = approval.and_then(|approval| approval.server.as_deref());
     let scope = server.map_or_else(|| title.to_owned(), |server| format!("all {server} tools"));
+    let suggested = approval.and_then(|approval| {
+        let table = RuleSet::from_key(approval.table.as_deref()?)?;
+        Some(table.describe(approval.rules.as_deref()?))
+    });
     let always = match approval {
-        Some(ApprovalMeta {
-            commands: Some(rules),
-            ..
-        }) => Some(format!(
-            "Always allow commands that start with {}",
-            rules
-                .iter()
-                .map(|rule| format!("`{rule}`"))
-                .collect::<Vec<_>>()
-                .join(" or ")
-        )),
-        Some(approval) if !approval.editable => Some(format!("Always allow {scope}")),
+        Some(_) if suggested.is_some() => suggested,
+        Some(approval) if !approval.unsaved => Some(scope.clone()),
         _ => None,
-    };
+    }
+    .map(|what| format!("Always allow {what}"));
     let option = |id: &str, name, kind| PermissionOption {
         option_id: id.to_owned(),
         name,
@@ -161,7 +157,7 @@ pub fn request_permission(
                             .command
                             .map_or(PermissionDecision::Allow, PermissionDecision::AllowEdited),
                         "allow_session" => PermissionDecision::AllowSession,
-                        "allow_always" => PermissionDecision::AllowAlways(given.commands),
+                        "allow_always" => PermissionDecision::AllowAlways(given.rules),
                         _ => PermissionDecision::Deny(given.message),
                     },
                     PermissionOutcome::Cancelled => PermissionDecision::Deny(None),

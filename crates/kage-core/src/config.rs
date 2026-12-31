@@ -2584,11 +2584,19 @@ mod tests {
             )?;
             let cfg = Config::load(jail.directory().join("kage.config.stav").as_path()).unwrap();
             assert_eq!(
-                cfg.permissions.check("shell", "git status"),
+                cfg.permissions.check_input(
+                    std::path::Path::new("."),
+                    "shell",
+                    &serde_json::json!({"command": "git status"})
+                ),
                 Some(crate::permissions::PermissionAction::Allow)
             );
             assert_eq!(
-                cfg.permissions.check("shell", "rm -rf /"),
+                cfg.permissions.check_input(
+                    std::path::Path::new("."),
+                    "shell",
+                    &serde_json::json!({"command": "rm -rf /"})
+                ),
                 Some(crate::permissions::PermissionAction::Deny)
             );
             Ok(())

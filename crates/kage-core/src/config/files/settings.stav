@@ -111,6 +111,9 @@ struct Permissions {
     tools: Option<Map<Str, Rule>>
     mcp: Option<Map<Str, Str>>
     commands: Option<Map<Str, Str>>
+    edit: Option<Map<Str, Str>>
+    read: Option<Map<Str, Str>>
+    hosts: Option<Map<Str, Str>>
     extra_dirs: Option<List<Str>>
 }
 struct Shell { program: Option<Str>, scrub_env: Option<List<Str>> }

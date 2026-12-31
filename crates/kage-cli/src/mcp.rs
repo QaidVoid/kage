@@ -67,6 +67,7 @@ pub(crate) fn run_serve(tools: &[String]) -> ExitCode {
         &registry,
         &workdir,
         &gate,
+        &permissions.read,
         BufReader::new(std::io::stdin()),
         std::io::stdout(),
     ) {
@@ -127,17 +128,18 @@ fn serve_verdict(
     input: &serde_json::Value,
 ) -> Option<String> {
     let action = permissions
-        .check_input(name, input)
+        .check_input(workdir, name, input)
         .unwrap_or(PermissionAction::Allow);
-    let subject = PermissionsConfig::subject_for_tool(name, input);
-    let rule = if permissions.command_action(name, &subject) == Some(action) {
-        "permissions.commands".to_owned()
-    } else {
-        format!("permissions.tools.{name}")
+    let listed = permissions.listed_action(workdir, name, input);
+    let rule = match listed.filter(|(listed, _)| *listed == action) {
+        Some((_, set)) => format!("permissions.{}", set.key()),
+        None => format!("permissions.tools.{name}"),
     };
+    let allowed_outside = listed.is_some_and(|(action, _)| action == PermissionAction::Allow)
+        || permissions.allows_by_default(name);
     match action {
         PermissionAction::Allow
-            if !permissions.allows_by_default(name)
+            if !allowed_outside
                 && crate::permissions::writes_outside(
                     workdir,
                     &permissions.extra_roots(),
@@ -147,7 +149,7 @@ fn serve_verdict(
         {
             Some(format!(
                 "`{name}` outside the working directory asks and `kage mcp serve` cannot \
-                 prompt; denied (add the directory to permissions.extra_dirs to allow it)"
+                 prompt; denied (allow the directory in permissions.edit)"
             ))
         }
         PermissionAction::Allow => None,

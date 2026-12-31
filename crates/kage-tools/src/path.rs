@@ -17,8 +17,9 @@
 //! [`is_sensitive`] names the files holding secrets (`.env`, SSH
 //! private keys, cloud credentials) that the file tools refuse.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+use kage_core::fsutil::{normalize, real_path};
 
 use crate::ToolError;
 
@@ -364,84 +365,12 @@ mod anchored {
     }
 }
 
-/// Collapse `.` and `..` components lexically, matching how the kernel
-/// resolves them for directory lookup: `..` pops the previous normal
-/// component, and traversal past the root clamps at the root (`/..`
-/// stays at `/`).
-///
-/// The input must be absolute (a root to anchor the traversal at, as
-/// [`resolve`] guarantees). Symlinks are not consulted; the caller
-/// canonicalizes the existing ancestor chain separately.
-fn normalize(path: &Path) -> PathBuf {
-    use std::path::Component;
-
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if out.file_name().is_some() {
-                    out.pop();
-                }
-            }
-            component => out.push(component),
-        }
-    }
-    out
-}
-
-/// Most dangling symlinks [`canonicalize_with_missing_tail`] follows in a
-/// row, as the kernel bounds a lookup.
-const MAX_LINK_HOPS: usize = 40;
-
-/// Walk back through `path`'s ancestors until one exists, canonicalize it,
-/// then re-attach the unresolved tail. A dangling symlink on the way is
-/// followed to its target, since a write through it creates the file
-/// there.
+/// `path` with every symlink followed, up to the parts that do not exist.
 fn canonicalize_with_missing_tail(path: &Path) -> Result<PathBuf, ToolError> {
-    let mut tail: Vec<OsString> = Vec::new();
-    let mut current = path.to_owned();
-    let mut hops = 0;
-
-    loop {
-        if !current.exists() && current.is_symlink() {
-            hops += 1;
-            let target = std::fs::read_link(&current)
-                .ok()
-                .filter(|_| hops <= MAX_LINK_HOPS)
-                .ok_or_else(|| ToolError::Path {
-                    path: path.to_owned(),
-                    reason: "a symlink on the path cannot be followed".into(),
-                })?;
-            current.pop();
-            current.push(target);
-            continue;
-        }
-        if current.exists() {
-            let canonical = current.canonicalize().map_err(|e| ToolError::Path {
-                path: path.to_owned(),
-                reason: format!("canonicalize: {e}"),
-            })?;
-            let mut result = canonical;
-            for component in tail.iter().rev() {
-                result.push(component);
-            }
-            return Ok(result);
-        }
-        let Some(name) = current.file_name() else {
-            return Err(ToolError::Path {
-                path: path.to_owned(),
-                reason: "no existing ancestor".into(),
-            });
-        };
-        tail.push(name.to_owned());
-        if !current.pop() {
-            return Err(ToolError::Path {
-                path: path.to_owned(),
-                reason: "no existing ancestor".into(),
-            });
-        }
-    }
+    real_path(path).map_err(|e| ToolError::Path {
+        path: path.to_owned(),
+        reason: e.to_string(),
+    })
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! One agent run on its own thread.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::select_biased;
 use kage_core::agent_report::AgentLimit;
 
+use kage_core::permissions::PermissionAction;
 use kage_core::protocol::{HostEvent, McpServerInfo, NoticeLevel, RunOutcome, Usage};
 use kage_core::sync::lock;
 use kage_core::{
@@ -578,6 +579,10 @@ impl RunHooks {
 }
 
 impl Hooks for RunHooks {
+    fn read_rules(&self) -> BTreeMap<String, PermissionAction> {
+        self.gate.read_rules()
+    }
+
     fn before_tool_call(
         &mut self,
         id: &kage_core::ToolCallId,

@@ -16,6 +16,7 @@
 //! therefore always answered, in memory and in the persisted session, so a
 //! resumed run never sends a provider a dangling `tool_use`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,6 +24,7 @@ use std::time::Instant;
 use crossbeam_channel::Sender;
 use kage_core::environment::Environment;
 use kage_core::event::{TOOL_CANCELLED_TEXT, edited_note};
+use kage_core::permissions::PermissionAction;
 use kage_core::secrets;
 use kage_core::{
     CancelFlag, Content, LoopError, LoopEvent, MediaSource, Message, MessageId, Modality, Role,
@@ -42,15 +44,18 @@ pub(crate) struct ToolScope {
     pub(crate) confine_paths: bool,
     pub(crate) env: Environment,
     pub(crate) session: Option<kage_core::SessionId>,
+    pub(crate) read_rules: Arc<BTreeMap<String, PermissionAction>>,
 }
 
 impl ToolScope {
-    /// The scope of the run `cx` describes.
-    pub(crate) fn of(cx: &AgentContext) -> Self {
+    /// The scope of the run `cx` describes, whose tools keep to
+    /// `read_rules`.
+    pub(crate) fn of(cx: &AgentContext, read_rules: BTreeMap<String, PermissionAction>) -> Self {
         Self {
             confine_paths: cx.confine_paths,
             env: cx.env.clone(),
             session: cx.session,
+            read_rules: Arc::new(read_rules),
         }
     }
 }
@@ -872,6 +877,7 @@ fn execute(
         .with_history(history)
         .with_env(scope.env.clone())
         .with_session(scope.session)
+        .with_read_rules(&scope.read_rules)
         .with_caller(tools.caller());
     if scope.confine_paths {
         cx = cx.with_confine();

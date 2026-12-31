@@ -450,7 +450,7 @@ pub fn check(rule: &str, action: PermissionAction) -> Result<(), String> {
     Ok(())
 }
 
-/// The rules in `text`, separated by `;`, as [`joined`] writes them.
+/// The rules in `text`, separated by `;`.
 ///
 /// # Errors
 ///
@@ -468,12 +468,6 @@ pub fn parse_allowed(text: &str) -> Result<Vec<String>, String> {
             check(&rule, PermissionAction::Allow).map(|()| rule)
         })
         .collect()
-}
-
-/// `rules` on one line, for [`parse_allowed`].
-#[must_use]
-pub fn joined(rules: &[String]) -> String {
-    rules.join("; ")
 }
 
 #[cfg(test)]
@@ -582,7 +576,7 @@ mod tests {
         for (command, expected) in cases {
             let suggested = suggest(&have, command).unwrap();
             assert_eq!(suggested, expected, "{command}");
-            assert_eq!(parse_allowed(&joined(&suggested)).unwrap(), expected);
+            assert_eq!(parse_allowed(&suggested.join("; ")).unwrap(), expected);
             let mut all = have.clone();
             all.extend(suggested.into_iter().map(|rule| (rule, Allow)));
             assert_eq!(verdict(&all, command), Some(Allow), "{command}");

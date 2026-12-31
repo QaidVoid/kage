@@ -5,8 +5,10 @@
 //! make the trait noop-by-default: a host overrides only the methods it cares
 //! about.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use kage_core::permissions::PermissionAction;
 use kage_core::{Content, Message, TokenUsage, ToolOutput};
 use kage_provider::StreamRequest;
 
@@ -139,6 +141,12 @@ pub trait Hooks {
     ) -> Option<ToolOutput> {
         let _ = (id, name, input);
         None
+    }
+
+    /// The user's `permissions.read`, so a search leaves out the files it
+    /// protects. Asked for before each batch of tool calls.
+    fn read_rules(&self) -> BTreeMap<String, PermissionAction> {
+        BTreeMap::new()
     }
 
     /// Fired after a tool produces an output (real, short-circuited, or

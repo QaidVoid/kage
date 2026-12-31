@@ -130,14 +130,16 @@ edits of an agent.
 
 The tool call of a `session/request_permission` request also carries
 `_meta.kage.approval`. Its `editable` is true when the answer may change
-the command, `commands` lists the command rules that `allow_always` would
-save, and `server` names the MCP server an answer covers. The response may
-carry its own `_meta.kage.approval`:
+the command. `rules` lists the rules that `allow_always` would save, and
+`table` names where they go: `commands`, `edit`, `read` or `hosts` of
+`permissions`. `unsaved` is true when no rule can be saved, and `server`
+names the MCP server an answer covers. The response may carry its own
+`_meta.kage.approval`:
 
 | Field | With the option | Effect |
 | --- | --- | --- |
 | `command` | `allow` | run this command instead |
-| `commands` | `allow_always` | save these command rules instead of the suggested ones |
+| `rules` | `allow_always` | save these rules instead of the suggested ones |
 | `message` | `reject` | give the model this text as the reason |
 
 When a command was changed, a `tool_call_update` carries the input that ran

@@ -1,14 +1,12 @@
 //! On-disk prompt history for the TUI.
 //!
-//! Each entry is JSON-encoded and stored on its own line in
-//! `$XDG_STATE_HOME/kage/history.txt` so multi-line prompts round-trip
-//! safely. The TUI seeds [`kage_tui::InputState`] with the loaded
-//! entries on startup and appends each submission as it happens; load
-//! and append are independent so an interrupted process never corrupts
-//! prior history.
+//! `$XDG_STATE_HOME/kage/history.txt` holds the last [`HISTORY_MAX`]
+//! prompts of every directory, each once, as one JSON string per line so
+//! multi-line prompts round-trip. The TUI seeds [`kage_tui::InputState`]
+//! with them on startup and adds each submission as it happens.
 
+use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use kage_tui::HISTORY_MAX;
@@ -18,30 +16,32 @@ pub fn default_path() -> Result<PathBuf, String> {
     Ok(crate::state_root()?.join("history.txt"))
 }
 
-/// Read all entries from `path` in chronological order. Missing file
-/// returns an empty vector. Malformed lines are skipped silently so a
-/// partial write never blocks startup; valid entries before and after
-/// the bad line are still loaded.
+/// The entries at `path`, oldest first. A missing file has none.
+///
+/// # Errors
+///
+/// The file cannot be read.
 pub fn load_from(path: &Path) -> Result<Vec<String>, String> {
-    let raw = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(format!("history: read {}: {err}", path.display())),
-    };
-    let mut out: Vec<String> = Vec::new();
-    for line in raw.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        if let Ok(entry) = serde_json::from_str::<String>(line) {
-            out.push(entry);
-        }
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(entries(&text)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(format!("history: read {}: {err}", path.display())),
     }
-    if out.len() > HISTORY_MAX {
-        let drop = out.len() - HISTORY_MAX;
-        out.drain(..drop);
-    }
-    Ok(out)
+}
+
+/// The newest [`HISTORY_MAX`] entries of a history file, oldest first and
+/// each where it was last sent. A line that is no entry is skipped.
+fn entries(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut entries: Vec<String> = text
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<String>(line).ok())
+        .filter(|entry| seen.insert(entry.clone()))
+        .take(HISTORY_MAX)
+        .collect();
+    entries.reverse();
+    entries
 }
 
 /// Load the history at [`default_path`]. A read failure other than a
@@ -64,45 +64,27 @@ fn report(loaded: Result<Vec<String>, String>, sink: &kage_plugin::SharedHostLog
     })
 }
 
-/// Append `entry` to the history file, creating it if needed.
+/// Add `entry` to the history file as its newest entry, and drop the
+/// oldest past [`HISTORY_MAX`].
+///
+/// # Errors
+///
+/// The file cannot be read or written.
 pub fn append_to(path: &Path, entry: &str) -> Result<(), String> {
     if entry.is_empty() {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("history: mkdir {}: {err}", parent.display()))?;
-    }
-    let line = serde_json::to_string(entry).map_err(|e| format!("history: encode: {e}"))?;
-    let mut options = fs::OpenOptions::new();
-    options.create(true).append(true);
-    // The file holds the user's prompts verbatim; it is pinned to
-    // 0600 like the credential stores in the sibling directories.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .map_err(|err| format!("history: open {}: {err}", path.display()))?;
-    // `OpenOptions::mode` applies only when the file is created, so a
-    // history file from before the hardening keeps the wider mode it
-    // was created with; pin it back on every write.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = file
-            .metadata()
-            .map_err(|err| format!("history: stat {}: {err}", path.display()))?
-            .permissions()
-            .mode();
-        if mode & 0o777 != 0o600 {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                .map_err(|err| format!("history: chmod {}: {err}", path.display()))?;
+    let line = |entry: &str| serde_json::to_string(entry).map_err(|error| error.to_string());
+    let newest = line(entry)?;
+    kage_core::data::update(path, |text| {
+        let mut kept = String::new();
+        for entry in entries(&format!("{text}\n{newest}")) {
+            kept.push_str(&line(&entry)?);
+            kept.push('\n');
         }
-    }
-    writeln!(file, "{line}").map_err(|err| format!("history: write {}: {err}", path.display()))
+        Ok((kept, ()))
+    })
+    .map_err(|error| format!("history: {}: {error}", path.display()))
 }
 
 /// Convenience wrapper using [`default_path`].
@@ -171,15 +153,22 @@ mod tests {
     }
 
     #[test]
-    fn load_truncates_to_history_max() {
+    fn the_file_keeps_the_newest_prompts_and_each_once() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("history.txt");
-        for i in 0..(HISTORY_MAX + 10) {
-            append_to(&path, &format!("entry{i}")).unwrap();
-        }
+        let old: Vec<String> = (0..HISTORY_MAX + 10)
+            .map(|i| format!("\"entry{i}\""))
+            .collect();
+        fs::write(&path, old.join("\n")).unwrap();
+        append_to(&path, "entry100").unwrap();
+        append_to(&path, "new").unwrap();
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded.len(), HISTORY_MAX);
-        assert_eq!(loaded.first().unwrap(), "entry10");
+        assert_eq!(loaded.first().unwrap(), "entry11");
+        assert_eq!(loaded[HISTORY_MAX - 2..], ["entry100", "new"]);
+        assert_eq!(loaded.iter().filter(|e| *e == "entry100").count(), 1);
+        let lines = fs::read_to_string(&path).unwrap().lines().count();
+        assert_eq!(lines, HISTORY_MAX);
     }
 
     #[test]

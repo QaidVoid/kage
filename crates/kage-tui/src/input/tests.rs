@@ -362,15 +362,11 @@ fn paste_in_insert_inserts_verbatim_with_newlines() {
 #[test]
 fn submit_pushes_text_into_history_skipping_dupes() {
     let mut state = InputState::new();
-    for c in "foo".chars() {
-        state.handle_key(key(KeyCode::Char(c)));
+    for text in ["foo", "bar", "foo"] {
+        state.paste(text);
+        state.handle_key(key(KeyCode::Enter));
     }
-    state.handle_key(key(KeyCode::Enter));
-    for c in "foo".chars() {
-        state.handle_key(key(KeyCode::Char(c)));
-    }
-    state.handle_key(key(KeyCode::Enter));
-    assert_eq!(state.history(), &["foo".to_owned()]);
+    assert_eq!(state.history(), ["bar", "foo"]);
 }
 
 #[test]

@@ -409,7 +409,8 @@ it goes one kill further back.
 
 ### searching earlier prompts
 
-`ctrl+r` lists the prompts you sent, in any session, newest first. Type
+kage keeps the last 200 prompts you sent, from every directory and each
+one once. `up` walks them, and `ctrl+r` lists them, newest first. Type
 some words of the one you want, in any order. `enter` puts it in the
 editor in place of the draft, and `ctrl+/` brings the draft back. `esc`
 changes nothing. In vim Normal mode `ctrl+r` is redo.

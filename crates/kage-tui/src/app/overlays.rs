@@ -591,7 +591,7 @@ impl App {
         );
     }
 
-    /// Open the list of earlier prompts, newest first and each once.
+    /// Open the list of earlier prompts, newest first.
     /// Resolving puts the picked one in the editor.
     pub(crate) fn open_prompt_history(&mut self) {
         const SEARCHED_CHARS: usize = 2_000;
@@ -599,13 +599,11 @@ impl App {
             self.notify_read_only_prompt();
             return;
         }
-        let mut seen = std::collections::HashSet::new();
         let items: Vec<PickItem> = self
             .input
             .history()
             .iter()
             .rev()
-            .filter(|entry| seen.insert(entry.as_str()))
             .map(|entry| {
                 let words = entry.split_whitespace().collect::<Vec<_>>().join(" ");
                 PickItem::simple(entry.as_str())

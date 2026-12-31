@@ -185,9 +185,8 @@ pub enum InputAction {
     AttachClipboardImage,
 }
 
-/// Cap on retained history entries. The host's persistence layer is
-/// expected to truncate to the same bound when it serializes.
-pub const HISTORY_MAX: usize = 1000;
+/// Earlier prompts kept, in the editor and in the host's history file.
+pub const HISTORY_MAX: usize = 200;
 
 /// Cap on retained undo / redo entries. Each entry stores a complete
 /// snapshot of the draft, including pastes and queued images; capping

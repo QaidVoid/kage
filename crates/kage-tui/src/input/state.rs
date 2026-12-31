@@ -386,16 +386,14 @@ impl InputState {
         self.history_stash = None;
     }
 
-    /// Append `entry` to the history, deduping against the most recent
-    /// entry and skipping empty strings. Truncates to [`HISTORY_MAX`]
+    /// Make `entry` the newest of the history, which holds each prompt
+    /// once and no empty ones. Truncates to [`HISTORY_MAX`]
     /// from the front when full.
     pub fn push_history(&mut self, entry: &str) {
         if entry.is_empty() {
             return;
         }
-        if self.history.last().is_some_and(|last| last == entry) {
-            return;
-        }
+        self.history.retain(|earlier| earlier != entry);
         self.history.push(entry.to_owned());
         if self.history.len() > HISTORY_MAX {
             self.history.remove(0);

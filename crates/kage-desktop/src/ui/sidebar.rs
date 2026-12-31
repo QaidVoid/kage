@@ -413,10 +413,7 @@ fn last_used(store: &crate::store::Store, session: &Session) -> Option<String> {
         .flatten()
         .filter_map(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok())
         .map(|at| at.timestamp());
-    let ended = store
-        .timings(&session.id)
-        .and_then(crate::timing::SessionTimes::last_end);
-    let at = said.chain(ended).max()?;
+    let at = said.chain(store.last_run_end(&session.id)).max()?;
     Some(chrono::DateTime::from_timestamp(at, 0)?.to_rfc3339())
 }
 

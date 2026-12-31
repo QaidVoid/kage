@@ -87,12 +87,6 @@ impl SessionTimes {
         self.run_ends.get(&ix).copied()
     }
 
-    /// When the last run ended, in seconds since the Unix epoch.
-    #[must_use]
-    pub fn last_end(&self) -> Option<i64> {
-        self.run_ends.values().map(|end| end.at).max()
-    }
-
     /// Drops removed spans and moves retained spans to their new indices.
     fn discard_attempt(&mut self, removed: &[usize]) {
         remap(&mut self.thinking, removed);
@@ -254,15 +248,26 @@ fn close(span: Option<&mut Span>, now: Instant) {
 #[derive(Debug, Default)]
 pub struct Timings {
     sessions: HashMap<String, SessionTimes>,
+    /// When the last run of each session ended.
+    last_ends: HashMap<String, i64>,
 }
 
 impl Timings {
     /// Stamps what moved in `session`.
     pub fn observe(&mut self, session: &Session) {
-        self.sessions
-            .entry(session.id.clone())
-            .or_default()
-            .observe(session, Instant::now(), crate::clock::unix_seconds());
+        let times = self.sessions.entry(session.id.clone()).or_default();
+        times.observe(session, Instant::now(), crate::clock::unix_seconds());
+        if let Some(end) = times.run_ends.values().map(|end| end.at).max() {
+            self.last_ends.insert(session.id.clone(), end);
+        }
+    }
+
+    /// When the last run of session `id` ended, in seconds since the Unix
+    /// epoch. It outlives [`Timings::forget`], so the list of sessions can
+    /// name it after the transcript is gone.
+    #[must_use]
+    pub fn last_end(&self, id: &str) -> Option<i64> {
+        self.last_ends.get(id).copied()
     }
 
     /// Removes spans at the sorted original transcript indices in `removed`
@@ -303,7 +308,7 @@ mod tests {
     use kage_client::{Session, ToolCallItem, TranscriptItem};
     use web_time::Instant;
 
-    use super::SessionTimes;
+    use super::{SessionTimes, Timings};
 
     fn call(id: &str, status: ToolCallStatus) -> TranscriptItem {
         TranscriptItem::ToolCall(ToolCallItem {
@@ -412,6 +417,22 @@ mod tests {
         assert_eq!(times.thinking(0), None);
         assert_eq!(times.tool(1), None);
         assert_eq!(times.run_end(2), None);
+    }
+
+    #[test]
+    fn the_end_of_the_last_run_outlives_the_transcript() {
+        let mut session = Session::new("s1");
+        session.items = vec![TranscriptItem::TurnEnd {
+            reason: Some(TurnReason::NoToolCalls),
+            at: Some(90),
+            took_ms: Some(6_000),
+        }];
+        let mut timings = Timings::default();
+        timings.observe(&session);
+        timings.forget("s1");
+        session.items.clear();
+        timings.observe(&session);
+        assert_eq!(timings.last_end("s1"), Some(90));
     }
 
     #[test]

@@ -658,6 +658,13 @@ impl Store {
         seen.into_iter().map(|(dir, _)| dir).collect()
     }
 
+    /// When the last run of session `id` ended, in seconds since the Unix
+    /// epoch, once this client saw one.
+    #[must_use]
+    pub fn last_run_end(&self, id: &str) -> Option<i64> {
+        self.timings.last_end(id)
+    }
+
     /// What this client timed of session `id` as its frames arrived.
     #[must_use]
     pub fn timings(&self, id: &str) -> Option<&SessionTimes> {

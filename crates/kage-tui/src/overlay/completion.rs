@@ -14,14 +14,12 @@ use kage_core::protocol::McpServerInfo;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 
 use crate::layout::Regions;
 use crate::overlay::ivy::{Scheme, score};
 use crate::view::UnicodeWidthStr as _;
-use crate::view::{pad_to_width, scroll_offset_centered, truncate_to_width};
+use crate::view::frame::{MenuRow, Panel, menu_height, paint_menu};
+use crate::view::pad_to_width;
 
 /// One completion candidate.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,9 +34,6 @@ pub struct AutocompleteItem {
     /// overwrites. `None` replaces the prefix before the cursor.
     pub range: Option<(usize, usize)>,
 }
-
-/// Most visible rows before `... N more` indicators kick in.
-const MAX_VISIBLE: usize = 8;
 
 /// Outcome of routing a key into an open completion popup.
 #[derive(Debug, PartialEq, Eq)]
@@ -143,133 +138,29 @@ impl InputCompletion {
         }
     }
 
-    /// Paint the popup above the input card. The host draws the rest
+    /// Paint the popup on top of the input box. The host draws the rest
     /// of the frame first, then calls this when the popup is open.
     pub fn render(&self, frame: &mut Frame, regions: Regions) {
-        let Some(area) = popup_area(regions, self.items.len(), self.selected) else {
+        let input = regions.input;
+        let room = (input.y + 1).saturating_sub(regions.buffer.y);
+        let height = menu_height(self.items.len(), room);
+        if height == 0 || input.height == 0 {
             return;
+        }
+        let panel = Panel {
+            area: Rect::new(input.x, input.y + 1 - height, input.width, height),
+            joined: true,
         };
-        frame.render_widget(crate::opaque::OpaqueClear, area);
-        let lines = self.rows(usize::from(area.width));
-        frame.render_widget(Paragraph::new(lines), area);
-    }
-
-    fn rows(&self, width: usize) -> Vec<Line<'static>> {
-        let theme = crate::theme::current();
-        let bg = theme.modeline_bg;
-        let row_style = Style::default().fg(theme.overlay_fg).bg(bg);
-        let dim_style = Style::default().fg(theme.status_dim_fg).bg(bg);
-        let sel_style = Style::default()
-            .fg(theme.overlay_selected_fg)
-            .bg(theme.overlay_selected_bg)
-            .add_modifier(Modifier::BOLD);
-
-        let total = self.items.len();
-        let max_visible = MAX_VISIBLE.min(total);
-        let offset = scroll_offset_centered(self.selected, total, max_visible);
-        let window = total.min(max_visible);
-        let above = offset;
-        let below = total.saturating_sub(offset + window);
-
-        let label_col = self
+        let rows: Vec<MenuRow<'_>> = self
             .items
             .iter()
-            .skip(offset)
-            .take(window)
-            .map(|i| i.label.width())
-            .max()
-            .unwrap_or(0);
-
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        if above > 0 {
-            lines.push(Line::from(Span::styled(
-                pad(&format!("  ... {above} more above"), width),
-                dim_style,
-            )));
-        }
-        for (idx, item) in self.items.iter().enumerate().skip(offset).take(window) {
-            let selected = idx == self.selected;
-            let main = if selected { sel_style } else { row_style };
-            let aside = if selected { sel_style } else { dim_style };
-            lines.push(row(item, label_col, width, main, aside));
-        }
-        if below > 0 {
-            lines.push(Line::from(Span::styled(
-                pad(&format!("  ... {below} more below"), width),
-                dim_style,
-            )));
-        }
-        lines
+            .map(|item| MenuRow {
+                label: item.label.as_str().into(),
+                detail: item.detail.as_deref(),
+            })
+            .collect();
+        paint_menu(frame.buffer_mut(), panel, &rows, Some(self.selected));
     }
-}
-
-fn row(
-    item: &AutocompleteItem,
-    label_col: usize,
-    width: usize,
-    main: Style,
-    aside: Style,
-) -> Line<'static> {
-    let leading = "  ";
-    let label_width = item.label.width();
-    let gap = label_col.saturating_sub(label_width);
-    let mut spans: Vec<Span<'static>> = vec![
-        Span::styled(leading.to_owned(), main),
-        Span::styled(item.label.clone(), main),
-    ];
-    if gap > 0 {
-        spans.push(Span::styled(" ".repeat(gap), main));
-    }
-    if let Some(detail) = item.detail.as_deref() {
-        let used = leading.width() + label_width + gap;
-        let room = width.saturating_sub(used).saturating_sub(2);
-        if room > 0 {
-            spans.push(Span::styled("  ".to_owned(), aside));
-            spans.push(Span::styled(
-                truncate_to_width(detail, room, "\u{2026}"),
-                aside,
-            ));
-        }
-    }
-    let painted: usize = spans.iter().map(|s| s.content.width()).sum();
-    if painted < width {
-        spans.push(Span::styled(" ".repeat(width - painted), main));
-    }
-    Line::from(spans)
-}
-
-/// The rect just above the input card, clamped to the space between
-/// the conversation buffer and the input. `None` when there is no
-/// room or nothing to show.
-fn popup_area(regions: Regions, total: usize, selected: usize) -> Option<Rect> {
-    if total == 0 || regions.input.width == 0 {
-        return None;
-    }
-    let max_visible = MAX_VISIBLE.min(total);
-    let offset = scroll_offset_centered(selected, total, max_visible);
-    let window = total.min(max_visible);
-    let above = offset;
-    let below = total.saturating_sub(offset + window);
-    let rows = window + usize::from(above > 0) + usize::from(below > 0);
-    let anchor = regions.input.y;
-    let space_above = anchor.saturating_sub(regions.buffer.y);
-    let rows = rows.min(usize::from(space_above));
-    if rows == 0 {
-        return None;
-    }
-    let height = u16::try_from(rows).unwrap_or(u16::MAX);
-    Some(Rect {
-        x: regions.input.x,
-        y: anchor.saturating_sub(height),
-        width: regions.input.width,
-        height,
-    })
-}
-
-/// Truncate to `width`, then right-pad to exactly `width`; indicator
-/// rows must fill the full card width or the bubble edge tears.
-fn pad(s: &str, width: usize) -> String {
-    pad_to_width(&truncate_to_width(s, width, ""), width)
 }
 
 /// The completion prefix: the run of non-whitespace characters

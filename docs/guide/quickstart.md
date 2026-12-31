@@ -94,6 +94,16 @@ motions, operators, and registers. In vim mode, `esc` enters Normal
 mode, `:` opens the command line there, and `?` opens the keyboard
 reference.
 
+## dialogs, pickers and menus
+
+Every dialog, picker and menu opens on top of the input box, as wide as
+the box and joined to it. The upper edge names it and shows facts such
+as `4 of 48`, a band marks the selected row, and the footer lists the
+keys that work in it. `esc` closes it.
+
+When a tool call or a question waits for you, the box itself turns into
+the request.
+
 ## reading the conversation
 
 Everything lines up in one column, with a mark in front of what is not
@@ -150,20 +160,20 @@ approval (MCP tools, `/permission ask`, or an `ask` rule), a panel
 replaces the input box:
 
 ```text
--- Run this command? ---------------------------------------------
-   $ cargo test -p parser
-
- > 1. Yes
-   2. Yes, and allow shell for the rest of this session
-   3. Yes, and always allow shell (saved to kage.config.stav)
-   4. No
-   5. No, and tell kage what to do instead
-------------------------------------------------------------------
+╭─── ▐▌ ▐▌  Run this command? ──────────────────────────────────╮
+│   $ cargo test -p parser                                      │
+│                                                               │
+│ › y  Yes                                                      │
+│   s  Yes, and allow shell for the rest of this session        │
+│   a  Yes, and always allow shell  saved to kage.config.stav   │
+│   n  No                                                       │
+│   t  No, and tell kage what to do instead                     │
+╰───────────────────────────────────────────────────────────────╯
 ```
 
-Press a number or `y`, `s`, `a`, `n`, `t`, or move with `up`/`down`
-and press `enter`. `esc` answers no. Option 5 lets you type what kage
-should do instead. Your draft stays as it was and returns after the
+Press the letter of an answer, or move with `up`/`down` and press
+`enter`. `esc` answers no. `t` lets you type what kage should do
+instead. Your draft stays as it was and returns after the
 last approval. See [permissions](/guide/permissions#approving-in-the-tui).
 
 ## the conversation buffer

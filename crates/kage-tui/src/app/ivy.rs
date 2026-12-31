@@ -55,7 +55,7 @@ impl App {
             }
             _ => {
                 self.ivy = Some(
-                    IvyPanel::new("files", candidates)
+                    IvyPanel::new("Files", candidates)
                         .with_multi_select(true)
                         .with_result_cap(Some(FILE_RESULT_CAP)),
                 );

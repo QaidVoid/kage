@@ -605,20 +605,20 @@ Quitting with `ctrl+c` twice only works from the main view.
 `ctrl+t` or `/agents` opens a list of every agent of the session in the
 band above the prompt, live or finished, as a tree under the main
 session. Each row shows the agent's state, name and task, then its
-model and thinking level, run time, tokens and cost in aligned columns. The status line counts the agents per
-state and totals the tokens and cost of every row. In the main view
+model and thinking level, run time, tokens and cost in aligned columns.
+The title counts the agents per state and totals the tokens and cost of
+every row. In the main view
 that total matches the footer, which counts the main session and every
 agent under it.
 
 ```text
-> / to filter
---------------------------------------------------------------------------------------------------------------
->   kage     fix the router and map the exports  anthropic:claude-sonnet        4m 02s  in 14k  out  2k  $0.08
-  / explore  map exports under src/components    anthropic:claude-haiku . high     41s  in 22k  out  3k  $0.02
+Agents · 1 running · 1 waiting · 1 done · 1 failed · in 53k out 6.7k · $0.15     1 of 5
+/ to filter
+›   kage     fix the router and map the exports  anthropic:claude-sonnet        4m 02s  in 14k  out  2k  $0.08
+  / explore  map exports under src/components    anthropic:claude-haiku · high     41s  in 22k  out  3k  $0.02
   !   test   run the provider tests              anthropic:claude-haiku             4s  in  3k  out 400
   * general  check the router tests              anthropic:claude-sonnet        1m 05s  in 12k  out  1k  $0.05
   x explore  find dead code                      anthropic:claude-haiku            12s  in  2k  out 300
-1/5 . agents . 1 running . 1 waiting . 1 done . 1 failed . in 53k out 6.7k . $0.15
 ```
 
 Keys act on the selected row rather than filter. `/` starts a filter

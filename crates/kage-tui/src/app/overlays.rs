@@ -334,7 +334,7 @@ impl App {
         let candidates = from_pick_items(CandidateKind::Model, self.model_picker_items());
         self.open_ivy_surface(
             IvySurface::Model,
-            "switch model \u{b7} /login to add a provider",
+            "Switch Model \u{b7} /login to add a provider",
             candidates,
         );
         let active = self.canonical_session_model();
@@ -453,7 +453,7 @@ impl App {
             }
             self.open_ivy_surface(
                 IvySurface::Mode,
-                "switch mode",
+                "Switch Mode",
                 from_pick_items(CandidateKind::Mode, items),
             );
             return;
@@ -484,7 +484,7 @@ impl App {
         }
         self.open_ivy_surface(
             IvySurface::Permission,
-            "permission mode",
+            "Permission Mode",
             from_pick_items(CandidateKind::Permission, items),
         );
     }
@@ -493,9 +493,9 @@ impl App {
     /// the `ctrl+a` toggle so the binding is discoverable in-place.
     pub(crate) fn session_picker_title(all: bool) -> &'static str {
         if all {
-            "resume session \u{b7} all dirs \u{b7} ctrl+a for this dir"
+            "Resume Session \u{b7} all dirs \u{b7} ctrl+a for this dir"
         } else {
-            "resume session \u{b7} this dir \u{b7} ctrl+a for all dirs"
+            "Resume Session \u{b7} this dir \u{b7} ctrl+a for all dirs"
         }
     }
 
@@ -570,7 +570,7 @@ impl App {
         }
         self.open_ivy_surface(
             IvySurface::Jump,
-            "jump to message",
+            "Jump to Message",
             from_pick_items(CandidateKind::Jump, items),
         );
     }
@@ -579,7 +579,7 @@ impl App {
     /// it, then the actions a key can run in the current editor mode.
     pub(crate) fn open_command_palette(&mut self) {
         let rows = self.palette_rows();
-        self.open_ivy_surface(IvySurface::Command, "commands", rows);
+        self.open_ivy_surface(IvySurface::Command, "Commands", rows);
     }
 
     /// Rebuild the rows of an open command palette, after a package or
@@ -620,7 +620,7 @@ impl App {
                     value: spec.name.to_owned(),
                     label: format!("/{}  {}", spec.name, spec.description),
                     badge: None,
-                    group: Some("commands".to_owned()),
+                    group: Some("Commands".to_owned()),
                     right: key(spec),
                 });
             }
@@ -644,7 +644,7 @@ impl App {
                 value: action.name.to_owned(),
                 label: action.doc.trim_end_matches('.').to_owned(),
                 badge: None,
-                group: Some("actions".to_owned()),
+                group: Some("Actions".to_owned()),
                 right: self.key_label(action.name),
             });
         }
@@ -722,7 +722,7 @@ impl App {
             .collect();
         self.open_ivy_surface(
             IvySurface::Mcp,
-            "mcp servers \u{b7} enter restarts, or logs in when needed",
+            "MCP Servers \u{b7} enter restarts, or logs in when needed",
             from_pick_items(CandidateKind::Mcp, items),
         );
     }
@@ -770,7 +770,7 @@ impl App {
         self.rewind_head.clone_from(&newest);
         let reused = self.open_ivy_surface(
             IvySurface::Rewind,
-            "rewind \u{b7} enter drops the prompt and what follows, and puts it back in the editor",
+            "Rewind \u{b7} enter drops the prompt and what follows, and puts it back in the editor",
             from_pick_items(CandidateKind::Rewind, items),
         );
         let target = if reused { previous } else { newest };

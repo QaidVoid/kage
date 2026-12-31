@@ -6,6 +6,7 @@ use crossbeam_channel::{Receiver, select_biased};
 
 use super::*;
 
+use crate::overlay::widget::paint_modal;
 use crate::terminal::InputReader;
 
 impl App {
@@ -442,7 +443,11 @@ impl App {
             .as_ref()
             .map(|dir| dir.display().to_string());
         let cmdline = self.cmdline.as_ref();
-        let agent_rows = self.agent_rows();
+        let agent_rows = if agents_listed {
+            Vec::new()
+        } else {
+            self.agent_rows()
+        };
         let pending: Vec<view::PendingPrompt> = self
             .pending
             .iter()
@@ -553,7 +558,7 @@ impl App {
                 } else if read_only {
                     heights.input = 0;
                 }
-                if approval.is_some() || read_only {
+                if approval.is_none() && read_only {
                     heights.activity += view::activity_height(&status);
                 }
                 let show_band = (approval.is_none() || agents_band)
@@ -594,41 +599,45 @@ impl App {
                     session_usage.as_ref(),
                     if show_band { ivy } else { None },
                 );
-                if let Some((panel, waiting)) = approval {
-                    panel.render(frame, regions.input, waiting);
+                if let Some(approval) = approval {
+                    let usage = session_usage.as_ref();
+                    view::render_approval(frame, regions.input, approval, input, &status, usage);
                 }
+                // Dialogs open on the input box and share its upper edge.
+                let on_box = approval.is_none() && !read_only;
+                let bottom = box_regions.input.y + u16::from(on_box);
                 let above_input = ratatui::layout::Rect::new(
                     area.x,
-                    area.y,
+                    regions.buffer.y,
                     area.width,
-                    regions.input.y.saturating_sub(area.y),
+                    bottom.saturating_sub(regions.buffer.y),
                 );
                 if let Some(settings) = settings_overlay {
-                    settings.render(frame, above_input);
+                    paint_modal(frame, settings, above_input, on_box);
                 }
                 if let Some(tree) = session_tree {
-                    tree.render(frame, above_input);
+                    paint_modal(frame, tree, above_input, on_box);
                 }
                 if let Some(todos) = todo_list_overlay {
-                    crate::overlay::widget::paint_modal(frame, todos, above_input);
+                    paint_modal(frame, todos, above_input, on_box);
                 }
                 if let Some(notifications) = notifications_overlay {
-                    crate::overlay::widget::paint_modal(frame, notifications, above_input);
+                    paint_modal(frame, notifications, above_input, on_box);
                 }
                 if let Some(help) = help_overlay {
-                    crate::overlay::widget::paint_modal(frame, help, above_input);
+                    paint_modal(frame, help, above_input, on_box);
                 }
                 if let Some(completion) = input_completion {
                     completion.render(frame, box_regions);
                 }
                 if let Some((pending, rows)) = &next_keys {
-                    view::which_key::render(frame, above_input, pending, rows);
+                    view::which_key::render(frame, above_input, on_box, pending, rows);
                 }
                 if let Some(menu) = context_menu {
                     menu.render(frame, regions.buffer);
                 }
                 if let Some(overlay) = plugin_overlay {
-                    crate::overlay::widget::paint_modal(frame, overlay.as_mut(), area);
+                    paint_modal(frame, overlay.as_mut(), above_input, on_box);
                 }
                 color_depth.apply(frame.buffer_mut());
                 view::strip_decoration(frame.buffer_mut());

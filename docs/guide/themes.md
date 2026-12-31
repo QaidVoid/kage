@@ -148,7 +148,7 @@ second column.
 | `focus_color` | `KageFocus` bg | focused block accent |
 | `status_bg` | `KageStatus` bg | header row fill |
 | `status_dim_fg` | `KageStatus` fg | header row text |
-| `modeline_bg` | `KageModeline` bg | completion popup fill |
+| `modeline_bg` | `KageModeline` bg | command line error fill |
 | `modeline_fg` | `KageModeline` fg | not painted by the built-in chrome |
 | `input_border_normal` | `KageInputBorderNormal` fg | input rules, normal mode |
 | `input_border_insert` | `KageInputBorderInsert` fg | input rules, insert mode and modeless |
@@ -160,7 +160,7 @@ second column.
 | `input_placeholder_fg` | `KageInputPlaceholder` fg | placeholder text |
 | `input_hint_fg` | `KageInputHint` fg | footer hint and start card change hints |
 | `overlay_fg` | `KageOverlay` fg | picker and dialog text |
-| `overlay_border` | `KageOverlayBorder` fg | picker and dialog border |
+| `overlay_border` | `KageOverlayBorder` fg | borders in rich output, and a dialog or menu that is not joined to the input box, which otherwise takes the color of the box |
 | `overlay_selected_bg`, `overlay_selected_fg` | `KageOverlaySelected` | selected picker row |
 | `warning_fg` | `KageWarning` fg | warnings |
 | `success_fg` | `KageSuccess` fg | success marks |
@@ -186,7 +186,7 @@ another group, and `groups` can replace them like any other:
 | `KageWorking` | `KageMuted` | what the run is doing, on the input box |
 | `KagePlan` | `KageInputBorderInsert` | the `plan` chip on the input box while [plan mode](/guide/plan-mode) is on |
 | `KageInputCommand` | `KageInputGlyph` | a command that opens the draft, such as `/model` |
-| `KageApproval` | `KageWarning` | approval panel rules, title and selected option, and the mark of a tool call waiting for approval |
+| `KageApproval` | `KageWarning` | approval panel frame, title and option keys, and the mark of a tool call waiting for approval |
 | `KageDiffAdd` | `KageSuccess` | `+` lines in edit rows and approvals |
 | `KageDiffDelete` | `KageToolErrorRule` | `-` lines in edit rows and approvals |
 

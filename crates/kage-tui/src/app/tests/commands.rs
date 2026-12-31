@@ -152,7 +152,7 @@ fn usage_opens_a_band_and_fills_in_the_hosts_report() {
         !rows.iter().any(|row| row.contains("busy")),
         "the time waits for the report: {rows:#?}"
     );
-    usage_row(&rows, "usage \u{b7} in 1.2k out 300 \u{b7} $1.23");
+    usage_row(&rows, "Usage \u{b7} in 1.2k out 300 \u{b7} $1.23");
 
     let tokens = |input| kage_core::TokenUsage {
         input,
@@ -342,7 +342,7 @@ fn a_bare_permission_opens_the_engine_permission_picker() {
     assert_eq!(starred.len(), 1, "{rows:#?}");
     assert!(starred[0].contains("Default"), "{rows:#?}");
     assert!(
-        rows.iter().any(|row| row.contains("permission mode")),
+        rows.iter().any(|row| row.contains("Permission Mode")),
         "{rows:#?}"
     );
 }
@@ -445,7 +445,7 @@ fn permission_switches_an_agent_mode_on_an_external_session() {
     assert_eq!(starred.len(), 1, "{rows:#?}");
     assert!(starred[0].contains("Code"), "{rows:#?}");
     assert!(
-        rows.iter().any(|row| row.contains("switch mode")),
+        rows.iter().any(|row| row.contains("Switch Mode")),
         "{rows:#?}"
     );
 }

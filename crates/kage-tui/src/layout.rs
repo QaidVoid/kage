@@ -103,12 +103,12 @@ pub struct Regions {
     /// Center conversation buffer; consumes whatever vertical space is
     /// left after the other regions.
     pub buffer: Rect,
-    /// Inline completion band, between the buffer and the activity row.
-    /// Zero height while the band is closed.
-    pub ivy: Rect,
     /// The working row. Zero height while the activity slot paints
     /// nothing.
     pub activity: Rect,
+    /// Inline completion band, on top of the input. Zero height while the
+    /// band is closed.
+    pub ivy: Rect,
     /// The input: a top rule, the content rows and a bottom rule.
     pub input: Rect,
     /// Bottom row: the footer slot, or the open `:` or `/` line.
@@ -124,8 +124,8 @@ pub fn split(area: Rect, heights: Heights) -> Regions {
         .constraints([
             Constraint::Length(heights.header),
             Constraint::Min(0),
-            Constraint::Length(heights.ivy),
             Constraint::Length(heights.activity),
+            Constraint::Length(heights.ivy),
             Constraint::Length(heights.input),
             Constraint::Length(heights.footer),
         ])
@@ -133,8 +133,8 @@ pub fn split(area: Rect, heights: Heights) -> Regions {
     Regions {
         header: chunks[0],
         buffer: chunks[1],
-        ivy: chunks[2],
-        activity: chunks[3],
+        activity: chunks[2],
+        ivy: chunks[3],
         input: chunks[4],
         footer: chunks[5],
     }
@@ -198,14 +198,10 @@ mod tests {
                             24 - header - ivy - activity - input - 1,
                             "{label}"
                         );
-                        assert_eq!(r.ivy, Rect::new(0, r.buffer.bottom(), 80, ivy), "{label}");
-                        assert_eq!(r.activity.y, r.ivy.bottom(), "{label}");
+                        assert_eq!(r.activity.y, r.buffer.bottom(), "{label}");
+                        assert_eq!(r.ivy, Rect::new(0, r.activity.bottom(), 80, ivy), "{label}");
                         assert_eq!(r.activity.height, activity, "{label}");
-                        assert_eq!(
-                            r.input,
-                            Rect::new(0, r.activity.bottom(), 80, input),
-                            "{label}"
-                        );
+                        assert_eq!(r.input, Rect::new(0, r.ivy.bottom(), 80, input), "{label}");
                         assert_eq!(r.footer, Rect::new(0, 23, 80, 1), "{label}");
                     }
                 }

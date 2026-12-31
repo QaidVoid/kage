@@ -149,12 +149,15 @@ fn the_approval_panel_replaces_the_input_below_the_buffer() {
         .position(|r| r.contains("Run this command?"))
         .expect("panel title");
     assert!(title >= bottom, "title at {title}, buffer ends at {bottom}");
-    assert_eq!(rows[title + 1], "   $ ls");
-    assert!(rows[title..].iter().any(|r| r == " > 1. Yes"), "{rows:#?}");
+    assert!(rows[title + 1].contains("  $ ls"), "{rows:#?}");
+    assert!(
+        rows[title..].iter().any(|r| r.contains("\u{203a} y  Yes")),
+        "{rows:#?}"
+    );
     assert!(
         rows[..bottom]
             .iter()
-            .all(|r| !r.contains("1. Yes") && !r.contains("$ ls")),
+            .all(|r| !r.contains("y  Yes") && !r.contains("$ ls")),
         "{rows:#?}"
     );
 }
@@ -179,11 +182,11 @@ fn the_panel_labels_the_grant_the_gate_named() {
     );
     let rows = rendered(&mut app, 100, 30).join("\n");
     assert!(
-        rows.contains("2. Yes, and allow all github tools for the rest of this session"),
+        rows.contains("s  Yes, and allow all github tools for the rest of this session"),
         "{rows}"
     );
     assert!(
-        rows.contains("3. Yes, and always allow all github tools (saved to kage.config.stav)"),
+        rows.contains("a  Yes, and always allow all github tools  saved to kage.config.stav"),
         "{rows}"
     );
 }
@@ -435,7 +438,7 @@ fn the_draft_survives_an_approval() {
     let (mut app, _rx, events) = app_with_events();
     type_str(&mut app, "half a thought");
     feed(&mut app, &events, vec![permission_request("c1", 1)]);
-    assert!(app.footer_hint().starts_with("y/s/a/n/t or 1-5"));
+    assert!(app.footer_hint().starts_with("enter to answer"));
     app.approval_key_at(key('t'), past_guard());
     app.approval_key_at(key('x'), past_guard());
     app.approval_key_at(code(KeyCode::Esc), past_guard());
@@ -478,7 +481,7 @@ fn an_unparseable_question_request_falls_back_with_a_warning() {
     );
     let panel = app.approval_panel.as_ref().expect("panel opens");
     assert!(panel.parse_notice().is_some());
-    assert!(panel.hint().starts_with("y/s/a/n/t or 1-5"), "plain panel");
+    assert!(panel.hint().starts_with("enter to answer"), "plain panel");
     let flash = flash_text(&app);
     assert!(flash.contains("did not parse"), "{flash:?}");
 }
@@ -526,7 +529,7 @@ fn a_question_opens_the_panel_and_its_answers_go_back() {
     assert!(app.approval_panel.is_some());
     let rows = rendered(&mut app, 80, 24).join("\n");
     assert!(rows.contains("Where should sessions live?"), "{rows}");
-    assert!(rows.contains("3. Answer in my own words"), "{rows}");
+    assert!(rows.contains("3  Answer in my own words"), "{rows}");
 
     let now = past_guard();
     app.approval_key_at(key('2'), now);

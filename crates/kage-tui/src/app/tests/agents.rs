@@ -206,7 +206,7 @@ fn an_agent_ask_is_labeled_and_its_feedback_goes_to_the_agent() {
     );
     assert!(
         rows.iter()
-            .any(|r| r.contains("5. No, and tell explore what to do instead")),
+            .any(|r| r.contains("t  No, and tell explore what to do instead")),
         "{rows:#?}"
     );
     let now = past_guard();
@@ -1154,7 +1154,7 @@ fn an_agents_server_grant_reaches_the_panel() {
     );
     let rows = rendered(&mut app, 100, 30).join("\n");
     assert!(
-        rows.contains("2. Yes, and allow all github tools for the rest of this session"),
+        rows.contains("s  Yes, and allow all github tools for the rest of this session"),
         "{rows}"
     );
 }
@@ -1392,11 +1392,11 @@ fn the_agents_list_fits_80_by_24_and_stays_live() {
             .cloned()
             .unwrap_or_else(|| panic!("no row with {text}: {rows:#?}"))
     };
-    assert!(row(&rows, "1/4 \u{b7} agents").ends_with("agents \u{b7} 2 running \u{b7} 1 done"));
+    assert!(row(&rows, "1 of 4").contains(" Agents \u{b7} 2 running \u{b7} 1 done "));
     row(&rows, "x stop \u{b7} X stop all");
-    assert!(row(&rows, "main session").starts_with(">   kage"));
+    assert!(row(&rows, "main session").contains(" \u{203a}   kage"));
     row(&rows, "  test   run the provider tests");
-    assert!(row(&rows, "explore  explore task").starts_with("  * explore"));
+    assert!(row(&rows, "explore  explore task").contains("   * explore"));
     row(&rows, "enter to open");
 
     let usage = Usage {
@@ -1420,11 +1420,9 @@ fn the_agents_list_fits_80_by_24_and_stays_live() {
     );
     let rows = rendered(&mut app, 120, 40);
     let waiting = row(&rows, "general  general task");
-    assert!(waiting.starts_with("  ! general"), "{waiting}");
+    assert!(waiting.contains("   ! general"), "{waiting}");
     assert!(waiting.contains("in 1.2k  out 300  $0.05"), "{waiting}");
-    assert!(
-        row(&rows, "\u{b7} agents \u{b7}").contains("1 running \u{b7} 1 waiting \u{b7} 1 done")
-    );
+    assert!(row(&rows, " Agents \u{b7}").contains("1 running \u{b7} 1 waiting \u{b7} 1 done"));
     row(&rows, "Run this command?");
 }
 
@@ -1754,7 +1752,7 @@ fn ctrl_t_opens_the_agents_list_over_an_approval_that_answers_once_it_closes() {
     let rows = rendered(&mut app, 100, 30);
     assert!(
         rows.iter()
-            .any(|r| r.contains("agents \u{b7} 1 running \u{b7} 1 waiting")),
+            .any(|r| r.contains("Agents \u{b7} 1 running \u{b7} 1 waiting")),
         "{rows:#?}"
     );
     assert!(

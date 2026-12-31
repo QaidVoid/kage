@@ -164,15 +164,21 @@ fn the_edit_approval_previews_the_file_lines_or_says_the_text_is_gone() {
     };
     feed(&mut app, &events, vec![request("let y = 2;", 1)]);
     let rows = edit_rows(&mut app);
-    assert!(rows.iter().any(|r| r == "   -     let y = 2;"), "{rows:#?}");
-    assert!(rows.iter().any(|r| r == "   +     let z = 4;"), "{rows:#?}");
+    assert!(
+        rows.iter().any(|r| r.contains("  -     let y = 2;")),
+        "{rows:#?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.contains("  +     let z = 4;")),
+        "{rows:#?}"
+    );
     app.answer_permission(PermissionDecision::Deny);
 
     feed(&mut app, &events, vec![request("let q = 9;", 2)]);
     let rows = edit_rows(&mut app);
     assert!(
         rows.iter()
-            .any(|r| r == "   the text to replace is not in sample.rs"),
+            .any(|r| r.contains("  the text to replace is not in sample.rs")),
         "{rows:#?}"
     );
     assert!(!rows.iter().any(|r| r.contains("let q = 9;")), "{rows:#?}");

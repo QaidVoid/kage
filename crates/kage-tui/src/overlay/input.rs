@@ -1,6 +1,6 @@
 //! Single-line text input overlay.
 //!
-//! Bare-minimum primitive behind the plugin input dialog. The overlay paints a centered modal with a title row and
+//! Bare-minimum primitive behind the plugin input dialog. The overlay is
 //! a single-line editor. Enter resolves with the typed string as a
 //! JSON string value; Esc and Ctrl+C close without resolving.
 //!
@@ -11,15 +11,17 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::KeyEvent;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::cmdline::{CommandLine, CommandLineEvent};
 use crate::cmdparse::EmptyResolver;
 use crate::command::CommandSpec;
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
+use crate::view::UnicodeWidthStr as _;
+use crate::view::frame::POINTER;
 
 /// Modal single-line input overlay.
 #[derive(Debug)]
@@ -56,57 +58,38 @@ impl InputOverlay {
 }
 
 impl OverlayWidget for InputOverlay {
-    fn measure(&self, available: Rect) -> Rect {
-        let width = available.width.clamp(30, 60).min(available.width);
-        let height = 5.min(available.height);
-        let x = available.x + available.width.saturating_sub(width) / 2;
-        let y = available.y + available.height.saturating_sub(height) / 2;
-        Rect::new(x, y, width, height)
+    fn title(&self) -> String {
+        self.title.clone()
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &OverlayCtx<'_>) {
-        Widget::render(crate::opaque::OpaqueClear, area, buf);
-        let t = crate::theme::current();
-        let block = Block::default()
-            .title(format!(" {} ", self.title))
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(t.overlay_border));
-        let inner = block.inner(area);
-        Widget::render(block, area, buf);
+    fn content_rows(&self, _width: u16) -> u16 {
+        1
+    }
 
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Min(1)])
-            .split(inner);
-
-        let line = if self.cmdline.text().is_empty() {
-            if let Some(hint) = self.placeholder.as_deref() {
-                Line::from(Span::styled(
-                    hint.to_owned(),
-                    Style::default().fg(t.muted_fg),
-                ))
-            } else {
-                Line::from("")
-            }
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
+        let (text, cursor) = (self.cmdline.text(), self.cmdline.cursor());
+        let caret = Style::default().add_modifier(Modifier::REVERSED);
+        let mut spans = vec![Span::styled(
+            POINTER,
+            Style::default().fg(ctx.theme.input_glyph_fg),
+        )];
+        if text.is_empty() {
+            let hint = self.placeholder.clone().unwrap_or_default();
+            let muted = Style::default().fg(ctx.theme.muted_fg);
+            spans.extend([Span::styled(" ", caret), Span::styled(hint, muted)]);
         } else {
-            Line::from(Span::styled(
-                self.cmdline.text().to_owned(),
-                Style::default().fg(t.overlay_fg),
-            ))
-        };
-        Widget::render(Paragraph::new(line), chunks[0], buf);
-
-        Widget::render(
-            Paragraph::new(Line::from(Span::styled(
-                "enter to confirm \u{b7} esc to cancel",
-                Style::default()
-                    .fg(t.muted_fg)
-                    .add_modifier(Modifier::ITALIC),
-            ))),
-            chunks[1],
-            buf,
-        );
+            let style = Style::default().fg(ctx.theme.overlay_fg);
+            let room = usize::from(area.width).saturating_sub(POINTER.width() + 1);
+            let start = tail_start(&text[..cursor], room);
+            let under = text[cursor..].graphemes(true).next().unwrap_or(" ");
+            let after = text.get(cursor + under.len()..).unwrap_or("");
+            spans.extend([
+                Span::styled(text[start..cursor].to_owned(), style),
+                Span::styled(under.to_owned(), style.patch(caret)),
+                Span::styled(after.to_owned(), style),
+            ]);
+        }
+        buf.set_line(area.x, area.y, &Line::from(spans), area.width);
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> OverlayAction {
@@ -124,6 +107,20 @@ impl OverlayWidget for InputOverlay {
         let empty: [&CommandSpec; 0] = [];
         self.cmdline.paste_str(text, &empty, &EmptyResolver);
     }
+}
+
+/// Where the last `room` columns of `text` start.
+fn tail_start(text: &str, room: usize) -> usize {
+    let mut start = text.len();
+    let mut used = 0;
+    for (at, grapheme) in text.grapheme_indices(true).rev() {
+        used += grapheme.width();
+        if used > room {
+            break;
+        }
+        start = at;
+    }
+    start
 }
 
 #[cfg(test)]
@@ -191,68 +188,15 @@ mod tests {
         assert_eq!(i.text(), "");
     }
 
-    fn snapshot(i: &mut InputOverlay, area: Rect) -> Vec<String> {
-        let mut buf = Buffer::empty(area);
-        let theme = crate::theme::Theme::default();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: area,
-        };
-        let modal = i.measure(area);
-        i.render(modal, &mut buf, &ctx);
-        let mut out = Vec::with_capacity(usize::from(area.height));
-        for y in 0..area.height {
-            let mut row = String::new();
-            for x in 0..area.width {
-                row.push_str(buf[(x, y)].symbol());
-            }
-            out.push(row.trim_end().to_owned());
-        }
-        out
-    }
-
     #[test]
-    fn render_default_paints_title_and_help_row() {
+    fn a_long_text_scrolls_to_the_cursor() {
         let mut i = InputOverlay::new("Name");
-        let lines = snapshot(&mut i, Rect::new(0, 0, 80, 24));
-        assert!(lines.iter().any(|l| l.contains("Name")), "title missing");
-        assert!(
-            lines.iter().any(|l| l.contains("enter to confirm")),
-            "help row missing"
-        );
-    }
-
-    #[test]
-    fn render_with_typed_text_paints_the_text() {
-        let mut i = InputOverlay::new("Name");
-        for c in "hello".chars() {
+        for c in "abcdefghijklmnopqrstuvwxyz".chars() {
             i.handle_key(ch(c));
         }
-        let lines = snapshot(&mut i, Rect::new(0, 0, 80, 24));
-        assert!(lines.iter().any(|l| l.contains("hello")));
-    }
-
-    #[test]
-    fn render_narrow_viewport_keeps_title_visible() {
-        let mut i = InputOverlay::new("Name");
-        let lines = snapshot(&mut i, Rect::new(0, 0, 32, 10));
-        assert!(lines.iter().any(|l| l.contains("Name")));
-    }
-
-    #[test]
-    fn measure_stays_inside_a_tiny_viewport() {
-        let i = InputOverlay::new("Name");
-        let available = Rect::new(0, 0, 12, 4);
-        let modal = i.measure(available);
-        assert!(modal.right() <= available.right(), "{modal:?}");
-        assert!(modal.bottom() <= available.bottom(), "{modal:?}");
-        let mut buf = Buffer::empty(available);
-        let theme = crate::theme::Theme::default();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: available,
-        };
-        let mut i = i;
-        i.render(modal, &mut buf, &ctx);
+        let rows = crate::overlay::widget::snapshot(&mut i, 20, 5);
+        assert!(rows[2].contains("Name"), "{rows:#?}");
+        assert!(rows[3].contains("xyz"), "{rows:#?}");
+        assert!(!rows[3].contains("abc"), "{rows:#?}");
     }
 }

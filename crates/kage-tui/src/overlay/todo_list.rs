@@ -11,18 +11,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
+use ratatui::widgets::{Paragraph, Widget};
 
-use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
+use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget, rows_below};
 use crate::theme::Theme;
-use crate::view::UnicodeWidthStr as _;
 use crate::view::todo::{TodoRow, TodoStrip};
-
-/// Scroll hint painted over the bottom border while rows are hidden.
-const MORE_HINT: &str = " more: up/down ";
-
-/// Narrowest the box gets, so a list of tiny titles still reads.
-const MIN_WIDTH: u16 = 24;
 
 /// One todo row as the overlay paints it: the status glyph and its
 /// tier.
@@ -37,7 +30,6 @@ struct TaskRow {
 /// The `/todo_list` modal: every task of the session's plan.
 #[derive(Debug)]
 pub struct TodoListOverlay {
-    title: String,
     rows: Vec<TaskRow>,
     done: usize,
     total: usize,
@@ -55,7 +47,6 @@ impl TodoListOverlay {
     #[must_use]
     pub fn new(strip: &TodoStrip) -> Self {
         let mut overlay = Self {
-            title: " todos ".to_owned(),
             rows: Vec::new(),
             done: 0,
             total: 0,
@@ -141,76 +132,35 @@ impl TodoListOverlay {
             })
             .collect()
     }
-
-    /// Widest a task row paints, borders excluded.
-    fn content_width(&self) -> usize {
-        self.rows
-            .iter()
-            .map(|row| row.title.width())
-            .max()
-            .unwrap_or(0)
-            .saturating_add(4)
-    }
 }
 
 impl OverlayWidget for TodoListOverlay {
-    fn measure(&self, available: Rect) -> Rect {
-        let width = usize::from(available.width.saturating_sub(2))
-            .min(self.content_width().max(usize::from(MIN_WIDTH)));
-        let width = u16::try_from(width).unwrap_or(u16::MAX);
-        let rows = self
-            .lines(width.saturating_sub(2), &crate::theme::current())
-            .len();
-        let wanted = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
-        let height = wanted.min(available.height.saturating_sub(2));
-        let x = available.x + available.width.saturating_sub(width) / 2;
-        let y = available.y + available.height.saturating_sub(height) / 2;
-        Rect::new(x, y, width, height)
+    fn title(&self) -> String {
+        "Todos".to_owned()
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &OverlayCtx<'_>) {
-        Widget::render(crate::opaque::OpaqueClear, area, buf);
-        let theme = crate::theme::current();
-        let muted = Style::default().fg(theme.muted_fg);
-        let summary = format!(" {} of {} done ", self.done, self.total);
-        let block = Block::default()
-            .title(Line::from(Span::styled(
-                self.title.clone(),
-                Style::default()
-                    .fg(theme.overlay_fg)
-                    .add_modifier(Modifier::BOLD),
-            )))
-            .title(Line::from(Span::styled(summary, muted)).right_aligned())
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme.overlay_border));
-        let inner = block.inner(area);
-        Widget::render(block, area, buf);
-        let mut lines = self.lines(inner.width, &theme);
+    fn aside(&self) -> Vec<String> {
+        std::iter::once(format!("{} of {} done", self.done, self.total))
+            .chain(rows_below(self.scroll, self.viewport_rows, self.line_count))
+            .collect()
+    }
+
+    fn content_rows(&self, width: u16) -> u16 {
+        let rows = self.lines(width, &crate::theme::current()).len().max(1);
+        u16::try_from(rows).unwrap_or(u16::MAX)
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
+        let mut lines = self.lines(area.width, ctx.theme);
         if lines.is_empty() {
-            lines.push(Line::from(Span::styled("  the todo list is empty", muted)));
+            let muted = Style::default().fg(ctx.theme.muted_fg);
+            lines.push(Line::styled("The todo list is empty.", muted));
         }
-        self.viewport_rows = inner.height;
+        self.viewport_rows = area.height;
         self.line_count = lines.len();
         self.clamp_scroll();
-        let body =
-            Paragraph::new(lines).scroll((u16::try_from(self.scroll).unwrap_or(u16::MAX), 0));
-        Widget::render(body, inner, buf);
-
-        // Scroll hint in the bottom-right corner of the box, over the
-        // border row, so the affordance is visible without a footer.
-        let more_below = self.scroll + usize::from(inner.height) < self.line_count;
-        if more_below && area.width > 12 {
-            let hint_width = u16::try_from(MORE_HINT.width()).unwrap_or(u16::MAX);
-            let x = area.x + area.width.saturating_sub(hint_width + 1);
-            let y = area.y + area.height.saturating_sub(1);
-            let hint_area = Rect::new(x, y, hint_width, 1);
-            Widget::render(
-                Paragraph::new(Line::from(Span::styled(MORE_HINT, muted))),
-                hint_area,
-                buf,
-            );
-        }
+        let scroll = u16::try_from(self.scroll).unwrap_or(u16::MAX);
+        Widget::render(Paragraph::new(lines).scroll((scroll, 0)), area, buf);
     }
 
     fn footer_hint(&self) -> &'static str {

@@ -287,7 +287,7 @@ pub fn candidates(rows: &[AgentsRow], main: SessionId) -> Vec<Candidate> {
 #[must_use]
 pub fn summary(rows: &[AgentsRow]) -> String {
     let agents = || rows.iter().filter(|r| r.session.is_some());
-    let mut parts: Vec<String> = vec!["agents".to_owned()];
+    let mut parts: Vec<String> = vec!["Agents".to_owned()];
     parts.extend(
         [
             (AgentsRowState::Running, "running"),
@@ -472,7 +472,7 @@ mod tests {
         rows[2].cost_status = CostStatus::Incomplete;
         assert_eq!(
             summary(&rows),
-            "agents \u{b7} 1 running \u{b7} 1 failed \u{b7} in 3k out 600 \u{b7} $0.30 (partial)"
+            "Agents \u{b7} 1 running \u{b7} 1 failed \u{b7} in 3k out 600 \u{b7} $0.30 (partial)"
         );
         for row in &mut rows {
             row.cost = 0.0;

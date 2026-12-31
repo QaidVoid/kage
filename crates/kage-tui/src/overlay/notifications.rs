@@ -9,11 +9,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
+use ratatui::widgets::{Paragraph, Widget};
 use unicode_width::UnicodeWidthStr as _;
 
 use crate::notifications::SharedNotifications;
-use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
+use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget, rows_below};
 use crate::theme::Theme;
 
 /// The `/notifications` modal, showing retained messages newest first.
@@ -52,13 +52,6 @@ impl NotificationsOverlay {
     fn scroll_by(&mut self, delta: isize) {
         self.scroll = self.scroll.saturating_add_signed(delta);
         self.clamp_scroll();
-    }
-
-    fn lines(&self, width: u16, theme: &Theme) -> Vec<Line<'static>> {
-        self.rows(width, theme)
-            .into_iter()
-            .map(|(_, line)| line)
-            .collect()
     }
 
     fn rows(&self, width: u16, theme: &Theme) -> Vec<(Option<(Instant, usize)>, Line<'static>)> {
@@ -182,50 +175,30 @@ fn wrap_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
 }
 
 impl OverlayWidget for NotificationsOverlay {
-    fn measure(&self, available: Rect) -> Rect {
-        let width = 88.min(available.width.saturating_sub(2));
-        let rows = self
-            .lines(width.saturating_sub(2), &crate::theme::current())
-            .len();
-        let height = u16::try_from(rows)
-            .unwrap_or(u16::MAX)
-            .saturating_add(2)
-            .min(available.height.saturating_sub(2));
-        Rect::new(
-            available.x + available.width.saturating_sub(width) / 2,
-            available.y + available.height.saturating_sub(height) / 2,
-            width,
-            height,
-        )
+    fn title(&self) -> String {
+        "Notifications".to_owned()
+    }
+
+    fn aside(&self) -> Vec<String> {
+        let state = lock(&self.notifications);
+        let (total, unread) = (state.history.len(), state.unread_count());
+        std::iter::once(format!("{total} kept, {unread} to review"))
+            .chain(rows_below(self.scroll, self.viewport_rows, self.line_count))
+            .collect()
+    }
+
+    fn content_rows(&self, width: u16) -> u16 {
+        let rows = self.rows(width, &crate::theme::current()).len();
+        u16::try_from(rows).unwrap_or(u16::MAX)
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
-        Widget::render(crate::opaque::OpaqueClear, area, buf);
-        let theme = ctx.theme;
-        let (total, unread) = {
-            let state = lock(&self.notifications);
-            (state.history.len(), state.unread_count())
-        };
-        let block = Block::default()
-            .title(" notifications ")
-            .title(
-                Line::from(Span::styled(
-                    format!(" {total} retained, {unread} need attention "),
-                    Style::default().fg(theme.muted_fg),
-                ))
-                .right_aligned(),
-            )
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme.overlay_border));
-        let inner = block.inner(area);
-        Widget::render(block, area, buf);
         let anchor = if self.scroll > 0 {
             self.row_keys.get(self.scroll).copied().flatten()
         } else {
             None
         };
-        let (keys, lines): (Vec<_>, Vec<_>) = self.rows(inner.width, theme).into_iter().unzip();
+        let (keys, lines): (Vec<_>, Vec<_>) = self.rows(area.width, ctx.theme).into_iter().unzip();
         if let Some(anchor) = anchor {
             let position = keys
                 .iter()
@@ -239,11 +212,11 @@ impl OverlayWidget for NotificationsOverlay {
             }
         }
         self.row_keys = keys;
-        self.viewport_rows = inner.height;
+        self.viewport_rows = area.height;
         self.line_count = lines.len();
         self.clamp_scroll();
         let visible = lines.into_iter().skip(self.scroll);
-        Widget::render(Paragraph::new(visible.collect::<Vec<_>>()), inner, buf);
+        Widget::render(Paragraph::new(visible.collect::<Vec<_>>()), area, buf);
     }
 
     fn footer_hint(&self) -> &'static str {
@@ -325,6 +298,11 @@ mod tests {
         buf
     }
 
+    fn lines(overlay: &NotificationsOverlay, width: u16, theme: &Theme) -> Vec<Line<'static>> {
+        let rows = overlay.rows(width, theme).into_iter();
+        rows.map(|(_, line)| line).collect()
+    }
+
     fn text(lines: &[Line<'_>]) -> String {
         lines
             .iter()
@@ -348,7 +326,7 @@ mod tests {
             "\u{754c}\u{1f980}e\u{301}\u{2764}\u{fe0f}\u{1f469}\u{200d}\u{1f4bb}".repeat(40),
         );
         let mut overlay = overlay(&diagnostic);
-        let lines = overlay.lines(13, &Theme::default());
+        let lines = lines(&overlay, 13, &Theme::default());
         assert!(lines.iter().all(|line| line.width() <= 13));
         let wrapped = text(&lines);
         assert!(wrapped.ends_with(&diagnostic.replace('\n', "")));
@@ -364,7 +342,7 @@ mod tests {
     #[test]
     fn metadata_includes_severity_source_repeat_count_and_review_state() {
         let overlay = overlay("bad input");
-        let contents = text(&overlay.lines(80, &Theme::default()));
+        let contents = text(&lines(&overlay, 80, &Theme::default()));
         for expected in [
             "[ERROR]",
             "source: configuration",
@@ -387,7 +365,7 @@ mod tests {
                 .back_mut()
                 .unwrap()
                 .level = level;
-            assert!(text(&overlay.lines(80, &Theme::default())).contains(label));
+            assert!(text(&lines(&overlay, 80, &Theme::default())).contains(label));
         }
     }
 
@@ -400,7 +378,7 @@ mod tests {
             "plugin",
             1,
         ));
-        let contents = text(&overlay.lines(80, &Theme::default()));
+        let contents = text(&lines(&overlay, 80, &Theme::default()));
         assert!(contents.find("newer message") < contents.find("older message"));
     }
 
@@ -428,10 +406,7 @@ mod tests {
         let mut overlay = overlay("\u{754c}\u{1f980} diagnostic");
         for width in 0..8 {
             for height in 0..6 {
-                let area = Rect::new(3, 2, width, height);
-                let measured = overlay.measure(area);
-                assert_eq!(measured.intersection(area), measured);
-                paint(&mut overlay, measured);
+                crate::overlay::widget::snapshot(&mut overlay, width, height);
                 overlay.handle_key(key(KeyCode::End));
                 overlay.handle_key(key(KeyCode::PageUp));
             }
@@ -458,7 +433,7 @@ mod tests {
         overlay.handle_key(key(KeyCode::Up));
         assert_eq!(overlay.scroll, 0);
         overlay.handle_key(key(KeyCode::PageDown));
-        assert_eq!(overlay.scroll, 4);
+        assert_eq!(overlay.scroll, 6);
         overlay.handle_key(key(KeyCode::PageUp));
         assert_eq!(overlay.scroll, 0);
         overlay.handle_key(key(KeyCode::End));
@@ -477,7 +452,7 @@ mod tests {
         let source = "plugin\tsource\r\nname\x07";
         let overlay = overlay(diagnostic);
         lock(&overlay.notifications).history[0].source = source.to_owned();
-        let lines = overlay.lines(120, &Theme::default());
+        let lines = lines(&overlay, 120, &Theme::default());
         let rendered: Vec<_> = lines
             .iter()
             .map(|line| text(std::slice::from_ref(line)))

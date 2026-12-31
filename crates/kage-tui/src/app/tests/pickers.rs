@@ -15,10 +15,11 @@ fn the_help_overlay_never_overlaps_the_input_rows() {
     // names the overlay's keys.
     let (input_top, footer) = (blank.len() - 4, blank.len() - 1);
     assert_eq!(
-        rows[input_top..footer],
-        blank[input_top..footer],
+        rows[input_top + 1..footer],
+        blank[input_top + 1..footer],
         "{rows:?}"
     );
+    assert!(rows[input_top].starts_with('\u{251c}'), "{rows:?}");
     assert_ne!(rows[..input_top], blank[..input_top], "{rows:?}");
 }
 
@@ -33,7 +34,7 @@ fn pickers_and_settings_never_overlap_the_input_rows() {
             app.render_into(&mut terminal).unwrap();
             let rows = snapshot_rows(&terminal);
             let top = rows.len() - 4;
-            assert!(rows[top].starts_with('\u{256d}'), "{rows:#?}");
+            assert!(rows[top].starts_with('\u{251c}'), "{rows:#?}");
             assert!(rows[top + 1].starts_with("\u{2502} \u{203a}"), "{rows:#?}");
             assert!(rows[top + 2].starts_with('\u{2570}'), "{rows:#?}");
         };
@@ -639,12 +640,12 @@ fn the_rewind_picker_lists_oldest_first_and_starts_on_the_newest() {
     // Each row names what picking it drops.
     assert!(
         rows.iter()
-            .any(|r| r.contains("round 0") && r.ends_with("drops 2 prompts")),
+            .any(|r| r.contains("round 0") && r.ends_with("drops 2 prompts \u{2502}")),
         "{rows:?}"
     );
     assert!(
         rows.iter()
-            .any(|r| r.contains("round 1") && r.ends_with("drops 1 prompt")),
+            .any(|r| r.contains("round 1") && r.ends_with("drops 1 prompt \u{2502}")),
         "{rows:?}"
     );
     // The selection starts on the newest prompt, so enter drops it.
@@ -818,7 +819,7 @@ fn paste_inference_only_runs_for_the_main_composer() {
     assert!(app.input.attached().is_empty(), "no hidden attachment");
     app.search_line = None;
 
-    app.plugin_overlay = Some(Box::new(crate::overlay::widget::EmptyOverlayWidget));
+    app.plugin_overlay = Some(Box::new(crate::overlay::ConfirmOverlay::new("", "")));
     app.handle_paste(&path);
     assert!(app.input.attached().is_empty(), "no hidden attachment");
     app.plugin_overlay = None;
@@ -943,10 +944,13 @@ fn idle_ctrl_c_closes_each_overlay_and_the_footer_names_its_keys() {
             },
             "type to filter \u{b7} enter to resume \u{b7} esc to dismiss",
         ),
-        (App::open_settings, "enter to save \u{b7} esc to cancel"),
+        (
+            App::open_settings,
+            "left/right to change \u{b7} enter to save \u{b7} esc to cancel",
+        ),
         (
             App::open_session_tree,
-            "enter to resume \u{b7} f to fork \u{b7} esc to close",
+            "enter to resume \u{b7} f to fork \u{b7} d to delete \u{b7} esc to close",
         ),
         (App::open_help, "up/down to scroll \u{b7} esc to close"),
     ];

@@ -1,7 +1,7 @@
 //! Yes/no/cancel confirmation overlay.
 //!
-//! Bare-minimum primitive behind the plugin confirm dialog. The overlay paints a centered modal with a title row, a
-//! wrapped message body, and two highlighted options ("Yes" / "No").
+//! Bare-minimum primitive behind the plugin confirm dialog. The overlay shows a
+//! wrapped message and two options ("Yes" / "No").
 //! Enter resolves with the current selection as a JSON boolean; Esc
 //! and Ctrl+C close without resolving.
 //!
@@ -10,12 +10,14 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget, Wrap};
+use ratatui::widgets::{Paragraph, Widget};
 
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
+use crate::theme::Theme;
+use crate::view::frame::selected_style;
 
 /// Which option the user is hovering. Defaults to [`Choice::No`] so a
 /// stray Enter on a destructive prompt doesn't fire the dangerous path.
@@ -55,6 +57,11 @@ impl ConfirmOverlay {
         self
     }
 
+    /// The byte ranges of the message's rows at `width` columns.
+    fn message_rows(&self, width: u16) -> Vec<(usize, usize)> {
+        crate::view::wrap_input_rows(&self.message, width)
+    }
+
     /// Current highlighted option. Exposed for tests.
     #[must_use]
     pub fn selected(&self) -> Choice {
@@ -70,46 +77,43 @@ impl ConfirmOverlay {
 }
 
 impl OverlayWidget for ConfirmOverlay {
-    fn measure(&self, available: Rect) -> Rect {
-        let width = available.width.clamp(30, 60).min(available.width);
-        let height = 7.min(available.height);
-        let x = available.x + available.width.saturating_sub(width) / 2;
-        let y = available.y + available.height.saturating_sub(height) / 2;
-        Rect::new(x, y, width, height)
+    fn title(&self) -> String {
+        self.title.clone()
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &OverlayCtx<'_>) {
-        Widget::render(crate::opaque::OpaqueClear, area, buf);
-        let block = Block::default()
-            .title(format!(" {} ", self.title))
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(crate::theme::current().warning_fg));
-        let inner = block.inner(area);
-        Widget::render(block, area, buf);
+    fn color(&self, theme: &Theme) -> Option<Color> {
+        Some(theme.warning_fg)
+    }
 
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(1)])
-            .split(inner);
+    fn content_rows(&self, width: u16) -> u16 {
+        u16::try_from(self.message_rows(width).len() + 2).unwrap_or(u16::MAX)
+    }
 
-        Widget::render(
-            Paragraph::new(self.message.clone())
-                .wrap(Wrap { trim: false })
-                .style(Style::default().fg(crate::theme::current().overlay_fg)),
-            chunks[0],
-            buf,
-        );
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
+        let [message, buttons] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+        let style = Style::default().fg(ctx.theme.overlay_fg);
+        let rows: Vec<Line<'_>> = self
+            .message_rows(message.width)
+            .into_iter()
+            .map(|(start, end)| Line::styled(&self.message[start..end], style))
+            .collect();
+        Widget::render(Paragraph::new(rows), message, buf);
 
-        let yes_style = button_style(self.selected == Choice::Yes);
-        let no_style = button_style(self.selected == Choice::No);
+        let button = |text, choice| {
+            let style = if self.selected == choice {
+                selected_style()
+            } else {
+                Style::default().fg(ctx.theme.muted_fg)
+            };
+            Span::styled(text, style)
+        };
         let line = Line::from(vec![
-            Span::raw("  "),
-            Span::styled("  Yes  ", yes_style),
+            button("  Yes  ", Choice::Yes),
             Span::raw("   "),
-            Span::styled("  No  ", no_style),
+            button("  No  ", Choice::No),
         ]);
-        Widget::render(Paragraph::new(line), chunks[1], buf);
+        Widget::render(line, buttons, buf);
     }
 
     fn footer_hint(&self) -> &'static str {
@@ -143,18 +147,6 @@ impl OverlayWidget for ConfirmOverlay {
             }
             _ => OverlayAction::Stay,
         }
-    }
-}
-
-fn button_style(selected: bool) -> Style {
-    let t = crate::theme::current();
-    if selected {
-        Style::default()
-            .fg(t.overlay_selected_fg)
-            .bg(t.overlay_selected_bg)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(t.muted_fg)
     }
 }
 
@@ -237,74 +229,22 @@ mod tests {
         assert_eq!(c.selected(), Choice::Yes);
     }
 
-    fn snapshot(c: &mut ConfirmOverlay, area: Rect) -> Vec<String> {
-        let mut buf = Buffer::empty(area);
-        let theme = crate::theme::Theme::default();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: area,
-        };
-        let modal = c.measure(area);
-        c.render(modal, &mut buf, &ctx);
-        let mut out = Vec::with_capacity(usize::from(area.height));
-        for y in 0..area.height {
-            let mut row = String::new();
-            for x in 0..area.width {
-                row.push_str(buf[(x, y)].symbol());
-            }
-            out.push(row.trim_end().to_owned());
-        }
-        out
+    #[test]
+    fn a_long_message_wraps_above_the_buttons() {
+        let mut c = ConfirmOverlay::new("Delete?", "one two three four five six seven eight");
+        let rows = crate::overlay::widget::snapshot(&mut c, 30, 12);
+        let at = |text: &str| rows.iter().position(|row| row.contains(text));
+        assert_eq!(at("Delete?"), Some(6), "{rows:#?}");
+        assert_eq!(at("one two"), Some(7), "{rows:#?}");
+        assert_eq!(at("Yes"), Some(10), "{rows:#?}");
+        assert!(rows[10].contains("No"), "{rows:#?}");
     }
 
     #[test]
-    fn render_default_paints_title_message_and_buttons() {
-        let mut c = ConfirmOverlay::new("Delete?", "are you sure?");
-        let lines = snapshot(&mut c, Rect::new(0, 0, 80, 24));
-        assert!(lines.iter().any(|l| l.contains("Delete?")), "title missing");
-        assert!(
-            lines.iter().any(|l| l.contains("are you sure?")),
-            "message missing"
-        );
-        assert!(
-            lines.iter().any(|l| l.contains("Yes") && l.contains("No")),
-            "buttons missing"
-        );
-    }
-
-    #[test]
-    fn render_narrow_viewport_still_paints_box() {
+    fn a_tiny_screen_does_not_panic() {
         let mut c = ConfirmOverlay::new("Save?", "unsaved changes");
-        let lines = snapshot(&mut c, Rect::new(0, 0, 32, 12));
-        assert!(lines.iter().any(|l| l.contains("Save?")));
-    }
-
-    #[test]
-    fn measure_stays_inside_a_tiny_viewport() {
-        let c = ConfirmOverlay::new("Save?", "unsaved changes");
-        let available = Rect::new(0, 0, 12, 4);
-        let modal = c.measure(available);
-        assert!(modal.right() <= available.right(), "{modal:?}");
-        assert!(modal.bottom() <= available.bottom(), "{modal:?}");
-        let mut buf = Buffer::empty(available);
-        let theme = crate::theme::Theme::default();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: available,
-        };
-        let mut c = c;
-        c.render(modal, &mut buf, &ctx);
-    }
-
-    #[test]
-    fn render_after_tab_highlights_yes_button() {
-        let mut c = ConfirmOverlay::new("ok?", "msg");
-        c.handle_key(key(KeyCode::Tab));
-        assert_eq!(c.selected(), Choice::Yes);
-        // After Tab, Yes is the highlighted option; render still
-        // includes both labels.
-        let lines = snapshot(&mut c, Rect::new(0, 0, 80, 24));
-        assert!(lines.iter().any(|l| l.contains("Yes")));
-        assert!(lines.iter().any(|l| l.contains("No")));
+        for (width, height) in [(1, 1), (3, 2), (12, 3), (12, 4)] {
+            crate::overlay::widget::snapshot(&mut c, width, height);
+        }
     }
 }

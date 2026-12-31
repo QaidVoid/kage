@@ -397,7 +397,7 @@ fn modal_open_reflects_every_modal_field() {
     assert!(app.modal_open());
     app.settings_overlay = None;
 
-    app.plugin_overlay = Some(Box::new(crate::overlay::widget::EmptyOverlayWidget));
+    app.plugin_overlay = Some(Box::new(crate::overlay::ConfirmOverlay::new("", "")));
     assert!(app.modal_open());
     app.plugin_overlay = None;
 

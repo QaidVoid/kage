@@ -1632,40 +1632,16 @@ fn popup_scrolls_to_keep_selected_in_view() {
         .map(|i| completion(&format!("cmd{i:02}"), None))
         .collect();
     let completions = crate::cmdparse::Completions { items, anchor: 0 };
-
-    // selected near top: window starts at 0, no "above" indicator,
-    // "below" indicator shows the off-screen tail.
-    let cl_top = CommandLine::for_test("c", completions.clone(), true, Some(2));
-    let lines = snapshot_with_cmdline(&cl_top, Rect::new(0, 0, 40, 20));
-    assert!(
-        lines.iter().any(|l| l.contains("cmd00")),
-        "cmd00 should be visible near the top, got {lines:#?}"
-    );
-    assert!(
-        lines.iter().any(|l| l.contains("more below")),
-        "expected 'more below' indicator, got {lines:#?}"
-    );
-    assert!(
-        !lines.iter().any(|l| l.contains("more above")),
-        "no 'more above' indicator near top, got {lines:#?}"
-    );
-
-    // selected past the bottom: window slides so selected is the last
-    // visible row, both indicators present.
-    let cl_bottom = CommandLine::for_test("c", completions.clone(), true, Some(10));
-    let lines = snapshot_with_cmdline(&cl_bottom, Rect::new(0, 0, 40, 20));
-    assert!(
-        lines.iter().any(|l| l.contains("cmd10")),
-        "selected cmd10 must be visible, got {lines:#?}"
-    );
-    assert!(
-        !lines.iter().any(|l| l.contains("cmd00")),
-        "cmd00 should have scrolled out of view, got {lines:#?}"
-    );
-    assert!(
-        lines.iter().any(|l| l.contains("more above")),
-        "expected 'more above' indicator, got {lines:#?}"
-    );
+    for (selected, shown, hidden, place) in [
+        (2, "cmd00", "cmd10", "3 of 12"),
+        (10, "cmd10", "cmd00", "11 of 12"),
+    ] {
+        let line = CommandLine::for_test("c", completions.clone(), true, Some(selected));
+        let rows = snapshot_with_cmdline(&line, Rect::new(0, 0, 40, 20));
+        let has = |text: &str| rows.iter().any(|row| row.contains(text));
+        assert!(has(shown) && !has(hidden), "{rows:#?}");
+        assert!(has(place), "{rows:#?}");
+    }
 }
 
 #[test]

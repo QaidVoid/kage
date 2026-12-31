@@ -291,9 +291,6 @@ pub fn render(
     if let Some(area) = start_area(buffer, regions.buffer).filter(|_| status.breadcrumb.is_none()) {
         slot::render_start(frame, area, &sources);
     }
-    if let Some(panel) = ivy {
-        ivy::render_band(frame, regions.ivy, panel);
-    }
     // The working row and the todo box share the activity region: the
     // row takes the top, the box sits under it against the input.
     let box_rows = todo::box_height(&todos).min(regions.activity.height);
@@ -309,11 +306,24 @@ pub fn render(
     slot::render_activity(frame, activity_area, &sources);
     render_todo_box(frame, todo_area, &todos);
     render_input(frame, regions, input, &sources);
-    join_turn_line(frame, regions);
+    let pinned = pinned_area_rows(status.agents, status.agents_total) + status.pending.len();
+    let band = frame::Panel {
+        joined: pinned == 0 && regions.input.height > 0,
+        area: Rect {
+            height: regions.ivy.height + u16::from(pinned == 0 && regions.input.height > 0),
+            ..regions.ivy
+        },
+    };
+    if let Some(panel) = ivy {
+        ivy::render_band(frame, band, panel);
+    }
+    if regions.input.height > 0 {
+        frame::join_turn_line(frame.buffer_mut(), regions.input, regions.input.y);
+    }
     if let Some(cl) = cmdline {
         render_cmdline_line(frame, first_footer_row(regions.footer), cl);
         render_cmdline_error(frame, regions, cl);
-        render_cmdline_popup(frame, regions, cl);
+        render_cmdline_popup(frame, band, cl);
         place_cmdline_cursor(frame, regions, cl);
         slot::render_footer_below(frame, regions.footer, &sources, 1);
     } else if let Some(sl) = status.search_line {
@@ -328,6 +338,9 @@ pub fn render(
     } else {
         slot::render_footer(frame, regions.footer, &sources);
     }
+    if regions.ivy.height > 0 {
+        frame::join_turn_line(frame.buffer_mut(), regions.ivy, regions.ivy.y);
+    }
     if regions.input.height == 0
         && let Some(flash) = status.flash
     {
@@ -339,20 +352,25 @@ pub fn render(
     capture_and_overlay(frame, regions, buffer, screen_selection, captured_rows);
 }
 
-/// Let the line beside a running turn end in the upper edge of the input
-/// box when it reaches it.
-fn join_turn_line(frame: &mut Frame, regions: Regions) {
-    let edge = regions.input;
-    let x = edge.x + buffer::MARK_COLUMN;
-    if edge.height == 0 || edge.y == 0 || x >= edge.right() {
+/// Paint the approval `panel` into `area`, in place of the input box:
+/// its lower edge keeps the status and the context meter.
+pub(crate) fn render_approval(
+    frame: &mut Frame,
+    area: Rect,
+    (panel, waiting): (&crate::overlay::approval::ApprovalPanel, usize),
+    input: &InputState,
+    status: &StatusCtx<'_>,
+    session_usage: Option<&SessionUsage>,
+) {
+    if area.height < frame::PANEL_EDGES || area.width == 0 {
         return;
     }
-    let cells = frame.buffer_mut();
-    if cells[(x, edge.y - 1)].symbol() == buffer::TURN_LINE
-        && cells[(x, edge.y)].symbol() == input::RULE
-    {
-        cells[(x, edge.y)].set_symbol("\u{2534}");
-    }
+    panel.render(frame, area, waiting);
+    let sources = slot::Sources::new(status, session_usage, input, area.width);
+    let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+    let rule = crate::theme::current().group_style("KageApproval");
+    input::paint_lower_edge(frame, row, None, rule, &sources);
+    frame::join_turn_line(frame.buffer_mut(), area, area.y);
 }
 
 /// One centered line painted when the fixed chrome leaves the
@@ -495,30 +513,6 @@ pub(crate) fn pad_to_width(s: &str, width: usize) -> String {
     out
 }
 
-/// First-item offset for a popup list of `total` entries with at most
-/// `max_visible` rows, keeping `selected` in view. Anchors to the top
-/// while the selection fits, then scrolls only once it passes the
-/// bottom: the early rows of a list stay put while cycling through
-/// them. Returns `(offset, window)` with `window <= max_visible`.
-pub(crate) fn popup_scroll_window(
-    selected: Option<usize>,
-    total: usize,
-    max_visible: usize,
-) -> (usize, usize) {
-    if total <= max_visible {
-        return (0, total);
-    }
-    let sel = selected.unwrap_or(0);
-    let offset = if sel < max_visible {
-        0
-    } else {
-        (sel + 1)
-            .saturating_sub(max_visible)
-            .min(total - max_visible)
-    };
-    (offset, max_visible)
-}
-
 /// First-item offset keeping `selected` roughly centered in a window
 /// of `rows` over `total`, clamped so no blank rows render past the
 /// end. Centering keeps mid-list selections visually stable instead
@@ -536,6 +530,7 @@ mod blocks;
 mod bubble;
 mod buffer;
 mod cmdline;
+pub(crate) mod frame;
 mod input;
 mod ivy;
 mod modeline;

@@ -139,24 +139,24 @@ selected:
 
 | Option | Keys | Effect |
 |---|---|---|
-| Yes | `1`, `y` | Run this call. The next call of the tool asks again. |
-| Yes, and allow `<tool>` for the rest of this session | `2`, `s` | Run this call and stop asking for this tool for the rest of the session. Nothing is written to disk. |
-| Yes, and always allow `<tool>` (saved to kage.config.stav) | `3`, `a` | Run this call, stop asking for this tool for the rest of the session, and save the rule described below. |
-| No | `4`, `n`, `esc` | Refuse the call. The model sees `denied by user`. |
-| No, and tell kage what to do instead | `5`, `t` | Open a one-line field. `enter` refuses the call and sends your text to the model with the denial. `esc` goes back to the options. |
+| Yes | `y`, `1` | Run this call. The next call of the tool asks again. |
+| Yes, and allow `<tool>` for the rest of this session | `s`, `2` | Run this call and stop asking for this tool for the rest of the session. Nothing is written to disk. |
+| Yes, and always allow `<tool>` | `a`, `3` | Run this call, stop asking for this tool for the rest of the session, and save the rule described below. |
+| No | `n`, `4`, `esc` | Refuse the call. The model sees `denied by user`. |
+| No, and tell kage what to do instead | `t`, `5` | Open a one-line field. `enter` refuses the call and sends your text to the model with the denial. `esc` goes back to the options. |
 
-`up`, `down` and `enter` pick an option too, and the footer lists
-`y/s/a/n/t or 1-5`, `enter` and `esc no`. Keys pressed in the first 400 ms
+Each option shows its letter, the numbers 1 to 5 work as well, and
+`up`, `down` and `enter` pick an option too. Keys pressed in the first 400 ms
 after the panel opens are dropped, so typing meant for the prompt
-cannot answer it. When several calls wait, the title shows `1 of 3`,
+cannot answer it. When several calls wait, the panel shows `1 of 3`,
 and the panels come one after another. `ctrl+c` interrupts the run,
 which refuses the call, and `ctrl+t` opens the agents list so you
 can look before you answer. The tool's row in the conversation reads
 `waiting` until you answer, then runs or reads `denied`.
 
 For an MCP tool the panel says so. When the server rule is what
-asked, the grants widen to the whole server: option 2 allows every
-tool of `github` until the session ends, and option 3 saves
+asked, the grants widen to the whole server: `s` allows every
+tool of `github` until the session ends, and `a` saves
 `permissions.mcp.github = "allow"` instead of a per-tool rule. When
 a `permissions.tools."<server>__<tool>"` entry governs the call, the
 grant follows that entry, since it is the rule that would ask again.

@@ -14,37 +14,67 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 
 use crate::theme::Theme;
+use crate::view::frame::{PANEL_EDGES, PANEL_PAD, Panel};
 
-/// Measure `overlay` inside `area`, cut the modal to `area`, and paint
-/// it: the opaque clear first, then the overlay. The clamp keeps a
-/// modal that measures larger than the frame, as on a tiny or
-/// zero-sized terminal, from indexing past the buffer. Shared by the
-/// per-overlay `render(frame, area)` wrappers and the App's draw
-/// closure so every overlay inherits the rule.
-pub fn paint_modal(frame: &mut Frame, overlay: &mut dyn OverlayWidget, area: Rect) {
-    let modal = overlay.measure(area).intersection(area);
-    frame.render_widget(crate::opaque::OpaqueClear, modal);
+/// Paint `overlay` in its frame at the bottom of `area`, as tall as its
+/// content or as `area`. The last row of `area` is the upper edge of the
+/// input box when the overlay is `joined` to it.
+pub(crate) fn paint_modal(
+    frame: &mut Frame,
+    overlay: &mut dyn OverlayWidget,
+    area: Rect,
+    joined: bool,
+) {
+    let viewport = frame.area();
+    let area = area.intersection(viewport);
+    let height = overlay
+        .content_rows(area.width.saturating_sub(2 * PANEL_PAD))
+        .saturating_add(PANEL_EDGES)
+        .min(area.height);
+    let panel = Panel {
+        area: Rect::new(area.x, area.bottom() - height, area.width, height),
+        joined,
+    };
     let theme = crate::theme::current();
     let ctx = OverlayCtx {
         theme: &theme,
-        viewport: area,
+        viewport,
     };
-    overlay.render(modal, frame.buffer_mut(), &ctx);
+    paint_in(frame.buffer_mut(), overlay, panel, &ctx);
+}
+
+/// Paint `overlay` and its frame into `panel`. The content goes first,
+/// because it settles what the upper edge says about it.
+pub(crate) fn paint_in(
+    buf: &mut Buffer,
+    overlay: &mut dyn OverlayWidget,
+    panel: Panel,
+    ctx: &OverlayCtx<'_>,
+) {
+    if panel.is_too_small() {
+        return;
+    }
+    panel.clear(buf);
+    let inner = panel.inner();
+    if !inner.is_empty() {
+        overlay.render(inner, buf, ctx);
+    }
+    let color = overlay.color(ctx.theme);
+    let title = panel.title(&overlay.title(), color);
+    panel.paint_frame(buf, title, &overlay.aside(), color);
 }
 
 /// Read-only context handed to every [`OverlayWidget::render`] call.
 ///
-/// Carries the theme and the available viewport. Overlays decide how
-/// much of `viewport` to use; the host paints whatever sub-rectangle
-/// [`OverlayWidget::measure`] returned.
+/// Carries the theme and the size of the screen.
 #[derive(Clone, Copy, Debug)]
 pub struct OverlayCtx<'a> {
     /// Active theme for color and style lookups.
     pub theme: &'a Theme,
-    /// Available area the overlay may paint into. Typically the full
-    /// frame minus any system chrome the host wants preserved.
+    /// The whole screen, for overlays that lay out by its size.
     pub viewport: Rect,
 }
 
@@ -72,21 +102,31 @@ pub enum OverlayAction {
 /// without enum dispatch at the call sites.
 ///
 /// Implementations own their own input state (cursor, selection,
-/// search text). The host calls [`Self::measure`] to learn the
-/// preferred sub-rectangle inside the available viewport, then
-/// [`Self::render`] to paint, then [`Self::handle_key`] for each key
-/// the overlay should see.
+/// search text) and paint only their content. The host paints the frame
+/// around it, with [`Self::title`] and [`Self::aside`] on its upper edge,
+/// then calls [`Self::handle_key`] for each key the overlay should see.
 pub trait OverlayWidget: Send + Sync {
-    /// Compute the preferred sub-rectangle inside `available`. The
-    /// host paints the returned rect; the overlay must not paint
-    /// outside it. Most overlays center themselves and pick a size
-    /// proportional to `available`.
-    fn measure(&self, available: Rect) -> Rect;
+    /// The title on the upper edge.
+    fn title(&self) -> String;
 
-    /// Paint the overlay into `area`. The widget is responsible for
-    /// the full content of `area`, including borders and inner
-    /// chrome. The host blanks `area` with [`ratatui::widgets::Clear`]
-    /// before the call, so overlays can assume a clean surface.
+    /// Short facts on the right of the upper edge, such as a count, the
+    /// most useful first. Those that do not fit are left out. Asked after
+    /// [`Self::render`].
+    fn aside(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The color of the frame and the title, for a dialog that has to
+    /// stand out. By default the frame looks like the input box.
+    fn color(&self, _theme: &Theme) -> Option<Color> {
+        None
+    }
+
+    /// Rows the content wants at `width` columns. It gets fewer on a
+    /// short screen.
+    fn content_rows(&self, width: u16) -> u16;
+
+    /// Paint the content into `area`, which is blank and never empty.
     ///
     /// `&mut self` (unlike [`crate::view::widget::BlockWidget::lines`])
     /// because interactive overlays persist layout state across
@@ -109,83 +149,26 @@ pub trait OverlayWidget: Send + Sync {
     }
 }
 
-/// No-op overlay for tests. Reports a zero-size area, paints nothing,
-/// and propagates every key.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EmptyOverlayWidget;
-
-#[cfg(test)]
-impl OverlayWidget for EmptyOverlayWidget {
-    fn measure(&self, _available: Rect) -> Rect {
-        Rect::new(0, 0, 0, 0)
-    }
-
-    fn render(&mut self, _area: Rect, _buf: &mut Buffer, _ctx: &OverlayCtx<'_>) {}
-
-    fn handle_key(&mut self, _key: KeyEvent) -> OverlayAction {
-        OverlayAction::PropagateKey
-    }
+/// The part of a scrolled text below the screen, for [`OverlayWidget::aside`].
+pub(crate) fn rows_below(scroll: usize, viewport_rows: u16, line_count: usize) -> Option<String> {
+    let below = line_count.saturating_sub(scroll + usize::from(viewport_rows));
+    (below > 0).then(|| format!("{below} more below"))
 }
 
+/// `overlay` in its frame at the bottom of an empty screen of `width` by
+/// `height` cells, one string a row.
 #[cfg(test)]
-mod tests {
-    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-
-    use super::*;
-
-    fn ctx(theme: &Theme) -> OverlayCtx<'_> {
-        OverlayCtx {
-            theme,
-            viewport: Rect::new(0, 0, 80, 24),
-        }
-    }
-
-    #[test]
-    fn empty_overlay_measures_zero() {
-        let measured = EmptyOverlayWidget.measure(Rect::new(0, 0, 80, 24));
-        assert_eq!(measured, Rect::new(0, 0, 0, 0));
-    }
-
-    #[test]
-    fn empty_overlay_paints_nothing() {
-        let theme = Theme::default();
-        let area = Rect::new(0, 0, 10, 3);
-        let mut buf = Buffer::empty(area);
-        let mut w = EmptyOverlayWidget;
-        w.render(area, &mut buf, &ctx(&theme));
-        for x in area.left()..area.right() {
-            for y in area.top()..area.bottom() {
-                assert_eq!(buf[(x, y)].symbol(), " ");
-            }
-        }
-    }
-
-    #[test]
-    fn empty_overlay_propagates_keys() {
-        let mut w = EmptyOverlayWidget;
-        let action = w.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert_eq!(action, OverlayAction::PropagateKey);
-    }
-
-    #[test]
-    fn trait_is_object_safe() {
-        let mut w: Box<dyn OverlayWidget> = Box::new(EmptyOverlayWidget);
-        let _ = w.measure(Rect::new(0, 0, 10, 10));
-        let _ = w.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-    }
-
-    #[test]
-    fn resolve_carries_arbitrary_json() {
-        let action = OverlayAction::Resolve(serde_json::json!({ "id": "anthropic:claude" }));
-        match action {
-            OverlayAction::Resolve(v) => {
-                assert_eq!(
-                    v["id"],
-                    serde_json::Value::String("anthropic:claude".into())
-                );
-            }
-            _ => panic!("expected Resolve"),
-        }
-    }
+pub(crate) fn snapshot(overlay: &mut dyn OverlayWidget, width: u16, height: u16) -> Vec<String> {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| paint_modal(frame, overlay, frame.area(), false))
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    (0..height)
+        .map(|y| {
+            let row: String = (0..width).map(|x| buf[(x, y)].symbol()).collect();
+            row.trim_end().to_owned()
+        })
+        .collect()
 }

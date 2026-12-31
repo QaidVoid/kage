@@ -3,10 +3,10 @@
 //! Shown in place of the input box while a tool call waits for the
 //! user's decision. The title names the action, the summary shows what
 //! the call does (a command, a diff, a file head, or its arguments),
-//! and five numbered options answer it. Option 5 turns the panel into
+//! and five options with a key each answer it. The last one turns the panel into
 //! a one-line field whose text goes to the model with the denial. A
 //! request from an agent carries the agent's name and task in the title
-//! and its name in option 5, since the text goes to that agent.
+//! and its name in the last option, since the text goes to that agent.
 //!
 //! An `exit_plan` call is plan mode's review instead: approve and
 //! build, revise (the same feedback field), or reject and leave plan
@@ -30,7 +30,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Widget};
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -38,15 +38,19 @@ use super::question::{QuestionFlow, Questions, Step};
 use crate::cmdline::{CommandLine, CommandLineEvent};
 use crate::cmdparse::EmptyResolver;
 use crate::theme::Theme;
+use crate::view::frame::{
+    NO_POINTER, PANEL_EDGES, PANEL_PAD, POINTER, Panel, UPPER_CHROME, selected_style,
+};
 use crate::view::tool_view::{self, EditDiff, LineKind};
 
 /// How long keys are dropped after a panel opens.
 pub const TYPE_AHEAD_GUARD: Duration = Duration::from_millis(400);
 
-const RULE: &str = "\u{2500}";
-const RULE_LEAD: usize = 2;
-const INDENT: &str = "   ";
-const INDENT_WIDTH: u16 = 3;
+/// The wide eyes of the kage cat while it waits for an answer.
+const EYES: &str = "\u{2590}\u{258c} \u{2590}\u{258c}";
+/// The lead of text that lines up with the options.
+const INDENT: &str = NO_POINTER;
+const INDENT_WIDTH: u16 = 2;
 const BASH_LINES: usize = 6;
 const DIFF_LINES: usize = 10;
 const WRITE_LINES: usize = 6;
@@ -59,6 +63,8 @@ const PLAN_REJECT: usize = 2;
 const SEP: &str = " \u{B7} ";
 /// Fewest cells of an agent's task the title shows before dropping it.
 const MIN_TASK_WIDTH: usize = 8;
+/// Cells a description needs beside its label.
+const MIN_DESCRIPTION: usize = 10;
 
 /// What a key did to the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,8 +94,8 @@ pub struct ApprovalPanel {
     agent: Option<(String, String)>,
     selected: usize,
     feedback: Option<CommandLine>,
-    /// The feedback field closed with `Esc`, restored when option 5
-    /// opens it again.
+    /// The feedback field closed with `Esc`, restored when the last
+    /// option opens it again.
     parked: Option<CommandLine>,
     opened_at: Instant,
     /// An edit's change as the file shows it, in place of the one its
@@ -170,7 +176,7 @@ impl ApprovalPanel {
         self.tool == EXIT_PLAN_TOOL
     }
 
-    /// Who reads option 5's text: the asking agent, else `kage`.
+    /// Who reads the text of the last option: the asking agent, else `kage`.
     fn asker(&self) -> &str {
         self.agent.as_ref().map_or("kage", |(name, _)| name)
     }
@@ -208,9 +214,9 @@ impl ApprovalPanel {
         } else if let Some(flow) = &self.flow {
             &[flow.hint()]
         } else if self.is_plan() {
-            &["y/r/n or 1-3", "enter", "esc keep planning"]
+            &["enter to answer", "esc to keep planning"]
         } else {
-            &["y/s/a/n/t or 1-5", "enter", "esc no"]
+            &["enter to answer", "esc for no"]
         };
         parts.join(SEP)
     }
@@ -339,13 +345,16 @@ impl ApprovalPanel {
         }
     }
 
-    /// Rows the panel wants at terminal `width`: the two rules, the
-    /// summary and the options or the feedback field.
+    /// Rows the panel wants at terminal `width`: the frame, the summary
+    /// and the options or the feedback field.
     #[must_use]
     pub fn height(&self, width: u16) -> u16 {
         let theme = crate::theme::current();
+        let width = width.saturating_sub(2 * PANEL_PAD);
         let summary = self.summary(&theme, width);
-        let rows = 2 + summary.len() + self.body(&theme, width, !summary.is_empty()).len();
+        let rows = usize::from(PANEL_EDGES)
+            + summary.len()
+            + self.body(&theme, width, !summary.is_empty()).len();
         u16::try_from(rows).unwrap_or(u16::MAX)
     }
 
@@ -353,30 +362,37 @@ impl ApprovalPanel {
     /// queued behind this one, which the count adds to this one. When
     /// `area` is short, summary lines are dropped first.
     pub fn render(&self, frame: &mut Frame, area: Rect, waiting: usize) {
-        if area.height < 2 || area.width == 0 {
+        let panel = Panel {
+            area,
+            joined: false,
+        };
+        if panel.is_too_small() {
             return;
         }
         let theme = crate::theme::current();
-        let rule = theme.group_style("KageApproval");
+        let color = theme.group_style("KageApproval").fg;
+        let inner = panel.inner();
+        let summary = self.summary(&theme, inner.width);
+        let mut lines = self.body(&theme, inner.width, !summary.is_empty());
+        let room = usize::from(inner.height).saturating_sub(lines.len());
+        lines.splice(0..0, summary.into_iter().take(room));
+        lines.truncate(usize::from(inner.height));
+        let field_row = u16::try_from(lines.len().saturating_sub(1)).unwrap_or(u16::MAX);
+
+        let buf = frame.buffer_mut();
+        panel.clear(buf);
+        Widget::render(Paragraph::new(lines), inner, buf);
         let count = (waiting > 0).then(|| format!("1 of {}", waiting + 1));
-        let right = count.as_ref().map_or(0, |c| c.width() + 2 + RULE_LEAD);
-        let room = usize::from(area.width).saturating_sub(right + RULE_LEAD + 2);
-        let mut lines = vec![rule_line(area.width, &self.title(room), count, rule)];
-        let summary = self.summary(&theme, area.width);
-        let body = self.body(&theme, area.width, !summary.is_empty());
-        let room = usize::from(area.height - 2).saturating_sub(body.len());
-        lines.extend(summary.into_iter().take(room));
-        lines.extend(body);
-        lines.truncate(usize::from(area.height - 1));
-        let field_row = u16::try_from(lines.len() - 1).unwrap_or(u16::MAX);
-        lines.push(rule_line(area.width, "", None, rule));
-        frame.render_widget(Paragraph::new(lines), area);
+        let taken = count.as_ref().map_or(0, |c| c.width() + 2) + UPPER_CHROME + EYES.width() + 1;
+        let title = self.title(usize::from(area.width).saturating_sub(taken));
+        let title = panel.title(&format!("{EYES}  {title}"), color);
+        panel.paint_frame(buf, title, count.as_slice(), color);
 
         if let Some(field) = &self.feedback {
-            let (_, cursor) = field_view(field, area.width);
-            let x = area.x + INDENT_WIDTH + u16::try_from(cursor).unwrap_or(u16::MAX);
-            if x < area.right() {
-                frame.set_cursor_position((x, area.y + field_row));
+            let (_, cursor) = field_view(field, inner.width);
+            let x = inner.x + INDENT_WIDTH + u16::try_from(cursor).unwrap_or(u16::MAX);
+            if x < inner.right() && field_row < inner.height {
+                frame.set_cursor_position((x, inner.y + field_row));
             }
         }
     }
@@ -482,13 +498,13 @@ impl ApprovalPanel {
             lines.push(Line::styled(format!("{INDENT}{help}"), muted));
             let (visible, _) = field_view(field, width);
             lines.push(Line::from(vec![
-                Span::styled(" > ", approval),
+                Span::styled(POINTER, approval),
                 Span::styled(visible, text),
             ]));
             return lines;
         }
         if let Some(flow) = &self.flow {
-            lines.extend(flow.rows_lines(theme, width));
+            lines.extend(flow.rows_lines(width));
             return lines;
         }
         if let Some(field) = &self.feedback {
@@ -517,7 +533,7 @@ impl ApprovalPanel {
             );
             let (visible, _) = field_view(field, width);
             lines.push(Line::from(vec![
-                Span::styled(" > ", approval),
+                Span::styled(POINTER, approval),
                 Span::styled(visible, text),
             ]));
             return lines;
@@ -526,11 +542,11 @@ impl ApprovalPanel {
         let (session_label, always_label) = match &self.grant {
             PermissionGrant::Server(server) => (
                 format!("Yes, and allow all {server} tools for the rest of this session"),
-                format!("Yes, and always allow all {server} tools (saved to kage.config.stav)"),
+                format!("Yes, and always allow all {server} tools"),
             ),
             PermissionGrant::Tool => (
                 format!("Yes, and allow {tool} for the rest of this session"),
-                format!("Yes, and always allow {tool} (saved to kage.config.stav)"),
+                format!("Yes, and always allow {tool}"),
             ),
         };
         let labels = if self.is_plan() {
@@ -548,18 +564,20 @@ impl ApprovalPanel {
                 format!("No, and tell {} what to do instead", self.asker()),
             ]
         };
-        lines.extend(labels.into_iter().enumerate().map(|(idx, label)| {
-            let label = format!("{}. {label}", idx + 1);
-            if idx == self.selected {
-                let strong = approval.add_modifier(Modifier::BOLD);
-                Line::from(vec![
-                    Span::styled(" > ", strong),
-                    Span::styled(label, strong),
-                ])
-            } else {
-                Line::from(vec![Span::raw(INDENT), Span::styled(label, text)])
-            }
-        }));
+        let keys = if self.is_plan() { "yrn" } else { "ysant" };
+        lines.extend(
+            keys.chars()
+                .zip(labels)
+                .enumerate()
+                .map(|(idx, (key, label))| {
+                    let note = if key == 'a' {
+                        "saved to kage.config.stav"
+                    } else {
+                        ""
+                    };
+                    option_line(&key.to_string(), &label, note, idx == self.selected, width)
+                }),
+        );
         lines
     }
 }
@@ -594,24 +612,39 @@ fn capped(mut lines: Vec<Line<'static>>, max: usize, muted: Style) -> Vec<Line<'
     lines
 }
 
-/// A rule row `width` cells wide with `title` after the lead and
-/// `count` before the tail.
-fn rule_line(width: u16, title: &str, count: Option<String>, rule: Style) -> Line<'static> {
-    let width = usize::from(width);
-    let lead = RULE.repeat(RULE_LEAD);
-    let right = count.map_or_else(String::new, |c| format!(" {c} {lead}"));
-    let mut used = right.width();
-    let mut spans = Vec::with_capacity(5);
-    if !title.is_empty() {
-        let budget = width.saturating_sub(used + RULE_LEAD + 2);
-        let title = crate::view::truncate_to_width(title, budget, "\u{2026}");
-        used += RULE_LEAD + 2 + title.width();
-        spans.push(Span::styled(format!("{lead} "), rule));
-        spans.push(Span::styled(title, rule.add_modifier(Modifier::BOLD)));
-        spans.push(Span::styled(" ", rule));
-    }
-    spans.push(Span::styled(RULE.repeat(width.saturating_sub(used)), rule));
-    spans.push(Span::styled(right, rule));
+/// One answer of the panel, `width` cells wide: the `key` that picks it,
+/// its `label` and a `description`, cut to the room that is left. The
+/// selected one is a band.
+pub(super) fn option_line(
+    key: &str,
+    label: &str,
+    description: &str,
+    selected: bool,
+    width: u16,
+) -> Line<'static> {
+    let theme = crate::theme::current();
+    let approval = theme.group_style("KageApproval");
+    let (lead, key_style, text, muted) = if selected {
+        let band = selected_style().patch(approval.add_modifier(Modifier::BOLD));
+        let muted = selected_style().remove_modifier(Modifier::BOLD);
+        (POINTER, band, band, muted)
+    } else {
+        let text = Style::default().fg(theme.assistant_fg);
+        (NO_POINTER, approval, text, theme.group_style("KageMuted"))
+    };
+    let mut spans = vec![
+        Span::styled(format!("{lead}{key}"), key_style),
+        Span::styled(format!("  {label}"), text),
+    ];
+    let used: usize = spans.iter().map(Span::width).sum();
+    let room = usize::from(width).saturating_sub(used);
+    let description = if room > MIN_DESCRIPTION {
+        crate::view::truncate_to_width(description, room - 2, "\u{2026}")
+    } else {
+        String::new()
+    };
+    let rest = crate::view::pad_to_width(&format!("  {description}"), room);
+    spans.push(Span::styled(rest, muted));
     Line::from(spans)
 }
 
@@ -645,7 +678,10 @@ mod tests {
         (0..height)
             .map(|y| {
                 let row: String = (0..width).map(|x| buf[(x, y)].symbol()).collect();
-                row.trim_end().to_owned()
+                match row.strip_prefix("\u{2502} ") {
+                    Some(inner) => inner.trim_end_matches('\u{2502}').trim_end().to_owned(),
+                    None => row,
+                }
             })
             .collect()
     }
@@ -656,18 +692,18 @@ mod tests {
         let panel = ApprovalPanel::new("shell", &json!({"command": "cargo test"}), None, at);
         let rows = rows(&panel, 80, 0);
         assert!(rows[0].contains("Run this command?"), "{rows:#?}");
-        assert_eq!(rows[1], "   $ cargo test");
-        assert_eq!(rows[3], " > 1. Yes");
+        assert_eq!(rows[1], "  $ cargo test");
+        assert_eq!(rows[3], "\u{203a} y  Yes");
         assert_eq!(
             rows[4],
-            "   2. Yes, and allow shell for the rest of this session"
+            "  s  Yes, and allow shell for the rest of this session"
         );
         assert_eq!(
             rows[5],
-            "   3. Yes, and always allow shell (saved to kage.config.stav)"
+            "  a  Yes, and always allow shell  saved to kage.config.stav"
         );
-        assert_eq!(rows[7], "   5. No, and tell kage what to do instead");
-        assert!(rows[8].chars().all(|c| c == '\u{2500}'), "{rows:#?}");
+        assert_eq!(rows[7], "  t  No, and tell kage what to do instead");
+        assert!(rows[8].starts_with('\u{2570}'), "{rows:#?}");
         assert!(rows.iter().all(|r| !r.contains('{')), "{rows:#?}");
     }
 
@@ -679,11 +715,11 @@ mod tests {
         let rows = rows(&panel, 100, 0);
         assert_eq!(
             rows[4],
-            "   2. Yes, and allow all github tools for the rest of this session"
+            "  s  Yes, and allow all github tools for the rest of this session"
         );
         assert_eq!(
             rows[5],
-            "   3. Yes, and always allow all github tools (saved to kage.config.stav)"
+            "  a  Yes, and always allow all github tools  saved to kage.config.stav"
         );
     }
 
@@ -695,11 +731,11 @@ mod tests {
         let rows = rows(&panel, 100, 0);
         assert_eq!(
             rows[4],
-            "   2. Yes, and allow github__create_issue for the rest of this session"
+            "  s  Yes, and allow github__create_issue for the rest of this session"
         );
         assert_eq!(
             rows[5],
-            "   3. Yes, and always allow github__create_issue (saved to kage.config.stav)"
+            "  a  Yes, and always allow github__create_issue  saved to kage.config.stav"
         );
     }
 
@@ -716,11 +752,11 @@ mod tests {
         let rows = rows(&panel, 100, 0);
         let text = rows.join("\n");
         assert!(
-            text.contains("2. Yes, and allow all github tools for the rest of this session"),
+            text.contains("s  Yes, and allow all github tools for the rest of this session"),
             "{text}"
         );
         assert!(
-            text.contains("3. Yes, and always allow all github tools (saved to kage.config.stav)"),
+            text.contains("a  Yes, and always allow all github tools  saved to kage.config.stav"),
             "{text}"
         );
     }
@@ -731,9 +767,10 @@ mod tests {
         let command = "cargo test --workspace --all-features --no-fail-fast";
         let panel = ApprovalPanel::new("shell", &json!({ "command": command }), None, at);
         let rows = rows(&panel, 30, 0);
-        assert_eq!(rows[1], "   $ cargo test --workspace");
-        assert_eq!(rows[2], "     --all-features");
-        assert_eq!(rows[3], "     --no-fail-fast");
+        assert_eq!(rows[1], "  $ cargo test");
+        assert_eq!(rows[2], "    --workspace");
+        assert_eq!(rows[3], "    --all-features");
+        assert_eq!(rows[4], "    --no-fail-fast");
     }
 
     #[test]
@@ -742,9 +779,9 @@ mod tests {
         let command = (0..10).map(|i| format!("step{i}")).collect::<Vec<_>>();
         let panel = ApprovalPanel::new("shell", &json!({"command": command.join("\n")}), None, at);
         let rows = rows(&panel, 40, 0);
-        assert_eq!(rows[1], "   $ step0");
-        assert_eq!(rows[6], "     step5");
-        assert_eq!(rows[7], "   ... +4 more lines");
+        assert_eq!(rows[1], "  $ step0");
+        assert_eq!(rows[6], "    step5");
+        assert_eq!(rows[7], "  ... +4 more lines");
     }
 
     #[test]
@@ -759,11 +796,11 @@ mod tests {
         let line = |idx: usize| (summary[idx].to_string(), summary[idx].style);
         assert_eq!(
             line(0),
-            ("   - old".to_owned(), theme.group_style("KageDiffDelete"))
+            ("  - old".to_owned(), theme.group_style("KageDiffDelete"))
         );
         assert_eq!(
             line(1),
-            ("   + new".to_owned(), theme.group_style("KageDiffAdd"))
+            ("  + new".to_owned(), theme.group_style("KageDiffAdd"))
         );
         assert_ne!(
             theme.group_style("KageDiffAdd"),
@@ -777,8 +814,8 @@ mod tests {
         let new: Vec<String> = (0..14).map(|i| format!("n{i}")).collect();
         let input = json!({"path": "a", "old_str": "x", "new_str": new.join("\n")});
         let rows = rows(&ApprovalPanel::new("edit", &input, None, at), 60, 0);
-        assert_eq!(rows[10], "   + n8");
-        assert_eq!(rows[11], "   ... +5 more lines");
+        assert_eq!(rows[10], "  + n8");
+        assert_eq!(rows[11], "  ... +5 more lines");
     }
 
     #[test]
@@ -786,7 +823,7 @@ mod tests {
         let at = Instant::now();
         let input = json!({"path": "b.txt", "content": "one\ntwo"});
         let rows = rows(&ApprovalPanel::new("write", &input, None, at), 60, 0);
-        assert_eq!(&rows[1..4], ["   b.txt", "   one", "   two"]);
+        assert_eq!(&rows[1..4], ["  b.txt", "  one", "  two"]);
     }
 
     #[test]
@@ -796,8 +833,8 @@ mod tests {
         let panel = ApprovalPanel::new("github__create_issue", &input, None, at);
         let rows = rows(&panel, 80, 0);
         assert!(rows[0].contains("Allow github.create_issue?"), "{rows:#?}");
-        assert_eq!(rows[1], "   repo    qaidvoid/kage");
-        assert_eq!(rows[2], "   title   Palette");
+        assert_eq!(rows[1], "  repo    qaidvoid/kage");
+        assert_eq!(rows[2], "  title   Palette");
     }
 
     #[test]
@@ -886,9 +923,9 @@ mod tests {
         let rows = rows(&panel, 100, 0);
         assert_eq!(
             rows[3],
-            "   Tell kage what to do instead. Press enter to send it and deny the command, or esc to go back."
+            "  Tell kage what to do instead. Press enter to send it and deny the command, or esc to go back."
         );
-        assert_eq!(rows[4], " > use ls -a");
+        assert_eq!(rows[4], "\u{203a} use ls -a");
         assert_eq!(
             panel.handle_key_at(key(KeyCode::Enter), now),
             ApprovalOutcome::Feedback("use ls -a".to_owned())
@@ -942,7 +979,7 @@ mod tests {
         assert!(
             rows(&panel, 80, 0)
                 .iter()
-                .any(|r| r.contains("5. No, and tell"))
+                .any(|r| r.contains("t  No, and tell"))
         );
         panel.handle_key_at(key(KeyCode::Char('5')), now);
         panel.handle_key_at(key(KeyCode::Char('y')), now);
@@ -956,7 +993,7 @@ mod tests {
     fn the_count_shows_the_pending_requests_only_with_a_queue() {
         let at = Instant::now();
         let panel = ApprovalPanel::new("shell", &json!({"command": "ls"}), None, at);
-        assert!(rows(&panel, 80, 1)[0].ends_with(" 1 of 2 \u{2500}\u{2500}"));
+        assert!(rows(&panel, 80, 1)[0].ends_with(" 1 of 2 \u{2500}\u{256e}"));
         assert!(!rows(&panel, 80, 0)[0].contains(" of "));
     }
 
@@ -967,15 +1004,14 @@ mod tests {
         let mut panel = ApprovalPanel::new("shell", &input, Some(("explore", "map src")), at);
         let options = rows(&panel, 80, 0);
         assert!(
-            options[0]
-                .starts_with("\u{2500}\u{2500} explore: map src \u{B7} Run this command? \u{2500}"),
+            options[0].contains("\u{258c}  explore: map src \u{B7} Run this command? \u{2500}"),
             "{options:#?}"
         );
-        assert_eq!(options[7], "   5. No, and tell explore what to do instead");
+        assert_eq!(options[7], "  t  No, and tell explore what to do instead");
         panel.handle_key_at(key(KeyCode::Char('t')), at + Duration::from_millis(500));
         let field = rows(&panel, 100, 0);
         assert!(
-            field[3].starts_with("   Tell explore what to do instead."),
+            field[3].starts_with("  Tell explore what to do instead."),
             "{field:#?}"
         );
     }
@@ -987,9 +1023,9 @@ mod tests {
         let task = "map the named exports of every file under src/components";
         let panel = ApprovalPanel::new("read", &input, Some(("explore", task)), at);
         let wide = rows(&panel, 80, 1);
-        assert!(wide[0].contains("explore: map the named"), "{wide:#?}");
+        assert!(wide[0].contains("explore: map the na..."), "{wide:#?}");
         assert!(wide[0].contains("... \u{B7} Read"), "{wide:#?}");
-        assert!(wide[0].ends_with(" 1 of 2 \u{2500}\u{2500}"), "{wide:#?}");
+        assert!(wide[0].ends_with(" 1 of 2 \u{2500}\u{256e}"), "{wide:#?}");
         assert!(wide[0].width() <= 80, "{wide:#?}");
         let narrow = rows(&panel, 44, 0);
         assert!(narrow[0].contains("explore \u{B7} Read"), "{narrow:#?}");
@@ -1006,10 +1042,10 @@ mod tests {
             .unwrap();
         let buf = terminal.backend().buffer();
         let row = |y: u16| -> String { (0..40).map(|x| buf[(x, y)].symbol()).collect() };
-        assert!(row(1).starts_with("   $ s0"));
-        assert!(row(2).starts_with("     s1"));
-        assert!(row(4).starts_with(" > 1. Yes"));
-        assert!(row(8).starts_with("   5. No"));
+        assert!(row(1).contains("  $ s0"));
+        assert!(row(2).contains("    s1"));
+        assert!(row(4).contains("\u{203a} y  Yes"));
+        assert!(row(8).contains("  t  No"));
     }
 
     fn plan_panel() -> (ApprovalPanel, Instant) {
@@ -1029,15 +1065,12 @@ mod tests {
             rows[0].contains("Ready to build with this plan?"),
             "{rows:#?}"
         );
-        assert!(rows[1].starts_with("   Remote rollout"), "{rows:#?}");
-        assert_eq!(rows[3], " > 1. Yes, approve and build it");
-        assert_eq!(rows[4], "   2. No, tell kage what to change");
-        assert_eq!(rows[5], "   3. No, and leave plan mode");
-        assert!(rows[6].chars().all(|c| c == '\u{2500}'), "{rows:#?}");
-        assert_eq!(
-            panel.hint(),
-            "y/r/n or 1-3 \u{B7} enter \u{B7} esc keep planning"
-        );
+        assert!(rows[1].starts_with("  Remote rollout"), "{rows:#?}");
+        assert_eq!(rows[3], "\u{203a} y  Yes, approve and build it");
+        assert_eq!(rows[4], "  r  No, tell kage what to change");
+        assert_eq!(rows[5], "  n  No, and leave plan mode");
+        assert!(rows[6].starts_with('\u{2570}'), "{rows:#?}");
+        assert_eq!(panel.hint(), "enter to answer \u{B7} esc to keep planning");
     }
 
     #[test]
@@ -1064,7 +1097,7 @@ mod tests {
         assert!(panel.in_feedback());
         let rows = rows(&panel, 100, 0);
         assert!(
-            rows[3].starts_with("   Tell kage what to change in the plan."),
+            rows[3].starts_with("  Tell kage what to change in the plan."),
             "{rows:#?}"
         );
         for c in "split step 1".chars() {
@@ -1079,7 +1112,7 @@ mod tests {
     #[test]
     fn hint_follows_the_mode() {
         let (mut panel, now) = opened();
-        assert_eq!(panel.hint(), "y/s/a/n/t or 1-5 \u{B7} enter \u{B7} esc no");
+        assert_eq!(panel.hint(), "enter to answer \u{B7} esc for no");
         panel.handle_key_at(key(KeyCode::Char('t')), now);
         assert!(panel.hint().contains("esc to go back"));
     }
@@ -1096,8 +1129,8 @@ mod tests {
         assert!(panel.parse_notice().is_some());
         assert!(panel.flow.is_none());
         let rows = rows(&panel, 80, 0);
-        assert!(rows.iter().any(|r| r == " > 1. Yes"), "{rows:#?}");
-        assert!(panel.hint().starts_with("y/s/a/n/t or 1-5"), "plain panel");
+        assert!(rows.iter().any(|r| r == "\u{203a} y  Yes"), "{rows:#?}");
+        assert!(panel.hint().starts_with("enter to answer"), "plain panel");
     }
 
     #[test]

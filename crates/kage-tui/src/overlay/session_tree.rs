@@ -11,15 +11,18 @@
 //! ASCII only: depth is shown with indentation and a `+` child marker,
 //! never box-drawing glyphs.
 
-use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Widget};
+use ratatui::text::Line;
 
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
+use crate::view::frame::{NO_POINTER, POINTER, selected_style};
+use crate::view::{pad_to_width, scroll_offset_centered};
+
+/// Most sessions on screen before the list scrolls.
+const LIST_ROWS: usize = 16;
 
 /// Source of session rows, mirroring [`crate::app::SessionLister`].
 /// Returns every session with its parent link so the overlay can
@@ -101,12 +104,6 @@ impl SessionTreeOverlay {
             "path": path,
         }))
     }
-
-    /// Inherent render wrapper, matching the other overlays, so the
-    /// App's draw closure can pass a `Frame` directly.
-    pub fn render(&mut self, frame: &mut Frame, area: Rect) {
-        super::widget::paint_modal(frame, self, area);
-    }
 }
 
 /// Pre-order `(node_index, depth)` for the forest in `nodes`. A node
@@ -163,91 +160,55 @@ fn push_subtree(
     }
 }
 
-fn center(available: Rect, pct_w: u16, pct_h: u16) -> Rect {
-    let w = (available.width * pct_w / 100).max(1);
-    let h = (available.height * pct_h / 100).max(1);
-    let x = available.x + (available.width.saturating_sub(w)) / 2;
-    let y = available.y + (available.height.saturating_sub(h)) / 2;
-    Rect::new(x, y, w, h)
-}
-
 impl OverlayWidget for SessionTreeOverlay {
-    fn measure(&self, available: Rect) -> Rect {
-        center(available, 80, 70)
+    fn title(&self) -> String {
+        "Sessions".to_owned()
+    }
+
+    fn aside(&self) -> Vec<String> {
+        if self.order.is_empty() {
+            return Vec::new();
+        }
+        vec![format!("{} of {}", self.selected + 1, self.order.len())]
+    }
+
+    fn content_rows(&self, _width: u16) -> u16 {
+        u16::try_from(self.order.len().clamp(1, LIST_ROWS)).unwrap_or(u16::MAX)
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
-        let accent = ctx.theme.focus_color;
-        let block = Block::default()
-            .title(" sessions ")
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(accent));
-        let inner = block.inner(area);
-        Widget::render(block, area, buf);
-
-        let rows = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(1)])
-            .split(inner);
-
         if self.order.is_empty() {
-            buf.set_line(
-                rows[0].x,
-                rows[0].y,
-                &Line::from(Span::styled(
-                    "  no sessions yet",
-                    Style::default().fg(ctx.theme.status_dim_fg),
-                )),
-                rows[0].width,
-            );
-        } else {
-            let height = usize::from(rows[0].height);
-            let offset = self
-                .selected
-                .saturating_sub(height / 2)
-                .min(self.order.len().saturating_sub(height));
-            for (row, &(idx, depth)) in self.order.iter().enumerate().skip(offset).take(height) {
-                let node = &self.nodes[idx];
-                let selected = row == self.selected;
-                let indent = "  ".repeat(depth);
-                let branch = if depth == 0 { "" } else { "+ " };
-                let mark = if node.is_current { "* " } else { "  " };
-                let text = format!("{mark}{indent}{branch}{}", node.label);
-                let style = if selected {
-                    Style::default()
-                        .fg(ctx.theme.selection_fg)
-                        .bg(accent)
-                        .add_modifier(Modifier::BOLD)
-                } else if node.is_current {
-                    Style::default()
-                        .fg(ctx.theme.focus_color)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(ctx.theme.assistant_fg)
-                };
-                buf.set_line(
-                    rows[0].x,
-                    rows[0].y + u16::try_from(row - offset).unwrap_or(0),
-                    &Line::from(Span::styled(text, style)),
-                    rows[0].width,
-                );
-            }
+            let muted = Style::default().fg(ctx.theme.muted_fg);
+            let line = Line::styled("No sessions yet.", muted);
+            buf.set_line(area.x, area.y, &line, area.width);
+            return;
         }
-
-        buf.set_line(
-            rows[1].x,
-            rows[1].y,
-            &Line::from(Span::styled(
-                "up/down to move \u{b7} enter to resume \u{b7} f to fork \u{b7} d to delete \u{b7} esc to close",
-                Style::default().fg(ctx.theme.status_dim_fg),
-            )),
-            rows[1].width,
-        );
+        let offset =
+            scroll_offset_centered(self.selected, self.order.len(), usize::from(area.height));
+        let rows = self.order.iter().enumerate().skip(offset);
+        for (y, (row, &(idx, depth))) in (area.y..area.bottom()).zip(rows) {
+            let node = &self.nodes[idx];
+            let (lead, style) = if row == self.selected {
+                (POINTER, selected_style())
+            } else if node.is_current {
+                let accent = Style::default().fg(ctx.theme.focus_color);
+                (NO_POINTER, accent.add_modifier(Modifier::BOLD))
+            } else {
+                (NO_POINTER, Style::default().fg(ctx.theme.overlay_fg))
+            };
+            let mark = if node.is_current { "* " } else { "  " };
+            let branch = match depth {
+                0 => String::new(),
+                _ => format!("{}\u{2514} ", "  ".repeat(depth - 1)),
+            };
+            let text = format!("{lead}{mark}{branch}{}", node.label);
+            let text = pad_to_width(&text, usize::from(area.width));
+            buf.set_line(area.x, y, &Line::styled(text, style), area.width);
+        }
     }
 
     fn footer_hint(&self) -> &'static str {
-        "enter to resume \u{b7} f to fork \u{b7} esc to close"
+        "enter to resume \u{b7} f to fork \u{b7} d to delete \u{b7} esc to close"
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> OverlayAction {
@@ -389,19 +350,10 @@ mod tests {
     }
 
     #[test]
-    fn measure_and_render_survive_degenerate_frames() {
+    fn a_tiny_screen_does_not_panic() {
         let mut tree = SessionTreeOverlay::new(vec![node("root", None, true)]);
-        let theme = crate::theme::Theme::default();
-        for (w, h) in [(0u16, 0u16), (1, 1), (2, 3)] {
-            let area = Rect::new(0, 0, w, h);
-            let modal = tree.measure(area).intersection(area);
-            assert!(modal.right() <= area.right() && modal.bottom() <= area.bottom());
-            let mut buf = Buffer::empty(area);
-            let ctx = OverlayCtx {
-                theme: &theme,
-                viewport: area,
-            };
-            OverlayWidget::render(&mut tree, modal, &mut buf, &ctx);
+        for (width, height) in [(1, 1), (2, 3), (5, 3)] {
+            crate::overlay::widget::snapshot(&mut tree, width, height);
         }
     }
 }

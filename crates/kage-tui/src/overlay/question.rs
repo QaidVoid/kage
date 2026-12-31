@@ -6,13 +6,13 @@
 use kage_core::protocol::Question;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use serde_json::Value;
-use unicode_width::UnicodeWidthStr as _;
 
+use super::approval::option_line;
 use crate::theme::Theme;
 
-const INDENT: &str = "   ";
+const INDENT: &str = crate::view::frame::NO_POINTER;
 
 /// What a key did to the questions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,21 +204,17 @@ impl QuestionFlow {
             .fg(theme.assistant_fg)
             .add_modifier(Modifier::BOLD);
         let text = &self.question().question;
-        let wrap = width.saturating_sub(4);
+        let wrap = width.saturating_sub(2);
         crate::view::wrap_input_rows(text, wrap)
             .into_iter()
             .map(|(s, e)| Line::styled(format!("{INDENT}{}", &text[s..e]), strong))
             .collect()
     }
 
-    /// The rows of the question on screen: each choice with its
+    /// The rows of the question on screen, `width` cells wide: each choice with its
     /// description, the own-words row and the `Done` row.
     #[must_use]
-    pub fn rows_lines(&self, theme: &Theme, width: u16) -> Vec<Line<'static>> {
-        let approval = theme.group_style("KageApproval");
-        let strong = approval.add_modifier(Modifier::BOLD);
-        let text = Style::default().fg(theme.assistant_fg);
-        let muted = theme.group_style("KageMuted");
+    pub fn rows_lines(&self, width: u16) -> Vec<Line<'static>> {
         let question = self.question();
         let mut labels: Vec<(String, String)> = question
             .options
@@ -245,23 +241,8 @@ impl QuestionFlow {
             .into_iter()
             .enumerate()
             .map(|(i, (label, description))| {
-                let on = i == self.selected;
-                let label = format!("{}. {label}", i + 1);
-                let mut spans = vec![
-                    Span::styled(if on { " > " } else { "   " }, strong),
-                    Span::styled(label.clone(), if on { strong } else { text }),
-                ];
-                let room = usize::from(width).saturating_sub(3 + label.width() + 2);
-                if !description.is_empty() && room > 8 {
-                    spans.push(Span::styled(
-                        format!(
-                            "  {}",
-                            crate::view::truncate_to_width(&description, room, "...")
-                        ),
-                        muted,
-                    ));
-                }
-                Line::from(spans)
+                let key = (i + 1).to_string();
+                option_line(&key, &label, &description, i == self.selected, width)
             })
             .collect()
     }

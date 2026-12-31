@@ -12,13 +12,18 @@
 
 use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
+use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Widget};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
+
+/// Fewest rows of the text the dialog opens with.
+const MIN_ROWS: usize = 6;
+/// Most rows of the text before it scrolls.
+const MAX_ROWS: usize = 17;
 
 /// Modal multi-line text editor.
 #[derive(Debug)]
@@ -146,57 +151,31 @@ impl EditorOverlay {
 }
 
 impl OverlayWidget for EditorOverlay {
-    fn measure(&self, available: Rect) -> Rect {
-        let width = available.width.clamp(40, 100).min(available.width);
-        let height = available.height.clamp(10, 20).min(available.height);
-        let x = available.x + available.width.saturating_sub(width) / 2;
-        let y = available.y + available.height.saturating_sub(height) / 2;
-        Rect::new(x, y, width, height)
+    fn title(&self) -> String {
+        self.title.clone()
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &OverlayCtx<'_>) {
-        Widget::render(crate::opaque::OpaqueClear, area, buf);
-        let t = crate::theme::current();
-        let block = Block::default()
-            .title(format!(" {} ", self.title))
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(t.overlay_border));
-        let inner = block.inner(area);
-        Widget::render(block, area, buf);
+    fn content_rows(&self, width: u16) -> u16 {
+        let (rows, _) = wrap_body(&self.lines, self.cursor, usize::from(width));
+        u16::try_from(rows.len().clamp(MIN_ROWS, MAX_ROWS)).unwrap_or(u16::MAX)
+    }
 
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(1)])
-            .split(inner);
-
-        let body_area = chunks[0];
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
         // Keep the cursor row on screen: when it falls below the
         // visible window, scroll just far enough to bring it back.
         // The offset is derived per frame from the cursor, so there
         // is no scroll state to keep in sync with edits.
-        let visible = usize::from(body_area.height);
-        let (wrapped, cursor) = wrap_body(&self.lines, self.cursor, usize::from(body_area.width));
+        let visible = usize::from(area.height);
+        let (wrapped, cursor) = wrap_body(&self.lines, self.cursor, usize::from(area.width));
         let offset = (cursor.0 + 1).saturating_sub(visible);
+        let style = Style::default().fg(ctx.theme.overlay_fg);
         let lines: Vec<Line<'static>> = wrapped
             .into_iter()
-            .map(|l| Line::from(Span::styled(l, Style::default().fg(t.overlay_fg))))
+            .map(|l| Line::styled(l, style))
             .collect();
         let scroll = u16::try_from(offset).unwrap_or(u16::MAX);
-        Widget::render(Paragraph::new(lines).scroll((scroll, 0)), body_area, buf);
-
-        Self::paint_cursor(body_area, buf, offset, cursor);
-
-        Widget::render(
-            Paragraph::new(Line::from(Span::styled(
-                "ctrl+s to save \u{b7} esc to cancel",
-                Style::default()
-                    .fg(t.muted_fg)
-                    .add_modifier(Modifier::ITALIC),
-            ))),
-            chunks[1],
-            buf,
-        );
+        Widget::render(Paragraph::new(lines).scroll((scroll, 0)), area, buf);
+        Self::paint_cursor(area, buf, offset, cursor);
     }
 
     fn footer_hint(&self) -> &'static str {
@@ -376,23 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn measure_stays_inside_a_tiny_viewport() {
-        let e = EditorOverlay::new("Edit");
-        let available = Rect::new(0, 0, 12, 4);
-        let modal = e.measure(available);
-        assert!(modal.right() <= available.right(), "{modal:?}");
-        assert!(modal.bottom() <= available.bottom(), "{modal:?}");
-        let mut buf = Buffer::empty(available);
-        let theme = crate::theme::Theme::default();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: available,
-        };
-        let mut e = e;
-        e.render(modal, &mut buf, &ctx);
-    }
-
-    #[test]
     fn enter_inserts_newline() {
         let mut e = EditorOverlay::new("Edit");
         for c in "ab".chars() {
@@ -461,59 +423,14 @@ mod tests {
         assert_eq!(e.text(), "x\ny\tz");
     }
 
-    fn snapshot(e: &mut EditorOverlay, area: Rect) -> Vec<String> {
-        let mut buf = Buffer::empty(area);
-        let theme = crate::theme::Theme::default();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: area,
-        };
-        let modal = e.measure(area);
-        e.render(modal, &mut buf, &ctx);
-        let mut out = Vec::with_capacity(usize::from(area.height));
-        for y in 0..area.height {
-            let mut row = String::new();
-            for x in 0..area.width {
-                row.push_str(buf[(x, y)].symbol());
-            }
-            out.push(row.trim_end().to_owned());
-        }
-        out
-    }
-
     #[test]
-    fn render_default_paints_title_and_help() {
-        let mut e = EditorOverlay::new("Compose");
-        let lines = snapshot(&mut e, Rect::new(0, 0, 80, 24));
-        assert!(lines.iter().any(|l| l.contains("Compose")));
-        assert!(lines.iter().any(|l| l.contains("ctrl+s to save")));
-    }
-
-    #[test]
-    fn render_with_prefill_paints_lines() {
-        let mut e = EditorOverlay::new("Compose").with_prefill("first\nsecond");
-        let lines = snapshot(&mut e, Rect::new(0, 0, 80, 24));
-        assert!(lines.iter().any(|l| l.contains("first")));
-        assert!(lines.iter().any(|l| l.contains("second")));
-    }
-
-    #[test]
-    fn render_scrolls_to_keep_the_cursor_row_visible() {
-        // 25 lines in a viewport whose modal body shows 17 rows: the
-        // cursor parks on "line24", previously clipped off-screen.
+    fn a_long_text_scrolls_to_keep_the_cursor_row_visible() {
         let body: Vec<String> = (0..25).map(|i| format!("line{i:02}")).collect();
         let mut e = EditorOverlay::new("Compose").with_prefill(body.join("\n"));
-        let lines = snapshot(&mut e, Rect::new(0, 0, 80, 24));
-        assert!(lines.iter().any(|l| l.contains("line24")));
-        // The window scrolled down, hiding the first rows.
-        assert!(!lines.iter().any(|l| l.contains("line00")));
-    }
-
-    #[test]
-    fn render_narrow_viewport_still_paints_box() {
-        let mut e = EditorOverlay::new("Compose");
-        let lines = snapshot(&mut e, Rect::new(0, 0, 42, 12));
-        assert!(lines.iter().any(|l| l.contains("Compose")));
+        let rows = crate::overlay::widget::snapshot(&mut e, 80, 24);
+        assert!(rows.iter().any(|l| l.contains("Compose")), "{rows:#?}");
+        assert!(rows.iter().any(|l| l.contains("line24")), "{rows:#?}");
+        assert!(!rows.iter().any(|l| l.contains("line00")), "{rows:#?}");
     }
 
     #[test]
@@ -550,72 +467,30 @@ mod tests {
         );
     }
 
-    #[test]
-    fn render_paints_the_cursor_after_wide_chars() {
-        let mut e = EditorOverlay::new("Compose").with_prefill("\u{65e5}");
-        let area = Rect::new(0, 0, 80, 24);
-        let modal = e.measure(area);
-        let inner = Rect::new(
-            modal.x + 1,
-            modal.y + 1,
-            modal.width.saturating_sub(2),
-            modal.height.saturating_sub(2),
-        );
-        let body = Rect::new(
-            inner.x,
-            inner.y,
-            inner.width,
-            inner.height.saturating_sub(1),
-        );
+    fn painted(text: &str, area: Rect) -> Buffer {
         let mut buf = Buffer::empty(area);
         let theme = crate::theme::Theme::default();
         let ctx = OverlayCtx {
             theme: &theme,
             viewport: area,
         };
-        e.render(modal, &mut buf, &ctx);
-        assert!(!buf[(body.x, body.y)].modifier.contains(Modifier::REVERSED));
-        assert!(
-            buf[(body.x + 2, body.y)]
-                .modifier
-                .contains(Modifier::REVERSED)
-        );
+        EditorOverlay::new("Compose")
+            .with_prefill(text)
+            .render(area, &mut buf, &ctx);
+        buf
     }
 
     #[test]
-    fn render_keeps_the_cursor_visible_at_the_exact_body_width() {
-        let width = 78usize;
-        let mut e = EditorOverlay::new("Compose").with_prefill("a".repeat(width));
-        let area = Rect::new(0, 0, 80, 24);
-        let modal = e.measure(area);
-        let inner = Rect::new(
-            modal.x + 1,
-            modal.y + 1,
-            modal.width.saturating_sub(2),
-            modal.height.saturating_sub(2),
-        );
-        let body = Rect::new(
-            inner.x,
-            inner.y,
-            inner.width,
-            inner.height.saturating_sub(1),
-        );
-        assert_eq!(usize::from(body.width), width);
-        let mut buf = Buffer::empty(area);
-        let theme = crate::theme::Theme::default();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: area,
-        };
-        e.render(modal, &mut buf, &ctx);
-        let clipped =
-            (body.x..body.right()).any(|x| buf[(x, body.y)].modifier.contains(Modifier::REVERSED));
-        assert!(!clipped, "the cursor must not be clipped at the right edge");
-        assert!(
-            buf[(body.x, body.y + 1)]
-                .modifier
-                .contains(Modifier::REVERSED),
-            "the cursor wraps onto the empty row below the filled line"
-        );
+    fn render_paints_the_cursor_after_wide_chars() {
+        let buf = painted("\u{65e5}", Rect::new(0, 0, 20, 4));
+        assert!(!buf[(0, 0)].modifier.contains(Modifier::REVERSED));
+        assert!(buf[(2, 0)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn the_cursor_wraps_onto_the_next_row_at_the_exact_width() {
+        let buf = painted(&"a".repeat(20), Rect::new(0, 0, 20, 4));
+        assert!((0..20).all(|x| !buf[(x, 0)].modifier.contains(Modifier::REVERSED)));
+        assert!(buf[(0, 1)].modifier.contains(Modifier::REVERSED));
     }
 }

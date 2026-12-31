@@ -20,10 +20,10 @@ const GAP: &str = "  ";
 const BAR_WIDTH: usize = 16;
 
 /// The group of the rows about the whole session.
-const SESSION_GROUP: &str = "session";
+const SESSION_GROUP: &str = "Session";
 
 /// The group of the per-model rows.
-const MODELS_GROUP: &str = "models";
+const MODELS_GROUP: &str = "Models";
 
 /// One agent's part of the usage, as the agent tree holds it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -195,7 +195,7 @@ pub fn candidates(view: &UsageView<'_>) -> Vec<Candidate> {
 pub fn summary(view: &UsageView<'_>) -> String {
     let (tokens, cost, status) = view.totals();
     let mut parts = vec![
-        "usage".to_owned(),
+        "Usage".to_owned(),
         tokens_label(tokens.input, tokens.output),
     ];
     parts.extend(cost_label(cost, status));

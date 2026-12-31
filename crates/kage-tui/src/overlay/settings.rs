@@ -11,28 +11,19 @@
 //! [`SettingsOverlay::reverts`].
 
 use kage_core::options::{OPTIONS, OptionDef, OptionKind, OptionStore, OptionValue};
-use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget, Wrap};
+use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
-use crate::view::scroll_offset_centered;
+use crate::view::frame::{NO_POINTER, POINTER, selected_style};
+use crate::view::{UnicodeWidthStr as _, pad_to_width, scroll_offset_centered};
 
 /// Rows reserved for the selected option's doc.
 const DOC_ROWS: u16 = 3;
-
-/// Help line of a number row.
-const NUMBER_HINT: &str = "type or left/right to change \u{b7} enter to save \u{b7} esc to cancel";
-
-/// Help line of a key row.
-const KEY_HINT: &str = "press a key to set it \u{b7} ctrl+s to save \u{b7} esc to cancel";
-
-/// Help line of every other row.
-const CYCLE_HINT: &str = "left/right to change \u{b7} enter to save \u{b7} esc to cancel";
 
 #[derive(Debug)]
 struct Row {
@@ -50,7 +41,6 @@ pub struct SettingsOverlay {
     draft: Option<String>,
     edit: Option<usize>,
     name_width: usize,
-    value_width: usize,
 }
 
 impl SettingsOverlay {
@@ -73,23 +63,8 @@ impl SettingsOverlay {
                 }
             })
             .collect();
-        let choices = OPTIONS
-            .iter()
-            .filter_map(|def| match def.kind {
-                OptionKind::Choice { values, .. } => Some(values),
-                _ => None,
-            })
-            .flatten();
-        let value_width = rows
-            .iter()
-            .map(|row| display(&row.value).len())
-            .chain(themes.iter().map(String::len))
-            .chain(choices.map(|value| display(&OptionValue::Str((*value).to_owned())).len()))
-            .max()
-            .unwrap_or_default();
         Self {
             name_width: OPTIONS.iter().map(|def| def.name.len()).max().unwrap_or(0),
-            value_width,
             rows,
             themes,
             selected: 0,
@@ -121,12 +96,6 @@ impl SettingsOverlay {
             .map(|row| (row.def.name.to_owned(), to_json(&row.value)))
             .collect::<serde_json::Map<_, _>>()
             .into()
-    }
-
-    /// Inherent render wrapper, matching `OverlayPicker::render`, so
-    /// the App's draw closure can pass a `Frame` directly.
-    pub fn render(&mut self, frame: &mut Frame, area: Rect) {
-        super::widget::paint_modal(frame, self, area);
     }
 
     fn edited(&self) -> impl Iterator<Item = &Row> {
@@ -235,14 +204,6 @@ impl SettingsOverlay {
         def.validate(value).ok()
     }
 
-    fn hint(&self) -> &'static str {
-        match self.row().def.kind {
-            OptionKind::Int { .. } | OptionKind::Fraction { .. } => NUMBER_HINT,
-            OptionKind::Key { .. } => KEY_HINT,
-            _ => CYCLE_HINT,
-        }
-    }
-
     fn doc(&self) -> String {
         let row = self.row();
         let mut doc = row.def.doc.to_owned();
@@ -252,107 +213,74 @@ impl SettingsOverlay {
         doc
     }
 
-    fn row_line(&self, idx: usize, ctx: &OverlayCtx<'_>) -> Line<'static> {
+    fn row_line(&self, idx: usize, width: u16, ctx: &OverlayCtx<'_>) -> Line<'static> {
         let row = &self.rows[idx];
-        let selected = idx == self.selected;
-        let base = if selected {
-            Style::default()
-                .fg(ctx.theme.overlay_selected_fg)
-                .bg(ctx.theme.overlay_selected_bg)
-                .add_modifier(Modifier::BOLD)
+        let (lead, base) = if idx == self.selected {
+            (POINTER, selected_style())
         } else {
-            Style::default().fg(ctx.theme.overlay_fg)
+            (NO_POINTER, Style::default().fg(ctx.theme.overlay_fg))
         };
-        let (value, value_style) = match self.draft.as_deref().filter(|_| selected) {
+        let (value, value_style) = match self.draft.as_deref().filter(|_| idx == self.selected) {
             Some(draft) if self.parse_draft(draft).is_none() => {
                 (format!("{draft}_"), base.fg(ctx.theme.tool_error_fg))
             }
             Some(draft) => (format!("{draft}_"), base),
             None => (display(&row.value), base),
         };
-        let (nw, vw) = (self.name_width, self.value_width);
+        let name = format!("{lead}{:<width$}  ", row.def.name, width = self.name_width);
+        let room = usize::from(width).saturating_sub(name.width());
         Line::from(vec![
-            Span::styled(
-                format!(
-                    "{} {:<nw$}  ",
-                    if selected { ">" } else { " " },
-                    row.def.name
-                ),
-                base,
-            ),
-            Span::styled(format!("{value:<vw$}  "), value_style),
+            Span::styled(name, base),
+            Span::styled(pad_to_width(&value, room), value_style),
         ])
     }
 }
 
 impl OverlayWidget for SettingsOverlay {
-    fn measure(&self, available: Rect) -> Rect {
-        let row = 2 + self.name_width + 2 + self.value_width;
-        let hint = [NUMBER_HINT, KEY_HINT, CYCLE_HINT]
-            .iter()
-            .map(|h| h.len() + 2)
-            .max()
-            .unwrap_or(0);
-        let width = u16::try_from(row.max(hint) + 3).unwrap_or(u16::MAX);
+    fn title(&self) -> String {
+        "Settings".to_owned()
+    }
+
+    fn aside(&self) -> Vec<String> {
+        vec![format!("{} of {}", self.selected + 1, self.rows.len())]
+    }
+
+    fn content_rows(&self, _width: u16) -> u16 {
         let rows = u16::try_from(self.rows.len()).unwrap_or(u16::MAX);
-        let height = rows + 1 + DOC_ROWS + 1 + 2;
-        let width = width.min(available.width);
-        let height = height.min(available.height);
-        let x = available.x + available.width.saturating_sub(width) / 2;
-        let y = available.y + available.height.saturating_sub(height) / 2;
-        Rect::new(x, y, width, height)
+        rows.saturating_add(1 + DOC_ROWS)
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
-        let block = Block::default()
-            .title(" settings ")
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(ctx.theme.overlay_border));
-        let inner = block.inner(area);
-        Widget::render(block, area, buf);
-
-        let [list, doc, hint] = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Min(1),
-                Constraint::Length(DOC_ROWS + 1),
-                Constraint::Length(1),
-            ])
-            .areas(inner);
-
+        let [list, doc] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(DOC_ROWS + 1)]).areas(area);
         let visible = usize::from(list.height);
         let offset = scroll_offset_centered(self.selected, self.rows.len(), visible);
         for (y, idx) in (list.y..list.bottom()).zip(offset..self.rows.len()) {
-            buf.set_line(list.x, y, &self.row_line(idx, ctx), list.width);
+            buf.set_line(list.x, y, &self.row_line(idx, list.width, ctx), list.width);
         }
 
+        let lead = 2.min(doc.width);
         let text = Rect {
-            x: doc.x + 2,
-            y: doc.y + 1,
-            width: doc.width.saturating_sub(3),
-            height: DOC_ROWS.min(doc.height.saturating_sub(1)),
+            x: doc.x + lead,
+            y: doc.y + 1.min(doc.height),
+            width: doc.width - lead,
+            height: doc.height.saturating_sub(1),
         };
         Paragraph::new(self.doc())
-            .style(Style::default().fg(ctx.theme.overlay_fg))
+            .style(Style::default().fg(ctx.theme.muted_fg))
             .wrap(Wrap { trim: true })
             .render(text, buf);
-        buf.set_line(
-            hint.x + 2,
-            hint.y,
-            &Line::from(Span::styled(
-                self.hint(),
-                Style::default().fg(ctx.theme.muted_fg),
-            )),
-            hint.width.saturating_sub(2),
-        );
     }
 
     fn footer_hint(&self) -> &'static str {
-        if matches!(self.row().def.kind, OptionKind::Key { .. }) {
-            "ctrl+s to save \u{b7} esc to cancel"
-        } else {
-            "enter to save \u{b7} esc to cancel"
+        match self.row().def.kind {
+            OptionKind::Int { .. } | OptionKind::Fraction { .. } => {
+                "type or left/right to change \u{b7} enter to save \u{b7} esc to cancel"
+            }
+            OptionKind::Key { .. } => {
+                "press a key to set it \u{b7} ctrl+s to save \u{b7} esc to cancel"
+            }
+            _ => "left/right to change \u{b7} enter to save \u{b7} esc to cancel",
         }
     }
 
@@ -461,18 +389,7 @@ mod tests {
     }
 
     fn rendered(s: &mut SettingsOverlay, width: u16, height: u16) -> Vec<String> {
-        let area = Rect::new(0, 0, width, height);
-        let mut buf = Buffer::empty(area);
-        let theme = crate::theme::current();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: area,
-        };
-        let modal = OverlayWidget::measure(s, area);
-        OverlayWidget::render(s, modal, &mut buf, &ctx);
-        (0..height)
-            .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
-            .collect()
+        crate::overlay::widget::snapshot(s, width, height)
     }
 
     #[test]
@@ -503,11 +420,8 @@ mod tests {
     #[test]
     fn dialog_fits_80x24() {
         let mut s = sample();
-        let modal = OverlayWidget::measure(&s, Rect::new(0, 0, 80, 24));
-        assert!(modal.width <= 80 && modal.height <= 24, "{modal:?}");
         let rows = rendered(&mut s, 80, 24).join("\n");
         assert!(rows.contains("timeoutlen"), "{rows}");
-        assert!(rows.contains("enter to save"), "{rows}");
         assert!(rows.contains("Color theme"), "{rows}");
     }
 
@@ -650,7 +564,7 @@ mod tests {
         select(&mut s, "leader");
         assert_eq!(
             s.footer_hint(),
-            "ctrl+s to save \u{b7} esc to cancel",
+            "press a key to set it \u{b7} ctrl+s to save \u{b7} esc to cancel",
             "enter binds the key on a key row"
         );
     }

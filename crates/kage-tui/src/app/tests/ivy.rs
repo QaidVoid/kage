@@ -200,7 +200,10 @@ fn opening_the_band_leaves_the_transcript_rows_above_it_unchanged() {
         after[usize::from(buffer_y)..band_top],
         "the band painted over the transcript"
     );
-    assert!(after[band_top].starts_with('>'), "the band is not painted");
+    assert!(
+        after[band_top].contains(" Files "),
+        "the band is not painted"
+    );
 }
 
 #[test]
@@ -215,16 +218,15 @@ fn the_band_keeps_three_candidate_rows_at_80x10() {
     app.render_into(&mut terminal).unwrap();
     let rows = snapshot_rows(&terminal);
     let band_top = usize::from(app.ivy_area.y);
-    let status = band_top + usize::from(app.ivy_area.height) - 1;
-    assert!(rows[band_top].starts_with('>'), "{rows:#?}");
-    assert!(rows[status - 3].starts_with("> "), "{rows:#?}");
-    assert!(rows[status - 2].starts_with("  "), "{rows:#?}");
-    assert!(rows[status - 1].starts_with("  "), "{rows:#?}");
-    assert!(rows[status].contains("1/4"), "{rows:#?}");
+    let bottom = band_top + usize::from(app.ivy_area.height);
+    assert!(rows[band_top].contains("1 of 4"), "{rows:#?}");
+    assert!(rows[bottom - 3].contains("\u{203a} a.txt"), "{rows:#?}");
+    assert!(rows[bottom - 2].contains("  b.txt"), "{rows:#?}");
+    assert!(rows[bottom - 1].contains("  c.txt"), "{rows:#?}");
 }
 
 #[test]
-fn a_tiny_frame_keeps_the_too_small_notice_off_the_band_status() {
+fn a_tiny_frame_keeps_the_too_small_notice_off_the_band() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "x").unwrap();
     let mut app = picker_app(dir.path());
@@ -232,9 +234,11 @@ fn a_tiny_frame_keeps_the_too_small_notice_off_the_band_status() {
     let mut terminal = Terminal::new(TestBackend::new(80, 11)).unwrap();
     app.render_into(&mut terminal).unwrap();
     let rows = snapshot_rows(&terminal);
-    let status = usize::from(app.ivy_area.y) + usize::from(app.ivy_area.height) - 1;
-    assert!(rows[status].contains("1/1"), "{rows:#?}");
-    assert!(!rows[status].contains("terminal too small"), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.contains("1 of 1")), "{rows:#?}");
+    assert!(
+        rows.iter().all(|r| !r.contains("terminal too small")),
+        "{rows:#?}"
+    );
 }
 
 #[test]
@@ -249,7 +253,7 @@ fn a_click_in_the_band_selects_a_candidate_without_selecting_the_transcript() {
     app.render_into(&mut terminal).unwrap();
     assert!(app.ivy_area.height > 0, "the band reserved rows");
 
-    let second_row = app.ivy_area.y + 3;
+    let second_row = app.ivy_area.y + 4;
     app.handle_mouse_event(mouse_click(second_row, 5));
     assert_eq!(app.ivy.as_ref().unwrap().selected_index(), 1);
     assert!(app.screen_selection.is_none(), "the band owns the click");

@@ -6,36 +6,23 @@
 //! We share [`crate::picker::PickItem`], [`crate::picker::filter`],
 //! and [`crate::picker::compute_window`].
 //!
-//! Implements [`OverlayWidget`]. A thin Frame-based
-//! [`OverlayPicker::render`] wrapper preserves the call shape App
-//! uses for plugin dialogs. Both paths end in the same Buffer-level
-//! paint.
+//! Implements [`OverlayWidget`].
 
-use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, BorderType, Borders, List, ListItem, ListState, Paragraph, StatefulWidget, Widget,
-};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph, StatefulWidget, Widget};
 
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
 use crate::picker::{PickItem, compute_window, filter};
 use crate::view::UnicodeWidthStr as _;
-use crate::view::truncate_to_width;
+use crate::view::frame::{NO_POINTER, POINTER, selected_style};
+use crate::view::{pad_to_width, truncate_to_width};
 
-/// Key hint painted on the picker's bottom row.
-const HELP_HINT: &str = "up/down to select \u{b7} enter to confirm \u{b7} esc to cancel";
-
-/// Separator between the parts of [`HELP_HINT`].
-const HINT_SEP: &str = " \u{b7} ";
-
-/// Widest a picker may grow on a narrow terminal, where 80% of the
-/// width would cut long rows: a 100-column row less a one-cell margin
-/// on each side.
-const NARROW_MAX_WIDTH: u16 = 98;
+/// Most rows of the list, with its group headers.
+const LIST_ROWS: usize = 16;
 
 /// Stateful picker rendered as a modal overlay.
 #[derive(Debug)]
@@ -130,105 +117,48 @@ impl OverlayPicker {
         }
         found.is_some()
     }
-
-    /// Render the picker over `area`. Thin wrapper that drives the
-    /// [`OverlayWidget`] impl through a [`Frame`]; kept so callers in
-    /// the render closure can pass the active `Frame` directly without
-    /// reaching for `frame.buffer_mut()`.
-    pub fn render(&mut self, frame: &mut Frame, area: Rect) {
-        super::widget::paint_modal(frame, self, area);
-    }
 }
 
 impl OverlayWidget for OverlayPicker {
-    fn measure(&self, available: Rect) -> Rect {
-        // Width: longest label plus a little padding for the
-        // gutter/badge/right-aligned chunk, never narrower than the
-        // title or the key hint, clamped between a comfortable
-        // minimum and 80% of available so the picker is big enough
-        // to read but small enough that a tiny menu does not eat the
-        // whole screen. Narrow terminals allow up to
-        // [`NARROW_MAX_WIDTH`] instead, so long rows are not cut early.
-        let rows = self
-            .items
-            .iter()
-            .map(|i| {
-                let mut len = i.label.width();
-                if let Some(r) = &i.right {
-                    len += r.width() + 2;
-                }
-                if i.badge.is_some() {
-                    len += 3; // " B "
-                }
-                u16::try_from(len).unwrap_or(u16::MAX)
-            })
-            .max()
-            .unwrap_or(20)
-            .saturating_add(6); // borders + selection gutter
-        let title = u16::try_from(self.title.width() + 4).unwrap_or(u16::MAX);
-        let hint = u16::try_from(HELP_HINT.width() + 2).unwrap_or(u16::MAX);
-        let note = self
-            .note
-            .as_deref()
-            .map_or(0, |n| u16::try_from(n.width() + 2).unwrap_or(u16::MAX));
-        let longest = rows.max(title).max(hint).max(note);
-        let max_w = (available.width.saturating_mul(80) / 100)
-            .max(available.width.saturating_sub(2).min(NARROW_MAX_WIDTH))
-            .max(30);
-        let want_w = longest.clamp(30, max_w);
+    fn title(&self) -> String {
+        self.title.clone()
+    }
 
-        // Height: distinct groups produce a section header + blank
-        // spacer; plus borders (2), search row (1), help row (1),
-        // plus the items themselves. Cap at 80% so a huge list still
-        // leaves the conversation context visible behind the overlay.
+    fn aside(&self) -> Vec<String> {
+        vec![match filter(&self.items, &self.search).len() {
+            0 => "No matches".to_owned(),
+            shown => format!("{} of {shown}", self.selected + 1),
+        }]
+    }
+
+    fn content_rows(&self, _width: u16) -> u16 {
         let groups: std::collections::BTreeSet<&str> = self
             .items
             .iter()
             .filter_map(|i| i.group.as_deref())
             .collect();
-        let item_rows = u16::try_from(self.items.len()).unwrap_or(u16::MAX);
-        let group_rows = u16::try_from(groups.len()).unwrap_or(0).saturating_mul(2);
-        let chrome = 4 + u16::from(self.note.is_some()); // borders, search, note, help
-        let want_h = item_rows
-            .saturating_add(group_rows)
-            .saturating_add(chrome)
-            .max(6);
-        let max_h = (available.height.saturating_mul(80) / 100).max(6);
-        let want_h = want_h.min(max_h);
-
-        center_absolute(available, want_w, want_h)
+        let list = (self.items.len() + (groups.len() * 2).saturating_sub(1)).clamp(1, LIST_ROWS);
+        let rows = 1 + list + usize::from(self.note.is_some());
+        u16::try_from(rows).unwrap_or(u16::MAX)
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &OverlayCtx<'_>) {
-        let block = Block::default()
-            .title(format!(" {} ", self.title))
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(crate::theme::current().overlay_border));
-        let inner = block.inner(area);
-        Widget::render(block, area, buf);
-
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Min(1),
-                Constraint::Length(u16::from(self.note.is_some())),
-                Constraint::Length(1),
-            ])
-            .split(inner);
-
-        self.render_search(buf, chunks[0]);
-        self.render_list(buf, chunks[1]);
-        if let Some(note) = &self.note {
-            let style = Style::default().fg(crate::theme::current().muted_fg);
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
+        let [search, list, note] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(u16::from(self.note.is_some())),
+        ])
+        .areas(area);
+        self.render_search(buf, search);
+        self.render_list(buf, list);
+        if let Some(text) = &self.note {
+            let style = Style::default().fg(ctx.theme.muted_fg);
             Widget::render(
-                Paragraph::new(Span::styled(note.clone(), style)),
-                chunks[2],
+                Paragraph::new(Span::styled(text.as_str(), style)),
+                note,
                 buf,
             );
         }
-        Self::render_help(buf, chunks[3]);
     }
 
     fn footer_hint(&self) -> &'static str {
@@ -429,91 +359,39 @@ impl OverlayPicker {
 
         let mut state = ListState::default();
         state.select(Some(sel_render));
-        StatefulWidget::render(
-            List::new(items).highlight_style(Style::default().add_modifier(Modifier::BOLD)),
-            area,
-            buf,
-            &mut state,
-        );
-    }
-
-    /// Paint the key hint, dropping the parts past the right edge
-    /// whole instead of cutting one.
-    fn render_help(buf: &mut Buffer, area: Rect) {
-        let mut hint = String::new();
-        for part in HELP_HINT.split(HINT_SEP) {
-            let next = if hint.is_empty() {
-                part.to_owned()
-            } else {
-                format!("{hint}{HINT_SEP}{part}")
-            };
-            if next.width() > usize::from(area.width) {
-                break;
-            }
-            hint = next;
-        }
-        let line = Line::from(Span::styled(
-            hint,
-            Style::default().fg(crate::theme::current().muted_fg),
-        ));
-        Widget::render(Paragraph::new(line), area, buf);
+        StatefulWidget::render(List::new(items), area, buf, &mut state);
     }
 }
 
-/// Build one selectable row: ` badge ` chrome, the label, and an
-/// optional right-aligned column flushed to the row's right edge.
-/// The label is truncated so a >=2 col gap before the right column
-/// always remains, at any terminal width (no fixed label padding).
+/// Build one selectable row: the pointer, the badge when there is one,
+/// the label and an optional column flushed to the row's right edge. The
+/// label is cut so a gap of two columns always stays before that column.
 fn row_line(item: &PickItem, is_sel: bool, width: u16) -> Line<'static> {
     let t = crate::theme::current();
-    let badge = item.badge.unwrap_or(' ');
-    let badge_color = if item.badge == Some('*') {
-        t.success_fg
+    let (lead, main, aside) = if is_sel {
+        let style = selected_style();
+        (POINTER, style, style.remove_modifier(Modifier::BOLD))
     } else {
-        t.muted_fg
+        let main = Style::default().fg(t.overlay_fg);
+        (NO_POINTER, main, main.fg(t.muted_fg))
     };
-    let label_style = if is_sel {
-        Style::default()
-            .fg(t.overlay_selected_fg)
-            .bg(t.overlay_selected_bg)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(t.overlay_fg)
-    };
-    let badge_span = Span::styled(format!(" {badge} "), Style::default().fg(badge_color));
-    match item.right.as_deref() {
-        None | Some("") => Line::from(vec![
-            badge_span,
-            Span::styled(item.label.clone(), label_style),
-        ]),
-        Some(right) => {
-            let total = usize::from(width);
-            let rlen = right.width();
-            let avail = total.saturating_sub(3 + rlen + 2);
-            let label: String = truncate_to_width(&item.label, avail, "");
-            let lw = label.width();
-            let pad = total.saturating_sub(3 + lw + rlen);
-            Line::from(vec![
-                badge_span,
-                Span::styled(label, label_style),
-                Span::raw(" ".repeat(pad)),
-                Span::styled(right.to_owned(), Style::default().fg(t.muted_fg)),
-            ])
-        }
+    let mut spans = vec![Span::styled(lead, main)];
+    if let Some(badge) = item.badge {
+        let style = if badge == '*' {
+            aside.fg(t.success_fg)
+        } else {
+            aside
+        };
+        spans.push(Span::styled(format!("{badge} "), style));
     }
-}
-
-/// Center a rectangle of exactly `want_w` x `want_h` cells inside
-/// `area`. Clamped to the available size so over-large requests just
-/// fill the area. Used by [`OverlayPicker::measure`] now that picker
-/// dimensions follow content; the percentage-based [`center`] below
-/// remains for the few callers that still want a fixed-ratio modal.
-fn center_absolute(area: Rect, want_w: u16, want_h: u16) -> Rect {
-    let w = want_w.min(area.width);
-    let h = want_h.min(area.height);
-    let x = area.x + (area.width.saturating_sub(w)) / 2;
-    let y = area.y + (area.height.saturating_sub(h)) / 2;
-    Rect::new(x, y, w, h)
+    let right = item.right.clone().unwrap_or_default();
+    let used: usize = spans.iter().map(Span::width).sum();
+    let room = usize::from(width).saturating_sub(used + right.width());
+    let gap = if right.is_empty() { 0 } else { 2 };
+    let label = truncate_to_width(&item.label, room.saturating_sub(gap), "\u{2026}");
+    spans.push(Span::styled(pad_to_width(&label, room), main));
+    spans.push(Span::styled(right, aside));
+    Line::from(spans)
 }
 
 #[cfg(test)]
@@ -662,35 +540,6 @@ mod tests {
         assert!(text.contains("Today"), "section header missing:\n{text}");
         assert!(text.contains("Yesterday"), "second header missing");
         assert!(text.contains("alpha") && text.contains("beta"));
-    }
-
-    #[test]
-    fn measure_fits_the_title_and_key_hint() {
-        let title = "resume session \u{b7} this dir \u{b7} ctrl+a for all dirs";
-        let p = OverlayPicker::new(title, vec![PickItem::simple("a")]);
-        let m = p.measure(Rect::new(0, 0, 200, 40));
-        assert!(usize::from(m.width) >= title.width() + 4);
-        assert!(usize::from(m.width) >= HELP_HINT.width() + 2);
-    }
-
-    #[test]
-    fn a_narrow_picker_drops_whole_hint_parts() {
-        let mut p = OverlayPicker::new("Sessions", vec![PickItem::simple("a")]);
-        let area = Rect::new(0, 0, 50, 8);
-        let mut buf = Buffer::empty(area);
-        let theme = crate::theme::Theme::default();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: area,
-        };
-        OverlayWidget::render(&mut p, area, &mut buf, &ctx);
-        let hint_row: String = (0..area.width)
-            .map(|x| buf[(x, area.height - 2)].symbol())
-            .collect();
-        assert!(
-            hint_row.contains("enter to confirm") && !hint_row.contains("esc"),
-            "{hint_row:?}"
-        );
     }
 
     #[test]

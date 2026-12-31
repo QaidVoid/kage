@@ -2,7 +2,7 @@
 //!
 //! [`HelpOverlay`] is the in-TUI shortcut reference: the live keymap
 //! groups (group header, key column, description), then a static
-//! "editing (built in)" section for the keys the Rust editor grammar
+//! "Editing" section for the keys the Rust editor grammar
 //! handles, one set per editor style, with plain scrolling.
 //! It is a reading surface, not a command surface: every key either
 //! scrolls or closes, so it never swallows something the user meant
@@ -13,21 +13,18 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
+use ratatui::widgets::{Paragraph, Widget};
 
 use crate::keymap::HelpGroup;
-use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
+use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget, rows_below};
 use crate::theme::Theme;
 use crate::view::UnicodeWidthStr as _;
 
 /// Title of the static section listing the editor grammar keys.
-pub const BUILTIN_SECTION: &str = "editing (built in)";
+pub const BUILTIN_SECTION: &str = "Editing";
 
 /// Widest the key column grows before long keys push their text.
 const KEY_COLUMN_MAX: usize = 24;
-
-/// Scroll hint painted over the bottom border while rows are hidden.
-const MORE_HINT: &str = " more: up/down ";
 
 /// One rendered row of the reference: a group header or a key/desc
 /// pair.
@@ -109,7 +106,6 @@ const VIM_BUILTIN: &[(&str, &str)] = &[
 /// The `?` keyboard reference modal.
 #[derive(Debug)]
 pub struct HelpOverlay {
-    title: String,
     rows: Vec<Row>,
     /// First visible row index.
     scroll: usize,
@@ -129,7 +125,7 @@ impl HelpOverlay {
     pub fn new(groups: &[HelpGroup], modeless: bool) -> Self {
         let mut rows = Vec::new();
         for group in groups {
-            rows.push(Row::Header(group.name.clone()));
+            rows.push(Row::Header(capitalized(&group.name)));
             for row in &group.rows {
                 rows.push(Row::Key(row.lhs.clone(), row.desc.clone()));
             }
@@ -144,7 +140,6 @@ impl HelpOverlay {
             rows.push(Row::Key((*keys).to_owned(), (*desc).to_owned()));
         }
         Self {
-            title: " keyboard shortcuts ".to_owned(),
             line_count: rows.len(),
             rows,
             scroll: 0,
@@ -225,53 +220,37 @@ impl HelpOverlay {
     }
 }
 
+/// `text` with its first letter in upper case.
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
 impl OverlayWidget for HelpOverlay {
-    fn measure(&self, available: Rect) -> Rect {
-        let width = 76.min(available.width.saturating_sub(2));
-        let rows = self
-            .lines(width.saturating_sub(2), &crate::theme::current())
-            .len();
-        let wanted = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
-        let height = wanted.min(available.height.saturating_sub(2));
-        let x = available.x + available.width.saturating_sub(width) / 2;
-        let y = available.y + available.height.saturating_sub(height) / 2;
-        Rect::new(x, y, width, height)
+    fn title(&self) -> String {
+        "Keyboard Shortcuts".to_owned()
     }
 
-    fn render(&mut self, area: Rect, buf: &mut Buffer, _ctx: &OverlayCtx<'_>) {
-        Widget::render(crate::opaque::OpaqueClear, area, buf);
-        let theme = crate::theme::current();
-        let block = Block::default()
-            .title(self.title.clone())
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme.overlay_border));
-        let inner = block.inner(area);
-        Widget::render(block, area, buf);
-        let lines = self.lines(inner.width, &theme);
-        self.viewport_rows = inner.height;
+    fn aside(&self) -> Vec<String> {
+        rows_below(self.scroll, self.viewport_rows, self.line_count)
+            .into_iter()
+            .collect()
+    }
+
+    fn content_rows(&self, width: u16) -> u16 {
+        let rows = self.lines(width, &crate::theme::current()).len();
+        u16::try_from(rows).unwrap_or(u16::MAX)
+    }
+
+    fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
+        let lines = self.lines(area.width, ctx.theme);
+        self.viewport_rows = area.height;
         self.line_count = lines.len();
         self.clamp_scroll();
-        let muted_style = Style::default().fg(theme.muted_fg);
-
-        let body =
-            Paragraph::new(lines).scroll((u16::try_from(self.scroll).unwrap_or(u16::MAX), 0));
-        Widget::render(body, inner, buf);
-
-        // Scroll hint in the bottom-right corner of the box, over the
-        // border row, so the affordance is visible without a footer.
-        let more_below = self.scroll + usize::from(inner.height) < self.line_count;
-        if more_below && area.width > 12 {
-            let hint_width = u16::try_from(MORE_HINT.width()).unwrap_or(u16::MAX);
-            let x = area.x + area.width.saturating_sub(hint_width + 1);
-            let y = area.y + area.height.saturating_sub(1);
-            let hint_area = Rect::new(x, y, hint_width, 1);
-            Widget::render(
-                Paragraph::new(Line::from(Span::styled(MORE_HINT, muted_style))),
-                hint_area,
-                buf,
-            );
-        }
+        let scroll = u16::try_from(self.scroll).unwrap_or(u16::MAX);
+        Widget::render(Paragraph::new(lines).scroll((scroll, 0)), area, buf);
     }
 
     fn footer_hint(&self) -> &'static str {
@@ -365,19 +344,6 @@ mod tests {
     }
 
     #[test]
-    fn measure_centers_and_caps_height() {
-        let h = HelpOverlay::new(&[], false);
-        let area = Rect::new(0, 0, 200, 100);
-        let m = h.measure(area);
-        assert!(m.width < area.width, "must not span the full width");
-        let wanted_height = u16::try_from(h.rows.len()).unwrap_or(u16::MAX) + 2;
-        assert!(m.height <= wanted_height);
-        let tiny = Rect::new(0, 0, 30, 6);
-        let m = h.measure(tiny);
-        assert!(m.width <= tiny.width && m.height <= tiny.height);
-    }
-
-    #[test]
     fn a_wrapped_description_hangs_under_its_first_row() {
         let groups = [HelpGroup {
             name: "general".to_owned(),
@@ -439,7 +405,7 @@ mod tests {
             }],
         }];
         let h = HelpOverlay::new(&groups, true);
-        assert!(matches!(&h.rows[0], Row::Header(name) if name == "general"));
+        assert!(matches!(&h.rows[0], Row::Header(name) if name == "General"));
         assert!(
             matches!(&h.rows[1], Row::Key(keys, desc) if keys == "ctrl+p" && desc == "model picker")
         );

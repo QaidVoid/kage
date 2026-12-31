@@ -1,5 +1,6 @@
 //! Input area rendering.
 
+use super::frame::{LOWER, RULE, UPPER, edge_line, fill_inside, paint_sides};
 use super::*;
 use crate::notifications::Flash;
 use kage_core::protocol::NoticeLevel;
@@ -27,12 +28,8 @@ const INPUT_PLACEHOLDER_NORMAL: &str = "Press i to type";
 /// Placeholder of the empty draft while shell-escape mode is armed.
 const INPUT_PLACEHOLDER_SHELL: &str = "Run a shell command (backspace leaves shell mode)";
 
-/// The rule glyph of the input box's upper and lower edges.
-pub(super) const RULE: &str = "\u{2500}";
 /// The rule glyph of the used part of the context meter.
 const RULE_USED: &str = "\u{2501}";
-/// The glyph of the input box's sides.
-const SIDE: &str = "\u{2502}";
 /// Cells of the widest mark in front of a flash.
 const FLASH_MARK_WIDTH: usize = 2;
 
@@ -647,40 +644,10 @@ fn paint_box(
     let (left, right) =
         super::slot::upper_edge(sources, sources.status.flash.map(flash_spans), rule, strong);
     let plain = |cells: usize| vec![Span::styled(RULE.repeat(cells), rule)];
-    let upper = edge_line(
-        area.width,
-        ["\u{256d}\u{2500}\u{2500}", "\u{256e}"],
-        left,
-        right,
-        rule,
-        plain,
-    );
+    let upper = edge_line(area.width, UPPER, left, right, rule, plain);
     frame.render_widget(Paragraph::new(upper), row(area.y));
-
-    let side = Paragraph::new(vec![
-        Line::styled(SIDE, rule);
-        usize::from(body_area.height)
-    ]);
-    let edge = Rect::new(area.x, body_area.y, 1, body_area.height);
-    frame.render_widget(side.clone(), edge);
-    frame.render_widget(
-        side,
-        Rect {
-            x: area.right() - 1,
-            ..edge
-        },
-    );
-    if !theme.transparent {
-        let inside = Rect::new(
-            area.x + 1,
-            body_area.y,
-            area.width.saturating_sub(2),
-            body_area.height,
-        );
-        frame
-            .buffer_mut()
-            .set_style(inside, Style::default().bg(theme.tool_bg));
-    }
+    paint_sides(frame.buffer_mut(), area, rule);
+    fill_inside(frame.buffer_mut(), area);
 
     let hidden = if input.text().is_empty() {
         None
@@ -691,36 +658,43 @@ fn paint_box(
         overflow_label(above, below)
     };
     let hidden = hidden.map(|label| vec![Span::styled(label, rule)]);
+    paint_lower_edge(frame, row(area.bottom() - 1), hidden, rule, sources);
+}
+
+/// Paint the lower edge of the input box or of what stands in its place
+/// into `row`: the status, the context meter and `hidden`, the count of
+/// draft rows out of view.
+pub(super) fn paint_lower_edge(
+    frame: &mut Frame,
+    row: Rect,
+    hidden: Option<Vec<Span<'static>>>,
+    rule: Style,
+    sources: &super::slot::Sources<'_>,
+) {
+    let theme = crate::theme::current();
     let (left, right) = super::slot::lower_edge(sources, hidden);
     let share = super::slot::context_share(sources);
-    let meter = |cells: usize| match share {
-        Some(share) => {
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_precision_loss,
-                clippy::cast_sign_loss,
-                reason = "a share of at most one of a terminal row"
-            )]
-            let used = ((cells as f64 * share).round() as usize).min(cells);
-            vec![
-                Span::styled(RULE_USED.repeat(used), rule),
-                Span::styled(
-                    RULE.repeat(cells - used),
-                    Style::default().fg(theme.input_border_normal),
-                ),
-            ]
-        }
-        None => plain(cells),
+    let meter = |cells: usize| {
+        let Some(share) = share else {
+            return vec![Span::styled(RULE.repeat(cells), rule)];
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_precision_loss,
+            clippy::cast_sign_loss,
+            reason = "a share of at most one of a terminal row"
+        )]
+        let used = ((cells as f64 * share).round() as usize).min(cells);
+        vec![
+            Span::styled(RULE_USED.repeat(used), rule),
+            Span::styled(
+                RULE.repeat(cells - used),
+                Style::default().fg(theme.input_border_normal),
+            ),
+        ]
     };
-    let lower = edge_line(
-        area.width,
-        ["\u{2570}", "\u{256f}"],
-        left,
-        right,
-        rule,
-        meter,
-    );
-    frame.render_widget(Paragraph::new(lower), row(area.bottom() - 1));
+    let lower = edge_line(row.width, LOWER, left, right, rule, meter);
+    frame.render_widget(Paragraph::new(lower), row);
 }
 
 /// Whether the input box's upper edge can show all of `text` at terminal
@@ -728,7 +702,7 @@ fn paint_box(
 #[must_use]
 pub(crate) fn flash_fits(text: &str, width: u16) -> bool {
     !text.contains(char::is_control)
-        && super::slot::UPPER_EDGE_CHROME + FLASH_MARK_WIDTH + text.width() <= usize::from(width)
+        && super::frame::UPPER_CHROME + FLASH_MARK_WIDTH + text.width() <= usize::from(width)
 }
 
 /// Paint `flash` over `area`, for a screen without an input.
@@ -751,44 +725,6 @@ fn flash_spans(flash: &Flash) -> Vec<Span<'static>> {
         format!("{mark}{}", flash.text),
         Style::default().fg(color),
     )]
-}
-
-/// One edge of the input box, `width` cells wide: `left` and `right`
-/// between the `corners`, each padded by a space, with `fill` for the
-/// cells between. A title that does not fit is dropped, `right` first.
-fn edge_line(
-    width: u16,
-    corners: [&'static str; 2],
-    mut left: Vec<Span<'static>>,
-    mut right: Vec<Span<'static>>,
-    rule: Style,
-    fill: impl Fn(usize) -> Vec<Span<'static>>,
-) -> Line<'static> {
-    let ends = corners[0].width() + corners[1].width() + 2;
-    let room = usize::from(width).saturating_sub(ends);
-    let pad = |spans: &mut Vec<Span<'static>>| {
-        if !spans.is_empty() {
-            spans.insert(0, Span::raw(" "));
-            spans.push(Span::raw(" "));
-        }
-        spans.iter().map(Span::width).sum::<usize>()
-    };
-    let mut left_width = pad(&mut left);
-    let mut right_width = pad(&mut right);
-    if left_width + right_width > room {
-        right.clear();
-        right_width = 0;
-    }
-    if left_width > room {
-        left.clear();
-        left_width = 0;
-    }
-    let mut spans = vec![Span::styled(format!("{}{RULE}", corners[0]), rule)];
-    spans.append(&mut left);
-    spans.extend(fill(room - left_width - right_width));
-    spans.append(&mut right);
-    spans.push(Span::styled(format!("{RULE}{}", corners[1]), rule));
-    Line::from(spans)
 }
 
 /// What the lower edge says about draft rows scrolled out of view.

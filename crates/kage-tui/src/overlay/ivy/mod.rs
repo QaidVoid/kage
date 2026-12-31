@@ -23,6 +23,7 @@ use ratatui::style::{Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::overlay::widget::{OverlayAction, OverlayCtx, OverlayWidget};
+use crate::view::frame::{NO_POINTER, POINTER, selected_style};
 use crate::view::{UnicodeWidthStr, truncate_to_width};
 
 pub use actions::{Action, ActionMenu, actions_for, actions_for_candidate, default_action};
@@ -37,17 +38,16 @@ pub use preview::{
 };
 
 /// Prompt shown before the query.
-const PROMPT: &str = "> ";
+const PROMPT: &str = "/ ";
 
-/// Rows reserved for the query line, the separator, and the status
-/// line.
-const CHROME_ROWS: u16 = 3;
+/// Rows of the content above the candidates: the query and the separator.
+const HEAD_ROWS: u16 = 2;
 
 /// Fewest candidate rows the band keeps before it drops the separator.
 const MIN_LIST_ROWS: u16 = 3;
 
 /// Narrowest band that draws the separator rule.
-const SEPARATOR_MIN_WIDTH: u16 = 80;
+const SEPARATOR_MIN_WIDTH: u16 = 76;
 
 /// Narrowest frame that shows a preview pane.
 const PREVIEW_MIN_WIDTH: u16 = 100;
@@ -128,6 +128,8 @@ pub struct IvyPanel {
     selected: usize,
     scroll: usize,
     page_rows: usize,
+    /// Rows above the first candidate at the last paint.
+    list_offset: u16,
     open: bool,
     multi_select: bool,
     preserve_order: bool,
@@ -155,6 +157,7 @@ impl IvyPanel {
             selected: 0,
             scroll: 0,
             page_rows: 5,
+            list_offset: HEAD_ROWS,
             open: true,
             multi_select: false,
             preserve_order: false,
@@ -956,7 +959,7 @@ impl IvyPanel {
                 if self.multi_select {
                     self.toggle_mark_and_advance();
                 } else {
-                    self.hint = Some("TAB has nothing to insert here".to_owned());
+                    self.hint = Some("Tab has nothing to insert here".to_owned());
                 }
                 IvyOutcome::Stay
             }
@@ -1078,31 +1081,24 @@ impl IvyPanel {
         ))
     }
 
-    fn status_text(&self) -> String {
-        if self.menu.is_some() {
-            let count = self.menu.as_ref().map_or(0, |menu| menu.actions().len());
-            return format!("{count} actions \u{b7} enter to run \u{b7} esc to go back");
+    /// What the upper edge says about the rows, the most useful first.
+    fn facts(&self) -> Vec<String> {
+        if let Some(menu) = &self.menu {
+            return vec![format!("{} actions", menu.actions().len())];
         }
-        let mut status = if self.visible.is_empty() {
-            "no matches".to_owned()
+        let mut facts = vec![if self.visible.is_empty() {
+            "No matches".to_owned()
         } else {
-            format!("{}/{}", self.selected + 1, self.visible.len())
-        };
+            format!("{} of {}", self.selected + 1, self.visible.len())
+        }];
+        facts.extend(self.hint.clone());
         if self.multi_select {
-            status.push_str(" \u{b7} TAB select");
-        }
-        if let Some(hint) = &self.hint {
-            status.push_str(" \u{b7} ");
-            status.push_str(hint);
+            facts.push("tab to mark".to_owned());
         }
         if self.has_secondary() && self.typing == Typing::Filter {
-            status.push_str(" \u{b7} M-o actions");
+            facts.push("alt+o for actions".to_owned());
         }
-        if !self.source.is_empty() {
-            status.push_str(" \u{b7} ");
-            status.push_str(&self.source);
-        }
-        status
+        facts
     }
 
     /// The columns `page` lays out with in `list_width`: the detail
@@ -1142,14 +1138,11 @@ impl IvyPanel {
         list_width: usize,
         list_start: u16,
         list_rows: usize,
-        status_row: u16,
+        list_end: u16,
         buf: &mut Buffer,
         theme: &crate::theme::Theme,
     ) {
-        let selected_style = Style::default()
-            .fg(theme.overlay_selected_fg)
-            .bg(theme.overlay_selected_bg)
-            .add_modifier(Modifier::BOLD);
+        let selected_style = selected_style();
         let plain_style = Style::default().fg(theme.overlay_fg);
         let muted_style = Style::default().fg(theme.muted_fg);
         let page = self.page(list_rows);
@@ -1157,7 +1150,7 @@ impl IvyPanel {
         let column = |offset: usize| area.x.saturating_add(u16::try_from(offset).unwrap_or(0));
         for (position, entry) in page.iter().enumerate() {
             let row = list_start.saturating_add(u16::try_from(position).unwrap_or(0));
-            if row >= status_row {
+            if row >= list_end {
                 break;
             }
             let offset = match entry {
@@ -1171,7 +1164,7 @@ impl IvyPanel {
             let selected = offset == self.selected;
             let marked = self.marked.contains(&candidate.id);
             let prefix = if selected {
-                "> "
+                POINTER
             } else if marked {
                 "* "
             } else {
@@ -1280,7 +1273,7 @@ impl IvyPanel {
         &self,
         area: Rect,
         list_start: u16,
-        status_row: u16,
+        list_end: u16,
         buf: &mut Buffer,
         theme: &crate::theme::Theme,
     ) {
@@ -1298,18 +1291,15 @@ impl IvyPanel {
                 .add_modifier(Modifier::BOLD),
         );
         let actions_start = list_start.saturating_add(1);
-        let rows = usize::from(status_row.saturating_sub(actions_start));
-        let selected_style = Style::default()
-            .fg(theme.overlay_selected_fg)
-            .bg(theme.overlay_selected_bg)
-            .add_modifier(Modifier::BOLD);
+        let rows = usize::from(list_end.saturating_sub(actions_start));
+        let selected_style = selected_style();
         let plain_style = Style::default().fg(theme.overlay_fg);
         let muted_style = Style::default().fg(theme.muted_fg);
         let first = menu.selected().saturating_sub(rows.saturating_sub(1));
         for (index, action) in menu.actions().iter().enumerate().skip(first).take(rows) {
             let row = actions_start.saturating_add(u16::try_from(index - first).unwrap_or(0));
             let selected = index == menu.selected();
-            let marker = if selected { "> " } else { "  " };
+            let marker = if selected { POINTER } else { NO_POINTER };
             let style = if selected {
                 selected_style
             } else if action.enabled {
@@ -1340,23 +1330,6 @@ impl IvyPanel {
         }
     }
 
-    fn render_status(
-        &self,
-        area: Rect,
-        status_row: u16,
-        width: usize,
-        buf: &mut Buffer,
-        theme: &crate::theme::Theme,
-    ) {
-        let status = truncate_to_width(&self.status_text(), width, "");
-        buf.set_string(
-            area.x,
-            status_row,
-            &status,
-            Style::default().fg(theme.muted_fg),
-        );
-    }
-
     /// Rows the inline band reserves for a frame of `area`.
     ///
     /// The tiers follow the frame table: a wide frame gets a taller
@@ -1373,24 +1346,23 @@ impl IvyPanel {
         } else if width >= 80 && height >= 24 {
             8
         } else {
-            CHROME_ROWS + MIN_LIST_ROWS
+            1 + HEAD_ROWS + MIN_LIST_ROWS
         }
     }
 
-    /// Select the visible candidate on screen row `row` of `area`.
+    /// Select the visible candidate on screen row `row` of `area`, the
+    /// rows of the band without the edge it shares with the input box.
     ///
-    /// Returns whether `row` belongs to the band. A click on the query,
-    /// separator, group header, blank chrome or status rows is consumed
+    /// Returns whether `row` belongs to the band. A click on the frame,
+    /// the query, the separator, a group header or a blank row is consumed
     /// without changing the selection.
     pub fn click(&mut self, area: Rect, row: u16) -> bool {
         if !self.open {
             return false;
         }
-        let separator =
-            area.height >= CHROME_ROWS + MIN_LIST_ROWS && area.width >= SEPARATOR_MIN_WIDTH;
-        let list_start = area.y.saturating_add(if separator { 2 } else { 1 });
-        let status_row = area.y.saturating_add(area.height.saturating_sub(1));
-        if row < list_start || row >= status_row {
+        let list_start = area.y + 1 + self.list_offset;
+        let list_end = area.bottom();
+        if row < list_start || row >= list_end {
             return true;
         }
         let offset = usize::from(row - list_start);
@@ -1421,11 +1393,18 @@ impl IvyPanel {
 }
 
 impl OverlayWidget for IvyPanel {
-    fn measure(&self, available: Rect) -> Rect {
-        let rows = Self::list_rows(available);
-        let height = rows.saturating_add(CHROME_ROWS).min(available.height);
-        let y = available.y + available.height.saturating_sub(height);
-        Rect::new(available.x, y, available.width, height)
+    fn title(&self) -> String {
+        self.source.clone()
+    }
+
+    fn aside(&self) -> Vec<String> {
+        self.facts()
+    }
+
+    fn content_rows(&self, _width: u16) -> u16 {
+        u16::try_from(self.visible.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(HEAD_ROWS)
     }
 
     fn render(&mut self, area: Rect, buf: &mut Buffer, ctx: &OverlayCtx<'_>) {
@@ -1436,13 +1415,10 @@ impl OverlayWidget for IvyPanel {
         let theme = ctx.theme;
         let width = usize::from(area.width);
         let separator =
-            area.height >= CHROME_ROWS + MIN_LIST_ROWS && area.width >= SEPARATOR_MIN_WIDTH;
-        let list_rows = usize::from(
-            area.height
-                .saturating_sub(if separator { CHROME_ROWS } else { 2 })
-                .max(1),
-        )
-        .min(usize::from(Self::list_rows(ctx.viewport)));
+            area.height >= HEAD_ROWS + MIN_LIST_ROWS && area.width >= SEPARATOR_MIN_WIDTH;
+        self.list_offset = if separator { 2 } else { 1 };
+        let list_rows = usize::from(area.height.saturating_sub(self.list_offset).max(1))
+            .min(usize::from(Self::list_rows(ctx.viewport)));
         self.page_rows = list_rows.max(1);
         self.clamp_scroll();
 
@@ -1454,7 +1430,7 @@ impl OverlayWidget for IvyPanel {
         let (shown, shown_style) = if self.takes_text() {
             (self.query.as_str(), prompt_style)
         } else {
-            ("/ to filter", Style::default().fg(theme.muted_fg))
+            ("to filter", Style::default().fg(theme.muted_fg))
         };
         buf.set_string(
             u16::try_from(query_start).unwrap_or(u16::MAX),
@@ -1471,8 +1447,8 @@ impl OverlayWidget for IvyPanel {
                 .set_style(Style::default().add_modifier(Modifier::REVERSED));
         }
 
-        let list_start = area.y.saturating_add(if separator { 2 } else { 1 });
-        let status_row = area.y + area.height.saturating_sub(1);
+        let list_start = area.y + self.list_offset;
+        let list_end = area.bottom();
         if separator {
             let separator_row = area.y.saturating_add(1);
             let rule = "\u{2500}".repeat(width);
@@ -1484,8 +1460,7 @@ impl OverlayWidget for IvyPanel {
             );
         }
         if self.menu.is_some() {
-            self.render_menu(area, list_start, status_row, buf, theme);
-            self.render_status(area, status_row, width, buf, theme);
+            self.render_menu(area, list_start, list_end, buf, theme);
             return;
         }
         let preview_area = self.preview_area(area, ctx.viewport);
@@ -1497,7 +1472,7 @@ impl OverlayWidget for IvyPanel {
             usize::from(list_width),
             list_start,
             list_rows,
-            status_row,
+            list_end,
             buf,
             theme,
         );
@@ -1505,9 +1480,6 @@ impl OverlayWidget for IvyPanel {
             let separator_row = separator.then(|| area.y.saturating_add(1));
             Self::render_divider(preview, separator_row, buf, theme);
             self.render_preview(preview, buf, theme);
-        }
-        if area.height >= 2 {
-            self.render_status(area, status_row, usize::from(list_width), buf, theme);
         }
     }
 
@@ -1665,36 +1637,45 @@ mod tests {
         KeyEvent::new(KeyCode::Char(character), KeyModifiers::ALT)
     }
 
+    /// The panel in its frame at the bottom of a screen.
     fn render(panel: &mut IvyPanel, width: u16, height: u16) -> Buffer {
-        let area = Rect::new(0, 0, width, height);
-        let mut buffer = Buffer::empty(area);
-        let theme = Theme::default();
-        let ctx = OverlayCtx {
-            theme: &theme,
-            viewport: area,
-        };
-        let modal = panel.measure(area);
-        panel.render(modal, &mut buffer, &ctx);
-        buffer
+        let viewport = Rect::new(0, 0, width, height);
+        let rows = IvyPanel::list_rows(viewport) + HEAD_ROWS + 2;
+        let area = Rect::new(0, height - rows, width, rows);
+        paint(panel, area, viewport)
     }
 
-    fn render_in(panel: &mut IvyPanel, area: Rect, viewport: Rect) -> Buffer {
-        let mut buffer = Buffer::empty(area);
+    /// The panel in the rows of `band`, on top of an input box.
+    fn render_in(panel: &mut IvyPanel, band: Rect, viewport: Rect) -> Buffer {
+        let area = Rect {
+            height: band.height + 1,
+            ..band
+        };
+        paint(panel, area, viewport)
+    }
+
+    fn paint(panel: &mut IvyPanel, area: Rect, viewport: Rect) -> Buffer {
+        let mut buffer = Buffer::empty(area.union(viewport));
         let theme = Theme::default();
         let ctx = OverlayCtx {
             theme: &theme,
             viewport,
         };
-        panel.render(area, &mut buffer, &ctx);
+        let frame = crate::view::frame::Panel {
+            area,
+            joined: false,
+        };
+        crate::overlay::widget::paint_in(&mut buffer, panel, frame, &ctx);
         buffer
     }
 
+    /// Row `y` without the sides of the frame.
     fn row(buffer: &Buffer, y: u16, width: u16) -> String {
-        (0..width)
-            .map(|x| buffer[(x, y)].symbol())
-            .collect::<String>()
-            .trim_end()
-            .to_owned()
+        let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+        match row.strip_prefix("\u{2502} ") {
+            Some(inner) => inner.trim_end_matches('\u{2502}').trim_end().to_owned(),
+            None => row,
+        }
     }
 
     fn accepted(outcome: IvyOutcome) -> Vec<String> {
@@ -1727,11 +1708,13 @@ mod tests {
     fn render_shows_the_query_rows_and_status() {
         let mut panel = panel();
         let buffer = render(&mut panel, 80, 24);
-        assert_eq!(row(&buffer, 16, 80), ">");
+        assert_eq!(row(&buffer, 16, 80), "/");
         assert!(row(&buffer, 17, 80).starts_with('\u{2500}'));
-        assert!(row(&buffer, 18, 80).starts_with("> beta"));
+        assert!(row(&buffer, 18, 80).starts_with("\u{203a} beta"));
         assert!(row(&buffer, 19, 80).starts_with("  alpha"));
-        assert_eq!(row(&buffer, 23, 80), "1/3 \u{b7} M-o actions \u{b7} files");
+        let edge = row(&buffer, 15, 80);
+        assert!(edge.contains(" files "), "{edge}");
+        assert!(edge.contains(" 1 of 3 \u{b7} alt+o for actions "), "{edge}");
     }
 
     #[test]
@@ -1741,15 +1724,13 @@ mod tests {
             .collect();
         let mut small = IvyPanel::new("files", candidates.clone());
         let small_buffer = render(&mut small, 80, 24);
-        assert!(row(&small_buffer, 18, 80).starts_with("> file00"));
+        assert!(row(&small_buffer, 18, 80).starts_with("\u{203a} file00"));
         assert!(row(&small_buffer, 22, 80).starts_with("  file04"));
-        assert!(row(&small_buffer, 23, 80).starts_with("1/12"));
 
         let mut large = IvyPanel::new("files", candidates);
         let large_buffer = render(&mut large, 120, 40);
-        assert!(row(&large_buffer, 29, 120).starts_with("> file00"));
+        assert!(row(&large_buffer, 29, 120).starts_with("\u{203a} file00"));
         assert!(row(&large_buffer, 38, 120).starts_with("  file09"));
-        assert!(row(&large_buffer, 39, 120).starts_with("1/12"));
     }
 
     #[test]
@@ -1763,14 +1744,14 @@ mod tests {
         let area = Rect::new(0, 0, 120, 14);
         let viewport = Rect::new(0, 0, 120, 40);
         let buffer = render_in(&mut panel, area, viewport);
-        assert_eq!(row(&buffer, 2, 120), "Today");
-        assert!(row(&buffer, 3, 120).starts_with("> alpha"));
-        assert!(row(&buffer, 4, 120).starts_with("  beta"));
-        assert_eq!(row(&buffer, 5, 120), "Yesterday");
-        assert!(row(&buffer, 6, 120).starts_with("  gamma"));
+        assert_eq!(row(&buffer, 3, 120), "Today");
+        assert!(row(&buffer, 4, 120).starts_with("\u{203a} alpha"));
+        assert!(row(&buffer, 5, 120).starts_with("  beta"));
+        assert_eq!(row(&buffer, 6, 120), "Yesterday");
+        assert!(row(&buffer, 7, 120).starts_with("  gamma"));
 
         panel.select_index(2);
-        assert!(panel.click(area, 2));
+        assert!(panel.click(area, 3));
         assert_eq!(panel.selected_index(), 2);
     }
 
@@ -1785,9 +1766,9 @@ mod tests {
         let area = Rect::new(0, 0, 60, 6);
         let viewport = Rect::new(0, 0, 60, 20);
         let buffer = render_in(&mut panel, area, viewport);
-        assert!(row(&buffer, 1, 60).starts_with("> alpha"));
-        assert!(row(&buffer, 2, 60).starts_with("  beta"));
-        assert!(row(&buffer, 3, 60).starts_with("  gamma"));
+        assert!(row(&buffer, 2, 60).starts_with("\u{203a} alpha"));
+        assert!(row(&buffer, 3, 60).starts_with("  beta"));
+        assert!(row(&buffer, 4, 60).starts_with("  gamma"));
     }
 
     #[test]
@@ -1808,7 +1789,7 @@ mod tests {
         let area = Rect::new(0, 0, 120, 14);
         let viewport = Rect::new(0, 0, 120, 40);
         let buffer = render_in(&mut panel, area, viewport);
-        assert!(row(&buffer, 11, 120).starts_with("> item13"));
+        assert!(row(&buffer, 12, 120).starts_with("\u{203a} item13"));
     }
 
     fn providers(groups: u64, per_group: u64) -> Vec<Candidate> {
@@ -1832,8 +1813,8 @@ mod tests {
         let area = Rect::new(0, 0, 80, 8);
         let viewport = Rect::new(0, 0, 80, 24);
         let buffer = render_in(&mut panel, area, viewport);
-        assert_eq!(row(&buffer, 2, 80), "provider0");
-        assert!(row(&buffer, 3, 80).starts_with("> model00"));
+        assert_eq!(row(&buffer, 3, 80), "provider0");
+        assert!(row(&buffer, 4, 80).starts_with("\u{203a} model00"));
     }
 
     #[test]
@@ -1881,23 +1862,16 @@ mod tests {
         let viewport = Rect::new(0, 0, 80, 24);
         panel.select_index(6);
         let buffer = render_in(&mut panel, area, viewport);
-        assert_eq!(row(&buffer, 2, 80), "provider0");
-        assert!(row(&buffer, 6, 80).starts_with("> model06"));
+        assert_eq!(row(&buffer, 3, 80), "provider0");
+        assert!(row(&buffer, 7, 80).starts_with("\u{203a} model06"));
 
         panel.select_index(15);
         panel.select_index(10);
         let buffer = render_in(&mut panel, area, viewport);
-        assert_eq!(row(&buffer, 2, 80), "provider1");
-        assert!(row(&buffer, 3, 80).starts_with("> model10"));
-        assert!(panel.click(area, 2));
+        assert_eq!(row(&buffer, 3, 80), "provider1");
+        assert!(row(&buffer, 4, 80).starts_with("\u{203a} model10"));
+        assert!(panel.click(area, 3));
         assert_eq!(panel.selected_index(), 10);
-    }
-
-    #[test]
-    fn a_single_row_area_shows_only_the_query() {
-        let mut panel = panel();
-        let buffer = render(&mut panel, 80, 1);
-        assert_eq!(row(&buffer, 0, 80), ">");
     }
 
     #[test]
@@ -2004,15 +1978,17 @@ mod tests {
         assert!(panel.marked_ids().is_empty());
         assert!(
             panel
-                .status_text()
-                .contains("TAB has nothing to insert here")
+                .facts()
+                .iter()
+                .any(|fact| fact == "Tab has nothing to insert here")
         );
 
         panel.handle_key(key(KeyCode::Down));
         assert!(
             !panel
-                .status_text()
-                .contains("TAB has nothing to insert here")
+                .facts()
+                .iter()
+                .any(|fact| fact == "Tab has nothing to insert here")
         );
     }
 
@@ -2091,7 +2067,7 @@ mod tests {
             .iter()
             .map(|candidate| candidate.label.clone())
             .collect();
-        assert!(row(&buffer, 18, 80).starts_with(&format!("> {}", labels[0])));
+        assert!(row(&buffer, 18, 80).starts_with(&format!("\u{203a} {}", labels[0])));
         assert!(
             row(&buffer, 19, 80).starts_with(&format!("* {}", labels[1])),
             "row: {:?} labels: {:?}",
@@ -2268,7 +2244,10 @@ mod tests {
         let buffer = render(&mut panel, 80, 24);
         let column = |text: &str| {
             (0..24)
-                .find_map(|y| row(&buffer, y, 80).find(text))
+                .find_map(|y| {
+                    let row = row(&buffer, y, 80);
+                    row.find(text).map(|at| row[..at].width())
+                })
                 .expect("detail painted")
         };
         assert!(column("first") > "> a".len());
@@ -2285,10 +2264,10 @@ mod tests {
         let buffer = render(&mut panel, 80, 24);
         let theme = Theme::default();
         let selected = (0..24)
-            .find(|&y| row(&buffer, y, 80).starts_with("> "))
+            .find(|&y| row(&buffer, y, 80).starts_with("\u{203a} "))
             .expect("selected row painted");
         assert!(
-            (0..80).all(|x| buffer[(x, selected)].bg == theme.overlay_selected_bg),
+            (2..78).all(|x| buffer[(x, selected)].bg == theme.overlay_selected_bg),
             "{:?}",
             row(&buffer, selected, 80)
         );
@@ -2435,7 +2414,7 @@ mod tests {
         }
         let buffer = render(&mut panel, 120, 40);
         assert!((0..40).any(|y| row(&buffer, y, 120).contains("cannot preview")));
-        assert!(row(&buffer, 29, 120).starts_with("> alpha"));
+        assert!(row(&buffer, 29, 120).starts_with("\u{203a} alpha"));
     }
 
     struct FailingPreview;
@@ -2549,10 +2528,9 @@ mod tests {
         let area = Rect::new(0, 0, 80, 5);
         let viewport = Rect::new(0, 0, 80, 10);
         let buffer = render_in(&mut panel, area, viewport);
-        assert!(row(&buffer, 1, 80).starts_with("> "));
-        assert!(row(&buffer, 2, 80).starts_with("  "));
+        assert!(row(&buffer, 2, 80).starts_with("\u{203a} "));
         assert!(row(&buffer, 3, 80).starts_with("  "));
-        assert!(row(&buffer, 4, 80).starts_with("1/3"));
+        assert!(row(&buffer, 4, 80).starts_with("  "));
     }
 
     #[test]
@@ -2564,11 +2542,10 @@ mod tests {
         let area = Rect::new(0, 0, 60, 6);
         let viewport = Rect::new(0, 0, 60, 20);
         let buffer = render_in(&mut panel, area, viewport);
-        assert!(row(&buffer, 1, 60).starts_with("> "));
-        assert!(row(&buffer, 2, 60).starts_with("  "));
+        assert!(row(&buffer, 2, 60).starts_with("\u{203a} "));
         assert!(row(&buffer, 3, 60).starts_with("  "));
-        assert_eq!(row(&buffer, 4, 60), "");
-        assert!(row(&buffer, 5, 60).starts_with("1/6"));
+        assert!(row(&buffer, 4, 60).starts_with("  "));
+        assert_eq!(row(&buffer, 5, 60), "");
     }
 
     #[test]
@@ -2580,13 +2557,12 @@ mod tests {
         let area = Rect::new(0, 0, 120, 14);
         let viewport = Rect::new(0, 0, 120, 40);
         let buffer = render_in(&mut panel, area, viewport);
-        assert!(row(&buffer, 2, 120).starts_with("> "));
-        assert!(row(&buffer, 11, 120).starts_with("  "));
-        assert_eq!(row(&buffer, 12, 120), "");
-        assert!(row(&buffer, 13, 120).starts_with("1/20"));
-        assert!(panel.click(area, 11));
-        assert_eq!(panel.selected_index(), 9);
+        assert!(row(&buffer, 3, 120).starts_with("\u{203a} "));
+        assert!(row(&buffer, 12, 120).starts_with("  "));
+        assert_eq!(row(&buffer, 13, 120), "");
         assert!(panel.click(area, 12));
+        assert_eq!(panel.selected_index(), 9);
+        assert!(panel.click(area, 13));
         assert_eq!(panel.selected_index(), 9);
     }
 
@@ -2594,13 +2570,14 @@ mod tests {
     fn clicking_the_short_band_maps_every_candidate_row() {
         let mut panel = panel();
         let area = Rect::new(0, 0, 80, 5);
+        render_in(&mut panel, area, Rect::new(0, 0, 80, 10));
         assert!(panel.click(area, 1));
         assert_eq!(panel.selected_index(), 0);
-        assert!(panel.click(area, 2));
-        assert_eq!(panel.selected_index(), 1);
         assert!(panel.click(area, 3));
-        assert_eq!(panel.selected_index(), 2);
+        assert_eq!(panel.selected_index(), 1);
         assert!(panel.click(area, 4));
+        assert_eq!(panel.selected_index(), 2);
+        assert!(panel.click(area, 5));
         assert_eq!(panel.selected_index(), 2);
     }
 
@@ -2613,11 +2590,11 @@ mod tests {
         let area = Rect::new(0, 0, 60, 6);
         let viewport = Rect::new(0, 0, 60, 20);
         let _ = render_in(&mut panel, area, viewport);
-        assert!(panel.click(area, 2));
+        assert!(panel.click(area, 3));
+        assert_eq!(panel.selected_index(), 1);
+        assert!(panel.click(area, 5));
         assert_eq!(panel.selected_index(), 1);
         assert!(panel.click(area, 4));
-        assert_eq!(panel.selected_index(), 1);
-        assert!(panel.click(area, 3));
         assert_eq!(panel.selected_index(), 2);
     }
 

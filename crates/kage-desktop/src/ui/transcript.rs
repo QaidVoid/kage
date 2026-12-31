@@ -121,8 +121,10 @@ pub fn transcript(state: &AppState) -> impl IntoElement {
                 let rows = rows.clone();
                 let lines = state.transcript_lines.clone();
                 let detail = detail.clone();
+                let draft = state.composer_text.clone();
                 move |_| {
-                    detail::approval_card(&store, &rows, &lines, &detail)
+                    let idle = draft.read(|text| text.to_string().is_empty());
+                    detail::approval_card(&store, &rows, &lines, &detail, idle)
                         .unwrap_or_else(|| column().into_any())
                 }
             },

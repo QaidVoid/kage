@@ -282,6 +282,16 @@ impl DetailState {
         self.cursor.set(None);
     }
 
+    /// Clears what was typed or picked for another ask, for a card that
+    /// mounts.
+    fn start_ask(&self) {
+        self.answer_text.set(String::new());
+        self.approval_field.set(None);
+        self.approval_error.set(None);
+        self.picks.set(Vec::new());
+        self.typing.set(false);
+    }
+
     /// Creates the signals one transcript's detail rows read.
     #[must_use]
     pub fn new() -> Self {
@@ -1227,17 +1237,23 @@ pub(super) fn language_for(path: &str) -> String {
     .to_owned()
 }
 
+/// How long a new approval card ignores the keyboard, so that keys meant
+/// for the prompt do not answer it.
+const TYPE_AHEAD_GUARD: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// The approval card of the oldest open ask of the active session.
 ///
 /// Draws nothing while no ask is open. A plain ask offers its options as
 /// buttons and the number keys 1 to 9; a question offers its choices,
 /// an own-words field and Skip, with choices toggling on a multi-select
-/// question until Done sends them.
+/// question until Done sends them. The card takes the keyboard when
+/// `takes_focus` is set, and answers no key in its first moments.
 pub fn approval_card(
     store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,
     view: &DetailState,
+    takes_focus: bool,
 ) -> Option<AnyElement> {
     let data = store.borrow();
     let (session_id, ask) = data
@@ -1248,6 +1264,7 @@ pub fn approval_card(
     let byline = data.state().asker_byline(&session_id);
     drop(data);
 
+    view.start_ask();
     let title = ask
         .tool_call
         .title
@@ -1265,9 +1282,11 @@ pub fn approval_card(
         ask: ask.clone(),
     };
     let keyed = open.clone();
+    let opened = smudge::core::timer::now();
     let key_handler = move |event: &smudge::core::input::KeyEvent| {
         use smudge::core::input::Handled;
-        if keyed.view.typing.get() {
+        let shown = smudge::core::timer::now().saturating_duration_since(opened);
+        if keyed.view.typing.get() || event.repeat || shown < TYPE_AHEAD_GUARD {
             return Handled::No;
         }
         let action = match digit_from_key(event) {
@@ -1294,7 +1313,6 @@ pub fn approval_card(
         .border(1.0)
         .border_color(ColorToken::BORDER)
         .focusable()
-        .autofocus()
         .on_key_capture(key_handler)
         .child(
             row()
@@ -1305,6 +1323,9 @@ pub fn approval_card(
                 .child(label(byline.unwrap_or_default()).text_color(ColorToken::TEXT_MUTED)),
         );
 
+    if takes_focus {
+        card = card.autofocus();
+    }
     if let Some(question) = &ask.question {
         card = card.child(question_body(
             store,
@@ -1512,9 +1533,10 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
 
     let shown = open.view.approval_field.clone();
     let field = open.clone();
-    body = body.child(show(
-        move || shown.get().is_some(),
-        move || approval_field(&field),
+    body = body.child(for_each(
+        move || shown.get().into_iter().collect(),
+        |what| format!("{what:?}"),
+        move |what| approval_field(&field, what),
     ));
 
     if reject_option_id(ask).is_some() {
@@ -1552,10 +1574,10 @@ fn ask_body(open: &OpenAsk, subject: Option<String>, reason: Option<String>) -> 
 
 /// The field an approval's option opened: the command to run instead, or
 /// the rules to save. Enter sends it and Shift with Enter starts a line.
-fn approval_field(open: &OpenAsk) -> AnyElement {
-    let (help, send) = match open.view.approval_field.get() {
-        Some(ApprovalField::Rules(set)) => (set.help(), "Save and run"),
-        _ => ("Change the command before it runs.", "Run it"),
+fn approval_field(open: &OpenAsk, what: ApprovalField) -> AnyElement {
+    let (help, send) = match what {
+        ApprovalField::Rules(set) => (set.help(), "Save and run"),
+        ApprovalField::Command => ("Change the command before it runs.", "Run it"),
     };
     let typing = open.view.typing.clone();
     let entered = open.clone();
@@ -1842,16 +1864,12 @@ fn reply(
     store
         .borrow_mut()
         .reply_permission(session, request, &decision);
-    view.answer_text.set(String::new());
-    view.approval_field.set(None);
-    view.approval_error.set(None);
-    view.picks.set(Vec::new());
-    view.typing.set(false);
+    view.start_ask();
     refresh(store, rows, lines);
 }
 
 /// Reads the active session's rows and lines into their signals.
-fn refresh(
+pub(super) fn refresh(
     store: &Rc<StoreCell>,
     rows: &RwSignal<Vec<TranscriptRow>>,
     lines: &RwSignal<Vec<String>>,

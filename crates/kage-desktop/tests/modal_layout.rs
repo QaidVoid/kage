@@ -433,6 +433,7 @@ fn permission_buttons_wrap_inside_the_card() {
             &state.transcript_rows,
             &state.transcript_lines,
             &state.detail,
+            true,
         )
         .expect("the active permission ask draws a card")
     });

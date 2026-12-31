@@ -358,6 +358,17 @@ fn package_command<'a>(store: &Store, text: &'a str) -> Option<(String, &'a str)
         .map(|command| (command.name, args))
 }
 
+/// Whether `text` starts with the name of a command that runs here or that
+/// the agent takes.
+fn names_command(store: &Store, text: &str) -> bool {
+    slash_line(text).is_some_and(|(name, _)| {
+        package_command(store, text).is_some()
+            || slash_commands(store)
+                .iter()
+                .any(|command| command.name == name)
+    })
+}
+
 /// Where an offered slash command comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandOrigin {
@@ -854,7 +865,7 @@ pub(super) fn submit_handler(state: &AppState) -> impl Fn(bool) + use<> {
     // pastes as text.
     move |steer: bool| {
         let mut prompt = draft.get();
-        if prompt.text.starts_with('/') {
+        if names_command(&store.borrow(), &prompt.text) {
             prompt.text = kage_client::paste::expand(&prompt.text, &prompt.pastes);
             prompt.pastes.clear();
         }

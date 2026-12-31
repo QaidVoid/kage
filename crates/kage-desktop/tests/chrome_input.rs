@@ -128,6 +128,12 @@ fn click_at(app: &mut App, x: f32, y: f32) {
     app.frame();
 }
 
+fn shows(app: &App, name: &str) -> bool {
+    app.semantics_nodes()
+        .iter()
+        .any(|node| node.label.as_deref() == Some(name) || node.value.as_deref() == Some(name))
+}
+
 fn click(app: &mut App, name: &str) {
     click_right_of(app, name, 0.0);
 }
@@ -565,15 +571,12 @@ fn feedback_typed_into_an_approval_is_sent_on_enter() {
     assert!(answer.to_string().contains("\"no\""), "{answer}");
 }
 
-/// Shows the ask of kage about running `cargo test -q`, presses `letter`
-/// on it, types `typed` at the end of the field that opens, presses Enter,
-/// and returns the answer.
-fn approval_answer(letter: &str, typed: &str) -> serde_json::Value {
-    let (mut app, state) = shell();
+/// Shows the ask `id` of kage about running `cargo test -q`.
+fn show_ask(app: &mut App, state: &AppState, session: &str, id: u64) {
     state.store.borrow_mut().absorb(Frame::Request {
-        id: RequestId::Number(901),
+        id: RequestId::Number(id),
         method: "session/request_permission".to_owned(),
-        params: json!({"sessionId": "first",
+        params: json!({"sessionId": session,
         "toolCall": {
             "toolCallId": "ask", "title": "shell", "status": "pending",
             "rawInput": {"command": "cargo test -q"},
@@ -588,23 +591,80 @@ fn approval_answer(letter: &str, typed: &str) -> serde_json::Value {
     state.refresh();
     app.frame();
     app.frame();
-    key(&mut app, Key::Character(letter.to_owned()));
+}
+
+/// Waits until a new approval card takes keys.
+fn past_type_ahead(app: &mut App) {
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    app.frame();
+}
+
+/// The answer sent to the ask `id`, if there is one.
+fn answer_to(state: &AppState, id: u64) -> Option<serde_json::Value> {
+    let sent = state.store.borrow_mut().take_outgoing();
+    sent.into_iter().find_map(|frame| match frame {
+        Frame::Success { id: to, result } if to == RequestId::Number(id) => Some(result),
+        _ => None,
+    })
+}
+
+/// Shows an ask, presses `letter` on it, types `typed` at the end of the
+/// field that opens, presses Enter, and returns the answer.
+fn approval_answer(letter: &str, typed: &str) -> serde_json::Value {
+    let (mut app, state) = shell();
+    show_ask(&mut app, &state, "first", 901);
+    past_type_ahead(&mut app);
+    type_text(&mut app, letter);
     app.frame();
     key(&mut app, Key::End);
-    for typed in typed.chars() {
-        key(&mut app, Key::Character(typed.to_string()));
-    }
+    type_text(&mut app, typed);
     key(&mut app, Key::Enter);
-    let sent = state.store.borrow_mut().take_outgoing();
-    sent.into_iter()
-        .find_map(|frame| match frame {
-            Frame::Success {
-                id: RequestId::Number(901),
-                result,
-            } => Some(result),
-            _ => None,
-        })
-        .expect("Enter answers the approval")
+    answer_to(&state, 901).expect("Enter answers the approval")
+}
+
+#[test]
+fn keys_meant_for_the_prompt_do_not_answer_a_new_approval() {
+    let (mut app, state) = shell();
+    show_ask(&mut app, &state, "first", 901);
+    type_text(&mut app, "y1");
+    assert_eq!(answer_to(&state, 901), None);
+
+    let (mut app, state) = shell();
+    state.composer_focus.request_focus(None);
+    app.frame();
+    type_text(&mut app, "ma");
+    show_ask(&mut app, &state, "first", 901);
+    past_type_ahead(&mut app);
+    type_text(&mut app, "ny");
+    assert_eq!(answer_to(&state, 901), None);
+    assert_eq!(state.composer_text.get().to_string(), "many");
+}
+
+#[test]
+fn the_field_of_an_approval_belongs_to_what_opened_it() {
+    let (mut app, state) = shell();
+    show_ask(&mut app, &state, "first", 901);
+    click(&mut app, "Edit the command first");
+    assert!(shows(&app, "Run it"));
+    click(&mut app, "2. Always");
+    app.frame();
+    assert!(shows(&app, "Save and run"));
+    key(&mut app, Key::End);
+    type_text(&mut app, "y");
+    show_ask(&mut app, &state, "second", 902);
+    click(&mut app, SECOND_PROMPT);
+    app.frame();
+    assert!(!shows(&app, "Save and run"), "the next ask starts closed");
+    click(&mut app, "Edit the command first");
+    key(&mut app, Key::End);
+    type_text(&mut app, "q");
+    key(&mut app, Key::Enter);
+    let answer = answer_to(&state, 902).expect("Enter answers the approval");
+    assert_eq!(answer["outcome"]["optionId"], "allow");
+    assert_eq!(
+        answer["_meta"]["kage"]["approval"]["command"],
+        "cargo test -qq"
+    );
 }
 
 #[test]
@@ -716,6 +776,12 @@ fn a_very_large_paste_goes_as_a_file_unless_put_in_the_prompt() {
     assert_eq!(params["prompt"][1]["resource"]["text"], big);
 
     paste(&mut app);
+    type_text(&mut app, " ");
+    paste(&mut app);
+    assert!(shows(&app, "Pasted text #2 goes as a file, 136 KB"));
+    assert!(shows(&app, "Pasted text #1 goes as a file, 136 KB"));
+    click(&mut app, "Remove");
+    assert!(!shows(&app, "Pasted text #1 goes as a file, 136 KB"));
     click(&mut app, "Put in prompt");
-    assert_eq!(state.composer_text.get().to_string(), big);
+    assert_eq!(state.composer_text.get().to_string(), format!(" {big}"));
 }

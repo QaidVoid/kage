@@ -97,19 +97,19 @@ impl ComposerDraft {
         })
     }
 
-    /// Puts the whole text of `paste` where its placeholder stands.
-    fn put_in(&self, paste: &Paste) {
+    /// Takes the paste `id` out of the prompt, and puts its whole text
+    /// where its placeholder stood when `put_in` is set.
+    fn release(&self, id: u32, put_in: bool) {
         let mut draft = self.get();
-        draft.text = paste::expand(&draft.text, std::slice::from_ref(paste));
-        draft.pastes.retain(|held| held != paste);
-        self.set(draft);
-    }
-
-    /// Takes `paste` out of the prompt.
-    fn remove(&self, paste: &Paste) {
-        let mut draft = self.get();
-        draft.text = draft.text.replacen(&paste.placeholder(), "", 1);
-        draft.pastes.retain(|held| held != paste);
+        let Some(at) = draft.pastes.iter().position(|held| held.id == id) else {
+            return;
+        };
+        let paste = draft.pastes.remove(at);
+        draft.text = if put_in {
+            paste::expand(&draft.text, &[paste])
+        } else {
+            draft.text.replacen(&paste.placeholder(), "", 1)
+        };
         self.set(draft);
     }
 
@@ -154,31 +154,29 @@ impl ComposerDraft {
         show(
             move || shown.holds_files(),
             move || {
-                let mut lines = column().gap(Size {
-                    width: 0.0,
-                    height: 4.0,
-                });
-                for paste in draft.files() {
-                    lines = lines.child(file_line(&draft, paste));
-                }
-                super::composer::above_card(lines)
+                let (held, draft) = (draft.clone(), draft.clone());
+                super::composer::above_card(for_each(
+                    move || held.files(),
+                    |paste| (paste.id, paste.human_size()),
+                    move |paste| file_line(&draft, &paste),
+                ))
             },
         )
         .into_any()
     }
 }
 
-fn file_line(draft: &ComposerDraft, paste: Paste) -> Element<Panel> {
+fn file_line(draft: &ComposerDraft, paste: &Paste) -> Element<Panel> {
     let says = format!(
         "Pasted text #{} goes as a file, {}",
         paste.id,
         paste.human_size()
     );
-    let put_in = {
-        let (draft, paste) = (draft.clone(), paste.clone());
-        move || draft.put_in(&paste)
+    let id = paste.id;
+    let release = |put_in: bool| {
+        let draft = draft.clone();
+        move || draft.release(id, put_in)
     };
-    let draft = draft.clone();
     row()
         .gap(Size {
             width: 6.0,
@@ -186,8 +184,8 @@ fn file_line(draft: &ComposerDraft, paste: Paste) -> Element<Panel> {
         })
         .align_items(Align::Center)
         .child(label(says).font_size(12.0).text_color(KAGE_MUTED))
-        .child(action("Put in prompt", put_in))
-        .child(action("Remove", move || draft.remove(&paste)))
+        .child(action("Put in prompt", release(true)))
+        .child(action("Remove", release(false)))
 }
 
 fn action(name: &'static str, press: impl Fn() + 'static) -> Element<Panel> {

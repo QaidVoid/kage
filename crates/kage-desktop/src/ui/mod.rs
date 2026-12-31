@@ -637,6 +637,7 @@ fn show_note(shown: &NoteViews, store: &Rc<StoreCell>, note: crate::store::Note)
 
     if note.undo_archive.is_none() && !shown.settings_open.get() {
         if note.stays && store.borrow_mut().keep_note(note.clone()) {
+            detail::refresh(store, &shown.rows, &shown.lines);
             return;
         }
         let reading = reading_time(&note.text);
@@ -672,6 +673,8 @@ struct NoteViews {
     flash: RwSignal<Option<bridge::Flash>>,
     settings_open: RwSignal<bool>,
     toasts: Toasts,
+    rows: RwSignal<Vec<bridge::TranscriptRow>>,
+    lines: RwSignal<Vec<String>>,
 }
 
 /// Runs the transport and message queues on demand. A frame tick would keep
@@ -683,6 +686,8 @@ pub(crate) fn install_pump(state: &AppState) -> RwSignal<crate::theme::ThemeChoi
         flash: state.flash.clone(),
         settings_open: state.settings_open.clone(),
         toasts: state.toasts.clone(),
+        rows: state.transcript_rows.clone(),
+        lines: state.transcript_lines.clone(),
     };
     let weak_store = Rc::downgrade(&store);
     let theme = RwSignal::new(store.borrow().prefs().theme.clone());

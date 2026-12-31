@@ -1534,6 +1534,11 @@ pub fn composer(state: &AppState) -> impl IntoElement {
                 .max_width(px(COMPOSER_MAX_WIDTH))
                 .align_items(Align::Start)
                 .child(active_chips(state, &rows))
+                .child(super::queue::queue_view(
+                    &state.store,
+                    state.engine_tick.clone(),
+                    &state.composer_focus,
+                ))
                 .child(state.draft.files_view())
                 .child(show(move || progress_when().is_some(), {
                     let progress_text = progress_text.clone();

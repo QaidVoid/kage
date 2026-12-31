@@ -59,6 +59,11 @@ moment it arrives.
 
 ## drafts and pastes
 
+A prompt you send while a run is on waits in a list over the prompt box
+and goes out when the run ends. Each waiting prompt has three buttons:
+**Send now** hands it to the run at its next step, **Edit** takes it back
+into the prompt box and **Remove** drops it.
+
 A new session starts with the model and thinking level of the last one,
 or the ones you pick on the new session screen, and with the permission
 mode from your settings.

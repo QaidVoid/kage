@@ -31,6 +31,7 @@ pub mod minimap;
 pub mod overlays;
 pub mod palette;
 pub mod pickers;
+mod queue;
 pub mod reply;
 pub mod settings;
 pub mod settings_data;
@@ -926,6 +927,7 @@ mod tests {
     use kage_client::Frame;
     use serde_json::json;
     use smudge::core::app::AppConfig;
+    use smudge::core::input::InputEvent;
     use smudge::text::TextDocument;
 
     use super::*;
@@ -990,6 +992,60 @@ mod tests {
             nodes.iter().any(|it| shown(&it.label) || shown(&it.value)),
             "the message waits for the next answer"
         );
+    }
+
+    fn shows(app: &App, text: &str) -> bool {
+        app.semantics_nodes()
+            .iter()
+            .any(|node| node.label.as_deref() == Some(text) || node.value.as_deref() == Some(text))
+    }
+
+    fn press(app: &mut App, name: &str) {
+        let nodes = app.semantics_nodes();
+        let found = nodes
+            .iter()
+            .find(|node| node.label.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("nothing is named {name:?}"));
+        let position = smudge::core::geometry::Point {
+            x: f32::midpoint(found.bounds.x0, found.bounds.x1),
+            y: f32::midpoint(found.bounds.y0, found.bounds.y1),
+        };
+        let pointer = smudge::core::input::Pointer::MOUSE;
+        app.handle_event(InputEvent::PointerMoved { pointer, position });
+        let button = smudge::core::input::PointerButton::Primary;
+        app.handle_event(InputEvent::PointerDown {
+            pointer,
+            position,
+            button,
+        });
+        app.handle_event(InputEvent::PointerUp {
+            pointer,
+            position,
+            button,
+        });
+        for _ in 0..3 {
+            app.frame();
+        }
+    }
+
+    #[test]
+    fn prompts_sent_during_a_run_show_until_they_are_taken_back_or_removed() {
+        let (mut app, state) = idle_session();
+        let send = composer::submit_handler(&state);
+        for text in ["start", "then the docs", "then the tests"] {
+            state.composer_text.set(TextDocument::from(text));
+            send(false);
+        }
+        for _ in 0..3 {
+            app.frame();
+        }
+        assert!(shows(&app, "then the docs") && shows(&app, "then the tests"));
+
+        press(&mut app, "Remove");
+        assert!(!shows(&app, "then the docs"));
+        press(&mut app, "Edit");
+        assert_eq!(state.draft.get().text, "then the tests");
+        assert!(!shows(&app, "Edit"), "nothing waits any more");
     }
 
     #[test]

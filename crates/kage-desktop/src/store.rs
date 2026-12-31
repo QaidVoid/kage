@@ -3054,6 +3054,20 @@ impl Store {
         !self.client.withdraw_queued(&session, index).is_empty()
     }
 
+    /// Takes the queued prompt at `index` of the active session back
+    /// into the composer. Reports whether there was one.
+    pub fn edit_queued(&mut self, index: usize) -> bool {
+        let Some(draft) = self
+            .active_session()
+            .and_then(|session| session.queue.get(index))
+            .map(|queued| Draft::from_blocks(&queued.prompt))
+        else {
+            return false;
+        };
+        self.returned_prompt = Some(draft);
+        self.withdraw_queued(index)
+    }
+
     /// Sends the queued prompt at `index` of the active session as a
     /// steer on the run in flight.
     pub fn steer_queued(&mut self, index: usize) -> Result<u64, SteerError> {

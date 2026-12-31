@@ -18,7 +18,7 @@ the prompt. For example, `/quut` shows `unknown command: quut (did you
 mean /quit?)`.
 
 Commands that answer with text, such as `/theme current`,
-`/keybindings` and `/events`, write it into the conversation as a
+`/keybindings list` and `/events`, write it into the conversation as a
 block. Short answers, such as a confirmed
 change, show above the prompt for a moment. See
 [notifications](#notifications).
@@ -69,7 +69,8 @@ The table lists every built-in command.
 | `/rewind` | Open the rewind picker: one row per prompt of the conversation, oldest first, each naming how many prompts picking it drops, opened on the newest. Picking one drops that prompt and everything after it, and puts the prompt back into the editor. A dropped turn is gone from the conversation, its cost and later rewinds. Same rules as `/undo` |
 | `/restore [keep\|overwrite]` | Put back the files the last turn changed. See [restoring files](#restoring-files) |
 | `/redo [keep\|overwrite]` | Take back the last `/restore` |
-| `/keybindings` / `/keys`  | List active key mappings per mode with their owners |
+| `/keybindings` / `/keys`  | Show every key and change it by pressing the new one (see [changing keys](/guide/keybindings#changing-keys)) |
+| `/keybindings list`       | List active key mappings per mode with their owners |
 | `/attach [path]` / `/img` | Attach a png, jpeg, gif or webp image to the next prompt: a file `path`, or the OS clipboard image when no path is given. A notification warns when the model does not accept images. To include a text file, mention it as `@path` in the prompt instead |
 | `/mouse [on\|off\|toggle]` | Control terminal mouse capture                |
 | `/fold all`               | Fold every block                                |

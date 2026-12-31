@@ -361,7 +361,7 @@ pub fn continuations(keymap: &Keymap, modes: &[Mode], pending: &[Key]) -> Vec<Co
         .collect()
 }
 
-fn describe(mapping: &Mapping) -> String {
+pub(crate) fn describe(mapping: &Mapping) -> String {
     if let Some(desc) = &mapping.desc {
         return desc.clone();
     }

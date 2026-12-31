@@ -186,6 +186,7 @@ impl App {
             || self.todo_list_overlay.is_some()
             || self.context_menu.is_some()
             || self.settings_overlay.is_some()
+            || self.keys_overlay.is_some()
             || self.session_tree.is_some()
         {
             return;
@@ -816,6 +817,49 @@ impl App {
             }
         }
         None
+    }
+
+    /// Open the `/keybindings` editor over the keys that work in the
+    /// editor style in use.
+    pub(crate) fn open_keybindings(&mut self) {
+        let modes = if self.input.is_modeless() {
+            EditState::Insert.modes().to_vec()
+        } else {
+            kage_core::keymap::Mode::ALL.to_vec()
+        };
+        let mut commands: Vec<String> = Vec::new();
+        for spec in self.command_registry() {
+            let complete = spec.args.iter().all(crate::command::ArgSpec::optional);
+            if complete && !commands.iter().any(|known| known == spec.name) {
+                commands.push(spec.name.to_owned());
+            }
+        }
+        let overlay = crate::overlay::KeysOverlay::new(&lock(&self.keymap), modes, commands);
+        self.keys_overlay = Some(overlay);
+    }
+
+    /// Drive the `/keybindings` editor. A resolve saves its edits, and
+    /// the host answers with the new keymap.
+    pub(crate) fn dispatch_keys_key(&mut self, key: ratatui::crossterm::event::KeyEvent) {
+        let Some(overlay) = self.keys_overlay.as_mut() else {
+            return;
+        };
+        match crate::overlay::OverlayWidget::handle_key(overlay, key) {
+            OverlayAction::Stay | OverlayAction::PropagateKey => {}
+            OverlayAction::Close => self.keys_overlay = None,
+            OverlayAction::Resolve(value) => {
+                let edits: Vec<crate::overlay::BindingEdit> =
+                    serde_json::from_value(value).unwrap_or_default();
+                let Some(path) = kage_core::config::Config::default_path() else {
+                    self.push_error("keybindings: no home directory, so nothing was saved");
+                    return;
+                };
+                match kage_core::config::Config::save_bindings(&path, &edits) {
+                    Ok(()) => self.notify("Keybindings saved"),
+                    Err(error) => self.push_error(format!("keybindings: save failed: {error}")),
+                }
+            }
+        }
     }
 
     /// Open the `?` keyboard reference, built from the live keymap for

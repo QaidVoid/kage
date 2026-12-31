@@ -517,6 +517,7 @@ impl App {
             && self.search_line.is_none()
             && !self.ivy_open()
             && self.settings_overlay.is_none()
+            && self.keys_overlay.is_none()
             && self.session_tree.is_none()
             && self.todo_list_overlay.is_none()
             && self.approval_panel.is_none()
@@ -527,6 +528,7 @@ impl App {
         let agents_band = self.ivy_surface == Some(IvySurface::Agents);
         let ivy = self.ivy.as_mut();
         let settings_overlay = self.settings_overlay.as_mut();
+        let keys_overlay = self.keys_overlay.as_mut();
         let session_tree = self.session_tree.as_mut();
         let help_overlay = self.help_overlay.as_mut();
         let notifications_overlay = self.notifications_overlay.as_mut();
@@ -617,6 +619,9 @@ impl App {
                 );
                 if let Some(settings) = settings_overlay {
                     paint_modal(frame, settings, above_input, on_box);
+                }
+                if let Some(keys) = keys_overlay {
+                    paint_modal(frame, keys, above_input, on_box);
                 }
                 if let Some(tree) = session_tree {
                     paint_modal(frame, tree, above_input, on_box);

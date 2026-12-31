@@ -462,4 +462,24 @@ mod tests {
         assert!(keys.iter().any(|mapping| mapping.lhs == "<F10>"));
         assert!(keys.iter().any(|mapping| mapping.lhs == "<C-p>"));
     }
+
+    #[test]
+    fn your_binding_takes_its_key_from_every_mode() {
+        let mut keybindings = KeybindingsConfig::default();
+        for (keys, value) in [("ctrl+x", "settings"), ("tab", "<Nop>")] {
+            keybindings
+                .bindings
+                .insert(keys.to_owned(), value.to_owned());
+        }
+        let runtime = PluginRuntime::builder().keybindings(keybindings).build();
+        let keys = lock(&runtime.keymap()).to_data();
+        for lhs in ["<C-x>", "<Tab>"] {
+            let owners: Vec<_> = keys
+                .iter()
+                .filter(|mapping| mapping.lhs == lhs)
+                .map(|mapping| (mapping.mode.as_str(), mapping.owner.as_str()))
+                .collect();
+            assert_eq!(owners, [("g", "kage.config.stav")], "{lhs}");
+        }
+    }
 }

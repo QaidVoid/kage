@@ -7,7 +7,7 @@ as an overlay.
 The TUI supports two editor modes: **modeless** (the default) and
 **vim** (`ui.editor = "vim"` in `kage.config.stav`, or the `editor` row
 of `/settings`). Both share the same buffer navigation keys. See
-[remapping keys](#remapping-keys) for binding keys of your own.
+[changing keys](#changing-keys) for keys of your own.
 
 ## buffer navigation (works in both modes)
 
@@ -458,7 +458,22 @@ operators are available for editing the prompt text.
 | `o` / `O`     | Open line below / above                     |
 | `3dw`         | Delete 3 words (count prefix)               |
 
-## remapping keys
+## changing keys
+
+`/keybindings` lists every action and command with its key. Type to
+filter the list, then press `enter` on a row and press its new key, or
+several for a sequence. The note below the list names what the key does
+now, before you save it with `enter`. `esc` changes nothing.
+
+The new key replaces the old one. `del` turns a key off, or resets the
+row when the key is yours. The key has to start with ctrl, alt or
+super, or be a key that writes no text, such as `f5` or `shift+tab`.
+
+Your changes are saved in `kage.managed.stav`, which wins over
+`kage.config.stav`, and work at once. `/keybindings list` prints the
+mapping of every mode with who set it.
+
+## the keymap
 
 Most keys above are mappings in one keymap table, which kage fills
 from its built-in defaults at startup. The `keybindings` table in
@@ -514,13 +529,8 @@ Mappings go in the `bindings` table, written inline as above or as a
 `keybindings`, as older versions of this page showed, is reported as
 an error at startup instead of being dropped.
 
-Every binding maps in mode `g`, which covers every editing state and
-is searched last. So a binding replaces a default that is also in mode
-`g`: `ctrl+p`, `ctrl+s`, `ctrl+t`, `ctrl+v`, `f2`, `f3`, `f4`, `shift+tab`
-and `alt+t`. A default in a narrower mode keeps its key there. A
-binding on `ctrl+x`, for example, runs in vim Normal mode, while
-`ctrl+x` still steers in Insert mode and in the modeless editor. The
-`/keybindings` command shows the mode of every mapping.
+Every binding maps in mode `g`, which covers every editing state, and
+takes its key from whatever had it in any mode.
 
 Prefer modified keys. A bare letter, or a leader that is a letter or
 punctuation, catches that key while you type in the prompt.
@@ -528,7 +538,8 @@ punctuation, catches that key while you type in the prompt.
 The value is a command line, run through the same executor as the `:`
 line, so anything `/` can do is bindable, including `quit`. A value
 starting with `action:` names a built-in action instead and is never
-run as a command. A key or action that does not parse is reported
+run as a command. `action:Scroll(10)` gives the action its number. The
+value `<Nop>` turns the key off. A key or action that does not parse is reported
 inline at startup, never silently dropped.
 
 #### key notation

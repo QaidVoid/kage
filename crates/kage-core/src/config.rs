@@ -481,6 +481,35 @@ impl Config {
             Ok(())
         })
     }
+
+    /// Set each `(keys, value)` pair in `keybindings.bindings` for the
+    /// user whose settings file is at `path`, in the managed file beside
+    /// it. No value removes the binding of those keys, in whichever
+    /// notation it was written.
+    ///
+    /// # Errors
+    ///
+    /// The keys do not parse, or the files cannot be read or written.
+    pub fn save_bindings(path: &Path, edits: &[(String, Option<String>)]) -> Result<()> {
+        files::edit(path, |settings| {
+            for (lhs, value) in edits {
+                let now = settings.config()?.keybindings;
+                let parse = |keys: &str| crate::keymap::parse_keys(keys, &now.leader);
+                let keys =
+                    parse(lhs).map_err(|error| crate::Error::ConfigWrite(error.to_string()))?;
+                for same in now.bindings.keys() {
+                    if parse(same).is_ok_and(|bound| bound == keys) {
+                        settings.set(&["keybindings", "bindings", same], None)?;
+                    }
+                }
+                if let Some(value) = value {
+                    let value = serde_json::Value::from(value.as_str());
+                    settings.set(&["keybindings", "bindings", lhs], Some(&value))?;
+                }
+            }
+            Ok(())
+        })
+    }
 }
 
 /// The `KAGE_` settings of this process.
@@ -2498,6 +2527,28 @@ mod tests {
             caching: false,
             input_includes_cache: false,
         }
+    }
+
+    #[test]
+    fn saving_a_binding_replaces_the_one_written_in_another_notation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kage.config.stav");
+        std::fs::write(
+            &path,
+            "keybindings.bindings.\"ctrl+l\" = \"settings\"\nkeybindings.bindings.\"f6\" = \"quit\"\n",
+        )
+        .unwrap();
+        let bindings = || Config::load(&path).unwrap().keybindings.bindings;
+        let edit = |keys: &str, value: Option<&str>| (keys.to_owned(), value.map(str::to_owned));
+
+        Config::save_bindings(&path, &[edit("<C-l>", Some("theme"))]).unwrap();
+        let expected = [("<C-l>", "theme"), ("f6", "quit")]
+            .map(|(keys, value)| (keys.to_owned(), value.to_owned()));
+        assert_eq!(bindings(), expected.into());
+
+        Config::save_bindings(&path, &[edit("<C-l>", None), edit("<F6>", None)]).unwrap();
+        assert!(bindings().is_empty());
+        assert!(Config::save_bindings(&path, &[edit("<nope>", None)]).is_err());
     }
 
     #[test]

@@ -926,11 +926,18 @@ struct Components {
         args = []
         subcommands = []
     }
-    ## list key mappings per mode with their owners
+    ## show every key and change it by pressing the new one
     command_keybindings: Command as "command:keybindings" = Command {
         aliases = ["keys"]
         args = []
-        subcommands = []
+        subcommands = [
+            Subcommand {
+                name = "list"
+                aliases = []
+                description = "list key mappings per mode with their owners"
+                args = []
+            }
+        ]
     }
     ## attach an image (a file path, or the clipboard if omitted)
     command_attach: Command as "command:attach" = Command {

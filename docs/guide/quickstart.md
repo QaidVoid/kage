@@ -217,7 +217,7 @@ screen. When an edge or a row is too narrow, the right side drops its
 items from the front. The `:` command line and the `/` search line paint
 over the footer while they are open. While an approval or a question
 takes the place of the box, the run status shows on a row above it. Keys named in hints follow your
-[key bindings](/guide/keybindings#remapping-keys).
+[key bindings](/guide/keybindings#changing-keys).
 
 ## running shell commands
 

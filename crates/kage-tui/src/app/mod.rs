@@ -749,6 +749,8 @@ pub struct App {
     /// Open `:settings` overlay. A modal sibling of the inline band.
     /// On resolve its edits are applied live and persisted.
     settings_overlay: Option<SettingsOverlay>,
+    /// The `/keybindings` editor.
+    keys_overlay: Option<crate::overlay::KeysOverlay>,
     /// Open `:tree` session-forest browser, a modal sibling of the
     /// inline band. On resolve it dispatches resume / fork / delete.
     session_tree: Option<SessionTreeOverlay>,

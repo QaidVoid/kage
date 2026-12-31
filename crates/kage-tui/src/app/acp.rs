@@ -67,6 +67,9 @@ impl App {
             changed = true;
         }
         if let Some(keymap) = update.keymap {
+            if let Some(overlay) = &mut self.keys_overlay {
+                overlay.refresh(&keymap);
+            }
             *lock(&self.keymap) = keymap;
             self.sequencer.clear();
             changed = true;

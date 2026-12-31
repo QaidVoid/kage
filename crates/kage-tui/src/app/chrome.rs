@@ -215,6 +215,8 @@ impl App {
         }
         let overlay: Option<&dyn OverlayWidget> = if let Some(s) = &self.settings_overlay {
             Some(s)
+        } else if let Some(k) = &self.keys_overlay {
+            Some(k)
         } else if let Some(t) = &self.session_tree {
             Some(t)
         } else if let Some(n) = &self.notifications_overlay {

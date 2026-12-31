@@ -27,6 +27,7 @@ impl App {
             rewind_head: None,
             session_scope_all: false,
             settings_overlay: None,
+            keys_overlay: None,
             session_tree: None,
             help_overlay: None,
             notifications_overlay: None,

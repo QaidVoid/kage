@@ -536,6 +536,30 @@ pub enum Rhs {
 }
 
 impl Rhs {
+    /// Parse the value of a `keybindings.bindings` entry: a command line,
+    /// `action:Name`, `action:Name(count)`, or `<Nop>` to turn the key
+    /// off.
+    ///
+    /// # Errors
+    ///
+    /// The action does not exist, or its count is missing or not wanted.
+    pub fn parse(value: &str) -> Result<Self, KeymapError> {
+        if value == "<Nop>" {
+            return Ok(Self::Nop);
+        }
+        let Some(action) = value.strip_prefix("action:") else {
+            return Ok(Self::Command(value.to_owned()));
+        };
+        let counted = action
+            .strip_suffix(')')
+            .and_then(|action| action.split_once('('))
+            .and_then(|(name, count)| Some((name, count.parse().ok()?)));
+        match counted {
+            Some((name, count)) => Self::action(name, Some(count)),
+            None => Self::action(action, None),
+        }
+    }
+
     /// Build an action rhs, checking the name and the argument.
     pub fn action(name: &str, arg: Option<i64>) -> Result<Self, KeymapError> {
         let def = find_action(name).ok_or_else(|| KeymapError::UnknownAction(name.to_owned()))?;
@@ -548,6 +572,21 @@ impl Rhs {
             name: def.name,
             arg,
         })
+    }
+}
+
+/// The notation [`Rhs::parse`] reads.
+impl fmt::Display for Rhs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Action { name, arg: None } => write!(f, "action:{name}"),
+            Self::Action {
+                name,
+                arg: Some(arg),
+            } => write!(f, "action:{name}({arg})"),
+            Self::Command(line) => f.write_str(line),
+            Self::Nop => f.write_str("<Nop>"),
+        }
     }
 }
 

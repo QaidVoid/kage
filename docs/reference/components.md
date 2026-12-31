@@ -198,7 +198,7 @@ tool:mcp_resource = ToolToggle { enabled = true, description = none }
 | `command:media` | `Command` | open or save the newest image or audio clip the model produced | `host:persistence` |  |
 | `command:tree` | `Command` | browse the session fork forest (resume, fork, delete) | `host:persistence` |  |
 | `command:clone` | `Command` | duplicate the session to a new id and continue in the clone | `host:persistence` |  |
-| `command:keybindings` | `Command` | list key mappings per mode with their owners |  |  |
+| `command:keybindings` | `Command` | show every key and change it by pressing the new one |  |  |
 | `command:attach` | `Command` | attach an image (a file path, or the clipboard if omitted) |  |  |
 | `command:mouse` | `Command` | toggle mouse capture (off lets the terminal handle text selection) |  |  |
 | `command:fold` | `Command` | fold every foldable block |  |  |
@@ -351,7 +351,18 @@ command:media = Command {
 }
 command:tree = Command { aliases = [], args = [], subcommands = [] }
 command:clone = Command { aliases = [], args = [], subcommands = [] }
-command:keybindings = Command { aliases = ["keys"], args = [], subcommands = [] }
+command:keybindings = Command {
+    aliases = ["keys"]
+    args = []
+    subcommands = [
+        Subcommand {
+            name = "list"
+            aliases = []
+            description = "list key mappings per mode with their owners"
+            args = []
+        }
+    ]
+}
 command:attach = Command {
     aliases = ["img"]
     args = [file_path(name = "path", optional = true)]

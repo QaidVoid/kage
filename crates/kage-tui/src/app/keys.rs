@@ -137,6 +137,14 @@ impl App {
         key: ratatui::crossterm::event::KeyEvent,
     ) -> Option<AppExit> {
         use ratatui::crossterm::event::KeyCode;
+        if self
+            .keys_overlay
+            .as_ref()
+            .is_some_and(crate::overlay::KeysOverlay::recording)
+        {
+            self.dispatch_keys_key(key);
+            return None;
+        }
         if let Hatch::Consumed(exit) = self.global_quit_hatch(&key) {
             return exit;
         }
@@ -175,6 +183,11 @@ impl App {
 
         if self.settings_overlay.is_some() {
             return self.dispatch_settings_key(key);
+        }
+
+        if self.keys_overlay.is_some() {
+            self.dispatch_keys_key(key);
+            return None;
         }
 
         // The `:tree` session browser is also a modal sibling.

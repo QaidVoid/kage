@@ -641,10 +641,17 @@ pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "keybindings",
         aliases: &["keys"],
-        description: "list key mappings per mode with their owners",
+        description: "show every key and change it by pressing the new one",
         category: CommandCategory::Both,
         args: &[],
-        subcommands: &[],
+        subcommands: &[CommandSpec {
+            name: "list",
+            aliases: &[],
+            description: "list key mappings per mode with their owners",
+            category: CommandCategory::Both,
+            args: &[],
+            subcommands: &[],
+        }],
     },
     CommandSpec {
         name: "attach",

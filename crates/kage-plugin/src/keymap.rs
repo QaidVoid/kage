@@ -89,8 +89,8 @@ fn apply_packages(map: &mut Keymap, registry: &Registry, config: &KeybindingsCon
 }
 
 /// The built-in keys, the package keys of `registry`, and every
-/// `bindings` entry of `config` mapped in the global mode, as a command
-/// line or an `action:<Name>`. Also returns one message per entry that
+/// `bindings` entry of `config`, see [`Rhs::parse`]. An entry applies in
+/// every mode and takes its keys from whatever had them. Also returns one message per entry that
 /// could not be applied.
 pub(crate) fn build(
     config: &KeybindingsConfig,
@@ -101,12 +101,11 @@ pub(crate) fn build(
     apply_packages(&mut map, registry, config, leader);
     let mut errors = Vec::new();
     for (lhs, value) in &config.bindings {
-        let rhs = match value.strip_prefix("action:") {
-            Some(name) => Rhs::action(name, None),
-            None => Ok(Rhs::Command(value.clone())),
-        };
-        match parse_keys(lhs, leader).and_then(|keys| Ok((keys, rhs?))) {
+        match parse_keys(lhs, leader).and_then(|keys| Ok((keys, Rhs::parse(value)?))) {
             Ok((keys, rhs)) => {
+                for mode in Mode::ALL {
+                    let _ = map.del(mode, &keys);
+                }
                 map.set(
                     Mode::Global,
                     keys,

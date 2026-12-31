@@ -254,7 +254,11 @@ impl App {
                 None
             }
             "keybindings" => {
-                self.push_keybindings();
+                if rest == "list" {
+                    self.push_keybindings();
+                } else {
+                    self.open_keybindings();
+                }
                 None
             }
             "events" => {
@@ -1010,13 +1014,8 @@ impl App {
                     .filter(|e| e.mode == mode)
                     .map(|e| {
                         let rhs = match &e.mapping.rhs {
-                            Rhs::Action {
-                                name,
-                                arg: Some(arg),
-                            } => format!("action:{name}({arg})"),
-                            Rhs::Action { name, arg: None } => format!("action:{name}"),
                             Rhs::Command(command) => format!(":{command}"),
-                            Rhs::Nop => "<Nop>".to_owned(),
+                            rhs => rhs.to_string(),
                         };
                         let lhs = crate::keymap::key_labels(e.lhs);
                         format!("  {lhs:<14} {rhs:<32} {}", e.mapping.owner)

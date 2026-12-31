@@ -349,6 +349,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|panel| panel.is_open() && panel.menu().is_some())
             || self.settings_overlay.is_some()
+            || self.keys_overlay.is_some()
             || self.session_tree.is_some()
             || self.cmdline.is_some()
             || self.search_line.is_some()

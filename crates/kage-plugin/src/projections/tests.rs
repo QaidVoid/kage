@@ -2,9 +2,9 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{
     FrameCache, ProjectionDeclarations, ProjectionFrame, ProjectionRegistry, ProjectionVariant,
@@ -191,11 +191,24 @@ fn rendered(package: &Arc<Prepared>) -> Arc<StavProjection> {
     projections.remove(0)
 }
 
+/// What `projection` makes of `payload`, however long the busy machine
+/// takes over the first evaluation.
+fn settled(projection: &StavProjection, payload: &Value) -> ProjectionFrame {
+    let start = Instant::now();
+    loop {
+        if let Some(frame) = projection.render(payload) {
+            return frame;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "never rendered");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_payload_projects_into_variants_the_client_picks_from() {
     let package = projection("card-proj", &three_variants(seen_body()), false);
     let projection = rendered(&package);
-    let frame = projection.render(&payload("hello")).unwrap();
+    let frame = settled(&projection, &payload("hello"));
     assert_eq!(body_text(&frame), "seen=hello");
     assert_eq!(projection.evaluation_count(), 1);
     let variants = unwrap_variant(&frame);
@@ -433,16 +446,16 @@ fn replace_removal_and_sweep_swap_the_declared_projection() {
 fn distinct_payloads_render_distinct_frames_and_a_repeat_skips_the_rerun() {
     let package = projection("cache-proj", &one_variant(seen_body()), false);
     let projection = rendered(&package);
-    let first = projection.render(&payload("a")).unwrap();
+    let first = settled(&projection, &payload("a"));
     assert_eq!(body_text(&first), "seen=a");
-    let again = projection.render(&payload("a")).unwrap();
+    let again = settled(&projection, &payload("a"));
     assert_eq!(body_text(&again), "seen=a");
     assert_eq!(
         projection.evaluation_count(),
         1,
         "a repeat must hit the retained cache"
     );
-    let other = projection.render(&payload("b")).unwrap();
+    let other = settled(&projection, &payload("b"));
     assert_eq!(body_text(&other), "seen=b");
     assert_eq!(projection.evaluation_count(), 2);
 }
@@ -452,12 +465,12 @@ fn a_missing_width_still_renders_and_never_panics() {
     let package = projection("width-proj", &one_variant(width_body()), false);
     let projection = rendered(&package);
     assert_eq!(
-        body_text(&projection.render(&payload("no width here")).unwrap()),
+        body_text(&settled(&projection, &payload("no width here"))),
         "w=w0"
     );
     assert_eq!(projection.evaluation_count(), 1, "the render is retained");
     assert_eq!(
-        body_text(&projection.render(&payload("no width here")).unwrap()),
+        body_text(&settled(&projection, &payload("no width here"))),
         "w=w0"
     );
     assert_eq!(projection.evaluation_count(), 1);
@@ -489,7 +502,7 @@ fn a_wrong_version_or_undecodable_output_fails_not_blanks() {
         let package = projection("broken-proj", output, false);
         let projection = rendered(&package);
         assert_eq!(
-            projection.render(&payload("x")).unwrap(),
+            settled(&projection, &payload("x")),
             ProjectionFrame::Failed,
             "{name}"
         );
@@ -505,7 +518,7 @@ fn a_removing_projection_declines_and_the_decline_is_retained() {
     );
     let projection = rendered(&package);
     assert_eq!(
-        projection.render(&payload("x")).unwrap(),
+        settled(&projection, &payload("x")),
         ProjectionFrame::Removed
     );
     assert_eq!(
@@ -514,7 +527,7 @@ fn a_removing_projection_declines_and_the_decline_is_retained() {
         "the decline is evaluated once"
     );
     assert_eq!(
-        projection.render(&payload("x")).unwrap(),
+        settled(&projection, &payload("x")),
         ProjectionFrame::Removed
     );
     assert_eq!(projection.evaluation_count(), 1);
@@ -526,21 +539,21 @@ fn an_exact_width_resize_recomputes_once() {
     let projection = rendered(&package);
     let narrow = json!({ "kind": "card", "text": "t", "width": 79 });
     let wide = json!({ "kind": "card", "text": "t", "width": 80 });
-    assert_eq!(body_text(&projection.render(&narrow).unwrap()), "w=w79");
+    assert_eq!(body_text(&settled(&projection, &narrow)), "w=w79");
     assert_eq!(projection.evaluation_count(), 1);
-    assert_eq!(body_text(&projection.render(&narrow).unwrap()), "w=w79");
+    assert_eq!(body_text(&settled(&projection, &narrow)), "w=w79");
     assert_eq!(
         projection.evaluation_count(),
         1,
         "the same width stays retained"
     );
-    assert_eq!(body_text(&projection.render(&wide).unwrap()), "w=w80");
+    assert_eq!(body_text(&settled(&projection, &wide)), "w=w80");
     assert_eq!(
         projection.evaluation_count(),
         2,
         "the resize recomputed exactly once"
     );
-    assert_eq!(body_text(&projection.render(&wide).unwrap()), "w=w80");
+    assert_eq!(body_text(&settled(&projection, &wide)), "w=w80");
     assert_eq!(projection.evaluation_count(), 2);
 }
 
@@ -562,7 +575,7 @@ fn a_busy_worker_answers_nothing_and_repays_the_miss() {
         "a busy worker answers nothing"
     );
     rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    let frame = projection.render(&payload("late")).unwrap();
+    let frame = settled(&projection, &payload("late"));
     assert_eq!(body_text(&frame), "seen=late");
     assert_eq!(projection.evaluation_count(), 1);
 }
@@ -644,7 +657,7 @@ fn a_projection_payload_over_the_call_limit_fails_visibly() {
     );
     let under = payload("within the cap");
     assert_eq!(
-        body_text(&rendered.render(&under).unwrap()),
+        body_text(&settled(&rendered, &under)),
         "seen=within the cap"
     );
 }

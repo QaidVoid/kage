@@ -290,10 +290,10 @@ impl PluginWatcher {
     }
 }
 
-/// Canonicalize `dir` when it exists, so event paths from backends that
-/// report resolved paths still match. A missing dir is kept as given.
+/// Follow the symlinks on `dir`, so event paths from backends that report
+/// resolved paths still match, also once a missing `dir` is created.
 fn canonical(dir: PathBuf) -> PathBuf {
-    dir.canonicalize().unwrap_or(dir)
+    kage_core::fsutil::real_path(&dir).unwrap_or(dir)
 }
 
 fn is_meaningful_kind(kind: EventKind) -> bool {

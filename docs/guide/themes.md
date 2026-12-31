@@ -1,7 +1,7 @@
 # themes
 
-kage ships four palettes, kage shadow, kage dawn, kimi dark and kimi
-light, and loads any additional ones you drop into
+kage ships five palettes, kage shadow, kage dawn, kimi dark, kimi
+light and terminal, and loads any additional ones you drop into
 `~/.config/kage/themes/`.
 
 | Name | Palette |
@@ -11,6 +11,7 @@ light, and loads any additional ones you drop into
 | `kage-dawn` | light: the same roles on a violet-tinted paper |
 | `kimi-dark` | dark: Kimi Code's palette on neutral grey surfaces with a blue accent |
 | `kimi-light` | light: Kimi Code's palette on white |
+| `terminal` | the colors your terminal is set to: its text and background, and its 16 ANSI colors |
 
 `default` asks the terminal for its background color once at startup
 (the OSC 11 query). When the terminal does not answer, kage reads
@@ -21,6 +22,9 @@ The kage palettes match the [kage-theme](https://github.com/QaidVoid/kage-theme)
 Neovim colorscheme and its terminal configs. The kimi palettes take
 their text and accent colors from Kimi Code's terminal UI and their
 surfaces from its desktop app.
+
+`terminal` is for the terminal UI only. A desktop or web client that
+finds it in the default pair shows the kage palette instead.
 
 ## the default pair
 
@@ -42,23 +46,26 @@ while `default` is the active theme. When the named theme is unknown or
 fails to load at startup, kage reports the error inline and `default`
 shows the kage palette instead. `/settings` rejects such a name.
 
-## switching themes
+## choosing a theme
+
+`/theme` lists the bundled and user themes. The theme you move to is
+shown at once on the whole screen. `enter` keeps it and saves it as
+your default, and `esc` brings the old one back.
 
 ```text
-/theme list             list bundled and user themes (* marks the active one)
-/theme set kage-dawn    switch immediately for this session
+/theme                  open the list
+/theme set kage-dawn    switch for this session only
 /theme current          show the active theme
 ```
 
-`/theme set` applies at once. It does **not** persist on its own. Set
-the default in `kage.config.stav`
+You can also set the default in `kage.config.stav`
 
 ```stav
 ui.theme = "my-theme"
 ```
 
-or use the `/settings` dialog, which writes only that key back to
-`kage.config.stav`.
+The list and the `/settings` dialog save theirs beside it, in
+`kage.managed.stav`, which wins over `kage.config.stav`.
 The configured theme is resolved at startup. An unknown name leaves
 the default palette in place and reports the error inline rather than
 failing silently.
@@ -97,6 +104,29 @@ role name or an unparseable color aborts the load with a message
 naming the offender. The theme is not partially applied: a document
 that fails its check keeps the palette that was running, and the
 terminal reports the reason.
+
+### checking a theme
+
+```sh
+kage theme check my-theme
+```
+
+This checks that a theme loads and names the text that is hard to read
+on its background. It takes a theme name or the path of a
+`.theme.stav` file, and exits 1 when there is something to fix:
+
+```text
+hard to read:
+  muted_fg on bg: contrast 1.9, needs 4.5
+```
+
+Text needs a contrast ratio of 4.5, the level AA of the
+[WCAG](https://www.w3.org/TR/WCAG22/#contrast-minimum). Thinking, the
+placeholder, the search match and the marks and borders that carry a
+meaning need 3. Quiet lines are not checked. Neither are the 16 ANSI
+colors and `reset`, since only your terminal knows how those look. A
+theme on the `default` base is checked on a dark and on a light
+background.
 
 ### color syntax
 
@@ -151,11 +181,11 @@ second column.
 | `modeline_bg` | `KageModeline` bg | command line error fill |
 | `modeline_fg` | `KageModeline` fg | not painted by the built-in chrome |
 | `input_border_normal` | `KageInputBorderNormal` fg | input rules, normal mode |
-| `input_border_insert` | `KageInputBorderInsert` fg | input rules, insert mode and modeless |
-| `input_border_visual` | `KageInputBorderVisual` fg | input rules, visual mode |
+| `input_border_insert` | `KageInputBorderInsert` fg | input rules and the emphasized text on them, insert mode and modeless |
+| `input_border_visual` | `KageInputBorderVisual` fg | input rules and the emphasized text on them, visual mode |
 | `input_pill_normal_bg`, `input_pill_normal_fg` | `KageInputPillNormal` | emphasized text on the input rule, normal mode (fg only) |
-| `input_pill_insert_bg`, `input_pill_insert_fg` | `KageInputPillInsert` | emphasized text on the input rule, insert mode (fg only) |
-| `input_pill_visual_bg`, `input_pill_visual_fg` | `KageInputPillVisual` | emphasized text on the input rule, visual mode (fg only) |
+| `input_pill_insert_bg`, `input_pill_insert_fg` | `KageInputPillInsert` | the mark for new output below |
+| `input_pill_visual_bg`, `input_pill_visual_fg` | `KageInputPillVisual` | not painted by the built-in screens |
 | `input_glyph_fg` | `KageInputGlyph` fg | prompt glyph |
 | `input_placeholder_fg` | `KageInputPlaceholder` fg | placeholder text |
 | `input_hint_fg` | `KageInputHint` fg | footer hint and start card change hints |
@@ -178,7 +208,7 @@ has two. An entry takes `fg`, `bg`, `bold`, `italic`, `underline`,
 over the other fields. A `link` to a group that does not exist is an
 error, and a link cycle gives an empty style.
 
-Eight chrome groups are not theme roles. Every theme links them to
+Fifteen groups are not theme roles. Every theme links them to
 another group, and `groups` can replace them like any other:
 
 | Group | Default link | Colors |
@@ -191,6 +221,13 @@ another group, and `groups` can replace them like any other:
 | `KageDiffDelete` | `KageToolErrorRule` | `-` lines of a diff |
 | `KageDiffAddWord` | `KageDiffAdd` | the changed words of a `+` line |
 | `KageDiffDeleteWord` | `KageDiffDelete` | the changed words of a `-` line |
+| `KageCodeComment` | `KageThinking` | comments in code |
+| `KageCodeString` | `KageSuccess` | strings in code |
+| `KageCodeNumber` | `KageMarkdownH2` | numbers in code |
+| `KageCodeKeyword` | `KageToolErrorRule` | keywords in code |
+| `KageCodeFunction` | `KageMarkdownLink` | function names in code |
+| `KageCodeType` | `KageMarkdownH2` | type names in code |
+| `KageCodeParameter` | `KageWarning` | parameters in code |
 
 ```stav
 groups = {

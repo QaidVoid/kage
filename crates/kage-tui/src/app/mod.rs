@@ -391,6 +391,9 @@ pub(crate) enum IvySurface {
     /// `/permission` on an engine session: the payload names the
     /// allow/ask/deny/default override to send.
     Permission,
+    /// `/theme`: the payload is the theme name. The selected theme is
+    /// on screen while the list is open.
+    Theme,
     /// The agents list (`Ctrl+T`, `/agents`): the payload is the
     /// session id of the main session or of an agent under it. It may
     /// open over an approval panel, and its rows are rebuilt from
@@ -873,6 +876,9 @@ pub struct App {
     highlights: Option<kage_plugin::SharedHighlights>,
     /// Generation of [`Self::highlights`] the palette was compiled at.
     highlights_generation: u64,
+    /// The theme the open theme list shows, until another is selected or
+    /// the list closes.
+    theme_preview: Option<String>,
     /// Option store shared with the plugin runtime. Queued changes are
     /// applied by [`Self::apply_option_changes`] on every loop pass.
     options: kage_plugin::SharedOptions,

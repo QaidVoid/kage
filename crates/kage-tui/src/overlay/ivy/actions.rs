@@ -66,6 +66,8 @@ pub enum Action {
     ShowEntry = 27,
     /// Stop every live agent of the session.
     StopAllAgents = 28,
+    /// Switch to the candidate theme and save it.
+    SetTheme = 29,
 }
 
 impl Action {
@@ -107,6 +109,7 @@ impl Action {
             26 => Self::RewindEntry,
             27 => Self::ShowEntry,
             28 => Self::StopAllAgents,
+            29 => Self::SetTheme,
             _ => return None,
         })
     }
@@ -142,6 +145,7 @@ impl Action {
             Self::RewindEntry => "Rewind before prompt",
             Self::ShowEntry => "Show entry preview",
             Self::StopAllAgents => "Stop every live agent",
+            Self::SetTheme => "Use theme",
         }
     }
 
@@ -195,6 +199,7 @@ pub fn default_action(kind: CandidateKind) -> Action {
         CandidateKind::Model => Action::SwitchModel,
         CandidateKind::Mode => Action::SetMode,
         CandidateKind::Permission => Action::SetPermission,
+        CandidateKind::Theme => Action::SetTheme,
         CandidateKind::Command => Action::RunCommand,
         CandidateKind::Agent => Action::OpenAgent,
         CandidateKind::Rewind => Action::RewindEntry,
@@ -234,7 +239,7 @@ pub fn actions_for(kind: CandidateKind) -> Vec<ActionSpec> {
             (Action::CopyAgentId, "Copy id"),
         ],
         CandidateKind::Rewind => &[(Action::ShowEntry, "Show entry preview")],
-        CandidateKind::Usage => &[],
+        CandidateKind::Usage | CandidateKind::Theme => &[],
     };
     actions.extend(secondary.iter().map(|(action, label)| {
         if kind == CandidateKind::Session && *action == Action::OpenAgent {
@@ -369,6 +374,7 @@ mod tests {
             CandidateKind::Model,
             CandidateKind::Mode,
             CandidateKind::Permission,
+            CandidateKind::Theme,
             CandidateKind::Command,
             CandidateKind::Agent,
             CandidateKind::Rewind,
@@ -411,6 +417,7 @@ mod tests {
             Action::RewindEntry,
             Action::ShowEntry,
             Action::StopAllAgents,
+            Action::SetTheme,
         ];
         for action in actions {
             assert_eq!(Action::from_id(action.id().0), Some(action));

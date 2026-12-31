@@ -71,6 +71,9 @@ impl App {
             if self.refresh_highlights() {
                 needs_redraw = true;
             }
+            if self.preview_selected_theme() {
+                needs_redraw = true;
+            }
             let now = Instant::now();
             if self.tick_ivy_preview(now) {
                 needs_redraw = true;

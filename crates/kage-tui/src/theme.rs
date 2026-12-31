@@ -2,12 +2,14 @@
 //!
 //! [`Theme`] is the single source of truth for every color choice the
 //! conversation buffer, status bar, and overlay rendering paths make.
-//! Four palettes are bundled: kage shadow ([`Theme::kage_shadow`]),
-//! kage dawn ([`Theme::kage_dawn`]), kimi dark ([`Theme::kimi_dark`])
-//! and kimi light ([`Theme::kimi_light`]). The `default` theme follows
+//! Five palettes are bundled: kage shadow ([`Theme::kage_shadow`]),
+//! kage dawn ([`Theme::kage_dawn`]), kimi dark ([`Theme::kimi_dark`]),
+//! kimi light ([`Theme::kimi_light`]) and one that paints with the
+//! terminal's own colors ([`Theme::terminal_colors`]). The `default` theme follows
 //! the terminal: shadow on a dark background, dawn on a light one.
 //! [`Themes`] lets the `theme_dark` and `theme_light` options pick
-//! other themes for it. User themes load from TOML files.
+//! other themes for it. User themes load from
+//! `<name>.theme.stav` files.
 //!
 //! The renderer reads the active theme via [`current`] (returns a
 //! cheap clone of the global). The host process picks one with
@@ -19,6 +21,8 @@
 //! theme's base groups and [`Theme::from_groups`] compiles them back
 //! into a [`Theme`].
 
+mod ansi;
+mod contrast;
 mod depth;
 mod groups;
 mod kage;
@@ -33,6 +37,7 @@ use kage_core::highlight::Highlights;
 use kage_core::sync::{read, write};
 use ratatui::style::Color;
 
+pub use contrast::LowContrast;
 pub use depth::ColorDepth;
 pub use groups::{ROLE_GROUPS, Slot, ThemeGroups, Themes, groups_for};
 pub use terminal::{detect_terminal_background, set_terminal_light, terminal_light};
@@ -55,8 +60,13 @@ static DEFAULT: OnceLock<Arc<Theme>> = OnceLock::new();
 /// leaf style helpers don't need to special-case startup ordering.
 #[must_use]
 pub fn current() -> Arc<Theme> {
-    with_current(|current| read(current).clone())
-        .unwrap_or_else(|| DEFAULT.get_or_init(|| Arc::new(Theme::default())).clone())
+    with_current(|current| read(current).clone()).unwrap_or_else(|| {
+        let default = || {
+            let groups = ThemeGroups::from_theme(&Theme::default());
+            Arc::new(Theme::from_groups(&groups.into_highlights("default")))
+        };
+        DEFAULT.get_or_init(default).clone()
+    })
 }
 
 /// Replace the process-wide theme. Subsequent renders pick up the
@@ -301,6 +311,7 @@ impl Theme {
             "kage-dawn" => Self::kage_dawn(),
             "kimi-dark" => Self::kimi_dark(),
             "kimi-light" => Self::kimi_light(),
+            "terminal" => Self::terminal_colors(),
             _ => Self::default_for_terminal(),
         }
     }
@@ -315,6 +326,7 @@ impl Theme {
             "kage-dawn",
             "kimi-dark",
             "kimi-light",
+            "terminal",
         ]
     }
 
@@ -398,12 +410,13 @@ impl Theme {
         Ok(Self::from_groups(&groups.into_highlights(name)))
     }
 
-    /// Whether the canvas background reads as light. Used to pair a
-    /// syntect highlight theme with the palette so code colors keep
-    /// contrast with the background. [`Color::Reset`] counts as dark,
-    /// matching the common terminal default.
+    /// Whether the canvas background reads as light. [`Color::Reset`]
+    /// is as light as the terminal's own background was found to be.
     #[must_use]
     pub fn bg_is_light(&self) -> bool {
+        if self.bg == Color::Reset {
+            return terminal_light();
+        }
         color_luminance(self.bg) >= 128
     }
 }
@@ -506,6 +519,7 @@ mod tests {
             "kage-dawn",
             "kimi-dark",
             "kimi-light",
+            "terminal",
         ] {
             assert!(names.contains(&name), "{name}");
             assert_eq!(Theme::by_name(name).name, name);

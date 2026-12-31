@@ -192,7 +192,7 @@ tool:mcp_resource = ToolToggle { enabled = true, description = none }
 | `command:mcp` | `Command` | list MCP servers, restart one or log in to one |  |  |
 | `command:settings` | `Command` | list every option and change it live | `host:persistence` |  |
 | `command:help` | `Command` | show the keyboard reference |  |  |
-| `command:theme` | `Command` | manage UI palette |  |  |
+| `command:theme` | `Command` | choose a theme, shown as you move through the list |  |  |
 | `command:export` | `Command` | write the session transcript to a Markdown file | `host:persistence` |  |
 | `command:image` | `Command` | open or save the newest image the model produced | `host:persistence` |  |
 | `command:media` | `Command` | open or save the newest image or audio clip the model produced | `host:persistence` |  |
@@ -291,7 +291,7 @@ command:theme = Command {
         Subcommand {
             name = "list"
             aliases = []
-            description = "list every bundled and user theme"
+            description = "open the list of bundled and user themes"
             args = []
         }
         Subcommand {
@@ -574,6 +574,7 @@ slot:input_status = Slot {
 | `theme:kage-dawn` | `NoSettings` | A light theme on violet-tinted paper. |  |  |
 | `theme:kimi-dark` | `NoSettings` | A dark theme on neutral grey with a blue accent. |  |  |
 | `theme:kimi-light` | `NoSettings` | A light theme on white. |  |  |
+| `theme:terminal` | `NoSettings` | The colors the terminal is set to. |  |  |
 
 These are the default settings.
 

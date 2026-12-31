@@ -7,28 +7,27 @@
 //! ```` ```lang ... ``` ```` fences. [`plain_lines_styled`] is the
 //! shared plain fallback.
 //!
-//! They share a single global [`SyntaxSet`] / [`ThemeSet`] loaded once
-//! via [`std::sync::OnceLock`] - syntect's default loaders take ~10ms
-//! and bring in ~150 syntaxes, so we deliberately avoid re-init per
-//! call. The syntect highlight theme is paired with the active kage
-//! theme by background luminance, and the per-thread cache keys on
-//! that pairing so a theme switch re-highlights instead of serving
-//! stale colors.
+//! They share a single global [`SyntaxSet`] loaded once via
+//! [`std::sync::OnceLock`] - syntect's default loader takes ~10ms and
+//! brings in ~150 syntaxes, so we deliberately avoid re-init per call.
+//! Code takes its colors from the `KageCode*` groups of the active
+//! theme, and the per-thread cache keys on their styles so a theme
+//! switch re-highlights instead of serving stale colors.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{FontStyle, Style as SynStyle, Theme, ThemeSet};
+use syntect::highlighting::{Color as SynColor, StyleModifier, Theme, ThemeItem};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
-static THEME_SET: OnceLock<ThemeSet> = OnceLock::new();
+static RULES: OnceLock<Theme> = OnceLock::new();
 
 /// Cache caps. Holds at most this many distinct highlight results and
 /// at most [`CACHE_BYTE_CAP`] bytes of styled text, whichever binds
@@ -50,7 +49,7 @@ const HIGHLIGHT_BYTE_LIMIT: usize = 64 * 1024;
 
 thread_local! {
     /// Per-thread cache of highlight results keyed by a 64-bit hash
-    /// of `(text, marker, paired syntect theme, fallback style)` where
+    /// of `(text, marker, code styles, fallback style)` where
     /// `marker` distinguishes fenced-text vs extension-keyed renders.
     /// Rendering happens on the main thread so a `RefCell` is
     /// sufficient; we deliberately avoid a Mutex to keep the per-frame
@@ -104,11 +103,11 @@ fn lines_size(lines: &[Line<'static>]) -> usize {
         .sum()
 }
 
-fn cache_key(text: &str, marker: &str, theme_name: &str, fallback: Style) -> u64 {
+fn cache_key(text: &str, marker: &str, look: &CodeLook, fallback: Style) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
     marker.hash(&mut h);
-    theme_name.hash(&mut h);
+    look.hash(&mut h);
     fallback.hash(&mut h);
     h.finish()
 }
@@ -132,30 +131,71 @@ fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
 }
 
-/// Name of the syntect theme paired with the active kage theme's
-/// background: light canvases highlight with `base16-ocean.light`,
-/// dark ones with `base16-ocean.dark`.
-fn syntect_theme_name(light: bool) -> &'static str {
-    if light {
-        "base16-ocean.light"
-    } else {
-        "base16-ocean.dark"
-    }
+/// The highlight groups code is painted with.
+const CODE_GROUPS: [&str; 7] = [
+    "KageCodeComment",
+    "KageCodeString",
+    "KageCodeNumber",
+    "KageCodeKeyword",
+    "KageCodeFunction",
+    "KageCodeType",
+    "KageCodeParameter",
+];
+
+/// Which group of [`CODE_GROUPS`] each syntect scope takes. The desktop
+/// client gives them the same roles.
+const CODE_SCOPES: [(&str, u8); 7] = [
+    ("comment", 0),
+    (
+        "string, punctuation.definition.string, constant.character.escape",
+        1,
+    ),
+    ("constant.numeric, storage.type.numeric", 2),
+    ("keyword, constant.language, storage", 3),
+    ("entity.name.function, support.function", 4),
+    (
+        "entity.name.type, entity.name.class, entity.name.tag, support.type, support.class",
+        5,
+    ),
+    ("variable.parameter", 6),
+];
+
+/// The styles of [`CODE_GROUPS`] in the active theme.
+type CodeLook = [Style; CODE_GROUPS.len()];
+
+fn code_look() -> CodeLook {
+    let theme = crate::theme::current();
+    CODE_GROUPS.map(|group| theme.group_style(group))
 }
 
-fn theme() -> &'static Theme {
-    let ts = THEME_SET.get_or_init(ThemeSet::load_defaults);
-    let light = crate::theme::current().bg_is_light();
-    ts.themes
-        .get(syntect_theme_name(light))
-        .unwrap_or_else(|| ts.themes.values().next().expect("syntect ships themes"))
+/// A syntect theme that marks each scope with its place in
+/// [`CODE_GROUPS`] instead of a color: syntect has no color that stands
+/// for one of the terminal's own. The place is the red channel, and only
+/// a marked scope is opaque.
+fn rules() -> &'static Theme {
+    RULES.get_or_init(|| {
+        let mark = |r, a| SynColor { r, g: 0, b: 0, a };
+        let mut theme = Theme::default();
+        theme.settings.foreground = Some(mark(0, 0));
+        theme.scopes = CODE_SCOPES
+            .into_iter()
+            .map(|(scopes, group)| ThemeItem {
+                scope: scopes.parse().expect("the scope selectors are valid"),
+                style: StyleModifier {
+                    foreground: Some(mark(group, u8::MAX)),
+                    ..StyleModifier::default()
+                },
+            })
+            .collect();
+        theme
+    })
 }
 
 /// Render `code` using the syntax for the given file extension (no
 /// leading dot). Falls back to plain text styled with `fallback` when
 /// the extension is unknown. Each input line becomes one [`Line`].
 ///
-/// Results are cached per-thread on `(code, extension, paired theme,
+/// Results are cached per-thread on `(code, extension, code styles,
 /// fallback style)`; identical inputs reuse a previous render rather
 /// than re-running syntect each frame, and hits share one [`Arc`]
 /// instead of copying the lines. The cache holds at most
@@ -170,12 +210,12 @@ pub fn highlight_extension(
     if code.len() > HIGHLIGHT_BYTE_LIMIT {
         return Arc::new(plain_lines(code, fallback));
     }
-    let light = crate::theme::current().bg_is_light();
-    let key = cache_key(code, extension, syntect_theme_name(light), fallback);
+    let look = code_look();
+    let key = cache_key(code, extension, &look, fallback);
     cached_or(key, || {
         let ss = syntax_set();
         match ss.find_syntax_by_extension(extension) {
-            Some(syntax) => highlight_with_syntax(code, syntax, fallback),
+            Some(syntax) => highlight_with_syntax(code, syntax, &look, fallback),
             None => plain_lines(code, fallback),
         }
     })
@@ -196,7 +236,7 @@ pub fn highlight_with_lang(code: &str, lang: &str, fallback: Style) -> Vec<Line<
         .find_syntax_by_token(lang)
         .or_else(|| ss.find_syntax_by_name(lang));
     match syntax {
-        Some(s) => highlight_with_syntax(code, s, fallback),
+        Some(s) => highlight_with_syntax(code, s, &code_look(), fallback),
         None => plain_lines_styled(code, fallback),
     }
 }
@@ -212,19 +252,20 @@ pub fn plain_lines_styled(text: &str, style: Style) -> Vec<Line<'static>> {
 fn highlight_with_syntax(
     code: &str,
     syntax: &SyntaxReference,
+    look: &CodeLook,
     fallback: Style,
 ) -> Vec<Line<'static>> {
-    let theme = theme();
-    let mut h = HighlightLines::new(syntax, theme);
+    let mut h = HighlightLines::new(syntax, rules());
     let mut out: Vec<Line<'static>> = Vec::new();
     for line in LinesWithEndings::from(code) {
         let Ok(regions) = h.highlight_line(line, syntax_set()) else {
             return plain_lines(code, fallback);
         };
         let mut spans: Vec<Span<'static>> = Vec::with_capacity(regions.len());
-        for (style, piece) in regions {
-            let trimmed = piece.trim_end_matches('\n');
-            spans.push(Span::styled(trimmed.to_owned(), to_ratatui_style(style)));
+        for (mark, piece) in regions {
+            let group = (mark.foreground.a > 0).then(|| look[usize::from(mark.foreground.r)]);
+            let style = group.map_or(fallback, |group| fallback.patch(group));
+            spans.push(Span::styled(piece.trim_end_matches('\n').to_owned(), style));
         }
         out.push(Line::from(spans));
     }
@@ -237,22 +278,10 @@ fn plain_lines(text: &str, style: Style) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn to_ratatui_style(s: SynStyle) -> Style {
-    let mut out = Style::default().fg(Color::Rgb(s.foreground.r, s.foreground.g, s.foreground.b));
-    if s.font_style.contains(FontStyle::BOLD) {
-        out = out.add_modifier(Modifier::BOLD);
-    }
-    if s.font_style.contains(FontStyle::ITALIC) {
-        out = out.add_modifier(Modifier::ITALIC);
-    }
-    if s.font_style.contains(FontStyle::UNDERLINE) {
-        out = out.add_modifier(Modifier::UNDERLINED);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    use ratatui::style::Color;
+
     use super::*;
 
     #[test]
@@ -281,38 +310,30 @@ mod tests {
     }
 
     #[test]
-    fn syntect_theme_names_pair_with_background() {
-        assert_eq!(syntect_theme_name(false), "base16-ocean.dark");
-        assert_eq!(syntect_theme_name(true), "base16-ocean.light");
-    }
-
-    #[test]
-    fn paired_themes_exist_in_syntect_defaults() {
-        let ts = THEME_SET.get_or_init(ThemeSet::load_defaults);
-        assert!(ts.themes.contains_key(syntect_theme_name(false)));
-        assert!(ts.themes.contains_key(syntect_theme_name(true)));
-    }
-
-    #[test]
-    fn cache_key_separates_paired_themes() {
-        let text = "fn main() {}";
-        let fallback = Style::default();
-        let dark = cache_key(text, "rs", syntect_theme_name(false), fallback);
-        let light = cache_key(text, "rs", syntect_theme_name(true), fallback);
-        assert_ne!(dark, light);
-        assert_eq!(
-            dark,
-            cache_key(text, "rs", syntect_theme_name(false), fallback)
-        );
-    }
-
-    #[test]
-    fn cache_key_separates_fallback_styles() {
-        let text = "fn main() {}";
-        let theme = syntect_theme_name(false);
-        let red = cache_key(text, "rs", theme, Style::default().fg(Color::Red));
-        let blue = cache_key(text, "rs", theme, Style::default().fg(Color::Blue));
-        assert_ne!(red, blue);
+    fn code_takes_the_colors_of_the_theme_on_screen() {
+        let text = Style::default().fg(Color::White);
+        let keyword = |theme: crate::theme::Theme| {
+            let groups = crate::theme::ThemeGroups::from_theme(&theme);
+            crate::theme::set_current(crate::theme::Theme::from_groups(
+                &groups.into_highlights("test"),
+            ));
+            let lines = highlight_extension("let x = 1;\n", "rs", text);
+            let look = |word: &str| {
+                let mut spans = lines[0].spans.iter();
+                spans
+                    .find(|span| span.content.contains(word))
+                    .unwrap()
+                    .style
+            };
+            assert_eq!(look("x"), text);
+            assert_eq!(look("1").fg, Some(theme.md_h2_fg));
+            lines[0].spans[0].style.fg
+        };
+        let kimi = crate::theme::Theme::kimi_dark();
+        assert_eq!(keyword(kimi.clone()), Some(kimi.tool_error_rule));
+        let terminal = crate::theme::Theme::terminal_colors();
+        assert_eq!(keyword(terminal), Some(Color::Red));
+        crate::theme::reset_current_for_tests();
     }
 
     #[test]

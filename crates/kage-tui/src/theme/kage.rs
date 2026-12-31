@@ -14,7 +14,6 @@ use super::Theme;
 /// same tokens to reuse [`build`].
 pub(super) struct Palette {
     pub(super) bg: (u8, u8, u8),
-    pub(super) bg_dark: (u8, u8, u8),
     pub(super) bg_highlight: (u8, u8, u8),
     pub(super) bg_raised: (u8, u8, u8),
     pub(super) fg: (u8, u8, u8),
@@ -36,7 +35,6 @@ pub(super) struct Palette {
 
 const SHADOW: Palette = Palette {
     bg: (0x0f, 0x0e, 0x13),
-    bg_dark: (0x0b, 0x0a, 0x0e),
     bg_highlight: (0x17, 0x15, 0x1d),
     bg_raised: (0x22, 0x1f, 0x2a),
     fg: (0xcd, 0xc9, 0xd6),
@@ -57,7 +55,6 @@ const SHADOW: Palette = Palette {
 
 const DAWN: Palette = Palette {
     bg: (0xf7, 0xf5, 0xf9),
-    bg_dark: (0xee, 0xeb, 0xf2),
     bg_highlight: (0xef, 0xec, 0xf3),
     bg_raised: (0xe4, 0xdf, 0xeb),
     fg: (0x2b, 0x27, 0x35),
@@ -123,9 +120,9 @@ pub(super) fn build(name: &str, p: &Palette) -> Theme {
         input_pill_normal_bg: blend(p.fg, p.bg, 16),
         input_pill_normal_fg: rgb(p.fg),
         input_pill_insert_bg: rgb(p.lantern),
-        input_pill_insert_fg: rgb(p.bg_dark),
+        input_pill_insert_fg: rgb(p.bg),
         input_pill_visual_bg: rgb(p.violet),
-        input_pill_visual_fg: rgb(p.bg_dark),
+        input_pill_visual_fg: rgb(p.bg),
         input_glyph_fg: rgb(p.lantern),
         input_placeholder_fg: rgb(p.comment),
         input_hint_fg: rgb(p.fg_dark),

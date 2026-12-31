@@ -521,14 +521,14 @@ pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "theme",
         aliases: &[],
-        description: "manage UI palette",
+        description: "choose a theme, shown as you move through the list",
         category: CommandCategory::Both,
         args: &[],
         subcommands: &[
             CommandSpec {
                 name: "list",
                 aliases: &[],
-                description: "list every bundled and user theme",
+                description: "open the list of bundled and user themes",
                 category: CommandCategory::Both,
                 args: &[],
                 subcommands: &[],

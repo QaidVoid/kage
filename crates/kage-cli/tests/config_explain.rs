@@ -317,3 +317,38 @@ fn saved_logins_and_state_wait_for_migrate_and_survive_it() {
     let stdout = String::from_utf8_lossy(&list.stdout);
     assert!(stdout.contains("kage.auth.stav"), "{stdout}");
 }
+
+#[test]
+fn a_theme_check_names_the_colors_that_are_hard_to_read() {
+    let sandbox = Sandbox::new();
+    let themes = sandbox.path("config/kage/themes");
+    std::fs::create_dir_all(&themes).unwrap();
+    let theme = |name: &str, body: &str| {
+        std::fs::write(themes.join(format!("{name}.theme.stav")), body).unwrap();
+    };
+    theme("clear", "base = \"kimi-dark\"\n");
+    theme(
+        "murky",
+        "base = \"kimi-dark\"\ncolors = { muted_fg = \"#444444\" }\n",
+    );
+    theme("typo", "colors = { mutd_fg = \"#444444\" }\n");
+
+    let clear = sandbox.run(&["theme", "check", "clear"], &[]);
+    assert!(clear.status.success());
+
+    let path = themes.join("murky.theme.stav");
+    for murky in ["murky", path.to_str().unwrap()] {
+        let found = sandbox.run(&["theme", "check", murky], &[]);
+        assert!(!found.status.success());
+        let stdout = String::from_utf8_lossy(&found.stdout);
+        assert!(
+            stdout.contains("muted_fg on bg: contrast 1.9, needs 4.5"),
+            "{stdout}"
+        );
+    }
+
+    let typo = sandbox.run(&["theme", "check", "typo"], &[]);
+    assert!(!typo.status.success());
+    let stderr = String::from_utf8_lossy(&typo.stderr);
+    assert!(stderr.contains("mutd_fg"), "{stderr}");
+}

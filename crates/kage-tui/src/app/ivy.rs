@@ -319,6 +319,10 @@ impl App {
                     self.set_permission_mode(mode);
                 }
             }
+            IvyAction::SetTheme => {
+                self.close_ivy();
+                self.apply_settings(&serde_json::json!({ "theme": value }));
+            }
             IvyAction::RunCommand => {
                 self.run_palette_row(candidate);
             }

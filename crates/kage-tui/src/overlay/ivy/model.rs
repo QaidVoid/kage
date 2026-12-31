@@ -40,6 +40,8 @@ pub enum CandidateKind {
     Mode,
     /// A permission level.
     Permission,
+    /// A theme.
+    Theme,
     /// A command.
     Command,
     /// A running agent.
@@ -65,11 +67,12 @@ impl CandidateKind {
             Self::Model => 4,
             Self::Mode => 5,
             Self::Permission => 6,
-            Self::Mcp => 7,
-            Self::Jump => 8,
-            Self::Agent => 9,
-            Self::Rewind => 10,
-            Self::Usage => 11,
+            Self::Theme => 7,
+            Self::Mcp => 8,
+            Self::Jump => 9,
+            Self::Agent => 10,
+            Self::Rewind => 11,
+            Self::Usage => 12,
         }
     }
 }
@@ -317,6 +320,7 @@ mod tests {
             CandidateKind::Model,
             CandidateKind::Mode,
             CandidateKind::Permission,
+            CandidateKind::Theme,
             CandidateKind::Mcp,
             CandidateKind::Jump,
             CandidateKind::Agent,

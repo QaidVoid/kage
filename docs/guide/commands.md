@@ -17,9 +17,9 @@ Invalid input on submit restores the draft and shows the reason above
 the prompt. For example, `/quut` shows `unknown command: quut (did you
 mean /quit?)`.
 
-Commands that answer with text, such as `/theme list`,
-`/permission` without a mode, `/keybindings` and `/events`, write it
-into the conversation as a block. Short answers, such as a confirmed
+Commands that answer with text, such as `/theme current`,
+`/keybindings` and `/events`, write it into the conversation as a
+block. Short answers, such as a confirmed
 change, show above the prompt for a moment. See
 [notifications](#notifications).
 
@@ -55,7 +55,7 @@ The table lists every built-in command.
 | `/settings`               | Open the settings dialog, which lists every option (see [settings](#settings)) |
 | `/help`                   | Open the keyboard reference overlay             |
 | `/notifications`          | Review retained notifications, full diagnostic text, and repeat counts |
-| `/theme list`             | List bundled and user themes, `*` marking the active one |
+| `/theme`                  | Open the theme list, which shows each theme as you move through it (see [themes](/guide/themes#choosing-a-theme)) |
 | `/theme set <name>`       | Switch to a bundled or user theme for this session |
 | `/theme current`          | Show the active theme name                      |
 | `/export [file]`          | Write the session transcript to a Markdown file (defaults to `<session-id-prefix>.md` in the working directory) |

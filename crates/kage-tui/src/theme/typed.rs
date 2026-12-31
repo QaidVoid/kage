@@ -96,6 +96,30 @@ impl CheckedTheme {
         }
     }
 
+    /// The palettes the terminal draws this theme with: one, or for a
+    /// theme on the `default` base, the one on a dark background and the
+    /// one on a light background.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::terminal_groups`].
+    pub fn palettes(&self) -> Result<Vec<Theme>, String> {
+        let compile = || {
+            let groups = self.terminal_groups()?;
+            Ok(Theme::from_groups(&groups.into_highlights(&self.name)))
+        };
+        if !matches!(self.palette.base.as_deref(), None | Some("default")) {
+            return Ok(vec![compile()?]);
+        }
+        let light = super::terminal_light();
+        let both = [false, true].map(|light| {
+            super::set_terminal_light(light);
+            compile()
+        });
+        super::set_terminal_light(light);
+        both.into_iter().collect()
+    }
+
     /// Resolve the checked terminal fields using the current background
     /// and bundled base. Group overrides apply after role overrides.
     ///

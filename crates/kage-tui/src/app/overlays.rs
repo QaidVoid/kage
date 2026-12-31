@@ -17,26 +17,10 @@ impl App {
         let sub = parts.next().unwrap_or("");
         let sub_rest = parts.next().unwrap_or("").trim();
         match sub {
-            "" | "current" => {
+            "" | "list" => self.open_theme_picker(),
+            "current" => {
                 let cur = crate::theme::current().name.clone();
-                self.push_info(format!("theme: {cur} (`/theme list` shows the others)"));
-            }
-            "list" => {
-                let cur = crate::theme::current().name.clone();
-                let names = crate::theme::Theme::available_names(&self.theme_dirs);
-                let names = names
-                    .iter()
-                    .map(|n| {
-                        if *n == cur {
-                            format!("* {n}")
-                        } else {
-                            format!("  {n}")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let mut buf = lock(&self.buffer);
-                buf.push_custom("kage:theme", format!("themes:\n{names}"), false);
+                self.push_info(format!("theme: {cur} (`/theme` shows the others)"));
             }
             "set" => {
                 if sub_rest.is_empty() {
@@ -475,6 +459,44 @@ impl App {
         );
         if let (Some(panel), Some(mode)) = (self.ivy.as_mut(), permission) {
             panel.select_matching(|candidate| candidate_value(candidate) == mode.id());
+        }
+    }
+
+    /// Open the theme list on the theme in use. The selected theme is
+    /// shown at once, see [`App::preview_selected_theme`].
+    pub(crate) fn open_theme_picker(&mut self) {
+        let active = match lock(&self.options).get("theme") {
+            Some(OptionValue::Str(name)) => name.clone(),
+            _ => "default".to_owned(),
+        };
+        let items: Vec<PickItem> = crate::theme::Theme::available_names(&self.theme_dirs)
+            .into_iter()
+            .map(|name| {
+                let (label, about) = match name.as_str() {
+                    "default" => ("Default", "Follows the background of the terminal"),
+                    "kage-shadow" => ("Kage Shadow", "Dark with a violet undertone"),
+                    "kage-dawn" => ("Kage Dawn", "Light, on violet-tinted paper"),
+                    "kimi-dark" => ("Kimi Dark", "Dark grey with a blue accent"),
+                    "kimi-light" => ("Kimi Light", "White with a blue accent"),
+                    "terminal" => ("Terminal", "The colors your terminal is set to"),
+                    own => (own, "Your theme"),
+                };
+                PickItem {
+                    badge: Some(if name == active { '*' } else { ' ' }),
+                    label: label.to_owned(),
+                    group: None,
+                    right: Some(about.to_owned()),
+                    value: name,
+                }
+            })
+            .collect();
+        self.open_ivy_surface(
+            IvySurface::Theme,
+            "Theme",
+            from_pick_items(CandidateKind::Theme, items),
+        );
+        if let Some(panel) = self.ivy.as_mut() {
+            panel.select_matching(|candidate| candidate_value(candidate) == active);
         }
     }
 

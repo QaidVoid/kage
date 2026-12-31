@@ -222,6 +222,15 @@ Explain only the value at this dotted path, such as `ui.mouse` or `providers.cus
 \fBkage config migrate\fR
 Convert the files of an older kage to Stav: `config.toml`, yours and the one of the project in the current directory, and your saved credentials, trusted projects and state. The old files stay as they are
 .TP
+\fBkage theme\fR
+Check a theme you are writing
+.TP
+\fBkage theme check\fR
+Check that a theme loads, and name the text colors that are hard to read on their background. Exits 1 when there is something to fix
+.TP
+\fITHEME\fR
+The name of a theme, or the path of a `.theme.stav` file
+.TP
 \fBkage plugin\fR
 Manage plugins: list them, install and update packages from the plugin registry (kura unless `plugins.registry` names another), grant capabilities, and turn plugins on or off
 .TP

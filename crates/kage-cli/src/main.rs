@@ -86,6 +86,7 @@ mod state;
 // The Stav caches and the converters an explicit migration runs.
 #[allow(dead_code)]
 mod stav_cache;
+mod theme_cmd;
 mod title;
 mod trust;
 mod tui;
@@ -372,6 +373,12 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Check a theme you are writing.
+    Theme {
+        /// Theme sub-action.
+        #[command(subcommand)]
+        action: ThemeAction,
+    },
     /// Manage plugins: list them, install and update packages from the
     /// plugin registry (kura unless `plugins.registry` names
     /// another), grant capabilities, and turn plugins on or off.
@@ -535,6 +542,17 @@ pub(crate) enum ConfigAction {
     /// saved credentials, trusted projects and state. The old files stay
     /// as they are.
     Migrate,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum ThemeAction {
+    /// Check that a theme loads, and name the text colors that are hard
+    /// to read on their background. Exits 1 when there is something to
+    /// fix.
+    Check {
+        /// The name of a theme, or the path of a `.theme.stav` file.
+        theme: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -777,6 +795,7 @@ pub(crate) fn run_subcommand(command: Command, standalone: bool, flags: SessionF
         },
         Command::Plugin { action } => plugin_cmd::run(action),
         Command::Config { action } => config_cmd::run(action),
+        Command::Theme { action } => theme_cmd::run(&action),
         Command::Host { action } => {
             if matches!(action, HostAction::Run { .. }) {
                 config_error().unwrap_or_else(|| run_host(&action))

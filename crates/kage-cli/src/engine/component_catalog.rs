@@ -562,6 +562,7 @@ impl Component {
             "kage-dawn" => "A light theme on violet-tinted paper.",
             "kimi-dark" => "A dark theme on neutral grey with a blue accent.",
             "kimi-light" => "A light theme on white.",
+            "terminal" => "The colors the terminal is set to.",
             _ => return None,
         };
         Some(Self::open(ComponentId::Theme(ThemeId(name)), &[], note))

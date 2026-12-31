@@ -361,6 +361,41 @@ fn the_palette_follows_the_highlight_table_without_a_turn_boundary() {
 }
 
 #[test]
+fn the_theme_list_shows_the_selected_theme_until_it_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("broken.theme.stav"), "colors = 3\n").unwrap();
+    let rt = kage_plugin::PluginRuntime::builder()
+        .themes(Arc::new(crate::theme::Themes::new(Vec::new())))
+        .build();
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(shared_buffer(), tx);
+    app.set_highlights(rt.highlights());
+    app.set_theme_dirs(vec![dir.path().to_path_buf()]);
+    let shown = |app: &mut App| {
+        app.preview_selected_theme();
+        crate::theme::current().name.clone()
+    };
+
+    app.run_theme_command("");
+    assert_eq!(shown(&mut app), "default");
+    app.dispatch_ivy_key(KeyEvent::from(KeyCode::Down));
+    app.dispatch_ivy_key(KeyEvent::from(KeyCode::Down));
+    assert_eq!(shown(&mut app), "kage-dawn");
+    for c in "broken".chars() {
+        app.dispatch_ivy_key(KeyEvent::from(KeyCode::Char(c)));
+    }
+    assert_eq!(shown(&mut app), "default", "a theme that does not load");
+    for _ in "broken".chars() {
+        app.dispatch_ivy_key(KeyEvent::from(KeyCode::Backspace));
+    }
+    app.dispatch_ivy_key(KeyEvent::from(KeyCode::Down));
+    assert_ne!(shown(&mut app), "default");
+    app.dispatch_ivy_key(KeyEvent::from(KeyCode::Esc));
+    assert_eq!(shown(&mut app), "default");
+    crate::theme::reset_current_for_tests();
+}
+
+#[test]
 fn draw_snapshot_is_reused_while_the_buffer_is_unchanged() {
     let buffer = shared_buffer();
     let (tx, _rx) = mpsc::channel();

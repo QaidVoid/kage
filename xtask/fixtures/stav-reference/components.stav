@@ -849,7 +849,7 @@ struct Components {
     }
     ## show the keyboard reference
     command_help: Command as "command:help" = Command { aliases = [], args = [], subcommands = [] }
-    ## manage UI palette
+    ## choose a theme, shown as you move through the list
     command_theme: Command as "command:theme" = Command {
         aliases = []
         args = []
@@ -857,7 +857,7 @@ struct Components {
             Subcommand {
                 name = "list"
                 aliases = []
-                description = "list every bundled and user theme"
+                description = "open the list of bundled and user themes"
                 args = []
             }
             Subcommand {
@@ -1198,6 +1198,8 @@ struct Components {
     theme_kimi_dark: NoSettings as "theme:kimi-dark" = NoSettings {}
     ## A light theme on white.
     theme_kimi_light: NoSettings as "theme:kimi-light" = NoSettings {}
+    ## The colors the terminal is set to.
+    theme_terminal: NoSettings as "theme:terminal" = NoSettings {}
     ## Runs an external ACP agent as the model.
     provider_acp: Acp as "provider:acp" = Acp { agents = {} }
     ## Serves models over the Anthropic Messages format.

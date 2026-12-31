@@ -88,7 +88,7 @@ pub const ROLE_GROUPS: [(&str, &str, Slot); 46] = [
 /// Chrome groups that are not theme roles, as `(group, default link)`.
 /// Every theme gets them as links, and a theme file may replace them
 /// under `[groups]`.
-pub const EXTRA_GROUPS: [(&str, &str); 8] = [
+pub const EXTRA_GROUPS: [(&str, &str); 15] = [
     ("KageWorking", "KageMuted"),
     ("KagePlan", "KageInputBorderInsert"),
     ("KageInputCommand", "KageInputGlyph"),
@@ -97,6 +97,13 @@ pub const EXTRA_GROUPS: [(&str, &str); 8] = [
     ("KageDiffDelete", "KageToolErrorRule"),
     ("KageDiffAddWord", "KageDiffAdd"),
     ("KageDiffDeleteWord", "KageDiffDelete"),
+    ("KageCodeComment", "KageThinking"),
+    ("KageCodeString", "KageSuccess"),
+    ("KageCodeNumber", "KageMarkdownH2"),
+    ("KageCodeKeyword", "KageToolErrorRule"),
+    ("KageCodeFunction", "KageMarkdownLink"),
+    ("KageCodeType", "KageMarkdownH2"),
+    ("KageCodeParameter", "KageWarning"),
 ];
 
 /// The base groups of one theme, ready for [`Highlights::set_base`].

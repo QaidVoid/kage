@@ -1178,7 +1178,9 @@ impl IvyPanel {
                 plain_style
             };
             let quiet = if selected {
-                muted_style.bg(theme.overlay_selected_bg)
+                Style::default()
+                    .fg(theme.overlay_selected_fg)
+                    .bg(theme.overlay_selected_bg)
             } else {
                 muted_style
             };
@@ -1540,7 +1542,7 @@ impl OverlayWidget for IvyPanel {
             Some(CandidateKind::Rewind) => {
                 "type to filter \u{b7} enter to rewind \u{b7} esc to dismiss"
             }
-            Some(CandidateKind::Mode | CandidateKind::Permission) => {
+            Some(CandidateKind::Mode | CandidateKind::Permission | CandidateKind::Theme) => {
                 "type to filter \u{b7} enter to set \u{b7} esc to dismiss"
             }
             Some(CandidateKind::Command) => {
@@ -2311,6 +2313,7 @@ mod tests {
             CandidateKind::Model,
             CandidateKind::Mode,
             CandidateKind::Permission,
+            CandidateKind::Theme,
             CandidateKind::Command,
             CandidateKind::Agent,
             CandidateKind::Rewind,

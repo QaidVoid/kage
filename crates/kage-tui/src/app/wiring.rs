@@ -57,6 +57,7 @@ impl App {
             color_depth: crate::theme::ColorDepth::TrueColor,
             highlights: None,
             highlights_generation: 0,
+            theme_preview: None,
             options: kage_plugin::SharedOptions::default(),
             option_setter: None,
             input_completion: None,

@@ -28,8 +28,8 @@ provider.default_model = "anthropic/claude-sonnet-4-6"
 
 ui = {
     # Bundled themes: "default" (kage-shadow or kage-dawn, following the
-    # terminal background), "kage-shadow", "kage-dawn", "kimi-dark" and
-    # "kimi-light".
+    # terminal background), "kage-shadow", "kage-dawn", "kimi-dark",
+    # "kimi-light" and "terminal" (the colors your terminal is set to).
     theme = "default"
     # The themes "default" picks on a dark and on a light background.
     # theme_dark = "kimi-dark"

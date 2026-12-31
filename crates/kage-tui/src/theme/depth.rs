@@ -95,7 +95,7 @@ fn nearest_256(r: u8, g: u8, b: u8) -> u8 {
 }
 
 /// RGB of a 256-color palette entry under the xterm defaults.
-fn indexed_rgb(i: u8) -> (u8, u8, u8) {
+pub(super) fn indexed_rgb(i: u8) -> (u8, u8, u8) {
     match i {
         0..16 => {
             let (r, g, b) = ansi_rgb(i);

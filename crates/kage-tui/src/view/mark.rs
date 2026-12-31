@@ -90,7 +90,7 @@ fn eyes_at(step: usize) -> (isize, bool) {
 
 /// The cat's colors for `theme`. The fur is the darker of the raised
 /// surface and the strongest text, so the cat stays dark on any
-/// background. The eyes and the flames take the prompt glyph's lantern,
+/// background. A theme without a raised surface gives it the quiet text. The eyes and the flames take the prompt glyph's lantern,
 /// and the rest blends the two.
 fn color(pixel: u8, theme: &Theme) -> Option<Color> {
     let fur = fur(theme);
@@ -114,6 +114,7 @@ fn color(pixel: u8, theme: &Theme) -> Option<Color> {
 fn fur(theme: &Theme) -> Color {
     match (theme.user_bg, theme.focus_color) {
         (raised @ Color::Rgb(..), strong @ Color::Rgb(..)) if luma(strong) < luma(raised) => strong,
+        (Color::Reset, _) => theme.muted_fg,
         (raised, _) => raised,
     }
 }

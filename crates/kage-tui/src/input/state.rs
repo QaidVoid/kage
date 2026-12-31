@@ -273,6 +273,29 @@ impl InputState {
         }
         self.content.redo_stack.clear();
         self.content.undo_dirty = true;
+        self.content.taken = None;
+    }
+
+    /// Undo [`Self::take_prompt`] for a prompt that was refused: the draft,
+    /// its cursor, its collapsed pastes and its images are back as they
+    /// were. A `text` that was not taken from the draft goes in front of
+    /// it.
+    pub(crate) fn give_back(&mut self, text: &str) {
+        match self.content.taken.take() {
+            Some(draft) => self.restore(draft),
+            None => {
+                self.splice(0, 0, text);
+            }
+        }
+    }
+
+    /// Make `draft` the live editor state.
+    fn restore(&mut self, draft: EditSnapshot) {
+        self.content.text = draft.text;
+        self.content.cursor = draft.cursor;
+        self.content.pastes = draft.pastes;
+        self.content.attached = draft.attached;
+        self.content.undo_dirty = true;
     }
 
     /// Baseline a typing run: snapshot unless the stack top already
@@ -302,11 +325,7 @@ impl InputState {
             }
             let current = self.take_snapshot();
             self.content.redo_stack.push(current);
-            self.content.text = snap.text;
-            self.content.cursor = snap.cursor;
-            self.content.pastes = snap.pastes;
-            self.content.attached = snap.attached;
-            self.content.undo_dirty = true;
+            self.restore(snap);
             return;
         }
     }
@@ -317,16 +336,12 @@ impl InputState {
         if let Some(snap) = self.content.redo_stack.pop() {
             let current = self.take_snapshot();
             self.content.undo_stack.push(current);
-            self.content.text = snap.text;
-            self.content.cursor = snap.cursor;
-            self.content.pastes = snap.pastes;
-            self.content.attached = snap.attached;
-            self.content.undo_dirty = true;
+            self.restore(snap);
         }
     }
 
     /// Snapshot the live editor state without changing the stacks.
-    fn current_snapshot(&self) -> EditSnapshot {
+    pub(super) fn current_snapshot(&self) -> EditSnapshot {
         EditSnapshot {
             text: self.content.text.clone(),
             cursor: self.content.cursor,

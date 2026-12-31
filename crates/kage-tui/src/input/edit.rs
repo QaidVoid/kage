@@ -262,7 +262,9 @@ impl InputState {
             return None;
         }
         let command = self.content.text.starts_with('/');
+        let draft = self.current_snapshot();
         let text = self.take_draft(!command);
+        self.content.taken = Some(draft);
         self.push_history(&expand_pastes(&text, &self.content.pastes));
         self.reset_history_navigation();
         Some(text)

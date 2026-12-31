@@ -263,6 +263,9 @@ pub(crate) struct Draft {
     /// Where Ctrl+Y put a kill, and which entry of the ring it was, for
     /// Alt+Y to replace.
     yanked: Option<(usize, usize)>,
+    /// The draft just taken to be sent, for [`InputState::give_back`].
+    /// Dropped with the next change.
+    taken: Option<EditSnapshot>,
 }
 
 impl Default for Draft {
@@ -291,6 +294,7 @@ impl Draft {
             register_linewise: false,
             kill_ring: Vec::new(),
             yanked: None,
+            taken: None,
         }
     }
 }

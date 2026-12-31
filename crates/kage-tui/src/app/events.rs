@@ -16,7 +16,7 @@ impl App {
     /// command, if any.
     pub(crate) fn handle_submit(&mut self, text: String, queue: bool) -> Option<AppExit> {
         if self.focused_read_only() && !self.is_mcp_command(&text) {
-            self.input.splice(0, 0, &text);
+            self.input.give_back(&text);
             self.notify_read_only_prompt();
             return None;
         }
@@ -28,7 +28,7 @@ impl App {
             match self.run_command_validated_queued(line, &registry, queue) {
                 CommandResult::Done(exit) => return exit,
                 CommandResult::ValidationError(msg) => {
-                    self.input.splice(0, 0, &text);
+                    self.input.give_back(&text);
                     self.notify(msg);
                     return None;
                 }
@@ -36,7 +36,7 @@ impl App {
         }
         let queue = self.prompt_queue(&text, queue);
         if self.focus.is_some() && queue {
-            self.input.splice(0, 0, &text);
+            self.input.give_back(&text);
             self.notify(super::actions::SUBAGENT_QUEUE_REFUSAL);
             return None;
         }

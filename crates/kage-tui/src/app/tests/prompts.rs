@@ -845,3 +845,18 @@ fn ctrl_o_puts_a_very_large_paste_into_the_prompt() {
     assert_eq!(text, big);
     assert!(pastes.is_empty());
 }
+
+#[test]
+fn a_refused_command_leaves_the_draft_as_it_was() {
+    let (tx, _rx) = mpsc::channel();
+    let mut app = app_with_defaults(shared_buffer(), tx);
+    app.input.paste("/nosuch ");
+    app.input.paste(&"line\n".repeat(40));
+    app.input.paste(" end");
+    let draft = app.input.text().to_owned();
+    app.input.set_cursor(8);
+    app.dispatch_key(code(KeyCode::Enter));
+    assert_eq!(app.input.text(), draft);
+    assert_eq!(app.input.cursor(), 8);
+    assert_eq!(app.input.collapsed_paste_count(), 1);
+}

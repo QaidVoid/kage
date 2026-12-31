@@ -5351,6 +5351,42 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_session_leaves_its_row_where_it_was() {
+        let mut store = welcome_store();
+        store.client.list_sessions(None, None);
+        let asked = requests(store.take_outgoing());
+        let (request, ..) = asked
+            .into_iter()
+            .rfind(|(_, method, _)| method == "session/list")
+            .unwrap();
+        store.absorb(Frame::Success {
+            id: request,
+            result: serde_json::json!({ "sessions": [
+                { "sessionId": "old", "cwd": "/a", "updatedAt": "2026-10-01T10:00:00Z" },
+                { "sessionId": "new", "cwd": "/a", "updatedAt": "2026-10-01T11:00:00Z" },
+            ]}),
+        });
+        let rows = |store: &Store| {
+            crate::ui::sidebar::sidebar_entries(store)
+                .into_iter()
+                .map(|entry| (entry.id, entry.updated_at.is_some()))
+                .collect::<Vec<_>>()
+        };
+        let before = rows(&store);
+        store.load_child("old");
+        store.absorb(Frame::Notification {
+            method: "session/update".into(),
+            params: serde_json::json!({
+                "sessionId": "old",
+                "update": { "sessionUpdate": "session_info_update", "title": "Old" },
+            }),
+        });
+        assert!(store.state().sessions.contains_key("old"));
+        assert_eq!(rows(&store), before);
+        assert_eq!(before[0].0, "new");
+    }
+
+    #[test]
     fn the_models_are_asked_for_once_the_host_answers() {
         let mut store = welcome_store();
         store.ask_at_boot();

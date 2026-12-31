@@ -395,11 +395,35 @@ pub fn ago(iso: Option<&str>, now: i64) -> Option<String> {
     Some(ago_label(now - updated))
 }
 
+/// When `session` was last used, or `None` while it works: the end of its
+/// last run, or what the host said of it. Opening a session is no use of
+/// it, so its row stays where it was.
+fn last_used(store: &crate::store::Store, session: &Session) -> Option<String> {
+    if session.in_flight() {
+        return None;
+    }
+    let listed = store
+        .state()
+        .directory
+        .iter()
+        .find(|info| info.session_id == session.id)
+        .and_then(|info| info.updated_at.as_deref());
+    let said = [session.updated_at.as_deref(), listed]
+        .into_iter()
+        .flatten()
+        .filter_map(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok())
+        .map(|at| at.timestamp());
+    let ended = store
+        .timings(&session.id)
+        .and_then(crate::timing::SessionTimes::last_end);
+    let at = said.chain(ended).max()?;
+    Some(chrono::DateTime::from_timestamp(at, 0)?.to_rfc3339())
+}
+
 /// The rows the sidebar lists: every root session and every recorded one,
 /// archived sessions left out, pinned first and then newest first.
 ///
-/// A live session with no timestamp counts as the newest, as in the egui
-/// shell.
+/// A session at work, or one never used, counts as the newest.
 #[must_use]
 pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
     let state = store.state();
@@ -411,7 +435,7 @@ pub fn sidebar_entries(store: &crate::store::Store) -> Vec<SessionEntry> {
             title: store.display_title(id),
             project: group_name(session.cwd.as_deref(), "local"),
             dir: session.cwd.clone(),
-            updated_at: session.updated_at.clone(),
+            updated_at: last_used(store, session),
             state: row_state(session),
             active: store.active_id() == Some(id.as_str()),
             unread: store.is_unread(id),

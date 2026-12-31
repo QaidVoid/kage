@@ -87,6 +87,12 @@ impl SessionTimes {
         self.run_ends.get(&ix).copied()
     }
 
+    /// When the last run ended, in seconds since the Unix epoch.
+    #[must_use]
+    pub fn last_end(&self) -> Option<i64> {
+        self.run_ends.values().map(|end| end.at).max()
+    }
+
     /// Drops removed spans and moves retained spans to their new indices.
     fn discard_attempt(&mut self, removed: &[usize]) {
         remap(&mut self.thinking, removed);

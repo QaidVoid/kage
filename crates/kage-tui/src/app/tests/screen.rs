@@ -163,8 +163,10 @@ fn the_card_hint_follows_a_remap_of_the_session_picker() {
         ..Default::default()
     });
     let rows = snapshot_rows(&render_app(&mut app));
-    let recent = rows.iter().find(|r| r.starts_with("   recent ")).unwrap();
-    assert!(recent.ends_with("alt+m to resume"), "{rows:#?}");
+    assert!(
+        rows.iter().any(|r| r.trim() == "alt+m to resume"),
+        "{rows:#?}"
+    );
 }
 
 #[test]

@@ -1838,7 +1838,7 @@ fn the_card_lists_the_version_the_sessions_and_the_notices() {
     let has = |start: &str| rows.iter().any(|r| r.starts_with(start));
     assert!(has(&format!("   kage {}", kage_core::build::version())));
     assert!(has("   recent        fix the parser tests  Today 09:30"));
-    assert!(rows.iter().any(|r| r.ends_with("ctrl+s to resume")));
+    assert!(has(&format!("{:17}ctrl+s to resume", "")), "{rows:#?}");
     assert!(has("   ! the `anthropic` login"), "{rows:#?}");
 }
 
@@ -1914,7 +1914,7 @@ fn a_short_card_drops_the_tip_then_the_sessions() {
     let rows = card_rows(&mut filler(1 + spare + 1), &info, area);
     assert!(rows.iter().all(|r| !r.contains("Tip:")), "{rows:#?}");
     assert!(rows.iter().any(|r| r.contains("recent")), "{rows:#?}");
-    let rows = card_rows(&mut filler(1 + spare + 4), &info, area);
+    let rows = card_rows(&mut filler(1 + spare + 5), &info, area);
     assert!(rows.iter().all(|r| !r.contains("recent")), "{rows:#?}");
     assert!(
         rows.iter().any(|r| r.contains("! the `anthropic`")),

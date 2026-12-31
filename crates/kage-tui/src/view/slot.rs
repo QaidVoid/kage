@@ -328,6 +328,7 @@ const START_NOTICES_KEPT: usize = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keep {
     Tip,
+    ResumeHint,
     Sessions,
     ExtraNotices,
     Always,
@@ -408,7 +409,12 @@ pub(super) fn render_start(frame: &mut Frame, area: Rect, src: &Sources<'_>) {
         }
     };
     trim(&mut lines);
-    for drop in [Keep::Tip, Keep::Sessions, Keep::ExtraNotices] {
+    for drop in [
+        Keep::Tip,
+        Keep::ResumeHint,
+        Keep::Sessions,
+        Keep::ExtraNotices,
+    ] {
         if lines.len() <= height {
             break;
         }
@@ -572,8 +578,8 @@ fn labeled_row(
     Line::from(spans)
 }
 
-/// The `sessions` rows: title and time per recent session, the resume
-/// hint on the first row, then a blank line. Nothing without sessions.
+/// The `sessions` rows: title and time per recent session, the key that
+/// opens the rest under them, then a blank line. Nothing without sessions.
 fn push_sessions(
     src: &Sources<'_>,
     width: usize,
@@ -597,30 +603,22 @@ fn push_sessions(
     let time_w = times.iter().map(|t| t.width()).max().unwrap_or(0);
     let title_w = sessions.iter().map(|s| s.label.width()).max().unwrap_or(0);
     let room = width.saturating_sub(START_INDENT * 2 + START_LABEL_WIDTH + time_w + 2);
-    let hint = src
-        .status
-        .start_keys
-        .sessions
-        .as_ref()
-        .map(|k| format!("{k} to resume"))
-        .filter(|h| room >= title_w.min(24) + 2 + h.width());
-    let title_room = room.saturating_sub(hint.as_ref().map_or(0, |h| h.width() + 2));
-    let title_w = title_w.min(title_room);
+    let title_w = title_w.min(room);
     for (i, (session, time)) in sessions.iter().zip(&times).enumerate() {
         let label = if i == 0 { "recent" } else { "" };
         let lead = format!("{:START_INDENT$}{label:<START_LABEL_WIDTH$}", "");
         let title = pad_to_width(&truncate_to_width(&session.label, title_w, "..."), title_w);
-        let mut spans = vec![
+        let spans = vec![
             Span::styled(lead, styles.base),
             Span::styled(title, styles.text),
             Span::styled(format!("  {}", pad_to_width(time, time_w)), styles.base),
         ];
-        if let Some(hint) = hint.as_ref().filter(|_| i == 0) {
-            let pad = title_room.saturating_sub(title_w) + 2;
-            spans.push(Span::raw(" ".repeat(pad)));
-            spans.push(Span::styled(hint.clone(), styles.hint));
-        }
         out.push((Keep::Sessions, Line::from(spans)));
+    }
+    if let Some(key) = &src.status.start_keys.sessions {
+        let lead = " ".repeat(START_INDENT + START_LABEL_WIDTH);
+        let hint = Span::styled(format!("{lead}{key} to resume"), styles.hint);
+        out.push((Keep::ResumeHint, Line::from(hint)));
     }
     out.push((Keep::Sessions, Line::default()));
 }

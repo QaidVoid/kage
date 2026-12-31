@@ -1,7 +1,9 @@
 use std::fmt::Write as _;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
+#[cfg(unix)]
 use nix::sys::stat::Mode;
 
 use super::*;
@@ -287,6 +289,7 @@ fn alias_cycle_missing_and_shared_module_have_distinct_outcomes() {
     assert!(check_inputs(&[input(root, Role::User)], &[]).is_ok());
 }
 
+#[cfg(unix)]
 #[test]
 fn refuses_symlinks_hardlinks_nonregular_files_and_dangling_aliases() {
     let inside = fixture();
@@ -333,6 +336,7 @@ fn refuses_symlinks_hardlinks_nonregular_files_and_dangling_aliases() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn confined_reader_never_opens_replaced_leaf_after_pin() {
     let inside = fixture();
@@ -355,6 +359,7 @@ fn confined_reader_never_opens_replaced_leaf_after_pin() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn discards_batch_after_captured_source_changes() {
     let dir = fixture();
@@ -405,7 +410,14 @@ fn byte_caps_cover_actual_file_and_batch_reads() {
     }
     assert_eq!(code(check_inputs(&batch, &[])), "total-byte-limit");
     assert!(check_inputs(&batch[1..], &[]).is_ok());
+}
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_grows_after_it_was_opened_is_refused() {
+    let dir = fixture();
+    let root = dir.path();
+    write(root, "kage.config.stav", "name = \"a\"\n");
     let regular = Reader::new(root).unwrap();
     let result = regular.read_after_pin(Path::new("kage.config.stav"), FILE_BYTES, || {
         write(root, "kage.config.stav", " ".repeat(FILE_BYTES + 1));

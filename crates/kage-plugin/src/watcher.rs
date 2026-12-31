@@ -316,6 +316,9 @@ mod tests {
     /// Wait up to `timeout` for the watcher to flip dirty. Returns the
     /// final value the watcher reported. The OS-level events propagate
     /// asynchronously; a short window is needed even on Linux inotify.
+    /// How long a change may take to be seen. macOS batches file events.
+    const WAIT: Duration = Duration::from_secs(10);
+
     fn wait_for_change(w: &PluginWatcher, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
@@ -344,7 +347,7 @@ mod tests {
         let w = PluginWatcher::new(dir.path().to_path_buf()).unwrap();
         let _ = wait_for_change(&w, Duration::from_millis(50));
         fs::remove_dir_all(pkg).unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
+        assert!(wait_for_change(&w, WAIT));
     }
 
     #[test]
@@ -361,7 +364,7 @@ mod tests {
         let w = PluginWatcher::new(dir.path().to_path_buf()).unwrap();
         let _ = wait_for_change(&w, Duration::from_millis(50));
         fs::write(pkg.join("lib/m.stav"), "x = 1").unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
+        assert!(wait_for_change(&w, WAIT));
         sleep(Duration::from_millis(200));
         let _ = w.poll();
         fs::write(pkg.join("README.md"), "docs").unwrap();
@@ -378,7 +381,7 @@ mod tests {
         let staged = package(dir.path(), ".p.tmp");
         assert!(!wait_for_change(&w, Duration::from_millis(300)));
         fs::rename(&staged, dir.path().join("p")).unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
+        assert!(wait_for_change(&w, WAIT));
     }
 
     #[test]
@@ -393,7 +396,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert!(!w.poll(), "an empty themes directory is not content");
         fs::write(user.path().join("themes/ember.theme.stav"), "groups = {}").unwrap();
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
+        assert!(wait_for_change(&w, WAIT));
         sleep(Duration::from_millis(200));
         let _ = w.poll();
         fs::write(user.path().join("themes/other.toml"), "").unwrap();
@@ -413,7 +416,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert!(!w.poll(), "an empty plugins directory is not content");
         package(&user.path().join("plugins"), "p");
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
+        assert!(wait_for_change(&w, WAIT));
     }
 
     #[test]
@@ -426,7 +429,7 @@ mod tests {
         // The poll that first sees the new directory reports its
         // content, even though the watch itself starts too late for
         // the file's own event.
-        assert!(wait_for_change(&w, Duration::from_secs(2)));
+        assert!(wait_for_change(&w, WAIT));
     }
 
     #[test]

@@ -77,8 +77,11 @@ impl Sandbox {
 /// Compare `actual` with the fixture `name` after normalizing the
 /// temporary root, or rewrite the fixture when recording.
 fn golden(dir: &TempDir, name: &str, actual: &str) {
-    let root = dir.path().to_str().expect("utf-8 temp root");
-    let normalized = actual.replace(root, TMP);
+    let real = dir.path().canonicalize().expect("temp root");
+    let mut normalized = actual.to_owned();
+    for root in [real.as_path(), dir.path()] {
+        normalized = normalized.replace(root.to_str().expect("utf-8 temp root"), TMP);
+    }
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(FIXTURES)
         .join(name);

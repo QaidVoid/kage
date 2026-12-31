@@ -255,7 +255,7 @@ mod tests {
     fn a_redirect_is_not_followed() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/a", server.local_addr().unwrap());
-        let request_head = std::thread::spawn(move || {
+        let answered = std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut head = String::new();
@@ -265,7 +265,7 @@ mod tests {
             let answer = "HTTP/1.1 302 Found\r\nlocation: http://other.example/\r\n\
                           content-length: 2\r\nconnection: close\r\n\r\nno";
             stream.write_all(answer.as_bytes()).unwrap();
-            head
+            (head, stream)
         });
         let request = Http {
             url: url.parse().unwrap(),
@@ -289,7 +289,7 @@ mod tests {
             location,
             Some(&Value::Str("http://other.example/".to_owned()))
         );
-        let head = request_head.join().unwrap();
+        let (head, _open) = answered.join().unwrap();
         assert!(head.starts_with("POST /a "), "{head}");
         assert!(head.contains("x-token: t"), "{head}");
     }

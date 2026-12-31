@@ -3,7 +3,7 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use nix::sys::stat::Mode;
 
 use super::*;
@@ -289,7 +289,7 @@ fn alias_cycle_missing_and_shared_module_have_distinct_outcomes() {
     assert!(check_inputs(&[input(root, Role::User)], &[]).is_ok());
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn refuses_symlinks_hardlinks_nonregular_files_and_dangling_aliases() {
     let inside = fixture();

@@ -7,7 +7,7 @@
 //! the file it leads to, and one that allows only at the file.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, is_separator};
 
 use globset::{GlobBuilder, GlobMatcher};
 
@@ -121,7 +121,17 @@ pub fn suggest(workdir: &Path, path: &Path) -> Option<String> {
     Some(match from_home {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~/{}", globset::escape(rest.to_str()?)),
-        None => globset::escape(covered.to_str()?),
+        None => globset::escape(&plain(covered)?),
+    })
+}
+
+/// The absolute `path` as people write it. Windows resolves a path to one
+/// that starts with `\\?\`, and a rule would read that `?` as a glob.
+fn plain(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    Some(match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(text).to_owned(),
     })
 }
 
@@ -159,12 +169,12 @@ fn anchored(rule: &str, action: PermissionAction, root: &Path) -> Vec<GlobMatche
         .filter_map(|folder| {
             let folder = globset::escape(folder.to_str()?);
             let rest = rest.to_str()?;
-            glob(&match (rest, folder.as_str()) {
-                ("", _) => folder,
-                (rest, "/") => format!("/{rest}"),
-                (rest, _) => format!("{folder}/{rest}"),
-            })
-            .ok()
+            let pattern = if rest.is_empty() {
+                folder
+            } else {
+                format!("{}/{rest}", folder.trim_end_matches(is_separator))
+            };
+            glob(&pattern).ok()
         })
         .collect()
 }
@@ -219,6 +229,26 @@ mod tests {
         ] {
             assert!(!judge(rule, path), "{rule} must not cover {path}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rule_covers_files_on_any_drive() {
+        let project = tempfile::tempdir().unwrap();
+        for (rule, path) in [
+            (r"C:\**\*.pem", r"C:\keys\a.pem"),
+            ("C:/**/*.pem", r"C:\keys\a.pem"),
+            (r"C:\*.pem", r"C:\a.pem"),
+            (r"C:\keys", r"C:\keys\a.pem"),
+        ] {
+            let set = PathRules::new(&rules(&[(rule, Deny)]), project.path());
+            assert_eq!(set.judge(Path::new(path)), Some(Deny), "{rule}");
+        }
+        let windows = Path::new(r"C:\Windows\System32\drivers");
+        let rule = suggest(project.path(), &windows.join("a.sys")).unwrap();
+        assert_eq!(rule, windows.to_str().unwrap());
+        let set = PathRules::new(&rules(&[(&rule, Allow)]), project.path());
+        assert_eq!(set.judge(&windows.join("b.sys")), Some(Allow));
     }
 
     #[test]

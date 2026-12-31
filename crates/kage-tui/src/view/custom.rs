@@ -11,6 +11,7 @@
 //! the `[kind]` header, which is the useful debugging view for plugin
 //! authors.
 
+use chrono::{DateTime, Local, NaiveDate};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -41,12 +42,18 @@ enum Chrome {
 /// The kind of the line that closes a turn.
 pub(crate) const TURN_KIND: &str = "kage:turn";
 
-/// The text of the line that closes a turn: its time, then the files it
-/// changed with the added and removed lines.
-pub(crate) fn turn_text(took_ms: u64, files: usize, added: usize, removed: usize) -> String {
+/// The text of the line that closes a turn: how long kage worked, when it
+/// was done, then the files it changed with the added and removed lines.
+pub(crate) fn turn_text(
+    took_ms: u64,
+    done: &str,
+    files: usize,
+    (added, removed): (usize, usize),
+) -> String {
     let took = super::tool_view::format_seconds(took_ms);
+    let text = format!("Worked for {took} \u{b7} done {done}");
     if files == 0 {
-        return took;
+        return text;
     }
     let noun = if files == 1 { "file" } else { "files" };
     let lines = if added + removed == 0 {
@@ -54,7 +61,17 @@ pub(crate) fn turn_text(took_ms: u64, files: usize, added: usize, removed: usize
     } else {
         format!(" +{added} -{removed}")
     };
-    format!("{took} \u{b7} {files} {noun}{lines}")
+    format!("{text} \u{b7} {files} {noun}{lines}")
+}
+
+/// The time of day of `at`, with its date when that is not today.
+pub(crate) fn done_at(at: DateTime<Local>, today: NaiveDate) -> String {
+    let format = if at.date_naive() == today {
+        "%H:%M"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    at.format(format).to_string()
 }
 
 /// A turn's closing line, with its line counts in the diff colors.

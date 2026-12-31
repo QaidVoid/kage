@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use chrono::{DateTime, Local};
 use kage_client::wire::{
     CompactionPhase, ContentBlock, HISTORY_NOTICE_KIND, MessagePhase, NoticeTone, NoticeUpdate,
     SessionNotification, SessionUpdate, ToolCallContent, ToolCallMeta, ToolCallStatus, TurnPhase,
@@ -493,7 +494,8 @@ fn apply_update(buf: &mut Buffer, update: &SessionUpdate) {
         SessionUpdate::Turn(turn) if turn.phase == TurnPhase::End => {
             buf.finish_attempt();
             if let Some(took) = turn.took_ms {
-                buf.close_turn(took);
+                let at = turn.at.and_then(|at| DateTime::from_timestamp(at, 0));
+                buf.close_turn(took, at.map_or_else(Local::now, Into::into));
             }
         }
         SessionUpdate::Notice(notice) => push_notice(buf, notice),

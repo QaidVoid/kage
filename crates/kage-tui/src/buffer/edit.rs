@@ -2,7 +2,10 @@
 
 use super::*;
 
+use chrono::{DateTime, Local};
 use kage_core::event::TOOL_CANCELLED_TEXT;
+
+use crate::view::custom::{done_at, turn_text};
 
 impl Buffer {
     /// Append `block`, first finishing a live assistant or thinking
@@ -750,10 +753,11 @@ impl Buffer {
         });
     }
 
-    /// Close the turn since the last prompt with a line on its time and
-    /// the files it changed. A short turn that changed nothing gets none.
-    pub fn close_turn(&mut self, took_ms: u64) {
-        const WORTH_A_LINE_MS: u64 = 5_000;
+    /// Close the turn since the last prompt, which was done `at`, with a
+    /// line on its time and the files it changed. A short turn that
+    /// changed nothing gets none.
+    pub fn close_turn(&mut self, took_ms: u64, at: DateTime<Local>) {
+        const WORTH_A_LINE_MS: u64 = 30_000;
         let mut files = HashSet::new();
         let (mut added, mut removed) = (0, 0);
         for block in self.blocks.iter().rev() {
@@ -789,7 +793,8 @@ impl Buffer {
             }
         }
         if took_ms >= WORTH_A_LINE_MS || !files.is_empty() {
-            let text = crate::view::custom::turn_text(took_ms, files.len(), added, removed);
+            let done = done_at(at, Local::now().date_naive());
+            let text = turn_text(took_ms, &done, files.len(), (added, removed));
             self.push_custom(crate::view::custom::TURN_KIND, text, false);
         }
     }

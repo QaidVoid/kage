@@ -123,9 +123,9 @@ plain text:
 | `!` | a warning |
 | `$` | a command you ran with `!` |
 
-When a turn ends, a last row shows how long it took and what it changed,
-such as `1m 12s · 2 files +14 -3`. A turn of under
-five seconds that changed no file has no such row.
+When a turn ends, a last row shows how long it took, when it was done and
+what it changed, such as `Worked for 1m 12s · done 16:32 · 2 files +14 -3`.
+A turn of under 30 seconds that changed no file has no such row.
 
 In a low window the rows of tool calls show less of their output, down
 to the header alone. `ctrl+o` still unfolds them.

@@ -2126,7 +2126,7 @@ impl Pump {
         self.running = false;
         if let Some(at) = self.prompted_at.take() {
             let took = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            lock(&self.store.shared_buffer(&self.wire)).close_turn(took);
+            lock(&self.store.shared_buffer(&self.wire)).close_turn(took, chrono::Local::now());
         }
         let outcome = self.run_outcome();
         let _ = self.recorder.send((self.model.clone(), outcome.clone()));

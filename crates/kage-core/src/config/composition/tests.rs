@@ -98,12 +98,12 @@ fn supported_settings_match_the_complete_native_snapshot() {
 fn sparse_maps_merge_and_lists_replace_without_losing_permission_defaults() {
     let layers = Layers {
         user: fields(json!({
-            "permissions":{"tools":{"shell":{"default":"ask", "allow":["show*"], "deny":["stop*"]}},"mcp":{"*":"deny"}},
+            "permissions":{"tools":{"lookup":{"default":"ask", "allow":["*show*"], "deny":["*stop*"]}},"mcp":{"*":"deny"}},
             "mcp":{"servers":{"svc.1":{"command":"run", "args":["old"], "env":{"a.b":"1"}}}},
             "providers":{"custom":{"local":{"base_url":"https://example.invalid","models":[{"id":"old", "name":"old"}]}}}
         })),
         managed: fields(json!({
-            "permissions":{"tools":{"shell":{"allow":[]}}},
+            "permissions":{"tools":{"lookup":{"allow":[]}}},
             "mcp":{"servers":{"svc.1":{"args":[], "env":{"other":"2"}}}},
             "providers":{"custom":{"local":{"models":[{"id":"new"}]}}}
         })),
@@ -126,7 +126,7 @@ fn sparse_maps_merge_and_lists_replace_without_losing_permission_defaults() {
     assert_eq!(
         cfg.permissions.check_input(
             std::path::Path::new("."),
-            "shell",
+            "lookup",
             &serde_json::json!({"command": "show all"})
         ),
         Some(PermissionAction::Ask)
@@ -134,7 +134,7 @@ fn sparse_maps_merge_and_lists_replace_without_losing_permission_defaults() {
     assert_eq!(
         cfg.permissions.check_input(
             std::path::Path::new("."),
-            "shell",
+            "lookup",
             &serde_json::json!({"command": "stop now"})
         ),
         Some(PermissionAction::Deny)
@@ -144,11 +144,11 @@ fn sparse_maps_merge_and_lists_replace_without_losing_permission_defaults() {
         Some(PermissionAction::Deny)
     );
     assert_eq!(
-        resolved.origin(&["permissions", "tools", "shell", "allow"]),
+        resolved.origin(&["permissions", "tools", "lookup", "allow"]),
         Origin::Managed
     );
     assert_eq!(
-        resolved.origin(&["permissions", "tools", "shell", "deny"]),
+        resolved.origin(&["permissions", "tools", "lookup", "deny"]),
         Origin::User
     );
 }

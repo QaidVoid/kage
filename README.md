@@ -94,7 +94,7 @@ ui.theme = "kage-dawn"
 
 keybindings.bindings = { "<F2>" = "action:OpenModelPicker" }
 
-permissions.tools.shell.deny = ["rm -rf *"]
+permissions.commands."rm -rf" = "deny"
 ```
 
 ## Docs

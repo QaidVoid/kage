@@ -173,7 +173,8 @@ pub struct ToolPermissionRules {
     /// patterns without changing how the tool's other calls are judged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<PermissionAction>,
-    /// Glob patterns; a match runs the tool without prompting.
+    /// Glob patterns; a match runs the tool without prompting. Only for
+    /// tools no [`RuleSet`] judges, whose input kage does not understand.
     pub allow: Vec<String>,
     /// Glob patterns; a match refuses the call.
     pub deny: Vec<String>,
@@ -330,7 +331,8 @@ impl PermissionsConfig {
 
     /// Reject structurally broken configuration so `kage` refuses to
     /// start on rules it would silently misapply: empty tool names
-    /// and server names, empty or uncompilable glob patterns, rules that
+    /// and server names, empty or uncompilable glob patterns, `allow`
+    /// patterns for a tool that a [`RuleSet`] judges, rules that
     /// [`RuleSet::check`] refuses, and extra directories that are not
     /// absolute or `~` paths.
     ///
@@ -361,6 +363,15 @@ impl PermissionsConfig {
                 return Err(config_error(
                     "permissions.tools keys must be non-empty tool names".to_owned(),
                 ));
+            }
+            if let Some(set) = RuleSet::of_tool(tool)
+                && !rules.allow.is_empty()
+            {
+                return Err(config_error(format!(
+                    "permissions.tools.{tool}.allow is gone, because its patterns match text \
+                     that can hide more than it says; allow what it covered in permissions.{}",
+                    set.key()
+                )));
             }
             validate_patterns(
                 &format!("permissions.tools.{tool}"),
@@ -810,8 +821,8 @@ mod tests {
     fn rules_parse_per_tool() {
         let src = r#"
             tools.shell.default = "ask"
-            tools.shell.allow = ["git *"]
             tools.shell.deny = ["rm -rf *"]
+            tools.lookup.allow = ["*git *"]
         "#;
         let cfg: PermissionsConfig = permissions(src).unwrap();
         assert_eq!(
@@ -819,11 +830,35 @@ mod tests {
             Some(PermissionAction::Deny)
         );
         assert_eq!(
-            check(&cfg, "shell", "git status"),
+            check(&cfg, "lookup", "git status"),
             Some(PermissionAction::Allow)
         );
         assert_eq!(check(&cfg, "shell", "ls"), Some(PermissionAction::Ask));
         assert!(!cfg.is_default());
+    }
+
+    #[test]
+    fn allow_patterns_are_refused_where_rules_exist() {
+        for (tool, table) in [
+            ("shell", "commands"),
+            ("write", "edit"),
+            ("grep", "read"),
+            ("web_fetch", "hosts"),
+        ] {
+            let refused = permissions(&format!("tools.{tool}.allow = [\"*\"]"))
+                .unwrap()
+                .validate()
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refused.contains(&format!("permissions.{table}")),
+                "{refused}"
+            );
+        }
+        permissions("tools.docs__search.allow = [\"*\"]")
+            .unwrap()
+            .validate()
+            .unwrap();
     }
 
     #[test]

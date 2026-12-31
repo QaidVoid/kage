@@ -541,13 +541,32 @@ fn a_stepper_press_shows_the_value_it_wrote() {
 }
 
 #[test]
-fn adding_a_rule_rebuilds_the_table_without_reopening_the_page() {
+fn adding_a_rule_rebuilds_its_table_without_reopening_the_page() {
+    for (add, rule, permissions) in [
+        (
+            "Add rule",
+            "shell",
+            json!({"tools": {"shell": {"default": "ask"}}}),
+        ),
+        (
+            "Add command",
+            "cargo test",
+            json!({"commands": {"cargo test": "ask"}}),
+        ),
+    ] {
+        adds_a_rule(add, rule, &permissions);
+    }
+}
+
+/// Presses `add`, types `rule` and expects to see it once the config holds
+/// `permissions`.
+fn adds_a_rule(add: &str, rule: &str, permissions: &serde_json::Value) {
     let state = AppState::new(store_with_rules());
     state.settings_section.set(Section::Permissions as usize);
     state.refresh_settings();
     let (mut app, state) = settings(state);
 
-    let add = bounds(&app, "Add rule");
+    let add = bounds(&app, add);
     click(&mut app, add);
     let field = app
         .semantics_nodes()
@@ -562,7 +581,7 @@ fn adding_a_rule_rebuilds_the_table_without_reopening_the_page() {
         .expect("the rule field opens");
     click(&mut app, field.bounds);
     app.handle_event(InputEvent::ImeCommit {
-        text: "shell".to_owned(),
+        text: rule.to_owned(),
     });
     app.handle_event(InputEvent::Key(KeyEvent {
         key: Key::Enter,
@@ -583,7 +602,7 @@ fn adding_a_rule_rebuilds_the_table_without_reopening_the_page() {
         .unwrap_or_else(|| panic!("no config write: {pending:?}"));
     state.store.borrow_mut().absorb(Frame::Success {
         id: write_id,
-        result: json!({"permissions": {"tools": {"shell": {"default": "ask"}}}}),
+        result: json!({"permissions": permissions}),
     });
     state.refresh_settings();
     settle(&mut app);
@@ -594,7 +613,7 @@ fn adding_a_rule_rebuilds_the_table_without_reopening_the_page() {
         .filter_map(|node| node.label.clone().or(node.value.clone()))
         .collect();
     assert!(
-        labels.iter().any(|text| text == "shell"),
+        labels.iter().any(|text| text == rule),
         "the new rule is invisible until the page is reopened: {labels:?}"
     );
 }

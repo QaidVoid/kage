@@ -9,6 +9,7 @@
 //! method and updates the signals the page reads, so no borrow survives a
 //! frame.
 
+use kage_core::permissions::{PermissionAction, RuleSet};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -4464,7 +4465,8 @@ impl McpPanel {
 /// Permissions: the session's mode cards and the rules in the config
 /// snapshot, edited in place.
 ///
-/// A rule's default is one of three chips, each glob is a chip that removes
+/// The rules for commands, files and sites come first, each with one action.
+/// A tool rule's default is one of three chips, each glob is a chip that removes
 /// itself when pressed, a `+ glob` chip opens a field that adds one, and the
 /// whole rule can be removed. Every write goes through `_kage/config/set`.
 fn permissions(
@@ -4613,6 +4615,9 @@ fn permissions(
     let table_store = Rc::clone(store);
     let table_rules = rules.clone();
     let table_adding = adding.clone();
+    for set in RuleSet::ALL {
+        content = content.child(rule_set_group(store, rules, set));
+    }
     content
         .child(settings_action_group("Tool rules", "Add rule", add_button))
         .child(rebuild_on(table_key, move || {
@@ -4627,9 +4632,215 @@ fn permissions(
             )
         }))
         .child(note(
-            "Rules are saved to kage.config.stav under permissions and apply to sessions opened after. Deny beats allow, and the mode decides what no rule matches.",
+            "Rules are saved to kage.config.stav under permissions and apply to sessions opened after. Deny beats ask, ask beats allow, and the mode decides what no rule matches.",
         ))
         .into_any()
+}
+
+/// The rules of one kind that the config snapshot holds.
+fn rules_of(store: &Rc<StoreCell>, set: RuleSet) -> Vec<(String, String)> {
+    let store = store.borrow();
+    let rules = store
+        .config()
+        .and_then(|config| config.get("permissions")?.get(set.key())?.as_object());
+    rules
+        .into_iter()
+        .flatten()
+        .map(|(rule, action)| {
+            let action = action.as_str().unwrap_or_default();
+            (rule.clone(), action.to_owned())
+        })
+        .collect()
+}
+
+/// The rules for commands, files or sites: one row each with its action, and
+/// a field that adds one. `refreshed` changes with the config snapshot.
+fn rule_set_group(
+    store: &Rc<StoreCell>,
+    refreshed: &RwSignal<Vec<ToolRuleRow>>,
+    set: RuleSet,
+) -> AnyElement {
+    let (title, add, example) = match set {
+        RuleSet::Commands => (
+            "Commands",
+            "Add command",
+            "The first words, such as cargo test",
+        ),
+        RuleSet::Edit => (
+            "Changing files",
+            "Add file to change",
+            "A file or folder, such as docs",
+        ),
+        RuleSet::Read => (
+            "Reading files",
+            "Add file to read",
+            "A file or folder, such as secrets",
+        ),
+        RuleSet::Hosts => ("Websites", "Add website", "A site, such as docs.rs"),
+    };
+    let adding = RwSignal::new(false);
+    let text = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let submit: Rc<dyn Fn()> = Rc::new({
+        let (store, adding, text, error) = (
+            Rc::clone(store),
+            adding.clone(),
+            text.clone(),
+            error.clone(),
+        );
+        move || {
+            let rule = text.get().trim().to_owned();
+            if let Err(why) = set.check(&rule, PermissionAction::Ask) {
+                error.set(Some(why));
+                return;
+            }
+            store.borrow_mut().config_set(
+                &["permissions", set.key(), &rule],
+                Some(serde_json::json!("ask")),
+            );
+            adding.set(false);
+        }
+    });
+    let open = {
+        let (adding, text, error) = (adding.clone(), text.clone(), error.clone());
+        move || {
+            text.set(String::new());
+            error.set(None);
+            adding.set(true);
+        }
+    };
+    let field = {
+        let adding = adding.clone();
+        move || {
+            let (submit, adding) = (Rc::clone(&submit), adding.clone());
+            let (shown, reason) = (error.clone(), error.clone());
+            column()
+                .gap(Size {
+                    width: 0.0,
+                    height: 4.0,
+                })
+                .child(
+                    text_input(text.clone())
+                        .placeholder(example)
+                        .width(px(300.0))
+                        .autofocus()
+                        .on_key_first(move |event| match event.key {
+                            Key::Enter if event.pressed => {
+                                submit();
+                                Handled::Yes
+                            }
+                            Key::Escape if event.pressed => {
+                                adding.set(false);
+                                Handled::Yes
+                            }
+                            _ => Handled::No,
+                        }),
+                )
+                .child(show(
+                    move || shown.get().is_some(),
+                    move || {
+                        label(reason.get().unwrap_or_default())
+                            .font_size(12.0)
+                            .text_color(KAGE_DANGER)
+                    },
+                ))
+                .into_any()
+        }
+    };
+    let key = {
+        let (store, refreshed) = (Rc::clone(store), refreshed.clone());
+        move || {
+            refreshed.with(|_| ());
+            format!("{:?}", rules_of(&store, set))
+        }
+    };
+    let rows_store = Rc::clone(store);
+    settings_action_group(title, add, open)
+        .child(show(move || adding.get(), field))
+        .child(rebuild_on(key, move || {
+            let rules = rules_of(&rows_store, set);
+            if rules.is_empty() {
+                return column().into_any();
+            }
+            let mut table = settings_box();
+            for (rule, action) in rules {
+                let name = mono_text(rule.clone(), 12.0)
+                    .text_color(KAGE_INK)
+                    .max_lines(Some(1));
+                let table_name = set.key();
+                table = table.child(
+                    rule_frame()
+                        .child(
+                            column()
+                                .basis(px(160.0))
+                                .grow(1.0)
+                                .min_width(px(0.0))
+                                .child(name),
+                        )
+                        .child(action_chips(&rows_store, table_name, &rule, &action))
+                        .child(remove_rule_button(&rows_store, table_name, &rule)),
+                );
+            }
+            table.into_any()
+        }))
+        .into_any()
+}
+
+/// One row of a rule table, under a hairline.
+fn rule_frame() -> Element<Panel> {
+    row()
+        .width(pct(100.0))
+        .padding_xy(Size {
+            width: 16.0,
+            height: 8.0,
+        })
+        .gap(Size {
+            width: 12.0,
+            height: 0.0,
+        })
+        .align_items(Align::Center)
+        .border_edges(Edges {
+            top: 1.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .border_color(KAGE_SUBTLE)
+}
+
+/// The chips that set `permissions.<table>.<rule>`, which is `action` now.
+fn action_chips(
+    store: &Rc<StoreCell>,
+    table: &'static str,
+    rule: &str,
+    action: &str,
+) -> Element<Panel> {
+    let mut chips = row().gap(Size {
+        width: 2.0,
+        height: 0.0,
+    });
+    for choice in super::settings_data::RULE_ACTIONS {
+        let store = Rc::clone(store);
+        let rule = rule.to_owned();
+        chips = chips.child(action_chip(choice, action == choice, move || {
+            store.borrow_mut().config_set(
+                &["permissions", table, &rule],
+                Some(serde_json::json!(choice)),
+            );
+        }));
+    }
+    chips
+}
+
+/// The button that removes `permissions.<table>.<rule>`.
+fn remove_rule_button(store: &Rc<StoreCell>, table: &'static str, rule: &str) -> Element<Panel> {
+    let store = Rc::clone(store);
+    let rule = rule.to_owned();
+    trash_button(move || {
+        store
+            .borrow_mut()
+            .config_set(&["permissions", table, &rule], None);
+    })
 }
 
 /// The rule table: the field that names a new rule while it shows, the
@@ -4674,7 +4885,7 @@ fn rules_table(
             table = table.child(rule_row(store, rule));
         }
         for (server, action) in entries {
-            table = table.child(server_rule_row(store, server, action));
+            table = table.child(server_rule_row(store, &server, &action));
         }
     }
     table.into_any()
@@ -4931,7 +5142,7 @@ fn rule_row(store: &Rc<StoreCell>, rule: ToolRuleRow) -> AnyElement {
         let store = Rc::clone(store);
         let tool = tool.clone();
         let rule_now = rule.clone();
-        let on = current == action || (current.is_empty() && action == "allow");
+        let on = current == action;
         defaults = defaults.child(action_chip(action, on, move || {
             let mut next = rule_now.clone();
             action.clone_into(&mut next.default);
@@ -4978,28 +5189,15 @@ fn rule_row(store: &Rc<StoreCell>, rule: ToolRuleRow) -> AnyElement {
                 .into_any()
         }
     };
-    let allow = rule_glob_column(store, &rule, &tool, &add_glob, glob_field.clone(), false);
+    let allow = if RuleSet::of_tool(&tool).is_some() {
+        row()
+    } else {
+        rule_glob_column(store, &rule, &tool, &add_glob, glob_field.clone(), false)
+    };
     let deny = rule_glob_column(store, &rule, &tool, &add_glob, glob_field, true);
     let remove_store = Rc::clone(store);
     let remove_tool = tool.clone();
-    row()
-        .width(pct(100.0))
-        .padding_xy(Size {
-            width: 16.0,
-            height: 8.0,
-        })
-        .gap(Size {
-            width: 12.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .border_edges(Edges {
-            top: 1.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        })
-        .border_color(KAGE_SUBTLE)
+    rule_frame()
         .child(
             column().width(px(MODE_TOOL_W)).shrink(0.0).child(
                 mono_text(tool, 12.0)
@@ -5115,47 +5313,13 @@ fn rule_glob_column(
 
 /// One MCP server's fallback rule row: its default chips and a remove
 /// button, in the table the tool rules use.
-fn server_rule_row(store: &Rc<StoreCell>, server: String, action: String) -> AnyElement {
+fn server_rule_row(store: &Rc<StoreCell>, server: &str, action: &str) -> AnyElement {
     let label_text = if server == "*" {
         "every MCP server".to_owned()
     } else {
         format!("mcp: {server}")
     };
-    let mut defaults = row().gap(Size {
-        width: 2.0,
-        height: 0.0,
-    });
-    for choice in super::settings_data::RULE_ACTIONS {
-        let store = Rc::clone(store);
-        let server = server.clone();
-        let on = action == choice;
-        defaults = defaults.child(action_chip(choice, on, move || {
-            store.borrow_mut().config_set(
-                &["permissions", "mcp", &server],
-                Some(serde_json::json!(choice)),
-            );
-        }));
-    }
-    let remove_store = Rc::clone(store);
-    let remove_server = server.clone();
-    row()
-        .width(pct(100.0))
-        .padding_xy(Size {
-            width: 16.0,
-            height: 8.0,
-        })
-        .gap(Size {
-            width: 12.0,
-            height: 0.0,
-        })
-        .align_items(Align::Center)
-        .border_edges(Edges {
-            top: 1.0,
-            right: 0.0,
-            bottom: 0.0,
-            left: 0.0,
-        })
-        .border_color(KAGE_SUBTLE)
+    rule_frame()
         .child(
             column().width(px(MODE_TOOL_W)).shrink(0.0).child(
                 mono_text(label_text, 12.0)
@@ -5167,15 +5331,11 @@ fn server_rule_row(store: &Rc<StoreCell>, server: String, action: String) -> Any
             column()
                 .width(px(MODE_DEFAULT_W))
                 .shrink(0.0)
-                .child(defaults),
+                .child(action_chips(store, "mcp", server, action)),
         )
         .child(column().basis(px(160.0)).grow(1.0).min_width(px(0.0)))
         .child(column().basis(px(160.0)).grow(1.0).min_width(px(0.0)))
-        .child(trash_button(move || {
-            remove_store
-                .borrow_mut()
-                .config_set(&["permissions", "mcp", &remove_server], None);
-        }))
+        .child(remove_rule_button(store, "mcp", server))
         .into_any()
 }
 

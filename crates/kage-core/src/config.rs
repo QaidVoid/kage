@@ -2578,7 +2578,7 @@ mod tests {
                 "kage.config.stav",
                 r#"
                 permissions.tools.shell.default = "ask"
-                permissions.tools.shell.allow = ["git *"]
+                permissions.commands."git status" = "allow"
                 permissions.tools.shell.deny = ["rm -rf *"]
                 "#,
             )?;

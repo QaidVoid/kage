@@ -297,7 +297,11 @@ fn answer_pending(store: &mut Store) {
                             "fetch": {"command": "uvx", "args": ["mcp-server-fetch"]},
                             "docs": {"url": "https://docs.example/sse"}
                         }},
-                        "permissions": {"tools": {
+                        "permissions": {
+                            "commands": {"cargo test": "allow", "git push": "ask", "rm -rf": "deny"},
+                            "edit": {"~/notes": "allow"},
+                            "hosts": {"docs.rs": "allow"},
+                            "tools": {
                             "runs": {"default": "ask", "allow": ["kage:*"], "deny": ["rm -rf*"]}
                         }},
                         "plugins": {"dir": "~/.kage/plugins", "capabilities": {

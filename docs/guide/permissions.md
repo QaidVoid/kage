@@ -203,10 +203,17 @@ tool that runs commands. An `allow` pattern never does, so a
 stray `command` field cannot hide what a tool really acts on. The
 globs are the standard `globset` syntax (`*`, `?`, `[...]`).
 
-An `allow` pattern matches text without understanding it, so `cargo *` for
-`shell` also allows `cargo test; rm -rf dist`. Use the rules for commands,
-files and websites instead, and keep patterns for the tools of MCP servers
-and plugins.
+An `allow` pattern matches text without understanding it: `cargo *` would
+also let `cargo test; rm -rf dist` run. That is why `allow` is only for the
+tools of MCP servers and plugins, `agent` and the like. kage refuses it for
+the tools that have rules of their own:
+
+| Tool | Use instead of `allow` |
+|---|---|
+| `shell` | `permissions.commands` |
+| `write`, `edit` | `permissions.edit` |
+| `read`, `grep`, `find`, `ls` | `permissions.read` |
+| `web_fetch` | `permissions.hosts` |
 
 An entry with only a `deny` list leaves every other call to the mode, so
 you can block a few dangerous calls even in Bypass Permissions:
@@ -464,5 +471,6 @@ goes back to the mode it was in before.
 Broken configuration refuses to start: empty tool or server names,
 empty patterns, patterns that do not compile, a command rule that is not
 plain words or allows a program such as `sh`, a path with `..`, a site
-written as an address, or an unknown
+written as an address, `allow` patterns for a tool with rules of its own,
+or an unknown
 `permissions.mode` print an error and exit 1.

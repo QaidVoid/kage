@@ -220,7 +220,7 @@ fn config_non_default_values_roundtrip() {
     config.loop_settings.compaction_reserve_tokens = 8_192;
     config.loop_settings.max_provider_retries = 9;
     config.permissions.tools.insert(
-        "shell".to_owned(),
+        "lookup".to_owned(),
         kage_core::permissions::ToolPermissionRules {
             default: Some(kage_core::permissions::PermissionAction::Ask),
             allow: vec!["git *".to_owned()],

@@ -368,6 +368,11 @@ impl App {
                 let _ = self.send_request(RunRequest::CloneSession);
                 None
             }
+            "sessions" => {
+                self.session_scope_all = false;
+                self.open_session_picker(true);
+                None
+            }
             "new" => {
                 self.open_session(RunRequest::NewSession);
                 None

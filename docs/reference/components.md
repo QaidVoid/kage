@@ -177,6 +177,7 @@ tool:mcp_resource = ToolToggle { enabled = true, description = none }
 | `command:ivy` | `Command` | pick a file and insert its path into the prompt |  |  |
 | `command:usage` | `Command` | show session token usage and context window |  |  |
 | `command:new` | `Command` | start a fresh empty session, keeping the current model |  |  |
+| `command:sessions` | `Command` | pick an earlier session to resume |  |  |
 | `command:compact` | `Command` | summarize older history into a single message |  |  |
 | `command:undo` | `Command` | drop the last exchange and put its prompt back in the editor | `host:persistence` |  |
 | `command:rewind` | `Command` | go back to before an earlier prompt: the conversation, the files, or both | `host:persistence` |  |
@@ -222,6 +223,7 @@ command:model = Command {
 command:ivy = Command { aliases = [], args = [], subcommands = [] }
 command:usage = Command { aliases = [], args = [], subcommands = [] }
 command:new = Command { aliases = [], args = [], subcommands = [] }
+command:sessions = Command { aliases = ["session", "resume"], args = [], subcommands = [] }
 command:compact = Command { aliases = [], args = [], subcommands = [] }
 command:undo = Command { aliases = [], args = [], subcommands = [] }
 command:rewind = Command { aliases = [], args = [], subcommands = [] }

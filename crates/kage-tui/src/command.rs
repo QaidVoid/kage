@@ -346,6 +346,14 @@ pub static BUILTIN_COMMANDS: &[CommandSpec] = &[
         subcommands: &[],
     },
     CommandSpec {
+        name: "sessions",
+        aliases: &["session", "resume"],
+        description: "pick an earlier session to resume",
+        category: CommandCategory::Both,
+        args: &[],
+        subcommands: &[],
+    },
+    CommandSpec {
         name: "compact",
         aliases: &[],
         description: "summarize older history into a single message",
@@ -872,7 +880,7 @@ mod tests {
 
     #[test]
     fn builtin_registry_has_expected_command_count() {
-        assert_eq!(BUILTIN_COMMANDS.len(), 37);
+        assert_eq!(BUILTIN_COMMANDS.len(), 38);
     }
 
     #[test]

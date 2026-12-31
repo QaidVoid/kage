@@ -752,6 +752,12 @@ struct Components {
     }
     ## start a fresh empty session, keeping the current model
     command_new: Command as "command:new" = Command { aliases = [], args = [], subcommands = [] }
+    ## pick an earlier session to resume
+    command_sessions: Command as "command:sessions" = Command {
+        aliases = ["session", "resume"]
+        args = []
+        subcommands = []
+    }
     ## summarize older history into a single message
     command_compact: Command as "command:compact" = Command {
         aliases = []

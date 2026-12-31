@@ -459,7 +459,7 @@ fn complete_empty_input_lists_every_command() {
     let c = complete(&registry(), "", 0, &r);
     let names: Vec<&str> = c.items.iter().map(|i| i.value.as_str()).collect();
     assert!(names.contains(&"quit"));
-    assert!(names.contains(&"q"));
+    assert!(!names.contains(&"q"), "a command takes one row");
     assert!(names.contains(&"model"));
     assert_eq!(c.anchor, 0);
 }
@@ -476,12 +476,11 @@ fn complete_partial_command_filters_by_prefix() {
 }
 
 #[test]
-fn complete_alias_matches_independently() {
+fn an_alias_is_offered_when_it_is_what_was_typed() {
     let r = TestResolver;
     let c = complete(&registry(), "q", 1, &r);
     let names: Vec<&str> = c.items.iter().map(|i| i.value.as_str()).collect();
-    assert!(names.contains(&"quit"));
-    assert!(names.contains(&"q"));
+    assert_eq!(names, ["q"]);
 }
 
 #[test]

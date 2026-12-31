@@ -504,15 +504,13 @@ pub fn complete(
     if arg_position == 0 {
         let mut items = Vec::new();
         for spec in registry {
-            for name in spec.names() {
-                if name.starts_with(&prefix) {
-                    items.push(Completion {
-                        value: name.to_owned(),
-                        hint: spec_hint(spec),
-                        description: Some(spec.description.to_owned()),
-                        replace_range: replace_range.clone(),
-                    });
-                }
+            if let Some(name) = typed_name(spec, &prefix) {
+                items.push(Completion {
+                    value: name.to_owned(),
+                    hint: spec_hint(spec),
+                    description: Some(spec.description.to_owned()),
+                    replace_range: replace_range.clone(),
+                });
             }
         }
         return Completions { items, anchor };
@@ -553,10 +551,7 @@ pub fn complete(
     // command can offer both a default arg and named subcommands.
     if local_arg_idx == 0 {
         for sub in spec.subcommands {
-            for name in sub.names() {
-                if !name.starts_with(&prefix) {
-                    continue;
-                }
+            if let Some(name) = typed_name(sub, &prefix) {
                 items.push(Completion {
                     value: name.to_owned(),
                     hint: spec_hint(sub),
@@ -595,6 +590,15 @@ pub fn complete(
     }
 
     Completions { items, anchor }
+}
+
+/// The one name of `spec` to complete `prefix` with, so that a command
+/// takes one row: the one typed in full, else its main name, else the
+/// first alias that fits.
+fn typed_name(spec: &CommandSpec, prefix: &str) -> Option<&'static str> {
+    spec.names()
+        .find(|name| *name == prefix)
+        .or_else(|| spec.names().find(|name| name.starts_with(prefix)))
 }
 
 /// The argument hint a completion row shows after `spec`'s name, if

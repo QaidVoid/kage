@@ -565,6 +565,35 @@ pub const ENGINE_OPTION_GROUPS: [(&str, &[(&str, &str)]); 3] = [
     ),
 ];
 
+/// The option names that only the terminal UI acts on.
+const TERMINAL_OPTIONS: [&str; 11] = [
+    "theme",
+    "theme_dark",
+    "theme_light",
+    "mouse",
+    "editor",
+    "input_min_lines",
+    "input_max_lines",
+    "transcript_on_exit",
+    "toast_position",
+    "leader",
+    "timeoutlen",
+];
+
+/// Whether the Agent & Sessions page can change `option` but no group
+/// names it, as with one of a newer engine. The page lists it under a
+/// heading of its own.
+#[must_use]
+pub fn is_unlisted_option(option: &OptionRow) -> bool {
+    let mut listed = ENGINE_OPTION_GROUPS.iter().flat_map(|(_, rows)| *rows);
+    let has_control = !option.choices.is_empty()
+        || option.value.parse::<bool>().is_ok()
+        || option.value.trim().parse::<f64>().is_ok();
+    has_control
+        && !TERMINAL_OPTIONS.contains(&option.name.as_str())
+        && !listed.any(|(name, _)| *name == option.name)
+}
+
 /// The label of the engine option named `name`: its entry in
 /// [`ENGINE_OPTION_GROUPS`], or the name in sentence case for an option
 /// the page does not list.
@@ -1910,6 +1939,12 @@ fn agents(
                         .cloned()
                 };
                 let mut page = column();
+                let mut other = settings_box();
+                let mut has_other = false;
+                for option in list.iter().filter(|option| is_unlisted_option(option)) {
+                    has_other = true;
+                    other = other.child(option_row(&rows_store, option.clone()));
+                }
                 for (title, names) in ENGINE_OPTION_GROUPS {
                     let mut rows = settings_box();
                     let mut found = false;
@@ -1922,6 +1957,9 @@ fn agents(
                     if found {
                         page = page.child(settings_group(title, rows));
                     }
+                }
+                if has_other {
+                    page = page.child(settings_group("Other", other));
                 }
                 page.child(
                     note(

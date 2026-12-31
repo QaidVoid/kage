@@ -6,13 +6,14 @@
 use kage_desktop::prefs::Prefs;
 use kage_desktop::theme::ThemeChoice;
 use kage_desktop::ui::brand::icon_path;
+use kage_desktop::ui::bridge::OptionRow;
 use kage_desktop::ui::settings::{
     ENGINE_OPTION_GROUPS, GENERAL_TOGGLES, KEY_CAP_RADIUS, LAMP_DOT_SIZE, MODE_CARD_WIDTH,
     SHORTCUTS, SUBGROUP_TEXT_SIZE, SYSTEM_THEME_CHOICES, SYSTEM_THEME_NAMES, Section,
-    THEME_SWATCHES, choice_label, option_label, registry_filter_matches, set_toggle_value,
-    stepper_display, stepper_edit_text, stepper_is_fraction, stepper_json, stepper_parse,
-    stepper_step, theme_choice, theme_choice_for_name, theme_choices, theme_index, theme_names,
-    toggle_description, toggle_value,
+    THEME_SWATCHES, choice_label, is_unlisted_option, option_label, registry_filter_matches,
+    set_toggle_value, stepper_display, stepper_edit_text, stepper_is_fraction, stepper_json,
+    stepper_parse, stepper_step, theme_choice, theme_choice_for_name, theme_choices, theme_index,
+    theme_names, toggle_description, toggle_value,
 };
 use kage_desktop::ui::topbar::{
     RenameOutcome, SESSION_MENU_ACTIONS, action_icon, action_label, rename_key,
@@ -383,6 +384,26 @@ fn no_engine_option_is_listed_twice() {
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(unique.len(), names.len(), "option wire names are unique");
+}
+
+#[test]
+fn an_option_of_a_newer_engine_is_listed_when_the_page_can_change_it() {
+    let unlisted = |name: &str, value: &str| {
+        is_unlisted_option(&OptionRow {
+            name: name.to_owned(),
+            label: option_label(name),
+            doc: String::new(),
+            value: value.to_owned(),
+            choices: Vec::new(),
+            min: None,
+            max: None,
+            configured: false,
+        })
+    };
+    assert!(unlisted("brand_new_option", "true"));
+    assert!(!unlisted("brand_new_option", "free text"));
+    assert!(!unlisted("checkpoints", "true"), "has a group");
+    assert!(!unlisted("mouse", "true"), "is for the terminal");
 }
 
 #[test]

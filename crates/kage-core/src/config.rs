@@ -291,6 +291,7 @@ impl Config {
         self.tools.validate()?;
         self.trust.validate()?;
         self.host.validate()?;
+        self.sessions.validate()?;
         if !(0.0..=1.0).contains(&self.loop_settings.compaction_threshold) {
             return Err(config_error(format!(
                 "loop compaction_threshold must be from 0.0 to 1.0, got {}",
@@ -1207,7 +1208,7 @@ impl TrustPart {
 
 /// How recorded sessions are filed under the sessions directory
 /// (`sessions`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionsConfig {
     /// What each session's project directory is named for.
@@ -1215,13 +1216,24 @@ pub struct SessionsConfig {
     /// Whether the files each turn changes are kept, so `/restore` can
     /// put them back.
     pub checkpoints: bool,
+    /// What the model is told when it is asked to title a session,
+    /// instead of the built-in instructions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_instructions: Option<String>,
+    /// The most characters a generated title keeps.
+    pub title_max_chars: usize,
 }
+
+/// The lengths `sessions.title_max_chars` may be.
+pub const TITLE_MAX_CHARS: std::ops::RangeInclusive<usize> = 10..=200;
 
 impl Default for SessionsConfig {
     fn default() -> Self {
         Self {
             group: SessionGrouping::default(),
             checkpoints: true,
+            title_instructions: None,
+            title_max_chars: 60,
         }
     }
 }
@@ -1231,6 +1243,29 @@ impl SessionsConfig {
     #[must_use]
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Refuses a title length outside [`TITLE_MAX_CHARS`] and blank
+    /// title instructions.
+    ///
+    /// # Errors
+    ///
+    /// When either setting is out of its bounds.
+    pub fn validate(&self) -> Result<()> {
+        if !TITLE_MAX_CHARS.contains(&self.title_max_chars) {
+            return Err(config_error(format!(
+                "sessions.title_max_chars must be from {} to {}",
+                TITLE_MAX_CHARS.start(),
+                TITLE_MAX_CHARS.end()
+            )));
+        }
+        if matches!(&self.title_instructions, Some(text) if text.trim().is_empty()) {
+            return Err(config_error(
+                "sessions.title_instructions must not be blank; leave it out for the built-in text"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
     }
 }
 

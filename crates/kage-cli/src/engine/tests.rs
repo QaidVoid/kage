@@ -209,7 +209,7 @@ impl Harness {
             loop_cfg: LoopConfig::default(),
             mcp: None,
             interactive: true,
-            title: false,
+            title: None,
             has_title: false,
             agents: None,
             shell: None,
@@ -1525,7 +1525,7 @@ fn clone_and_resume_keep_the_title() {
     let (recorder, path) = recorder_in(dir.path(), id);
     h.engine.open(SessionSpec {
         recorder: Some(recorder),
-        title: true,
+        title: Some(crate::title::Style::default()),
         ..h.spec(id)
     });
     prompt(&h.engine, id, "hi", Delivery::Steer);
@@ -2548,7 +2548,7 @@ fn first_exchange_records_a_title() {
         loop_cfg: LoopConfig::default(),
         mcp: None,
         interactive: true,
-        title: true,
+        title: Some(crate::title::Style::default()),
         has_title: false,
         agents: None,
         shell: None,
@@ -2594,7 +2594,7 @@ fn a_resumed_session_without_a_title_generates_one_on_the_next_run() {
         id,
         recorder: Some(recorder),
         cx,
-        title: true,
+        title: Some(crate::title::Style::default()),
         has_title: false,
         ..h.spec(id)
     });
@@ -2639,7 +2639,7 @@ fn a_resumed_session_with_a_recorded_title_does_not_generate_another() {
         id,
         recorder: Some(recorder),
         cx,
-        title: true,
+        title: Some(crate::title::Style::default()),
         has_title: true,
         ..h.spec(id)
     });
@@ -2668,7 +2668,7 @@ fn a_headless_run_records_its_title_before_the_run_ends() {
         id,
         recorder: Some(recorder),
         interactive: false,
-        title: true,
+        title: Some(crate::title::Style::default()),
         has_title: false,
         ..h.spec(id)
     });
@@ -2697,7 +2697,7 @@ fn the_title_call_carries_the_sessions_workdir_and_env() {
     let h = harness(mock.clone());
     let id = SessionId::new();
     let mut spec = h.spec(id);
-    spec.title = true;
+    spec.title = Some(crate::title::Style::default());
     let workdir = std::env::temp_dir().join("kage-title-cwd");
     spec.cx.workdir = workdir.clone();
     spec.cx.env = Environment::captured(vec![("CLIENT".into(), "editor".into())]);
@@ -2761,7 +2761,7 @@ fn a_named_session_keeps_its_name_over_a_generated_title() {
     let (recorder, path) = recorder_in(dir.path(), id);
     h.engine.open(SessionSpec {
         recorder: Some(recorder),
-        title: true,
+        title: Some(crate::title::Style::default()),
         ..h.spec(id)
     });
     h.engine.send(Command::to(
@@ -2802,7 +2802,7 @@ fn a_title_that_arrives_while_a_run_is_active_is_recorded_when_it_ends() {
     let (recorder, path) = recorder_in(dir.path(), id);
     h.engine.open(SessionSpec {
         recorder: Some(recorder),
-        title: true,
+        title: Some(crate::title::Style::default()),
         ..h.spec(id)
     });
     prompt(&h.engine, id, "hi", Delivery::Queue);
@@ -2841,7 +2841,7 @@ fn plugin_turn_end_entries_land_in_the_session_file() {
         mcp: None,
         interactive: true,
         shell: None,
-        title: false,
+        title: None,
         has_title: false,
         agents: None,
     });

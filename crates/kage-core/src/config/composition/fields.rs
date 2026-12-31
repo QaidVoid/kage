@@ -239,7 +239,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         | ("keybindings", "leader")
         | ("agents", "model" | "thinking")
         | ("shell", "program")
-        | ("sessions", "group")
+        | ("sessions", "group" | "title_instructions")
         | ("host", "bind")
         | ("strings", _)
         | ("rule", "default")
@@ -271,6 +271,7 @@ fn allowed(kind: &str, key: &str, value: &Value) -> bool {
         )
         | ("host", "idle_timeout_secs" | "port")
         | ("models", "refresh_interval_hours")
+        | ("sessions", "title_max_chars")
         | ("server", "startup_timeout_secs")
         | ("model", "context" | "max_output")
         | ("media" | "speech", "timeout_secs") => integer(value),

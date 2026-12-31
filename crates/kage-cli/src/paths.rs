@@ -15,7 +15,7 @@ pub(crate) fn state_root() -> Result<PathBuf, String> {
 
 /// Where the files each turn changes are kept, unless `sessions` turns
 /// that off.
-pub(crate) fn checkpoints_dir(sessions: kage_core::config::SessionsConfig) -> Option<PathBuf> {
+pub(crate) fn checkpoints_dir(sessions: &kage_core::config::SessionsConfig) -> Option<PathBuf> {
     let root = sessions.checkpoints.then(state_root)?;
     Some(root.ok()?.join("checkpoints"))
 }

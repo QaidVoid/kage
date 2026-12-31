@@ -180,7 +180,12 @@ struct Host {
     port: Option<Int>
     bind: Option<Str>
 }
-struct Sessions { group: Option<Str>, checkpoints: Option<Bool> }
+struct Sessions {
+    group: Option<Str>
+    checkpoints: Option<Bool>
+    title_instructions: Option<Str>
+    title_max_chars: Option<Int>
+}
 struct Models {
     auto_refresh: Option<Bool>
     refresh_interval_hours: Option<Int>

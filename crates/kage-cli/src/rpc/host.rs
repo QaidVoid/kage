@@ -935,10 +935,10 @@ fn session_spec(
         plugins: session_plugins,
         mcp: Some(mcp),
         interactive: true,
-        title: true,
+        title: Some(crate::title::Style::of(&config.sessions)),
         has_title: false,
         agents: Some(agents),
-        checkpoints: crate::checkpoints_dir(config.sessions),
+        checkpoints: crate::checkpoints_dir(&config.sessions),
         shell: config.shell.program.clone(),
     };
     Ok((spec, runtime))
@@ -1146,7 +1146,7 @@ mod tests {
                     plugins: None,
                     mcp: None,
                     interactive: true,
-                    title: true,
+                    title: Some(crate::title::Style::default()),
                     has_title: false,
                     agents: None,
                     shell: None,

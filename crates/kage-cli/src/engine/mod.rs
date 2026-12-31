@@ -160,9 +160,9 @@ pub(crate) struct SessionSpec {
     pub shell: Option<String>,
     /// Where the files each turn changes are kept. `None` keeps none.
     pub checkpoints: Option<PathBuf>,
-    /// Generate and record a title for the session's first exchange,
-    /// until one is recorded.
-    pub title: bool,
+    /// How to title the session's first exchange, until a title is
+    /// recorded. `None` generates none.
+    pub title: Option<crate::title::Style>,
     /// The recording already carries a title entry, so generation would
     /// only duplicate it. A resumed session without one retries here.
     pub has_title: bool,
@@ -667,7 +667,7 @@ struct Session {
     shells: Vec<String>,
     /// Program shell commands run with (`shell.program`).
     shell: Option<String>,
-    title: bool,
+    title: Option<crate::title::Style>,
     title_pending: bool,
     /// Whether the latest check found the goal met; met is announced
     /// once, and a later check that finds it unmet reopens the goal.
@@ -872,10 +872,10 @@ impl Dispatcher {
                     Err(err) => self.error(session, format!("export: {err}")),
                 },
                 Input::Title { session, title } => {
-                    if self.sessions.get(&session).is_some_and(|s| s.title) {
-                        if let Some(s) = self.sessions.get_mut(&session) {
-                            s.title_pending = false;
-                        }
+                    if let Some(s) = self.sessions.get_mut(&session)
+                        && s.title.is_some()
+                    {
+                        s.title_pending = false;
                         self.record_title(session, title);
                     }
                 }
@@ -965,7 +965,7 @@ impl Dispatcher {
         let confine_paths = cx.confine_paths;
         let env = cx.env.clone();
         let model_instructions = Arc::clone(&cx.model_instructions);
-        let title_pending = title && !has_title;
+        let title_pending = title.is_some() && !has_title;
         let starting_mcp = mcp
             .as_ref()
             .is_some_and(|m| m.starting_names().next().is_some());
@@ -1135,7 +1135,7 @@ impl Dispatcher {
             }
             CommandKind::SetTitle { title } => {
                 let session = self.sessions.get_mut(&id).expect("session checked");
-                session.title = false;
+                session.title = None;
                 session.title_pending = false;
                 self.record_title(id, title);
             }
@@ -2240,6 +2240,9 @@ impl Dispatcher {
         let Ok(resolved) = self.registry.resolve(model) else {
             return;
         };
+        let Some(style) = self.sessions.get(&id).and_then(|s| s.title.clone()) else {
+            return;
+        };
         let user = user.to_string();
         let reply = reply.to_string();
         let workdir = workdir.to_path_buf();
@@ -2247,13 +2250,13 @@ impl Dispatcher {
         if self.sessions.get(&id).is_some_and(|s| !s.interactive) {
             let title = kage_plugin::Invocation::session(id).scope(|| {
                 crate::title::generate(
+                    &style,
                     resolved.provider.as_ref(),
                     &resolved.model,
                     &user,
                     &reply,
                     &workdir,
                     &env,
-                    &CancelFlag::new(),
                 )
             });
             self.record_title(id, title);
@@ -2265,13 +2268,13 @@ impl Dispatcher {
         thread::spawn(move || {
             let title = kage_plugin::Invocation::session(id).scope(|| {
                 crate::title::generate(
+                    &style,
                     provider.as_ref(),
                     &bare_model,
                     &user,
                     &reply,
                     &workdir,
                     &env,
-                    &CancelFlag::new(),
                 )
             });
             let _ = tx.send(Input::Title { session: id, title });

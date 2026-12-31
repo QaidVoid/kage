@@ -846,6 +846,11 @@ sessions = {
     # Whether the files each turn changes are kept, so /restore can put
     # them back. See the restore section of the commands guide.
     checkpoints = true
+    # What the model is told when it titles a session, and the most
+    # characters a title keeps, from 10 to 200. Leave the instructions
+    # out for the built-in ones, which ask for at most six words.
+    title_instructions = "Reply with only a title, in Nepali."
+    title_max_chars = 60
 }
 ```
 

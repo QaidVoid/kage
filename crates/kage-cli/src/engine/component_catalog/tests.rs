@@ -47,7 +47,7 @@ fn spec() -> SessionSpec {
         mcp: None,
         interactive: true,
         shell: None,
-        title: false,
+        title: None,
         has_title: false,
         agents: Some(agents(1)),
     }

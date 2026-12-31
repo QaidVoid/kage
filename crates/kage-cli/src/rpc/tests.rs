@@ -538,7 +538,7 @@ fn test_host_with_plugins(
                     plugins: plugins.clone(),
                     mcp,
                     interactive: true,
-                    title: true,
+                    title: Some(crate::title::Style::default()),
                     has_title: !titled,
                     shell: None,
                     agents: Some((*agents).clone()),
@@ -10098,7 +10098,7 @@ fn default_spec() -> SessionSpec {
         plugins: None,
         mcp: None,
         interactive: true,
-        title: true,
+        title: Some(crate::title::Style::default()),
         has_title: false,
         agents: Some(AgentSetup::from_options(
             AgentDefs::default(),

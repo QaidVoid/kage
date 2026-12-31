@@ -1344,7 +1344,7 @@ fn child_spec(
         loop_cfg: parent.loop_cfg,
         mcp: None,
         interactive: parent.interactive,
-        title: false,
+        title: None,
         has_title: false,
         agents: Some(setup.clone()),
         shell: parent.shell.clone(),

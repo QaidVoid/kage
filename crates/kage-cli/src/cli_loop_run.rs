@@ -129,10 +129,10 @@ pub(crate) fn execute_print_run(
         interactive: false,
         // A fresh run has no recorded title; `kage resume -p` passes
         // whether its replay already carries one.
-        title: true,
+        title: Some(crate::title::Style::of(&layered.sessions)),
         has_title,
         agents: Some(agents),
-        checkpoints: crate::checkpoints_dir(layered.sessions),
+        checkpoints: crate::checkpoints_dir(&layered.sessions),
         shell: layered.shell.program.clone(),
     });
     engine.send(Command::active(CommandKind::Prompt {

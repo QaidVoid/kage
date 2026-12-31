@@ -705,14 +705,15 @@ fn an_approval_sends_the_edited_command_or_the_edited_rules() {
     );
 }
 
-/// Presses `letter` with Ctrl in the focused field.
+/// Presses `letter` with Ctrl, or Cmd on macOS, in the focused field.
 fn chord(app: &mut App, letter: &str) {
     app.handle_event(InputEvent::Key(KeyEvent {
         key: Key::Character(letter.to_owned()),
         pressed: true,
         repeat: false,
         modifiers: Modifiers {
-            control: true,
+            control: !cfg!(target_os = "macos"),
+            meta: cfg!(target_os = "macos"),
             ..Modifiers::default()
         },
         text: None,

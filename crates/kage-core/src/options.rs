@@ -225,6 +225,13 @@ pub const OPTIONS: &[OptionDef] = &[
         live: true,
     },
     OptionDef {
+        name: "checkpoints",
+        path: "sessions.checkpoints",
+        kind: OptionKind::Bool { default: true },
+        doc: "Keep the files each turn changes, so /restore can put them back.",
+        live: false,
+    },
+    OptionDef {
         name: "agent_max_depth",
         path: "agents.max_depth",
         kind: OptionKind::Int {
@@ -700,6 +707,7 @@ fn config_value(name: &str, config: &Config) -> Option<OptionValue> {
         }
         "leader" => OptionValue::Str(config.keybindings.leader.clone()),
         "timeoutlen" => OptionValue::Int(i64::from(config.keybindings.timeoutlen)),
+        "checkpoints" => OptionValue::Bool(config.sessions.checkpoints),
         "agent_max_depth" => OptionValue::Int(i64::from(config.agents.max_depth)),
         "agent_max_running" => OptionValue::Int(i64::from(config.agents.max_running)),
         "swarm_max_items" => OptionValue::Int(i64::from(config.agents.swarm_max_items)),
@@ -787,6 +795,7 @@ mod tests {
         cfg.ui.theme_light = Some("kimi-light".to_owned());
         cfg.keybindings.leader = ",".to_owned();
         cfg.keybindings.timeoutlen = 300;
+        cfg.sessions.checkpoints = false;
         let value = serde_json::to_value(&cfg).unwrap();
         for def in OPTIONS {
             let found = def
@@ -835,6 +844,7 @@ mod tests {
             ("leader", "\"<Space>\"", OptionValue::Str("<Space>".into())),
             ("timeoutlen", "300", OptionValue::Int(300)),
             ("agent_max_depth", "0", OptionValue::Int(0)),
+            ("checkpoints", "false", OptionValue::Bool(false)),
             ("agent_max_running", "8", OptionValue::Int(8)),
             ("swarm_max_items", "64", OptionValue::Int(64)),
             ("swarm_timeout_ms", "60000", OptionValue::Int(60_000)),

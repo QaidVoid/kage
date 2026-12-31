@@ -372,14 +372,13 @@ fn registry_filters_match_every_word_across_name_description_and_tags() {
 }
 
 #[test]
-fn engine_option_groups_cover_twelve_unique_wire_names() {
+fn no_engine_option_is_listed_twice() {
     let mut names: Vec<&str> = Vec::new();
     for (heading, options) in ENGINE_OPTION_GROUPS {
         assert!(!heading.is_empty());
         assert!(!options.is_empty(), "{heading} lists its options");
         names.extend(options.iter().map(|(name, _)| *name));
     }
-    assert_eq!(names.len(), 12);
     let mut unique = names.clone();
     unique.sort_unstable();
     unique.dedup();

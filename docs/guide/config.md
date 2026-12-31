@@ -290,6 +290,7 @@ says when a change made in the dialog applies.
 | `compaction_reserve_tokens` | `loop.compaction_reserve_tokens` | 0 to 4,294,967,295 | `50000` | next session |
 | `max_provider_retries` | `loop.max_provider_retries` | 0 to 10 | `4` | next session |
 | `leader` | `keybindings.leader` | one key, such as `","` or `"<Space>"` | `"\\"` (backslash) | next start |
+| `checkpoints` | `sessions.checkpoints` | boolean | `true` | next session |
 | `timeoutlen` | `keybindings.timeoutlen` | 0 to 5000 milliseconds | `1000` | at once |
 
 The dialog also lists the `agents` keys, which apply at the next

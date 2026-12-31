@@ -542,6 +542,7 @@ pub const ENGINE_OPTION_GROUPS: [(&str, &[(&str, &str)]); 3] = [
             ("compaction_threshold", "Compact at"),
             ("compaction_reserve_tokens", "Compaction reserve"),
             ("max_provider_retries", "Provider retries"),
+            ("checkpoints", "Keep changed files for /restore"),
         ],
     ),
     (
@@ -1938,8 +1939,8 @@ fn agents(
         .into_any()
 }
 
-/// The control of one engine option: segments for a choice, a stepper for
-/// a number, and the raw value for anything else.
+/// The control of one engine option: segments for a choice, a switch for
+/// on or off, a stepper for a number, and the raw value for anything else.
 fn option_row(store: &Rc<StoreCell>, option: OptionRow) -> Element<Panel> {
     let name = option.name.clone();
     let control = if !option.choices.is_empty() {
@@ -1966,6 +1967,15 @@ fn option_row(store: &Rc<StoreCell>, option: OptionRow) -> Element<Panel> {
         } else {
             choice_segments(&choices, selected).into_any()
         }
+    } else if let Ok(on) = option.value.parse::<bool>() {
+        let value = RwSignal::new(on);
+        let store = Rc::clone(store);
+        commit(value.clone(), move |on| {
+            store
+                .borrow_mut()
+                .set_engine_option(&name, serde_json::Value::from(on));
+        });
+        toggle_switch(&option.label, value).into_any()
     } else if let Ok(number) = option.value.trim().parse::<f64>() {
         let value = RwSignal::new(number);
         let store = Rc::clone(store);

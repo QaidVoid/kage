@@ -49,6 +49,9 @@ const RELOAD_TRIES: u8 = 2;
 /// The name of a session with neither a title nor a prompt to name it by.
 const UNTITLED: &str = "untitled session";
 
+/// The `thinking` option's value that leaves the level to kage.
+const AUTO_THINKING: &str = "default";
+
 /// A directory read's answer: the providers it lists, or why it failed.
 pub type DirectoryRead = Result<Vec<kage_client::wire::DirectoryProvider>, String>;
 
@@ -273,6 +276,9 @@ pub struct Store {
     /// Only its session becomes active; a session that opens on its own
     /// leaves the welcome pane where it is.
     opening: Option<u64>,
+    /// The model and thinking level on screen when the user asked for the
+    /// session in `opening`, which it opens with.
+    opening_shown: Vec<(String, String)>,
     /// Whether the pending creation selected an external backend.
     opening_external: bool,
     /// A welcome prompt whose session failed to open, for the composer
@@ -446,6 +452,7 @@ impl Store {
             active: None,
             pending_prompt: None,
             opening: None,
+            opening_shown: Vec::new(),
             opening_external: false,
             returned_prompt: None,
             drafted: None,
@@ -1473,14 +1480,47 @@ impl Store {
         ));
     }
 
-    /// What the new session screen shows: the model and thinking level of
-    /// the last session, under everything picked for the next one.
-    fn shown_options(&self) -> Vec<(String, String)> {
-        let kept = ["model", "thinking"]
-            .into_iter()
-            .filter(|id| self.held_options.iter().all(|(held, _)| held != id))
-            .filter_map(|id| Some((id.to_owned(), self.composer_option(id)?.current_value)));
-        kept.chain(self.held_options.iter().cloned()).collect()
+    /// Sets the options a new session `id` opens with: `shown`, under
+    /// everything `held` for it. The model goes first, because it decides
+    /// which thinking levels there are.
+    fn open_with(&mut self, id: &str, shown: Vec<(String, String)>, held: Vec<(String, String)>) {
+        let mut options = shown;
+        options.retain(|(option, _)| held.iter().all(|(picked, _)| picked != option));
+        options.extend(held);
+        options.sort_by_key(|(option, _)| option != "model");
+        let mut model = None;
+        for (option, value) in options {
+            if self.accepts(id, &option, &value, model.as_deref()) {
+                self.client.set_config_option(id, &option, &value);
+                if option == "model" {
+                    model = Some(value);
+                }
+            }
+        }
+    }
+
+    /// Whether setting `option` of session `id` to `value` changes it to
+    /// something it offers. The session still lists the thinking levels of
+    /// its old model when it was just told to use `model`, so those come
+    /// from the model list.
+    fn accepts(&self, id: &str, option: &str, value: &str, model: Option<&str>) -> bool {
+        let Some(offer) = self
+            .state()
+            .session(id)
+            .and_then(|session| session.config_options.iter().find(|it| it.id == option))
+            .filter(|offer| offer.current_value != value)
+        else {
+            return false;
+        };
+        let listed = offer.options.is_empty() || offer.options.iter().any(|it| it.value == value);
+        let switched = model.filter(|_| option == "thinking").and_then(|model| {
+            let mut models = self.models()?.iter().flat_map(|provider| &provider.models);
+            models.find(|entry| entry.id == model)
+        });
+        match switched {
+            Some(entry) => value == AUTO_THINKING || entry.thinking.iter().any(|it| it == value),
+            None => listed,
+        }
     }
 
     /// Lands the answer to the user's `session/new`: the session it
@@ -1510,21 +1550,9 @@ impl Store {
                     .iter()
                     .find(|(option, _)| option == "mode")
                     .map(|(_, value)| value.clone());
-                let shown = self.shown_options();
-                self.held_options.clear();
-                for (option, value) in shown {
-                    let offered = self.state().session(&id).is_some_and(|session| {
-                        session.config_options.iter().any(|offer| {
-                            offer.id == option
-                                && offer.current_value != value
-                                && (offer.options.is_empty()
-                                    || offer.options.iter().any(|choice| choice.value == value))
-                        })
-                    });
-                    if offered {
-                        self.client.set_config_option(&id, &option, &value);
-                    }
-                }
+                let shown = std::mem::take(&mut self.opening_shown);
+                let held = std::mem::take(&mut self.held_options);
+                self.open_with(&id, shown, held);
                 if std::mem::take(&mut self.held_plan) {
                     let mode =
                         held_mode.or_else(|| self.state().session(&id).and_then(active_mode));
@@ -1669,6 +1697,10 @@ impl Store {
             self.opening = Some(self.client.new_session_with_external_agent(&dir, &[], name));
         } else {
             self.opening_external = false;
+            self.opening_shown = ["model", "thinking"]
+                .into_iter()
+                .filter_map(|id| Some((id.to_owned(), self.composer_option(id)?.current_value)))
+                .collect();
             self.opening = Some(self.client.new_session(&dir, &[], None));
         }
     }
@@ -5437,6 +5469,56 @@ mod tests {
         };
         assert!(open("s1", "a/two").is_empty());
         assert_eq!(open("s2", "a/one"), ["a/two"], "the last session's model");
+    }
+
+    #[test]
+    fn a_new_session_takes_what_was_shown_when_it_was_asked_for() {
+        let mut store = welcome_store();
+        let level = |model: &str, level: &str| serde_json::json!({"id": model, "name": model, "thinking": [level]});
+        store.models = serde_json::from_value(serde_json::json!([
+            {"id": "a", "name": "A", "models": [level("a/one", "low"), level("a/two", "xhigh")]},
+        ]))
+        .unwrap();
+        let ask = |store: &mut Store| {
+            store.show_welcome();
+            store.new_session();
+            requests(store.take_outgoing())
+                .into_iter()
+                .find(|(_, method, _)| method == "session/new")
+                .unwrap()
+                .0
+        };
+        let answer = |store: &mut Store, request, id: &str, model: &str, thinking: &str, level| {
+            store.absorb(Frame::Success {
+                id: request,
+                result: serde_json::json!({
+                    "sessionId": id,
+                    "configOptions": [
+                        {"id": "model", "name": "Model", "type": "select", "currentValue": model,
+                         "options": [{"value": "a/one", "name": "One"}, {"value": "a/two", "name": "Two"}]},
+                        {"id": "thinking", "name": "Thinking", "type": "select", "currentValue": thinking,
+                         "options": [{"value": "default", "name": "auto"}, {"value": level, "name": level}]},
+                    ],
+                }),
+            });
+            requests(store.take_outgoing())
+                .into_iter()
+                .filter(|(_, method, _)| method == "session/set_config_option")
+                .map(|(.., params)| params["value"].clone())
+                .collect::<Vec<_>>()
+        };
+        let request = ask(&mut store);
+        answer(&mut store, request, "s1", "a/one", "low", "low");
+        let request = ask(&mut store);
+        answer(&mut store, request, "s2", "a/two", "xhigh", "xhigh");
+
+        let request = ask(&mut store);
+        store.set_active("s2");
+        assert_eq!(
+            answer(&mut store, request, "s3", "a/two", "default", "xhigh"),
+            ["a/one", "low"],
+            "not the model of the session looked at meanwhile"
+        );
     }
 
     #[test]

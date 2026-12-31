@@ -50,9 +50,20 @@ impl ComposerDraft {
         self.text.set(TextDocument::from(draft.text));
     }
 
-    /// Shows `draft` above what the composer holds.
-    fn put_back(&self, draft: Draft) {
+    /// Shows `draft` above what the composer holds. Its pastes take
+    /// numbers the composer does not use.
+    fn put_back(&self, mut draft: Draft) {
         let below = self.get();
+        let used = below.pastes.iter().map(|paste| paste.id).max().unwrap_or(0);
+        draft
+            .pastes
+            .sort_by_key(|paste| std::cmp::Reverse(paste.id));
+        for paste in &mut draft.pastes {
+            let old = paste.placeholder();
+            paste.id += used;
+            draft.text = draft.text.replace(&old, &paste.placeholder());
+        }
+        draft.pastes.reverse();
         if below.text.trim().is_empty() {
             self.set(draft);
         } else {
@@ -202,4 +213,34 @@ fn action(name: &'static str, press: impl Fn() + 'static) -> Element<Panel> {
         .cursor(Cursor::Pointer)
         .on_press(press)
         .child(label(name).font_size(12.0).text_color(ColorToken::TEXT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prompt_put_back_keeps_its_pastes_apart_from_those_below() {
+        let held = |ids: &[u32], letter: &str| {
+            let pastes: Vec<_> = ids
+                .iter()
+                .map(|id| Paste::new(*id, letter.repeat(70_000)))
+                .collect();
+            let text: Vec<_> = pastes.iter().map(Paste::placeholder).collect();
+            Draft {
+                text: text.join(" "),
+                pastes,
+            }
+        };
+        let draft = ComposerDraft::new(RwSignal::new(TextDocument::from(String::new())));
+        draft.set(held(&[1], "b"));
+        draft.put_back(held(&[1, 2], "a"));
+        let ids: Vec<_> = draft.get().pastes.iter().map(|paste| paste.id).collect();
+        assert_eq!(ids, [2, 3, 1]);
+
+        draft.release(1, false);
+        let left = draft.get();
+        assert_eq!(left.text.matches("[paste #").count(), 2);
+        assert!(left.pastes.iter().all(|paste| paste.text.starts_with('a')));
+    }
 }

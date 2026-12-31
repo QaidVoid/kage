@@ -1422,9 +1422,9 @@ pub(super) fn workbench_body(
                 let id = state.store.borrow().active_id().map(str::to_owned);
                 if let Some(id) = id
                     && state.listing_asked.get().as_ref() != Some(&id)
-                    && state.store.borrow_mut().fs_list(".")
                 {
                     state.listing_asked.set(Some(id));
+                    state.store.borrow_mut().fs_list(".");
                 }
             }
             let store = state.store.borrow();

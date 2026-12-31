@@ -15,10 +15,9 @@ use std::rc::Rc;
 use kage_client::wire::{ToolCallContent, ToolCallStatus};
 use kage_client::{PermissionAsk, ToolCallItem};
 use kage_core::diff::{
-    EditDiff, WHOLE_LINES, group_digits, hunks_between, line_numbers, paired_words, pairs,
-    unified_hunks,
+    EditDiff, group_digits, hunks_between, line_numbers, paired_words, pairs, unified_hunks,
 };
-use kage_core::display::{DiffLine, Hunk, LineChange};
+use kage_core::display::{DiffLine, FileDiff, Hunk, LineChange};
 use serde_json::Value;
 use smudge::core::input::{Handled, Key, KeyEvent};
 use smudge::core::semantics::Role;
@@ -30,7 +29,7 @@ use smudge::widgets::{ListScroll, virtual_list_keyed_with_scroll};
 use super::display::{CHAR_WIDTH, is_escaped};
 use super::kage_palette::{
     KAGE_DEEP, KAGE_DIFF_ADD, KAGE_DIFF_ADD_BG, KAGE_DIFF_DEL, KAGE_DIFF_DEL_BG, KAGE_FAINT,
-    KAGE_INK, KAGE_LINE, KAGE_MUTED,
+    KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_MUTED,
 };
 use super::syntax::{Highlighter, Part};
 use super::theme::{DIFF_ADD_WORD_KAGE, DIFF_DEL_WORD_KAGE};
@@ -40,9 +39,68 @@ use super::tool_output::{DETAIL_LINE, DETAIL_PX, TAB_STOP, action, provide_detai
 /// other.
 pub const SPLIT_WIDTH: f32 = 900.0;
 /// Most bytes one line is drawn with. The rest is cut with a mark.
-const MAX_LINE: usize = 8 * 1024;
+pub(super) const MAX_LINE: usize = 8 * 1024;
 /// What stands for the unchanged lines between two regions.
 const GAP: &str = "...";
+
+/// A file of a [`Changes`].
+struct File {
+    path: String,
+    /// The words over its lines.
+    title: Option<String>,
+    /// Its regions in the hunks of the change.
+    hunks: Range<usize>,
+}
+
+/// What [`change_view`] draws: one change over one or more files.
+pub struct Changes {
+    diff: EditDiff,
+    files: Vec<File>,
+}
+
+impl Changes {
+    /// The change of the one file at `path`, without a title.
+    #[must_use]
+    pub fn of_file(diff: EditDiff, path: &str) -> Self {
+        let file = File {
+            path: path.to_owned(),
+            title: None,
+            hunks: 0..diff.hunks.len(),
+        };
+        Self {
+            diff,
+            files: vec![file],
+        }
+    }
+
+    /// The changes of several files, each under the words `title` gives it.
+    pub(super) fn of_files(files: &[FileDiff], title: impl Fn(&FileDiff) -> String) -> Self {
+        let mut hunks = Vec::new();
+        let files = files
+            .iter()
+            .map(|file| {
+                let first = hunks.len();
+                hunks.extend(file.hunks.iter().cloned());
+                File {
+                    path: file.path.clone(),
+                    title: Some(title(file)),
+                    hunks: first..hunks.len(),
+                }
+            })
+            .collect();
+        Self {
+            diff: EditDiff::from_hunks(hunks),
+            files,
+        }
+    }
+
+    fn name(&self) -> String {
+        match self.files.as_slice() {
+            [file] => format!("Changes to {}", file.path),
+            files => format!("Changes to {} files", files.len()),
+        }
+    }
+}
 
 /// The page a large diff is open at, with the id of the call it belongs to.
 pub type DiffPage = RwSignal<(String, usize)>;
@@ -173,18 +231,13 @@ fn patch(text: &str) -> Option<EditDiff> {
     hunks.map(EditDiff::from_hunks)
 }
 
-/// Draws `diff` of the file at `path`, at most `max_height` tall. It shows
+/// Draws `changes`, at most `max_height` tall. It shows
 /// both sides next to each other from [`SPLIT_WIDTH`] on. More than
-/// [`WHOLE_LINES`] lines open by pages, and `page` keeps the one the call
+/// [`WHOLE_LINES`](kage_core::diff::WHOLE_LINES) lines open by pages, and `page` keeps the one the call
 /// `id` is at. The keyboard scrolls the focused diff.
-pub fn change_view(
-    diff: EditDiff,
-    path: &str,
-    max_height: f32,
-    id: &str,
-    page: &DiffPage,
-) -> AnyElement {
-    let diff = Rc::new(diff);
+pub fn change_view(changes: Changes, max_height: f32, id: &str, page: &DiffPage) -> AnyElement {
+    let changes = Rc::new(changes);
+    let diff = &changes.diff;
     let mut body = column().width(pct(100.0)).background(KAGE_DEEP);
     if let Some(note) = &diff.note {
         body = body.child(
@@ -193,7 +246,7 @@ pub fn change_view(
                 .padding(px(DETAIL_PX)),
         );
     }
-    if diff.is_empty() {
+    if diff.is_empty() && changes.files.iter().all(|file| file.title.is_none()) {
         return body.into_any();
     }
     let at = {
@@ -202,13 +255,13 @@ pub fn change_view(
     };
     let wide = RwSignal::new(false);
     let list = {
-        let (diff, path, at, wide) = (Rc::clone(&diff), path.to_owned(), at.clone(), wide.clone());
+        let (changes, at, wide) = (Rc::clone(&changes), at.clone(), wide.clone());
         for_each(
             move || vec![(at(), wide.get())],
             |shown| *shown,
             move |(at, wide)| {
                 provide_detail_style();
-                page_view(&diff, diff.page(at), &path, wide, max_height)
+                page_view(&changes, changes.diff.page(at), wide, max_height)
             },
         )
         .width(pct(100.0))
@@ -220,23 +273,24 @@ pub fn change_view(
         }
     });
     if diff.pages() > 1 {
-        body = body.child(pager(&diff, at, id, page));
+        body = body.child(pager(&changes, at, id, page));
     }
     body.into_any()
 }
 
-/// The row under a diff above [`WHOLE_LINES`]: which lines show, and the
+/// The row under a diff with pages: which lines show, and the
 /// buttons that turn the page.
 fn pager(
-    diff: &Rc<EditDiff>,
+    changes: &Rc<Changes>,
     at: impl Fn() -> usize + Clone + 'static,
     id: &str,
     page: &DiffPage,
 ) -> Element<Panel> {
-    debug_assert!(diff.len() > WHOLE_LINES, "only a large diff has pages");
+    let last = changes.diff.pages() - 1;
     let shown = {
-        let (diff, at) = (Rc::clone(diff), at.clone());
+        let (changes, at) = (Rc::clone(changes), at.clone());
         move || {
+            let diff = &changes.diff;
             let lines = diff.page(at());
             format!(
                 "Lines {} to {} of {}",
@@ -247,7 +301,7 @@ fn pager(
         }
     };
     let turn = |forward: bool| {
-        let (page, id, at, last) = (page.clone(), id.to_owned(), at.clone(), diff.pages() - 1);
+        let (page, id, at) = (page.clone(), id.to_owned(), at.clone());
         move || {
             let now = at();
             let next = if forward {
@@ -283,6 +337,8 @@ fn pager(
 /// One row of the list.
 #[derive(Clone, Copy)]
 enum Row {
+    /// The title of a file.
+    File(usize),
     /// The unchanged lines left out between two regions.
     Gap,
     /// One line across the whole width.
@@ -295,28 +351,37 @@ enum Row {
     },
 }
 
-/// The lines `range` of `diff` in a list that grows with them up to
+/// The lines `range` of `changes` in a list that grows with them up to
 /// `max_height`.
 fn page_view(
-    diff: &Rc<EditDiff>,
+    changes: &Rc<Changes>,
     range: Range<usize>,
-    path: &str,
     wide: bool,
     max_height: f32,
 ) -> AnyElement {
     let mut regions = Vec::new();
     let mut rows = Vec::new();
     let mut first = 0;
-    for (index, hunk) in diff.hunks.iter().enumerate() {
-        let last = first + hunk.lines.len();
-        let start = range.start.max(first);
-        let end = range.end.min(last);
-        if start < end {
-            let lines = start - first..end - first;
+    let total = changes.diff.len();
+    for (at, file) in changes.files.iter().enumerate() {
+        let title = rows.len();
+        let here = range.contains(&first) || (first == range.end && first == total);
+        let mut titled = file.hunks.is_empty() && here;
+        for index in file.hunks.clone() {
+            let hunk = &changes.diff.hunks[index];
+            let last = first + hunk.lines.len();
+            let start = range.start.max(first);
+            let end = range.end.min(last);
+            first = last;
+            if start >= end {
+                continue;
+            }
+            let lines = start + hunk.lines.len() - last..end + hunk.lines.len() - last;
             let region = regions.len();
-            if region > 0 {
+            if titled {
                 rows.push(Row::Gap);
             }
+            titled = true;
             let has = |change| hunk.lines[lines.clone()].iter().any(|l| l.change == change);
             if wide && has(LineChange::Added) && has(LineChange::Removed) {
                 let sides = pairs(&hunk.lines, lines.clone());
@@ -328,9 +393,11 @@ fn page_view(
             } else {
                 rows.extend(lines.clone().map(|at| Row::Line { region, at }));
             }
-            regions.push(Region::new(index, hunk, lines, path));
+            regions.push(Region::new(index, hunk, lines, &file.path));
         }
-        first = last;
+        if titled && file.title.is_some() {
+            rows.insert(title, Row::File(at));
+        }
     }
     let highest = regions.iter().flat_map(|region| region.numbers.iter());
     let highest = highest.map(|(old, new)| *old.max(new)).max().unwrap_or(0);
@@ -340,27 +407,25 @@ fn page_view(
         0
     };
     let page = Page {
-        diff: Rc::clone(diff),
+        changes: Rc::clone(changes),
         regions,
         digits,
     };
-    let count = rows.len();
-    let keys: Rc<[usize]> = (0..count).collect();
+    let keys: Rc<[usize]> = (0..rows.len()).collect();
     let scroll = ListScroll::new();
     let list = virtual_list_keyed_with_scroll(
         move || Rc::clone(&keys),
         |index| *index,
         DETAIL_LINE,
-        move |&index| page.row(rows[index]).accessible_position(index),
+        move |&index| page.row(rows[index]),
         None,
         &scroll,
     );
     let extent = scroll.clone();
     list.width(pct(100.0))
         .height(move || px(extent.extent().clamp(DETAIL_LINE, max_height)))
-        .role(Role::List)
-        .accessible_label(format!("Changes to {path}"))
-        .accessible_set_size(count)
+        .role(Role::Group)
+        .accessible_label(changes.name())
         .on_key(move |event| scroll_key(&scroll, event))
         .into_any()
 }
@@ -444,7 +509,7 @@ impl Colors {
 
 /// Draws the rows of one page.
 struct Page {
-    diff: Rc<EditDiff>,
+    changes: Rc<Changes>,
     regions: Vec<Region>,
     /// Characters of a line number, or zero when no line has one.
     digits: usize,
@@ -454,14 +519,37 @@ impl Page {
     fn row(&self, row_at: Row) -> Element<Panel> {
         let line = row().width(pct(100.0)).min_height(px(DETAIL_LINE));
         match row_at {
-            Row::Gap => line
-                .accessible_label("Unchanged lines left out")
-                .role(Role::ListItem)
-                .child(self.gutter(GAP.to_owned(), KAGE_FAINT)),
+            Row::File(at) => {
+                let file = &self.changes.files[at];
+                let title = file.title.as_deref().unwrap_or(&file.path);
+                let words = spans(
+                    title,
+                    &[],
+                    std::slice::from_ref(&(0..title.len())),
+                    KAGE_DEEP,
+                );
+                let name: String = words.iter().map(|span| span.text.as_str()).collect();
+                line.padding_edges(Edges {
+                    top: 4.0,
+                    right: 8.0,
+                    bottom: 4.0,
+                    left: 8.0,
+                })
+                .child(
+                    rich_text(words)
+                        .role(Role::Heading)
+                        .accessible_label(name)
+                        .text_color(KAGE_INK_STRONG)
+                        .overflow_wrap_anywhere(true)
+                        .min_width(px(0.0))
+                        .grow(1.0),
+                )
+            }
+            Row::Gap => line.child(self.gutter(GAP.to_owned(), KAGE_FAINT)),
             Row::Line { region, at } => {
                 let region = &self.regions[region];
                 let added = self.line(region, at).change != LineChange::Removed;
-                line.role(Role::ListItem)
+                line.role(Role::Group)
                     .accessible_label(self.name(region, at, added))
                     .child(self.cell(region, Some(at), added).grow(1.0))
             }
@@ -472,7 +560,7 @@ impl Page {
                     .filter_map(|(at, added)| Some(self.name(region, at?, added)))
                     .collect();
                 let half = |at, added| self.cell(region, at, added).width(pct(50.0));
-                line.role(Role::ListItem)
+                line.role(Role::Group)
                     .accessible_label(names.join(", "))
                     .child(half(old, false))
                     .child(half(new, true).border_color(KAGE_LINE).border_edges(Edges {
@@ -486,7 +574,7 @@ impl Page {
     }
 
     fn line(&self, region: &Region, at: usize) -> &DiffLine {
-        &self.diff.hunks[region.hunk].lines[at]
+        &self.changes.diff.hunks[region.hunk].lines[at]
     }
 
     /// The number of the line `at` after the change, or before it.
@@ -548,7 +636,7 @@ impl Page {
         let space = if self.digits > 0 { " " } else { "" };
         let lead = format!("{number:>digits$}{space}{sign}", digits = self.digits);
         let mut colors = region.colors.borrow_mut();
-        let lines = &self.diff.hunks[region.hunk].lines[region.lines.clone()];
+        let lines = &self.changes.diff.hunks[region.hunk].lines[region.lines.clone()];
         let parts = colors.line(lines, at - region.lines.start);
         let words = region.words.get(&at).map_or(&[][..], Vec::as_slice);
         let text = rich_text(spans(&line.text, parts, words, word))

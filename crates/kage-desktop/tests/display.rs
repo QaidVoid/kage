@@ -471,18 +471,13 @@ fn diff_lines_have_a_name_a_number_and_a_fill_for_their_change() {
     for dark in [true, false] {
         let scene = Scene::new(&changes(), dark, WIDE);
         scene.named(Role::Heading, "old.rs -> new.rs");
-        let region = scene.text("@@ -4,3 +7,3 @@");
-        assert_eq!(region.label.as_deref(), Some("Changed region"));
-        assert_eq!(scene.of(Role::List)[0].set_size, Some(4));
-
-        for (at, name, words, fill) in [
-            (0, "Line 7", ["  7  ", "same"], "kage_deep"),
-            (1, "Removed line 5", ["  5 -", "gone"], "kage_diff_del_bg"),
-            (2, "Added line 8", ["  8 +", "fresh"], "kage_diff_add_bg"),
-            (3, "Line 9", ["  9  ", "after"], "kage_deep"),
+        for (name, words, fill) in [
+            ("Line 7", ["  7  ", "same"], "kage_deep"),
+            ("Removed line 5", ["  5 -", "gone"], "kage_diff_del_bg"),
+            ("Added line 8", ["  8 +", "fresh"], "kage_diff_add_bg"),
+            ("Line 9", ["  9  ", "after"], "kage_deep"),
         ] {
-            let line = scene.named(Role::ListItem, name);
-            assert_eq!(line.position, Some(at));
+            let line = scene.named(Role::Group, name);
             assert_eq!(scene.texts_in(&line), words);
             let middle = f32::midpoint(line.bounds.y0, line.bounds.y1);
             let painted = scene.pixel(line.bounds.x1 - 30.0, middle);
@@ -493,6 +488,30 @@ fn diff_lines_have_a_name_a_number_and_a_fill_for_their_change() {
             );
         }
     }
+}
+
+#[test]
+fn every_file_of_a_diff_has_its_title_even_without_changed_lines() {
+    let Body::Diff { files: one } = added("fresh") else {
+        unreachable!("the fixture is a diff");
+    };
+    let renamed = FileDiff {
+        path: "b.txt".to_owned(),
+        old_path: Some("a.txt".to_owned()),
+        hunks: Vec::new(),
+    };
+    let files = vec![renamed.clone(), one[0].clone(), renamed];
+    let scene = Scene::new(&bare("changed", Body::Diff { files }), true, WIDE);
+    assert_eq!(
+        scene.texts(),
+        [
+            "a.txt -> b.txt",
+            "new.txt",
+            "  1 +",
+            "fresh",
+            "a.txt -> b.txt"
+        ]
+    );
 }
 
 #[test]
@@ -945,7 +964,6 @@ fn a_long_entry_is_one_node_with_all_of_its_text() {
                 items: vec![item(&long, None)],
             },
         ),
-        (Role::ListItem, added(&long)),
         (
             Role::TreeItem,
             Body::Tree {

@@ -17,7 +17,7 @@ use smudge::prelude::*;
 use smudge::text::FontFamily;
 
 use super::bridge::{WorkbenchHandles, project_name_from};
-use super::edit_diff::{DiffPage, call_change, change_view};
+use super::edit_diff::{Changes, DiffPage, call_change, change_view};
 use super::kage_palette::*;
 use crate::store::Store;
 
@@ -753,7 +753,12 @@ fn diff_content(call: &ToolCallItem, page: &DiffPage) -> AnyElement {
     match call_change(call) {
         Some(change) => {
             let path = change_path(call);
-            change_view(change, &path, DIFF_MAX_H, &call.tool_call_id, page)
+            change_view(
+                Changes::of_file(change, &path),
+                DIFF_MAX_H,
+                &call.tool_call_id,
+                page,
+            )
         }
         None => label("No diff text reported.")
             .padding(px(14.0))

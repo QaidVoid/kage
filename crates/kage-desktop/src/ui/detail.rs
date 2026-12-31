@@ -29,7 +29,7 @@ use smudge::markdown::{MarkdownSource, markdown_blocks};
 use smudge::prelude::*;
 use smudge::text::{Span, SpanStyle, rich_text};
 
-use super::edit_diff::{ask_change, change_view};
+use super::edit_diff::{Changes, ask_change, change_view};
 use super::kage_palette::{
     KAGE_ACCENT, KAGE_DANGER, KAGE_FILL, KAGE_GHOST, KAGE_INK, KAGE_INK_STRONG, KAGE_MUTED, KAGE_OK,
 };
@@ -1290,8 +1290,7 @@ fn ask_body(
         let page = RwSignal::new((String::new(), 0));
         let call = &ask.tool_call;
         let view = change_view(
-            change,
-            &ask.subject(),
+            Changes::of_file(change, &ask.subject()),
             OUTPUT_MAX_H,
             &call.tool_call_id,
             &page,

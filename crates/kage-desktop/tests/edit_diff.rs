@@ -5,7 +5,9 @@
 use kage_client::wire::{ToolCallStatus, ToolCallUpdate, ToolKind};
 use kage_client::{PermissionAsk, RequestId, ToolCallItem};
 use kage_core::diff::{EditDiff, hunks_between};
-use kage_desktop::ui::edit_diff::{SPLIT_WIDTH, ask_change, call_change, change_view, has_change};
+use kage_desktop::ui::edit_diff::{
+    Changes, SPLIT_WIDTH, ask_change, call_change, change_view, has_change,
+};
 use kage_desktop::ui::theme::theme_for;
 use serde_json::{Value, json};
 use smudge::core::app::{App, AppConfig, RepaintMode};
@@ -52,7 +54,12 @@ fn mount(diff: EditDiff, width: f32) -> App {
         },
         move || {
             let page = RwSignal::new((String::new(), 0));
-            change_view(diff, "src/main.rs", MAX_HEIGHT, "call", &page)
+            change_view(
+                Changes::of_file(diff, "src/main.rs"),
+                MAX_HEIGHT,
+                "call",
+                &page,
+            )
         },
     );
     app.set_theme(theme_for(true));
@@ -69,8 +76,9 @@ fn settle(app: &mut App) {
 fn rows(app: &App) -> Vec<String> {
     let nodes = app.semantics_nodes().into_iter();
     nodes
-        .filter(|node| node.role == Role::ListItem)
+        .filter(|node| node.role == Role::Group)
         .filter_map(|node| node.label)
+        .filter(|name| name.starts_with("Line") || name.contains(" line"))
         .collect()
 }
 

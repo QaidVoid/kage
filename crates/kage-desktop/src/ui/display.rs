@@ -32,6 +32,7 @@ use smudge::prelude::*;
 use smudge::text::{FontFamily, GenericFamily, RichTextWrapExt};
 use smudge::widgets::virtual_column_keyed;
 
+use super::edit_diff::{Changes, MAX_LINE, change_view};
 use super::images;
 use super::kage_palette::{
     KAGE_DANGER, KAGE_DANGER_BD, KAGE_DANGER_SOFT, KAGE_DEEP, KAGE_DIFF_ADD, KAGE_DIFF_ADD_BG,
@@ -810,30 +811,51 @@ fn run(command: &str, cwd: Option<&str>, output: &str) -> Element<Panel> {
     well(rows)
 }
 
-/// Every changed line under its region and its file. A removed line has its
-/// number from before the change, and every other line the one from after.
-///
-/// The lines are the items of a list. With a line past [`ITEM_BYTES`], which
-/// cannot be mounted whole, they are running text with the same numbers,
-/// marks and fills.
+/// The changed lines under their files. See [`change_view`].
 fn diff(files: &[FileDiff]) -> Element<Panel> {
+    let mut lines = files
+        .iter()
+        .flat_map(|file| &file.hunks)
+        .flat_map(|hunk| &hunk.lines);
+    if lines.any(|line| line.text.len() > MAX_LINE) {
+        return long_diff(files);
+    }
+    let title = |file: &FileDiff| {
+        let path = shown_path(file);
+        match file.old_path.as_deref().filter(|old| inked(old)) {
+            Some(old) if old != path => format!("{old} -> {path}"),
+            _ => path.to_owned(),
+        }
+    };
+    let changes = Changes::of_files(files, title);
+    let page = RwSignal::new((String::new(), 0));
+    column()
+        .width(pct(100.0))
+        .padding_edges(vertical(4.0))
+        .background(KAGE_DEEP)
+        .child(change_view(changes, OUTPUT_MAX_H, "", &page))
+}
+
+fn shown_path(file: &FileDiff) -> &str {
+    if inked(&file.path) {
+        &file.path
+    } else {
+        "Unnamed file"
+    }
+}
+
+/// [`diff`] of files with a line past [`MAX_LINE`], which cannot be mounted
+/// whole. The lines are running text with their numbers, marks and fills.
+fn long_diff(files: &[FileDiff]) -> Element<Panel> {
     let hunks = || files.iter().flat_map(|file| &file.hunks);
-    let listed = hunks()
-        .flat_map(|hunk| &hunk.lines)
-        .all(|line| line.text.len() <= ITEM_BYTES);
     let highest = hunks()
         .map(|hunk| u64::from(hunk.old_start.max(hunk.new_start)) + hunk.lines.len() as u64)
         .max()
         .unwrap_or(0);
     let digits = highest.to_string().len().max(3);
-    let mut position = 0_usize;
     let mut rows = Vec::new();
     for file in files {
-        let path = if inked(&file.path) {
-            file.path.as_str()
-        } else {
-            "Unnamed file"
-        };
+        let path = shown_path(file);
         match file.old_path.as_deref().filter(|old| inked(old)) {
             Some(old) if old != path => {
                 let parts = joined(&[old, " -> ", path], FILE);
@@ -852,15 +874,15 @@ fn diff(files: &[FileDiff]) -> Element<Panel> {
             let range = format!("@@ -{old},{before} +{new},{after} @@");
             rows.extend(plain(&range, HUNK));
             for line in &hunk.lines {
-                let (kind, mark, number, ink, fill) = match line.change {
-                    LineChange::Context => ("Line", ' ', new, KAGE_INK, None),
+                let (mark, number, ink, fill) = match line.change {
+                    LineChange::Context => (' ', new, KAGE_INK, None),
                     LineChange::Added => {
                         let fill = Some(KAGE_DIFF_ADD_BG);
-                        ("Added line", '+', new, KAGE_DIFF_ADD, fill)
+                        ('+', new, KAGE_DIFF_ADD, fill)
                     }
                     LineChange::Removed => {
                         let fill = Some(KAGE_DIFF_DEL_BG);
-                        ("Removed line", '-', old, KAGE_DIFF_DEL, fill)
+                        ('-', old, KAGE_DIFF_DEL, fill)
                     }
                 };
                 old += u64::from(line.change != LineChange::Added);
@@ -875,25 +897,11 @@ fn diff(files: &[FileDiff]) -> Element<Panel> {
                     Some(fill) => line.background(fill),
                     None => line,
                 };
-                if listed {
-                    rows.push(entry(lead, parts, move |line| {
-                        filled(line)
-                            .role(Role::ListItem)
-                            .accessible_label(format!("{kind} {number}"))
-                            .accessible_position(position)
-                    }));
-                } else {
-                    rows.extend(running(lead, &parts, filled));
-                }
-                position += 1;
+                rows.extend(running(lead, &parts, filled));
             }
         }
     }
-    if listed {
-        well(rows).role(Role::List).accessible_set_size(position)
-    } else {
-        well(rows)
-    }
+    well(rows)
 }
 
 fn list(items: &[ListItem]) -> Element<Panel> {

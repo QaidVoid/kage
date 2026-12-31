@@ -17,7 +17,7 @@ use smudge::text::{FontFamily, GenericFamily, TextStyle, current_text_style, pro
 
 use super::StoreCell;
 use super::brand;
-use super::edit_diff::{call_change, change_view, has_change};
+use super::edit_diff::{Changes, call_change, change_view, has_change};
 use super::kage_palette::{
     KAGE_DEEP, KAGE_FAINT, KAGE_HOVER, KAGE_INK, KAGE_INK_STRONG, KAGE_LINE, KAGE_MUTED,
     KAGE_SUBTLE, KAGE_WELL,
@@ -96,7 +96,12 @@ pub fn tool_output(call: &ToolCallItem, jumps: Option<&ToolJumps>) -> AnyElement
         let page = RwSignal::new((String::new(), 0));
         detail_box(
             Some(detail_head(icon, path.clone(), review)),
-            change_view(change, &path, OUTPUT_MAX_H, &call.tool_call_id, &page),
+            change_view(
+                Changes::of_file(change, &path),
+                OUTPUT_MAX_H,
+                &call.tool_call_id,
+                &page,
+            ),
         )
     } else if call.title == "shell" && !output.is_empty() {
         shell_detail(&input_str(call, "command"), &output)

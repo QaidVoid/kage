@@ -90,7 +90,7 @@ pub(crate) fn run_resume(
     };
     let mut cx = AgentContext::new(resolved.model.clone(), &replay.header.system_prompt)
         .with_workdir(&workdir);
-    let plan = crate::engine::restore_replay(&mut cx, &replay);
+    let plan = crate::engine::restore_replay(&mut cx, &replay).unwrap_or(false);
     cx = crate::print_context(
         cx,
         &registry,

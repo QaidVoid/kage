@@ -466,7 +466,7 @@ impl super::Dispatcher {
             }
         };
         header.cwd.clone_from(&session.workdir);
-        session.gate.set_plan(session.gate.starts_in_plan());
+        session.gate.resume_plan(None);
         let new_id = header.session;
         let mut cx = super::clone_shallow(&idle.cx);
         cx.budget = kage_loop::TokenBudget::default();
@@ -581,7 +581,7 @@ impl super::Dispatcher {
         }
         let plan = super::restore_replay(&mut cx, &replay);
         session.swarm_mode = replay.swarm_mode.unwrap_or(false);
-        session.gate.set_plan(plan);
+        session.gate.resume_plan(plan);
         let new_id = replay.header.session;
         let message = format!(
             "resumed session {} on {}",
@@ -920,7 +920,7 @@ impl super::Dispatcher {
             let mut cx = super::clone_shallow(&idle.cx);
             let plan = super::restore_replay(&mut cx, &replay);
             session.swarm_mode = replay.swarm_mode.unwrap_or(false);
-            session.gate.set_plan(plan);
+            session.gate.resume_plan(plan);
             super::fit_context(
                 &mut cx,
                 &self.registry,

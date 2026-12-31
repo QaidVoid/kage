@@ -943,7 +943,7 @@ fn session_spec(
         initial_usage: None,
         recorder: None,
         tools,
-        gate: PermissionGate::new(config.permissions)
+        gate: PermissionGate::of(&config)
             .with_log(Arc::clone(sink))
             .with_aliases(aliases)
             .with_mcp_servers(mcp.server_names().map(str::to_owned).collect()),

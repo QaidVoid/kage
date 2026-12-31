@@ -204,6 +204,12 @@ impl PermissionGate {
         }
     }
 
+    /// A gate for the rules of `config`, which know the shell it names.
+    pub(crate) fn of(config: &Config) -> Self {
+        let shell = config.shell.program.as_deref();
+        Self::new(config.permissions.clone().in_shell(shell))
+    }
+
     /// Route persistence warnings through `sink` instead of stderr.
     /// Clones and child gates retain the same sink.
     #[must_use]
@@ -244,9 +250,10 @@ impl PermissionGate {
         self.set_mode(mode);
     }
 
-    /// Whether a new session starts in plan mode.
-    pub(crate) fn starts_in_plan(&self) -> bool {
-        self.start == PermissionMode::Plan
+    /// Turn plan mode on or off as the saved session left it, or as a new
+    /// session starts when it never changed.
+    pub(crate) fn resume_plan(&self, saved: Option<bool>) {
+        self.set_plan(saved.unwrap_or(self.start == PermissionMode::Plan));
     }
 
     /// Set the session's mode. Plan mode keeps the mode it replaces for

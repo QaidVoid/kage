@@ -149,6 +149,7 @@ fn permissions(config: &PermissionsConfig) -> Record {
         edit,
         read,
         hosts,
+        foreign_shell: _,
     } = config;
     let tools = tools
         .iter()

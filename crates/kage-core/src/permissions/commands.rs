@@ -140,7 +140,20 @@ struct Reader {
     line: Line,
     command: Vec<String>,
     word: Option<String>,
+    documents: Vec<Document>,
 }
+
+/// A here-document whose text starts after the line being read.
+struct Document {
+    /// The line that ends it.
+    end: String,
+    /// Whether tabs may stand before that line.
+    indented: bool,
+    /// Whether the shell runs the substitutions in it.
+    expands: bool,
+}
+
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
 
 impl Reader {
     fn read(text: &str) -> Line {
@@ -151,13 +164,18 @@ impl Reader {
             },
             command: Vec::new(),
             word: None,
+            documents: Vec::new(),
         };
         let mut rest = text.chars().peekable();
         while let Some(c) = rest.next() {
             match c {
                 ' ' | '\t' => reader.end_word(),
                 '&' if rest.peek() == Some(&'>') => reader.end_word(),
-                '\n' | ';' | '&' | '|' => reader.end_command(),
+                '\n' => {
+                    reader.end_command();
+                    reader.skip_documents(&mut rest);
+                }
+                ';' | '&' | '|' => reader.end_command(),
                 '\'' => reader.single_quoted(&mut rest),
                 '"' => reader.double_quoted(&mut rest),
                 '\\' => match rest.next() {
@@ -169,6 +187,7 @@ impl Reader {
                     reader.line.certain = false;
                     reader.end_command();
                 }
+                '<' if rest.peek() == Some(&'<') => reader.here(&mut rest),
                 '<' | '>' => reader.redirect(&mut rest),
                 '#' if reader.word.is_none() => {
                     reader.line.certain = false;
@@ -196,7 +215,7 @@ impl Reader {
         self.push('$');
     }
 
-    fn single_quoted(&mut self, rest: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    fn single_quoted(&mut self, rest: &mut Chars<'_>) {
         self.word.get_or_insert_default();
         loop {
             match rest.next() {
@@ -212,7 +231,7 @@ impl Reader {
 
     /// Reads to the closing quote. The commands of a substitution inside
     /// are read as well, for the rules that ask or deny.
-    fn double_quoted(&mut self, rest: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    fn double_quoted(&mut self, rest: &mut Chars<'_>) {
         self.word.get_or_insert_default();
         let from = self.word.as_ref().map_or(0, String::len);
         let mut substitutes = false;
@@ -246,9 +265,68 @@ impl Reader {
         }
     }
 
+    /// Reads the start of a here-document or of a here-string, neither of
+    /// which a rule allows.
+    fn here(&mut self, rest: &mut Chars<'_>) {
+        self.line.certain = false;
+        self.end_word();
+        rest.next();
+        if rest.next_if_eq(&'<').is_some() {
+            return;
+        }
+        let indented = rest.next_if_eq(&'-').is_some();
+        while rest.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+        let mut end = String::new();
+        while let Some(c) =
+            rest.next_if(|c| !c.is_whitespace() && !matches!(c, ';' | '&' | '|' | '<' | '>' | ')'))
+        {
+            end.push(c);
+        }
+        let plain = end.replace(['\'', '"', '\\'], "");
+        self.documents.push(Document {
+            expands: plain == end,
+            end: plain,
+            indented,
+        });
+    }
+
+    /// Skips the text of the here-documents of the line that just ended,
+    /// apart from the substitutions the shell runs in it. One without an
+    /// end is read as commands, since `<<` may have been something else.
+    fn skip_documents(&mut self, rest: &mut Chars<'_>) {
+        for document in std::mem::take(&mut self.documents) {
+            let mut after = rest.clone();
+            let mut text = Vec::new();
+            let ended = loop {
+                if after.peek().is_none() {
+                    break false;
+                }
+                let line: String = after.by_ref().take_while(|c| *c != '\n').collect();
+                let shown = if document.indented {
+                    line.trim_start_matches('\t')
+                } else {
+                    &line
+                };
+                if shown == document.end {
+                    break true;
+                }
+                text.push(line);
+            };
+            if !ended {
+                continue;
+            }
+            *rest = after;
+            for line in text.iter().filter(|_| document.expands) {
+                for part in line.split("$(").skip(1).chain(line.split('`').skip(1)) {
+                    self.line.commands.extend(Self::read(part).commands);
+                }
+            }
+        }
+    }
+
     /// Reads past a redirection. Only one into another stream or to and
     /// from `/dev/null` leaves the line certain.
-    fn redirect(&mut self, rest: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    fn redirect(&mut self, rest: &mut Chars<'_>) {
         let stream = |word: &str| word.chars().all(|c| c.is_ascii_digit());
         if self.word.as_deref().is_some_and(stream) {
             self.word = None;
@@ -320,7 +398,8 @@ fn rule_words(rule: &str) -> Option<Vec<String>> {
 }
 
 /// Whether the rule covers `command`. One that asks or denies also covers
-/// the program under a path, such as `/usr/bin/git`.
+/// the program under a path, such as `/usr/bin/git`, and after words that
+/// run what follows them, such as `then`, `time` or `sudo`.
 fn covers(rule: &str, action: PermissionAction, command: &[String]) -> bool {
     let Some(words) = rule_words(rule) else {
         return false;
@@ -328,9 +407,30 @@ fn covers(rule: &str, action: PermissionAction, command: &[String]) -> bool {
     let [first, rest @ ..] = words.as_slice() else {
         return false;
     };
-    let same = &command[0] == first
-        || action != PermissionAction::Allow && program(&command[0]) == first.as_str();
-    same && command[1..].starts_with(rest)
+    if action == PermissionAction::Allow {
+        return &command[0] == first && command[1..].starts_with(rest);
+    }
+    let before = command
+        .iter()
+        .take_while(|word| is_runner(word) || is_assignment(word))
+        .count();
+    (0..=before).any(|from| {
+        command[from..].split_first().is_some_and(|(name, words)| {
+            (name == first || program(name) == first.as_str()) && words.starts_with(rest)
+        })
+    })
+}
+
+/// Whether [`verdict`] reads a line the way the shell `program` does. In
+/// any other shell a line may run more than it seems to, so no rule may
+/// allow it there. No program means `bash`.
+#[must_use]
+pub fn follows(shell: Option<&str>) -> bool {
+    shell.is_none_or(|shell| {
+        let name = program(shell);
+        let name = name.strip_suffix(".exe").unwrap_or(name);
+        matches!(name, "bash" | "zsh")
+    })
 }
 
 fn is_allowed(rules: &BTreeMap<String, PermissionAction>, command: &[String]) -> bool {
@@ -555,9 +655,24 @@ mod tests {
             "echo \"at $(git push --force)\"",
             "echo \"$(date)\"; git push --force",
             "echo \"a\" | sudo tee x",
+            "if cargo test; then git push --force; fi",
+            "for r in a b; do git push --force $r; done",
+            "! time git push --force",
+            "env X=1 git push --force",
+            "cat > n.md <<'EOF'\nit's done\nEOF\ngit push --force",
+            "cat <<-EOF | tee n.md; git push --force\n\tit's\n\tEOF",
+            "cat <<EOF\nit's $(git push --force)\nEOF",
+            "x=$((1<<2))\ngit push --force",
         ] {
             assert_eq!(verdict(&rules, denied), Some(Deny), "{denied}");
         }
+    }
+
+    #[test]
+    fn the_text_of_a_here_document_is_no_command() {
+        let rules = rules(&[("cat", Allow), ("git push", Deny)]);
+        let text = "cat <<'EOF'\ngit push\n$(git push)\nEOF";
+        assert_eq!(verdict(&rules, text), None);
     }
 
     #[test]

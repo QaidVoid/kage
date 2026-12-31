@@ -2615,9 +2615,13 @@ fn clone_shallow(cx: &AgentContext) -> AgentContext {
 }
 
 /// Restores the conversation, token totals and thinking level a replay
-/// saved, and returns the plan mode the session ended in. Both resume
-/// paths use this so they keep the same saved state.
-pub(crate) fn restore_replay(cx: &mut AgentContext, replay: &kage_session::ReplayResult) -> bool {
+/// saved, and returns the plan mode the session ended in, or `None` when it
+/// kept the one it started with. Both resume paths use this so they keep the
+/// same saved state.
+pub(crate) fn restore_replay(
+    cx: &mut AgentContext,
+    replay: &kage_session::ReplayResult,
+) -> Option<bool> {
     cx.history.clone_from(&replay.history);
     cx.budget = kage_loop::TokenBudget {
         used_input: replay.usage_total.input,
@@ -2630,7 +2634,7 @@ pub(crate) fn restore_replay(cx: &mut AgentContext, replay: &kage_session::Repla
         .thinking_level
         .as_deref()
         .and_then(ThinkingLevel::parse);
-    replay.plan_mode.unwrap_or(false)
+    replay.plan_mode
 }
 
 fn title_entry(title: String) -> kage_session::SessionEntry {

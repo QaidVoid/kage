@@ -293,6 +293,10 @@ pub struct PermissionsConfig {
     /// Action for fetching pages, by site. See [`hosts`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub hosts: BTreeMap<String, PermissionAction>,
+    /// Whether commands run in a shell that [`commands`] cannot read, so
+    /// no rule allows one. See [`Self::in_shell`].
+    #[serde(skip)]
+    pub foreign_shell: bool,
 }
 
 impl PermissionsConfig {
@@ -302,6 +306,14 @@ impl PermissionsConfig {
         *self == Self::default()
     }
 
+    /// These rules for commands that run in the shell `program`, the
+    /// `shell.program` setting.
+    #[must_use]
+    pub fn in_shell(mut self, program: Option<&str>) -> Self {
+        self.foreign_shell = !commands::follows(program);
+        self
+    }
+
     /// Changes `project`, the settings of a project, so that merging them
     /// over these permissions keeps everything these deny. The project can
     /// still allow what they only ask about.
@@ -309,29 +321,61 @@ impl PermissionsConfig {
         let Some(Value::Object(theirs)) = project.get_mut("permissions") else {
             return;
         };
+        let denied = |action: &Value| action.as_str() == Some("deny");
         for set in RuleSet::ALL {
+            let own = self.rules(set);
+            let closed = self.tools.iter().any(|(tool, rules)| {
+                RuleSet::of_tool(tool) == Some(set) && rules.default == Some(PermissionAction::Deny)
+            });
             if let Some(Value::Object(rules)) = theirs.get_mut(set.key()) {
-                let own = self.rules(set);
-                rules.retain(|rule, _| own.get(rule) != Some(&PermissionAction::Deny));
+                rules.retain(|rule, action| {
+                    denied(action) || !closed && own.get(rule) != Some(&PermissionAction::Deny)
+                });
             }
         }
         if let Some(Value::Object(servers)) = theirs.get_mut("mcp") {
-            servers.retain(|server, _| self.mcp_action(server) != Some(PermissionAction::Deny));
+            servers.retain(|server, action| {
+                denied(action) || self.mcp_action(server) != Some(PermissionAction::Deny)
+            });
         }
         let Some(Value::Object(tools)) = theirs.get_mut("tools") else {
             return;
         };
-        for (tool, own) in &self.tools {
-            let Some(Value::Object(rules)) = tools.get_mut(tool) else {
+        for (tool, rules) in tools {
+            let Value::Object(rules) = rules else {
                 continue;
             };
-            if own.default == Some(PermissionAction::Deny) {
-                rules.remove("default");
+            let own = self.tools.get(tool);
+            if self.denies_tool(tool) {
+                rules.remove("allow");
+                rules.retain(|key, value| key != "default" || denied(value));
             }
-            if let Some(Value::Array(deny)) = rules.get_mut("deny") {
+            if let (Some(own), Some(Value::Array(deny))) = (own, rules.get_mut("deny")) {
                 deny.extend(own.deny.iter().map(|pattern| Value::from(pattern.as_str())));
             }
         }
+    }
+
+    /// Whether `tool` is denied by its own default, or by the rule of its
+    /// MCP server when it has no default.
+    fn denies_tool(&self, tool: &str) -> bool {
+        let default = self.tools.get(tool).and_then(|rules| rules.default);
+        let server = || {
+            let named = self
+                .mcp
+                .keys()
+                .filter(|server| {
+                    tool.strip_prefix(server.as_str())
+                        .is_some_and(|rest| rest.starts_with("__"))
+                })
+                .max_by_key(|server| server.len());
+            let server = match named {
+                Some(server) => server.as_str(),
+                None => tool.split_once("__")?.0,
+            };
+            self.mcp_action(server)
+        };
+        default.or_else(server) == Some(PermissionAction::Deny)
     }
 
     /// The action for the tools of MCP server `server`: the
@@ -850,6 +894,35 @@ mod tests {
             .unwrap()
             .validate()
             .unwrap();
+    }
+
+    #[test]
+    fn a_shell_kage_cannot_read_gets_no_allow_from_a_rule() {
+        let rules =
+            permissions("commands = { \"cargo test\" = \"allow\", \"git push\" = \"deny\" }")
+                .unwrap();
+        for (shell, allowed) in [
+            (None, true),
+            (Some("/usr/bin/zsh"), true),
+            (Some("fish"), false),
+            (Some("pwsh.exe"), false),
+        ] {
+            let rules = rules.clone().in_shell(shell);
+            let input = serde_json::json!({ "command": "cargo build" });
+            assert_eq!(
+                check(&rules, "shell", "cargo test"),
+                allowed.then_some(PermissionAction::Allow),
+                "{shell:?}"
+            );
+            assert_eq!(
+                rules.suggest(Path::new("."), "shell", &input).is_some(),
+                allowed
+            );
+            assert_eq!(
+                check(&rules, "shell", "git push"),
+                Some(PermissionAction::Deny)
+            );
+        }
     }
 
     #[test]

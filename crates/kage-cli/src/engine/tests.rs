@@ -1122,6 +1122,29 @@ fn undo_skips_engine_notes_and_keeps_the_permission_mode() {
 }
 
 #[test]
+fn undo_keeps_a_session_that_started_in_plan_mode_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(MockProvider::replaying(text_turn("reply")));
+    let id = SessionId::new();
+    let (recorder, _) = recorder_in(dir.path(), id);
+    let mut gate = PermissionGate::new(PermissionsConfig::default());
+    gate.start_in(PermissionMode::Plan);
+    h.open_with(id, Some(recorder), gate);
+    prompt(&h.engine, id, "round 0", Delivery::Steer);
+    until_runs_end(&h.events, 1);
+
+    h.engine.send(Command::to(id, CommandKind::Undo));
+    let seen = wait_for(&h.events, |e| {
+        matches!(e.event, Event::Host(HostEvent::Undone { .. }))
+    });
+    let mode = seen.iter().rev().find_map(state_of);
+    assert_eq!(
+        mode.map(|state| state.permission_mode),
+        Some(Some(PermissionMode::Plan))
+    );
+}
+
+#[test]
 fn the_prompt_list_leaves_out_what_an_undo_dropped() {
     fn text(prompt: &kage_core::protocol::PastPrompt) -> &str {
         match &prompt.prompt[0] {

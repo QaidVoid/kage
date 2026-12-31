@@ -2811,6 +2811,10 @@ mod tests {
                 permissions.commands = { "cargo publish" = "allow", "git push" = "allow" }
                 permissions.edit.gen = "allow"
                 permissions.mcp = { github = "allow", docs = "allow" }
+                permissions.hosts = { "docs.rs" = "allow", "evil.net" = "deny" }
+                permissions.tools.github__create_issue.default = "allow"
+                permissions.tools.docs__search.default = "allow"
+                permissions.tools.lookup.allow = ["*"]
                 permissions.tools.shell = { default = "allow", deny = ["curl *"] }
                 "#,
             )?;
@@ -2822,6 +2826,8 @@ mod tests {
                 permissions.commands = { "cargo publish" = "ask", "git push" = "deny" }
                 permissions.edit.gen = "deny"
                 permissions.mcp = { "*" = "deny", docs = "ask" }
+                permissions.tools.web_fetch.default = "deny"
+                permissions.tools.lookup.default = "deny"
                 permissions.tools.shell = { default = "ask", deny = ["wget *"] }
                 "#,
             )
@@ -2839,11 +2845,22 @@ mod tests {
                 ("shell", "command", "wget a", PermissionAction::Deny),
                 ("shell", "command", "curl a", PermissionAction::Deny),
                 ("edit", "path", "gen/a.rs", PermissionAction::Deny),
+                (
+                    "web_fetch",
+                    "url",
+                    "https://docs.rs/a",
+                    PermissionAction::Deny,
+                ),
+                ("lookup", "word", "a", PermissionAction::Deny),
+                ("docs__search", "word", "a", PermissionAction::Allow),
             ] {
                 let input = serde_json::json!({ key: value });
                 let action = rules.check_input(&project, tool, &input);
-                assert_eq!(action, Some(expected), "{value}");
+                assert_eq!(action, Some(expected), "{tool} {value}");
             }
+            let input = serde_json::json!({});
+            let own = rules.check_input(&project, "github__create_issue", &input);
+            assert_eq!(own, None, "the denied server decides");
             assert_eq!(rules.mcp_action("docs"), Some(PermissionAction::Allow));
             assert_eq!(rules.mcp_action("github"), Some(PermissionAction::Deny));
             Ok(())

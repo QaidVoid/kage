@@ -92,7 +92,7 @@ pub(crate) fn execute_print_run(
         .unwrap_or_default();
     let engine = crate::engine::Engine::start(registry);
     engine.subscribe(printer);
-    let mut gate = crate::permissions::PermissionGate::new(layered.permissions)
+    let mut gate = crate::permissions::PermissionGate::of(&layered)
         .with_mcp_servers(mcp_servers)
         .with_aliases(tools.alias_map());
     if let Some(mode) = mode {
